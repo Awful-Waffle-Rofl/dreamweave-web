@@ -410,7 +410,7 @@ export class DegradeLod {
   static readonly LAND_CELL_KEY = 'acLandCell';
   /**
    * Marks an object whose `visible` is decided ONLY by a pass that runs before updateParts in the frame
-   * (ServerObjectManager.applyVisibility: Hidden / NoDraw bits, a culled cell, a lost cell). updateParts leaves
+   * (ServerObjectManager.applyVisibility: the NoDraw bit, a culled cell, a lost cell; a Hidden-only object is drawn, so it is updated). updateParts leaves
    * the parts under such a root alone while it is hidden. An object the retail client does not draw is not
    * updated: RenderDeviceD3D::UpdateObjCell @ 005a0690 runs only for the cells RenderDeviceD3D::DrawBlock
    * @ 005a17c0 draws, so a hidden object keeps its last degrade level and costs no viewer-distance work, and

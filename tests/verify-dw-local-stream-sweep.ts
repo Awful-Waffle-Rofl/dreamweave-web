@@ -9,11 +9,13 @@
 import { describe, expect, it } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { fileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
+import { LocalDatStore, type RangedDatInput } from '../packages/renderer/src/dreamweave/localDats/store.js';
+import type { LocalChainReader, LocalDatDirectory, LocalDirEntry } from '../packages/renderer/src/dreamweave/localDats/types.js';
 import {
-  DEFAULT_STOP_NAMES, EXIT_INCONCLUSIVE, EXIT_OK, EXIT_RUN_FAILED, EXIT_STUCK, MAX_KEYS_LISTED, MISS_PROBE_JS, MISS_TRACE_INIT_JS, STOP_CATALOG,
-  aggregateMisses, callerOf, judge, keyList, localStreamParam, missType, normalizeProbe, parseSweepArgs, resolveStops, resolvedOf, runDirName, shotName, stuckOf,
-  validateRouteJson,
-  type FinalRecord, type RawMiss, type StopRecord, type UnresolvedSample,
+  DEFAULT_STOP_NAMES, EMPTY_STORE, EXIT_INCONCLUSIVE, EXIT_OK, EXIT_RUN_FAILED, EXIT_STUCK, MAX_KEYS_LISTED, MISS_PROBE_JS, MISS_TRACE_INIT_JS, STOP_CATALOG,
+  aggregateMisses, browserPlan, callerOf, isLocalDatsLine, judge, keyList, localStreamParam, missType, normalizeProbe, normalizeStore, parseSweepArgs, resolveStops, resolvedOf, runDirName,
+  shotName, storeDelta, storeFailed, storeHealthReadable, streamParams, stuckOf, validateRouteJson,
+  type FinalRecord, type RawMiss, type StopRecord, type StoreSnapshot, type UnresolvedSample,
 } from '../tools/lib/dw-local-stream-sweep-lib.js';
 import { runSelftest } from '../tools/lib/dw-local-stream-sweep-selftest.js';
 
@@ -21,13 +23,16 @@ const key = (dat: string, id: number): string => `${dat}:${(id >>> 0).toString(1
 const miss = (k: string, stack = 'Error\n    at DatStore.noteMiss (http://localhost:3000/src/DatStore.ts:1:1)\n    at paint (http://localhost:3000/src/ui/Thing.ts:5:5)'): RawMiss => ({ key: k, at: 1, stack });
 const unres = (keys: string[] | null, count?: number): UnresolvedSample => (keys ? { source: 'fn', keys, count: keys.length } : count === undefined ? { source: 'none', keys: null, count: null } : { source: 'count', keys: null, count });
 
-function stopRec(name: string, o: { stuck?: number | null; source?: StopRecord['unresolved']['source']; misses?: number; error?: string | null; consoleErrors?: number } = {}): StopRecord {
+const HEALTHY: StoreSnapshot = { failed: false, stats: { failures: 0, retries: 0, evictions: 0, misses: 0 }, counters: { reopens: 0 }, missesByType: {} };
+const DEAD: StoreSnapshot = { failed: true, stats: { failures: 1, retries: 0, evictions: 0, misses: 3, unresolvedMisses: 0 }, counters: { reopens: 1 }, missesByType: {} };
+
+function stopRec(name: string, o: { stuck?: number | null; source?: StopRecord['unresolved']['source']; misses?: number; error?: string | null; consoleErrors?: number; store?: StoreSnapshot } = {}): StopRecord {
   const total = o.misses ?? 0;
   return {
     name, kind: 'teleport', cmd: '@telepoi X', startedAt: '2026-01-01T00:00:00.000Z', settleMs: 1000, early: null,
     misses: { total, unique: total, byType: {}, byCaller: [] }, resolved: { count: total, exact: true },
     unresolved: { source: o.source ?? 'fn', atSettle: o.stuck ?? 0, stuck: o.stuck === undefined ? 0 : o.stuck, basis: o.stuck === null ? 'none' : 'keys', keys: [], keysTruncated: false, byType: {} },
-    consoleErrors: { count: o.consoleErrors ?? 0, first: [] }, screenshot: null, error: o.error ?? null,
+    consoleErrors: { count: o.consoleErrors ?? 0, first: [] }, store: o.store ?? HEALTHY, storeDelta: {}, screenshot: null, error: o.error ?? null,
   };
 }
 const OPT = { localStream: true, maxUnresolved: 0, failOnConsoleErrors: false };
@@ -93,6 +98,26 @@ describe('arguments', () => {
     expect(parseSweepArgs(['--local-stream', 'yes']).error).toMatch(/0 or 1/);
     expect(localStreamParam(true)).toEqual(['localStream', '1']);
     expect(localStreamParam(false)).toEqual(['localStream', '0']);
+  });
+
+  it('--local-phase: unset leaves the build constant, 1 and 2 add the localPhase param, nothing else is accepted', () => {
+    expect(parseSweepArgs([]).opts!.localPhase).toBeNull();
+    expect(parseSweepArgs(['--local-phase', '2']).opts!.localPhase).toBe(2);
+    expect(parseSweepArgs(['--local-phase=1']).opts!.localPhase).toBe(1);
+    expect(parseSweepArgs(['--local-phase', '3']).error).toMatch(/1 or 2/);
+    expect(streamParams({ localStream: true, localPhase: null })).toEqual([['localStream', '1']]);
+    expect(streamParams({ localStream: true, localPhase: 2 })).toEqual([['localStream', '1'], ['localPhase', '2']]);
+    expect(streamParams({ localStream: false, localPhase: 1 })).toEqual([['localStream', '0'], ['localPhase', '1']]);
+  });
+
+  it('--gpu (documented in the usage line, read by game-session itself) is accepted; --attach is not a flag of this tool', () => {
+    expect(parseSweepArgs(['--gpu']).error).toBeUndefined();
+    expect(parseSweepArgs(['--gpu=1']).error).toMatch(/no value/);
+    expect(parseSweepArgs(['--attach', 'http://127.0.0.1:9222']).error).toMatch(/unknown flag --attach/);
+  });
+
+  it('--pull is a sim flag, not a tool flag: handed to the tool (after the sim `--`) it is refused as unknown', () => {
+    expect(parseSweepArgs(['--local-stream', '1', '--pull', 'verification/local-stream-sweep']).error).toMatch(/unknown flag --pull/);
   });
 
   it('numbers, labels, flags and the game-session --param pass-through', () => {
@@ -192,6 +217,33 @@ describe('page probe (run for real against fake windows)', () => {
   });
 });
 
+describe('the store log lines', () => {
+  it('only lines the local store tags are kept', () => {
+    expect(isLocalDatsLine('[AC:LocalDats] opened: whole portal+local in 12 ms; ranged cell')).toBe(true);
+    expect(isLocalDatsLine('[AC:LocalDats] prefetch: a read failed')).toBe(true);
+    expect(isLocalDatsLine('[AC] something else')).toBe(false);
+    expect(isLocalDatsLine('x [AC:LocalDats]')).toBe(false);
+  });
+});
+
+describe('which browser', () => {
+  it('inside a grant with AC_ATTACH: attach to the granted browser (its endpoint, nothing else)', () => {
+    expect(browserPlan({ AC_ATTACH: 'http://127.0.0.1:9401' }, true, false)).toEqual({ mode: 'attach', endpoint: 'http://127.0.0.1:9401' });
+  });
+  it('outside a grant the tool launches its own, whatever AC_ATTACH says (refuseAttach has already refused a stray one)', () => {
+    expect(browserPlan({ AC_ATTACH: 'http://127.0.0.1:9401' }, false, false)).toEqual({ mode: 'launch' });
+    expect(browserPlan({}, false, false)).toEqual({ mode: 'launch' });
+  });
+  it('inside a grant with no AC_ATTACH (or a blank one) falls back to its own launch', () => {
+    expect(browserPlan({}, true, false)).toEqual({ mode: 'launch' });
+    expect(browserPlan({ AC_ATTACH: '  ' }, true, false)).toEqual({ mode: 'launch' });
+  });
+  it('--clean cannot be honoured on a granted browser: a usage error, not a silent warm profile', () => {
+    expect(browserPlan({ AC_ATTACH: 'http://127.0.0.1:9401' }, true, true).error).toMatch(/--clean/);
+    expect(browserPlan({}, false, true)).toEqual({ mode: 'launch' });
+  });
+});
+
 describe('aggregation', () => {
   it('types: the high byte for portal / highres / local, info vs envcell for cell, unknown for junk', () => {
     expect(missType(key('portal', 0x0a0004cd))).toBe('portal:0a');
@@ -247,8 +299,118 @@ describe('stuck and resolved', () => {
   });
 });
 
+// -- the store's own counters -----------------------------------------------------------------------------------------------------------------
+
+class FakeReader implements LocalChainReader {
+  failures = 0;
+  async readMany(entries: readonly LocalDirEntry[]): Promise<Map<number, ArrayBuffer>> {
+    if (this.failures > 0) { this.failures--; throw new Error('simulated io error'); }
+    return new Map(entries.map((e) => [e.id, new Uint8Array(e.size).buffer as ArrayBuffer]));
+  }
+}
+function tinyDirectory(ids: number[]): LocalDatDirectory {
+  const byId = new Map(ids.map((id, i) => [id >>> 0, { id: id >>> 0, offset: 0x400 + i * 4096, size: 24, bitFlags: 0 } as LocalDirEntry]));
+  return {
+    header: { blockSize: 0x100, fileSize: 1 << 20, dataSet: 2, dataSubset: 1, masterMapId: 0x25000000, bTreeRoot: 0x400 },
+    count: ids.length, find: (id) => byId.get(id >>> 0) ?? null, has: (id) => byId.has(id >>> 0), sizeOf: (id) => byId.get(id >>> 0)?.size ?? -1,
+    listIds: () => [...ids], idsInRange: (lo, hi) => ids.filter((id) => id >= lo && id <= hi), residentBytes: ids.length * 16,
+  };
+}
+/** The SHIPPED LocalDatStore over a fake reader, with a reader that can be made to fail and a re-open that fails as well (a store that loses its file). */
+async function realStore(reopenFails: number): Promise<{ store: LocalDatStore; reader: FakeReader }> {
+  const reader = new FakeReader();
+  const input: RangedDatInput = {
+    directory: tinyDirectory([0xffff0001, 0x01010100, 0x01010101]), reader, eager: [0xffff0001], grouping: 'file',
+    reopen: async () => { const r = new FakeReader(); r.failures = reopenFails; return r; },
+  };
+  return { store: await LocalDatStore.open({ ranged: { cell: input } }), reader };
+}
+const ID_A = 0x01010100, ID_B = 0x01010101;
+
+describe("the store's own counters", () => {
+  it('the probe reads failed, the numeric stats and counters, and the misses by type off a store-shaped object', () => {
+    const store = { failed: false, stats: { misses: 5, failures: 0, retries: 1, evictions: 2, residentBytes: 99, unresolvedMisses: 1, ignored: 7, junk: 'x', missesByType: { 'cell:00': 3, 'portal:06': 2 } }, counters: { batches: 4, reopens: 1, readManyCalls: 3, readEntries: 9, arrivalNotices: 2, extra: 1 } };
+    const p = runProbe({ __missTrace: [], __datStream: { store } });
+    expect(p.store.failed).toBe(false);
+    expect(p.store.stats).toEqual({ misses: 5, unresolvedMisses: 1, failures: 0, retries: 1, evictions: 2, residentBytes: 99 });
+    expect(p.store.counters).toEqual({ batches: 4, readManyCalls: 3, readEntries: 9, arrivalNotices: 2, reopens: 1 });
+    expect(p.store.missesByType).toEqual({ 'cell:00': 3, 'portal:06': 2 });
+  });
+
+  it('a store with no counters (hosted) or no failed getter reads those parts as null; no store reads all null', () => {
+    const p = runProbe({ __missTrace: [], __datStream: { store: { stats: { failures: 0, misses: 1 } } } });
+    expect(p.store).toEqual({ failed: null, stats: { failures: 0, misses: 1 }, counters: null, missesByType: null });
+    expect(runProbe({ __missTrace: [] }).store).toEqual(EMPTY_STORE);
+  });
+
+  it('a throwing getter costs the counters, never the unresolved answer', () => {
+    const store = { get failed(): boolean { throw new Error('boom'); }, stats: { failures: 0 }, missedKeys: new Set([fileKey('cell', 1)]) };
+    const p = runProbe({ __missTrace: [], __datStream: { store } });
+    expect(p.unresolved.source).toBe('private-set');
+    expect(p.store).toEqual(EMPTY_STORE);
+  });
+
+  it('normalizeStore: only real booleans and finite numbers survive junk, null and truncated answers', () => {
+    expect(normalizeStore(null)).toEqual(EMPTY_STORE);
+    expect(normalizeStore({ failed: 'yes', stats: { a: 1, b: 'x', c: Number.NaN }, counters: [1], missesByType: 5 })).toEqual({ failed: null, stats: { a: 1 }, counters: null, missesByType: null });
+    expect(normalizeStore({ failed: true })).toEqual({ failed: true, stats: null, counters: null, missesByType: null });
+  });
+
+  it('storeFailed: failed true, or any counted failure; storeHealthReadable: a boolean or a failure count', () => {
+    expect(storeFailed(HEALTHY)).toBe(false);
+    expect(storeFailed(DEAD)).toBe(true);
+    expect(storeFailed({ ...HEALTHY, failed: null, stats: { failures: 2 } })).toBe(true);
+    expect(storeFailed({ ...HEALTHY, failed: true, stats: null })).toBe(true);
+    expect(storeFailed(EMPTY_STORE)).toBe(false);
+    expect(storeHealthReadable(HEALTHY)).toBe(true);
+    expect(storeHealthReadable({ ...EMPTY_STORE, failed: false })).toBe(true);
+    expect(storeHealthReadable({ ...EMPTY_STORE, stats: { failures: 0 } })).toBe(true);
+    expect(storeHealthReadable({ ...EMPTY_STORE, stats: { misses: 4 } })).toBe(false);
+    expect(storeHealthReadable(EMPTY_STORE)).toBe(false);
+  });
+
+  it('storeDelta: what a stop changed in the cumulative counters; residentBytes and unresolvedMisses are levels, not deltas', () => {
+    const a: StoreSnapshot = { failed: false, stats: { misses: 4, failures: 0, retries: 0, evictions: 1, residentBytes: 100, unresolvedMisses: 2 }, counters: { reopens: 0, batches: 3 }, missesByType: null };
+    const b: StoreSnapshot = { failed: false, stats: { misses: 9, failures: 0, retries: 1, evictions: 4, residentBytes: 50, unresolvedMisses: 0 }, counters: { reopens: 1, batches: 8 }, missesByType: null };
+    expect(storeDelta(a, b)).toEqual({ misses: 5, failures: 0, retries: 1, evictions: 3, reopens: 1, batches: 5 });
+    expect(storeDelta(null, b)).toMatchObject({ misses: 9, evictions: 4, batches: 8 });
+    expect(storeDelta(a, EMPTY_STORE)).toEqual({});
+  });
+
+  it("pins the consumer: the SHIPPED store, killed by two failed reads, reads failed=true through the probe while its unresolved set is EMPTY (the reason the unresolved rule alone passes it)", async () => {
+    const { store, reader } = await realStore(5);
+    store.db('cell').getFileData(ID_A); // a miss: queued, then recorded as unresolved
+    expect(store.unresolvedMissKeys().length).toBe(1);
+    reader.failures = 1; // the read and its re-opened retry (reopenFails) both fail
+    await store.request('cell', ID_B).catch(() => {});
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.failed).toBe(true);
+    const win = { __missTrace: [], __missUnresolved: () => store.unresolvedMissKeys(), __datStream: { store } };
+    const p = runProbe(win);
+    expect(p.unresolved.count).toBe(0); // a failed store clears what it was waiting for: the stuck rule sees a clean run
+    expect(p.store.failed).toBe(true);
+    expect(p.store.stats!.failures).toBe(1);
+    expect(p.store.counters!.reopens).toBeGreaterThanOrEqual(1);
+    const v = judge([stopRec('after', { stuck: 0, misses: 1, store: p.store })], null, OPT, true);
+    expect(v).toMatchObject({ ok: false, exit: EXIT_STUCK });
+    expect(v.failures.join()).toMatch(/after: the dat store failed \(failed=true, failures=1\)/);
+  });
+
+  it('the same shipped store, healthy after one failed read that the re-open recovered: failed=false, a retry is a note not a failure', async () => {
+    const { store, reader } = await realStore(0);
+    reader.failures = 1;
+    expect(await store.request('cell', ID_A)).toBe(true);
+    const p = runProbe({ __missTrace: [], __missUnresolved: () => store.unresolvedMissKeys(), __datStream: { store } });
+    expect(p.store.failed).toBe(false);
+    expect(p.store.counters!.reopens).toBe(1);
+    const v = judge([stopRec('a', { misses: 1, store: p.store })], null, OPT, true);
+    expect(v.ok).toBe(true);
+    expect(v.notes.join()).toMatch(/retried reads: retries=\d+, reopens=1/);
+  });
+});
+
 describe('verdict', () => {
-  const final = (unresolved: number | null): FinalRecord => ({ source: 'fn', unresolved, keys: [], keysTruncated: false, byType: {}, neverResolved: [] });
+  const final = (unresolved: number | null, store: StoreSnapshot = HEALTHY): FinalRecord => ({ source: 'fn', unresolved, keys: [], keysTruncated: false, byType: {}, neverResolved: [], store, storeDelta: {} });
 
   it('passes a route with misses that all resolved', () => {
     const v = judge([stopRec('a', { misses: 5 }), stopRec('b', { misses: 2 })], final(0), OPT, true);
@@ -291,6 +453,41 @@ describe('verdict', () => {
   it('a stuck finding outranks inconclusive', () => {
     const v = judge([stopRec('a', { stuck: 2, misses: 2 }), stopRec('b', { misses: 3, source: 'none', stuck: null })], null, OPT, true);
     expect(v.exit).toBe(EXIT_STUCK);
+  });
+
+  it('a store that failed fails the run (exit 1) even when every unresolved count reads zero; the first failing stop is named', () => {
+    const v = judge([stopRec('a', { misses: 2 }), stopRec('b', { misses: 1, store: DEAD }), stopRec('c', { misses: 1, store: DEAD })], final(0, DEAD), OPT, true);
+    expect(v).toMatchObject({ ok: false, exit: EXIT_STUCK });
+    expect(v.failures.filter((f) => /dat store failed/.test(f))).toHaveLength(1);
+    expect(v.failures.join()).toMatch(/^b: the dat store failed/);
+  });
+
+  it('a store that fails only after the last stop is caught by the end-of-route sample', () => {
+    const v = judge([stopRec('a', { misses: 2 })], final(0, DEAD), OPT, true);
+    expect(v.exit).toBe(EXIT_STUCK);
+    expect(v.failures.join()).toMatch(/end of route: the dat store failed/);
+  });
+
+  it('a counted failure with failed unread also fails; the control run (store off) is judged the same way if a store reports failure', () => {
+    const counted: StoreSnapshot = { failed: null, stats: { failures: 3 }, counters: null, missesByType: null };
+    expect(judge([stopRec('a', { store: counted })], final(0), OPT, true).exit).toBe(EXIT_STUCK);
+    expect(judge([stopRec('a', { store: DEAD })], final(0), { ...OPT, localStream: false }, false).exit).toBe(EXIT_STUCK);
+  });
+
+  it('local stream on and the store health unreadable at every sample: inconclusive, because a dead store would look clean', () => {
+    const blind = { ...EMPTY_STORE, stats: { misses: 3 } };
+    const v = judge([stopRec('a', { misses: 3, store: blind })], final(0, blind), OPT, true);
+    expect(v).toMatchObject({ ok: false, exit: EXIT_INCONCLUSIVE });
+    expect(v.failures.join()).toMatch(/neither its `failed` state nor its failure count/);
+    // one readable sample is enough; the control run does not need one
+    expect(judge([stopRec('a', { misses: 3, store: blind }), stopRec('b', { misses: 1 })], final(0, blind), OPT, true).ok).toBe(true);
+    expect(judge([stopRec('a', { store: EMPTY_STORE })], null, { ...OPT, localStream: false }, false).ok).toBe(true);
+  });
+
+  it('a stop that could not run carries no store reading and is not judged for one', () => {
+    const v = judge([stopRec('a', { misses: 1 }), stopRec('b', { error: 'the session ended', store: DEAD })], null, OPT, true);
+    expect(v.failures.filter((f) => /dat store failed/.test(f))).toEqual([]);
+    expect(v.exit).toBe(EXIT_RUN_FAILED);
   });
 
   it('zero misses everywhere passes but says it cannot tell "all hit" from "hook not wired"', () => {

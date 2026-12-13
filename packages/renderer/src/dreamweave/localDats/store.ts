@@ -27,7 +27,7 @@ import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.
 import { noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { DatName } from '@ac/dat-parser/streaming/DatSetFormat.js';
 import {
-  DEFAULT_MIN_RESIDENT_AGE_MS, DEFAULT_RESIDENT_CAP_BYTES, type DatStoreStats, type FetchPriority, type FileKey, MissScope,
+  DEFAULT_MIN_RESIDENT_AGE_MS, DEFAULT_RESIDENT_CAP_BYTES, type DatStoreStats, FetchPriority, type FileKey, MissScope,
   fileKey, splitFileKey,
 } from '../../dat/streaming/DatStore.js';
 import type { StreamingStore } from '../../dat/streaming/StreamingDats.js';
@@ -36,6 +36,8 @@ import type { LocalChainReader, LocalDatDirectory, LocalDirEntry } from './types
 
 /** Eviction trims to this fraction of the cap (hysteresis: one batch, not one file per read), as the hosted store does. */
 const EVICT_TO_FRACTION = 0.85;
+/** The share of the cap the evictable (on-demand) files may always keep, however many bytes are pinned. */
+const EVICT_FLOOR_FRACTION = 0.15;
 /** Eager entries per `readMany` call: keeps the reader's merged runs, and so the transient memory, bounded. */
 const DEFAULT_EAGER_CHUNK = 4096;
 
@@ -105,6 +107,8 @@ interface Unit {
   ids: number[];
   /** The landblock, for a bundle unit. */
   bundle: number | null;
+  /** Pinned (`pin`): never evicted, counted in `stats.pinnedBytes` and inside the cap. */
+  pinned: boolean;
 }
 
 interface Job {
@@ -112,6 +116,10 @@ interface Job {
   /** A file id, or a landblock number when `bundle`. */
   id: number;
   bundle: boolean;
+  /** FetchPriority: lower runs first; Background never shares a batch with, or starts under, a foreground batch. */
+  priority: FetchPriority;
+  /** The unit this job loads (`unitKey`): a later, more urgent request for it raises `priority`. */
+  unit: string;
   resolve(): void;
   reject(err: unknown): void;
 }
@@ -153,10 +161,10 @@ function emptySource(): DatResidentSource {
 }
 
 export class LocalDatStore implements StreamingStore {
-  readonly stats: DatStoreStats = {
+  readonly stats: DatStoreStats & { pinnedBytes: number } = {
     netObjects: 0, netBytes: 0, netReceivedBytes: 0, cacheObjects: 0, cacheBytes: 0, misses: 0, missesByType: {}, failures: 0, retries: 0, unresolvedMisses: 0,
     cacheMisses: 0, cacheReadMs: 0, cacheReadMaxMs: 0, inflateMs: 0, cacheHedges: 0, cacheHedgeWins: 0, cacheBypassReads: 0,
-    residentBytes: 0, packBytes: 0, evictableBytes: 0, evictions: 0, evictedBytes: 0, yields: 0, yieldedBytes: 0, stalls: 0,
+    residentBytes: 0, packBytes: 0, evictableBytes: 0, pinnedBytes: 0, evictions: 0, evictedBytes: 0, yields: 0, yieldedBytes: 0, stalls: 0,
   };
   readonly counters: LocalDatStoreCounters = { batches: 0, readManyCalls: 0, readEntries: 0, arrivalNotices: 0, reopens: 0 };
   /** The hosted store names its set here; a local store has no set (logs only). */
@@ -166,6 +174,12 @@ export class LocalDatStore implements StreamingStore {
   private readonly whole = new Map<DatName, DatDatabase>();
   private readonly dbs = new Map<DatName, DatDatabase>();
   private readonly lru = new Map<string, Unit>();
+  /** Unit keys that are pinned (`pin`), including ones not resident yet: they are pinned the moment they land. */
+  private readonly pinnedUnits = new Set<string>();
+  /** Queued, not yet dispatched jobs by unit, so a more urgent request can raise one's priority. */
+  private readonly queuedByUnit = new Map<string, Job>();
+  /** Foreground (not Background) batches running now: Background reads wait for them. */
+  private foregroundBatches = 0;
   private readonly residentBundles = new Set<string>();
   private readonly fileLoads = new Map<FileKey, Promise<boolean>>();
   private readonly bundleLoads = new Map<string, Promise<void>>();
@@ -222,6 +236,7 @@ export class LocalDatStore implements StreamingStore {
     this.closed = true;
     const queued = this.queue;
     this.queue = [];
+    this.queuedByUnit.clear();
     for (const j of queued) j.reject(new Error('the local game file store was closed'));
     this.releaseLock();
   }
@@ -303,7 +318,7 @@ export class LocalDatStore implements StreamingStore {
   }
 
   /** Make one file resident. Resolves true when resident, false when the dat has no such file. Rejects once the store has failed. */
-  request(dat: DatName, id: number, _priority?: FetchPriority): Promise<boolean> {
+  request(dat: DatName, id: number, priority: FetchPriority = FetchPriority.Prefetch): Promise<boolean> {
     id >>>= 0;
     if (this.isResident(dat, id)) return Promise.resolve(true);
     if (!this.exists(dat, id)) return Promise.resolve(false);
@@ -311,10 +326,13 @@ export class LocalDatStore implements StreamingStore {
     const r = this.ranged.get(dat);
     if (!r) return Promise.resolve(false);
     const key = fileKey(dat, id);
-    const inflight = this.fileLoads.get(key);
-    if (inflight) return inflight;
     const lb = r.bundleOf(id);
-    const load = lb !== null ? this.loadBundle(r, lb) : this.enqueue(dat, id, false);
+    const inflight = this.fileLoads.get(key);
+    if (inflight) {
+      this.raise(lb !== null ? unitKey(dat, 0, lb) : unitKey(dat, id, null), priority);
+      return inflight;
+    }
+    const load = lb !== null ? this.loadBundle(r, lb, priority) : this.enqueue(dat, id, false, priority);
     const p = load.then(() => r.resident.has(id)).finally(() => this.fileLoads.delete(key));
     this.fileLoads.set(key, p);
     return p;
@@ -331,13 +349,36 @@ export class LocalDatStore implements StreamingStore {
   }
 
   /** Make a landblock's bundle resident (no-op for a block without one). */
-  ensureBundle(landblock: number, _priority?: FetchPriority): Promise<void> {
+  ensureBundle(landblock: number, priority: FetchPriority = FetchPriority.Prefetch): Promise<void> {
     const r = this.bundleDat();
     if (!r) return Promise.resolve();
     const lb = landblock & 0xffff;
     if (this.isBundleResident(lb)) return Promise.resolve();
     if (this.failure || this.closed) return Promise.reject(this.failure ?? closedError());
-    return this.loadBundle(r, lb);
+    return this.loadBundle(r, lb, priority);
+  }
+
+  /**
+   * Keep these files for the session: their units are never evicted, and their bytes count inside the cap (the cap
+   * covers pinned plus evictable bytes; only the evictable ones are taken). Files not resident yet are pinned when they
+   * land. An eager file is permanent already and needs no pin. For the portal prefetch's roots (open.ts): one-shot
+   * consumers (pre-world screens, chargen, a terrain rebuild) read them synchronously long after the boot.
+   */
+  pin(keys: Iterable<FileKey>): void {
+    for (const k of keys) {
+      const { dat, id } = splitFileKey(k);
+      const r = this.ranged.get(dat);
+      if (!r) continue;
+      const lb = r.bundleOf(id >>> 0);
+      const uk = lb === null ? unitKey(dat, id >>> 0, null) : unitKey(dat, 0, lb);
+      this.pinnedUnits.add(uk);
+      const unit = this.lru.get(uk);
+      if (unit && !unit.pinned) {
+        unit.pinned = true;
+        this.stats.evictableBytes -= unit.bytes;
+        this.stats.pinnedBytes += unit.bytes;
+      }
+    }
   }
 
   /** Called with each file key that becomes resident through a read. */
@@ -414,44 +455,86 @@ export class LocalDatStore implements StreamingStore {
     };
   }
 
-  private loadBundle(r: Ranged, lb: number): Promise<void> {
+  private loadBundle(r: Ranged, lb: number, priority: FetchPriority): Promise<void> {
     const key = unitKey(r.dat, 0, lb);
     let p = this.bundleLoads.get(key);
     if (!p) {
-      p = this.enqueue(r.dat, lb, true).finally(() => this.bundleLoads.delete(key));
+      p = this.enqueue(r.dat, lb, true, priority).finally(() => this.bundleLoads.delete(key));
       this.bundleLoads.set(key, p);
+    } else {
+      this.raise(key, priority);
     }
     return p;
   }
 
+  /** A second, more urgent request for a unit still queued: the queued read takes the higher priority. */
+  private raise(unit: string, priority: FetchPriority): void {
+    const job = this.queuedByUnit.get(unit);
+    if (!job || priority >= job.priority) return;
+    job.priority = priority;
+    this.scheduleFlush(); // a Background job held behind a foreground batch may be foreground now
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushScheduled || this.queue.length === 0) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => this.flush());
+  }
+
   /** Queue one read for the batch the next microtask flushes. */
-  private enqueue(dat: DatName, id: number, bundle: boolean): Promise<void> {
+  private enqueue(dat: DatName, id: number, bundle: boolean, priority: FetchPriority): Promise<void> {
     this.jobsInFlight++;
     return new Promise<void>((resolve, reject) => {
-      this.queue.push({
-        dat, id, bundle,
+      const unit = bundle ? unitKey(dat, 0, id) : unitKey(dat, id, null);
+      const job: Job = {
+        dat, id, bundle, priority, unit,
         resolve: () => { this.jobsInFlight--; resolve(); },
         reject: (e) => { this.jobsInFlight--; reject(e); },
-      });
-      if (!this.flushScheduled) {
-        this.flushScheduled = true;
-        queueMicrotask(() => this.flush());
-      }
+      };
+      this.queue.push(job);
+      this.queuedByUnit.set(unit, job);
+      this.scheduleFlush();
     });
   }
 
+  /**
+   * Dispatch the queued reads, one `readMany` per dat. Jobs run in priority order (Critical, then Prefetch). A Background
+   * job never rides in a batch with a more urgent one and never starts while a foreground batch is running: it stays
+   * queued and goes when the foreground work has settled (`batchSettled`), so a warm-fill cannot delay a Critical read.
+   */
   private flush(): void {
     this.flushScheduled = false;
-    const jobs = this.queue;
-    this.queue = [];
-    if (jobs.length === 0) return;
+    const all = this.queue;
+    if (all.length === 0) return;
+    const foreground = all.filter((j) => j.priority < FetchPriority.Background);
+    let jobs: Job[];
+    const isForeground = foreground.length > 0;
+    if (isForeground) {
+      jobs = foreground;
+      this.queue = all.filter((j) => j.priority >= FetchPriority.Background); // held until the foreground batches settle
+    } else if (this.foregroundBatches === 0) {
+      jobs = all;
+      this.queue = [];
+    } else {
+      return; // only Background jobs, and a foreground batch is running: batchSettled flushes them
+    }
+    jobs.sort((a, b) => a.priority - b.priority); // stable: equal priorities keep their request order
     this.counters.batches++;
     const byDat = new Map<DatName, Job[]>();
     for (const j of jobs) {
+      this.queuedByUnit.delete(j.unit);
       const list = byDat.get(j.dat);
       if (list) list.push(j); else byDat.set(j.dat, [j]);
     }
-    for (const [dat, list] of byDat) void this.runBatch(this.ranged.get(dat)!, list);
+    for (const [dat, list] of byDat) {
+      if (isForeground) this.foregroundBatches++;
+      void this.runBatch(this.ranged.get(dat)!, list).finally(() => this.batchSettled(isForeground));
+    }
+  }
+
+  private batchSettled(wasForeground: boolean): void {
+    if (wasForeground) this.foregroundBatches--;
+    if (this.foregroundBatches === 0) this.scheduleFlush();
   }
 
   /** One `readMany` for every job of one dat, then install, notify and settle. */
@@ -495,12 +578,12 @@ export class LocalDatStore implements StreamingStore {
     for (const [lb, ids] of bundles) {
       const unitIds: number[] = [];
       for (const id of ids) install(id, unitIds);
-      if (unitIds.length > 0) this.addUnit(unitKey(r.dat, 0, lb), { bytes: unitIds.reduce((n, id) => n + r.resident.get(id)!.byteLength, 0), touched: now, dat: r.dat, ids: unitIds, bundle: lb });
+      if (unitIds.length > 0) this.addUnit(unitKey(r.dat, 0, lb), { bytes: unitIds.reduce((n, id) => n + r.resident.get(id)!.byteLength, 0), touched: now, dat: r.dat, ids: unitIds, bundle: lb, pinned: false });
     }
     for (const id of singles) {
       const unitIds: number[] = [];
       install(id, unitIds);
-      if (unitIds.length > 0) this.addUnit(unitKey(r.dat, id, null), { bytes: r.resident.get(id)!.byteLength, touched: now, dat: r.dat, ids: unitIds, bundle: null });
+      if (unitIds.length > 0) this.addUnit(unitKey(r.dat, id, null), { bytes: r.resident.get(id)!.byteLength, touched: now, dat: r.dat, ids: unitIds, bundle: null, pinned: false });
     }
     this.stats.cacheBytes += bytes;
     this.stats.cacheObjects += landed.length;
@@ -566,6 +649,7 @@ export class LocalDatStore implements StreamingStore {
     this.stats.unresolvedMisses = 0;
     const queued = this.queue;
     this.queue = [];
+    this.queuedByUnit.clear();
     for (const j of queued) j.reject(err);
     if (report && this.opened) {
       try { this.onFailed?.(err); } catch { /* a reporting hook never breaks the store */ }
@@ -627,14 +711,15 @@ export class LocalDatStore implements StreamingStore {
   private addUnit(key: string, unit: Unit): void {
     const old = this.lru.get(key);
     if (old) this.dropUnit(key, old);
+    unit.pinned = this.pinnedUnits.has(key);
     this.lru.set(key, unit);
-    this.stats.evictableBytes += unit.bytes;
+    if (unit.pinned) this.stats.pinnedBytes += unit.bytes; else this.stats.evictableBytes += unit.bytes;
     this.stats.residentBytes += unit.bytes;
   }
 
   private dropUnit(key: string, unit: Unit): void {
     this.lru.delete(key);
-    this.stats.evictableBytes -= unit.bytes;
+    if (unit.pinned) this.stats.pinnedBytes -= unit.bytes; else this.stats.evictableBytes -= unit.bytes;
     this.stats.residentBytes -= unit.bytes;
   }
 
@@ -652,15 +737,20 @@ export class LocalDatStore implements StreamingStore {
   }
 
   /**
-   * Over the cap: evict least-recently-used units down to EVICT_TO_FRACTION of it, oldest first, never one used within
-   * minResidentAge (the cap is soft: a burst of recent files may exceed it until they age).
+   * Over the cap (pinned plus evictable bytes): evict least-recently-used units down to EVICT_TO_FRACTION of it, oldest
+   * first, never one used within minResidentAge (the cap is soft: a burst of recent files may exceed it until they age)
+   * and never a pinned one (pinned bytes count toward the cap but are not taken). The evictable side keeps a floor of
+   * EVICT_FLOOR_FRACTION of the cap whatever is pinned: if pinned bytes ever reach the cap (a Very High walk pins level-0
+   * files), the on-demand cache still holds a working set instead of evicting every file the moment it ages.
    */
   private evictIfOverCap(): void {
-    if (this.stats.evictableBytes <= this.residentCap) return;
-    const target = this.residentCap * EVICT_TO_FRACTION;
+    const floor = this.residentCap * EVICT_FLOOR_FRACTION;
+    if (this.stats.evictableBytes + this.stats.pinnedBytes <= this.residentCap || this.stats.evictableBytes <= floor) return;
+    const target = Math.max(this.residentCap * EVICT_TO_FRACTION - this.stats.pinnedBytes, floor); // of the evictable bytes
     const cutoff = this.now() - this.minResidentAge;
     let evicted = 0;
     for (const [key, unit] of this.lru) {
+      if (unit.pinned) continue;
       if (this.stats.evictableBytes <= target || unit.touched > cutoff) break;
       this.dropUnit(key, unit);
       const r = this.ranged.get(unit.dat)!;

@@ -26,6 +26,9 @@ import { acFrameMatrix } from '../packages/world-geom/src/acFrame.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { createLandblockSceneryBuilder } from '../packages/renderer/src/world/LandblockScenery.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
+import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -124,13 +127,11 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
   it('the fixture has three real SetOmega Setups, each with a spin about the vertical axis (so a layer that never spins cannot pass)', () => {
     expect(golden.omegaModels.map((m) => m.setupId >>> 0)).toEqual([0x020005ac, 0x02000494, 0x020004b0]);
     for (const m of golden.omegaModels) {
-      expect(m.quats.length).toBe(golden.omegaSteps + 1);
       expect(Math.abs(m.omega.z)).toBeGreaterThan(0.005);
-      expect(m.quats[golden.omegaSteps][1], `0x${m.setupId.toString(16)} turned about three's Y axis`).not.toBe(0);
     }
   });
 
-  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), about the same axis three turns, and equals the decompiled Frame::grotate arithmetic', () => {
+  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), at the same speed and sense as the fixed three.js spin (#491), and equals the decompiled Frame::grotate arithmetic', () => {
     const lib = a.lib!, dyn = a.world!.dyn!;
     const origin = { x: 50.5, y: 80.75, z: 3.25 };
     const q0 = [0.1, -0.2, 0.3, 0]; q0[3] = Math.sqrt(1 - 0.01 - 0.04 - 0.09);
@@ -146,6 +147,8 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       const sa = new StaticAnimations(dyn, load);
       expect(sa.tryAdd(0, m.setupId, m.animId, rec, entry)).toBe(true);
       const h = sa.handleAt(0);
+      const tp = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as never);
+      const anchor = new THREE.Group(); tagStaticDefaultAnimation(anchor, m.setupId, m.animId);
       const local = new StaticDefaultAnimation(anim);
       const got = new Float64Array(16);
       sa.update(0);
@@ -162,16 +165,15 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
         const want = new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().fromArray(acFrameMatrix(origin, { x: q[0], y: q[1], z: q[2], w: q[3] })), new THREE.Matrix4().fromArray(part)).elements;
         expect(dyn.partWorldInto(h, 0, got)).toBe(true);
         for (let c = 0; c < 16; c++) expect(Math.abs(got[c] - want[c]), `${tag} step ${j} (${n} spins) element ${c}`).toBeLessThan(1e-9);
-        // (2) CHARACTERIZATION of three's CURRENT spin, kept so the difference is a measured fact and not a claim; delete this block (and the omega
-        // part of the golden) when three's static spin is fixed to retail's (its own PR). Three's recorded spin after n steps (a Y-up quaternion) is
-        // the same axis and angle as the AC spin written (x, z, y, w) - the CONJUGATE of what the AC -> Y-up map (-x, -z, -y, w) makes of it.
-        // Assertion (1) above is the real pin.
-        let sq = [0, 0, 0, 1]; for (let i = 0; i < n; i++) sq = grotate(sq, m.omega);
-        const t = m.quats[n];
-        expect(t[0], `${tag} three x after ${n} spins`).toBeCloseTo(sq[0], 9);
-        expect(t[1], `${tag} three y after ${n} spins`).toBeCloseTo(sq[2], 9);
-        expect(t[2], `${tag} three z after ${n} spins`).toBeCloseTo(sq[1], 9);
-        expect(t[3], `${tag} three w after ${n} spins`).toBeCloseTo(sq[3], 9);
+        // (2) three's spin (PhysicsScriptPlayer on a tagged looping-static anchor, #491), driven through the same SetOmega hook, matches: after n steps
+        // three's anchor quaternion in front of the entry's scene quaternion is the same rotation as acgl2's (one spin per step, same angle, same sense).
+        // The hook fires in step 1 and spins from step 2 in retail; three's player spins in the update that follows the hook, so n updates after it.
+        if (j === 1) { tp.executeHook({ hookType: AnimationHookType.SetOmega, direction: 0, axis: m.omega } as unknown as AnimationHook, anchor); }
+        else tp.update(1 / 30 + 1e-6); // one quantum: exactly one step
+        const tq = anchor.quaternion.clone().multiply(new THREE.Quaternion(-q0[0], -q0[2], -q0[1], q0[3]));
+        const aq = new THREE.Quaternion(-q[0], -q[2], -q[1], q[3]);
+        const sign = Math.sign(tq.x * aq.x + tq.y * aq.y + tq.z * aq.z + tq.w * aq.w) || 1;
+        expect(Math.abs(tq.x - sign * aq.x) + Math.abs(tq.y - sign * aq.y) + Math.abs(tq.z - sign * aq.z) + Math.abs(tq.w - sign * aq.w), `${tag} three vs acgl2 spin after ${n} steps`).toBeLessThan(1e-9);
       }
       sa.removeSlot(0);
     }

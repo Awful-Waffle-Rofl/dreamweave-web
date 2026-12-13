@@ -152,7 +152,7 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
-import { localStreamApplies } from './dreamweave/localDats/config.js';
+import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { acgl2Requested } from './dreamweave/acgl2/switch.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -169,8 +169,8 @@ import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
-import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
-import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
+import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -1887,13 +1887,19 @@ async function main() {
     preworldReporter?.bootStage('patch_download');
   }
   // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
-  // cell and highres files are read from disk on demand instead of whole. Everything below sees an ordinary streaming set.
+  // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
+  const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
+  // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
+  const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);
   if (!streamed && localStreamApplies({
-    search: window.location.search, flags: { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD },
+    search: window.location.search, flags: localStreamFlags,
     hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
     acgl2Enabled: acgl2Requested(window.location.search),
-  })) {
+  }, localStreamPhase)) {
     streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
+      phase: localStreamPhase,
+      wantsHighRes: () => wantsHighRes,
+      preloadTextureIds: () => GameUI.preloadTextureIds(),
       readWhole: (role) => loadEraDat(eraDatPlan.sources[role], role === 'local' ? 'language.dat' : `${role}.dat`),
       onPortal: (db) => { try { if (!datSplashBuilt && patchPlan.splash) initDatSplash(new TextureManager(db), db); } catch { /* the boot's own splash step below retries */ } },
       onFailed: (err) => {
@@ -22622,8 +22628,9 @@ async function main() {
           heritage = playerState.heritage;
         } else {
           const o = serverObjectManager?.getObject(guid);
-          // Hidden, NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its
-          // own, so this is the gate (as the nametags' nametagPos and the quest markers do).
+          // NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its own, so
+          // this is the gate (as the nametags' nametagPos and the quest markers do). A Hidden-only creature is drawn
+          // (retail: CPhysicsObj::set_hidden @ 00514c60), so it gets its row and numbers.
           if (!o?.mesh?.visible) return false;
           o.mesh.getWorldPosition(combatTmp);
           physicsHeight = o.collisionHeight;
@@ -24394,7 +24401,7 @@ async function main() {
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
     dwSlowPrompt = createSlowPromptDriver({
-      armed: !loadTierMeta(tierStorage).slowPromptShown && gfx.get().chosen !== 'classic' && !dwSoftwareGpu,
+      armed: slowPromptArmed({ shown: loadTierMeta(tierStorage).slowPromptShown, chosen: gfx.get().chosen, softwareGpu: dwSoftwareGpu, tipsOverride: tipsUrlOverrideActive() }),
       forced: forcedPrompt,
       sample: () => ({
         windowMedianMs: sceneManager.dynamicResolution?.lastWindowMedianMs ?? null,
