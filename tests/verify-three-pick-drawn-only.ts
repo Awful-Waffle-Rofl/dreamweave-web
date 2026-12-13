@@ -18,6 +18,7 @@ import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { intersectDrawn } from '../packages/renderer/src/world/DrawnPick.js';
+import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { findsSelf, occluderIsNearer, selfHitUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
 import { isOffscreenSuppressed } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
@@ -212,6 +213,27 @@ describe('ServerObjectManager.pickAtScreenPos - only drawn meshes are found', ()
     som.setPhysicsState(OBJ, 0, 2);
     root.updateMatrixWorld(true);
     bothPaths(() => expect(som.pickAtScreenPos(atX(0))?.obj.guid).toBe(SWORD));
+  });
+
+  it('a part faded to full translucency by the real writer (setPartTranslucency 1) is not pickable, as retail: draw_state bit 1 skips CPhysicsPart::Draw @ 0050d7a0', () => {
+    // a setup-shaped root: `part_0` holds a drawn mesh on the ray and a hidden base mesh DegradeLod swapped out
+    const root = new THREE.Group();
+    const part = new THREE.Group(); part.name = 'part_0';
+    const drawnMesh = boxAt(1, 0); const baseMesh = boxAt(1, 3); baseMesh.visible = false;
+    part.add(drawnMesh, baseMesh); root.add(part);
+    const behind = new THREE.Group(); behind.add(boxAt(1, -5));
+    const som = somWith([root, behind]);
+    bothPaths(() => expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(OBJ));
+    setPartTranslucency(part, 1);
+    expect(drawnMesh.visible).toBe(false); // the writer, not the test, hid it
+    bothPaths(() => expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(OBJ + 1)); // the ray goes through to the object behind
+    setPartTranslucency(part, 0.5); // partly translucent is still drawn: pickable
+    expect(drawnMesh.visible).toBe(true);
+    expect(baseMesh.visible).toBe(false); // a mesh hidden by someone else stays hidden, so it is still not hit
+    bothPaths(() => { const f = som.pickAtScreenPos(rayDown()); expect(f?.obj.guid).toBe(OBJ); expect(f!.distance).toBeCloseTo(19.5); });
+    setPartTranslucency(part, 1);
+    setPartTranslucency(part, 0); // back to opaque: found again
+    bothPaths(() => expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(OBJ));
   });
 
   it('a UI-hidden object is still no find', () => {

@@ -28,7 +28,7 @@
  * pass never computes one where three would not have); nodes under a raycast that stops propagation stay in the
  * list (more candidates, never fewer). `visible` is read live, so a flip needs no rebuild.
  *
- * A root whose tree churns (dirty on CHURN_STREAK calls with no CHURN_CLEAN_RESET clean calls in a row between them) goes to the stock raycast for CHURN_COOLDOWN
+ * A root whose tree churns (dirty on CHURN_STREAK calls with no CHURN_CLEAN_RESET clean calls in a row between them) goes straight to the drawn-only raycast (intersectDrawn) for CHURN_COOLDOWN
  * calls instead of being rebuilt every call. Limit: a `children` array edited in place (not through add / remove /
  * attach / clear) fires no event, so the list would not follow it; no server-object tree is edited that way.
  *
@@ -70,8 +70,8 @@ interface RootEntry {
 
 /**
  * A root found dirty on this many consecutive calls is churning (children added or removed every frame): building
- * its list each call costs about 1.8x the stock raycast of it (review of 6366d48), so for CHURN_COOLDOWN calls the
- * root is handed to three's stock raycast unfiltered (the stock result, at the stock cost), then tried again.
+ * its list each call costs about 1.8x the raycast of it (review of 6366d48, measured against three's own), so for CHURN_COOLDOWN calls the
+ * root is handed to the drawn-only raycast unfiltered (the same result, without the filter), then tried again.
  */
 export const CHURN_STREAK = 3;
 export const CHURN_COOLDOWN = 60;
@@ -197,7 +197,7 @@ function nodeMayHit(o: THREE.Object3D, raycaster: THREE.Raycaster): boolean {
 }
 
 /**
- * True when `raycaster.intersectObject(root, true)` may return a hit; false only when it surely returns none.
+ * True when `intersectDrawn(raycaster, root)` may return a hit; false only when it surely returns none.
  * pickAtScreenPos skips the root on false (and the pre-filter on).
  */
 export function rootMayBeHit(root: THREE.Object3D, raycaster: THREE.Raycaster): boolean {
