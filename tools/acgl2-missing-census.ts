@@ -2,7 +2,7 @@
  * M6 step 10, the missing-content census: what the three.js frame shows that the three-off frame (`?acgl2threeoff=1`) does not, by category, each marked
  * drawn by acgl2 / absent by ruling (docs/acgl2-dropped-enhanced.md) / absent, unexpected. The join and the page tasks live in tools/lib/acgl2-missing-census-lib.ts.
  * Needs a debug build (acgl2 is installed only there), so run it through the live wrapper, which serves this worktree with Vite. One run is one scene at one tier;
- * the five arms (three, acgl2, threeoff, acgl2-knobs, threeoff-knobs) run in ONE page on one frozen game state, so the object set cannot differ between them:
+ * the six arms (three, acgl2, threeoff, acgl2-knobs, threeoff-knobs, threeoff-last) run in ONE page on one frozen game state, so the object set cannot differ between them:
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-missing-census.ts --scenario eastham-square --preset classic --label missing-eastham-classic [--runs-dir runs-acgl2] [--frames 2] [--warm 30]
  *
@@ -20,14 +20,12 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { censusTaskJs, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
-import { MISSING_ARMS, buildSceneReport, formatSceneReport, inventoryJs, knobsJs, scenarioAtPreset, type Inventory, type MissingArmData, type SceneReport } from './lib/acgl2-missing-census-lib.ts';
+import { MISSING_ARMS, formatSceneReport, inventoryJs, knobsJs, reportOfRun, scenarioAtPreset, type Inventory, type MissingArmData, type SavedRun } from './lib/acgl2-missing-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 }
-
-interface SavedRun { scenario: string; preset: string; at: string; frames: number; warm: number; arms: MissingArmData[]; report: SceneReport }
 
 async function main(): Promise<number> {
   const scenarioName = arg('scenario', 'eastham-square');
@@ -73,12 +71,10 @@ async function main(): Promise<number> {
         await page.evaluate(knobsJs('restore')).catch(() => undefined);
         await page.evaluate("window.acDebug && window.acDebug.setAcgl2 && window.acDebug.setAcgl2(false)").catch(() => undefined);
       }
-      const byName: Record<string, MissingArmData> = {};
-      for (const a of armData) byName[a.arm] = a;
-      const report = buildSceneReport(scenarioName, scenario.preset, byName);
+      const saved: SavedRun = { scenario: scenarioName, preset: scenario.preset, timeOfDay: typeof scenario.pins.timeOfDay === 'number' ? scenario.pins.timeOfDay : null, at: new Date().toISOString(), frames, warm, arms: armData };
+      const report = reportOfRun(saved);
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
-      const saved: SavedRun = { scenario: scenarioName, preset: scenario.preset, at: new Date().toISOString(), frames, warm, arms: armData, report };
       writeFileSync(join(dir, 'missing-census.json'), JSON.stringify(saved) + '\n');
       console.log(formatSceneReport(report));
       log(`[missing-census] wrote ${join(dir, 'missing-census.json')}`);

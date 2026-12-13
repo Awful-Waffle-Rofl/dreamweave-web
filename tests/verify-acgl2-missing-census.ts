@@ -3,10 +3,11 @@
  * report relies on. Fakes only, no browser. Positive control: an item that three draws and the three-off frame does not must come out absent, and an item the
  * three-off frame does draw must come out drawn (a join that marks everything one way fails one of the two).
  */
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { CensusRow } from '../tools/lib/acgl2-three-census-lib.ts';
 import {
-  MISSING_ARMS, buildSceneReport, describeItem, examplesOf, formatSceneReport, inventoryJs, itemOfRow, knobsJs, objectItems, rulingOf, scenarioAtPreset, summarizeScene, threeItems,
+  MISSING_ARMS, acgl2Evidence, buildSceneReport, expandRun, reportOfRun, trimRun, type SavedRun, type SceneReport, describeItem, examplesOf, formatSceneReport, inventoryJs, itemOfRow, knobsJs, objectItems, rulingOf, scenarioAtPreset, summarizeScene, threeItems,
   type Inventory, type MissingArmData, type ObjectInv,
 } from '../tools/lib/acgl2-missing-census-lib.ts';
 
@@ -26,7 +27,7 @@ function inv(objects: ObjectInv[], p: Partial<Inventory> = {}): Inventory {
   return {
     objects, objectsTotal: objects.length, player: { present: true, drawn: true, visible: true }, scene: [], special: {},
     feed: { tracked: objects.length, held: objects.length, drawn: objects.length, refused: 0, copies: 0, copiesRefused: 0, faults: 0, declined: {} },
-    acgl2: { stats: { draws: 50, partsDrawn: 40 }, knobs: { sky: false, skyClouds: false, shadow: false, particles: true, threeOff: false }, worldStats: null, instanceKeys: [], worldKeys: [] }, gfx: null, ...p,
+    acgl2: { stats: { draws: 50, partsDrawn: 40 }, worldParticles: 5, knobs: { sky: false, skyClouds: false, shadow: false, particles: true, threeOff: false }, worldStats: null, instanceKeys: [], worldKeys: [] }, gfx: null, ...p,
   };
 }
 
@@ -53,6 +54,7 @@ function scene(over: { threeoffObjects?: ObjectInv[]; residue?: CensusRow[]; pro
   a['threeoff'] = arm('threeoff', [], inv(objsOff), { probeSeen: over.probeSeen ?? true });
   a['acgl2-knobs'] = arm('acgl2-knobs', [], inv(objsOff), {}, { sky: true, shadow: true });
   a['threeoff-knobs'] = arm('threeoff-knobs', [], inv(objsOff), {}, { sky: true, shadow: true });
+  a['threeoff-last'] = arm('threeoff-last', [], inv(objsOff));
   return a;
 }
 
@@ -154,16 +156,16 @@ describe('buildSceneReport', () => {
     const r = buildSceneReport('s', 'high', a);
     expect(r.verdicts['statics'][0].status).toBe('absent-unexpected');
   });
-  it('shadows: a forced-on knob is not evidence; a shadow count the world itself reports is', () => {
+  it('shadows are not measurable without a counter (not-verified, never drawn), and drawn when the world reports a shadow count', () => {
     const r = buildSceneReport('s', 'high', scene({ residue: [] }));
     const sh = r.verdicts['shadows'][0];
-    expect(sh.status).toBe('absent-unexpected');
-    expect(sh.statusKnobs).toBe('absent-unexpected');
-    expect(sh.reasonKnobs).toContain('knobs.shadow is true');
+    expect(sh.status).toBe('not-verified');
+    expect(sh.statusKnobs).toBe('not-verified');
+    expect(sh.reason).toContain('unmeasurable by this tool');
     const a = scene({ residue: [] });
     a['threeoff-knobs'].inventory!.acgl2!.worldStats = { partsDrawn: 40, shadowCasters: 12 };
     const r2 = buildSceneReport('s', 'high', a);
-    expect(r2.verdicts['shadows'][0].status).toBe('absent-unexpected');
+    expect(r2.verdicts['shadows'][0].status).toBe('not-verified');
     expect(r2.verdicts['shadows'][0].statusKnobs).toBe('drawn');
     expect(r2.verdicts['shadows'][0].reasonKnobs).toContain('shadowCasters 12');
   });
@@ -234,8 +236,9 @@ describe('landblock names and the sky gradient', () => {
     const g = r.verdicts['sky'].find((v) => v.key === 'sky-gradient')!;
     expect(g.status).toBe('absent-unexpected');
     expect(g.reason).toContain('knobs.sky');
-    // The takeover residue arm drew no gradient (acgl2 took it) and the knobs-on three-off arm has knobs.sky on: drawn.
-    expect(g.statusKnobs).toBe('drawn');
+    // The takeover residue arm drew no gradient, but a knob the tool forced on is not evidence and no gradient counter exists: not verified, never drawn.
+    expect(g.statusKnobs).toBe('not-verified');
+    expect(g.reasonKnobs).toContain('no acgl2 sky-gradient counter');
   });
   it('other sky items are drawn when acgl2 reports draws and three drops them with acgl2 on', () => {
     const SKYOBJ = row({ rootName: 'sky_objects', chain: ['sky_objects'] });
@@ -253,13 +256,89 @@ describe('landblock names and the sky gradient', () => {
     expect(text).toContain('quest-marker-warmup x1');
     expect(text).not.toContain('landblock_# x1');
   });
-  it('cautions when three draws cells but the acgl2 world reports cellsWalked 0', () => {
-    const CELL = row({ rootName: 'envcell_#', chain: ['envcell_#'] });
+  it('cautions whenever statics are drawn on the aggregate while blocksDrawn + cellsWalked is 0 (dungeon-1)', () => {
     const a = scene();
-    a['three'] = arm('three', [CELL], inv([]));
-    a['threeoff'].inventory!.acgl2!.worldStats = { cellsWalked: 0, partsDrawn: 40 };
-    expect(buildSceneReport('s', 'high', a).notes.join('\n')).toContain('cellsWalked 0');
-    a['threeoff'].inventory!.acgl2!.worldStats = { cellsWalked: 12, partsDrawn: 40 };
-    expect(buildSceneReport('s', 'high', a).notes.join('\n')).not.toContain('cellsWalked 0');
+    a['threeoff'].inventory!.acgl2!.worldStats = { cellsWalked: 0, blocksDrawn: 0, partsDrawn: 40 };
+    const r = buildSceneReport('s', 'high', a);
+    expect(r.verdicts['statics'][0].status).toBe('drawn');
+    expect(r.notes.join('\n')).toContain('blocksDrawn + cellsWalked = 0');
+    a['threeoff'].inventory!.acgl2!.worldStats = { cellsWalked: 12, blocksDrawn: 0, partsDrawn: 40 };
+    expect(buildSceneReport('s', 'high', a).notes.join('\n')).not.toContain('blocksDrawn + cellsWalked = 0');
+  });
+});
+
+describe('evidence that is not hollow', () => {
+  it('water has no acgl2 counter: terrain draws do not make water drawn', () => {
+    const WATER = row({ rootName: 'water_#', chain: ['water_#'], name: 'water' });
+    const a = scene({ residue: [] });
+    a['three'] = arm('three', [WATER, STATIC], inv([]));
+    const r = buildSceneReport('s', 'high', a);
+    expect(r.verdicts['water'][0]).toMatchObject({ status: 'not-verified' });
+    expect(r.verdicts['water'][0].reason).toContain('no acgl2 water counter');
+    expect(r.verdicts['statics'][0].status).toBe('drawn');
+    expect(acgl2Evidence({ category: 'water', key: 'k' }, a['threeoff']).state).toBe('unknown');
+  });
+  it('particles need acgl2.worldParticles() above 0: 0 is absent-unexpected, a missing accessor is not-verified, 5 is drawn', () => {
+    const PART = row({ rootName: 'particles_#', chain: ['particles_#'], name: 'particle_gfx0' });
+    const mk = (wp: number | null): SceneReport => {
+      const a = scene({ residue: [] });
+      a['three'] = arm('three', [PART], inv([]));
+      a['threeoff'].inventory!.acgl2!.worldParticles = wp;
+      return buildSceneReport('s', 'high', a);
+    };
+    expect(mk(0).verdicts['particles'][0]).toMatchObject({ status: 'absent-unexpected' });
+    expect(mk(0).verdicts['particles'][0].reason).toContain('worldParticles() is 0');
+    expect(mk(null).verdicts['particles'][0].status).toBe('not-verified');
+    expect(mk(5).verdicts['particles'][0].status).toBe('drawn');
+  });
+  it('a category with no three item prints not exercised, in the table and the bullets', () => {
+    const md = formatSceneReport(buildSceneReport('s', 'high', scene()));
+    expect(md).toContain('| water | 0 (not exercised) |');
+    expect(md).toContain('- water: not exercised');
+  });
+  it('the night indicator follows the pinned time of day and the star layer', () => {
+    const a = scene();
+    a['three'].inventory!.special = { Points: { count: 1, visible: 1, examples: [] } };
+    const noon = buildSceneReport('s', 'high', a, 0, 0.5), night = buildSceneReport('s', 'high', a, 0, 0.02);
+    expect(noon.night.label).toBe('day');
+    expect(night.night).toMatchObject({ label: 'night', starsVisible: 1 });
+    expect(formatSceneReport(noon)).toContain('night sky layers are not exercised');
+    expect(formatSceneReport(night)).not.toContain('night sky layers are not exercised');
+    expect(buildSceneReport('s', 'high', a).night.label).toBe('unknown');
+  });
+  it('controls fail when objectsTotal differs across arms, and when the repeated three-off arm draws another set', () => {
+    const a = scene();
+    a['acgl2-knobs'].inventory!.objectsTotal += 1;
+    expect(buildSceneReport('s', 'high', a).controls.failures.join(' ')).toContain('objectsTotal differs across arms');
+    const b = scene();
+    b['threeoff-last'].inventory!.objects[0] = { ...b['threeoff-last'].inventory!.objects[0], drawn: false };
+    expect(buildSceneReport('s', 'high', b).controls.failures.join(' ')).toContain('threeoff-last');
+    expect(buildSceneReport('s', 'high', scene()).controls.ok).toBe(true);
+  });
+});
+
+describe('the committed trimmed runs', () => {
+  const rows = [STATIC, STATIC, SKYDOME, row({ rootName: 'player_+Some Name', chain: ['part', 'player_+Some Name'], player: true, name: 'player_+Some Name' }), OBJ(7)];
+  const run = (): SavedRun => ({ scenario: 's', preset: 'high', timeOfDay: 0.5, arms: Object.values(scene()).map((a) => ({ ...a, census: { ...a.census, rows: a.arm === 'three' ? rows : a.census.rows } })) });
+  it('trimming folds identical rows and redacts the player name, and the report is unchanged by a trim and expand round trip', () => {
+    const t = trimRun(run());
+    const three = t.arms.find((a) => a.arm === 'three')!;
+    expect(three.census.rows.length).toBe(4);
+    expect(JSON.stringify(t)).not.toContain('Some Name');
+    expect(JSON.stringify(expandRun(t).arms.find((a) => a.arm === 'three')!.census.rows.length)).toBe('5');
+    expect(formatSceneReport(reportOfRun(t))).toBe(formatSceneReport(reportOfRun(run())));
+  });
+  it('the tables of docs/acgl2-missing-census.md are the output of the committed runs under the current rules', () => {
+    const dataDir = new URL('../docs/acgl2-missing-census-data/', import.meta.url);
+    const doc = readFileSync(new URL('../docs/acgl2-missing-census.md', import.meta.url), 'utf8');
+    const files = readdirSync(dataDir).filter((f) => f.endsWith('.json'));
+    expect(files.length).toBe(6);
+    for (const f of files) {
+      const saved = JSON.parse(readFileSync(new URL(f, dataDir), 'utf8')) as SavedRun;
+      const r = reportOfRun(saved);
+      expect(r.controls.ok, `${f}: ${r.controls.failures.join('; ')}`).toBe(true);
+      expect(doc, f).toContain(formatSceneReport(r));
+    }
+    expect(doc).not.toMatch(/\/home\/|\\Users\\/);
   });
 });

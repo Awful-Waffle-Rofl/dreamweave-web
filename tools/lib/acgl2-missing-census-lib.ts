@@ -7,21 +7,24 @@
  * with the feed's own verdicts, acgl2's stats and knobs) and the pure half that joins them. The pure half takes saved arm data only, so a saved
  * missing-census.json can be re-reported without a browser, and the tests drive it with fakes.
  *
- * Arms (one page, one frozen game state, so the object set cannot differ between them):
+ * Arms (one page and one game state: clock, Math.random and camera are held within each arm, but the arms run back to back, so the server's own state can still
+ * move between them; the controls check that by the object count and by a repeated three-off arm):
  *   three          acgl2 off: what three.js draws, the reference.
  *   acgl2          acgl2 on, three still in the frame: the draws three keeps (the residue, the part acgl2 declines).
  *   threeoff       acgl2 on with `knobs.threeOff` (the same switch `?acgl2threeoff=1` sets), the page's other knobs as shipped: what the owner sees.
- *   acgl2-knobs / threeoff-knobs  the same two with the default-off takeover knobs forced on (sky, sky layers, shadow): separates "absent because a knob
- *                  is off by default" from "nothing draws it".
+ *   acgl2-knobs / threeoff-knobs  the same two with the default-off takeover knobs forced on (sky, sky layers, shadow). A knob the TOOL forced on is never
+ *                  evidence that acgl2 draws something; this variant only shows what an item does when the page's own default is changed.
+ *   threeoff-last  the threeoff arm again, last: its drawn set must equal the first threeoff's, or arm order (warm-up) biased the result.
  *
- * Status of a three-side item: `drawn` (acgl2 draws it in the three-off frame), `absent-by-ruling` (an Enhanced feature dropped on purpose,
- * docs/acgl2-dropped-enhanced.md) or `absent-unexpected` (the next work item). The default is the strict one: an item with no evidence it is drawn is unexpected.
+ * Status of a three-side item: `drawn` (the feed or a counter says acgl2 draws it in the three-off frame), `absent-by-ruling` (an Enhanced feature dropped on
+ * purpose, docs/acgl2-dropped-enhanced.md), `absent-unexpected` (measured: acgl2 declines it or reports none) or `not-verified` (three stops drawing it, but this
+ * tool has no counter that says acgl2 draws it: never counted as drawn). A category with no three item in a scene is `not exercised`, which is not clean.
  */
 import { ownerOf, type CensusRow, type CensusFrameResult } from './acgl2-three-census-lib.ts';
 
 export const CATEGORIES = ['statics', 'server-objects', 'particles', 'sky', 'water', 'markers', 'nameplates', 'shadows', 'other'] as const;
 export type Category = (typeof CATEGORIES)[number];
-export type Status = 'drawn' | 'absent-by-ruling' | 'absent-unexpected';
+export type Status = 'drawn' | 'absent-by-ruling' | 'absent-unexpected' | 'not-verified';
 
 export const CATEGORY_TITLES: Readonly<Record<Category, string>> = {
   statics: 'statics and landblock objects (terrain, cells, buildings, scenery)',
@@ -43,6 +46,7 @@ export const MISSING_ARMS: readonly MissingArmSpec[] = [
   { name: 'threeoff', on: true, threeOff: true, takeover: false },
   { name: 'acgl2-knobs', on: true, threeOff: false, takeover: true },
   { name: 'threeoff-knobs', on: true, threeOff: true, takeover: true },
+  { name: 'threeoff-last', on: true, threeOff: true, takeover: false },
 ];
 
 // ---- scenario at a tier ----------------------------------------------------------------------------------------------------------
@@ -104,7 +108,7 @@ export interface Inventory {
   special: Record<string, { count: number; visible: number; examples: string[] }>;
   feed: { tracked: number; held: number; drawn: number; refused: number; copies: number; copiesRefused: number; faults: number; declined: Record<string, number> } | null;
   /** acgl2's own report after the frames: stats, knobs (primitives), the world's stats object when the debug instance has one, and the instance's key names. */
-  acgl2: { stats: Record<string, number> | null; knobs: Record<string, unknown> | null; worldStats: unknown; instanceKeys: string[]; worldKeys: string[] } | null;
+  acgl2: { stats: Record<string, number> | null; /** The adopted world emitters acgl2 reports (`acgl2.worldParticles()`); null where the page has no such accessor. */ worldParticles: number | null; knobs: Record<string, unknown> | null; worldStats: unknown; instanceKeys: string[]; worldKeys: string[] } | null;
   /** __ac.gfxDebug.info(), cut down to JSON-safe primitives. */
   gfx: unknown;
 }
@@ -186,7 +190,9 @@ export function inventoryJs(c: PageConsts, maxObjects = 800): string {
       let inst = null, wk = [], ws = null, ik = [];
       try { inst = typeof h.debugInstance === 'function' ? h.debugInstance() : null; } catch (e) { inst = null; }
       if (inst) { ik = Object.keys(inst).slice(0, 60); if (inst.world) { wk = Object.keys(inst.world).slice(0, 60); ws = safe(inst.world.stats, 3); } }
-      out.acgl2 = { stats: h.stats ? JSON.parse(JSON.stringify(h.stats)) : null, knobs: safe(h.knobs, 2), worldStats: ws, instanceKeys: ik, worldKeys: wk };
+      let wp = null;
+      try { const f = typeof h.worldParticles === 'function' ? h.worldParticles : (window.acDebug && typeof window.acDebug.worldParticles === 'function' ? window.acDebug.worldParticles : null); wp = f ? Number(f()) : null; if (wp !== null && !Number.isFinite(wp)) wp = null; } catch (e) { wp = null; }
+      out.acgl2 = { stats: h.stats ? JSON.parse(JSON.stringify(h.stats)) : null, worldParticles: wp, knobs: safe(h.knobs, 2), worldStats: ws, instanceKeys: ik, worldKeys: wk };
     }
     try { const gd = ac.gfxDebug; out.gfx = gd && typeof gd.info === 'function' ? safe(gd.info(), 4) : null; } catch (e) { out.gfx = null; }
   } finally {
@@ -325,30 +331,40 @@ export function objectItems(rows: readonly CensusRow[], frame: number, three: In
   return items;
 }
 
+/** What an arm's own counters say about an item's category: `yes` (a counter says acgl2 draws it), `no` (measured: it does not) or `unknown` (this tool has no counter). */
+export interface Evidence { state: 'yes' | 'no' | 'unknown'; why: string }
+
 /**
- * A coarse positive signal that acgl2 draws an item's category in an arm: acgl2's own stats above zero, plus the knob where one gates the item. The sky gradient
- * needs `knobs.sky` (without it nothing draws the gradient under threeOff: there is no three pre-pass left to do it); the other sky items (the sky objects, the
- * horizon ring) are acgl2's under threeOff whatever the knob. Not a pixel read: the pixel proof is `acgl2-ab-uncapped --frames`.
+ * A positive signal that acgl2 draws an item, from counters the page itself reports. A knob the tool forced on is never evidence.
+ *   statics: acgl2 `draws` and `partsDrawn` above zero (an aggregate; the report cautions when blocksDrawn and cellsWalked are both 0).
+ *   particles: `acgl2.worldParticles()` (adopted emitters) above zero; no accessor = unknown.
+ *   water: no acgl2 water counter exists (the water in gfxDebug.info() is three's Enhanced patch, not an acgl2 draw): unknown.
+ *   sky gradient: `no` while the page's `knobs.sky` is off; once on there is no acgl2 gradient counter: unknown. Other sky items: `draws` above zero (aggregate).
+ *   shadows: a shadow count in the debug world stats above zero; none exists: unknown (the pixel proof is the check).
  */
-export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: MissingArmData | undefined): { ok: boolean; why: string } {
+export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: MissingArmData | undefined): Evidence {
   const inv = arm?.inventory?.acgl2 ?? null;
   const st = inv?.stats ?? arm?.census.stats ?? null;
   const knobs = (inv?.knobs ?? {}) as Record<string, unknown>;
-  if (!arm || !st) return { ok: false, why: 'no acgl2 stats from this arm' };
+  if (!arm || !st) return { state: 'unknown', why: 'no acgl2 stats from this arm' };
   const draws = Number(st['draws'] ?? 0), parts = Number(st['partsDrawn'] ?? 0);
   switch (item.category) {
-    case 'statics': case 'water': return draws > 0 && parts > 0 ? { ok: true, why: `acgl2 stats draws ${draws}, partsDrawn ${parts}` } : { ok: false, why: `acgl2 stats draws ${draws}, partsDrawn ${parts}` };
+    case 'statics': return draws > 0 && parts > 0 ? { state: 'yes', why: `acgl2 stats draws ${draws}, partsDrawn ${parts} (aggregate)` } : { state: 'no', why: `acgl2 stats draws ${draws}, partsDrawn ${parts}` };
+    case 'water': return { state: 'unknown', why: 'there is no acgl2 water counter (the water in gfxDebug.info() is three\'s Enhanced patch, not an acgl2 draw)' };
+    case 'particles': {
+      const wp = inv?.worldParticles ?? null;
+      if (wp === null) return { state: 'unknown', why: 'the page reports no acgl2.worldParticles()' };
+      return wp > 0 ? { state: 'yes', why: `acgl2.worldParticles() ${wp} emitters adopted` } : { state: 'no', why: 'acgl2.worldParticles() is 0: no emitter is adopted' };
+    }
     case 'sky':
-      if (item.key === 'sky-gradient') return knobs['sky'] === true && draws > 0 ? { ok: true, why: 'knobs.sky on and acgl2 draws' } : { ok: false, why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` };
-      return draws > 0 ? { ok: true, why: `acgl2 draws the sky objects under threeOff (draws ${draws})` } : { ok: false, why: 'acgl2 reports no draws' };
-    case 'particles': return knobs['particles'] === true && draws > 0 ? { ok: true, why: 'knobs.particles on and acgl2 draws' } : { ok: false, why: `knobs.particles is ${String(knobs['particles'])}` };
+      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : { state: 'unknown', why: 'knobs.sky is on, but there is no acgl2 sky-gradient counter (a knob is not evidence)' };
+      return draws > 0 ? { state: 'yes', why: `acgl2 draws the sky objects under threeOff (draws ${draws}, aggregate)` } : { state: 'no', why: 'acgl2 reports no draws' };
     case 'shadows': {
-      // A knob is not evidence (knobs.shadow forced on did not make the three-off frame draw one): only a shadow count the debug instance itself reports counts.
       const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
       const key = Object.keys(ws).find((k) => /shadow/i.test(k) && Number(ws[k]) > 0);
-      return key ? { ok: true, why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { ok: false, why: `no acgl2 shadow draw is reported (knobs.shadow is ${String(knobs['shadow'])}, but the debug world stats carry no shadow count above zero)` };
+      return key ? { state: 'yes', why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { state: 'unknown', why: `unmeasurable by this tool: the debug world stats carry no shadow count (knobs.shadow is ${String(knobs['shadow'])})` };
     }
-    default: return { ok: false, why: 'no acgl2 counterpart is known for this category' };
+    default: return { state: 'unknown', why: 'no acgl2 counterpart is known for this category' };
   }
 }
 
@@ -389,6 +405,8 @@ export interface SceneReport {
   threeOffDraws: { threeoff: number; threeoffKnobs: number };
   /** The instrument controls: every arm's self-test draw was seen, and the three arm drew something. */
   controls: { ok: boolean; failures: string[] };
+  /** The time of day the scenario pins (0.5 noon) and whether three's star layer was visible: the night sky layers are exercised only at night. */
+  night: { timeOfDay: number | null; label: 'day' | 'night' | 'unknown'; starsVisible: number };
   notes: string[];
 }
 
@@ -397,7 +415,7 @@ export interface SceneReport {
  * from three-off residue evidence: a ruling first, then "three still draws it with acgl2 on" (the residue arm), then the category's acgl2 evidence.
  * A missing arm makes that comparison unknown, which fails closed: the item is absent-unexpected with the reason, never drawn.
  */
-export function buildSceneReport(scenario: string, preset: string, arms: Record<string, MissingArmData | undefined>, frame = 0): SceneReport {
+export function buildSceneReport(scenario: string, preset: string, arms: Record<string, MissingArmData | undefined>, frame = 0, timeOfDay: number | null = null): SceneReport {
   const three = arms['three'];
   const verdicts = Object.fromEntries(CATEGORIES.map((c) => [c, [] as ItemVerdict[]])) as Record<Category, ItemVerdict[]>;
   const failures: string[] = [];
@@ -407,6 +425,11 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     if (a.census.probeSeen !== true) failures.push(`${spec.name}: the self-test draw was not seen (an empty census proves nothing)`);
     if (spec.on && a.census.enabledSeen !== true) failures.push(`${spec.name}: acgl2 was not enabled after the frames`);
   }
+  // The arms must have run against the same world: the same server object count in every arm, and the repeated three-off arm must draw the same set as the first.
+  const totals = MISSING_ARMS.map((m) => arms[m.name]?.inventory?.objectsTotal).filter((n): n is number => typeof n === 'number');
+  if (new Set(totals).size > 1) failures.push(`objectsTotal differs across arms (${MISSING_ARMS.map((m) => `${m.name} ${arms[m.name]?.inventory?.objectsTotal ?? '-'}`).join(', ')}): the arms did not see the same world`);
+  const drawnSet = (a: MissingArmData | undefined): string => (a?.inventory?.objects ?? []).filter((o) => o.drawn).map((o) => o.guid).sort((x, y) => x - y).join(',');
+  if (arms['threeoff'] && arms['threeoff-last'] && drawnSet(arms['threeoff']) !== drawnSet(arms['threeoff-last'])) failures.push('threeoff vs threeoff-last: the drawn object set changed between the first and the last arm (warm-up or arm-order bias)');
   const rows3 = three?.census.rows ?? [];
   if (three && rows3.filter((r) => r.frame === frame).length === 0) failures.push('three: the reference arm drew nothing (no draws recorded)');
   const threeoff = arms['threeoff'], threeoffK = arms['threeoff-knobs'], resid = arms['acgl2'], residK = arms['acgl2-knobs'];
@@ -418,8 +441,10 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     if (rule) return { status: 'absent-by-ruling', reason: `docs/acgl2-dropped-enhanced.md section ${rule.section}: ${rule.text}` };
     if (!off || !res) return { status: 'absent-unexpected', reason: 'a comparison arm is missing, so this cannot be shown drawn' };
     const ev = acgl2Evidence(it, off);
-    if (drawnKeys(res, frame).has(`${it.category}|${it.key}`)) return { status: 'absent-unexpected', reason: `three keeps drawing it with acgl2 on: acgl2 declines it${ev.ok ? '' : ` (${ev.why})`}` };
-    return ev.ok ? { status: 'drawn', reason: `three stops drawing it with acgl2 on; ${ev.why}` } : { status: 'absent-unexpected', reason: ev.why };
+    if (drawnKeys(res, frame).has(`${it.category}|${it.key}`)) return { status: 'absent-unexpected', reason: `three keeps drawing it with acgl2 on: acgl2 declines it${ev.state === 'yes' ? '' : ` (${ev.why})`}` };
+    if (ev.state === 'yes') return { status: 'drawn', reason: `three stops drawing it with acgl2 on; ${ev.why}` };
+    if (ev.state === 'no') return { status: 'absent-unexpected', reason: ev.why };
+    return { status: 'not-verified', reason: `three stops drawing it with acgl2 on, but ${ev.why}` };
   };
 
   for (const it of threeItems(rows3, frame)) {
@@ -439,12 +464,20 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   if (!threeoff?.inventory) failures.push('threeoff: no inventory (the feed verdicts for server objects are unknown)');
   if (three && three.inventory && three.inventory.objectsTotal > three.inventory.objects.length) notes.push(`object list capped at ${three.inventory.objects.length} of ${three.inventory.objectsTotal}`);
   notes.push(...sceneNotes(three, threeoff, frame));
+  // Statics are judged on an aggregate (draws and partsDrawn); when the world reports no block and no cell walked, that aggregate is the only evidence.
+  const ws0 = (threeoff?.inventory?.acgl2?.worldStats ?? null) as Record<string, unknown> | null;
+  if (verdicts['statics'].some((v) => v.status === 'drawn') && ws0 && Number(ws0['blocksDrawn'] ?? 0) + Number(ws0['cellsWalked'] ?? 0) === 0) {
+    notes.push('caution: statics are marked drawn on the aggregate acgl2 draws / partsDrawn alone: the acgl2 world reports blocksDrawn + cellsWalked = 0 here, so no terrain block or cell walk backs them');
+  }
+  const starsVisible = three?.inventory?.special?.['Points']?.visible ?? 0;
+  const night: SceneReport['night'] = { timeOfDay, label: timeOfDay === null ? 'unknown' : (timeOfDay < 0.25 || timeOfDay > 0.75 ? 'night' : 'day'), starsVisible };
   const fd = threeoff?.inventory?.feed;
   if (fd) notes.push(`three-off feed: tracked ${fd.tracked}, held ${fd.held}, drawn ${fd.drawn}, refused ${fd.refused}, copies ${fd.copies}, copiesRefused ${fd.copiesRefused}, faults ${fd.faults}; declined ${JSON.stringify(fd.declined)}`);
   return {
     scenario, preset, verdicts,
     threeOffDraws: { threeoff: leak(threeoff), threeoffKnobs: leak(threeoffK) },
     controls: { ok: failures.length === 0, failures },
+    night,
     notes,
   };
 }
@@ -470,9 +503,6 @@ export function sceneNotes(three: MissingArmData | undefined, off: MissingArmDat
     for (const o of notDrawn) { const k = `${o.kind} ${o.why ?? 'unseen'}`; tally.set(k, (tally.get(k) ?? 0) + 1); }
     out.push(`server objects with a three root (in view or not): ${withMesh.length}, acgl2 drew ${withMesh.length - notDrawn.length}, not drawn ${notDrawn.length}${notDrawn.length ? ` (${[...tally].map(([k, n]) => `${k} x${n}`).join(', ')})` : ''}`);
   }
-  const cellDraws = (three.census.rows ?? []).filter((r) => r.frame === frame && /^envcell|^portal_punch/.test(r.rootName)).length;
-  const ws = (a?.worldStats ?? null) as Record<string, unknown> | null;
-  if (cellDraws > 0 && ws && Number(ws['cellsWalked'] ?? 0) === 0) out.push(`caution: three draws ${cellDraws} cell draws but the acgl2 world reports cellsWalked 0, so the aggregate partsDrawn is the only statics evidence here (the pixel diff is the check)`);
   const drewRoot = new Set<string>();
   let serverDrew = false;
   for (const r of three.census.rows ?? []) { if (r.frame !== frame) continue; drewRoot.add(r.rootName); if (r.guid !== null) serverDrew = true; }
@@ -484,14 +514,15 @@ export function sceneNotes(three: MissingArmData | undefined, off: MissingArmDat
   return out;
 }
 
-export interface CategorySummary { category: Category; items: number; drawn: number; byRuling: number; unexpected: number; unexpectedKnobs: number; draws: number }
+export interface CategorySummary { category: Category; items: number; drawn: number; byRuling: number; unexpected: number; notVerified: number; unexpectedKnobs: number; draws: number; notExercised: boolean }
 
 export function summarizeScene(r: SceneReport): CategorySummary[] {
   return CATEGORIES.map((category) => {
     const v = r.verdicts[category];
     return {
       category, items: v.length, drawn: v.filter((x) => x.status === 'drawn').length, byRuling: v.filter((x) => x.status === 'absent-by-ruling').length,
-      unexpected: v.filter((x) => x.status === 'absent-unexpected').length, unexpectedKnobs: v.filter((x) => x.statusKnobs === 'absent-unexpected').length, draws: v.reduce((n, x) => n + x.count, 0),
+      unexpected: v.filter((x) => x.status === 'absent-unexpected').length, notVerified: v.filter((x) => x.status === 'not-verified').length,
+      unexpectedKnobs: v.filter((x) => x.statusKnobs === 'absent-unexpected').length, draws: v.reduce((n, x) => n + x.count, 0), notExercised: v.length === 0,
     };
   });
 }
@@ -507,9 +538,9 @@ export function describeItem(i: Pick<Item, 'wcid' | 'setupId' | 'label' | 'key'>
 
 /** Up to `n` examples of the non-drawn items of a category (unexpected first), as table-safe text. */
 export function examplesOf(items: readonly ItemVerdict[], n = 10): string {
-  const rank = (s: Status): number => (s === 'absent-unexpected' ? 0 : s === 'absent-by-ruling' ? 1 : 2);
+  const rank = (s: Status): number => (s === 'absent-unexpected' ? 0 : s === 'not-verified' ? 1 : s === 'absent-by-ruling' ? 2 : 3);
   const pick = [...items].filter((x) => x.status !== 'drawn').sort((a, b) => rank(a.status) - rank(b.status)).slice(0, n);
-  return pick.map((x) => `${describeItem(x)} [${x.status === 'absent-unexpected' ? 'unexpected' : 'ruling'}: ${x.reason}]`).join('; ') || '-';
+  return pick.map((x) => `${describeItem(x)} [${x.status === 'absent-unexpected' ? 'unexpected' : x.status === 'not-verified' ? 'not verified' : 'ruling'}: ${x.reason}]`).join('; ') || '-';
 }
 
 /** The markdown tables for one scene. */
@@ -517,16 +548,18 @@ export function formatSceneReport(r: SceneReport): string {
   const out: string[] = [];
   out.push(`### ${r.scenario} (${r.preset})`);
   out.push('');
-  out.push('| category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | unexpected with takeover knobs on |');
-  out.push('|---|---|---|---|---|---|---|');
-  for (const s of summarizeScene(r)) out.push(`| ${CATEGORY_TITLES[s.category]} | ${s.items} | ${s.draws} | ${s.drawn} | ${s.byRuling} | ${s.unexpected} | ${s.unexpectedKnobs} |`);
+  out.push(`Time of day: ${r.night.label}${r.night.timeOfDay === null ? '' : ` (pinned ${r.night.timeOfDay})`}, three star layer visible nodes ${r.night.starsVisible}${r.night.label === 'night' ? '' : '; the night sky layers are not exercised in this scene'}.`);
+  out.push('');
+  out.push('| category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | not verified | unexpected with takeover knobs on |');
+  out.push('|---|---|---|---|---|---|---|---|');
+  for (const s of summarizeScene(r)) out.push(`| ${CATEGORY_TITLES[s.category]} | ${s.notExercised ? '0 (not exercised)' : s.items} | ${s.draws} | ${s.drawn} | ${s.byRuling} | ${s.unexpected} | ${s.notVerified} | ${s.unexpectedKnobs} |`);
   out.push('');
   const sub = new Map<string, number>();
   for (const v of r.verdicts['server-objects']) { const k = `${v.sub}: ${v.status}`; sub.set(k, (sub.get(k) ?? 0) + 1); }
   if (sub.size) out.push(`Server objects by kind and status: ${[...sub].sort().map(([k, n]) => `${k} x${n}`).join(', ')}.`, '');
   for (const c of CATEGORIES) {
     const v = r.verdicts[c];
-    if (v.length === 0) continue;
+    if (v.length === 0) { out.push(`- ${CATEGORY_TITLES[c]}: not exercised (no three draw in this scene), so nothing here is shown clean`); continue; }
     const drawn = [...new Set(v.filter((x) => x.status === 'drawn').map((x) => describeItem(x)))].slice(0, 5).join('; ');
     out.push(`- ${CATEGORY_TITLES[c]}: drawn, e.g. ${drawn || '-'}. Not drawn: ${examplesOf(v, 10)}`);
   }
@@ -534,4 +567,74 @@ export function formatSceneReport(r: SceneReport): string {
   out.push(`Three draws counted in the three-off arms (must be 0): threeoff ${r.threeOffDraws.threeoff}, threeoff-knobs ${r.threeOffDraws.threeoffKnobs}. Controls: ${r.controls.ok ? 'ok' : 'FAILED - ' + r.controls.failures.join('; ')}.`);
   for (const n of r.notes) out.push(`- ${n}`);
   return out.join('\n');
+}
+
+// ---- saved runs and the committed fixture ------------------------------------------------------------------------------------------
+
+/** A saved run (missing-census.json, or a trimmed copy under docs/acgl2-missing-census-data). */
+export interface SavedRun { scenario: string; preset: string; timeOfDay?: number | null; at?: string; frames?: number; warm?: number; arms: MissingArmData[] }
+
+/** A trimmed row: only what the join reads, with `n` identical rows folded into one. */
+type TrimRow = Partial<CensusRow> & { n?: number };
+
+const REDACT_PLAYER = /player_\+[^"]*/;
+const redact = (v: string): string => (REDACT_PLAYER.test(v) ? 'player_+<name>' : v);
+
+/**
+ * The run cut down for committing: frame 0 draws only, identical rows folded (`n`), the fields the join does not read dropped, the local player's name and every
+ * other player's name replaced, the page's free-form gfx report and scene examples dropped. No host path, address or login survives (none is collected).
+ */
+export function trimRun(r: SavedRun): SavedRun {
+  const arms = r.arms.map((a): MissingArmData => {
+    const folded = new Map<string, TrimRow>();
+    for (const row of a.census.rows ?? []) {
+      if (row.frame !== 0) continue;
+      const t: TrimRow = {
+        frame: 0, pass: row.pass, type: row.type, name: redact(row.name), chain: row.chain.map(redact), rootName: redact(row.rootName), guid: row.guid, player: row.player, wielded: row.wielded,
+        material: row.material, renderOrder: row.renderOrder, rt: row.rt, batch: row.batch ? { shown: row.batch.shown, roots: row.batch.roots, rootsDrawnByAcgl2: row.batch.rootsDrawnByAcgl2, partsUnderDrawnRoots: row.batch.partsUnderDrawnRoots, sample: [] } : null,
+      };
+      const k = JSON.stringify(t);
+      const e = folded.get(k);
+      if (e) e.n = (e.n ?? 1) + 1; else folded.set(k, { ...t, n: 1 });
+    }
+    const iv = a.inventory;
+    const inventory: Inventory | null = iv ? {
+      objects: iv.objects.map((o) => ({ ...o, name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player,
+      scene: iv.scene.map((g) => ({ ...g, examples: [] })), special: Object.fromEntries(Object.entries(iv.special).map(([k, v]) => [k, { ...v, examples: v.examples.map(redact) }])),
+      feed: iv.feed, acgl2: iv.acgl2 ? { ...iv.acgl2, instanceKeys: [], worldKeys: [] } : null, gfx: null,
+    } : null;
+    return { arm: a.arm, on: a.on, threeOff: a.threeOff, takeover: a.takeover, census: { ok: a.census.ok, rows: [...folded.values()] as unknown as CensusRow[], probeSeen: a.census.probeSeen, enabledSeen: a.census.enabledSeen, stats: a.census.stats, frames: a.census.frames }, inventory };
+  });
+  return { scenario: r.scenario, preset: r.preset, timeOfDay: r.timeOfDay ?? null, arms };
+}
+
+const ROW_DEFAULTS: CensusRow = {
+  frame: 0, pass: 'main', type: 'Mesh', name: '', chain: [], rootName: '', rootType: 'Group', guid: null, wcid: null, player: false, wielded: false, material: '', materialName: '', program: null,
+  blending: 1, transparent: false, alphaTest: 0, depthWrite: true, layers: 1, cameraLayers: 1, renderOrder: 0, triangles: 0, calls: 1, rt: false, instances: 1, acgl2Drew: null, diag: null, batch: null,
+};
+
+/** Undo the folding of `trimRun` (a run that was never trimmed passes through unchanged). */
+export function expandRun(r: SavedRun): SavedRun {
+  return {
+    ...r,
+    arms: r.arms.map((a) => ({
+      ...a,
+      census: {
+        ...a.census,
+        rows: (a.census.rows ?? []).flatMap((row) => {
+          const n = (row as TrimRow).n;
+          if (n === undefined) return [row];
+          const { n: _n, ...rest } = row as TrimRow;
+          return Array.from({ length: n }, () => ({ ...ROW_DEFAULTS, ...rest }) as CensusRow);
+        }),
+      },
+    })),
+  };
+}
+
+/** The report of one saved run, joined with the current rules. */
+export function reportOfRun(r: SavedRun): SceneReport {
+  const byName: Record<string, MissingArmData> = {};
+  for (const a of expandRun(r).arms) byName[a.arm] = a;
+  return buildSceneReport(r.scenario, r.preset, byName, 0, r.timeOfDay ?? null);
 }
