@@ -116,5 +116,9 @@ describe('acgl2batchempty knob and A/B arms', () => {
     expect(js).toContain('__acgl2BatchEmptyDefault');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('batchEmpty = null');
     expect(js.includes('`')).toBe(false);
+    expect(() => new Function(`return ${js}`)).not.toThrow(); // the whole task, hash block included, still parses
+    // the neutrality proof runs before the skip/detach shots and carries its own noise floor
+    expect(js.indexOf('emptyCtl = ndiff')).toBeGreaterThan(0);
+    expect(js.indexOf('emptyCtl = ndiff')).toBeLessThan(js.indexOf('hs.skipOn = shot(bOn)'));
   });
 });

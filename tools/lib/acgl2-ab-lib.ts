@@ -264,17 +264,24 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       const mk = () => new Uint8Array(w * h * 4);
       const bSame = mk(), bSame2 = mk();
       shot(bSame2); // the first render after the loop differs from the rest (state settling): discard it
-      const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, diff: null, png: null };
+      const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, emptyCtl: null, diff: null, png: null };
       const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
       if (ko && out.enabledSeen) {
         const keep = ko.batchSkip, keepDetach = ko.detach, keepEmpty = ko.batchEmpty, bOn = mk(), bOff = mk(), bDet = mk(), bEOn = mk(), bEOff = mk();
         try {
-          ko.detach = false; ko.batchSkip = true; hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
+          // H13: the same frozen state with the empty-batch hide off, on, then off again. This runs BEFORE the skip and detach shots (a shot right after a detach toggle differs by a few pixels
+          // whatever batchEmpty says: roots re-hidden and re-shown carry state), and each measured shot is preceded by a discarded one at the same setting. emptyDiff counts the pixels
+          // that differ anywhere in the frame between on and off; emptyCtl the same between the two off shots (the noise floor): the hide is pixel-neutral when emptyDiff <= emptyCtl.
+          ko.detach = false; ko.batchSkip = true;
+          const bECtl = mk();
+          ko.batchEmpty = false; shot(bEOff); hs.emptyOff = shot(bEOff);
+          ko.batchEmpty = true; shot(bEOn); hs.emptyOn = shot(bEOn);
+          ko.batchEmpty = false; shot(bECtl); shot(bECtl);
+          const ndiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
+          hs.emptyDiff = ndiff(bEOn, bEOff); hs.emptyCtl = ndiff(bECtl, bEOff);
+          ko.batchEmpty = keepEmpty;
+          hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
           ko.batchSkip = true; ko.detach = true; hs.detach = shot(bDet);
-          // H13: the same frozen state with the empty-batch hide off, then on. The two must match to the pixel (an empty draw writes none): emptyDiff counts the pixels that differ anywhere in the frame.
-          ko.detach = false; ko.batchSkip = true; ko.batchEmpty = false; hs.emptyOff = shot(bEOff); ko.batchEmpty = true; hs.emptyOn = shot(bEOn);
-          let nd = 0; for (let i = 0; i < bEOn.length; i += 4) if (bEOn[i] !== bEOff[i] || bEOn[i + 1] !== bEOff[i + 1] || bEOn[i + 2] !== bEOff[i + 2]) nd++;
-          hs.emptyDiff = nd;
         } finally { ko.batchSkip = keep; ko.detach = keepDetach; ko.batchEmpty = keepEmpty; }
         // Screen footprints of the roots acgl2 drew (newest DRAWN_FRAME stamp): each part's geometry box, through the part's local matrix and the root's world matrix, projected, as one 2D rect per root, padded by 6 px. Part matrixWorld is stale for hidden parts, so it is not used.
         const rects = [];
