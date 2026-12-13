@@ -25,6 +25,7 @@ import { readDome } from './dome.js';
 import type { VeilStars } from './stars.js';
 import { bakeVeil } from './veilBake.js';
 import { createVeilObjects, VEIL_ROOT_NAME, type VeilObjects } from './veil.js';
+import { threeOffOn } from '../shadows/live.js';
 
 export const SKY_HOOK_ID = 'sky';
 export const SKY_DEBUG_SWITCH = 'veil';
@@ -153,7 +154,8 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
           objects = obj;
           state = 'compiling';
           const r = ctx.renderer as THREE.WebGLRenderer & { compileAsync?: THREE.WebGLRenderer['compileAsync'] };
-          if (typeof r.compileAsync === 'function') {
+          // threeOff (acgl2 draws the frame alone): three never draws the Veil, so there is nothing to compile; go straight to ready (the objects exist for acgl2's Veil adopter).
+          if (!(ctx.threeOff === true || threeOffOn()) && typeof r.compileAsync === 'function') {
             // compile traverses visible objects only: show the root for the synchronous part of the call.
             obj.root.visible = true;
             let p: Promise<unknown>;

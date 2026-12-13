@@ -60,7 +60,7 @@ describe('arm table', () => {
     // the sky takeover arm (M6): acgl2 with the gradient and the pre-pass on three, nothing else changed
     expect(ARM_SPECS.filter((a) => a.sky === false).map((a) => a.name).sort()).toEqual(['acgl2-nosky', 'opaque', 'opaque-discard', 'opaque-scissor', 'sky']); // the arms that stop early never take the takeover
     expect(ARM_SPECS.filter((a) => a.sky === true).map((a) => a.name)).toEqual(['acgl2-sky']);
-    expect(ARM_SPECS.filter((a) => a.shadow === true).map((a) => a.name)).toEqual(['acgl2-shadow']); // the M6 lightweight sun shadow arm (knobs.shadow)
+    expect(ARM_SPECS.filter((a) => a.shadow === true).map((a) => a.name)).toEqual(['acgl2-shadow', 'acgl2-threeoff-shadow']); // the M6 lightweight sun shadow arm (knobs.shadow)
     expect(chunkTaskJs('acgl2-shadow', 2, 3)).toContain('shadow = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('shadow = null'); // every other arm leaves the page's own value
     expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('sky = false');
@@ -327,7 +327,9 @@ describe('chunk page task (against a fake page)', () => {
     for (const a of ARM_SPECS) expect(chunkTaskJs(a.name, 2, 3)).not.toContain('`');
   });
   it('the threeoff arm: only it forces knobs.threeOff on for the loop, and the page value (off or on) is saved and put back; no other arm writes the knob', () => {
-    expect(ARM_SPECS.filter((a) => a.threeOff === true).map((a) => a.name)).toEqual(['acgl2-threeoff']);
+    expect(ARM_SPECS.filter((a) => a.threeOff === true).map((a) => a.name)).toEqual(['acgl2-threeoff', 'acgl2-threeoff-shadow']);
+    expect(armSpec('acgl2-threeoff-shadow')).toMatchObject({ on: true, shadow: true, threeOff: true });
+    expect(chunkTaskJs('acgl2-threeoff-shadow', 2, 3)).toMatch(/\bshadow = true[^;]*\bthreeOff = true/);
     expect(armSpec('acgl2-threeoff')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default' });
     for (const pageValue of [false, true]) {
       const f = fakePage();

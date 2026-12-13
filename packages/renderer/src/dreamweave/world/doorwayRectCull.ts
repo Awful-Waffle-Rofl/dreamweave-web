@@ -90,7 +90,7 @@ import { doorwayCullConfigOff, doorwayPlanesConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
-import { cullHiddenCasters, sunShadowsLive, threeOffOn } from '../gfx/shadows/live.js';
+import { casterShadowsLive, cullHiddenCasters, sunShadowsLive, threeOffOn } from '../gfx/shadows/live.js';
 import type { CellPortalData } from '../../scene/IndoorView.js';
 import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
 import { DoorTracker, gateFootprint, type DoorProbe, type GateFootprint } from './doorwayDoors.js';
@@ -904,7 +904,7 @@ export class DoorwayRectCull {
   private tagWouldCull(m: THREE.Object3D): void {
     m.userData[DOORWAY_WOULD_CULL_KEY] = true;
     // A caster reaches here only under the caster rule (clipped casters are skipped before the verdict otherwise): the real cull would list it in cullHiddenCasters.
-    if ((m as THREE.Mesh).castShadow && sunShadowsLive.on) m.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY] = true;
+    if ((m as THREE.Mesh).castShadow && casterShadowsLive()) m.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY] = true;
     this.wouldTagged.push(m);
     this.stats.tagged++;
   }

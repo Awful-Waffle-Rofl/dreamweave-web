@@ -3,6 +3,9 @@
  * how many parts carry caster bits, and whether three's shadow pass ran. Output: `<runs-dir>/<label>/shadow-probe.json`. Exit 0, or 3 when the page has no acgl2 contract.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-shadow-probe.ts --scenario eastham-square --label shadowprobe --param acgl2shadow=1
+ *
+ * Under threeOff (the shadow's end state: three draws nothing) add `--param acgl2threeoff=1`: both shots (shadow on, shadow off) are then acgl2-only frames, `threeShadows.near.renders` must stay 0 (three's
+ * shadow pass never ran) and `onVsOff.darker` is the shadow's own pixels.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -64,7 +67,7 @@ const READ_JS = `(() => {
   const info = window.acDebug && window.acDebug.acgl2Info ? window.acDebug.acgl2Info() : null;
   const cur = w ? w.casters : null; let listed = 0;
   if (cur) { cur.begin(0); for (let i = cur.next(); i >= 0; i = cur.next()) { listed++; if (w && i < w.dynCap) dynListed++; } }
-  return { enabled: h.enabled, shadowKnob: h.knobs.shadow, noPorted: h.knobs.noPorted, shadowStats: inst.shadowStats ? JSON.parse(JSON.stringify(inst.shadowStats)) : null,
+  return { enabled: h.enabled, shadowKnob: h.knobs.shadow, threeOffKnob: h.knobs.threeOff, noPorted: h.knobs.noPorted, shadowStats: inst.shadowStats ? JSON.parse(JSON.stringify(inst.shadowStats)) : null,
     partLimit: w ? w.partLimit : null, flaggedParts: total, nearParts: near, farParts: far, clipParts: clip, nearListedNow: listed, dyn: { dynCap: w ? w.dynCap : null, alive: dynAlive, posed: dynPosed, flagged: dynFlagged, posedNoCaster: dynNoNear, listedApprox: dynListed }, objects: info ? info.objects : null,
     threeShadows: g && g.shadows ? JSON.parse(JSON.stringify(g.shadows)) : null, hasCasterBitsFn: !!(w && w.store && w.store.casterBits), hasBatchCasterFn: !!(w && w.store && w.store.batchCaster) };
 })()`;

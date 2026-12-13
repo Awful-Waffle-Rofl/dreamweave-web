@@ -12,7 +12,7 @@
  *
  * As a sim job (give it --budget, the tool's own ceiling does not cover a hang inside one chunk): `sim submit --class batch --no-page --budget 40m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts ...`
  * `--verdict`: after the table, print the pass/fail cell row of `acgl2` against `three` (paired per-rep delta, one-sided 95% upper bound, k of n; rule in
- * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs both arms in `--arms`. By default only the CPU column decides;
+ * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs the `three` arm and `acgl2` (or a three-off stand-in: `acgl2-threeoff`, `acgl2-threeoff-shadow`, each judged against three) in `--arms`. By default only the CPU column decides;
  * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails, or when the empty-batch pixel proof does (a chunk whose `emptyDiff` exceeds its `emptyCtl`: the hide is meant to change no pixel).
  * `--frames`: before the timed reps (frozen time, so the page is not yet spent), render ONE frozen game state with `knobs.threeOff` off and on and save both frames, a pixel diff and the counts to <runs-dir>/<label>/frames-*.png / frames.json
  * (the threeOff pixel proof: red = a pixel more than 8/255 apart, orange = any other difference).
@@ -66,7 +66,9 @@ async function main(): Promise<number> {
   validateArms(arms);
   const verdictGpu = process.argv.includes('--verdict-gpu');
   const verdict = verdictGpu || process.argv.includes('--verdict');
-  if (verdict && !(arms.includes('three') && arms.includes('acgl2'))) { console.error('[ab] --verdict needs the three and acgl2 arms in --arms'); return 2; }
+  // The three-off arms stand in for `acgl2` in the verdict (their chunks are judged against three's, below), so a run of only those against three has a verdict too.
+  const STAND_INS = ['acgl2-threeoff', 'acgl2-threeoff-shadow'];
+  if (verdict && !(arms.includes('three') && (arms.includes('acgl2') || arms.some((a) => STAND_INS.includes(a))))) { console.error('[ab] --verdict needs the three arm and an acgl2 arm (acgl2, acgl2-threeoff or acgl2-threeoff-shadow) in --arms'); return 2; }
   let gpuToleranceMs = 0.2;
   try { gpuToleranceMs = parseToleranceMs(arg('gpu-tolerance-ms', '0.2')); } catch (e) { console.error(`[ab] ${(e as Error).message}`); return 2; }
   if (profileArms.length > 0) validateArms(profileArms);
@@ -137,7 +139,7 @@ async function main(): Promise<number> {
         }
         writeFileSync(join(dir, live ? 'uncapped-live.json' : 'uncapped.json'), JSON.stringify({ scenario: scenarioName, time: live ? 'live' : 'frozen', chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records, extras }) + '\n');
         console.log(`${scenarioName} (${label}, ${live ? 'live time' : 'frozen time'}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
-        if (verdict) {
+        if (verdict && arms.includes('acgl2')) {
           const cv = cellVerdict(records, { gpu: verdictGpu, gpuToleranceMs });
           console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'})`, verdict: cv.verdict }])}`);
           verdictExit = Math.max(verdictExit, cv.exitCode);
@@ -147,11 +149,11 @@ async function main(): Promise<number> {
           if (!arms.includes('three')) continue;
           const d = pairedDelta(records, 'three', other, 'cpu'), t = pairedDelta(records, 'three', other, 'total');
           console.log(`${live ? 'live' : 'frozen'}: ${other} - three paired CPU ${d.mean >= 0 ? '+' : ''}${d.mean.toFixed(3)} ms (sd ${d.sd.toFixed(3)}, ${other} faster in ${d.bFaster}/${d.reps}); CPU+sync ${t.mean >= 0 ? '+' : ''}${t.mean.toFixed(3)} ms (sd ${t.sd.toFixed(3)}, ${other} faster in ${t.bFaster}/${t.reps})`);
-          if (verdict && other === 'acgl2-threeoff') {
-            // The threeoff arm under the verdict rule: its chunks stand in for the acgl2 arm, against three.
-            const stand = records.filter((r) => r.arm === 'three' || r.arm === 'acgl2-threeoff').map((r) => (r.arm === 'acgl2-threeoff' ? { ...r, arm: 'acgl2' } : r));
+          if (verdict && STAND_INS.includes(other)) {
+            // A threeoff arm under the verdict rule: its chunks stand in for the acgl2 arm, against three.
+            const stand = records.filter((r) => r.arm === 'three' || r.arm === other).map((r) => (r.arm === other ? { ...r, arm: 'acgl2' } : r));
             const cv2 = cellVerdict(stand, { gpu: verdictGpu, gpuToleranceMs });
-            console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'}) acgl2-threeoff vs three`, verdict: cv2.verdict }])}`);
+            console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'}) ${other} vs three`, verdict: cv2.verdict }])}`);
           }
         }
         for (const other of arms.filter((x) => x !== 'acgl2' && x !== 'three')) {

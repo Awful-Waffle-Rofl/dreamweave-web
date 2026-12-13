@@ -507,6 +507,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.texture = shTex; shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);
+    rec.drawn = true;
   };
 
   const readFramebuffer = deps.readFramebuffer ?? ((): WebGLFramebuffer | null => {
@@ -535,6 +536,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
     const a = instance;
     const threeOff = handle.knobs.threeOff === true;
+    acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
     // (acgl2's winding assumes it; every real camera has it, CORE.18). Under `knobs.threeOff` nothing is handed to three: the frame is a clear.
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
@@ -701,6 +703,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
           input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now,
           stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
           overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
+          shadow: () => shadowStep(a),
         });
         noteThreeOffFrame();
         handle.frameMs = res.frameMs;
