@@ -539,6 +539,7 @@ import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
+import { createPaperdollFigureSource } from './ui/PaperdollFigure.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
@@ -24195,9 +24196,18 @@ async function main() {
   // __ac bridge below is, so GameUI sees them exactly when it used to.
   let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (a debug build)
   let examineFigurePoser: ExamineFigurePoser | null = null;
+  // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
+  const paperdollFigure = createPaperdollFigureSource({
+    setupId: () => playerSetupId,
+    modelScale: () => (playerModel ? playerModel.scale.x : null),
+    drawn: () => playerAppearanceDrawn,
+    rebuilds: () => playerModelRebuilds,
+    appearanceOf: (desc) => serverObjectManager?.appearanceOf(desc) ?? null,
+  });
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
+    paperdollFigure,
     // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look (the local player has none: it stays on three.js).
     examineFigureOf: (guid) => {
       const som = serverObjectManager;
