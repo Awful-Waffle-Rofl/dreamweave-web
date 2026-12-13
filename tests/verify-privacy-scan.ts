@@ -505,8 +505,8 @@ describe('a history rewrite: branches built on the old main', () => {
 });
 
 describe('tools/githooks/pre-push runs the scan first', () => {
-  function hook(refs: string, extra: Record<string, string> = {}) {
-    const r = spawnSync('bash', [PREPUSH], { cwd: work, input: refs, encoding: 'utf8', env: envFor(extra) });
+  function hook(refs: string, extra: Record<string, string> = {}, ...args: string[]) {
+    const r = spawnSync('bash', [PREPUSH, ...args], { cwd: work, input: refs, encoding: 'utf8', env: envFor(extra) });
     return { code: r.status, err: r.stderr };
   }
   it('blocks a private value, and passes a clean docs-only push (no tsc needed)', () => {
@@ -517,6 +517,27 @@ describe('tools/githooks/pre-push runs the scan first', () => {
     branchWith('good', { 'docs/b.md': 'clean\n' });
     const good = hook(`refs/heads/good ${git(work, 'rev-parse', 'good')} refs/heads/good ${ZERO}\n`);
     expect([good.code, good.err.includes('BLOCKED')]).toEqual([0, false]);
+  });
+  it("passes git's remote name ($1) to the scan: a push to a second remote counts that remote's branches", () => {
+    // `side` (with an old leak) is on the remote `pub` only, never on origin.
+    const pub = join(dir, 'pub.git');
+    git(dir, 'init', '-q', '--bare', '-b', 'main', pub);
+    git(work, 'remote', 'add', 'pub', pub);
+    git(work, 'checkout', '-q', '-b', 'side', 'main');
+    write(work, 'old-leak.md', `${unixHome(USER_A)}\n`);
+    commit(work, 'side old leak');
+    git(work, 'push', '-q', '--no-verify', 'pub', 'side');
+    git(work, 'fetch', '-q', 'pub');
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'docs/feat.md', 'clean\n');
+    commit(work, 'feat work');
+    const refs = `refs/heads/feat ${git(work, 'rev-parse', 'feat')} refs/heads/feat ${ZERO}\n`;
+    const toPub = hook(refs, {}, 'pub', pub);
+    expect([toPub.code, toPub.err.includes('BLOCKED')]).toEqual([0, false]);
+    // Without the name the scan assumes origin, which does not have `side`: the same push is read in full.
+    const noName = hook(refs);
+    expect(noName.code).toBe(1);
+    expect(noName.err).toContain('old-leak.md:1: [home path]');
   });
   it('the override env works through the hook too', () => {
     branchWith('bad', { 'docs/a.md': `${unixHome(USER_A)}\n` });
@@ -824,7 +845,7 @@ describe('a NEW branch is measured against what any remote branch already has', 
     git(work, 'checkout', '-q', '-b', 'alias', 'side');
     expect(newRef('alias')).toMatchObject({ code: 0, err: '' });
   });
-  it('a remote copy of the branch that was cut from another remote branch is not needed: no remote side branch behaves as before', () => {
+  it('control: with no remote side branch, the old leak still blocks', () => {
     // Control: the same leak with no remote side branch is a block (the old behaviour the fix must keep).
     git(work, 'checkout', '-q', '-b', 'side', 'main');
     write(work, 'old-leak.md', `${unixHome(USER_A)}\n`);
@@ -835,6 +856,72 @@ describe('a NEW branch is measured against what any remote branch already has', 
     const r = newRef('feat');
     expect(r.code).toBe(1);
     expect(r.err).toContain('old-leak.md:1: [home path]');
+  });
+  it('a branch deleted or rewritten on the server is not public: a stale local tracking ref does not exempt it', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    // The purge happens on the server only: `git push --delete` would drop the local tracking ref as well.
+    git(remote, 'update-ref', '-d', 'refs/heads/side');
+    expect(git(work, 'rev-parse', 'origin/side')).toBeTruthy(); // the stale copy is still here
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('old-leak.md:1: [home path]');
+  });
+  it('DREAMWEAVE_PRIVACY_NO_FETCH=1 is the offline mode: it trusts the local tracking refs', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    git(remote, 'update-ref', '-d', 'refs/heads/side');
+    const r = newRef('feat', { DREAMWEAVE_PRIVACY_NO_FETCH: '1' });
+    expect([r.code, r.err]).toEqual([0, '']);
+  });
+  it('when the remote cannot be asked (ls-remote fails), it falls back to the merge-base with main: more is scanned', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    git(work, 'remote', 'add', 'dead', join(dir, 'no-such-remote.git'));
+    const input = `refs/heads/feat ${git(work, 'rev-parse', 'feat')} refs/heads/feat ${ZERO}\n`;
+    const r = spawnSync('node', [SCAN, '--pre-push', '--repo', work, '--remote', 'dead'], { input, encoding: 'utf8', env: envFor() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('old-leak.md:1: [home path]');
+  });
+  it('a merge commit on a new ref: the unpublished side is scanned, a leak kept in the resolution is caught, the public side is not re-read', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'other', 'main');
+    write(work, 'other.md', `${lanIp(172, 20, 3, 4)}\n`); // unpublished, merged in below
+    commit(work, 'other work');
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    git(work, 'merge', '-q', '--no-commit', '--no-ff', 'other');
+    write(work, 'res.md', `${unixHome('dana')}\n`); // added in the merge itself
+    git(work, 'add', '-A');
+    git(work, 'commit', '-q', '-m', 'merge other');
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`other.md:1: [private IP] ${lanIp(172, 20, 3, 4)}`);
+    expect(r.err).toContain('res.md:1: [home path]');
+    expect(r.err).not.toContain('old-leak.md');
+  });
+  it('a new tag: its message is scanned even on a published commit, and a tag on an unpublished leak is blocked', () => {
+    publishedSide();
+    git(work, 'tag', '-a', 'v-clean', 'side', '-m', 'clean release');
+    expect(prePush(work, [{ ref: 'refs/tags/v-clean', sha: git(work, 'rev-parse', 'v-clean') }])).toMatchObject({ code: 0, err: '' });
+    git(work, 'tag', '-a', 'v-msg', 'side', '-m', `released from ${HOME_A}`);
+    const m = prePush(work, [{ ref: 'refs/tags/v-msg', sha: git(work, 'rev-parse', 'v-msg') }]);
+    expect(m.code).toBe(1);
+    expect(m.err).toMatch(new RegExp(`tag v-msg:\\d+: \\[home path\\] ${HOME_A}`));
+    expect(m.err).not.toContain('old-leak.md');
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', `${unixHome('dana')}\n`);
+    commit(work, 'feat work');
+    git(work, 'tag', '-a', 'v-leak', 'feat', '-m', 'clean release');
+    const l = prePush(work, [{ ref: 'refs/tags/v-leak', sha: git(work, 'rev-parse', 'v-leak') }]);
+    expect(l.code).toBe(1);
+    expect(l.err).toContain('feat.md:1: [home path]');
+    expect(l.err).not.toContain('old-leak.md');
   });
   it('--remote names the remote whose branches count; a URL there falls back to the upstream remote', () => {
     publishedSide();

@@ -195,15 +195,18 @@ runs `tools/privacy-scan.mjs` first, on every pushed ref, over what the push ADD
 the net diff; a file git calls binary is scanned as text), the message of every new commit, the path of every file
 added or renamed to, the author and committer identity of every new commit, annotated tag messages and ref names.
 Commits already on `origin/main` are never scanned, and the net diff starts at the merge-base with it, so a branch
-rebased onto (or merged with) a main that carries old matches is judged by its own content. A NEW ref (the remote has
-no copy) is also not charged for commits any remote-tracking branch of the pushed remote already has: it scans
-`git rev-list <head> --not origin/main --remotes=<remote>` and starts the net diff at the boundary commit with the
-fewest commits up to the head, so a branch cut from a long-lived remote side branch (`acgl2`) is judged by its own
-commits, not by that branch's history, which is public already. Remote-tracking refs are as fresh as your last fetch
-(the hook refreshes only `origin/main`); a branch that merges two different remote branches reads the other one's
-lines again in the net diff (over-scan, never under). The cost: a leak an
+rebased onto (or merged with) a main that carries old matches is judged by its own content. The cost: a leak an
 earlier, overridden push already published is read again by the next push of that branch. A UTF-16 file is scanned
-with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
+with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`. A NEW ref (the remote has
+no copy) is also not charged for commits the pushed remote's branches already have: it scans
+`git rev-list <head> --not origin/main <tips>` and starts the net diff at the boundary commit with the fewest
+commits up to the head, so a branch cut from a long-lived remote side branch (`acgl2`) is judged by its own
+commits, not by that branch's history, which is public already. The tips come from `git ls-remote --heads <remote>`
+(those present locally), not from the local remote-tracking refs: a branch deleted or force-pushed on the server
+(a purged leak) would otherwise stay "public" in a stale local `origin/<branch>`. If ls-remote fails, the scan falls
+back to the merge-base with `origin/main` (reads more); under `DREAMWEAVE_PRIVACY_NO_FETCH=1` it uses the local
+tracking refs. A branch that merges two different remote branches reads the other one's lines again in the net diff
+(over-scan, never under).
 
 - **Layer A (committed, generic):** personal home paths (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>` in
   single, double and forward-slash form, plus the Git Bash `/c/Users`, Cygwin and `\\wsl$\...\home\<user>`

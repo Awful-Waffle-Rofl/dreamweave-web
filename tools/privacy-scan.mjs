@@ -25,7 +25,9 @@
  * origin/main (no refresh, no rewrite check).
  *
  * A NEW ref (the remote has no copy) is measured against what the remote's branches already have: the commits
- * scanned are `git rev-list <head> --not <upstream> --remotes=<remote>`, and the net diff starts at the boundary
+ * scanned are `git rev-list <head> --not <upstream> <the tips git ls-remote --heads <remote> reports, that exist
+ * here>` (the local remote-tracking refs only under DREAMWEAVE_PRIVACY_NO_FETCH=1; when ls-remote fails the scan
+ * falls back to the merge-base with the upstream, which reads more), and the net diff starts at the boundary
  * commit (one a remote has) with the fewest commits up to the head. A branch cut from a long-lived remote side
  * branch is therefore judged by its own commits, not by that branch's history, which is already public. --remote
  * names the remote being pushed to (the hook passes git's own argument); default: the upstream's remote.
@@ -50,18 +52,18 @@ function git(repo, args) {
 /**
  * The commit a pushed ref's new content is measured against: what the remote already has.
  * An existing remote ref: the merge-base with its old tip. A NEW ref: the commits to scan are exactly the ones no
- * remote-tracking branch of `remote` (nor the upstream) has, so a branch cut from a long-lived remote side branch is
- * judged by its own commits, not by that side branch's whole history since it left main (those commits are already
- * public). The base is then the boundary commit (on a remote) with the fewest commits up to lsha, and `exclude`
- * carries the remote's refs into every range. No remote copy at all falls back to the merge-base with the upstream.
+ * branch the remote has (`exclude`, see remoteExclude; nor the upstream) has, so a branch cut from a long-lived remote
+ * side branch is judged by its own commits, not by that side branch's whole history since it left main (those commits
+ * are already public). The base is then the boundary commit (on a remote) with the fewest commits up to lsha, and
+ * `exclude` carries the remote's tips into every range. No usable exclude set (null: unknown remote, ls-remote
+ * failed) or no remote copy at all falls back to the merge-base with the upstream (over-scan, never under).
  */
-function resolveBase(repo, lsha, rsha, upstream, remote) {
+function resolveBase(repo, lsha, rsha, upstream, exclude) {
   if (rsha && rsha !== ZERO && git(repo, ['cat-file', '-e', `${rsha}^{commit}`]).ok) {
     const mb = git(repo, ['merge-base', rsha, lsha]);
     if (mb.ok && mb.out) return { base: mb.out, note: null, exclude: [] };
   }
-  if (remote) {
-    const exclude = [`--remotes=${remote}`];
+  if (exclude) {
     const rl = git(repo, ['rev-list', '--boundary', lsha, '--not', ...(upstream ? [upstream] : []), ...exclude]);
     if (rl.ok) {
       const boundary = rl.out.split('\n').filter((l) => l.startsWith('-')).map((l) => l.slice(1).trim()).filter(Boolean);
@@ -82,6 +84,27 @@ function resolveBase(repo, lsha, rsha, upstream, remote) {
     note: `no base found for ${lsha.slice(0, 12)} (no remote copy, no ${upstream}); scanning the tip commit only`,
     exclude: [],
   };
+}
+
+/**
+ * The revision arguments that stand for "what the remote has already": the tips `git ls-remote --heads <remote>`
+ * reports, which exist locally. The server is asked, not the local remote-tracking refs, because a branch deleted or
+ * force-pushed on the server (a purged leak) stays in a stale local `refs/remotes/<remote>/*`, and a branch cut from
+ * it would then be read as public. A tip the server has and this clone lacks is skipped (over-scan). Returns null
+ * when it cannot be known (no remote, ls-remote fails or times out): the caller then falls back to the merge-base
+ * with the upstream, which scans more. DREAMWEAVE_PRIVACY_NO_FETCH=1 is the offline mode and uses the local refs.
+ */
+function remoteExclude(repo, remote) {
+  if (!remote) return null;
+  if (NO_FETCH()) return [`--remotes=${remote}`];
+  const r = spawnSync('git', ['-C', repo, 'ls-remote', '--heads', remote], { encoding: 'utf8', timeout: 20000 });
+  if (r.status !== 0) return null;
+  const tips = new Set();
+  for (const row of (r.stdout || '').split('\n')) {
+    const sha = row.split(/\s+/)[0];
+    if (/^[0-9a-f]{40,64}$/.test(sha) && git(repo, ['cat-file', '-e', `${sha}^{commit}`]).ok) tips.add(sha);
+  }
+  return [...tips];
 }
 
 /**
@@ -382,10 +405,11 @@ async function main() {
     // The remote being pushed to (git hands its name to the hook; a URL is not one): its branches are public already.
     const named = o.remote && git(o.repo, ['remote', 'get-url', o.remote]).ok ? o.remote : '';
     const remote = named || (o.upstream.includes('/') ? o.upstream.split('/')[0] : '');
+    const remoteTips = remoteExclude(o.repo, remote);
     for (const row of (await readStdin()).split('\n')) {
       const [lref, lsha, , rsha] = row.trim().split(/\s+/);
       if (!lsha || lsha === ZERO) continue; // a delete pushes no content
-      const { base, note, exclude, exact } = resolveBase(o.repo, lsha, rsha, o.upstream, remote);
+      const { base, note, exclude, exact } = resolveBase(o.repo, lsha, rsha, o.upstream, remoteTips);
       if (note) console.error(`privacy-scan: ${note}`);
       const refusal = rewriteRefusal(o.repo, lref, lsha, o.upstream);
       if (refusal) refusals.push(refusal);
