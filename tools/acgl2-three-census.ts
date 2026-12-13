@@ -71,8 +71,8 @@ async function main(): Promise<number> {
         const perFrame = Array.from({ length: frames }, (_, f) => residueOf(rows, f));
         console.log(`\n${scenarioName} arm ${arm}: ${formatResidue(perFrame[0])}`);
         (results[results.length - 1] as { residue?: unknown }).residue = perFrame;
-        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true });
-        console.log(`  self-test draw seen: ${r.probeSeen === true} (${JSON.stringify(r.probeInfo ?? null)}); skybox cloudTime per measured frame: ${JSON.stringify(r.cloudTimes ?? [])}`);
+        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true, threeOff: r.threeOff === true });
+        console.log(`  knobs.threeOff: ${r.threeOff === true}; self-test draw seen: ${r.probeSeen === true} (${JSON.stringify(r.probeInfo ?? null)}); skybox cloudTime per measured frame: ${JSON.stringify(r.cloudTimes ?? [])}`);
         for (const n of hookVerdict({ passes: r.passes ?? [], hooks: r.hooks ?? null }).notes) console.log(`  hooks ${arm} ${n}`);
         await page.waitForTimeout(300);
       }
