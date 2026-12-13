@@ -261,7 +261,9 @@ export class ModelLib {
     const h = this.textures.acquire(id, key, img.data);
     if (!h) {
       const s = shrink ? this.acquireShrunk(id, img, clamp) : REFUSED;
-      if (s === REFUSED) this.pressure = true; // a shrunk copy that found room is not memory pressure: it must not make the next load evict idle objects
+      // Pressure is set by any refusal that reaches here, including the inner one at a shrink step: a refusal at ~1 sets it even when ~2 then succeeds, which is real pressure.
+      // Only a shrink whose FIRST step found room leaves it alone, so that case does not make the next load evict idle objects.
+      if (s === REFUSED) this.pressure = true;
       else this.reclaim = true; // ... but the grace list is still the room it upgrades into
       return s;
     }

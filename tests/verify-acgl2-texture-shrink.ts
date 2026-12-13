@@ -102,9 +102,9 @@ describe('acgl2 texture arrays: a new bucket reserves bytes, not 16 layers', () 
 });
 
 describe('acgl2 texture arrays: growth takes what the budget holds when a doubling does not fit', () => {
-  it('a bucket at capacity 2 under a 3 MiB budget takes a third 512x512 layer at full size (the doubling to 4 would pass the budget, 3 does not)', () => {
+  it('a bucket at capacity 2 under a 3.5 MiB budget takes a third 512x512 layer at full size (the doubling to 4 would pass the budget, 3 does not), keeping 0.5 MiB of headroom', () => {
     const fake = createFakeGl();
-    const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, { maxTotalBytes: 3 * MIB });
+    const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, { maxTotalBytes: 3.5 * MIB, startBucketBytes: 512 * 1024 });
     const key = { width: 512, height: 512, wrap: 'repeat' as const };
     const a = arrays.acquire('a', key, px(512, 512, 1))!;
     arrays.acquire('b', key, px(512, 512, 2));
@@ -113,7 +113,17 @@ describe('acgl2 texture arrays: growth takes what the budget holds when a doubli
     expect(c).not.toBeNull();
     expect(arrays.layerCapacity(a.bucket)).toBe(3);
     expect(arrays.summary().heldBytes).toBe(3 * MIB);
-    expect(arrays.acquire('d', key, px(512, 512, 4))).toBeNull(); // now the budget really is spent
+    expect(arrays.acquire('d', key, px(512, 512, 4))).toBeNull(); // the last 0.5 MiB is the headroom, not a layer
+  });
+
+  it('N1: the extension leaves one start bucket free, so a nearly spent budget still opens a small new bucket size', () => {
+    const fake = createFakeGl();
+    const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, { maxTotalBytes: 3 * MIB, startBucketBytes: 512 * 1024 });
+    const key = { width: 512, height: 512, wrap: 'repeat' as const };
+    arrays.acquire('a', key, px(512, 512, 1));
+    arrays.acquire('b', key, px(512, 512, 2)); // capacity 2 = 2 MiB of the 3
+    arrays.acquire('c', key, px(512, 512, 3)); // the extension may not spend the last 0.5 MiB
+    expect(arrays.acquire('small', { width: 64, height: 64, wrap: 'clamp' }, px(64, 64, 4))).not.toBeNull();
   });
 });
 
@@ -144,6 +154,12 @@ describe('acgl2 ModelLib: a texture the arrays cannot hold at full size is drawn
     const bucket = r.arrays.summary().buckets[rec.bucket];
     expect([bucket.w, bucket.h]).toEqual([1, 1]);
     expect(r.lib.stats.degradedBindings).toBe(1);
+    // T1: a refusal that reaches the last resort IS memory pressure: the next load evicts every idle object
+    expect(r.lib.stats.pressure).toBe(true);
+    (r.lib as unknown as { idle: Set<unknown> }).idle.add({ key: 'probe', parts: [] });
+    expect(r.lib.stats.idleObjects).toBe(1);
+    r.lib.beginLoad();
+    expect(r.lib.stats.idleObjects).toBe(0);
   });
 
   it('a shrunk copy is shared by every surface that shrinks the same image, and is released with its last user', () => {
@@ -211,8 +227,8 @@ describe('acgl2 ModelLib: a texture the arrays cannot hold at full size is drawn
     for (const k of ['a', 'b', 'x', 'c']) r.lib.surfaceBinding(r.sid[k], false);
     expect(r.lib.stats.degradedBindings).toBe(1);
     expect(r.lib.stats.pressure).toBe(false);
-    const idle = r.lib as unknown as { idle: Map<unknown, unknown> };
-    (idle.idle as unknown as Set<unknown>).add({}); // an idle object the next load would evict under pressure
+    const idle = r.lib as unknown as { idle: Set<unknown> };
+    idle.idle.add({ key: 'probe', parts: [] }); // an idle object the next load would evict under pressure
     expect(r.lib.stats.idleObjects).toBe(1);
     r.lib.beginLoad();
     expect(r.lib.stats.idleObjects).toBe(1);

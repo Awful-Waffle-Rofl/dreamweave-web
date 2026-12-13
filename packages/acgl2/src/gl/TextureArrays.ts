@@ -344,8 +344,9 @@ export class TextureArrays {
         const layerBytes = b.width * b.height * 4;
         let cap = Math.min(b.maxLayers, b.capacity * 2);
         if (this.totalBytes() + (cap - b.capacity) * layerBytes > this.maxTotalBytes) {
-          // The doubling does not fit, but fewer layers may: take what the budget still holds (at least one more), so a layer that fits is never refused.
-          cap = Math.min(b.maxLayers, b.capacity + Math.floor((this.maxTotalBytes - this.totalBytes()) / layerBytes));
+          // The doubling does not fit, but fewer layers may: take what the budget still holds (at least one more), but leave one start bucket of headroom free, so the
+          // extension cannot spend the budget a new small bucket size would open in.
+          cap = Math.min(b.maxLayers, b.capacity + Math.floor((this.maxTotalBytes - this.totalBytes() - this.startBucketBytes) / layerBytes));
           if (cap < b.capacity + 1) return null;
         }
         b.capacity = cap;
