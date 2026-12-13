@@ -22,6 +22,11 @@ describe('arm table', () => {
     // only the legacy arm switches the host-tax work back off
     expect(ARM_SPECS.filter((a) => a.legacy).map((a) => a.name)).toEqual(['acgl2-legacy']);
     expect(armSpec('acgl2-legacy')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false });
+    // only the no-watch arm turns the object feed's part-state memo off, and it is acgl2 with nothing else changed; every other arm leaves the memo on
+    expect(ARM_SPECS.filter((a) => a.noWatch === true).map((a) => a.name)).toEqual(['acgl2-nowatch']);
+    expect(armSpec('acgl2-nowatch')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
   });
   it('refuses an unknown arm', () => {
     expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);

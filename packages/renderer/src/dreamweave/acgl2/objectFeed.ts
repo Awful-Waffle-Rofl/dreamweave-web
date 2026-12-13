@@ -9,6 +9,7 @@ import type { LightingLevels } from '../../world/SelectionLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
 import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
+import { watchPartState, type PartWatch } from '../../models/PartStateWatch.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
 
 /**
@@ -182,9 +183,26 @@ class MatState {
   qv = -1;
 }
 
+/**
+ * What the feed remembers of one node's part walk (an object's root, or a held copy's `wielded_<n>` node) between frames: the node's `part_N` children, the
+ * held-copy nodes under them and the answer of `partStateOf`. Valid while the node's {@link PartWatch} says so: a writer of the part flags marks it
+ * (`notePartState`), three's `childadded` / `childremoved` mark it for structure. With the knob `partWatch` off the walk runs every frame as it did before.
+ */
+class PartMemo {
+  watch: PartWatch | null = null;
+  /** The node's `part_N` children, in child order. */
+  readonly parts: THREE.Object3D[] = [];
+  /** The `wielded_<n>` children of those parts, in walk order (part, then child). */
+  readonly wielded: THREE.Object3D[] = [];
+  /** `partStateOf`'s answer for `parts`, and what it left in `out` when it was false. */
+  skip = false;
+  readonly out = new Float64Array(3);
+}
+
 class HeldRec {
   h = -1;
   readonly mat = new MatState();
+  readonly memo = new PartMemo();
   seen = true;
   ok = false;
   /** The copy was eligible for acgl2 on the last frame (an attach is tried again when it turns eligible, not every frame). */
@@ -206,6 +224,7 @@ class HeldRec {
 
 class ObjRec {
   h = -1;
+  readonly memo = new PartMemo();
   /** The local player's record (A4.7b): kept outside `recs`, never swept by the guid walk. */
   self = false;
   /** The player's guid, set once when the record is made (a test and debug read). */
@@ -266,6 +285,25 @@ function partStateOf(mesh: THREE.Object3D, out: Float64Array): boolean {
   for (let p = 0; p < parts.length; p++) {
     const part = parts[p];
     if (!part.name.startsWith(PART_PREFIX)) continue;
+    const ud = part.userData;
+    if (ud[PART_SCRIPT_MATERIAL_KEY] !== undefined) return true;
+    const hidden = ud[PART_HIDDEN_KEY] === true;
+    let pt = 1000000;
+    if (!hidden) { const v = ud[PART_TRANSLUCENCY_Q_KEY]; pt = typeof v === 'number' ? v : 0; }
+    if (n === 0) t0 = pt; else if (pt !== t0) return true;
+    n++;
+    const kids = part.children;
+    for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true && !hidden) return true;
+  }
+  out[0] = t0 / 1e6; out[1] = n; out[2] = t0;
+  return false;
+}
+
+/** `partStateOf` over a node's `part_N` children already picked out (the memo's list): the same reads, minus the name test on every child. */
+function partStateOfList(parts: ReadonlyArray<THREE.Object3D>, out: Float64Array): boolean {
+  let n = 0, t0 = 0;
+  for (let p = 0; p < parts.length; p++) {
+    const part = parts[p];
     const ud = part.userData;
     if (ud[PART_SCRIPT_MATERIAL_KEY] !== undefined) return true;
     const hidden = ud[PART_HIDDEN_KEY] === true;
@@ -479,7 +517,7 @@ export class Acgl2ObjectFeed {
     const t = this.target!;
     if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
-    const take = this.wants(kind, obj, mesh, self);
+    const take = this.wants(kind, obj, mesh, self, rec);
     const ps0 = stateOf(obj);
     const placed = !obj._culledByCell && !obj.lostCell && !obj.outOfWorld;
     // Hidden-only: retail draws the frozen object (three does too since #495), so `mesh.visible` is not read for it; only the host's cell / world / viewer-fade reasons count.
@@ -534,12 +572,12 @@ export class Acgl2ObjectFeed {
   // ---- policy --------------------------------------------------------------------------------------------------------------------
 
   /** Whether acgl2 should draw this object (the knobs, and the looks it cannot reproduce yet). */
-  private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D, self: boolean): boolean {
+  private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D, self: boolean, rec: ObjRec | undefined): boolean {
     const k = this.knobs;
     // The local player answers to `skipSelf` (checked before it is read), not to the kind knob for other players.
     if (!self && (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem)) return false;
     if (recoloured(obj) && !this.canDress(k)) return false;
-    if (partStateOf(mesh, this.partScratch)) return false;
+    if (this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch)) return false;
     // A root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see.
     if (this.partScratch[1] === 0) {
       if ((obj.translucency ?? 0) > 0) return false;
@@ -547,6 +585,47 @@ export class Acgl2ObjectFeed {
       if (typeof live === 'number' && live > 0) return false;
     }
     return true;
+  }
+
+  /**
+   * `partStateOf` for the node `mesh`, from the memo while its watch is clean. `memo` null (the object has no layer record yet) or the knob off: the walk, as before.
+   * The answer and what it leaves in `out` are the same either way.
+   */
+  private partState(mesh: THREE.Object3D, memo: PartMemo | null, out: Float64Array): boolean {
+    if (memo === null || this.knobs.partWatch === false) return partStateOf(mesh, out);
+    const w = this.memoStruct(memo, mesh);
+    if (w.state) { memo.skip = partStateOfList(memo.parts, memo.out); w.state = false; }
+    if (memo.skip) return true;
+    const m = memo.out;
+    out[0] = m[0]; out[1] = m[1]; out[2] = m[2];
+    return false;
+  }
+
+  /** Bring the memo's lists in line with the node's structure (does nothing while the watch's `struct` is clear). A rebuilt list also stales the answer. */
+  private memoStruct(memo: PartMemo, node: THREE.Object3D): PartWatch {
+    let w = memo.watch;
+    if (w === null || w.owner !== node) { if (w !== null) w.dispose(); w = memo.watch = watchPartState(node); }
+    if (w.struct) {
+      const parts = memo.parts, wielded = memo.wielded;
+      parts.length = 0; wielded.length = 0;
+      const kids = node.children;
+      for (let p = 0; p < kids.length; p++) {
+        const part = kids[p];
+        if (!part.name.startsWith(PART_PREFIX)) continue;
+        parts.push(part);
+        const sub = part.children;
+        for (let k = 0; k < sub.length; k++) if (sub[k].name.startsWith(WIELDED_PREFIX)) wielded.push(sub[k]);
+      }
+      w.listen();
+      w.struct = false; w.state = true;
+    }
+    return w;
+  }
+
+  private dropMemo(memo: PartMemo): void {
+    const w = memo.watch;
+    if (w !== null) { w.dispose(); memo.watch = null; }
+    memo.parts.length = 0; memo.wielded.length = 0;
   }
 
   /**
@@ -606,7 +685,8 @@ export class Acgl2ObjectFeed {
     const t = this.target;
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
     // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
-    for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h);
+    for (let i = 0; i < rec.held.length; i++) { if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h); this.dropMemo(rec.held[i].memo); }
+    this.dropMemo(rec.memo);
     rec.h = -1; rec.posed = false; rec.held.length = 0;
   }
 
@@ -632,6 +712,9 @@ export class Acgl2ObjectFeed {
   }
 
   private forgetAll(): void {
+    this.recs.forEach((rec) => { for (let i = 0; i < rec.held.length; i++) this.dropMemo(rec.held[i].memo); this.dropMemo(rec.memo); });
+    const self = this.selfRec;
+    if (self !== null) { for (let i = 0; i < self.held.length; i++) this.dropMemo(self.held[i].memo); this.dropMemo(self.memo); }
     this.recs.clear();
     this.selfRec = null;
     this.player = null;
@@ -651,49 +734,65 @@ export class Acgl2ObjectFeed {
     const held = rec.held;
     for (let i = 0; i < held.length; i++) held[i].seen = false;
     let complete = true;
-    const parts = mesh.children;
-    for (let p = 0; p < parts.length; p++) {
-      const part = parts[p];
-      if (!part.name.startsWith(PART_PREFIX)) continue;
-      const kids = part.children;
-      for (let k = 0; k < kids.length; k++) {
-        const node = kids[k];
-        if (!node.name.startsWith(WIELDED_PREFIX)) continue;
-        let hr: HeldRec | undefined;
-        for (let i = 0; i < held.length; i++) if (held[i].node === node) { hr = held[i]; break; }
-        if (!hr) {
-          const guid = node.userData.wieldedGuid;
-          if (typeof guid !== 'number') continue;
-          hr = new HeldRec(node, guid); held.push(hr);
+    if (this.knobs.partWatch !== false) {
+      // The copies come from the memo's list (rebuilt when the node's structure changed), not from a walk of every part and its children.
+      this.memoStruct(rec.memo, mesh);
+      const list = rec.memo.wielded;
+      for (let i = 0; i < list.length; i++) if (!this.syncCopy(t, rec, mesh, list[i], hiddenHolder)) complete = false;
+    } else {
+      const parts = mesh.children;
+      for (let p = 0; p < parts.length; p++) {
+        const part = parts[p];
+        if (!part.name.startsWith(PART_PREFIX)) continue;
+        const kids = part.children;
+        for (let k = 0; k < kids.length; k++) {
+          const node = kids[k];
+          if (!node.name.startsWith(WIELDED_PREFIX)) continue;
+          if (!this.syncCopy(t, rec, mesh, node, hiddenHolder)) complete = false;
         }
-        hr.seen = true;
-        // `set_hidden @ 00514c60` gives the holder's children NoDraw: the copy leaves acgl2 (and stays under the holder's hidden-for-three part), the holder stays drawn.
-        if (hiddenHolder) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; continue; }
-        // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
-        const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
-        const eligible = this.heldEligible(item, node);
-        if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
-        // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
-        const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
-        if (due && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; complete = false; continue; } // dressed on a later frame
-        if (due) this.attachCopy(t, rec, hr, node, item!);
-        else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
-        hr.wasEligible = eligible;
-        if (hr.ok && item) {
-          const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
-          // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
-          this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch);
-        }
-        if (hr.ok) this.copiesNow++; else { this.copiesRefusedNow++; complete = false; }
       }
     }
     for (let i = held.length - 1; i >= 0; i--) {
       const hr = held[i];
       if (hr.seen) continue;
       if (hr.h >= 0) this.removeFrom(t, hr.h);
+      this.dropMemo(hr.memo);
       held.splice(i, 1);
     }
     return complete;
+  }
+
+  /** One `wielded_<n>` copy of the holder: false when it is not attached (the holder then stays on three), true otherwise (including a node that is no copy of anything). */
+  private syncCopy(t: Acgl2ObjectTarget, rec: ObjRec, mesh: THREE.Object3D, node: THREE.Object3D, hiddenHolder: boolean): boolean {
+    const held = rec.held;
+    let hr: HeldRec | undefined;
+    for (let i = 0; i < held.length; i++) if (held[i].node === node) { hr = held[i]; break; }
+    if (!hr) {
+      const guid = node.userData.wieldedGuid;
+      if (typeof guid !== 'number') return true;
+      hr = new HeldRec(node, guid); held.push(hr);
+    }
+    hr.seen = true;
+    // `set_hidden @ 00514c60` gives the holder's children NoDraw: the copy leaves acgl2 (and stays under the holder's hidden-for-three part), the holder stays drawn.
+    if (hiddenHolder) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; return true; }
+    // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
+    const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
+    const eligible = this.heldEligible(item, node, hr.memo);
+    if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
+    // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
+    const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
+    if (due && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
+    if (due) this.attachCopy(t, rec, hr, node, item!);
+    else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
+    hr.wasEligible = eligible;
+    if (hr.ok && item) {
+      const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
+      // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
+      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch);
+    }
+    if (hr.ok) { this.copiesNow++; return true; }
+    this.copiesRefusedNow++;
+    return false;
   }
 
   /** Whether a recoloured object can go to acgl2: the kill switch is on its default, the appearance layer is there and the host can convert the ObjDesc. */
@@ -713,11 +812,11 @@ export class Acgl2ObjectFeed {
   }
 
   /** Whether acgl2 may draw this held copy as it is (otherwise the holder stays on three, which draws the copy under the holder's part). */
-  private heldEligible(item: FeedObject | undefined, node: THREE.Object3D): boolean {
+  private heldEligible(item: FeedObject | undefined, node: THREE.Object3D, memo: PartMemo): boolean {
     if (!item || this.knobs.skipHeld) return false;
     if (recoloured(item) && !this.canDress(this.knobs)) return false;
     if (objectLightsOf(node).length !== 0) return false;
-    if (partStateOf(node, this.heldScratch)) return false;
+    if (this.partState(node, memo, this.heldScratch)) return false;
     return this.heldScratch[1] !== 0 || (item.translucency ?? 0) <= 0; // a copy with no `part_N` child keeps the item's own translucency rule
   }
 
