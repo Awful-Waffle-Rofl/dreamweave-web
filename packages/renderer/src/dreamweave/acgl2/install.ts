@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
-import { acgl2ShadowRecord, casterExclusion, shadowPassGate } from '../gfx/shadows/live.js';
-import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
+import { acgl2ShadowRecord, casterExclusion, noteThreeOffFrame, shadowPassGate, threeOffGate, threeOffOn } from '../gfx/shadows/live.js';
+import { Acgl2FrameError, drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
@@ -83,6 +83,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
 }
 
 const NO_ROOTS: readonly THREE.Object3D[] = [];
+/** Under `knobs.threeOff` no Enhanced sky layer keeps the sky objects on three (there is no three draw to keep them on): the gate is asked as if every layer were acgl2's, and a layer acgl2 does not draw is absent. */
+const ALL_LAYERS_PORTED: Readonly<SkyLayersPorted> = Object.freeze({ sky: true, clouds: true, skydetail: true });
 
 /** What the host asks of the core's default-animation statics layer (`Acgl2.statics`). */
 export interface Acgl2HeldStatics {
@@ -203,6 +205,11 @@ export interface Acgl2InstallDeps {
    * three.js driver keeps stepping them, for their hooks). Absent: acgl2 is built with `animatedStatics: false` (such a static stays three's, as before).
    */
   statics?: { drawables(held: Acgl2HeldStatics, out: THREE.Object3D[]): void };
+  /**
+   * M6 step 5, `knobs.threeOff` only: the overlay hook, called once per frame after the alpha pass with acgl2's target current (the world-space overlays three drew move here, step 8). Absent = nothing.
+   * A throw is logged and costs the overlay for that frame only.
+   */
+  overlay?: (f: Acgl2OverlayFrame) => void;
   /** Builds the Acgl2 (a dynamic import of @ac/acgl2 in main.ts, so a deployed bundle carries none of it); resolves once. */
   load(): Promise<Acgl2Factory>;
   now?: () => number;
@@ -227,7 +234,7 @@ export interface Acgl2Installation {
   /** The object batch hides a class's BatchedMesh while it shows no instance (`?acgl2batchempty`, default ON, `=0` off): only while the batch skip is open, because that skip is what empties the classes. */
   hidesEmptyBatches(): boolean;
   skipsBatchRoot(root: THREE.Object3D): boolean;
-  /** M6: three draws nothing in the world frame (`knobs.threeOff` while acgl2 is on). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off, so three picks again. */
+  /** M6: three draws nothing in the world frame (`knobs.threeOff` while acgl2's hook is the scene host's world draw: the predicate `threeOffGate` / `threeOffOn()` serves). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off, so three picks again. */
   threeDrawsNothing(): boolean;
   /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a frame three drew alone, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
   drewFrame(): boolean;
@@ -288,8 +295,8 @@ export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
 }
 
 /**
- * Wire acgl2 into the page as a runtime switch (default off): `?acgl2=1` or `acDebug.setAcgl2(bool)`. Nothing here runs on a
- * player page (main.ts installs it only where acDebug exists), and nothing is built until the switch is first turned on.
+ * Wire acgl2 into the page as a runtime switch (default off): `?acgl2=1` or `acDebug.setAcgl2(bool)`. Main.ts installs it in every build (M6: the `?acgl2=1`
+ * switch is open to release pages, the knobs and `acDebug` stay diagnostics-only), and nothing is built until the switch is first turned on.
  *
  * Failure policy: an unhealthy Acgl2 (self-check, device limits, link failure) is logged once and the page stays on three. An
  * acgl2 call that throws mid-frame is logged once, the switch turns itself off, and that frame is redrawn by three if three's main
@@ -365,13 +372,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyClouds?.release(); // and the cloud detail
     deps.skyDetail?.release(); // and the sky detail
     deps.skyVeil?.release(); // and the Veil
-    if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
+    if (failure === null) log(handle.knobs.threeOff ? `[acgl2] threeOff: every frame is now a clear (three.js draws nothing): ${reason}` : `[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
     handle.enabled = false;
     handle.frameMs = 0;
     copyStats(handle.stats, ZERO_STATS);
-    if (host.worldDrawHook === hook) host.worldDrawHook = null;
+    if (host.worldDrawHook === hook && !handle.knobs.threeOff) host.worldDrawHook = null; // threeOff keeps the hook: every frame after a failure is a clear, never a three draw
     releaseExclusion();
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
@@ -516,7 +523,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   /** The root-level detach (`?acgl2detach=1`): the knob, no sun shadow pass this frame (its casters read the parts' matrices), no light outside the subtree. */
   const canDetach = (root: THREE.Object3D): boolean =>
-    handle.knobs.objects.detach === true && !shadowPassGate.on && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
+    handle.knobs.objects.detach === true && (!shadowPassGate.on || threeOffOn()) && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
   /** The knob side of the batch skip (`detach` or `batchSkip`): it does not depend on the shadow pass (the casters are the parts) and not on a light holder (the root stays visible, so its light carrier stays lit). A detached root is always batch-skipped. */
   const batchSkipKnob = (): boolean => (handle.knobs.objects.detach === true || handle.knobs.objects.batchSkip === true) && !handle.knobs.noPorted;
   /** The frame-level part of `skipsBatch`, asked once per batch walk: acgl2 draws this frame and its object feed is attached. */
@@ -528,22 +535,34 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     try { deps.objects?.batchReveal?.(keep); } catch (err) { log('[acgl2] batch reveal threw', err); }
   };
   const never = (): boolean => false;
+  /** `threeOffGate`: this page's frames are drawn by acgl2 alone (the knob, and the hook is the one in the scene host). */
+  const threeOffActive = (): boolean => handle.knobs.threeOff === true && host.worldDrawHook === hook;
+  threeOffGate.active = threeOffActive;
 
   function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
+    const threeOff = handle.knobs.threeOff === true;
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
-    // (acgl2's winding assumes it; every real camera has it, CORE.18).
+    // (acgl2's winding assumes it; every real camera has it, CORE.18). Under `knobs.threeOff` nothing is handed to three: the frame is a clear.
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
-      revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one
+      if (!threeOff) revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one (under threeOff nothing is handed back: three draws nothing)
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       deps.horizon?.release(); // ... and its own horizon ring
       deps.skyGradient?.release(); // ... and its own sky gradient
       deps.skyClouds?.release(); // ... and its own cloud detail
       deps.skyDetail?.release(); // ... and its own sky detail
       deps.skyVeil?.release(); // ... and its own Veil
+      if (threeOff) {
+        // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): the matrix walk and a clear, no three draw.
+        try {
+          drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now });
+          noteThreeOffFrame();
+        } catch (err) { log('[acgl2] threeOff clear threw', err); }
+        return;
+      }
       plain();
       return;
     }
@@ -554,7 +573,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
     }
     // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot, and three's main pass skips the drawables of every cell acgl2 draws.
-    let ported: readonly THREE.Object3D[] = feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS;
+    let ported: readonly THREE.Object3D[] = !threeOff && feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS;
     if (cellState === 'attached' && deps.cells) {
       deps.cells.hub.update(deps.cells.sources, camera, ++cellFrameNo);
       if (a.setViewerLight && deps.cells.viewerLight) {
@@ -583,13 +602,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       staticsDrawn = true;
     }
     // The object batch left out the roots acgl2 drew last frame (`detaches`): put back the ones this frame does not detach (acgl2 did not draw them, or the knob, the shadow pass or a light says no).
-    if (deps.objects?.batchReveal) {
+    if (!threeOff && deps.objects?.batchReveal) {
       const feed = deps.objects.feed;
       const ok = objectsDrawn && ported !== NO_ROOTS;
       revealBatch(ok && batchSkipKnob() ? (root) => feed.drewRoot(root) : never);
     }
     // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
-    if (ported !== NO_ROOTS && (cellState === 'attached' || objectsDrawn || staticsDrawn)) {
+    if (!threeOff && ported !== NO_ROOTS && (cellState === 'attached' || objectsDrawn || staticsDrawn)) {
       hidden.length = 0;
       for (const o of ported) hidden.push(o);
       if (cellState === 'attached' && deps.cells && deps.cells.hub.lastFrameTaken) deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
@@ -611,7 +630,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         log('[acgl2] horizon ring threw', err);
         try { deps.horizon.release(); } catch { /* the adopter forgets its books regardless */ }
       }
-      if (ringRoot) {
+      if (ringRoot && !threeOff) {
         if (ported !== hidden) { hidden.length = 0; for (const o of ported) hidden.push(o); ported = hidden; }
         hidden.push(ringRoot);
       }
@@ -620,7 +639,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     portedLayers.clouds = deps.skyClouds !== undefined && handle.knobs.skyClouds && a.sky?.cloud != null;
     portedLayers.sky = deps.skyVeil !== undefined && handle.knobs.skyVeil && a.sky?.veil != null;
     portedLayers.skydetail = deps.skyDetail !== undefined && handle.knobs.skyDetail && a.sky?.detail != null && typeof a.sky.setDisc === 'function';
-    let skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.(portedLayers) ?? null);
+    // threeOff: the sky objects are acgl2's whatever Enhanced layer is on (a layer acgl2 does not draw is absent), and `threeSky` has no three draw to fall back on.
+    let skyPivotsNow = threeOff ? (deps.roots.skyPivots?.(ALL_LAYERS_PORTED) ?? null) : handle.knobs.threeSky ? null : (deps.roots.skyPivots?.(portedLayers) ?? null);
     if (deps.skyClouds && (cloudsAdopted || (portedLayers.clouds && skyPivotsNow !== null))) {
       let verdict: 'off' | 'taken' | 'refused' = 'off';
       try {
@@ -632,7 +652,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
       cloudsAdopted = verdict === 'taken';
       // A patched cloud layer acgl2 cannot mirror: only three's pre-pass draws the detail, so the whole sky goes back to three for this frame.
-      if (verdict === 'refused') skyPivotsNow = null;
+      if (verdict === 'refused' && !threeOff) skyPivotsNow = null; // threeOff: the layer is absent this frame, the sky objects stay acgl2's
     }
     if (deps.skyVeil && (veilAdopted || (portedLayers.sky && skyPivotsNow !== null))) {
       let verdict: 'off' | 'taken' | 'refused' = 'off';
@@ -645,7 +665,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
       veilAdopted = verdict === 'taken';
       // A Veil acgl2 cannot mirror (a debug probe on, or data it cannot copy): only three draws it, so the whole sky goes back to three for this frame.
-      if (verdict === 'refused') skyPivotsNow = null;
+      if (verdict === 'refused' && !threeOff) skyPivotsNow = null; // threeOff: the layer is absent this frame, the sky objects stay acgl2's
     }
     if (deps.skyDetail && (detailAdopted || (portedLayers.skydetail && skyPivotsNow !== null))) {
       let verdict: 'off' | 'taken' | 'refused' = 'off';
@@ -658,7 +678,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
       detailAdopted = verdict === 'taken';
       // A baked disc acgl2 cannot hold (its arrays are full): only three's pre-pass draws the baked moon, so the whole sky goes back to three for this frame.
-      if (verdict === 'refused') skyPivotsNow = null;
+      if (verdict === 'refused' && !threeOff) skyPivotsNow = null; // threeOff: the layer is absent this frame, the sky objects stay acgl2's
     }
     // M6: the gradient under the sky objects. acgl2 takes it only while it draws the objects above it AND three's pre-pass would hold nothing else (the Veil is a scene child listed in
     // `roots.sky()`; a script emitter three built sits under a sky anchor): then three's pre-pass is a bare clear. Any other frame the gradient stays in three's pre-pass, as before.
@@ -666,7 +686,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // `legacyPrepass` renders the sky roots through the world scene (the arm `acgl2-legacy`), so the takeover would draw the gradient twice: never together. With the knob off and nothing
     // adopted last frame there is nothing to hand back, so the adopter is not called at all (a call per frame for nothing).
     if (deps.skyGradient) {
-      const take = handle.knobs.sky && !handle.knobs.legacyPrepass && skyPivotsNow !== null && (deps.roots.skyThreeLeft?.(veilAdopted) ?? true) === false;
+      // threeOff: there is no three pre-pass for the gradient to share, so nothing three could still draw (`skyThreeLeft`) and no legacy pre-pass to double it.
+      const take = handle.knobs.sky && skyPivotsNow !== null && (threeOff || (!handle.knobs.legacyPrepass && (deps.roots.skyThreeLeft?.(veilAdopted) ?? true) === false));
       if (take || gradAdopted) {
         try {
           skyTakeover = deps.skyGradient.frame(take ? a.skyGradient ?? null : null) !== null;
@@ -680,6 +701,24 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     if (deps.skyWeather) {
       try { camera.getWorldPosition(camPos); deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camPos.toArray(camArr), now(), skyPivotsNow !== null); } catch (err) { log('[acgl2] sky weather threw', err); }
+    }
+    if (threeOff) {
+      try {
+        const res = drawAcgl2FrameThreeOff({
+          renderer, scene, camera, acgl2: a, sky: skyPivotsNow !== null,
+          input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now,
+          stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
+          overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
+        });
+        noteThreeOffFrame();
+        handle.frameMs = res.frameMs;
+        copyStats(handle.stats, a.stats);
+        drewLastFrame = true;
+      } catch (err) {
+        if (!(err instanceof Acgl2FrameError)) throw err;
+        fail(err.message, err.cause); // the frame is already cleared; the hook stays, so every frame after is a clear
+      }
+      return;
     }
     try {
       const res = drawAcgl2Frame({
@@ -732,6 +771,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     wanted = true;
     expose();
+    // threeOff: the hook is in before the module arrives, so the frames meanwhile are clears and not three draws.
+    if (handle.knobs.threeOff) host.worldDrawHook = hook;
     if (!factory) { loadFactory(); return false; } // applied when the module arrives
     if (!build()) return false;
     handle.enabled = true;
@@ -778,7 +819,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     skipsBatch,
     skipsBatchOpen,
     hidesEmptyBatches,
-    threeDrawsNothing: () => handle.enabled && handle.knobs.threeOff === true,
+    threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
     skipsBatchRoot,
     setEnabled,
@@ -797,6 +838,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       hub.detach();
       deps.cells?.hub.detach();
       deps.objects?.feed.detach();
+      if (threeOffGate.active === threeOffActive) threeOffGate.active = null;
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const bag = deps.debugBag();

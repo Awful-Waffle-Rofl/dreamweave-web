@@ -14,7 +14,8 @@
  * These tests drive the REAL RendererWarmup against a recording fake
  * renderer and a real three.js scene/camera.
  */
-import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { threeOffGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import * as THREE from 'three';
 import {
   RendererWarmup, type WarmupRenderer, type WarmupProgram,
@@ -120,6 +121,37 @@ function harness(opts: { parallel?: boolean; target?: THREE.WebGLRenderTarget | 
 }
 
 const flush = () => new Promise(res => setTimeout(res, 0));
+
+describe('acgl2 threeOff (M6 step 5): the warmup compiles, uploads and renders nothing for a world three does not draw', () => {
+  afterEach(() => { threeOffGate.active = null; });
+  const THREE_WORK = ['compile', 'compileAsync', 'initTexture', 'render'];
+  const run = (h: ReturnType<typeof harness>) => {
+    h.env.covered = true;
+    h.warm.requestWarm();
+    for (let t = 0; t < 3000; t += 16) h.warm.tick(t);
+    h.env.covered = false;
+    const block = new THREE.Group();
+    block.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ map: tex() })));
+    h.scene.add(block);
+    h.scene.updateMatrixWorld(true);
+    h.warm.noteAdded(block); // the play path: a compileAsync and the 1x1 upload render
+    for (let t = 3000; t < 4000; t += 16) h.warm.tick(t);
+    return h.r.calls.filter((c) => THREE_WORK.includes(c.op)).map((c) => c.op);
+  };
+
+  it('with the gate on a cover sweep and a play-time subtree make zero render / compile / compileAsync / initTexture calls', () => {
+    threeOffGate.active = () => true;
+    expect(run(harness({ parallel: true, target: new THREE.WebGLRenderTarget(2, 2) }))).toEqual([]);
+    threeOffGate.active = () => true;
+    expect(run(harness({ parallel: false }))).toEqual([]);
+  });
+
+  it('the control: the same flow with the gate off does compile and render (the wrapper changes nothing)', () => {
+    const ops = run(harness({ parallel: true, target: new THREE.WebGLRenderTarget(2, 2) }));
+    expect(ops).toContain('render');
+    expect(ops).toContain('compileAsync');
+  });
+});
 
 describe('PERF.4 RendererWarmup — while the world is visible', () => {
   it('uncovered: no texture upload, no scene compile, no warm render — even after requestWarm and content changes', () => {

@@ -11,11 +11,13 @@
  *     player on top and NOT the ported root, the stand-in's alpha pass lands last; no GL error;
  *   - a second frame is byte-identical (the dirtied state does not leak into the next frame);
  *   - the plain three frame after the toggle is byte-identical to the one drawn before acgl2 existed (off restores three exactly);
+ *   - threeOff (M6 step 5): the frame is a clear to the fog colour, the stand-in's passes and NOTHING from three (the player and the sky quad are absent, the ported root is not hidden
+ *     and not drawn, `renderer.render` is never called), with no GL error; an acgl2-less frame is the clear alone; and the plain three frame afterwards is byte-identical to the first;
  *   - the same into a multisampled RGBA8 render target, read back through three: the alpha pass reaches the resolved texture.
  */
 import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
-import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
+import { drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 
 const W = 64;
@@ -164,6 +166,48 @@ try {
   const plainAfter = readCanvas(gl);
   err('plain after');
   results.push({ name: 'the plain three frame after acgl2 ran is byte-identical to the one before it existed', ok: same(plainBefore, plainAfter), samples: [] });
+
+  // 2b. threeOff: acgl2 draws the frame alone on this real context. Dirty GL state from the frames above must not shrink or mask the clear.
+  {
+    const fogRgb: Rgb = [51, 102, 153];
+    scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.2, 0.4, 0.6, THREE.SRGBColorSpace), 10, 100);
+    let renderCalls = 0;
+    const realRender = renderer.render.bind(renderer);
+    renderer.render = ((...a: Parameters<typeof renderer.render>) => { renderCalls++; return realRender(...a); }) as typeof renderer.render;
+    const off = (a: Acgl2FrameApi | null): void => {
+      drawAcgl2FrameThreeOff({
+        renderer, scene, camera, acgl2: a, sky: false, input: (srgb) => builder.build(srgb),
+        readFramebuffer: () => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null, now: () => performance.now(),
+      });
+    };
+    try {
+      dirty(gl);
+      off(stand);
+      const o1 = readCanvas(gl);
+      err('threeoff 1');
+      const layout: Array<[string, number, number, Rgb]> = [
+        ['threeOff: the opaque pass lands on the clear (left half)', 10, 40, RED],
+        ['threeOff: the alpha pass lands last (bottom strip)', 50, 5, GREEN],
+        ['threeOff: cleared to the fog colour where acgl2 drew nothing', 50, 30, fogRgb],
+        ['threeOff: three drew no player', 48, 48, fogRgb],
+      ];
+      results.push(check('threeOff frame: clear to fog, opaque, alpha; no player, no sky quad, no ported root', o1, layout));
+      dirty(gl);
+      off(stand);
+      results.push({ name: 'threeOff: a second frame is byte-identical', ok: same(o1, readCanvas(gl)), samples: [] });
+      dirty(gl);
+      off(null);
+      const o3 = readCanvas(gl);
+      err('threeoff 3');
+      let fogOnly = true;
+      for (let i = 0; i < W * H; i++) if (!near([o3[i * 4], o3[i * 4 + 1], o3[i * 4 + 2]], fogRgb)) { fogOnly = false; break; }
+      results.push({ name: 'threeOff with no acgl2 to draw: the whole frame is the fog clear', ok: fogOnly, samples: [] });
+      results.push({ name: 'threeOff: renderer.render was never called, and nothing was hidden', ok: renderCalls === 0 && w.ported.visible && w.sky.visible && w.player.visible, samples: [], note: `render calls ${renderCalls}` });
+    } finally { renderer.render = realRender; scene.fog = null; }
+    renderer.render(scene, camera);
+    err('plain after threeoff');
+    results.push({ name: 'the plain three frame after threeOff frames is byte-identical to the one before acgl2 existed', ok: same(plainBefore, readCanvas(gl)), samples: [] });
+  }
 
   // 3. a multisampled RGBA8 scene target (the Enhanced path), read back through three (the resolved texture).
   const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: true });

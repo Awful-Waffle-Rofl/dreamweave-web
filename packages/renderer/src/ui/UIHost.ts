@@ -53,7 +53,7 @@ export interface UIHost {
   /** Resolves chargen palette-set swatches + the shade disk (VISUAL.156). */
   readonly appearanceManager?: AppearanceManager | null;
   /**
-   * The CreatureMode views drawn by acgl2 (A4.8c.2; a debug build with `?acgl2=1` only): a view's `open(kind)` is null, and its `draw(canvas)` false, whenever the
+   * The CreatureMode views drawn by acgl2 (A4.8c.2; any build, `?acgl2=1`; knobs diagnostics-only): a view's `open(kind)` is null, and its `draw(canvas)` false, whenever the
    * caller should draw with three.js as it always did. The paperdoll draws through it (A4.8c.3); examine, chargen and barber do not yet (A4.8c.4 and 5).
    */
   readonly creatureViews?: Acgl2CreatureViews | null;
