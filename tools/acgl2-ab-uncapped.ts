@@ -83,9 +83,10 @@ async function main(): Promise<number> {
       for (let rep = 0; rep < reps; rep++) {
         for (const arm of armOrder(rep, arms)) {
           if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
-          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; acc: unknown; stats: unknown; info: unknown; hash?: { same: string; same2: string; skipOn: string | null; skipOff: string | null } };
+          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; acc: unknown; stats: unknown; info: unknown; hash?: { same: string; same2: string; skipOn: string | null; skipOff: string | null; detach?: string | null; diff?: unknown; png?: { skipOnVsOff: string; skipOnVsDetach: string } | null } };
           if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
-          log(`[ab] pixel-hash rep ${rep} ${arm} same=${r.hash?.same} same2=${r.hash?.same2} skipOn=${r.hash?.skipOn} skipOff=${r.hash?.skipOff}`);
+          log(`[ab] pixel-hash rep ${rep} ${arm} same=${r.hash?.same} same2=${r.hash?.same2} skipOn=${r.hash?.skipOn} skipOff=${r.hash?.skipOff} detach=${r.hash?.detach} diff=${JSON.stringify(r.hash?.diff ?? null)}`);
+          if (r.hash?.png && arm === 'acgl2') for (const [k, v] of Object.entries(r.hash.png)) { const d = join(runsDir, label); mkdirSync(d, { recursive: true }); writeFileSync(join(d, `diff-${k}-rep${rep}.png`), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64')); }
           // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
           if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           records.push({ rep, arm, cpu: r.cpu, total: r.total });

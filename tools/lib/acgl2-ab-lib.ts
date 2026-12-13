@@ -173,18 +173,72 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     }
     { // Pixel hashes of ONE frozen game state (FNV-1a over the whole drawing buffer). The loop above moves the game on, so a hash taken after different chunks cannot be compared; here the loop is NOT run again, only the render, so
       // same / same2 are the determinism control (identical settings, must match) and skipOn / skipOff differ only in the object batch skip (must match if the skip changes no pixel).
-      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
-      const shot = () => {
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const fnv = (b) => { let hash = 0x811c9dc5 | 0; for (let i = 0; i < b.length; i++) { hash ^= b[i]; hash = Math.imul(hash, 0x01000193); } return (hash >>> 0).toString(16); };
+      const shot = (buf) => {
         reseed(); window.requestAnimationFrame = () => 0;
         try { sm.render(); } finally { window.requestAnimationFrame = realRaf; }
-        gl.finish(); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        let hash = 0x811c9dc5 | 0;
-        for (let i = 0; i < px.length; i++) { hash ^= px[i]; hash = Math.imul(hash, 0x01000193); }
-        return (hash >>> 0).toString(16);
+        gl.finish(); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        return fnv(buf);
       };
-      const hs = { same: shot(), same2: shot(), skipOn: null, skipOff: null };
+      const mk = () => new Uint8Array(w * h * 4);
+      const bSame = mk(), bSame2 = mk();
+      const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, diff: null, png: null };
       const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
-      if (ko && out.enabledSeen) { const keep = ko.batchSkip; try { ko.batchSkip = true; hs.skipOn = shot(); ko.batchSkip = false; hs.skipOff = shot(); } finally { ko.batchSkip = keep; } }
+      if (ko && out.enabledSeen) {
+        const keep = ko.batchSkip, keepDetach = ko.detach, bOn = mk(), bOff = mk(), bDet = mk();
+        try {
+          ko.detach = false; ko.batchSkip = true; hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
+          ko.batchSkip = true; ko.detach = true; hs.detach = shot(bDet);
+        } finally { ko.batchSkip = keep; ko.detach = keepDetach; }
+        // Screen footprints of the roots acgl2 drew (newest DRAWN_FRAME stamp): each part's geometry box, through the part's local matrix and the root's world matrix, projected, as one 2D rect per root, padded by 6 px. Part matrixWorld is stale for hidden parts, so it is not used.
+        const rects = [];
+        const V = sm.scene.position.constructor, cam = sm.camera;
+        const stamped = []; let mx = -1;
+        for (const root of sm.scene.children) for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') { stamped.push([root, root[sym]]); if (root[sym] > mx) mx = root[sym]; }
+        for (const [root, st] of stamped) {
+          if (st !== mx) continue;
+          let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+          for (const part of root.children) {
+            const g = part.geometry; if (!g) continue;
+            if (!g.boundingBox) g.computeBoundingBox();
+            const bb = g.boundingBox; if (!bb) continue;
+            for (let k = 0; k < 8; k++) {
+              const v = new V(k & 1 ? bb.max.x : bb.min.x, k & 2 ? bb.max.y : bb.min.y, k & 4 ? bb.max.z : bb.min.z);
+              v.applyMatrix4(part.matrix).applyMatrix4(root.matrixWorld).project(cam);
+              const sx = (v.x * 0.5 + 0.5) * w, sy = (v.y * 0.5 + 0.5) * h;
+              if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+            }
+          }
+          if (x1 >= x0) rects.push([x0 - 6, y0 - 6, x1 + 6, y1 + 6]);
+        }
+        const inFoot = (x, y) => { for (const r of rects) if (x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) return true; return false; };
+        const cmp = (a, b) => {
+          const mask = new Uint8Array(w * h); let n = 0, outside = 0, bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const o = (y * w + x) * 4;
+            if (a[o] !== b[o] || a[o + 1] !== b[o + 1] || a[o + 2] !== b[o + 2]) {
+              mask[y * w + x] = 1; n++;
+              if (!inFoot(x, y)) outside++;
+              if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+            }
+          }
+          return { n, outside, bbox: n ? [bx0, by0, bx1, by1] : null, mask };
+        };
+        const dOff = cmp(bOn, bOff), dDet = cmp(bOn, bDet);
+        const toPng = (base, d) => {
+          const c = document.createElement('canvas'); c.width = w; c.height = h;
+          const cx = c.getContext('2d'), img = cx.createImageData(w, h);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const o = (y * w + x) * 4, t = ((h - 1 - y) * w + x) * 4, hit = d.mask[y * w + x] === 1;
+            img.data[t] = hit ? 255 : base[o] >> 2; img.data[t + 1] = hit ? 0 : base[o + 1] >> 2; img.data[t + 2] = hit ? 0 : base[o + 2] >> 2; img.data[t + 3] = 255;
+          }
+          cx.putImageData(img, 0, 0);
+          return c.toDataURL('image/png');
+        };
+        hs.diff = { w, h, footprints: rects.length, drawnRoots: rects.length, skipOnVsOff: { n: dOff.n, outside: dOff.outside, bbox: dOff.bbox }, skipOnVsDetach: { n: dDet.n, outside: dDet.outside, bbox: dDet.bbox } };
+        hs.png = { skipOnVsOff: toPng(bOn, dOff), skipOnVsDetach: toPng(bOn, dDet) };
+      }
       out.hash = hs;
     }
     out.info = { overlap: ov, calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null, batchedVisible: bs ? bs.batchedVisible : null, batched: bs ? bs.batched : null, acglDraws: out.stats ? out.stats.draws : null };
