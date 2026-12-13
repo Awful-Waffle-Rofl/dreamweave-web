@@ -47,4 +47,13 @@ export class Frustum {
   }
 }
 
+/** `sphereVisible` for a sphere held in `b` (x, y, z, radius): the arguments are read from a typed array, so a caller with computed doubles boxes none of them (a call with computed doubles it cannot inline allocates; README "Allocation rules"). */
+export function sphereVisibleIn(f: Frustum, b: Float64Array): boolean {
+  const p = f.planes, x = b[0], y = b[1], z = b[2], r = b[3];
+  for (let i = 0; i < 24; i += 4) {
+    if (p[i] * x + p[i + 1] * y + p[i + 2] * z + p[i + 3] < -r) return false;
+  }
+  return true;
+}
+
 const M = new Float64Array(16);

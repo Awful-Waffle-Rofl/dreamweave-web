@@ -19,6 +19,7 @@ import {
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
@@ -963,6 +964,27 @@ function main(): unknown {
     const mp = toPix(0.6, -0.1);
     checkAt('particles: a particle 0.6 m from the camera in x draws at x = 0.6 (camera-relative position, f64 difference)', bm, mp[0], mp[1], r3);
     checkAt('particles: ... and leaves the centre empty', bm, centreP[0], centreP[1], [0, 0, 0]);
+    // An ADOPTED emitter (A4.4c: the three.js ParticleSystem's own simulation, drawn by acgl2) lays out and draws byte-identically to the emitter acgl2 started itself from the
+    // same state, and says nothing when its owner says it is not drawn.
+    const adoptSim = new ParticleEmitterSim(emitter({}), () => 0.5, { x: 0, y: 0, z: 0 });
+    adoptSim.setFrameQuat(0, 0, 0, 1); adoptSim.setFrameOrigin(WORLD, 0, 0); adoptSim.frameValid = true; adoptSim.burst(); adoptSim.updateOutputs();
+    const adopted = new Particles(phost, { getFileData: () => null });
+    const adoptedH = adopted.adopt(emitter({}), adoptSim, true);
+    adopted.setAdoptedDrawn(adoptedH, true, true);
+    const ba = pdraw(adopted, 0);
+    checkAt('particles: an adopted emitter draws the surface colour at its place', ba, centreP[0], centreP[1], r3, `draws ${lastDraws}, instances ${adopted.instanceCount}`);
+    results.push({ name: 'particles: an adopted emitter\'s frame is byte-identical to the emitter acgl2 started itself from the same state', samples: [], ok: ba.length === b1.length && ba.every((v, i) => v === b1[i]) });
+    adopted.setAdoptedDrawn(adoptedH, false, true);
+    checkAt('particles: an adopted emitter its owner says is not drawn draws nothing', pdraw(adopted, 0), centreP[0], centreP[1], [0, 0, 0]);
+    // The world layer's instance buffer grows (A4.4c review F1): a one-instance layer holding one emitter, then a second emitter arrives, and the GPU buffer is re-allocated at the upload.
+    const grow = new Particles(phost, { getFileData: () => null }, 1);
+    grow.start(emitter({}), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const g1 = pdraw(grow, 0);
+    checkAt('particles: a one-instance buffer draws its one particle', g1, centreP[0], centreP[1], r3);
+    grow.start(emitter({}), { matrix: translate(WORLD + 0.6, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const g2 = pdraw(grow, 0);
+    checkAt('particles: a second emitter grows the buffer (and its GPU copy) and both draw: the first', g2, centreP[0], centreP[1], r3, `grown ${grow.stats.grown}, dropped ${grow.stats.dropped}, instances ${grow.instanceCount}`);
+    checkAt('particles: ... and the second', g2, mp[0], mp[1], r3);
     const fade = new Particles(phost, { getFileData: () => null });
     fade.start(emitter({ startTrans: 0.5, finalTrans: 0.5 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     results.push({ name: 'particles: a fading emitter has no opaque-pass record (its batches go to the blended pipeline)', samples: [], ok: (() => { pdraw(fade, 0); return fade.recordCount(0) === 0 && fade.recordCount(1) === 1; })() });

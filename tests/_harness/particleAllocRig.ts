@@ -15,7 +15,9 @@ export function emitter(over: Record<string, unknown>): ParticleEmitterInfo {
   return {
     emitterType: 1, particleType: 4, birthrate: 1, maxParticles: 20, initialParticles: 20, totalParticles: 0, totalSeconds: 0, lifespan: 1e9, lifespanRand: 0,
     offsetDir: { x: 0.3, y: 0.2, z: 0.9 }, minOffset: 0.1, maxOffset: 0.6,
-    a: { x: 1, y: 0.5, z: 2 }, minA: 0.5, maxA: 1.5, b: { x: 0.2, y: -1, z: 0.3 }, minB: 0.4, maxB: 1.1, c: { x: 0.7, y: 0.4, z: -0.9 }, minC: 0.3, maxC: 1.6,
+    // Magnitudes 0: the particles stay where they are born. With lifespan 1e9 and the moving ones' drift they would leave the view for good within a few thousand frames, and the world
+    // layer culls an emitter wholly outside the frustum, so the measured step would stop laying anything out.
+    a: { x: 1, y: 0.5, z: 2 }, minA: 0, maxA: 0, b: { x: 0.2, y: -1, z: 0.3 }, minB: 0, maxB: 0, c: { x: 0.7, y: 0.4, z: -0.9 }, minC: 0, maxC: 0,
     startScale: 0.5, finalScale: 2, scaleRand: 0.3, startTrans: 0.1, finalTrans: 0.5, transRand: 0, isParentLocal: 1,
     hwGfxObjId: HW, gfxObjId: 0, ...over,
   } as unknown as ParticleEmitterInfo;
@@ -26,7 +28,7 @@ export function rigParticles() {
   // The world's own alpha records, in front of the camera at several distances: the particle alpha records are merged into them by `executeWithParticles`.
   const slot = r.w.addBlock(blockId(0, 0));
   const wchain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_ALPHA], { radius: 3 })]);
-  for (let i = 0; i < 6; i++) r.w.addPart(slot, wchain, matrix(2 + i * 3, 2, 80 + i * 6), 2 + i * 3, 2, 80 + i * 6);
+  for (let i = 0; i < 6; i++) r.w.addPart(slot, wchain, matrix(2 + i * 3, 2, i * 6), 2 + i * 3, 2, i * 6);
   const mesh = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_ALPHA]);
   // Three levels: get_max_degrade_distance takes the second-to-last level's max_dist from 3 levels up (the first level's, 20 m, with two), which would degrade the emitter out.
   // Level 0 a plain level to 20 m, beyond it a billboard level (mode 2): both the degrade pick and the billboard re-orientation run.
@@ -43,7 +45,8 @@ export function rigParticles() {
   const rng = (): number => 0.37;
   p.start(emitter({}), { matrix: m }, -1, { x: 0.1, y: 0, z: 0.5 }, { rng, inLandCell: true });
   p.start(emitter({ particleType: 3, startTrans: 0, finalTrans: 0 }), { matrix: m }, -1, { x: 0, y: 0, z: 0 }, { rng, inLandCell: true });
-  const f = frame([0, 1, 40]);
+  // The camera looks down +z from z = -40: the emitters (around the origin) and the world records (z 0..30) are 40..70 m ahead of it, in the frustum (the world layer culls an emitter wholly outside it).
+  const f = frame([0, 1, -40]);
   const clock = new Float64Array(1); // not a captured `let`: a double in a closure context is boxed on every write
   const move = (): void => {
     clock[0] += 0.016;
