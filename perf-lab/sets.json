@@ -26,6 +26,10 @@
       "drift-hub-east",
       "tower-5950"
     ],
+    "town-hub": [
+      "town-hub-west",
+      "town-hub-west-rain"
+    ],
     "tent-poses": [
       "tent-a1a4-h96",
       "tent-a1a4-h120",
