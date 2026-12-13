@@ -420,6 +420,14 @@ describe('objects held offscreen', () => {
     const t = [obj({ guid: 7, kind: 'creature', offscreen: true }), obj({ guid: 8 }), obj({ guid: 9 })];
     expect(v7(build(base({ offscreen: true }), t)).status).toBe('absent-unexpected');
   });
+  it('an interior root needs the decision to have run: on and tested above 0 (a decision that tested nothing proves nothing)', () => {
+    const dead = { on: true, unreached: 0, skipped: 0, tested: 0 };
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), dead)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true }), three3(), dead)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), { ...STATS, on: false })).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), STATS)).status).toBe('offscreen-held');
+    expect(v7(build(base({ offscreen: true, cell: 0x0020 }), three3(), dead)).status).toBe('offscreen-held'); // a land cell does not depend on the counters
+  });
   it('without the offscreen flag (old data), with another decline reason, or flagged false it stays unexpected', () => {
     expect(v7(build(base({}), three3())).status).toBe('absent-unexpected');
     expect(v7(build(base({ offscreen: true, why: 'part-state' }), three3())).status).toBe('absent-unexpected');
@@ -487,6 +495,15 @@ describe('the committed trimmed runs', () => {
     const three = t.arms.find((a) => a.arm === 'three')!;
     expect(three.census.rows?.length).toBe(4);
     expect(JSON.stringify(t)).not.toContain('Some Name');
+    // A persistent player guid never reaches the trimmed copy, and the placeholder is the same wherever it appears.
+    const pg = run();
+    pg.arms = pg.arms.map((a) => ({ ...a, inventory: a.inventory ? { ...a.inventory, objects: [...a.inventory.objects, obj({ guid: 1342177300, kind: 'player', name: '+Real' })], objectsTotal: a.inventory.objectsTotal + 1, player: { present: true, drawn: true, visible: true, guids: [1342177300] } } : null, census: { ...a.census, rows: [...(a.census.rows ?? []), row({ guid: 1342177300, player: true, rootName: 'player_+Real' })] } }));
+    const tp = trimRun(pg), txt = JSON.stringify(tp);
+    expect(txt).not.toContain('1342177300');
+    const three = tp.arms.find((a) => a.arm === 'three')!;
+    const al = three.inventory!.player!.guids![0];
+    expect(three.inventory!.objects.some((o) => o.guid === al && o.kind === 'player')).toBe(true);
+    expect(three.census.rows!.some((r) => r.guid === al)).toBe(true);
     // A player object's name never reaches an item label or the trimmed copy either.
     const withPlayer = run();
     withPlayer.arms.find((a) => a.arm === 'three')!.inventory!.objects.push(obj({ guid: 99, name: '+Handle', kind: 'player' }));

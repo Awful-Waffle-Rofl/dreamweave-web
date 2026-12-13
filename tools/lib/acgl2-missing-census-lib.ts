@@ -399,14 +399,16 @@ export function drawnKeys(arm: MissingArmData | undefined, frame: number): Set<s
 /**
  * Why a not-live decline may be classed `offscreen-held`, or null when it may not. The offscreen decision suppresses a root that is OUTSIDE the frustum, and also an IN-frustum root whose env cell the cell flood does not
  * reach, and the per-object mark cannot tell the two apart. So: the root carries the mark in this arm; the same guid is on the three arm WITHOUT the mark (a root three itself holds is not a gap to excuse); and it is either in
- * a land cell (the flood never judges one: only the frustum can have suppressed it) or this arm's counter of in-frustum unreached suppressions is exactly 0.
+ * a land cell (the flood never judges one: only the frustum can have suppressed it) or the decision ran this arm (on, tested above 0) and its counter of in-frustum unreached suppressions is exactly 0.
  */
 function offscreenHeldReason(t: ObjectInv, inv: Inventory | null, threeBy: Map<number, ObjectInv>): string | null {
   if (t.why !== 'not-live' || t.offscreen !== true) return null;
   const th = threeBy.get(t.guid);
   if (!th || th.offscreen === true) return null;
   const interior = t.cell === undefined || t.cell >= 0x100;
-  if (interior && inv?.offscreenStats?.unreached !== 0) return null;
+  const st = inv?.offscreenStats;
+  // An interior root also needs proof that the decision ran this arm (on, and it tested roots) and counted no in-frustum unreached suppression; a decision that never ran (tested 0) proves nothing.
+  if (interior && !(st && st.on === true && st.tested > 0 && st.unreached === 0)) return null;
   return `the offscreen-objects decision holds the root outside the frustum (no pixel${interior ? '; unreached count 0 in this arm' : '; land cell'}); three draws it only for the sun-shadow exemption`;
 }
 
@@ -668,12 +670,18 @@ const redact = (v: string): string => v.replace(REDACT_PLAYER, '$1+<name>');
  * other player's name replaced, the page's free-form gfx report and scene examples dropped. No host path, address or login survives (none is collected).
  */
 export function trimRun(r: SavedRun): SavedRun {
+  // Player guids (the character's persistent id) are replaced by stable placeholders, the same one everywhere in the run (object lists, wielders, draw rows, the local player's guids), so every join still works.
+  const players = new Set<number>();
+  for (const a of r.arms) { for (const o of a.inventory?.objects ?? []) if (o.kind === 'player') players.add(o.guid); for (const g of a.inventory?.player?.guids ?? []) players.add(g); }
+  const alias = new Map([...players].sort((x, y) => x - y).map((g, i) => [g, 0x7e000001 + i] as const));
+  const gid = (g: number): number => alias.get(g) ?? g;
+  const gidn = (g: number | null): number | null => (g === null ? null : gid(g));
   const arms = r.arms.map((a): MissingArmData => {
     const folded = new Map<string, TrimRow>();
     for (const row of a.census.rows ?? []) {
       if (row.frame !== 0) continue;
       const t: TrimRow = {
-        frame: 0, pass: row.pass, type: row.type, name: redact(row.name), chain: row.chain.map(redact), rootName: redact(row.rootName), guid: row.guid, player: row.player, wielded: row.wielded,
+        frame: 0, pass: row.pass, type: row.type, name: redact(row.name), chain: row.chain.map(redact), rootName: redact(row.rootName), guid: gidn(row.guid), player: row.player, wielded: row.wielded,
         material: row.material, renderOrder: row.renderOrder, rt: row.rt, batch: row.batch ? { shown: row.batch.shown, roots: row.batch.roots, rootsDrawnByAcgl2: row.batch.rootsDrawnByAcgl2, partsUnderDrawnRoots: row.batch.partsUnderDrawnRoots, sample: [] } : null,
       };
       const k = JSON.stringify(t);
@@ -682,7 +690,7 @@ export function trimRun(r: SavedRun): SavedRun {
     }
     const iv = a.inventory;
     const inventory: Inventory | null = iv ? {
-      objects: iv.objects.map((o) => ({ ...o, name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player, offscreenStats: iv.offscreenStats ?? null,
+      objects: iv.objects.map((o) => ({ ...o, guid: gid(o.guid), wielderId: gid(o.wielderId), name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player ? { ...iv.player, guids: iv.player.guids?.map(gid) } : iv.player, offscreenStats: iv.offscreenStats ?? null,
       scene: iv.scene.map((g) => ({ ...g, name: redact(g.name), examples: [] })), special: Object.fromEntries(Object.entries(iv.special).map(([k, v]) => [k, { ...v, examples: v.examples.map(redact) }])),
       feed: iv.feed, acgl2: iv.acgl2 ? { ...iv.acgl2, instanceKeys: [], worldKeys: [] } : null, gfx: null,
     } : null;
