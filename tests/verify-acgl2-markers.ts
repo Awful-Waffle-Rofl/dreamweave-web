@@ -110,7 +110,7 @@ describe('acgl2 world markers: the host contract', () => {
     expect(outline1.cull).toBe(Adopter.CULL_FRONT);
     expect(outline1.blend).toBe(Adopter.BLEND_OPAQUE);
     expect(outline1.r).toBeCloseTo(linear('#141414').r, 6);
-    expect(outline2.mesh).toBe(outline1.mesh); // the shared per-kind geometry is one mesh, however many markers use it
+    expect(outline2.mesh).not.toBe(outline1.mesh); // the ask and the bang glyph have their own outline shells
     expect(body1.mesh).not.toBe(body2.mesh); // ask and bang are different glyphs
     // the mesh acgl2 holds is the glyph MIRRORED in x with the winding reversed
     let src: THREE.BufferGeometry | null = null;
@@ -183,9 +183,9 @@ describe('acgl2 world markers: the host contract', () => {
 
   it('nav: the beam, the ground ring and the label, in the Nav colour, with the indoor column scaled by the overlay', () => {
     const w = world();
-    w.nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 24)] }, viewer, false, CELL, null, w.camera);
+    w.nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 80)] }, viewer, false, CELL, null, w.camera);
     const hidden: THREE.Object3D[] = [];
-    expect(w.adopter.frame(w.target, hidden)).toBe(2); // beam + label; the ring shows only within NAV_RING_RANGE
+    expect(w.adopter.frame(w.target, hidden)).toBe(2); // beam + label; the ring shows only within NAV_RING_RANGE (60 m)
     expect(hidden).toEqual([w.nav.beamMesh, w.nav.labelSprite]);
     const nc = linear(NAV_COLOR);
     expect(w.target.items[0].r).toBeCloseTo(nc.r, 6);
