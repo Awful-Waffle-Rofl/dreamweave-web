@@ -32,6 +32,12 @@ export interface Acgl2ObjectKnobs {
   recolour: boolean;
   /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
   partWatch?: boolean;
+  /**
+   * H4 (default 0 = off). `?acgl2dynfeed=1` (or 1 here): the dynamic band composes a part's matrix only when its entry matrix, animation frame or env cells changed since
+   * it was last composed (`DynamicParts.skipUnchanged`); the matrices the band holds are the same either way (A/B arm `acgl2-dynfeed`). `?acgl2dynfeed=2`: also
+   * `DynamicParts.paddedFiling` (a part that moves inside the circle it was filed with is not re-filed; A/B arm `acgl2-dynfeed2`).
+   */
+  dynFeed?: 0 | 1 | 2;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -40,6 +46,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const objects = q.get('acgl2objects');
   const recolourParam = q.get('acgl2recolour');
   const watchParam = q.get('acgl2partwatch');
+  const dynFeedParam = q.get('acgl2dynfeed');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -50,6 +57,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
+    dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
   };
 }
 

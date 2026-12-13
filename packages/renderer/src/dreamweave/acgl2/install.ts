@@ -40,6 +40,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   clearCellFrame?(): void;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it and three keeps drawing every server object). */
   readonly serverObjects?: Acgl2ObjectTarget | null;
+  /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
+  setDynFeed?(level: number): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -398,6 +400,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // drew with no world loaded is filed nowhere), and a throw in the feed itself takes every object back out of acgl2 and leaves them all on three.
     let objectsDrawn = false;
     if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {
+      a.setDynFeed?.(handle.knobs.objects.dynFeed ?? 0); // H4: read every frame, so the A/B arm can flip it live
       try { deps.objects.feed.update(++objectFrameNo, handle.knobs.objects); objectsDrawn = true; } catch (err) {
         log('[acgl2] object feed update threw', err);
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }

@@ -639,6 +639,9 @@ export class Acgl2 {
 
   unloadBlock(landblockId: number): void { this.loader?.unloadBlock(landblockId); }
 
+  /** H4: the dynamic band's pose mode. 0 = every part composed and re-filed on every change (default), 1 = `skipUnchanged`, 2 = also `paddedFiling`. A world without a band ignores it. */
+  setDynFeed(level: number): void { const d = this.world?.dyn; if (d) { d.skipUnchanged = level >= 1; d.paddedFiling = level >= 2; } }
+
   /**
    * A dynamic object for a Setup or GfxObj: `world.dyn.addObject` over the model library's record for `objId`. Returns the handle, or -1 when the
    * model has no drawable part or the dynamic band is full. Needs `attachDats`. Pose it with `world.dyn.setObjectPose(handle, entry, frames)`.

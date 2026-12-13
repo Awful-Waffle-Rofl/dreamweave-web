@@ -27,6 +27,11 @@ describe('arm table', () => {
     expect(armSpec('acgl2-nowatch')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
+    expect(ARM_SPECS.filter((a) => a.dynFeed !== undefined).map((a) => [a.name, a.dynFeed])).toEqual([['acgl2-dynfeed', 1], ['acgl2-dynfeed2', 2]]);
+    expect(chunkTaskJs('acgl2-dynfeed', 2, 3)).toContain('dynFeed = 1');
+    expect(chunkTaskJs('acgl2-dynfeed2', 2, 3)).toContain('dynFeed = 2');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('dynFeed = 0');
+    expect(chunkTaskJs('acgl2', 2, 3, { liveTime: true, sample: true })).toContain('liveTime = true, sample = true');
   });
   it('refuses an unknown arm', () => {
     expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);
