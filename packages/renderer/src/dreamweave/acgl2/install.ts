@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
-import { casterExclusion } from '../gfx/shadows/live.js';
+import { casterExclusion, shadowPassGate } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
@@ -140,7 +140,13 @@ export interface Acgl2InstallDeps {
    * The server-object feed (A3.3): `feed` is attached to the instance's `serverObjects`, updated every frame BEFORE acgl2's `beginFrame` (after the cell feed),
    * and its drawn objects' part nodes are hidden from three's main pass (`feed.drawables`). Absent: three draws every server object, and no dynamic band is reserved.
    */
-  objects?: { feed: Acgl2ObjectFeed };
+  objects?: {
+    feed: Acgl2ObjectFeed;
+    /** A root whose light lives outside its subtree (never detached: hiding it would put the light out). Absent: none does. */
+    holdsLight?: (root: THREE.Object3D) => boolean;
+    /** The object batch's side of `?acgl2detach=1`: puts back in the batch every root it left out this frame for which `keep` answers false. Absent: no batch. */
+    batchReveal?: (keep: (root: THREE.Object3D) => boolean) => void;
+  };
   /**
    * Default-animation statics (A4.3): appends the three.js part meshes of the looping statics `held` says acgl2 draws, so three's main pass skips them (the
    * three.js driver keeps stepping them, for their hooks). Absent: acgl2 is built with `animatedStatics: false` (such a static stays three's, as before).
@@ -160,6 +166,14 @@ export interface Acgl2Installation {
   readonly handle: Acgl2Handle;
   /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
   readonly creatureViews: Acgl2CreatureViews;
+  /**
+   * `?acgl2detach=1` / `?acgl2batchskip=1`: whether the object batch leaves the root out of its walk because acgl2 drew it last frame (asked before the frame's feed update).
+   * False with both knobs off, acgl2 not drawing, or for a root holding a light.
+   */
+  skipsBatch(root: THREE.Object3D): boolean;
+  /** `skipsBatch` split for the object batch's walk: the frame-level part (asked once per walk) and the per-root part (asked per root, only after the first answered true). */
+  skipsBatchOpen(): boolean;
+  skipsBatchRoot(root: THREE.Object3D): boolean;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -382,6 +396,20 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   });
 
+  /** The root-level detach (`?acgl2detach=1`): the knob, no sun shadow pass this frame (its casters read the parts' matrices), no light outside the subtree. */
+  const canDetach = (root: THREE.Object3D): boolean =>
+    handle.knobs.objects.detach === true && !shadowPassGate.on && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
+  /** The knob side of the batch skip (`detach` or `batchSkip`): it does not depend on the shadow pass (the casters are the parts) and not on a light holder (the root stays visible, so its light carrier stays lit). A detached root is always batch-skipped. */
+  const batchSkipKnob = (): boolean => (handle.knobs.objects.detach === true || handle.knobs.objects.batchSkip === true) && !handle.knobs.noPorted;
+  /** The frame-level part of `skipsBatch`, asked once per batch walk: acgl2 draws this frame and its object feed is attached. */
+  const skipsBatchOpen = (): boolean => handle.enabled && drawsFrame() && objectState === 'attached' && batchSkipKnob();
+  const skipsBatchRoot = (root: THREE.Object3D): boolean => deps.objects!.feed.drewRoot(root);
+  const skipsBatch = (root: THREE.Object3D): boolean => skipsBatchOpen() && skipsBatchRoot(root);
+  const revealBatch = (keep: (root: THREE.Object3D) => boolean): void => {
+    try { deps.objects?.batchReveal?.(keep); } catch (err) { log('[acgl2] batch reveal threw', err); }
+  };
+  const never = (): boolean => false;
+
   function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
     const a = instance;
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
@@ -389,6 +417,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
+      revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       plain();
       return;
@@ -426,12 +455,18 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { a.updateStatics(now() * 0.001); } catch (err) { log('[acgl2] updateStatics threw', err); }
       staticsDrawn = true;
     }
+    // The object batch left out the roots acgl2 drew last frame (`detaches`): put back the ones this frame does not detach (acgl2 did not draw them, or the knob, the shadow pass or a light says no).
+    if (deps.objects?.batchReveal) {
+      const feed = deps.objects.feed;
+      const ok = objectsDrawn && ported !== NO_ROOTS;
+      revealBatch(ok && batchSkipKnob() ? (root) => feed.drewRoot(root) : never);
+    }
     // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
     if (ported !== NO_ROOTS && (cellState === 'attached' || objectsDrawn || staticsDrawn)) {
       hidden.length = 0;
       for (const o of ported) hidden.push(o);
       if (cellState === 'attached' && deps.cells && deps.cells.hub.lastFrameTaken) deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
-      if (objectsDrawn) deps.objects!.feed.drawables(hidden);
+      if (objectsDrawn) deps.objects!.feed.drawables(hidden, handle.knobs.objects.detach === true ? canDetach : undefined);
       if (staticsDrawn) deps.statics!.drawables(held!, hidden);
       ported = hidden;
     }
@@ -465,7 +500,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     } catch (err) {
       if (!(err instanceof Acgl2FrameError)) throw err;
       fail(err.message, err.cause);
-      if (!err.mainPassDone) plain(); // three's own frame, so this frame is not blank
+      if (!err.mainPassDone) { revealBatch(never); plain(); } // three's own frame, so this frame is not blank
     }
   }
 
@@ -530,6 +565,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   return {
     handle,
     creatureViews: views,
+    skipsBatch,
+    skipsBatchOpen,
+    skipsBatchRoot,
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
