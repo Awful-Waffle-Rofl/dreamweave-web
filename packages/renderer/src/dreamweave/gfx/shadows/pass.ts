@@ -309,20 +309,11 @@ export class ShadowFrame {
     this.uniforms.dwShOn.value = 0;
     acgl2ShadowRecord.valid = false;
     this.tickFree(ctx.effects.shadows);
-    if (!this.gate(ctx)) { this.farAge = Infinity; return; }
+    // A frame acgl2 draws alone (knobs.threeOff): three renders nothing, so only the fit runs, and only when acgl2 draws its own shadow (see fitOnly).
+    if (ctx.threeOff === true) { this.fitOnly(ctx); return; }
+    const camera = this.fitNear(ctx);
+    if (camera === null) { this.farAge = Infinity; return; }
     const renderer = ctx.renderer as unknown as ShadowRenderer;
-    const camera = ctx.camera as THREE.PerspectiveCamera;
-    camera.updateMatrixWorld();
-    ctx.env.playerRoot()?.updateWorldMatrix(true, true);
-
-    // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG (see the constant).
-    if (Number.isNaN(this.sunKey) || this.sunRaw.angleTo(this.sunQ) > SUN_KEY_HYSTERESIS_RAD) {
-      const key = quantizeSunDir(this.sunRaw, SH_SUN_STEP_DEG, this.sunQ);
-      if (key !== this.sunKey) { this.sunKey = key; this.sunKeyChanges++; lightBasis(this.sunQ, this.basis); this.farAge = Infinity; }
-    }
-    this.fitSpheres(camera);
-    fitCascade(camera.matrixWorld, this.nearSphere, this.basis, this.near.size, SH_PULLBACK_M, this.near.fit);
-    this.near.place(this.basis);
     this.recordNear();
     if (acgl2ShadowRecord.takeover?.() === true) { this.takeNear(); return; }
     const far = this.farAge + 1 >= this.farEvery || !this.far.rendered || this.far.shadow.map === null;
@@ -359,6 +350,39 @@ export class ShadowFrame {
     this.farAge = far ? 0 : this.farAge + 1;
     if (!this.near.rendered || !this.far.rendered) return;
     this.writeUniforms(camera);
+  }
+
+  /**
+   * The cascade FIT, the pure-math half of the pass: this frame's gate, the quantized sun, the slice spheres and the near cascade's snapped light-space placement (from the camera, the sun
+   * direction and the scene bounds' stand-in, the view frustum slice). Touches no renderer, so it runs in a frame three draws nothing in. Null when the gate is closed (nothing fitted).
+   */
+  private fitNear(ctx: GfxFrameContext): THREE.PerspectiveCamera | null {
+    if (!this.gate(ctx)) return null;
+    const camera = ctx.camera as THREE.PerspectiveCamera;
+    camera.updateMatrixWorld();
+    ctx.env.playerRoot()?.updateWorldMatrix(true, true);
+
+    // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG (see the constant).
+    if (Number.isNaN(this.sunKey) || this.sunRaw.angleTo(this.sunQ) > SUN_KEY_HYSTERESIS_RAD) {
+      const key = quantizeSunDir(this.sunRaw, SH_SUN_STEP_DEG, this.sunQ);
+      if (key !== this.sunKey) { this.sunKey = key; this.sunKeyChanges++; lightBasis(this.sunQ, this.basis); this.farAge = Infinity; }
+    }
+    this.fitSpheres(camera);
+    fitCascade(camera.matrixWorld, this.nearSphere, this.basis, this.near.size, SH_PULLBACK_M, this.near.fit);
+    this.near.place(this.basis);
+    return camera;
+  }
+
+  /**
+   * The threeOff frame (`ctx.threeOff`): three renders and compiles nothing, so there is no carrier render, no caster draw, no far cascade and no receiver (`dwShOn` stays 0). What runs is the near
+   * fit, published to acgl2 (`takeNear`), and only when acgl2 asks for it (`acgl2ShadowRecord.takeover`: `?acgl2shadow=1` and acgl2 drawing this frame). Otherwise nothing is fitted and no shadow is
+   * drawn: what acgl2 cannot draw is absent, it is never handed to three.
+   */
+  private fitOnly(ctx: GfxFrameContext): void {
+    if (acgl2ShadowRecord.takeover?.() !== true) { this.farAge = Infinity; return; }
+    if (this.fitNear(ctx) === null) { this.farAge = Infinity; return; }
+    this.recordNear();
+    this.takeNear();
   }
 
   /**

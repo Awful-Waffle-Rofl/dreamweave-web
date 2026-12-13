@@ -562,7 +562,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     expect(r.app.stats.held).toBe(0);
   });
 
-  it('N2: with the texture array full the real library answers set() true but complete() false: the feed keeps that object on three (no handle, nothing leaked) until room is freed', () => {
+  it('N2: with the texture array full the real library answers set() true but complete() false: a CREATURE is drawn partly dressed (zero missing) and dressed again once room is freed; an ITEM is kept out with nothing leaked until then', () => {
     const r = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
     r.a.world!.addBlock(blockId(0, 0));
     r.lib.overrideGraceLimit = 0;
@@ -574,11 +574,26 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     for (let f = 1; f <= 4; f++) feed.update(f, knobs);
     expect(feed.handleOf(objs[0].guid)).toBeGreaterThanOrEqual(0);
     expect(feed.handleOf(objs[1].guid)).toBeGreaterThanOrEqual(0);
-    expect(feed.handleOf(objs[2].guid)).toBe(-1); // refused: stays on three
-    expect(r.app.stats.objects).toBe(2); // the refused one holds nothing
+    const third = feed.handleOf(objs[2].guid);
+    expect(third).toBeGreaterThanOrEqual(0); // drawn although the library could not bind every surface
+    expect(r.app.complete(feed.handleOf(objs[0].guid))).toBe(true);
+    expect(r.app.complete(third)).toBe(false);
+    expect(r.app.stats.objects).toBe(3);
     world.delete(objs[0].guid); // frees three layers
-    for (let f = 5; f < 5 + 70; f++) feed.update(f, knobs); // past the backoff
-    expect(feed.handleOf(objs[2].guid)).toBeGreaterThanOrEqual(0);
-    expect(r.app.complete(feed.handleOf(objs[2].guid))).toBe(true);
+    for (let f = 5; f < 5 + 70; f++) feed.update(f, knobs); // past the redress wait
+    expect(feed.handleOf(objs[2].guid)).toBe(third); // never rebuilt
+    expect(r.app.complete(third)).toBe(true);
+    // the control: an item in the same full array is refused and holds nothing (it stays on three)
+    const r2 = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    r2.a.world!.addBlock(blockId(0, 0));
+    r2.lib.overrideGraceLimit = 0;
+    const w2 = new Map<number, FeedObject>();
+    const fill = [0x80000521, 0x80000522].map((g, i) => obj(g, 0x02000001 + i));
+    for (const o of fill) w2.set(o.guid, o);
+    const it2 = obj(0x80000523, 0x02000003); (it2 as { itemType: number }).itemType = ItemType.Misc; w2.set(it2.guid, it2);
+    const feed2 = feedOf(r2, w2);
+    for (let f = 1; f <= 4; f++) feed2.update(f, knobs);
+    expect(feed2.handleOf(it2.guid)).toBe(-1);
+    expect(r2.app.stats.objects).toBe(2);
   });
 });

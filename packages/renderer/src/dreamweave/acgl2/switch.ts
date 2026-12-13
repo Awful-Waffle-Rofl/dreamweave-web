@@ -73,6 +73,8 @@ export interface Acgl2ObjectKnobs {
   /** The local player (A4.7b): `?acgl2skip=self` leaves it, and its viewer fade, on three. */
   skipSelf: boolean;
   recolour: boolean;
+  /** Recoloured objects (and held copies) dressed per frame (default 3 = DRESSES_PER_FRAME; `?acgl2dresscap=N`). Each decodes its palette-indexed textures on first sight; a recoloured object past the cap is absent for a frame or more under a frame with no three fallback, so such a frame raises it. */
+  dressCap?: number;
   /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
   partWatch?: boolean;
   /**
@@ -115,6 +117,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const dynFeedParam = q.get('acgl2dynfeed');
   const listFixParam = q.get('acgl2listfix');
   const feedFxParam = q.get('acgl2feedfx');
+  const dressCapN = Number(q.get('acgl2dresscap'));
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -131,6 +134,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
     feedFx: !(feedFxParam !== null && /^(0|false|off|no)$/i.test(feedFxParam.trim())),
+    ...(q.get('acgl2dresscap') !== null && Number.isInteger(dressCapN) && dressCapN > 0 ? { dressCap: dressCapN } : {}),
   };
 }
 
@@ -192,6 +196,8 @@ export interface Acgl2Knobs {
   particles: boolean;
   /** The horizon ring (M6): acgl2 draws DreamWeave's distant terrain ring that three.js builds (default on). `?acgl2horizon=0` (also `off`, `false`, `no`) keeps it on three; read every frame. */
   horizon: boolean;
+  /** The world markers (M6): acgl2 draws the quest glyphs, pin and Nav beams, labels and Patrol's rings after its alpha pass (default on). `?acgl2markers=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
+  markers: boolean;
   /**
    * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default OFF). `?acgl2sky=1`
    * (also `on`, `true`, `yes`) turns it on; off keeps the gradient and the pre-pass on three (the sky objects stay acgl2's: `threeSky` is the knob for those); read every frame.
@@ -268,6 +274,12 @@ export function acgl2HorizonFromSearch(search: string): boolean {
   return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
+/** `?acgl2markers=0` (also `off`, `false`, `no`) keeps the world markers on three; anything else, or no parameter, lets acgl2 draw them. */
+export function acgl2MarkersFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2markers');
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
+}
+
 /** `?acgl2particles=0` (also `off`, `false`, `no`) keeps the world emitters on three; anything else, or no parameter, lets acgl2 draw them. */
 export function acgl2ParticlesFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2particles');
@@ -284,7 +296,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

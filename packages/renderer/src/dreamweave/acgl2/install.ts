@@ -5,6 +5,7 @@ import { Acgl2FrameError, drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2Fram
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
+import type { MarkerAdopter, MarkerTarget } from './markerAdopter.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
@@ -73,6 +74,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly particles?: WorldParticleManager | null;
   /** The horizon ring (M6; optional: an older core lacks it and three keeps drawing the ring): see horizonAdopter.ts. */
   readonly horizon?: HorizonRingTarget | null;
+  /** The world markers (M6; optional: an older core lacks it and three keeps drawing them): see markerAdopter.ts. */
+  readonly markers?: MarkerTarget | null;
   /** The sky gradient sphere (M6; optional: an older core lacks it and three keeps drawing it): see skyGradientAdopter.ts. */
   readonly skyGradient?: SkyGradientTarget | null;
   /** The sky pass (A4.5), whose cloud detail (M6; optional: an older core lacks it) the cloud adopter drives: see skyCloudAdopter.ts. */
@@ -146,6 +149,12 @@ export interface Acgl2InstallDeps {
    * on three), and the root is left out of three's main pass for that frame. Handed back to three on every frame acgl2 does not draw. See horizonAdopter.ts.
    */
   horizon?: HorizonAdopter;
+  /**
+   * The world markers (M6; optional): the quest glyphs, pin and Nav beams with their pools and labels, and Patrol's rings and ribbon are DRAWN by acgl2 after its alpha pass on every frame it draws
+   * (`?acgl2markers=0` / `knobs.markers` false keeps them on three), and their three meshes are left out of three's main pass for that frame. Handed back to three on every frame acgl2 does not draw.
+   * The overlays keep their logic; only the drawing moves. See markerAdopter.ts.
+   */
+  markers?: MarkerAdopter;
   /**
    * The sky gradient sphere (M6; optional): while acgl2 draws the retail sky objects (no Enhanced sky layer on) AND three has nothing else in its sky pre-pass, the gradient under them is
    * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (`?acgl2sky=1` / `knobs.sky` turns it on; default off keeps both on three). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
@@ -324,6 +333,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let objectFrameNo = 0;
   let cellFrameNo = 0;
   const hidden: THREE.Object3D[] = [];
+  /** The adopter's list under threeOff (three draws nothing, so nothing is left out of its pass): one array, cleared each frame. */
+  const MARKER_SCRATCH: THREE.Object3D[] = [];
   const viewerOut = new Float64Array(8);
   let disposed = false;
   let contextLost = false;
@@ -368,6 +379,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyWeather?.release();
     deps.worldParticles?.release(); // three draws every world emitter again
     deps.horizon?.release(); // and the horizon ring
+    deps.markers?.release(); // and the world markers
     deps.skyGradient?.release(); // and the sky gradient
     deps.skyClouds?.release(); // and the cloud detail
     deps.skyDetail?.release(); // and the sky detail
@@ -514,6 +526,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.texture = shTex; shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);
+    rec.drawn = true;
   };
 
   const readFramebuffer = deps.readFramebuffer ?? ((): WebGLFramebuffer | null => {
@@ -543,6 +556,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     const threeOff = handle.knobs.threeOff === true;
+    acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
     // (acgl2's winding assumes it; every real camera has it, CORE.18). Under `knobs.threeOff` nothing is handed to three: the frame is a clear.
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
@@ -551,6 +565,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (!threeOff) revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one (under threeOff nothing is handed back: three draws nothing)
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       deps.horizon?.release(); // ... and its own horizon ring
+      deps.markers?.release(); // ... and its own world markers
       deps.skyGradient?.release(); // ... and its own sky gradient
       deps.skyClouds?.release(); // ... and its own cloud detail
       deps.skyDetail?.release(); // ... and its own sky detail
@@ -635,6 +650,19 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         hidden.push(ringRoot);
       }
     }
+    // The world markers: the overlays moved their three meshes already (the frame loop); acgl2 draws them from here on (after its alpha pass), and three's main pass leaves those meshes out.
+    // Under `knobs.threeOff` three draws nothing, so the markers are acgl2's whatever the knob says and nothing is left out of three's pass (the adopter's list is a scratch one).
+    if (deps.markers) {
+      const sink = threeOff ? MARKER_SCRATCH : hidden;
+      if (threeOff) sink.length = 0;
+      if (!threeOff && ported !== hidden) { hidden.length = 0; for (const o of ported) hidden.push(o); ported = hidden; }
+      const mark = sink.length;
+      try { deps.markers.frame(handle.knobs.markers || threeOff ? a.markers ?? null : null, sink); } catch (err) {
+        log('[acgl2] world markers threw', err);
+        sink.length = mark; // what a throw half-queued is not acgl2's: three keeps drawing it
+        try { deps.markers.release(); } catch { /* the adopter forgets its books regardless */ }
+      }
+    }
     // M6: the Enhanced layers acgl2 draws itself. The `clouds` layer is acgl2's while its knob is on and the instance has the detail to hand (an older core lacks it).
     portedLayers.clouds = deps.skyClouds !== undefined && handle.knobs.skyClouds && a.sky?.cloud != null;
     portedLayers.sky = deps.skyVeil !== undefined && handle.knobs.skyVeil && a.sky?.veil != null;
@@ -709,6 +737,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
           input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now,
           stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
           overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
+          shadow: () => shadowStep(a),
         });
         noteThreeOffFrame();
         handle.frameMs = res.frameMs;
@@ -759,10 +788,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       deps.worldParticles?.release(); // the world emitters go back to three's draw
       deps.horizon?.release(); // and the horizon ring
+      deps.markers?.release(); // and the world markers
       deps.skyGradient?.release(); // and the sky gradient
       deps.skyClouds?.release(); // and the cloud detail
-    deps.skyDetail?.release(); // and the sky detail
-    deps.skyVeil?.release(); // and the Veil
+      deps.skyDetail?.release(); // and the sky detail
+      deps.skyVeil?.release(); // and the Veil
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
@@ -794,6 +824,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const canvas = host.renderer?.domElement;
   const onLost = (): void => { contextLost = true; drewLastFrame = false; }; // the feed's last-frame pick data is gone with the context
   const onRestored = (): void => {
+    // The shadow map's framebuffer and depth texture were looked up in the old context: forget them, the next shadow step looks them up again.
+    shTarget = null; shFb = null; shTex = null;
     const a = instance;
     if (!a) { contextLost = false; return; }
     try {

@@ -1,0 +1,330 @@
+/**
+ * acgl2 world markers (M6): the DreamWeave world-space markers - the quest glyphs, the pin and Nav beams with their ground pools and labels, Patrol's rings and route ribbon -
+ * are DRAWN by acgl2 (`Acgl2.markers`, after the alpha pass) instead of by three.js, with no three overlay pass.
+ *
+ * The overlay classes (QuestMarkerOverlay, PinBeamOverlay, NavWaypointOverlay, PatrolMarkerOverlay) keep ALL their logic: which marker exists, where, how big, which colour, which
+ * label text. They keep building their three meshes and moving them every frame, exactly as when three draws them; only the DRAWING moves. Once per acgl2 frame this adopter reads
+ * what those meshes say (position, scale, yaw, material colour and opacity, the label canvas) and queues it into acgl2 as plain numbers (`MarkerTarget.next()`), then hands the
+ * three objects back to the frame to leave out of three's main pass, so nothing is drawn twice. The hand-back is per frame and total, as the horizon ring's: a frame this adopter
+ * does not take (acgl2 off, a lost context, `?acgl2markers=0`, a marker whose geometry acgl2 cannot take) leaves `active` false / that marker visible to three.
+ *
+ * What the conversion carries over from the three materials (and where it matters):
+ *  - colour: `material.color` (LINEAR, as THREE.Color holds it) times the vertex colours, encoded once at the end (shaders/marker.ts). Opacity: `material.opacity`.
+ *  - blend: additive (the beams, pools, ring), normal alpha (labels, patrol), opaque (the quest glyph and its outline). Depth test on, depth write only for opaque.
+ *  - cull: DoubleSide none, FrontSide back, BackSide front (the quest outline shell).
+ *  - the far beam's far-plane depth (`material.userData.pinFarDepth`) and Patrol's polygon offset (`material.polygonOffsetFactor/Units`).
+ *  - sprites: the canvas the label was drawn on, uploaded as a texture; a sprite's size is its scale in metres.
+ *  - the quest glyph: three mirrors the glyph once (`inner.scale.x < 0`) for the mirrored world camera; acgl2's view already carries the mirror, so the mirror is BAKED into the
+ *    mesh data here (x negated, winding reversed) and the item's scale is positive.
+ *  - Patrol's rings lie flat through a mesh rotation of -90 degrees about X: baked into the mesh data too.
+ */
+import * as THREE from 'three';
+import { PIN_FAR_DEPTH_KEY, PIN_SLOT_COUNT, type PinBeamOverlay } from '../pins/PinBeamOverlay.js';
+import type { NavWaypointOverlay } from '../nav/NavWaypointOverlay.js';
+import type { PatrolMarkerOverlay } from '../autoplay/PatrolMarkerOverlay.js';
+import type { QuestMarkerOverlay, QuestMarkerView } from '../quests/QuestMarkerOverlay.js';
+
+/** The constants of acgl2's `world/Markers.ts` (the module is loaded lazily, so they are repeated here; tests/verify-acgl2-markers.ts pins them equal). */
+export const MARKER_QUAD = -1;
+export const BLEND_NORMAL = 0, BLEND_ADDITIVE = 1, BLEND_OPAQUE = 2;
+export const SHADE_COLOR = 0, SHADE_MATCAP = 1, SHADE_SPRITE = 2;
+export const CULL_NONE = 0, CULL_BACK = 1, CULL_FRONT = 2;
+
+/** The item `MarkerTarget.next()` hands out (acgl2's `MarkerItem`, restated structurally: this package never imports the module at load). */
+export interface MarkerItemShape {
+  mesh: number;
+  x: number; y: number; z: number; yaw: number;
+  sx: number; sy: number; sz: number;
+  r: number; g: number; b: number; a: number;
+  blend: number; shade: number; tex: number; cull: number;
+  far: boolean;
+  offsetFactor: number; offsetUnits: number;
+  order: number;
+  count: number;
+}
+
+/** The slice of acgl2's `MarkerPass` this reads (checked by shape: the instance comes from a dynamic import). */
+export interface MarkerTarget {
+  active: boolean;
+  defineMesh(id: number, positions: ArrayLike<number>, indices: ArrayLike<number>, normals?: ArrayLike<number> | null, colors?: ArrayLike<number> | null, dynamic?: boolean): boolean;
+  removeMesh(id: number): boolean;
+  defineTexture(id: number, source: unknown): boolean;
+  removeTexture(id: number): boolean;
+  begin(): void;
+  next(): MarkerItemShape;
+}
+
+/** The overlays (getters: main.ts builds them after the frame hook is installed). */
+export interface MarkerSources {
+  quest(): QuestMarkerOverlay | null;
+  pins(): PinBeamOverlay | null;
+  nav(): NavWaypointOverlay | null;
+  patrol(): PatrolMarkerOverlay | null;
+}
+
+/** How a geometry is handed over: as built, mirrored in x with the winding reversed (the quest glyph), or turned -90 degrees about X (a ring built in the XY plane). */
+const V_PLAIN = 0, V_MIRROR_X = 1, V_FLAT_X = 2;
+type Variant = 0 | 1 | 2;
+
+/** A plain (non-interleaved) attribute or none: interleaved ones carry no version of their own and are not taken (the overlays build plain ones). */
+const isPlain = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined): a is THREE.BufferAttribute | undefined => a === undefined || (a as THREE.BufferAttribute).isBufferAttribute === true;
+
+interface MeshRec { id: number; version: number; indexVersion: number; ok: boolean }
+interface TexRec { id: number; version: number }
+
+export class MarkerAdopter {
+  private target: MarkerTarget | null = null;
+  /** The target whose ids `meshes` and `textures` describe: a different instance starts empty. */
+  private mirroredInto: MarkerTarget | null = null;
+  private readonly meshes = new Map<THREE.BufferGeometry, [MeshRec | undefined, MeshRec | undefined, MeshRec | undefined]>();
+  private readonly textures = new Map<THREE.Texture, TexRec>();
+  /** Geometries and textures this adopter already listens to for `dispose` (one listener each, however often a record is re-made after a dispose). */
+  private readonly meshListened = new WeakSet<THREE.BufferGeometry>();
+  private readonly texListened = new WeakSet<THREE.Texture>();
+  private nextMesh = 1;
+  private nextTexture = 1;
+  /** Items queued last frame, meshes and textures defined, cumulative (debug). */
+  items = 0;
+  defined = 0;
+  textureUploads = 0;
+
+  constructor(private readonly src: MarkerSources) {}
+
+  /** Number of three objects handed to acgl2 last frame. */
+  get adopted(): number { return this.items; }
+
+  /**
+   * Once per frame acgl2 draws, after the overlays moved their meshes (the frame loop) and before acgl2's `drawAlpha`. `target` null is `release()`. The three objects acgl2 now draws
+   * are pushed to `out` (the frame hides them from three's main pass). Returns how many items were queued.
+   */
+  frame(target: MarkerTarget | null, out: THREE.Object3D[]): number {
+    if (target === null) { this.release(); return 0; }
+    if (this.target !== target) {
+      if (this.target) this.target.active = false;
+      if (this.mirroredInto !== target) this.forget();
+      this.target = target; this.mirroredInto = target;
+    }
+    target.begin();
+    let n = 0;
+    const quest = this.src.quest(), pins = this.src.pins(), nav = this.src.nav(), patrol = this.src.patrol();
+    if (quest) n += this.quest(target, quest, out);
+    if (pins) n += this.pins(target, pins, out);
+    if (nav) n += this.nav(target, nav, out);
+    if (patrol) n += this.patrol(target, patrol, out);
+    target.active = n > 0;
+    this.items = n;
+    return n;
+  }
+
+  /** Hand every marker back to three: acgl2 stops drawing them. Its copies stay (the next adopting frame checks each geometry and texture's version). */
+  release(): void {
+    if (this.target) this.target.active = false;
+    this.target = null;
+    this.items = 0;
+  }
+
+  /** Forget what was defined (the next target has none of it). */
+  private forget(): void {
+    this.meshes.clear();
+    this.textures.clear();
+  }
+
+  // ---- meshes and textures -------------------------------------------------------------------------------------------------------------------
+
+  // The listeners are made in their own methods: a function that defines a closure over its parameters allocates its context on EVERY call (measured, packages/acgl2/README.md "Allocation rules"),
+  // and `meshId` and `textureId` run per mesh and per label per frame.
+  private listenGeometry(geo: THREE.BufferGeometry): void {
+    if (this.meshListened.has(geo)) return;
+    this.meshListened.add(geo);
+    // Through `mirroredInto`, not `target`: acgl2 keeps its copy while the adopter is released (a frame three draws), and a dispose in that window must still free it.
+    geo.addEventListener('dispose', () => {
+      const s = this.meshes.get(geo);
+      this.meshes.delete(geo);
+      if (s) for (const r of s) if (r?.ok) this.mirroredInto?.removeMesh(r.id);
+    });
+  }
+
+  private listenTexture(tex: THREE.Texture): void {
+    if (this.texListened.has(tex)) return;
+    this.texListened.add(tex);
+    tex.addEventListener('dispose', () => {
+      const r = this.textures.get(tex);
+      this.textures.delete(tex);
+      if (r) this.mirroredInto?.removeTexture(r.id);
+    });
+  }
+
+  /** The acgl2 mesh id for `geo` in `variant`, defining (or, for a dynamic geometry whose buffers changed, redefining) it; -2 when acgl2 cannot take the geometry. */
+  private meshId(t: MarkerTarget, geo: THREE.BufferGeometry, variant: number, dynamic = false): number {
+    let slot = this.meshes.get(geo);
+    if (!slot) {
+      slot = [undefined, undefined, undefined];
+      this.meshes.set(geo, slot);
+      this.listenGeometry(geo);
+    }
+    const pos = geo.getAttribute('position');
+    const idx = geo.index;
+    let rec = slot[variant as Variant];
+    const colorAttr = geo.getAttribute('color');
+    const sig = isPlain(pos) && isPlain(colorAttr) ? (pos ? pos.version : 0) + (colorAttr ? colorAttr.version * 65536 : 0) : -1;
+    const indexVersion = idx ? idx.version : 0;
+    if (rec && (!dynamic || (rec.version === sig && rec.indexVersion === indexVersion))) return rec.ok ? rec.id : -2;
+    const id = rec ? rec.id : this.nextMesh++;
+    rec = { id, version: sig, indexVersion, ok: false };
+    slot[variant as Variant] = rec;
+    const nrm = geo.getAttribute('normal');
+    if (sig < 0 || !pos || !idx || pos.itemSize !== 3 || (nrm && nrm.itemSize !== 3) || (colorAttr && colorAttr.itemSize !== 3)) return -2;
+    let positions: ArrayLike<number> = pos.array, normals: ArrayLike<number> | null = nrm ? nrm.array : null, indices: ArrayLike<number> = idx.array;
+    if (variant !== V_PLAIN) {
+      const p = Float32Array.from(pos.array as ArrayLike<number>);
+      const nn = nrm ? Float32Array.from(nrm.array as ArrayLike<number>) : null;
+      if (variant === V_MIRROR_X) {
+        for (let i = 0; i < p.length; i += 3) p[i] = -p[i];
+        if (nn) for (let i = 0; i < nn.length; i += 3) nn[i] = -nn[i];
+        const ix = Uint32Array.from(idx.array as ArrayLike<number>);
+        for (let i = 0; i < ix.length; i += 3) { const b = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = b; }
+        indices = ix;
+      } else {
+        // rotateX(-pi/2): (x, y, z) -> (x, z, -y)
+        for (let i = 0; i < p.length; i += 3) { const y = p[i + 1], z = p[i + 2]; p[i + 1] = z; p[i + 2] = -y; }
+        if (nn) for (let i = 0; i < nn.length; i += 3) { const y = nn[i + 1], z = nn[i + 2]; nn[i + 1] = z; nn[i + 2] = -y; }
+      }
+      positions = p; normals = nn;
+    }
+    rec.ok = t.defineMesh(id, positions, indices, normals, colorAttr ? colorAttr.array : null, dynamic);
+    if (rec.ok) this.defined++;
+    return rec.ok ? id : -2;
+  }
+
+  /** The acgl2 texture id for a three texture whose image is a canvas (or raw RGBA bytes); -1 when it holds nothing drawable. */
+  private textureId(t: MarkerTarget, tex: THREE.Texture | null): number {
+    if (!tex) return -1;
+    const img = tex.image as { width?: number; height?: number } | null | undefined;
+    if (!img || !((img.width ?? 0) > 0) || !((img.height ?? 0) > 0)) return -1;
+    let rec = this.textures.get(tex);
+    if (rec && rec.version === tex.version) return rec.id;
+    const id = rec ? rec.id : this.nextTexture++;
+    this.listenTexture(tex);
+    rec = { id, version: tex.version };
+    this.textures.set(tex, rec);
+    if (!t.defineTexture(id, img)) { this.textures.delete(tex); return -1; }
+    this.textureUploads++;
+    return id;
+  }
+
+  // ---- items ---------------------------------------------------------------------------------------------------------------------------------
+
+  /** Queue a vertex-colour mesh (a beam, pool, ring or ribbon): additive or alpha-blended, depth-tested, no depth write. */
+  private colorMesh(t: MarkerTarget, mesh: THREE.Mesh, variant: number, dynamic = false): boolean {
+    const mat = mesh.material as THREE.MeshBasicMaterial;
+    const id = this.meshId(t, mesh.geometry, variant, dynamic);
+    if (id < 0) return false;
+    const it = t.next();
+    it.mesh = id;
+    it.x = mesh.position.x; it.y = mesh.position.y; it.z = mesh.position.z; it.yaw = 0;
+    it.sx = mesh.scale.x; it.sy = mesh.scale.y; it.sz = mesh.scale.z;
+    it.r = mat.color.r; it.g = mat.color.g; it.b = mat.color.b; it.a = mat.opacity;
+    it.blend = mat.blending === THREE.AdditiveBlending ? BLEND_ADDITIVE : mat.transparent ? BLEND_NORMAL : BLEND_OPAQUE;
+    it.shade = SHADE_COLOR; it.tex = -1;
+    it.cull = mat.side === THREE.DoubleSide ? CULL_NONE : mat.side === THREE.BackSide ? CULL_FRONT : CULL_BACK;
+    const far = mat.userData[PIN_FAR_DEPTH_KEY] as { value: number } | undefined;
+    it.far = far !== undefined && far.value > 0.5;
+    it.offsetFactor = mat.polygonOffset ? mat.polygonOffsetFactor : 0; it.offsetUnits = mat.polygonOffset ? mat.polygonOffsetUnits : 0;
+    it.order = mesh.renderOrder;
+    const dr = mesh.geometry.drawRange.count;
+    it.count = Number.isFinite(dr) ? Math.max(0, dr) : 0;
+    return true;
+  }
+
+  /** Queue a label sprite: its canvas as a texture on the camera-facing quad. */
+  private sprite(t: MarkerTarget, s: THREE.Sprite): boolean {
+    const mat = s.material;
+    const tex = this.textureId(t, mat.map);
+    if (tex < 0) return false;
+    const it = t.next();
+    it.mesh = MARKER_QUAD;
+    it.x = s.position.x; it.y = s.position.y; it.z = s.position.z; it.yaw = 0;
+    it.sx = s.scale.x; it.sy = s.scale.y; it.sz = 1;
+    it.r = mat.color.r; it.g = mat.color.g; it.b = mat.color.b; it.a = mat.opacity;
+    it.blend = BLEND_NORMAL; it.shade = SHADE_SPRITE; it.tex = tex; it.cull = CULL_NONE; it.far = false;
+    it.offsetFactor = 0; it.offsetUnits = 0; it.order = s.renderOrder;
+    return true;
+  }
+
+  private beamPoolLabel(t: MarkerTarget, beam: THREE.Mesh | null, pool: THREE.Mesh | null, label: THREE.Sprite | null, out: THREE.Object3D[]): number {
+    let n = 0;
+    if (beam && beam.visible && beam.parent !== null && this.colorMesh(t, beam, V_PLAIN)) { out.push(beam); n++; }
+    if (pool && pool.visible && pool.parent !== null && this.colorMesh(t, pool, V_PLAIN)) { out.push(pool); n++; }
+    if (label && label.visible && label.parent !== null && this.sprite(t, label)) { out.push(label); n++; }
+    return n;
+  }
+
+  private pins(t: MarkerTarget, o: PinBeamOverlay, out: THREE.Object3D[]): number {
+    let n = 0;
+    for (let slot = 1; slot <= PIN_SLOT_COUNT + 1; slot++) n += this.beamPoolLabel(t, o.beamOf(slot), o.poolOf(slot), o.labelOf(slot), out);
+    return n;
+  }
+
+  private nav(t: MarkerTarget, o: NavWaypointOverlay, out: THREE.Object3D[]): number {
+    return this.beamPoolLabel(t, o.beamMesh, o.ringMesh, o.labelSprite, out);
+  }
+
+  private patrol(t: MarkerTarget, o: PatrolMarkerOverlay, out: THREE.Object3D[]): number {
+    const group = o.group;
+    if (!group.visible || group.parent === null) return 0;
+    // Every visible child is checked before any is queued: a child acgl2 cannot take leaves the whole group to three (never half drawn twice, as the quest marker's two halves).
+    const rings = o.ringMeshes;
+    if (o.ribbon.visible && this.meshId(t, o.ribbon.geometry, V_PLAIN, true) < 0) return 0;
+    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.meshId(t, rings[i].geometry, V_FLAT_X) < 0) return 0;
+    let n = 0;
+    if (o.ribbon.visible && this.colorMesh(t, o.ribbon, V_PLAIN, true)) n++;
+    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.colorMesh(t, rings[i], V_FLAT_X)) n++;
+    if (n > 0) out.push(group);
+    return n;
+  }
+
+  /** The quest walk's per-frame inputs and result, read by `visitQuest` (one function made once: the walk allocates no closure per frame). */
+  private questT: MarkerTarget | null = null;
+  private questOut: THREE.Object3D[] | null = null;
+  private questN = 0;
+  private readonly visitQuest = (m: QuestMarkerView): void => {
+    const t = this.questT!, out = this.questOut!;
+    if (m.root.parent === null) return;
+    // Both halves are checked before either is queued: a marker acgl2 cannot take whole stays three's, never half drawn twice.
+    const bodyId = this.meshId(t, m.bodyGeometry, V_MIRROR_X), outlineId = this.meshId(t, m.outlineGeometry, V_MIRROR_X);
+    const bodyTex = this.glyphTexture(t, m.bodyMaterial), outlineTex = this.glyphTexture(t, m.outlineMaterial);
+    if (bodyId < 0 || outlineId < 0 || bodyTex === -2 || outlineTex === -2) return;
+    this.glyph(t, m, bodyId, m.bodyMaterial, bodyTex);
+    this.glyph(t, m, outlineId, m.outlineMaterial, outlineTex);
+    out.push(m.root);
+    this.questN += 2;
+  };
+
+  private quest(t: MarkerTarget, o: QuestMarkerOverlay, out: THREE.Object3D[]): number {
+    this.questT = t; this.questOut = out; this.questN = 0;
+    o.forEachMarker(this.visitQuest);
+    this.questT = null; this.questOut = null;
+    return this.questN;
+  }
+
+  /** A quest material's texture id: its matcap (-2 when it has one acgl2 cannot take), or -1 for a flat colour. */
+  private glyphTexture(t: MarkerTarget, mat: THREE.Material): number {
+    if ((mat as THREE.MeshMatcapMaterial).isMeshMatcapMaterial !== true) return -1;
+    const id = this.textureId(t, (mat as THREE.MeshMatcapMaterial).matcap ?? null);
+    return id < 0 ? -2 : id;
+  }
+
+  /** One half of a quest marker (the matcap body or the black BackSide outline shell) at the marker's place. */
+  private glyph(t: MarkerTarget, m: QuestMarkerView, id: number, mat: THREE.Material, tex: number): void {
+    const basic = mat as THREE.MeshBasicMaterial;
+    const it = t.next();
+    it.mesh = id;
+    it.x = m.root.position.x; it.y = m.root.position.y; it.z = m.root.position.z; it.yaw = m.inner.rotation.y;
+    it.sx = Math.abs(m.inner.scale.x); it.sy = Math.abs(m.inner.scale.y); it.sz = Math.abs(m.inner.scale.z);
+    it.r = basic.color.r; it.g = basic.color.g; it.b = basic.color.b; it.a = mat.opacity;
+    it.blend = BLEND_OPAQUE;
+    it.shade = tex >= 0 ? SHADE_MATCAP : SHADE_COLOR; it.tex = tex;
+    it.cull = mat.side === THREE.BackSide ? CULL_FRONT : mat.side === THREE.DoubleSide ? CULL_NONE : CULL_BACK;
+    it.far = false; it.offsetFactor = 0; it.offsetUnits = 0; it.order = 0; it.count = 0;
+  }
+}

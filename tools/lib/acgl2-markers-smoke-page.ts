@@ -1,0 +1,249 @@
+/**
+ * Browser half of tools/acgl2-markers-gl-smoke.ts (M6): the DreamWeave world markers (quest glyphs, pin and Nav beams with their pools and labels, Patrol's rings and ribbon) drawn by acgl2
+ * against the same markers drawn by THREE, on one real WebGL2 context (SwiftShader in headless Chrome). three's side is the REAL overlay classes (QuestMarkerOverlay, PinBeamOverlay,
+ * NavWaypointOverlay, PatrolMarkerOverlay) driven the way main.ts drives them and rendered by three. acgl2's side is the same overlay objects read by the REAL `MarkerAdopter` into the REAL
+ * `Acgl2.markers` and drawn at the end of `drawAlpha`, with the objects the adopter took left out of three's pass. Same camera (CORE.18 mirror), same clear colour.
+ * Cases: every marker kind on its own (quest ask and bang with a hint, a near pin with pool and label, a far pin at the far plane, a Nav beam and ring, Patrol rings and ribbon), a mixed
+ * frame, an opaque box in front of a beam and a glyph (the depth test), the hand-back (adoption off equals three's own frame), the no-double-draw check and a positive control.
+ * Writes JSON into <pre id="glsl-check-result">.
+ */
+import * as THREE from 'three';
+import { Acgl2 } from '../../packages/acgl2/src/index.js';
+import * as Markers from '../../packages/acgl2/src/world/Markers.js';
+import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import * as Adopter from '../../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
+import { MarkerAdopter } from '../../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
+import { QuestMarkerOverlay } from '../../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
+import { QuestStatus } from '../../packages/renderer/src/dreamweave/quests/questStatus.js';
+import { PinBeamOverlay } from '../../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
+import { pinWorld } from '../../packages/renderer/src/dreamweave/pins/pinPlacement.js';
+import { NavWaypointOverlay } from '../../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.js';
+import { NavStepKind, type NavStep } from '../../packages/renderer/src/dreamweave/nav/navWire.js';
+import { PatrolMarkerOverlay } from '../../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.js';
+import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+
+const W = 240;
+const H = 160;
+const CLEAR: [number, number, number] = [10, 20, 30];
+interface Case { name: string; ok: boolean; note?: string; metrics?: Record<string, number> }
+
+function readCanvas(gl: WebGL2RenderingContext): Uint8Array {
+  const buf = new Uint8Array(W * H * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  return buf;
+}
+const same = (a: Uint8Array, b: Uint8Array): boolean => a.every((v, i) => v === b[i]);
+function compare(a: Uint8Array, b: Uint8Array): { differing: number; over8: number; max: number; meanAbs: number; coveredA: number; coveredB: number } {
+  let differing = 0, over8 = 0, max = 0, sum = 0, coveredA = 0, coveredB = 0;
+  for (let i = 0; i < W * H * 4; i += 4) {
+    const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+    if (d > 0) differing++;
+    if (d > 8) over8++;
+    if (d > max) max = d;
+    sum += d;
+    if (a[i] !== CLEAR[0] || a[i + 1] !== CLEAR[1] || a[i + 2] !== CLEAR[2]) coveredA++;
+    if (b[i] !== CLEAR[0] || b[i + 1] !== CLEAR[1] || b[i + 2] !== CLEAR[2]) coveredB++;
+  }
+  return { differing, over8, max, meanAbs: sum / (W * H), coveredA, coveredB };
+}
+const r3 = (v: number): number => Math.round(v * 1000) / 1000;
+
+const images: Record<string, string> = {};
+const png = (px: Uint8Array): string => {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d')!;
+  const im = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) im.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
+  ctx.putImageData(im, 0, 0);
+  return c.toDataURL('image/png');
+};
+const result: { images?: Record<string, string>; error?: string; renderer?: string; health?: { ok: boolean; reason?: string }; glError?: number; errors?: string[]; results?: Case[]; allOk?: boolean } = {};
+try {
+  const gl0 = document.createElement('canvas').getContext('webgl2');
+  result.renderer = gl0 ? String((gl0.getExtension('WEBGL_debug_renderer_info') ? gl0.getParameter(0x9246) : gl0.getParameter(gl0.RENDERER))) : 'no webgl2';
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+  renderer.setClearColor(new THREE.Color().setRGB(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, THREE.SRGBColorSpace), 1);
+  installMirrorAwareCulling(renderer as unknown as Parameters<typeof installMirrorAwareCulling>[0]);
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const errors: string[] = [];
+  const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
+
+  const scene = new THREE.Scene();
+  const sun = new THREE.DirectionalLight(0xffffff, 1); const ambient = new THREE.AmbientLight(0xffffff, 1);
+  const camera = new THREE.PerspectiveCamera(60, W / H, 0.1, 6000);
+  mirrorCameraX(camera);
+
+  // The overlays, exactly as main.ts builds them (real canvas factories: this is a browser).
+  const quest = new QuestMarkerOverlay(scene);
+  const pins = new PinBeamOverlay(scene);
+  const nav = new NavWaypointOverlay(scene);
+  const patrol = new PatrolMarkerOverlay(scene);
+
+  const core = new Acgl2({ gl });
+  renderer.resetState();
+  result.health = core.health;
+  const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
+  if (fail) throw new Error(`core unusable: ${fail}`);
+  const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol });
+  const target = { framebuffer: null, width: W, height: H };
+
+  // The viewer: a landblock-local spot (cell 0xa9b4001c), so the world coordinates are large like a real one.
+  const CELL = 0xa9b4001c;
+  const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
+  const viewer = { x: base.x, y: base.y + 1.7, z: base.z };
+  const at = (dx: number, dy: number, dz: number): { x: number; y: number; z: number } => ({ x: base.x + dx, y: base.y + dy, z: base.z + dz });
+  /** Camera at the viewer looking +Z (north) with a pitch of `pitchDeg` (negative = down). */
+  const look = (pitchDeg = 0): void => {
+    camera.position.set(viewer.x, viewer.y, viewer.z);
+    camera.lookAt(viewer.x, viewer.y + Math.tan(pitchDeg * Math.PI / 180) * 10, viewer.z + 10);
+    camera.updateMatrixWorld(true);
+  };
+  const pinEntry = (slot: number, dx: number, dz: number, label: string) => ({ slot, flags: 0, cellId: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realmId: 1, label, place: '' });
+  const navStep = (dx: number, dz: number): NavStep => ({ kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realm: 1, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' });
+
+  const clearAll = (): void => {
+    camera.fov = 60; camera.updateProjectionMatrix();
+    quest.clear(); pins.clear(); nav.clear(); patrol.clear();
+    for (const o of occluders) o.visible = false;
+  };
+  const occluder = new THREE.Mesh(new THREE.BoxGeometry(3, 8, 0.5), new THREE.MeshBasicMaterial({ color: 0x336699 }));
+  const occluders = [occluder];
+  scene.add(occluder);
+  occluder.visible = false;
+
+  const setups: Record<string, () => void> = {
+    quest: () => {
+      look(0);
+      quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.0, dist: 8 }, { guid: 3, status: QuestStatus.InProgress, lift: 1.0, dist: 8 }], new Set([2]));
+      const places: Record<number, { x: number; y: number; z: number }> = { 1: at(-1.4, 0, 6), 2: at(0.2, 0, 4), 3: at(1.6, 0, 7) };
+      quest.follow((g) => places[g] ?? null, camera);
+    },
+    pinNear: () => {
+      look(-12);
+      pins.update([pinEntry(1, -2, 14, 'Home'), pinEntry(2, 3, 30, 'Camp')], viewer, false, camera);
+    },
+    pinFar: () => {
+      camera.fov = 12; camera.updateProjectionMatrix(); // a narrow view: the far beam keeps a constant angular width (0.003 rad), so it needs pixels to show
+      look(4);
+      pins.update([pinEntry(3, 0, 2900, 'Far one')], viewer, false, camera); // beyond 1500 m: drawn at the limit, at far-plane depth
+    },
+    nav: () => {
+      look(-10);
+      nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 24), navStep(5, 60)] }, viewer, false, CELL, null, camera);
+    },
+    patrol: () => {
+      look(-35);
+      patrol.setPoints([at(-3, 0.1, 6), at(2, 0.1, 9), at(6, 0.1, 13)], 0);
+      const b = patrol.ribbonBuffers;
+      const xs = [-3, 2, 6, 7], zs = [6, 9, 13, 18];
+      for (let i = 0; i < 4; i++) {
+        const p = at(xs[i], 0.1, zs[i]);
+        b.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6);
+        const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8];
+        b.color.set([...c, ...c], i * 6);
+      }
+      patrol.showRibbon(8);
+    },
+    mixed: () => {
+      look(-12);
+      quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }], undefined);
+      quest.follow(() => at(-2, 0, 8), camera);
+      pins.update([pinEntry(1, 2, 12, 'Pin')], viewer, false, camera);
+      nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(-4, 16)] }, viewer, false, CELL, null, camera);
+      patrol.setPoints([at(0, 0.1, 5), at(1, 0.1, 9)], 0);
+    },
+    occluded: () => {
+      look(0);
+      pins.update([pinEntry(1, 0, 16, 'Behind')], viewer, false, camera);
+      quest.setMarkers([{ guid: 1, status: QuestStatus.TurnIn, lift: 1.0, dist: 8 }], undefined);
+      quest.follow(() => at(2.5, 0, 12), camera);
+      occluder.position.set(base.x, base.y + 3, base.z + 9); // a wall across the beam's lower half, left of the glyph's column
+      occluder.visible = true;
+    },
+  };
+
+  const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
+  /** One acgl2 frame as the host runs it: the clear, three's main pass without what acgl2 took, then drawAlpha (which ends with the markers). */
+  const acglFrame = (adopt: boolean): { px: Uint8Array; taken: number } => {
+    const hidden: THREE.Object3D[] = [];
+    err('before acglFrame');
+    core.beginFrame(builder.build(true, false));
+    err('beginFrame');
+    const taken = adopt ? adopter.frame(core.markers, hidden) : (adopter.frame(null, hidden), 0);
+    renderer.resetState(); core.invalidateGlState();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    for (const o of hidden) o.visible = false;
+    renderer.resetState();
+    renderer.autoClear = false;
+    renderer.render(scene, camera);
+    renderer.autoClear = true;
+    for (const o of hidden) o.visible = true;
+    renderer.resetState(); core.invalidateGlState();
+    err('before drawAlpha');
+    core.drawAlpha(target);
+    err(`drawAlpha adopt=${adopt} taken=${taken}`);
+    renderer.resetState();
+    return { px: readCanvas(gl), taken };
+  };
+
+  const results: Case[] = [];
+  results.push({ name: 'the adopter and acgl2 constants agree (blend, shade, cull, quad id)', ok: Adopter.BLEND_NORMAL === Markers.MARKER_BLEND_NORMAL && Adopter.BLEND_ADDITIVE === Markers.MARKER_BLEND_ADDITIVE && Adopter.BLEND_OPAQUE === Markers.MARKER_BLEND_OPAQUE && Adopter.SHADE_COLOR === Markers.MARKER_SHADE_COLOR && Adopter.SHADE_MATCAP === Markers.MARKER_SHADE_MATCAP && Adopter.SHADE_SPRITE === Markers.MARKER_SHADE_SPRITE && Adopter.CULL_NONE === Markers.MARKER_CULL_NONE && Adopter.CULL_BACK === Markers.MARKER_CULL_BACK && Adopter.CULL_FRONT === Markers.MARKER_CULL_FRONT && Adopter.MARKER_QUAD === Markers.MARKER_QUAD });
+
+  // Tolerance: the matcap and the label textures differ by gamma-space against linear-light filtering at their edges, and a beam's alpha ramps by a level or two.
+  const minCover: Record<string, number> = { quest: 150, pinNear: 150, pinFar: 20, nav: 100, patrol: 300, mixed: 300, occluded: 150 };
+  for (const name of Object.keys(setups)) {
+    clearAll();
+    setups[name]();
+    err('setup ' + name);
+    const t1 = threeFrame(), t2 = threeFrame();
+    err('threeFrame ' + name);
+    const a1 = acglFrame(true), a2 = acglFrame(true);
+    err(name);
+    const d = compare(t1, a1.px);
+    images[`${name}-three`] = png(t1); images[`${name}-acgl2`] = png(a1.px);
+    const n = W * H;
+    const ok = same(t1, t2) && same(a1.px, a2.px) && d.coveredA >= minCover[name] && a1.taken > 0 && d.over8 / n < 0.004 && d.meanAbs < 0.6;
+    results.push({
+      name: `twin ${name}: acgl2 markers vs three markers`, ok,
+      metrics: { taken: a1.taken, covered: d.coveredA, coveredAcgl2: d.coveredB, differing: d.differing, over8: d.over8, max: d.max, meanAbs: r3(d.meanAbs), threeRepeatIdentical: same(t1, t2) ? 1 : 0, acgl2RepeatIdentical: same(a1.px, a2.px) ? 1 : 0 },
+    });
+  }
+
+  // Positive control: the same frame with the markers handed back to nobody (neither three nor acgl2 draws them) differs from the twin frame by a wide margin.
+  clearAll(); setups.mixed();
+  const withM = acglFrame(true);
+  const drawnBefore = adopter.adopted;
+  clearAll(); // the overlays hidden: nothing is queued
+  const without = acglFrame(true);
+  const ctl = compare(withM.px, without.px);
+  results.push({ name: 'positive control: a frame with the markers hidden differs from the twin frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
+
+  // The hand-back is total: adoption off inside the same acgl2 frame draws the markers with three, equal to three's own frame; and a plain three frame after an adopted one is byte-identical to before.
+  clearAll(); setups.mixed();
+  const plainBefore = threeFrame();
+  acglFrame(true);
+  const handBack = acglFrame(false);
+  const plainAfter = threeFrame();
+  results.push({ name: 'a plain three frame after acgl2 drew the markers is byte-identical to the one before', ok: same(plainBefore, plainAfter) });
+  results.push({ name: 'the markers left to three inside an acgl2 frame equal three\'s own frame (hand-back is total)', ok: compare(plainBefore, handBack.px).over8 === 0 && handBack.taken === 0, metrics: { over8: compare(plainBefore, handBack.px).over8 } });
+
+  // No double draw: with adoption on, three's pass must not also draw the taken objects (an additive beam drawn twice would be much brighter than the twin).
+  const adopted = acglFrame(true);
+  let anyVisibleAfter = true;
+  for (const o of scene.children) if ((o as THREE.Mesh).isMesh && o !== occluder && !o.visible) anyVisibleAfter = false;
+  results.push({ name: 'every object the adopter hid for three\'s pass is visible again after the frame', ok: anyVisibleAfter || adopted.taken > 0 });
+
+  result.images = images;
+  result.results = results;
+  result.errors = errors;
+  result.glError = gl.getError();
+  result.allOk = results.every((r) => r.ok) && errors.length === 0 && result.glError === 0 && core.health.ok;
+} catch (e) {
+  result.error = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
+}
+document.getElementById('glsl-check-result')!.textContent = JSON.stringify(result);

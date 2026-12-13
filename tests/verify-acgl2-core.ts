@@ -144,7 +144,7 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.health).toEqual({ ok: true });
     expect(a.finishPrograms()).toBeNull();
     const expected = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).length;
-    expect(expected).toBe(11); // land, mesh, punch, shadow, cell, particle, sky, horizon, skygrad, veil, veilstars
+    expect(expected).toBe(12); // land, mesh, punch, shadow, cell, particle, sky, horizon, marker, skygrad, veil, veilstars
     // the self-check owns one program; the family adds `expected`
     const links = fake.log.map((c, i) => [c.name, i] as const).filter(([n]) => n === 'linkProgram').map(([, i]) => i);
     expect(links.length).toBe(1 + expected);
@@ -172,10 +172,10 @@ describe('acgl2 Acgl2 constructor', () => {
   it('the gl_DrawID variants compile only when multidraw is on AND the extension exists (lazily, once)', () => {
     const off = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl });
     expect(off.finishPrograms()).toBeNull();
-    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['cell', 'horizon', 'land', 'mesh', 'particle', 'punch', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']); // extension present, switch off: no extra compile
+    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['cell', 'horizon', 'land', 'marker', 'mesh', 'particle', 'punch', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']); // extension present, switch off: no extra compile
     const on = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl, executor: { multidraw: true } });
     expect(on.finishPrograms()).toBeNull();
-    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'horizon', 'land', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']);
+    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'horizon', 'land', 'marker', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']);
     // switching it on later compiles them then, rebuilds the table, and a second switch compiles nothing more
     const fake = createFakeGl({ extensions: ['WEBGL_multi_draw'] });
     const late = new Acgl2({ gl: fake.gl });
@@ -184,7 +184,7 @@ describe('acgl2 Acgl2 constructor', () => {
     late.setExecutorOptions({ multidraw: true });
     expect(late.finishPrograms()).toBeNull();
     expect(fake.count('linkProgram')).toBe(links + 3);
-    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'horizon', 'land', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']);
+    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'horizon', 'land', 'marker', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']);
     expect(late.standardPipelines()![0].programMulti?.name).toBe('meshMulti');
     late.setExecutorOptions({ multidraw: false }); late.setExecutorOptions({ multidraw: true });
     expect(fake.count('linkProgram')).toBe(links + 3);
@@ -192,7 +192,7 @@ describe('acgl2 Acgl2 constructor', () => {
     const none = createFakeGl();
     const n = new Acgl2({ gl: none.gl, executor: { multidraw: true } });
     n.finishPrograms();
-    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['cell', 'horizon', 'land', 'mesh', 'particle', 'punch', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']);
+    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['cell', 'horizon', 'land', 'marker', 'mesh', 'particle', 'punch', 'shadow', 'sky', 'skygrad', 'veil', 'veilstars']);
   });
 
   it('PIPE_CELL is the cell program in the opaque pass with the standard opaque state (LESS, depth write, cull back, no blend); its multi variant follows multidraw', () => {
@@ -388,8 +388,8 @@ describe('acgl2 filtering space reaches every consumer (a measurement mode: text
   it('default: no encode anywhere and every array is gamma', () => {
     const { fake, a, terrain } = build({});
     // The horizon ring is the one exception, by construction: its vertex colours are the LINEAR mean texture colours (ringGeometry colorOf), not samples of a gamma array,
-    // so its fragment shader sRGB-encodes them once before the gamma-space light multiply, as three's ring material does. It is the only source that binds the haze cube.
-    expect(fake.shaderSources().filter((s) => !s.includes('u_hazeCube')).some((s) => s.includes('acLinearToSRGB'))).toBe(false);
+    // so its fragment shader sRGB-encodes them once before the gamma-space light multiply, as three's ring material does. It is the only source that binds the haze cube. The marker program is the other: its tints are LINEAR THREE.Color values, encoded once at the end of its fragment shader.
+    expect(fake.shaderSources().filter((s) => !s.includes('u_hazeCube') && !s.includes('u_marker')).some((s) => s.includes('acLinearToSRGB'))).toBe(false);
     expect([a.textures!.filterSpace, terrain.terr.filterSpace, terrain.alpha.filterSpace]).toEqual(['gamma', 'gamma', 'gamma']);
   });
 });

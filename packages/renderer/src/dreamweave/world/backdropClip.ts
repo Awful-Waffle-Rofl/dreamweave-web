@@ -25,7 +25,7 @@
  */
 import * as THREE from 'three';
 import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, backdropTrace, type TaggedTraceItem, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch } from '../../scene/IndoorView.js';
-import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
+import { casterShadowsLive, cullHiddenCasters } from '../gfx/shadows/live.js';
 import { backdropClipConfigOff, isDreamWeave } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { doorwayCullOn } from './doorwayRectCull.js';
@@ -241,7 +241,7 @@ export class BackdropClip implements BackdropClipHook {
           // Only a key this clip CREATES is this clip's to delete: the doorway cull writes the same keys (doorwayRectCull.ts), and a tag it set first or sets later is its own.
           if (m.userData[WOULD_CULL_KEY] !== true) { m.userData[WOULD_CULL_KEY] = true; this.tagged.push(m); }
           // A caster the live clip would hide for the world draw and still hand to the shadow pass: its shadow-pass samples are expected, its main-pass ones are not.
-          if (m.castShadow && sunShadowsLive.on && m.userData[WOULD_CULL_CASTER_KEPT_KEY] !== true) { m.userData[WOULD_CULL_CASTER_KEPT_KEY] = true; this.taggedKept.push(m); }
+          if (m.castShadow && casterShadowsLive() && m.userData[WOULD_CULL_CASTER_KEPT_KEY] !== true) { m.userData[WOULD_CULL_CASTER_KEPT_KEY] = true; this.taggedKept.push(m); }
         }
       }
     }

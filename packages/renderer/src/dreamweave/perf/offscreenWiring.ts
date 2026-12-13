@@ -43,6 +43,10 @@ export interface OffscreenWiringDeps {
   sunShadowsLive: { readonly on: boolean };
   /** live.ts shadowPassGate: the pass's gate as it last decided. */
   shadowPassGate: { readonly on: boolean };
+  /** live.ts threeOffOn: acgl2 draws the frame alone, so three's two gates above say nothing about whether a caster is drawn (absent: three draws, as ever). */
+  threeOff?: () => boolean;
+  /** live.ts acgl2ShadowRecord: `drawn` is whether acgl2 drew its casters in the last frame (read only while `threeOff` answers true). */
+  acgl2Shadow?: { readonly drawn: boolean };
   /** live.ts nearCasterRecord. */
   nearCasterRecord: NearCasterRecordLike;
   /** live.ts nearCasterHook: the net is installed here. */
@@ -63,7 +67,8 @@ export function createOffscreenWiring(d: OffscreenWiringDeps): OffscreenObjects 
     cellOf: d.cellOf,
     // Expected to draw this frame: the effect is on and the pass's gate was open last frame (night, a sealed interior or the
     // dusk fade close it). A wrong guess is corrected by the net below before any caster draws.
-    sunShadows: () => d.sunShadowsLive.on && d.shadowPassGate.on,
+    // Under threeOff three's pass does not run, so what decides is acgl2's own caster draw of the last frame.
+    sunShadows: () => (d.threeOff?.() === true && d.acgl2Shadow ? d.acgl2Shadow.drawn : d.sunShadowsLive.on && d.shadowPassGate.on),
     casterVolume: () => (d.nearCasterRecord.valid ? read() : null),
     shadowNetLive: () => d.nearCasterHook.fn === net,
   });

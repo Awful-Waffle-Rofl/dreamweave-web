@@ -863,6 +863,25 @@ describe('offscreen objects: review round 2 (plain graphs)', () => {
     expect(at(true, true)).toBe(false);
   });
 
+  it('page wiring under threeOff: a non-creature is kept while acgl2 drew its casters last frame, whatever three\'s own (stale) gates say; with three drawing, acgl2\'s flag is ignored', () => {
+    const { scene, cam, list, add } = setup();
+    const stone = add(0, 6, 0x0); // a non-creature behind the camera
+    scene.updateMatrixWorld();
+    let threeOff = true;
+    const acgl2 = { drawn: false };
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, threeOff: () => threeOff, acgl2Shadow: acgl2, nearCasterRecord, nearCasterHook });
+    const at = (drawn: boolean, effect: boolean, gate: boolean): boolean => {
+      acgl2.drawn = drawn; sunShadowsLive.on = effect; shadowPassGate.on = gate;
+      off.decide(cam);
+      return isOffscreenSuppressed(stone);
+    };
+    expect(at(true, false, false)).toBe(false); // acgl2 draws casters: kept, three's gates closed
+    expect(at(false, true, true)).toBe(true); // acgl2 draws none: suppressed, three's gates open but three's pass does not run
+    threeOff = false;
+    expect(at(true, false, false)).toBe(true); // three draws: acgl2's flag does not count
+    expect(at(false, true, true)).toBe(false);
+  });
+
   it('page wiring: a throwing safety net turns the feature off (everything woken, nothing suppressed again) and the hook stays installed', () => {
     const { scene, cam, list, add } = setup();
     const r = add(0, 6);

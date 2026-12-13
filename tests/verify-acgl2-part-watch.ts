@@ -132,11 +132,11 @@ describe('the part-state memo: what the layer receives equals the unmemoised wal
     t.both((w) => setObjectTranslucency(w.roots[1], 0)); t.step('fade cleared');
   });
 
-  it('one part at another translucency keeps the object on three; setting it back takes it again', () => {
+  it('one part at another translucency is written on its own part (both feeds alike); setting it back writes the whole object again', () => {
     const t = new Twin();
     t.run(3, 'warm');
     t.both((w) => setPartTranslucency(part(w, 2, 2), 0.5)); t.step('mixed');
-    expect(t.la.calls.filter((c) => c.startsWith('hide(')).length).toBeGreaterThan(0);
+    expect(t.la.calls.some((c) => c.startsWith('setTranslucency(') && c.endsWith(',2,0.5)'))).toBe(true);
     t.both((w) => setPartTranslucency(part(w, 2, 2), 0)); t.step('back');
   });
 
@@ -149,11 +149,11 @@ describe('the part-state memo: what the layer receives equals the unmemoised wal
     t.both((w) => setObjectTranslucency(w.roots[2], 0)); t.step('whole object back');
   });
 
-  it('script luminosity on a part (PART_SCRIPT_MATERIAL) keeps the object on three', () => {
+  it('script luminosity on a part (PART_SCRIPT_MATERIAL) is written on that part (both feeds alike)', () => {
     const t = new Twin();
     t.run(3, 'warm');
     t.both((w) => setPartMaterialValue('luminous', part(w, 1, 0), 0.7)); t.step('script material');
-    expect(t.la.calls.some((c) => c.startsWith('hide('))).toBe(true);
+    expect(t.la.calls.some((c) => c.startsWith('setLuminosity(') && c.endsWith(',0.7)'))).toBe(true);
   });
 
   it('a part added later at another translucency, then removed (structure)', () => {
