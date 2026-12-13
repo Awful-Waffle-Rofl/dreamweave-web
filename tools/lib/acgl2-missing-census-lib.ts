@@ -462,6 +462,14 @@ export function sceneNotes(three: MissingArmData | undefined, off: MissingArmDat
   out.push(`three draws by category (frame ${frame}): ${[...by].map(([c, e]) => `${c} ${e.draws} draws / ${e.roots.size} items`).join(', ') || 'none'}`);
   const a = off?.inventory?.acgl2;
   if (a) out.push(`acgl2 three-off report: stats ${JSON.stringify(a.stats)}; world ${JSON.stringify(a.worldStats)}`);
+  // Every server object with a three root, in view or not: how many the feed drew and why the rest were not (the creature and player zero-missing check outside the frustum).
+  const withMesh = (off?.inventory?.objects ?? []).filter((o) => o.hasMesh && o.wielderId === 0);
+  if (withMesh.length) {
+    const notDrawn = withMesh.filter((o) => !o.drawn);
+    const tally = new Map<string, number>();
+    for (const o of notDrawn) { const k = `${o.kind} ${o.why ?? 'unseen'}`; tally.set(k, (tally.get(k) ?? 0) + 1); }
+    out.push(`server objects with a three root (in view or not): ${withMesh.length}, acgl2 drew ${withMesh.length - notDrawn.length}, not drawn ${notDrawn.length}${notDrawn.length ? ` (${[...tally].map(([k, n]) => `${k} x${n}`).join(', ')})` : ''}`);
+  }
   const cellDraws = (three.census.rows ?? []).filter((r) => r.frame === frame && /^envcell|^portal_punch/.test(r.rootName)).length;
   const ws = (a?.worldStats ?? null) as Record<string, unknown> | null;
   if (cellDraws > 0 && ws && Number(ws['cellsWalked'] ?? 0) === 0) out.push(`caution: three draws ${cellDraws} cell draws but the acgl2 world reports cellsWalked 0, so the aggregate partsDrawn is the only statics evidence here (the pixel diff is the check)`);

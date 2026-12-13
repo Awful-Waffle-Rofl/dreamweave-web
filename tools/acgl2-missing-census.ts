@@ -10,10 +10,9 @@
  * scenario with no committed pair (dungeon-1) gets the same tier rows in memory.
  * Output: <runs-dir>/<label>/missing-census.json (every arm's draw rows, inventory and the joined report) and the scene's tables on stdout.
  *
- * Report mode, no browser: `npx tsx tools/acgl2-missing-census.ts --report-from <runs-dir> [--match missing-]` reads every <runs-dir>/<label>/missing-census.json
- * whose label starts with --match and prints the results markdown (docs/acgl2-missing-census.md is that output plus its header).
+ * No browser needed to re-report saved runs: `npx tsx tools/acgl2-missing-census-report.ts <runs-dir> [prefix]` (tools/acgl2-missing-census-report.ts).
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import { defaultDeps } from './perf-ablate.ts';
@@ -30,29 +29,7 @@ function arg(name: string, dflt: string): string {
 
 interface SavedRun { scenario: string; preset: string; at: string; frames: number; warm: number; arms: MissingArmData[]; report: SceneReport }
 
-/** Report mode: the results markdown from saved runs. */
-function reportFrom(dir: string, match: string): number {
-  const root = resolve(dir);
-  if (!existsSync(root)) { console.error(`[missing-census] no such directory ${root}`); return 2; }
-  const runs: SavedRun[] = [];
-  for (const d of readdirSync(root).filter((n) => n.startsWith(match)).sort()) {
-    const p = join(root, d, 'missing-census.json');
-    if (existsSync(p)) runs.push(JSON.parse(readFileSync(p, 'utf8')) as SavedRun);
-  }
-  if (runs.length === 0) { console.error(`[missing-census] no ${match}*/missing-census.json under ${root}`); return 2; }
-  for (const r of runs) {
-    // Re-join from the saved arms so a rule fix re-reports without a browser.
-    const byName: Record<string, MissingArmData> = {};
-    for (const a of r.arms) byName[a.arm] = a;
-    console.log(formatSceneReport(buildSceneReport(r.scenario, r.preset, byName)));
-    console.log('');
-  }
-  return 0;
-}
-
 async function main(): Promise<number> {
-  const from = arg('report-from', '');
-  if (from) return reportFrom(from, arg('match', 'missing-'));
   const scenarioName = arg('scenario', 'eastham-square');
   const wantPreset = arg('preset', '');
   if (wantPreset && wantPreset !== 'high' && wantPreset !== 'classic') { console.error(`[missing-census] --preset must be high or classic (got ${wantPreset})`); return 2; }
