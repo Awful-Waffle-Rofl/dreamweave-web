@@ -368,7 +368,7 @@ export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: Missing
       return wp > 0 ? { state: 'yes', why: `acgl2.worldParticles() ${wp} emitters adopted` } : { state: 'no', why: 'acgl2.worldParticles() is 0: no emitter is adopted' };
     }
     case 'sky':
-      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : { state: 'unknown', why: 'knobs.sky is on, but there is no acgl2 sky-gradient counter (a knob is not evidence)' };
+      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : { state: 'unknown', why: 'knobs.sky is on; there is no acgl2 sky-gradient counter (a knob is not evidence)' };
       return draws > 0 ? { state: 'yes', why: `acgl2 draws the sky objects under threeOff (draws ${draws}, aggregate)` } : { state: 'no', why: 'acgl2 reports no draws' };
     case 'shadows': {
       const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
