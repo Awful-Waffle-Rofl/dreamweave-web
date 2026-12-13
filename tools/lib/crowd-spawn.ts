@@ -40,6 +40,7 @@ import {
 } from './perf-scenario.ts';
 import { fingerprint, readPopulationTask, settlePopulation, type Fingerprint, type PopObject } from './population.ts';
 import { serverTargetOf, targetOfHost } from './account-lock.ts';
+import { crowdSpotOfCrowdId } from './crowd-spots.ts';
 import { crowdUpstreamError, type CrowdUpstreamOpts } from './crowd-upstream.ts';
 
 /** How far ahead of the player ACE puts a created Creature: AdminCommands.cs CreateObjectForCommand, `Location.InFrontOf(5f, true)`. */
@@ -485,6 +486,23 @@ async function teleportAndWait(page: PerfPage, cmd: string, what: string, o: Def
 }
 
 /**
+ * What to append to a "never settled" failure: which crowd spot the scenario is at (crowd-spots.ts) and how many creatures of the crowd's wcids stand in the area that
+ * this crowd's own ledger does not list, i.e. another job's creatures (or natural ones). Best effort: a failed read says so instead of hiding the original error.
+ */
+async function collisionDiagnosis(page: PerfPage, s: PerfScenario, o: Defaults, origin: Origin, wcids: ReadonlySet<number>, radius: number): Promise<string> {
+  const spot = crowdSpotOfCrowdId(s.population.crowdId);
+  const where = spot === null ? `crowd ${s.population.crowdId ?? s.name}` : `crowd spot ${spot} (CROWD_SPOT)`;
+  try {
+    const inArea = (await readPopulationTask(page)).objects.filter((p) => isDynamic(p) && wcids.has(p.wcid) && Math.hypot(p.x - origin.wx, p.z - origin.wz) <= radius);
+    const mine = new Set(ledgerPresent(inArea, readLedger(ledgerNameOf(s), o.ledgerDir)).map((e) => e.guid));
+    const foreign = inArea.filter((p) => !mine.has(p.guid >>> 0)).length;
+    return `; ${where}: ${inArea.length} creature(s) of the crowd wcids within ${radius} m, ${foreign} foreign (not in this ledger); another crowd job at the same spot is the usual cause`;
+  } catch (e) {
+    return `; ${where}: the foreign-object count could not be read (${e instanceof Error ? e.message : String(e)})`;
+  }
+}
+
+/**
  * Wait until the crowd's own population stops changing: `stable` equal reads in a row (settlePopulation) of the dynamic objects of the spawn wcids within
  * crowdRadiusM of the scenario position. The client streams objects in AFTER an arrival or a teleport, so a read taken at once sees a crowd that is not
  * there YET: planning on it would double a crowd that is already standing, and a "seen" snapshot taken on it would mistake an old object for a new one.
@@ -498,7 +516,7 @@ async function settleCrowd(page: PerfPage, s: PerfScenario, o: Defaults, what: s
     read: async () => fingerprint((await readPopulationTask(page)).objects.filter((p) => isDynamic(p) && wcids.has(p.wcid)), { x: origin.wx, z: origin.wz }, radius),
     sleep: (ms) => page.waitForTimeout(ms), now: o.now, intervalMs: o.settleMs, timeoutMs: o.settleTimeoutMs, stable,
   });
-  if (!r.settled) throw new CrowdSpawnError(`${what}: the crowd area never settled (its object count kept changing for ${o.settleTimeoutMs} ms)`);
+  if (!r.settled) throw new CrowdSpawnError(`${what}: the crowd area never settled (its object count kept changing for ${o.settleTimeoutMs} ms)${await collisionDiagnosis(page, s, o, origin, wcids, radius)}`);
   return r.fingerprint!;
 }
 
