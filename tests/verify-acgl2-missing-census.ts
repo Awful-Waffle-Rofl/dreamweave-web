@@ -500,10 +500,10 @@ describe('the committed trimmed runs', () => {
     pg.arms = pg.arms.map((a) => ({ ...a, inventory: a.inventory ? { ...a.inventory, objects: [...a.inventory.objects, obj({ guid: 1342177300, kind: 'player', name: '+Real' })], objectsTotal: a.inventory.objectsTotal + 1, player: { present: true, drawn: true, visible: true, guids: [1342177300] } } : null, census: { ...a.census, rows: [...(a.census.rows ?? []), row({ guid: 1342177300, player: true, rootName: 'player_+Real' })] } }));
     const tp = trimRun(pg), txt = JSON.stringify(tp);
     expect(txt).not.toContain('1342177300');
-    const three = tp.arms.find((a) => a.arm === 'three')!;
-    const al = three.inventory!.player!.guids![0];
-    expect(three.inventory!.objects.some((o) => o.guid === al && o.kind === 'player')).toBe(true);
-    expect(three.census.rows!.some((r) => r.guid === al)).toBe(true);
+    const threeArm = tp.arms.find((a) => a.arm === 'three')!;
+    const al = threeArm.inventory!.player!.guids![0];
+    expect(threeArm.inventory!.objects.some((o) => o.guid === al && o.kind === 'player')).toBe(true);
+    expect(threeArm.census.rows!.some((r) => r.guid === al)).toBe(true);
     // A player object's name never reaches an item label or the trimmed copy either.
     const withPlayer = run();
     withPlayer.arms.find((a) => a.arm === 'three')!.inventory!.objects.push(obj({ guid: 99, name: '+Handle', kind: 'player' }));
