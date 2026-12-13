@@ -30,6 +30,11 @@
  *   AC_TIPS       '1' / 'on' / 'true' / 'yes': leave the new-player tips ON (a tool that tests tips). Unset = every gameUrl / doorUrl page
  *                 gets `tips=0` (withToolTipsOff), so the DreamWeave tips card is not on every screenshot. `--param tips=1` does the
  *                 same for one run, and a URL (AC_URL) that already names `tips` is left alone.
+ *   AC_NORENDER   '1' / 'on' / 'true' / 'yes': every gameUrl / finalPageUrl / agentPageUrl page gets `norender=1` (withToolNoRender): the agent TEST build
+ *                 runs the game from the worker beat with no draw loop, so a headless session stops burning ~15 cores on software rendering.
+ *                 Unset = nothing is added (the page draws as before). `--param norender=1` does the same for a tool that reads argv params (a tool whose gameUrl call passes its own `params`, like tools/playtest/session.ts, does
+ *                 not: for it only AC_NORENDER works). A page screenshot of
+ *                 such a session needs drawOneFrame(page) first (tools/lib/draw-one-frame.ts; the daemon's /screenshot and the playtest failure dump call it) (the world canvas is otherwise never drawn). A player build ignores the param.
  *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
  *                 `diag=1` is added unless the URL or a --param names `diag` (withToolDiagnostics): `--param diag=0`
@@ -262,6 +267,19 @@ export function withToolTipsOff(url: string, params: Array<[string, string]>, en
   return [...params, ['tips', '0']];
 }
 
+/** AC_NORENDER values that turn the no-draw mode on. */
+const NORENDER_ON_RE = /^(1|on|true|yes)$/i;
+
+/**
+ * The agent TEST build's no-draw mode (`?norender=1`, packages/renderer/src/dreamweave/perf/noRender.ts), opt-in: added only when
+ * `AC_NORENDER` is 1/on/true/yes, and not when the URL or a `--param` already names `norender` (`--param norender=0` wins over the env).
+ * A player build and an upstream page ignore the param. Same shape as withToolTipsOff, opposite default.
+ */
+export function withToolNoRender(url: string, params: Array<[string, string]>, env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
+  if (params.some(([k]) => k === 'norender') || /[?&]norender=/.test(url) || !NORENDER_ON_RE.test((env.AC_NORENDER ?? '').trim())) return params;
+  return [...params, ['norender', '1']];
+}
+
 /**
  * The URL a tool actually navigates to: `url` with the tools' `tips=0` decision applied (withToolTipsOff), idempotent, and `url`
  * untouched when it already names `tips` or `AC_TIPS` opts out. enterWorld / enterCharSelect take a caller's own URL (often one
@@ -275,7 +293,7 @@ export function finalPageUrl(url: string, env: NodeJS.ProcessEnv = process.env):
   const hash = url.indexOf('#');
   const head = hash < 0 ? url : url.slice(0, hash);
   const tail = hash < 0 ? '' : url.slice(hash);
-  return withParams(head, withToolTipsOff(head, [], env)) + tail;
+  return withParams(head, withToolNoRender(head, withToolTipsOff(head, [], env), env)) + tail;
 }
 
 /** A URL that loads the game: it carries `ace` or `bridge` in its query (gameUrl and doorUrl always do). Any other URL is not ours to add to. */
@@ -344,7 +362,7 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
   const params = opts.params ?? withToolDiagnostics(url, paramArgsOrExit());
-  return withParams(url, withToolTipsOff(url, params, env));
+  return withParams(url, withToolNoRender(url, withToolTipsOff(url, params, env), env));
 }
 
 /** `url` with each [k, v] appended, replacing the same key when the URL already carries it (the last value of a repeated key wins). */
