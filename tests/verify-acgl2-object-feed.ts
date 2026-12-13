@@ -134,11 +134,11 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   detach(item: number): boolean { return this.attached.delete(item); }
-  /** Objects a ray passes through, with the distance along it (the picking tests set this): `pick` answers the nearest one the layer draws (filed), as its walk over the drawn parts does. */
+  /** Objects a ray passes through, with the distance along it (the picking tests set this): `pick` answers the nearest one the layer draws (filed, or a copy attached to a holder), as its walk over the drawn parts does. */
   rayHits: Array<{ handle: number; distance: number }> = [];
   pick(): { readonly handle: number; readonly distance: number } | null {
     let best: { handle: number; distance: number } | null = null;
-    for (const hit of this.rayHits) if (this.isFiled(hit.handle) && (best === null || hit.distance < best.distance)) best = hit;
+    for (const hit of this.rayHits) if ((this.isFiled(hit.handle) || this.attached.has(hit.handle)) && (best === null || hit.distance < best.distance)) best = hit;
     return best;
   }
   hide(h: number): boolean { this.hides++; this.posed.delete(h); return this.live.has(h); }
