@@ -85,7 +85,7 @@ describe('HorizonRing draws what the host hands it', () => {
     r.a.drawOpaque(TARGET);
     const u3 = r.fake.log.find((c) => c.name === 'uniform3fv');
     expect(Array.from(u3!.args[1] as Float32Array)).toEqual([-100, -7, -300]);
-    const u4 = r.fake.log.find((c) => c.name === 'uniform4fv');
+    const u4 = r.fake.log.find((c) => c.name === 'uniform4fv' && (c.args[0] as { name?: string } | null)?.name === 'u_haze');
     expect(Array.from(u4!.args[1] as Float32Array).map((v) => Math.round(v * 100) / 100)).toEqual([0.6, 0, 1, 0]);
     expect(r.fake.count('bindTexture')).toBeGreaterThan(0);
     drawFrame();

@@ -155,6 +155,9 @@ class FakeLayer implements Acgl2ObjectTarget {
   /** What `create` was given as `physicsState` per handle, and every `setPhysicsState` call. */
   states = new Map<number, number | undefined>(); stateCalls: Array<[number, number]> = [];
   refuseScale = false;
+  /** The caster rule's character mark per handle (M6): the last `setObjectCharacter` answer. */
+  readonly chars = new Map<number, boolean>();
+  setObjectCharacter(h: number, on: boolean): boolean { if (!this.live.has(h)) return false; this.chars.set(h, on); return true; }
   setPhysicsState(h: number, st: number): boolean { if (!this.live.has(h)) return false; this.states.set(h, st); this.stateCalls.push([h, st]); return true; }
   /** A4.7 material writes: [kind, handle, part, value] in order. */
   matCalls: Array<[string, number, number, number]> = [];
@@ -377,6 +380,10 @@ describe('the recorded session', () => {
     expect(items.length).toBe(1);
     const [itemH, att] = items[0];
     expect(att).toEqual({ holder: hh, location: 1, placement: 3 });
+    // The shadow caster rule (M6): a creature or player holder is a character, and what it holds is marked with it; an item holder is not.
+    const holderIsCharacter = kindOf(holder) !== 'item';
+    expect(r.layer.chars.get(hh)).toBe(holderIsCharacter);
+    expect(r.layer.chars.get(itemH)).toBe(holderIsCharacter);
     expect(r.layer.live.get(itemH)!.setupId).toBe(held[0].setupId);
     expect(r.layer.live.get(itemH)!.scale).toBeCloseTo(0.9, 6);
     expect(r.layer.live.get(itemH)!.placement).toBe(3);

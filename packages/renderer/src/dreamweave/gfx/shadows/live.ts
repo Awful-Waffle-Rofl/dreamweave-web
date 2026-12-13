@@ -33,6 +33,21 @@ export const cullHiddenCasters: { visible: boolean }[] = [];
 export const casterExclusion: { begin: (() => void) | null; end: (() => void) | null } = { begin: null, end: null };
 
 /**
+ * What acgl2 needs of THIS frame's near cascade to draw its casters into the map and sample it (`?acgl2shadow=1`, dreamweave/acgl2/install.ts): `valid` only between the
+ * shadow pass drawing the maps and the end of the frame (the pass clears it at the start of every frame and in `endFrame`). `map` is `shadow.matrix` (world to [0,1]^3, f64
+ * column-major), `sun` the unit direction toward the sun the cascade was fitted with, `offset` the normal offset in metres and `bias` the depth bias in map depth units (the
+ * receiver's own constants), `target` the near map's render target (typed `unknown` here: this module imports nothing). No allocation: written in place.
+ */
+export const acgl2ShadowRecord = {
+  /**
+   * Set by the acgl2 install while `knobs.shadow` is on: asked once per frame by the shadow pass, true = acgl2 draws this frame AND its own near-cascade shadow, so three's pass does not run at all
+   * (no traversal, no clears, no far cascade; three's receivers read the receiver off): the pass only fits the near cascade, makes sure its map exists and publishes it here.
+   * null = three's pass as ever.
+   */
+  takeover: null as (() => boolean) | null,
+  valid: false, map: new Float64Array(16), sx: 0, sy: 1, sz: 0, strength: 0, offset: 0, bias: 0, size: 0, target: null as unknown };
+
+/**
  * The near cascade as the shadow pass (pass.ts) last fitted it: the snapped slice centre (world), the unit direction toward
  * the sun, the slice sphere's radius and view depth, the pullback toward the sun and the texel size. `valid` false until the
  * first fit. Read by dreamweave/perf/offscreenObjects.ts, which keeps every creature that may cast into it drawn.

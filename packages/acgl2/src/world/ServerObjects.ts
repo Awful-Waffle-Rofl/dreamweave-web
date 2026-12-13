@@ -105,7 +105,7 @@ export interface ServerObjectLib {
  * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
  * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
  */
-export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setObjectNoDegrade' | 'isFiled'>;
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setObjectNoDegrade' | 'setObjectCharacter' | 'isFiled'>;
 
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
@@ -221,6 +221,14 @@ export class ServerObjects {
     if (o === null) return false;
     this.applyState(o, state | 0);
     return true;
+  }
+
+  /**
+   * Mark the object a character (a creature, a player, or what one holds) or not: its parts' shadow-caster bits are recomputed (a character casts into the near cascade whatever
+   * its parts' size, M6 S1). `create` leaves it unmarked, so the host calls this after every create. False for a dead handle.
+   */
+  setObjectCharacter(h: number, on: boolean): boolean {
+    return this.lookup(h) !== null && this.dyn.setObjectCharacter(h, on);
   }
 
   /** How many objects carry lights at the moment (tests, the host's diagnostics). */

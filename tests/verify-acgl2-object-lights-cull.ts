@@ -45,6 +45,30 @@ function channelOf(r: ListRig, row: number): { ch: number; lights: Array<[number
   return { ch, lights, isStatic };
 }
 
+/**
+ * What the SHADER reads for a part: its set decoded from the Lights block as last uploaded to the GL buffer (`bufferSubData`), not from the CPU table. The cell program
+ * ignores a set index at or past the uploaded set count (`set < u_lightCount.y`), so a set the CPU table holds but the buffer does not reads as no lights.
+ */
+function uploadedChannelOf(r: ListRig, row: number): { ch: number; setCount: number; lights: Array<[number, number, number]> } {
+  const ch = r.a.parts!.tex.shadow[row * 16 + 13];
+  const set = ch >= LIGHT_SET_OBJECT_BASE - 1 ? ch - LIGHT_SET_OBJECT_BASE : ch;
+  const ubo = (r.a as unknown as { lights: { buffer: unknown } }).lights.buffer;
+  const bytes = r.fake.bufferBytes(ubo)!;
+  const f32 = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+  const i32 = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+  const lightCount = i32[0], setCount = i32[1];
+  const lights: Array<[number, number, number]> = [];
+  if (set < 0 || set >= setCount) return { ch, setCount, lights };
+  const base = (LIGHT_SETS_OFFSET + set * LIGHT_SET_BYTES) >> 2;
+  for (let k = 0; k < LIGHT_SET_SIZE; k++) {
+    const li = i32[base + k];
+    if (li < 0 || li >= lightCount) break;
+    const p = (LIGHTS_OFFSET + li * LIGHT_BYTES) >> 2;
+    lights.push([f32[p] + CAM[0], f32[p + 1] + CAM[1], f32[p + 2] + CAM[2]]);
+  }
+  return { ch, setCount, lights };
+}
+
 describe('per-part object lights through the cell cull', () => {
   const VIEWER: [number, number, number] = [OX + 12, 4, OZ + 5];
   const place = (r: ListRig, cell: number, z: number, flags: number, extra: number[] | null = null): number =>
@@ -104,5 +128,29 @@ describe('per-part object lights through the cell cull', () => {
     expect(mine.length, 'drawn once').toBe(1);
     expect(r.w.opaqueList[mine[0] * REC_INTS]).toBe(PIPE_MESH_OPAQUE);
     expect(channelOf(r, i).lights.length, 'the landscape pass reads no light set').toBe(0);
+  });
+  it('a set the cull picks for a stab reaches the GL buffer: the Lights block is uploaded after the cull, not before it (2026-12-13 dark hub objects)', () => {
+    const r = listRig();
+    const CELL = (BLOCK | 0x100 | 1) >>> 0;
+    expect(r.w.openCell(CELL, r.w.ensureCellBlock(BLOCK))).toBe(true);
+    place(r, CELL, CAM[2] + 4, PART_CELL_MESH);
+    // Two dynamic lights: the viewer light, and an object's light 40 m away. The cell mesh set and every drawn cell's fallback set hold both (made before the cull);
+    // a stab beside the far light picks ONLY that light, a set of its own that only the cull makes.
+    const FAR: [number, number, number] = [OX + 12, 2, OZ + 45];
+    (r.a as unknown as { serverObjects: unknown }).serverObjects = {
+      collectLights: (_pool: unknown, _os: unknown, od: { add(x: number, y: number, z: number, cr: number, cg: number, cb: number, i: number, f: number, rx: number, ry: number, rz: number): void }) => {
+        od.add(FAR[0], FAR[1], FAR[2], 1, 0.5, 0.25, 1, 4, FAR[0], FAR[1], FAR[2]);
+      },
+    };
+    const stab = place(r, CELL, FAR[2] + 1, 0);
+    r.a.setCellFrame(cellFrameOf([CELL], false));
+    r.a.setViewerLight(true, VIEWER[0], VIEWER[1], VIEWER[2], 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frame(CAM));
+    const cpu = channelOf(r, stab);
+    expect(cpu.lights.length, 'the CPU table: the stab picked the far light alone').toBe(1);
+    const gpu = uploadedChannelOf(r, stab);
+    expect(gpu.ch - LIGHT_SET_OBJECT_BASE, 'the stab set index is inside the uploaded set count').toBeLessThan(gpu.setCount);
+    expect(gpu.lights.length, 'the uploaded block holds the stab set').toBe(1);
+    expect(Math.hypot(gpu.lights[0][0] - FAR[0], gpu.lights[0][1] - FAR[1], gpu.lights[0][2] - FAR[2])).toBeLessThan(0.01);
   });
 });

@@ -26,8 +26,8 @@ describe('acgl2 shader family structure', () => {
   const multi = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true });
 
   it('land, mesh, punch and cell always; the gl_DrawID variants only with multiDraw', () => {
-    expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil', 'veilstars']);
-    expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil', 'veilstars', 'meshMulti', 'punchMulti', 'cellMulti']);
+    expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'shadow', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil', 'veilstars']);
+    expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'shadow', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil', 'veilstars', 'meshMulti', 'punchMulti', 'cellMulti']);
     for (const p of multi) {
       expect(p.vertex.startsWith('#version 300 es')).toBe(true);
       expect(p.fragment.startsWith('#version 300 es')).toBe(true);
@@ -99,7 +99,7 @@ describe('acgl2 shader family structure', () => {
         expect(p.vertex, p.name).toContain(`texelFetch(u_blocks, ivec2(i & ${BLOCK_TEX_WIDTH - 1}, i >> ${Math.log2(BLOCK_TEX_WIDTH)}), 0)`);
       }
     }
-    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'meshMulti', 'punchMulti', 'cellMulti']);
+    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'shadow', 'cell', 'meshMulti', 'punchMulti', 'cellMulti']);
   });
 
   it('the land fragment reads 8 blocks per cell-layer row: x = (block & 7) * 128, row = block >> 3', () => {
@@ -157,7 +157,9 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     expect(all).not.toContain('0.41666');
     expect((all.match(/pow\(/g) ?? []).length).toBe(1);
     for (const n of ['mesh', 'land']) {
-      expect(frag(n), n).toContain('retailColor(texel.rgb, v_light');
+      // The receiver (M6): the light the colour is built from goes through shadedLight, which returns v_light itself while the receiver is off.
+      expect(frag(n), n).toMatch(/retailColor\(texel\.rgb, (lit|shadedLight\(v_light\))/);
+      expect(frag(n), n).toContain('shadedLight(v_light)');
       expect(frag(n), n).not.toContain('smoothstep');
     }
   });
@@ -212,9 +214,11 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
   it('reads attribute 3 as the baked colour, the Lights block and the part meta texel, and declares no sun term', () => {
     expect(cell.vertex).toContain('layout(location = 3) in vec4 a_color;');
     expect(cell.vertex).toContain('uniform Lights {');
-    expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)), partDiffuse());');
-    expect(cell.vertex).not.toContain('u_sunColor.rgb');
-    expect(cell.vertex).not.toContain('u_sunDir.xyz');
+    expect(cell.vertex).toContain('int lset = int(floor(g_partMeta.y + 0.5));');
+    // An object's clip / alpha batch (u_pass 1 / 2) takes the delayed-list light (ambient + sun); everything else its light set, sun-free.
+    expect(cell.vertex).toContain('v_light = (u_pass != 0 && lset >= 255) ? cellDelayedObjectLight(n, partDiffuse()) : cellLight(rel, n, a_color.rgb, lset, partDiffuse());');
+    expect(cell.vertex).toContain('uniform int u_pass;');
+    expect(norm(GLSL_CELL_LIGHT.slice(GLSL_CELL_LIGHT.indexOf('vec3 cellLight(')))).not.toContain('u_sunColor');
     expect(cell.vertex).toContain('return u_ambient.rgb * u_ambient.w;'); // cellAmbient: cell geometry AND objects take the object-scaled render ambient (SetWorldAmbientLight)
     expect(cell.vertex).not.toContain('u_ambient.rgb * (obj ? u_ambient.w : 1.0)'); // the geometry-takes-the-bare-ambient form is gone
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
