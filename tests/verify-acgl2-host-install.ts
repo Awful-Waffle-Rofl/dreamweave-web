@@ -9,6 +9,7 @@ import { ACGL2_STAT_KEYS, acgl2FilterSpace, acgl2Requested, createAcgl2Handle } 
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
+import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
@@ -30,7 +31,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true } });
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -55,7 +56,17 @@ describe('the local player\'s kill switch (A4.7b)', () => {
 
 const STATS: FrameStats = { draws: 41, glCalls: 101, programSwitches: 3, textureBinds: 9, triangles: 5000, partsTested: 70, partsDrawn: 60, cullMs: 0.5, submitMs: 1.5, blocksLoaded: 25, blocksCapacity: 2688, blocksRefused: 2, blocksEvicted: 1 };
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[] } = {}) {
+/** A viewport that records only its lifetime (the views' own behaviour is tests/verify-acgl2-host-views.ts). */
+function fakeViewport(calls: string[]): Acgl2ViewportLike {
+  return {
+    objects: { create: () => 3, remove: () => true, setTranslucency: () => true, setLuminosity: () => true, setDiffuse: () => true },
+    setCamera() {}, setLight() {}, placeAtOrigin: () => true,
+    offscreen: () => ({ target: {}, read: () => true }), render: () => null,
+    dispose: () => { calls.push('viewport dispose'); },
+  };
+}
+
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -77,6 +88,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     unloadBlock: (id) => { feedCalls.push(`unload ${id.toString(16)}`); },
     setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
+    ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
 }
@@ -638,5 +650,56 @@ describe('acgl2 host: capacity refusals, focus, stats', () => {
     expect(r.inst.handle.stats).toMatchObject({ draws: 41, glCalls: 101, blocksLoaded: 25, blocksCapacity: 2688, blocksRefused: 2, blocksEvicted: 1 });
     r.inst.setEnabled(false);
     expect(r.inst.handle.stats.blocksCapacity).toBe(0);
+  });
+});
+
+describe('acgl2 creature views on the installation (A4.8c.2)', () => {
+  it('open is null until the switch is wanted and the instance is built, and while the instance has no viewports', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ viewports: true }) });
+    expect(r.inst.creatureViews.open('paperdoll')).toBeNull(); // switch off, nothing built
+    await r.enable();
+    expect(r.inst.creatureViews.open('paperdoll')).not.toBeNull();
+    const bare = rig();
+    await bare.enable();
+    expect(bare.inst.creatureViews.open('paperdoll')).toBeNull(); // an instance with no viewports: three keeps every view
+  });
+
+  it('the views knob is read from ?acgl2views= and is on the handle', async () => {
+    const r = rig({ search: '?acgl2views=chargen', acgl2: fakeAcgl2({ viewports: true }) });
+    expect(r.inst.handle.knobs.views).toEqual({ paperdoll: false, examine: false, chargen: true, barber: false });
+    await r.enable();
+    expect(r.inst.creatureViews.open('paperdoll')).toBeNull();
+    expect(r.inst.creatureViews.open('chargen')).not.toBeNull();
+    r.inst.handle.knobs.views.paperdoll = true; // the live knob
+    expect(r.inst.creatureViews.open('paperdoll')).not.toBeNull();
+  });
+
+  it('turning the switch off gives every open view back (its figure holds band rows the world feed shares), and open is null after', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ viewports: true }) });
+    await r.enable();
+    r.inst.creatureViews.open('examine')!.setFigure({ setupId: 1 });
+    r.a.calls.length = 0;
+    r.inst.setEnabled(false);
+    expect(r.a.calls).toContain('viewport dispose');
+    expect(r.inst.creatureViews.open('examine')).toBeNull();
+  });
+
+  it('a failed acgl2 (a throw in the frame) closes the views without calling the dead instance\'s viewports', async () => {
+    const a = fakeAcgl2({ viewports: true, throwIn: 'drawOpaque' });
+    const r = rig({ acgl2: a });
+    await r.enable();
+    const view = r.inst.creatureViews.open('paperdoll')!;
+    view.setFigure({ setupId: 1 });
+    r.frame(); // the throw: fail() disposes the instance
+    expect(r.inst.info().failure).not.toBeNull();
+    expect(a.calls.filter((c) => c === 'viewport dispose')).toHaveLength(0);
+    expect(view.draw({ width: 8, height: 8, getContext: () => null } as unknown as HTMLCanvasElement)).toBe(false);
+    expect(r.inst.creatureViews.open('paperdoll')).toBeNull();
+  });
+
+  it('the world frame is not required: a view opens with acgl2 wanted and built even when the frame is three\'s (indoors)', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ viewports: true }), outdoors: false });
+    await r.enable();
+    expect(r.inst.creatureViews.open('chargen')).not.toBeNull();
   });
 });

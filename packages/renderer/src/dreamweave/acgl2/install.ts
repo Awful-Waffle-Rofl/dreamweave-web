@@ -6,6 +6,7 @@ import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
+import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
 import { acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -40,6 +41,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly serverObjects?: Acgl2ObjectTarget | null;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
+  /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
+  readonly viewports?: Acgl2ViewportSetLike | null;
   /**
    * Default-animation statics (A4.3; optional: an older core lacks it and three keeps drawing every looping static): `updateStatics(nowSec)` steps them (call
    * before `beginFrame`) and `statics` answers which one is held (drawn by acgl2: its three.js part meshes are hidden).
@@ -139,6 +142,8 @@ export interface Acgl2InstallDeps {
 
 export interface Acgl2Installation {
   readonly handle: Acgl2Handle;
+  /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
+  readonly creatureViews: Acgl2CreatureViews;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -222,6 +227,15 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let disposed = false;
   let contextLost = false;
   let lastFocus = -1;
+  const views = new CreatureViewsHost({
+    instance: () => instance,
+    wanted: () => wanted,
+    contextLost: () => contextLost,
+    knobs: () => handle.knobs.views,
+    disableViews: () => { const k = handle.knobs.views; k.paperdoll = k.examine = k.chargen = k.barber = false; },
+    resetState: () => { host.renderer?.resetState(); },
+    log,
+  });
 
   // The cell feed goes away: the instance forgets its last cell frame and viewer light (it would draw them again if it were ever asked to), and the hub stops feeding.
   const detachCells = (): void => {
@@ -247,6 +261,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     hub.detach();
     detachCells();
     detachObjects();
+    views.closeAll(false); // their viewports die with the instance
     const dead = instance;
     instance = null;
     feedState = 'none';
@@ -427,6 +442,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       copyStats(handle.stats, ZERO_STATS);
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
       releaseExclusion();
+      views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
       try { deps.objects?.feed.release(); } catch (err) { log('[acgl2] object feed release threw', err); } // frames stop: its objects are taken back out (the next enable builds them again)
       return false;
@@ -475,6 +491,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   return {
     handle,
+    creatureViews: views,
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,

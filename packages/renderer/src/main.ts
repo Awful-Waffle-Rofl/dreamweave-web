@@ -199,6 +199,7 @@ import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './d
 import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
@@ -24193,8 +24194,10 @@ async function main() {
   // DEBT.main-ts-extractions — GameUI's world services, injected (UIHost.ts)
   // instead of read back from window.__ac. Installed at the same point the
   // __ac bridge below is, so GameUI sees them exactly when it used to.
+  let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (a debug build)
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
+    get creatureViews() { return acgl2CreatureViews; },
     characterModelBuilder,
     // UX.chargen-preview-no-placeholder — the builder reads the world portal: its set's closure walker.
     prefetchPortalFiles: worldStreamingDats
@@ -24524,6 +24527,7 @@ async function main() {
       outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible,
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
+    acgl2CreatureViews = acgl2Install.creatureViews;
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg) {
       /** DreamWeave acgl2: `acDebug.setAcgl2(true|false)` switches the acgl2 world draw live (false = three.js exactly); returns whether it is on. */
