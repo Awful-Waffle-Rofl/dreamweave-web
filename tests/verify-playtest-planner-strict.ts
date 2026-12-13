@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadPlaybookFile, type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
-import { classifyGuide, describeAction, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
+import { classifyGuide, describeAction, distinctSetupItems, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 
 const FIXTURE_V2 = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'playtest', 'playbook-onboarding-v2.json');
 
@@ -60,6 +60,7 @@ describe('lootCap', () => {
     expect(lootCap(0)).toBe(12);
     expect(lootCap(-1)).toBe(12);
     expect(lootCap('0.3')).toBe(12);
+    expect(lootCap(1.5)).toBe(12); // a percentage (30) or a typo is not a chance
   });
 });
 
@@ -179,10 +180,17 @@ describe('strict acquire', () => {
 
   it('create destinations 8, 9 and 10 are corpse drops; others are not', () => {
     for (const dest of [8, 9, 10]) expect(hasItem({ '700': [create(601, dest, 0.5)] }).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
-    // A create into the pack (destination 0) is no corpse drop: the item has no usable source, so setup gives it.
-    const other = hasItem({ '700': [create(601, 0, 0.5)] });
-    expect(other.steps[0].actions.some((x) => x.kind === 'fightLoot')).toBe(false);
-    expect(other.setupItems).toEqual([{ wcid: 700, name: null, step: 'a' }]);
+    // Any other source the planner cannot walk is a gap, not a setup give: the item has a real route the shard must not stand in for.
+    for (const unwalkable of [create(601, 0, 0.5), create(601, 3, 1), { kind: 'treasure', source: 601, profile: 1 }, { kind: 'recipe', recipe: 5 }]) {
+      const other = hasItem({ '700': [unwalkable] });
+      expect(other.steps[0].mode).toBe('gap');
+      expect(other.mode).toBe('partial-gap');
+      expect(other.setupItems).toEqual([]);
+      expect(other.setup.map(describeAction).some((l) => l.startsWith('shard give'))).toBe(false);
+      expect(other.notes.join('\n')).toContain(`has sources the strict planner cannot walk (${unwalkable.kind})`);
+    }
+    // No source at all (an empty list, or an unknown wcid) is the only case setup gives.
+    expect(hasItem({ '700': [] }).setupItems).toEqual([{ wcid: 700, name: null, step: 'a' }]);
   });
 
   it('a missing chance caps at 12', () => {
@@ -259,5 +267,65 @@ describe('strict wrapped steps', () => {
     const acts = planS(pb).steps[0].actions;
     expect(acts.filter((a) => a.kind === 'fightLoot')).toHaveLength(1);
     expect(acts.filter((a) => a.kind === 'agent' && a.op === 'give')).toHaveLength(1);
+  });
+});
+
+describe('strict setup items rank below a real route', () => {
+  it('anyOf: a corpse drop beats an item with no source, whatever the order', () => {
+    for (const anyOf of [[{ hasItem: 700 }, { hasItem: 701 }], [{ hasItem: 701 }, { hasItem: 700 }]]) {
+      const p = planS(pbOf([step('a', { anyOf })], { items: { '701': [create(601, 9, 1)] } }));
+      expect(p.setupItems).toEqual([]);
+      expect(p.steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 701, cap: 3 });
+    }
+  });
+
+  it('a stamp with a Give writer needing an unsourced item and a Death writer plans the fight', () => {
+    const p = planS(pbOf([step('a', { stamp: 'S' })], { writers: { s: [writer(600, 'Give', 700), writer(601, 'Death')] }, weenies: { '601': { type: 10, name: 'Beast' } } }));
+    expect(p.setupItems).toEqual([]);
+    expect(p.steps[0].actions.some((a) => a.kind === 'fight')).toBe(true);
+    expect(p.steps[0].actions.some((a) => a.kind === 'agent' && a.op === 'give')).toBe(false);
+  });
+
+  it('with no real alternative the setup give still stands', () => {
+    const p = planS(pbOf([step('a', { stamp: 'S' })], { writers: { s: [writer(600, 'Give', 700)] } }));
+    expect(p.setupItems).toHaveLength(1);
+  });
+});
+
+describe('distinctSetupItems', () => {
+  it('lists an item needed twice once, while setup still gives it once per need', () => {
+    const p = planS(pbOf([step('a', { handIn: 700, npc: 600 }), step('b', { handIn: 700, npc: 600 })]));
+    expect(p.setupItems).toHaveLength(2);
+    expect(p.setup.map(describeAction).filter((l) => l === 'shard give 700')).toHaveLength(2);
+    expect(distinctSetupItems(p)).toEqual([{ wcid: 700, name: null, step: 'a' }]);
+  });
+});
+
+describe('strict setup has at most one goto', () => {
+  const gotos = (p: Plan): string[] => p.setup.map(describeAction).filter((l) => l.startsWith('shard goto '));
+
+  it('TrainingAcademy (untrackOnLeave set): exactly one, to the first step', () => {
+    const p = planGuide(academy(), 'TrainingAcademy', KIT);
+    expect(p.setup.length).toBeGreaterThan(0);
+    expect(gotos(p)).toEqual(['shard goto step TrainingAcademy greet']);
+  });
+
+  it('a guide with untrackOnLeave, and one without, each get one goto; non-strict untrackOnLeave keeps its one', () => {
+    const steps = [step('a', { hasItem: 700 }), step('b', { kill: 601, need: 1 })];
+    const items = { '700': [create(601, 9, 1)] };
+    const withLeave = pbOf(steps, { items });
+    withLeave.guides.G.untrackOnLeave = 'set';
+    expect(gotos(planS(withLeave, { weaponWcid: WEAPON }))).toEqual(['shard goto step G a']);
+    expect(gotos(planS(pbOf(steps, { items })))).toEqual(['shard goto step G a']);
+    expect(gotos(planGuide(withLeave, 'G'))).toEqual(['shard goto step G a']);
+  });
+
+  it('with requires gives, setup items and a weapon, still one goto, placed before track', () => {
+    const pb = pbOf([step('a', { handIn: 701, npc: 600 })], { requires: [{ hasItem: 702 }, { stamp: 'R' }] });
+    pb.guides.G.untrackOnLeave = 'set';
+    const p = planS(pb, { weaponWcid: WEAPON });
+    expect(gotos(p)).toHaveLength(1);
+    const lines2 = p.setup.map(describeAction);
+    expect(lines2.indexOf('shard goto step G a')).toBe(lines2.length - 2);
   });
 });

@@ -130,6 +130,12 @@ export interface Plan {
   setupItems?: SetupItem[];
 }
 
+/** `plan.setupItems` once per item (the first step that needs it): the count a report shows. Setup still gives one copy per need. */
+export function distinctSetupItems(plan: Pick<Plan, 'setupItems'>): SetupItem[] {
+  const seen = new Set<number>();
+  return (plan.setupItems ?? []).filter((x) => !seen.has(x.wcid) && seen.add(x.wcid));
+}
+
 /** An item a strict plan gives in SETUP because the playbook has no source for it. */
 export interface SetupItem {
   wcid: number;
@@ -205,13 +211,13 @@ export const LOOT_CAP_DEFAULT = 12;
 export const CORPSE_DESTINATIONS: ReadonlySet<number> = new Set([8, 9, 10]);
 
 /**
- * Strict: the kill cap of a `fightLoot`. `chance >= 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
- * absent or not a positive number. The floor of 12 keeps a spurious `notdropped` rare for a common item (30%: 0.7^12 is about 1.4%). A tiny epsilon keeps
+ * Strict: the kill cap of a `fightLoot`. `chance === 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
+ * absent, above 1 (a percentage) or not a positive number. The floor of 12 keeps a spurious `notdropped` rare for a common item (30%: 0.7^12 is about 1.4%). A tiny epsilon keeps
  * float noise from adding a kill: `3 / 0.1` style quotients such as `3 / 0.3` are 10.000000000000002 in IEEE doubles.
  */
 export function lootCap(chance: unknown): number {
-  if (typeof chance !== 'number' || !(chance > 0)) return LOOT_CAP_DEFAULT;
-  if (chance >= 1) return 3;
+  if (typeof chance !== 'number' || !(chance > 0) || chance > 1) return LOOT_CAP_DEFAULT;
+  if (chance === 1) return 3;
   return Math.max(LOOT_CAP_DEFAULT, Math.ceil(3 / chance - 1e-9));
 }
 
@@ -489,7 +495,8 @@ interface Acquired {
  *  2. a `create` source from a creature whose destination is 8, 9 or 10: walk to the creature, `fightLoot` (cap `lootCap(chance)`);
  *  3. a placed or generated source: walk to the item and pick it up;
  *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
- *  5. no source of any usable kind: the item is given in SETUP (`setup`), so it is in the pack when the step runs.
+ *  5. the playbook knows NO source at all: the item is given in SETUP (`setup`), so it is in the pack when the step runs;
+ *     any other source the planner cannot walk (create elsewhere, treasure, recipe) is a gap.
  * More than one of an item that is not already held is a gap: `fightLoot` ends when one is held.
  */
 function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
@@ -505,7 +512,10 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
   const giver = sources.find((s) => s.kind === 'give');
   if (giver !== undefined) return { actions: [], held: false, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step` };
-  return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
+  // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
+  // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
+  if (sources.length === 0) return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
+  return { actions: [], held: false, gap: `${label}: has sources the strict planner cannot walk (${[...new Set(sources.map((x) => x.kind))].join(', ')}), so it is a gap, not a setup give` };
 }
 
 /** Strict pickup: walk to the ground item and pick it up; no fallback. */
@@ -568,7 +578,9 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   }
   // The first route that does not satisfy a later step early; when every route does, the best one (the post-pass then flags the plan).
   const leaves = routes.map((r) => routeLeaf(ctx, name, r));
-  return leaves.find((l) => l.mode !== 'gap' && !ctx.latches?.(l.effects)) ?? leaves.find((l) => l.mode !== 'gap') ?? leaves[0];
+  // Strict: a route that needs no setup give beats one that does (a real fight over a shard-given item), then the usual order.
+  const free = (l: Leaf): boolean => l.mode !== 'gap' && l.setupItems.length === 0;
+  return leaves.find((l) => free(l) && !ctx.latches?.(l.effects)) ?? leaves.find(free) ?? leaves.find((l) => l.mode !== 'gap' && !ctx.latches?.(l.effects)) ?? leaves.find((l) => l.mode !== 'gap') ?? leaves[0];
 }
 
 function planEnter(ctx: Ctx, key: string): Leaf {
@@ -635,7 +647,8 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
   let best = leaves[0];
   for (const l of leaves.slice(1)) {
-    if (MODE_RANK[l.mode] > MODE_RANK[best.mode] || (MODE_RANK[l.mode] === MODE_RANK[best.mode] && l.organic && !best.organic)) best = l;
+    const sameMode = MODE_RANK[l.mode] === MODE_RANK[best.mode];
+    if (MODE_RANK[l.mode] > MODE_RANK[best.mode] || (sameMode && l.organic && !best.organic) || (sameMode && l.organic === best.organic && l.setupItems.length < best.setupItems.length)) best = l;
   }
   return best;
 }
