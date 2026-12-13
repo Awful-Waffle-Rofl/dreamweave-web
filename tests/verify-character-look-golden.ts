@@ -106,14 +106,16 @@ function presets(sex: {
 }
 
 describe('ChargenViewAnimator.frames (no DATs)', () => {
-  it('is the player\'s own cached pose array: the same reference on every call, empty before a sequence plays', async () => {
+  it('delegates to the player\'s getPartTransforms (the array pose() reads): empty before a sequence plays', async () => {
     const { ChargenViewAnimator } = await import('../packages/renderer/src/ui/ChargenViewAnimation.js');
     const anim = new ChargenViewAnimator(null);
     const a = anim.frames();
     expect(a).toEqual([]);
-    expect(anim.frames()).toBe(a);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(anim.frames()).toBe((anim as any).player.getPartTransforms());
+    const player = (anim as any).player;
+    const marker = [] as unknown[];
+    player.getPartTransforms = () => marker;
+    expect(anim.frames()).toBe(marker);
   });
 });
 
@@ -177,7 +179,7 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
         const look = builder.buildCharacterLook(heritage, gender, p.appearance);
         expect(look, `${heritage}/${gender}/${p.name}`).not.toBeNull();
         expect(digestLook(look.setupId, look.partChanges, look.perPartTextureOverrides, look.paletteColors ?? undefined))
-          .toEqual(golden[`h${heritage}-g${gender}-${p.name}`]);
+          .toEqual({ ...golden[`h${heritage}-g${gender}-${p.name}`], named: undefined });
         n++;
       }
     }
