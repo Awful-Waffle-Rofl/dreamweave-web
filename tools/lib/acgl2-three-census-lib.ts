@@ -84,6 +84,10 @@ export interface CensusFrameResult {
   threeOff?: boolean;
   /** acgl2's own `stats.draws` after each measured frame (null: not reachable). Under threeOff a frame that draws 0 is a clear, not a clean frame. */
   acgl2Draws?: Array<number | null>;
+  /** acgl2's world-marker pass after each measured frame (`debugInstance().markers.stats`: items queued, draws made; null: not reachable). */
+  acgl2Markers?: Array<{ items: number; draws: number } | null>;
+  /** Visible three scene nodes named nav-beam, nav-ring or nav-label after each measured frame: the Nav waypoint overlay is showing on the three side. */
+  navNodes?: number[];
   /** Why the self-test draw was or was not seen: the mesh it drew (null: no plain mesh found), the error it threw, how many scene nodes were scanned. */
   probeInfo?: { mesh: string | null; error: string | null; scanned: number } | null;
   /** The skybox's cloudTime (seconds) after each measured frame: rises when the clock advances (--advance), constant when frozen; null where not reachable. */
@@ -120,7 +124,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const cam0 = sm.camera; let pin = null;
   const hadOwnRbd = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'), prevRbd = r.renderBufferDirect;
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
-  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, threeOff: false, acgl2Draws: [], cloudTimes: [], stats: null, world: null, info: null };
+  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, threeOff: false, acgl2Draws: [], acgl2Markers: [], navNodes: [], cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
   Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
@@ -208,6 +212,16 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       let ct = null; try { ct = ac.skybox && typeof ac.skybox.cloudTime === 'number' ? ac.skybox.cloudTime : null; } catch (e) { ct = null; }
       out.cloudTimes.push(ct);
       out.acgl2Draws.push(ac.acgl2 && ac.acgl2.stats && typeof ac.acgl2.stats.draws === 'number' ? ac.acgl2.stats.draws : null);
+      let mk = null;
+      try {
+        const inst = ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+        const ms = inst && inst.markers ? inst.markers.stats : null;
+        if (ms && typeof ms.items === 'number' && typeof ms.draws === 'number') mk = { items: ms.items, draws: ms.draws };
+      } catch (e) { mk = null; }
+      out.acgl2Markers.push(mk);
+      let nn = 0;
+      try { sm.scene.traverse((o) => { if (o.visible && (o.name === 'nav-beam' || o.name === 'nav-ring' || o.name === 'nav-label')) nn++; }); } catch (e) { nn = 0; }
+      out.navNodes.push(nn);
     }
     measuring = false;
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
@@ -424,6 +438,29 @@ export interface ArmEvidence {
   threeOff?: boolean;
   /** acgl2's `stats.draws` after each measured frame; under threeOff every entry must be above 0 (a clear frame records zero rows too). */
   acgl2Draws?: ReadonlyArray<number | null>;
+  /** acgl2's world-marker pass per measured frame, and the visible three nodes of the Nav waypoint overlay per frame (see CensusFrameResult). */
+  acgl2Markers?: ReadonlyArray<{ items: number; draws: number } | null>;
+  navNodes?: ReadonlyArray<number>;
+}
+
+/**
+ * Page task for --nav-waypoint: hands the Nav-to store (`__ac.navStore`, debug builds) a one-step route to (cell, x, y, z) so the waypoint overlay shows. Indicator 1 (a player-pin route: the
+ * gray marker draws it; a quest route, indicator 0, draws nothing there). No backtick may appear in this string.
+ */
+export function navWaypointTaskJs(cell: number, x: number, y: number, z: number): string {
+  return `(() => {
+  const st = window.__ac && window.__ac.navStore;
+  if (!st || typeof st.apply !== 'function') return { ok: false, why: '__ac.navStore is missing (this build predates the nav-store diagnostics handle, or debug globals are off)' };
+  const step = { kind: 0, flags: 0, cell: ${cell >>> 0}, x: ${x}, y: ${y}, z: ${z}, realm: 1, distance: 10, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Census waypoint' };
+  st.apply({ kind: 'snapshot', indicator: 1, serverNowUnix: 0, current: 0, reason: 0, steps: [step] });
+  return { ok: st.state.kind === 'route' };
+})()`;
+}
+
+/** The cell and local position of a scenario's "@teleloc 0xCELL [x y z] ..." line (null: not that shape). */
+export function parseTeleloc(line: string): { cell: number; x: number; y: number; z: number } | null {
+  const m = /^@teleloc\s+(0x[0-9a-fA-F]+)\s+\[\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\]/.exec(line.trim());
+  return m ? { cell: Number(m[1]) >>> 0, x: Number(m[2]), y: Number(m[3]), z: Number(m[4]) } : null;
 }
 
 /** The scene tags of render() calls that are not a hook's own: the post quad and the two named hook carriers the verdict looks for separately. */
@@ -464,7 +501,7 @@ export function hookVerdict(ev: Pick<ArmEvidence, 'passes' | 'hooks'>): { failur
  * The --expect-zero verdict, fail closed: no acgl2-on arm, an on-arm that measured fewer (or other) frames than asked, a self-test draw the wrapper did not see (an empty census is the goal state, not a failure), a frame with no
  * main pass entry (hybrid mode; under `knobs.threeOff` that requirement becomes zero rows and zero render() calls), a hook that rendered unseen, or any non-overlay draw all fail. A pass means clean in the steady state that was measured.
  */
-export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: number): { ok: boolean; failures: string[]; notes: string[] } {
+export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: number, opts: { expectNavWaypoint?: boolean } = {}): { ok: boolean; failures: string[]; notes: string[] } {
   const failures: string[] = [], notes: string[] = [];
   const on = arms.filter((a) => a.on);
   if (on.length === 0) failures.push('no acgl2-on arm was measured (--arms must include one that switches acgl2 on)');
@@ -488,6 +525,16 @@ export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: numb
       for (let f = 0; f < wantFrames; f++) {
         const n = d[f];
         if (typeof n !== 'number' || !(n > 0)) failures.push(`${a.arm}: threeOff is on but acgl2 drew nothing in frame ${f}`);
+      }
+      // --nav-waypoint: the waypoint's three nodes are showing (the overlay moved them), so acgl2's marker pass must have queued and drawn items in every frame. Three drew none of them (zero rows above).
+      if (opts.expectNavWaypoint === true) {
+        const nn = a.navNodes ?? [], mk = a.acgl2Markers ?? [];
+        for (let f = 0; f < wantFrames; f++) {
+          if (!((nn[f] ?? 0) > 0)) failures.push(`${a.arm}: --nav-waypoint but no nav-beam / nav-ring / nav-label node was visible in frame ${f} (the waypoint is not showing, so the arm proves nothing)`);
+          const m = mk[f];
+          if (!m) failures.push(`${a.arm}: --nav-waypoint but acgl2 reported no marker stats in frame ${f}`);
+          else if (!(m.items > 0 && m.draws > 0)) failures.push(`${a.arm}: --nav-waypoint with the waypoint showing, but acgl2's marker pass queued ${m.items} item(s) and made ${m.draws} draw(s) in frame ${f}`);
+        }
       }
     } else {
       for (let f = 0; f < wantFrames; f++) {

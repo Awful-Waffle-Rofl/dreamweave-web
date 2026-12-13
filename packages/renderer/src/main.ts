@@ -10458,6 +10458,7 @@ async function main() {
   });
   // The maps redraw the route when it changes (the pin store and the quest pin already refresh them).
   navSession.store.subscribe(() => { if (isDreamWeave()) refreshMapPins(); });
+  if (debugGlobalsEnabled()) debugBag().navStore = navSession.store; // diagnostics: tools/acgl2-three-census.ts --nav-waypoint sets a route here to show the waypoint
   // DreamWeave UI window snapping (dreamweave/ui/snap): the saved window layout, requested at PlayerDescription and
   // LoginComplete. The session end cancels a held save before it can reach the next character.
   if (isDreamWeave()) {

@@ -3,7 +3,7 @@
  * (owner, A/B/C verdict) and the per-frame table behave as the report relies on. No browser.
  */
 import { describe, expect, it } from 'vitest';
-import { censusTaskJs, expectZeroVerdict, formatCensus, formatResidue, hookVerdict, isOverlayRow, ownerOf, residueOf, sourceOf, summarizeCensus, verdictOf, type ArmEvidence, type CensusFrameResult, type CensusPass, type CensusRow, type HookSnap } from '../tools/lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, expectZeroVerdict, formatCensus, formatResidue, hookVerdict, isOverlayRow, navWaypointTaskJs, ownerOf, parseTeleloc, residueOf, sourceOf, summarizeCensus, verdictOf, type ArmEvidence, type CensusFrameResult, type CensusPass, type CensusRow, type HookSnap } from '../tools/lib/acgl2-three-census-lib.ts';
 
 function row(p: Partial<CensusRow>): CensusRow {
   return {
@@ -466,5 +466,49 @@ describe('hookVerdict: a hook that reports a render the census did not count is 
     const v = expectZeroVerdict([ev], 1);
     expect(v.ok).toBe(false);
     expect(v.failures.join('\n')).toContain('the mirror reports it rendered');
+  });
+});
+
+describe('--nav-waypoint: under threeOff the waypoint must be showing AND acgl2 must have drawn markers', () => {
+  type Win = { __ac: { acgl2: { debugInstance?: () => unknown }; sceneManager: { scene: { traverse?: (fn: (o: { name: string; visible: boolean }) => void) => void } } } };
+  const frames = (nav: { nodes: string[]; hidden?: boolean; markers: { items: number; draws: number } | null }) => {
+    const f = fakeFrame({ threeOff: true });
+    const w = f.win as unknown as Win;
+    w.__ac.acgl2.debugInstance = () => ({ markers: nav.markers ? { stats: nav.markers } : null });
+    w.__ac.sceneManager.scene.traverse = (fn) => { for (const name of nav.nodes) fn({ name, visible: nav.hidden !== true }); fn({ name: 'terrain_a', visible: true }); };
+    return f.run(1, 2);
+  };
+  const ev = (out: CensusFrameResult): ArmEvidence => ({ arm: 'acgl2-threeoff', on: true, frames: out.frames ?? 0, rows: out.rows ?? [], passes: out.passes ?? [], hooks: out.hooks ?? null, probeSeen: out.probeSeen, threeOff: out.threeOff, acgl2Draws: out.acgl2Draws, acgl2Markers: out.acgl2Markers, navNodes: out.navNodes });
+
+  it('the page task records acgl2 marker stats and the visible nav nodes per frame (and only the nav names count)', () => {
+    const out = frames({ nodes: ['nav-beam', 'nav-ring', 'nav-label', 'pin-beam'], markers: { items: 3, draws: 3 } });
+    expect(out.navNodes).toEqual([3, 3]);
+    expect(out.acgl2Markers).toEqual([{ items: 3, draws: 3 }, { items: 3, draws: 3 }]);
+    expect(frames({ nodes: ['nav-beam'], hidden: true, markers: { items: 1, draws: 1 } }).navNodes).toEqual([0, 0]); // a hidden node is not showing
+  });
+  it('PASSES with the waypoint showing and acgl2 drawing markers; the same evidence without the option asks nothing about markers', () => {
+    const out = frames({ nodes: ['nav-beam', 'nav-label'], markers: { items: 2, draws: 2 } });
+    expect(expectZeroVerdict([ev(out)], 2, { expectNavWaypoint: true }).failures).toEqual([]);
+    const none = frames({ nodes: [], markers: null });
+    expect(expectZeroVerdict([ev(none)], 2).failures).toEqual([]);
+  });
+  it('FAILS (positive controls) when the waypoint is not showing, when acgl2 reports no marker stats, and when acgl2 queued or drew nothing', () => {
+    const notShowing = expectZeroVerdict([ev(frames({ nodes: [], markers: { items: 2, draws: 2 } }))], 2, { expectNavWaypoint: true });
+    expect(notShowing.failures.join('\n')).toContain('no nav-beam / nav-ring / nav-label node was visible in frame 0');
+    const noStats = expectZeroVerdict([ev(frames({ nodes: ['nav-beam'], markers: null }))], 2, { expectNavWaypoint: true });
+    expect(noStats.failures.join('\n')).toContain('acgl2 reported no marker stats in frame 1');
+    const queuedNone = expectZeroVerdict([ev(frames({ nodes: ['nav-beam'], markers: { items: 0, draws: 0 } }))], 2, { expectNavWaypoint: true });
+    expect(queuedNone.failures.join('\n')).toContain('queued 0 item(s) and made 0 draw(s) in frame 0');
+    const queuedNotDrawn = expectZeroVerdict([ev(frames({ nodes: ['nav-beam'], markers: { items: 2, draws: 0 } }))], 2, { expectNavWaypoint: true });
+    expect(queuedNotDrawn.ok).toBe(false);
+  });
+  it('the route task has no backtick, carries the cell and a player-pin indicator, and the teleloc parse reads the scenario line', () => {
+    const js = navWaypointTaskJs(0xCE940030, 140, 188, 20);
+    expect(js).not.toContain('`');
+    expect(js).toContain('cell: ' + 0xCE940030);
+    expect(js).toContain('indicator: 1');
+    expect(parseTeleloc('@teleloc 0xCE940030 [132 180 20] 1 0 0 0')).toEqual({ cell: 0xCE940030, x: 132, y: 180, z: 20 });
+    expect(parseTeleloc('@teleloc 0x01D90105 [-4.5 10 0.005] 1 0 0 0')?.x).toBe(-4.5);
+    expect(parseTeleloc('@tele somewhere')).toBeNull();
   });
 });

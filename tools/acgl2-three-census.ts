@@ -3,7 +3,7 @@
  * Page task and classification: tools/lib/acgl2-three-census-lib.ts. Needs a debug build (acgl2 is installed only there), so run it
  * through the live wrapper, which serves this worktree with Vite:
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30] [--expect-zero] [--advance 16]
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30] [--expect-zero] [--nav-waypoint] [--advance 16]
  *
  * M6: every three render in a frame counts (hook-time renders, shadow pass, sky pre-pass, post quads, main pass); only the four tagged overlays
  * are exempt. The acgl2 arm prints the per-source residue and the hooks' own counters. --expect-zero fails closed (exit 1): no acgl2-on arm, fewer measured
@@ -21,7 +21,7 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { validateArms, armSpec } from './lib/acgl2-ab-lib.ts';
-import { censusTaskJs, expectZeroVerdict, formatCensus, hookVerdict, formatResidue, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, expectZeroVerdict, formatCensus, hookVerdict, formatResidue, navWaypointTaskJs, parseTeleloc, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -35,6 +35,7 @@ async function main(): Promise<number> {
   const arms = arg('arms', 'acgl2,three').split(',').filter(Boolean);
   const frames = Number(arg('frames', '2')), warm = Number(arg('warm', '30'));
   const expectZero = process.argv.includes('--expect-zero');
+  const navWaypoint = process.argv.includes('--nav-waypoint');
   const advance = Number(arg('advance', '0'));
   const evidence: ArmEvidence[] = [];
   validateArms(arms);
@@ -56,6 +57,14 @@ async function main(): Promise<number> {
       if (!fin.found) { log('[census] game loop not found'); return 3; }
       const built = await prebuildAcgl2(page, log);
       if (built !== 'built') { log('[census] acgl2 not built'); return 3; }
+      if (navWaypoint) {
+        // Show the Nav waypoint: a one-step route 8 m from the scenario's own teleport spot (same cell: indoors it draws the column, outdoors the beam), then let the overlay place it.
+        const at = parseTeleloc(String(scenario.teleport ?? ''));
+        if (!at) { log('[census] --nav-waypoint: the scenario has no @teleloc line to place the waypoint from'); return 3; }
+        const set = await page.evaluate(navWaypointTaskJs(at.cell, at.x + 8, at.y + 8, at.z)) as { ok: boolean; why?: string };
+        if (!set.ok) { log(`[census] --nav-waypoint: ${set.why ?? 'the route did not take'}`); return 3; }
+        await page.waitForTimeout(1500);
+      }
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
       const results: Array<CensusFrameResult & { arm: string }> = [];
@@ -72,7 +81,8 @@ async function main(): Promise<number> {
         const perFrame = Array.from({ length: frames }, (_, f) => residueOf(rows, f));
         console.log(`\n${scenarioName} arm ${arm}: ${formatResidue(perFrame[0])}`);
         (results[results.length - 1] as { residue?: unknown }).residue = perFrame;
-        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true, threeOff: r.threeOff === true, acgl2Draws: r.acgl2Draws ?? [] });
+        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true, threeOff: r.threeOff === true, acgl2Draws: r.acgl2Draws ?? [], acgl2Markers: r.acgl2Markers ?? [], navNodes: r.navNodes ?? [] });
+        if (navWaypoint) console.log(`  --nav-waypoint ${arm}: visible nav nodes per frame ${JSON.stringify(r.navNodes ?? [])}; acgl2 marker stats per frame ${JSON.stringify(r.acgl2Markers ?? [])}`);
         console.log(`  knobs.threeOff: ${r.threeOff === true}; acgl2 stats.draws per frame: ${JSON.stringify(r.acgl2Draws ?? [])}; self-test draw seen: ${r.probeSeen === true} (${JSON.stringify(r.probeInfo ?? null)}); skybox cloudTime per measured frame: ${JSON.stringify(r.cloudTimes ?? [])}`);
         for (const n of hookVerdict({ passes: r.passes ?? [], hooks: r.hooks ?? null }).notes) console.log(`  hooks ${arm} ${n}`);
         await page.waitForTimeout(300);
@@ -80,7 +90,7 @@ async function main(): Promise<number> {
       writeFileSync(join(dir, 'census.json'), JSON.stringify({ scenario: scenarioName, preset: scenario.preset, at: new Date().toISOString(), frames, warm, results }) + '\n');
       log(`[census] wrote ${join(dir, 'census.json')}`);
       if (expectZero) {
-        const v = expectZeroVerdict(evidence, frames);
+        const v = expectZeroVerdict(evidence, frames, { expectNavWaypoint: navWaypoint });
         for (const n of v.notes) console.log(`  note: ${n}`);
         if (!v.ok) { for (const f of v.failures) log(`[census] --expect-zero FAIL: ${f}`); return 1; }
         log('[census] --expect-zero: clean in the sampled steady state');
