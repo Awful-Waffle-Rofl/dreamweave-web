@@ -349,6 +349,22 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(r.host.openCount).toBe(0);
   });
 
+  it('the inventory frame\'s own close (its onClose) closes the view', () => {
+    const { r, ui, draw } = setup();
+    let opts: { onClose?: () => void } | null = null;
+    ui.layoutRenderer = { renderPanel: (_layout: unknown, _into: unknown, o: { onClose?: () => void }) => { opts = o; return null; } };
+    ui.renderInventoryPanelFresh();
+    expect(opts).not.toBeNull();
+    draw();
+    expect(r.host.openCount).toBe(1);
+    r.log.length = 0;
+    opts!.onClose!();
+    expect(r.log).toContain('remove 7');
+    expect(r.log).toContain('dispose');
+    expect(r.host.openCount).toBe(0);
+    ui.layoutRenderer = null;
+  });
+
   it('returning to character select (logout) closes the view', () => {
     const { r, ui, draw } = setup();
     draw();
