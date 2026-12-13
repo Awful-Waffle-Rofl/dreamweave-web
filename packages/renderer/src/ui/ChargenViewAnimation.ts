@@ -57,6 +57,7 @@ import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.j
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { readDidMapper, type DidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
+import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 
 /** The chargen DidMapper (`DBObj::GetDIDByEnum`'s table for the 0x1000000x enums below). */
@@ -408,12 +409,21 @@ export class PaperdollPoser {
 
   /** Write the held doll frame onto `group`'s part_N children; false when the animation is unavailable. */
   pose(group: THREE.Object3D, heritage: number): boolean {
-    const anim = this.load(this.animationDid(heritage));
-    if (!anim || anim.numFrames === 0) return false;
-    const frame = anim.partFrames[paperdollFrameIndex(anim.numFrames)];
-    if (!frame) return false;
-    applyPartTransforms(collectPartObjects(group), frame.frames);
+    const frames = this.framesFor(heritage);
+    if (!frames) return false;
+    applyPartTransforms(collectPartObjects(group), frames);
     return true;
+  }
+
+  /**
+   * The held doll frame's part frames (AC axes, the animation's own array: do not mutate it), for a figure drawn by acgl2 (A4.8c.3); null when the animation is
+   * unavailable. `pose` writes the same frame onto a three.js clone.
+   */
+  framesFor(heritage: number): readonly Frame[] | null {
+    const anim = this.load(this.animationDid(heritage));
+    if (!anim || anim.numFrames === 0) return null;
+    const frame = anim.partFrames[paperdollFrameIndex(anim.numFrames)];
+    return frame ? frame.frames : null;
   }
 
   private load(id: number): Animation | null {
