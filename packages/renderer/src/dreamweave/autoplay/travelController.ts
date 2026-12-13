@@ -1,0 +1,369 @@
+/**
+ * DreamWeave fork, auto-travel: the route follower's executor (the Auto Fight controller's shape, for a Nav-to route).
+ *
+ * It walks a route the SERVER already planned (dreamweave/nav, contract Docs/WebClient/nav-route-v1.md in the ACE repo): walk legs,
+ * portals, talk-to-teleport NPCs, recalls and held gems. What to do next is navFollow.ts's pure decision; this class owns what
+ * that cannot: time, the in-flight action, the server's re-sent route, retries' bookkeeping and the typed outcome.
+ *
+ *  - `start(indicator)` sends the Nav Start (deps.startRoute) and follows the answer; `follow()` follows a route already held.
+ *    Either resolves with ONE outcome, never throws: `arrived`, or `failed` with a typed reason (navFollow.ts TRAVEL_FAIL_REASONS).
+ *  - The server re-sends the whole route whenever the current step advances and after a replan. A re-send of the step being
+ *    acted on (same stepKey) leaves the action running; a different step, a Cleared, or a cleared store stops it (its
+ *    ActionControl.alive() turns false) and the loop decides afresh. A Pending (a replan in flight) does not stop it.
+ *  - Success is the SERVER's word: the step advancing, or Cleared/Arrived. A host reporting `ok` only starts a short wait for it.
+ *  - Time: each step has a deadline (a walk's by its distance, any other step's flat), the wait for a plan has one, and the whole
+ *    trip has one; an uncooperative host is cut off ABORT_GRACE_MS after its deadline.
+ *  - Cancelling (`cancel()`, for a player taking over or a logout) ends the trip with `cancelled` and asks the server to drop the route.
+ *
+ * There is no player entry point: nothing in the UI constructs or calls this. It touches no agent global and imports nothing from
+ * tools/. The host (travelHost.ts) is the only part that reaches the headless agent runtime.
+ */
+import { NavClearReason } from '../nav/navWire.js';
+import type { NavState } from '../nav/navStore.js';
+import {
+  decideFollow, stepKey,
+  type FollowAction, type FollowActionKind, type FollowLast, type FollowMe, type FollowResult, type TravelFailReason,
+} from '../nav/navFollow.js';
+
+export type WalkAction = Extract<FollowAction, { kind: 'walk' }>;
+export type PortalAction = Extract<FollowAction, { kind: 'usePortal' }>;
+export type TalkAction = Extract<FollowAction, { kind: 'talk' }>;
+export type RecallAction = Extract<FollowAction, { kind: 'recall' }>;
+export type GemAction = Extract<FollowAction, { kind: 'useGem' }>;
+
+/** What a host action came to. `message` is for logs. */
+export interface HostResult { result: FollowResult; message: string }
+
+/** Handed to every host action: it must end soon after `alive()` turns false (the route moved on, a deadline passed, a cancel). */
+export interface ActionControl { alive(): boolean }
+
+/** The one thing between the controller and the game: execute one navFollow action and say how it went. */
+export interface TravelHost {
+  /** Where the character stands (agent global metres), or null when unknown (not in the world). */
+  position(): FollowMe | null;
+  walk(a: WalkAction, ctl: ActionControl): Promise<HostResult>;
+  usePortal(a: PortalAction, ctl: ActionControl): Promise<HostResult>;
+  talk(a: TalkAction, ctl: ActionControl): Promise<HostResult>;
+  recall(a: RecallAction, ctl: ActionControl): Promise<HostResult>;
+  useGem(a: GemAction, ctl: ActionControl): Promise<HostResult>;
+  /** Stops any movement; called when a trip ends. */
+  halt?(): void;
+}
+
+export interface TravelLimits {
+  /** The whole trip. */
+  routeMs: number;
+  /** How long to wait for the server's plan (Pending, no route yet, another indicator's route) before giving up. */
+  planWaitMs: number;
+  /** A walk step: base plus per metre of its straight-line distance, capped. */
+  walkBaseMs: number;
+  walkPerMeterMs: number;
+  walkMaxMs: number;
+  /** A portal, talk, recall or gem step (includes its walk to the place and the portal-space trip). */
+  jumpStepMs: number;
+}
+
+export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
+  routeMs: 30 * 60_000,
+  planWaitMs: 20_000,
+  walkBaseMs: 60_000,
+  walkPerMeterMs: 500,
+  walkMaxMs: 15 * 60_000,
+  jumpStepMs: 6 * 60_000,
+};
+
+/** A host action is waited for this long past its deadline, or after it was told to stop, before it is abandoned. */
+export const ABORT_GRACE_MS = 3000;
+/** How often a confirm-wait looks again (the wait is also woken by every store change). */
+export const CONFIRM_POLL_MS = 250;
+
+export interface TravelStepInfo { index: number; kind: FollowActionKind; label: string }
+
+export type TravelOutcome =
+  | { result: 'arrived'; reason: null; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string }
+  | { result: 'failed'; reason: TravelFailReason; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string };
+
+/** The facts a running trip can be asked for (a HUD, a runner's status). */
+export interface TravelProgress {
+  indicator: number | null;
+  /** The step index the server says the character is on, and the route's length; null before any route landed. */
+  current: number | null;
+  total: number | null;
+  elapsedMs: number;
+}
+
+export interface TravelDeps {
+  /** The nav store's read side (navStore.ts NavStore). */
+  store: { readonly state: NavState; subscribe(fn: () => void): () => void };
+  host: TravelHost;
+  /** Milliseconds on any monotonic clock. */
+  now(): number;
+  /** Schedules `fn` after `ms`; returns the cancel. */
+  after(fn: () => void, ms: number): () => void;
+  /** Sends the Nav Start for an indicator (navFeed.ts startNav); false: not sent. Without it only follow() works. */
+  startRoute?(indicator: number): boolean;
+  /** Asks the server to drop the route (navFeed.ts stopNav); called when a trip is cancelled. */
+  stopRoute?(): void;
+  log?(text: string): void;
+  limits?: Partial<TravelLimits>;
+}
+
+interface Inflight {
+  key: string;
+  /** Why it was told to stop (null while it may run). */
+  why: 'superseded' | 'timeout' | 'cancelled' | null;
+  trip(why: 'superseded' | 'timeout' | 'cancelled'): void;
+}
+
+interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number }
+
+class Finish extends Error {
+  constructor(readonly outcome: TravelOutcome) { super('finish'); }
+}
+
+export class TravelController {
+  private active = false;
+  private cancelled = false;
+  private inflight: Inflight | null = null;
+  private wake: (() => void) | null = null;
+  private t0 = 0;
+  private indicatorNow: number | null = null;
+  private maxCurrent = 0;
+  private total: number | null = null;
+  private lastCurrent: number | null = null;
+  private lastStep: TravelStepInfo | null = null;
+  private readonly limits: TravelLimits;
+
+  /** The outcome of the most recent finished trip. */
+  lastOutcome: TravelOutcome | null = null;
+
+  constructor(private readonly deps: TravelDeps) {
+    this.limits = { ...DEFAULT_TRAVEL_LIMITS, ...deps.limits };
+  }
+
+  get running(): boolean { return this.active; }
+
+  get progress(): TravelProgress | null {
+    if (!this.active) return null;
+    return { indicator: this.indicatorNow, current: this.lastCurrent, total: this.total, elapsedMs: this.deps.now() - this.t0 };
+  }
+
+  /** Asks the server for a route to the indicator (0 the quest pin, 1 to 5 a pin slot) and follows it. */
+  start(indicator: number): Promise<TravelOutcome> {
+    return this.begin('start', indicator);
+  }
+
+  /** Follows the route the store holds now (one started elsewhere). Fails `noroute` when none is held. */
+  follow(): Promise<TravelOutcome> {
+    return this.begin('follow', null);
+  }
+
+  /** Ends the running trip with `cancelled` and asks the server to drop the route. A no-op when idle. */
+  cancel(): void {
+    if (!this.active || this.cancelled) return;
+    this.cancelled = true;
+    this.inflight?.trip('cancelled');
+    this.wake?.();
+  }
+
+  private begin(mode: 'start' | 'follow', indicator: number | null): Promise<TravelOutcome> {
+    if (this.active) {
+      return Promise.resolve(this.outcome('failed', 'busy', 'a trip is already running', 0, null, 0));
+    }
+    this.active = true;
+    this.cancelled = false;
+    this.inflight = null;
+    this.t0 = this.deps.now();
+    this.indicatorNow = indicator;
+    this.maxCurrent = 0;
+    this.total = null;
+    this.lastCurrent = null;
+    this.lastStep = null;
+    return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
+  }
+
+  private outcome(result: 'arrived' | 'failed', reason: TravelFailReason | null, detail: string, stepsDone: number, lastStep: TravelStepInfo | null, elapsedMs: number): TravelOutcome {
+    return result === 'arrived'
+      ? { result, reason: null, stepsDone, elapsedMs, lastStep, detail }
+      : { result, reason: reason ?? 'noroute', stepsDone, elapsedMs, lastStep, detail };
+  }
+
+  private fail(reason: TravelFailReason, detail: string): Finish {
+    return new Finish(this.outcome('failed', reason, detail, this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+  }
+
+  private arrived(): Finish {
+    return new Finish(this.outcome('arrived', null, 'arrived', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+  }
+
+  private log(text: string): void { this.deps.log?.(`travel: ${text}`); }
+
+  private onStoreChange = (): void => {
+    const f = this.inflight;
+    if (f && !f.why) {
+      const st = this.deps.store.state;
+      // A replan in flight (Pending) does not stop the step being walked; a different step, a Cleared or an empty store does.
+      if (st.kind !== 'pending' && stepKey(st) !== f.key) f.trip('superseded');
+    }
+    this.wake?.();
+  };
+
+  private async run(mode: 'start' | 'follow', want: number | null): Promise<TravelOutcome> {
+    const { store } = this.deps;
+    const unsub = store.subscribe(this.onStoreChange);
+    try {
+      const entry = store.state;
+      let indicator = want;
+      if (mode === 'follow') {
+        if (entry.kind === 'route' || entry.kind === 'pending') indicator = entry.indicator;
+        else if (entry.kind === 'disabled') throw this.fail('disabled', 'Nav is turned off');
+        else throw this.fail('noroute', 'no route is held to follow');
+      } else {
+        if (entry.kind === 'disabled') throw this.fail('disabled', 'Nav is turned off');
+        if (!this.deps.startRoute || !this.deps.startRoute(want ?? -1)) throw this.fail('noroute', 'the route request was not sent');
+      }
+      this.indicatorNow = indicator;
+      await this.loop(mode, indicator, entry);
+      throw this.fail('noroute', 'unreachable');
+    } catch (e) {
+      const out = e instanceof Finish ? e.outcome : this.outcome('failed', 'unknown-step', `unexpected: ${e instanceof Error ? e.message : String(e)}`, this.maxCurrent, this.lastStep, this.deps.now() - this.t0);
+      if (out.result === 'failed' && out.reason === 'cancelled') {
+        try { this.deps.stopRoute?.(); } catch { /* best effort */ }
+      }
+      this.log(`${out.result}${out.reason ? ` (${out.reason})` : ''} after ${Math.round(out.elapsedMs / 1000)} s, ${out.stepsDone} step(s) done: ${out.detail}`);
+      return out;
+    } finally {
+      unsub();
+      this.inflight = null;
+      try { this.deps.host.halt?.(); } catch { /* best effort */ }
+      this.active = false;
+      this.cancelled = false;
+    }
+  }
+
+  /** The decide-act loop. Only ever leaves by throwing Finish. */
+  private async loop(mode: 'start' | 'follow', indicator: number | null, entry: NavState): Promise<never> {
+    const { store, now } = this.deps;
+    let sawOwn = mode === 'follow';
+    let planWaitSince: number | null = null;
+    let attempt: Attempt | null = null;
+    for (;;) {
+      if (this.cancelled) throw this.fail('cancelled', 'cancelled');
+      if (now() - this.t0 >= this.limits.routeMs) throw this.fail('timeout', `the trip took longer than ${Math.round(this.limits.routeMs / 1000)} s`);
+      const state = store.state;
+      if (state.kind === 'route') {
+        this.total = state.steps.length;
+        this.lastCurrent = state.current;
+        this.maxCurrent = Math.max(this.maxCurrent, state.current);
+      }
+      // After a Start, the held state stays the old one until the server answers; the old route's own end (Cleared, Stopped,
+      // for the same indicator) arrives first and is not this trip's answer.
+      let action: FollowAction;
+      if (!sawOwn && (state === entry || (state.kind === 'cleared' && state.reason === NavClearReason.Stopped))) {
+        action = { kind: 'wait', why: 'pending' };
+      } else {
+        if (!sawOwn && (state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator) sawOwn = true;
+        const key = stepKey(state);
+        const last: FollowLast | null = attempt && key !== null && attempt.key === key
+          ? { step: attempt.step, action: attempt.action, result: attempt.result, tries: attempt.tries, waitedMs: now() - attempt.endedAt }
+          : null;
+        action = decideFollow({ state, indicator, me: this.deps.host.position(), last });
+      }
+
+      switch (action.kind) {
+        case 'done': throw this.arrived();
+        case 'failed': throw this.fail(action.reason, action.detail);
+        case 'wait': {
+          if (action.why === 'confirm-arrival' || action.why === 'confirm-jump') {
+            planWaitSince = null;
+            await this.waitChange(CONFIRM_POLL_MS);
+            break;
+          }
+          if (action.why === 'foreign' && sawOwn) throw this.fail('stopped', 'another route replaced this one');
+          const since: number = planWaitSince ?? now();
+          planWaitSince = since;
+          const left = this.limits.planWaitMs - (now() - since);
+          if (left <= 0) throw this.fail('timeout', `no route from the server within ${Math.round(this.limits.planWaitMs / 1000)} s`);
+          await this.waitChange(Math.min(left, 1000));
+          break;
+        }
+        default: {
+          planWaitSince = null;
+          const key = stepKey(state)!;
+          const res = await this.execute(action, key);
+          if (res === 'superseded') break;
+          if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
+          const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
+          attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
+          this.log(`step ${action.step + 1} ${action.kind}: ${res.result} (${res.message})`);
+        }
+      }
+    }
+  }
+
+  /** Runs one host action under its deadline. 'superseded': the route moved on under it (no result to record). */
+  private async execute(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, key: string): Promise<HostResult | 'superseded' | 'cancelled'> {
+    const { after } = this.deps;
+    this.lastStep = { index: action.step, kind: action.kind, label: action.label };
+    let trip: Inflight['trip'] = () => {};
+    const stopped = new Promise<void>((resolve) => {
+      trip = (why) => { if (!f.why) { f.why = why; resolve(); } };
+    });
+    const f: Inflight = { key, why: null, trip: (why) => trip(why) };
+    this.inflight = f;
+    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled };
+    const cancelDeadline = after(() => f.trip('timeout'), this.timeoutFor(action));
+    const box: { r: HostResult | null } = { r: null };
+    try {
+      const hostDone = this.invoke(action, ctl).then((r) => { box.r = r; }, (e: unknown) => {
+        box.r = { result: 'refused', message: `host error: ${e instanceof Error ? e.message : String(e)}` };
+      });
+      await Promise.race([hostDone, stopped]);
+      // A trip that is over (cancelled, or the route cleared: arrival) need not wait for the host: halt() runs as it ends.
+      const over = f.why === 'cancelled' || this.cancelled || (f.why === 'superseded' && (this.deps.store.state.kind === 'cleared' || this.deps.store.state.kind === 'disabled'));
+      if (box.r === null && !over) {
+        // Told to stop (route moved on, deadline) while the host was still going: give it a moment to wind down.
+        let cancelGrace: () => void = () => {};
+        await Promise.race([hostDone, new Promise<void>((resolve) => { cancelGrace = after(resolve, ABORT_GRACE_MS); })]);
+        cancelGrace();
+      }
+    } finally {
+      cancelDeadline();
+      this.inflight = null;
+    }
+    if (f.why === 'cancelled' || this.cancelled) return 'cancelled';
+    if (f.why === 'superseded') return 'superseded';
+    if (f.why === 'timeout') return { result: 'timeout', message: `step ${action.step + 1} ran past its time` };
+    return box.r ?? { result: 'refused', message: 'no answer' };
+  }
+
+  private invoke(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, ctl: ActionControl): Promise<HostResult> {
+    const { host } = this.deps;
+    switch (action.kind) {
+      case 'walk': return host.walk(action, ctl);
+      case 'usePortal': return host.usePortal(action, ctl);
+      case 'talk': return host.talk(action, ctl);
+      case 'recall': return host.recall(action, ctl);
+      case 'useGem': return host.useGem(action, ctl);
+    }
+  }
+
+  private timeoutFor(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>): number {
+    const L = this.limits;
+    if (action.kind === 'walk') {
+      const d = action.distanceM ?? 0;
+      return Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs);
+    }
+    return L.jumpStepMs;
+  }
+
+  /** Resolves on the next store change, a cancel, or after `ms`. */
+  private waitChange(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let cancelTimer: () => void = () => {};
+      const done = (): void => { cancelTimer(); this.wake = null; resolve(); };
+      this.wake = done;
+      cancelTimer = this.deps.after(done, ms);
+    });
+  }
+}
