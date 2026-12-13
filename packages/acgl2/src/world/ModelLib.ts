@@ -480,6 +480,55 @@ export class ModelLib {
     return ob;
   }
 
+  /**
+   * A binding that draws surface slot `fromSlot` with a BAKED image instead of its own texture (the sky detail's moon and sun discs, M6): the same record as the surface's
+   * (blend, luminosity, flags), the baked image's layer, held under `bakeId` (the caller names the content: the same id shares one layer). Taken as an override, so it is
+   * given back with `releaseOverride`. Null = the slot is not a live surface binding or the image is unusable; `OVERRIDE_REFUSED` = the arrays are full (the grace list was
+   * flushed first). The layer wraps clamp-to-edge, as three's baked texture does.
+   */
+  bakedOverrideFor(fromSlot: number, bakeId: string, decode: () => RgbaImage | null): OverrideBinding | null | typeof OVERRIDE_REFUSED {
+    const b = this.bindingBySlot.get(fromSlot);
+    const s = b?.surf;
+    if (!b || !s) return null;
+    const key = `${b.key}|bake:${bakeId}`;
+    const have = this.overrides.get(key);
+    if (have) {
+      if (have.refs++ === 0) this.overrideGrace.delete(key);
+      return have;
+    }
+    const imageId = `bake:${bakeId}`;
+    let r = this.acquire(imageId, decode, true);
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, true);
+    if (r === REFUSED) return OVERRIDE_REFUSED;
+    if (!r) return null;
+    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    this.surfaces.set(slot, this.recordFor(s, s.type, r.h, r.paletted));
+    delete this.slotBucket[slot];
+    const ob: OverrideBinding = { key, slot, bucket: r.h.bucket, imageId, palette: undefined, refs: 1 };
+    this.overrides.set(key, ob);
+    return ob;
+  }
+
+  /**
+   * The centroid of the vertices that the triangles drawn with surface slot `slot` reference in mesh `mesh` (each index counted once), in the mesh's own space; false when the
+   * mesh has no such triangle. The sky detail scales a moon about its disc's centroid (three: `discCentroid` over the disc sub-mesh's index). Called on a sky rebuild, never per frame.
+   */
+  slotCentroid(mesh: number, slot: number, out: { x: number; y: number; z: number }): boolean {
+    const m = this.meshes[mesh];
+    if (!m || m.dead) return false;
+    const g = m.geom;
+    const seen = new Set<number>();
+    for (let t = 0; t < g.surfaceIndices.length; t++) {
+      if (m.resolve(g.surfaceIndices[t]).slot !== slot) continue;
+      for (let k = 0; k < 3; k++) seen.add(g.indices[t * 3 + k]);
+    }
+    if (seen.size === 0) return false;
+    let x = 0, y = 0, z = 0;
+    for (const v of seen) { x += g.positions[v * 3]; y += g.positions[v * 3 + 1]; z += g.positions[v * 3 + 2]; }
+    out.x = x / seen.size; out.y = y / seen.size; out.z = z / seen.size;
+    return true;
+  }
+
   /** Give back a reference taken by `overrideFor`. At zero the binding waits in the grace list; past `overrideGraceLimit` the oldest unused ones go. */
   releaseOverride(ob: OverrideBinding): void {
     if (ob.refs <= 0) return;

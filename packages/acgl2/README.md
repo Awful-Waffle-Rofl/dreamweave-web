@@ -489,6 +489,27 @@ The Enhanced sky layers (`sky`, `clouds`, `skydetail`) patch three's sky materia
 - **Sky detail dome (shader path only, not driven by the host yet).** `dreamweave/gfx/skydetail` also samples the base sky box through the same B-spline filter and sets `material.dithering`. `SkyPass.dome.active` draws the base sky box that way (`u_skyDome`: `skyBicubic` with clamp-to-edge taps, and three's `dithering_fragment` on the value the target stores, `skyDither`); `tools/acgl2-sky-clouds-gl-smoke.ts` pins it against three's real dome patch (`patchSkyFragment(fs, 'dome')`) and `dithering`. Nothing sets it: the moons (1.5x scale, baked discs) and the sun (baked disc) of that layer are still three's, so `skydetail` is not a ported layer and the takeover rule does not count it.
 - **Checks.** `tests/verify-acgl2-sky-clouds.ts` (the pass, the noise's life, the adopter, the takeover rule, the knob), `tests/verify-acgl2-host-install.ts` (the install: knob off, knob on, refusal, release), `tests/verify-acgl2-sky-clouds-alloc.ts` (per-frame path under the probe ceiling), and the real-GL twin `npx tsx tools/acgl2-sky-clouds-gl-smoke.ts`: three's real retail-lit sky material with the real `patchCloudFragment`, uniforms and noise against acgl2's `SkyPass` fed through the real adopter, same camera, sun, ambient and placement; five cases (sun inside the lobe, away, low, a lit layer, detail off), noise controls, positive controls and the hand-back.
 
+### Sky layers: sky detail moons and sun (M6)
+
+DreamWeave's `skydetail` effect has three parts: the dome's B-spline sampling and output dither (the dome shader path above), a baked disc texture for each moon and the sun, and a 1.5x scale of each moon about its disc's centroid. Three keeps the effect (the bake runs in its worker, the sub-meshes are scaled in its scene); acgl2 mirrors the result once per frame through `SkyDetailAdopter` (host: `dreamweave/acgl2/skyDetailAdopter.ts`) into `SkyPass`:
+
+- `SkyPass.setDisc(gfxId, spec)` draws the object's disc batch (a moon's first non-additive batch, the sun's first) with the baked image: `ModelLib.bakedOverrideFor` takes a surface binding that has the surface's own record (blend, luminosity, flags) on the baked image's layer, one binding per bake id, refcounted. False = the texture arrays refuse the image, and the host hands the whole sky back to three for that frame. Moon B's additive halo batch keeps its own surface.
+- `SkyPass.setScale(gfxId, k)` scales the object's model matrix about the disc centroid (`ModelLib.slotCentroid`: the centroid of the disc surface's vertices, as three's `discCentroid`), for the whole object, as three scales every sub-mesh of a moon. A scale with no baked image yet (the bake is pending) still applies, as in three.
+- `SkyPass.detail.active` gates both, `SkyPass.dome.active` the dome path; the host sets them every frame, and a frame it does not draw them the retail objects draw.
+
+The knob is `?acgl2skydetail=1` (default off). Like the clouds, the layer takes the sky from three only once every Enhanced layer that is on is acgl2's (`skyDrawnByAcgl2`), so the takeover waits on the Veil port.
+
+### Sky layers: the Veil (M6)
+
+DreamWeave's `sky` effect (the Veil, the night sky) is a base gradient plus a baked 6-face glow cube on a unit sphere, and a star catalog splatted as `GL_POINTS` (additive). Three bakes it (worker, kept for the page's lifetime), builds the sphere and the points, and decides every frame whether it stands in for the retail star dome. acgl2 draws the same two shaders (`shaders/skyVeil.ts`, three's ShaderMaterials in GLSL ES 3.00) through `SkyVeil` (`sky/SkyVeil.ts`): the host (`SkyVeilAdopter`) copies the cube, the sphere and the star catalog once per object and the state (the REF-to-world matrix, the dome's opacity, the pixel ratio, the largest point size) every frame.
+
+- `SkyPass.veil.active` stands the Veil in for the star dome: the object that is a static overlay whose GfxObj is in `veil.domeGfx` draws nothing, and the sphere then the stars draw at its place in the object order (three sorts them at the dome's renderOrder and half an order later). An active Veil with no data, or any other object, draws as before.
+- Output is display-encoded and written raw (no colour-space conversion), with the view rotation only: `u_viewProj` is camera-relative, and z is forced to 0 as in three. Depth is never read or written; the sphere blends SrcAlpha / OneMinusSrcAlpha, the stars One / One.
+- The cube lives on its own texture unit (`TEX_UNIT_SKY_VEIL`) and goes up with the unpack state reset.
+- Three's debug probes (`veilProbe`, `veilProbeStars`) make the adopter refuse: the sky goes back to three for that frame.
+
+The knob is `?acgl2skyveil=1` (default off). A Veil acgl2 draws is also taken out of three's pre-pass roots (`skyThreeLeft`), so with all three layers ported (`?acgl2skydetail=1&acgl2skyclouds=1&acgl2skyveil=1`) the takeover (`skyDrawnByAcgl2`) holds at High.
+
 ### Sky weather (A4.5b)
 
 The rain and snow carriers are Setup sky objects (a placeholder part that exists to host the Setup's DefaultScript); the emitters their CreateParticle hooks build are physics-object

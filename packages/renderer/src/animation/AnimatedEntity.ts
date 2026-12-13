@@ -6,15 +6,24 @@ import type { SequenceMotion } from './SequenceFrame.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 
 /**
- * H8 `?animquantum=1`: a remote object's part pose is recomposed at most once per MIN_QUANTUM (1/30 s), the way retail's
+ * 30 Hz limb posing (H8, default on since H14): another object's part pose is recomposed at most once per MIN_QUANTUM (1/30 s), the way retail's
  * `CPhysics::UseTime @ 00509950` only runs `update_object @ 00515d10` once that much time has accumulated, and its parts read
- * `CSequence::get_curr_animframe @ 00524970` (the whole frame) from there. Between ticks the part nodes and `posedFrames()` keep the last
- * pose, so three and the acgl2 feed see no change. The sequence itself still steps every frame (root motion, hooks and the body's step
- * smoothing are untouched); only the recompose is quantised. Default off.
+ * `CSequence::get_curr_animframe @ 00524970` (the whole keyframe, floor of the frame number, no blend) from there. Between ticks the part nodes and
+ * `posedFrames()` keep the last pose, so three and the acgl2 feed see no change. The sequence itself still steps every frame (root motion, hooks and
+ * the body's step smoothing are untouched); only the recompose is quantised.
+ *
+ * Who is exempt: an entity whose `everyFrame` is true. That is the default of a new entity, and it is what the host leaves on the local player's own
+ * character and on what that character wields (ServerObjectManager hands every OTHER object to the 30 Hz path). The own character keeps the smooth pose:
+ * it is the one object the player watches, and its body is the one drawn with the step smoother.
+ *
+ * Knobs: `?animquantum=0` (`setAnimQuantum(false)`) turns the quantum off for everyone; `?animquantum=all` (`setAnimQuantumAll(true)`) quantises the
+ * exempt entities too (a test knob). `setAnimQuantumBlend(true)` keeps the keyframe blend inside the 30 Hz pose (default off: whole keyframes, as retail).
  */
 export const POSE_MIN_QUANTUM = 1 / 30;
-let poseQuantumOn = false;
-/** Bumped by every change of the knob: an entity's held pose from before it is stale (the nodes were posed by the other path since). */
+let poseQuantumOn = true;
+let quantumAll = false;
+let quantumBlend = false;
+/** Bumped by every change of a knob: an entity's held pose from before it is stale (the nodes were posed by the other path since). */
 let quantumGen = 0;
 export function setAnimQuantum(on: boolean): boolean {
   if (poseQuantumOn !== !!on) quantumGen++;
@@ -23,6 +32,24 @@ export function setAnimQuantum(on: boolean): boolean {
 }
 export function animQuantumEnabled(): boolean {
   return poseQuantumOn;
+}
+/** Test knob: the entities that pose every frame (the own character and what it wields) are quantised too. */
+export function setAnimQuantumAll(on: boolean): boolean {
+  if (quantumAll !== !!on) quantumGen++;
+  quantumAll = !!on;
+  return quantumAll;
+}
+export function animQuantumAll(): boolean {
+  return quantumAll;
+}
+/** Whether the 30 Hz pose keeps the keyframe blend (default false: whole keyframes, retail). */
+export function setAnimQuantumBlend(on: boolean): boolean {
+  if (quantumBlend !== !!on) quantumGen++;
+  quantumBlend = !!on;
+  return quantumBlend;
+}
+export function animQuantumBlend(): boolean {
+  return quantumBlend;
 }
 
 /**
@@ -87,13 +114,19 @@ export class AnimatedEntity {
   private heldLen = 0;
   private poseCarry = 0;
   private heldGen = 0;
+  /**
+   * True (the default) = pose from the sequence every frame. The host clears it on every object that is not the local player's character or
+   * something that character wields, which puts them on the 30 Hz path (`update` -> `updateQuantised`). See the note at POSE_MIN_QUANTUM.
+   */
+  everyFrame = true;
 
   /**
    * ElidedParts: a dormant part that becomes a node mid-life (an emitter rides it) joins this entity's part array
    * already posed from the sequence's current frame, so it follows the animation from then on.
    */
   private readonly partHost: PartHost = {
-    frameOf: (index) => this.motionManager.getPartTransforms()[index],
+    // The pose the nodes were last given: the held 30 Hz pose when there is one, else the live frames.
+    frameOf: (index) => this.posedFrames()[index],
     partAdded: (index, node) => { this.partObjects[index] = node; },
   };
 
@@ -124,6 +157,7 @@ export class AnimatedEntity {
    * `motion` collects the object's root motion (see AnimationPlayer.update).
    */
   update(deltaTime: number, motion?: SequenceMotion): void {
+    if (poseQuantumOn && (!this.everyFrame || quantumAll)) { this.updateQuantised(deltaTime, motion); return; }
     this.motionManager.update(deltaTime, motion);
 
     const transforms = this.motionManager.getPartTransforms();
@@ -136,8 +170,9 @@ export class AnimatedEntity {
   }
 
   /**
-   * `update` for a remote object under `?animquantum`: the sequence steps now, the parts are recomposed only once at least POSE_MIN_QUANTUM
-   * has accumulated (the carry then restarts, as `CPhysicsObj::update_object`'s does). The first pose after a (re)bind is written at once.
+   * `update` on the 30 Hz path (`update` calls it for every entity that is not `everyFrame`): the sequence steps now, the parts are recomposed only
+   * once at least POSE_MIN_QUANTUM has accumulated (the carry then restarts, as `CPhysicsObj::update_object`'s does). The first pose after a
+   * (re)bind is written at once.
    */
   updateQuantised(deltaTime: number, motion?: SequenceMotion): void {
     this.motionManager.update(deltaTime, motion);
@@ -145,7 +180,8 @@ export class AnimatedEntity {
     this.poseCarry += deltaTime;
     if (this.heldLen > 0 && this.poseCarry < POSE_MIN_QUANTUM) return;
     this.poseCarry = 0;
-    const transforms = this.motionManager.getPartTransforms();
+    // The retail pose: the whole keyframe, read without a copy (holdAndApply copies it into the held pose).
+    const transforms = quantumBlend ? this.motionManager.getPartTransforms() : this.motionManager.getKeyframePose();
     if (transforms.length === 0) return;
     this.holdAndApply(transforms);
   }
@@ -191,7 +227,7 @@ export class AnimatedEntity {
   poseCurrent(): void {
     const transforms = this.motionManager.getPartTransforms();
     if (transforms.length === 0) return;
-    if (this.heldLen > 0 && this.heldGen === quantumGen) { this.poseCarry = 0; this.holdAndApply(transforms); return; }
+    if (this.heldLen > 0 && this.heldGen === quantumGen) { this.poseCarry = 0; this.holdAndApply(quantumBlend ? transforms : this.motionManager.getKeyframePose()); return; }
     this.applyPartTransforms(transforms);
   }
 

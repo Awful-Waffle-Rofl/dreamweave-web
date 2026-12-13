@@ -181,6 +181,28 @@ export interface Acgl2Knobs {
    * `true`, `yes`) turns it on; off keeps the sky on three whenever the `clouds` layer is on; read every frame.
    */
   skyClouds: boolean;
+  /**
+   * The sky detail (M6, a sky layer port): acgl2 draws DreamWeave's `skydetail` effect (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale; default OFF until
+   * proven). `?acgl2skydetail=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `skydetail` layer is on; read every frame.
+   */
+  skyDetail: boolean;
+  /**
+   * The Veil (M6, a sky layer port): acgl2 draws DreamWeave's `sky` effect (the Veil night sky: the baked cube sphere and the star points) at the retail star dome's place (default OFF until
+   * proven). `?acgl2skyveil=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `sky` layer is on; read every frame.
+   */
+  skyVeil: boolean;
+}
+
+/** `?acgl2skyveil=1` (also `on`, `true`, `yes`) lets acgl2 draw the Veil; anything else, or no parameter, keeps the sky on three while the `sky` layer is on. */
+export function acgl2SkyVeilFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2skyveil');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+}
+
+/** `?acgl2skydetail=1` (also `on`, `true`, `yes`) lets acgl2 draw the sky detail; anything else, or no parameter, keeps the sky on three while the `skydetail` layer is on. */
+export function acgl2SkyDetailFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2skydetail');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
 /** `?acgl2skyclouds=1` (also `on`, `true`, `yes`) lets acgl2 draw the cloud detail; anything else, or no parameter, keeps the sky on three while the `clouds` layer is on. */
@@ -217,7 +239,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

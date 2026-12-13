@@ -29,3 +29,6 @@ export const TEX_UNIT_SKY_NOISE = 10;
 export const UBO_BINDING_FRAME = 0;
 /** The std140 `Lights` block (gl/Lights.ts): the `cell` program's lights and light sets. */
 export const UBO_BINDING_LIGHTS = 1;
+
+/** The Veil's baked cube (M6): a samplerCube, own unit. */
+export const TEX_UNIT_SKY_VEIL = 11;

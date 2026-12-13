@@ -29,6 +29,8 @@ export interface ArmSpec {
   readonly noHorizon?: boolean;
   /** The M6 sky takeover (`knobs.sky`, `?acgl2sky`): true = forced on for the loop, false = forced off (the gradient and the sky pre-pass on three), absent = the page's own value (the shipped default, OFF). */
   readonly sky?: boolean;
+  /** With `sky` true: also force the three Enhanced sky layer ports on (`knobs.skyClouds`, `skyDetail`, `skyVeil`: `?acgl2skyclouds`, `?acgl2skydetail`, `?acgl2skyveil`), so a High session (all three layers on) is taken by acgl2 whole; inert where those layers are off. */
+  readonly skyLayers?: boolean;
   /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
   readonly exec: 'default' | 'off' | 'on';
   /** GPU bisect (H5): acgl2's draws run with RASTERIZER_DISCARD (`discard`) or a 1x1 scissor (`scissor`); see Acgl2Knobs.gpuProbe. */
@@ -41,7 +43,7 @@ export interface ArmSpec {
   readonly feedFx?: boolean;
   /** `knobs.objects.batchEmpty` forced true or false for the arm (`?acgl2batchempty`): the object batch hides a BatchedMesh class while none of its instances is shown. Absent: the host's default. */
   readonly batchEmpty?: boolean;
-  /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--time live` (a frozen clock steps nothing). */
+  /** 30 Hz limb posing (`acDebug.setAnimQuantum`), forced for the arm. Absent: the page's value (default ON for every object but the own character). `false` is the old every-frame pose. Only meaningful with `--time live` (a frozen clock steps nothing). */
   readonly animQuantum?: boolean;
   /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
   readonly noPoseBlend?: boolean;
@@ -77,9 +79,8 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
   { name: 'acgl2-nohorizon', on: true, stopAfter: 'none', noPorted: false, legacy: false, noHorizon: true, exec: 'default', what: 'the acgl2 frame with the Enhanced horizon ring drawn by three (`?acgl2horizon=0`: the frame as it was before M6)' },
   { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass forced onto three (`knobs.sky` false: the frame as it was before the M6 sky takeover)' },
-  { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover forced on (`?acgl2sky=1`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
-  { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --time live)' },
-  { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
+  { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, skyLayers: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover forced on (`?acgl2sky=1`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
+  { name: 'acgl2-noaq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: false, what: 'the acgl2 frame with every object posed every frame (the pre-30 Hz behaviour; the plain acgl2 arm poses all but the own character at 30 Hz, retail update_object quantum; needs --time live)' },
   { name: 'three-noshadow', on: false, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'three.js draws the whole frame with the gfx shadows effect off (three minus this = the shadow price on three)' },
   { name: 'acgl2-noshadow', on: true, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'the acgl2 frame with the gfx shadows effect off (the baseline for acgl2-keepcasters)' },
   { name: 'acgl2-keepcasters', on: true, stopAfter: 'none', noPorted: false, legacy: false, keepCasters: true, exec: 'default', what: 'the acgl2 frame with `knobs.keepShadowCasters` alone: three shadow maps include the roots acgl2 draws (nothing else of acgl2-legacy changes)' },
@@ -174,7 +175,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, skyLayers = ${JSON.stringify(s.skyLayers === true)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -197,8 +198,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   let shadowsWas = null;
   if (noShadow && (!gfxApi || !gfxApi.get || !gfxApi.setEffects)) return { ok: false, why: 'no ac.gfx effect api (cannot switch shadows off)' };
   const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
-  if (aq && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
-  if (typeof dbg.setAnimQuantum === 'function') dbg.setAnimQuantum(aq);
+  if (aq !== null && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
+  if (aq !== null) dbg.setAnimQuantum(aq);
   if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(!npb);
   const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
   if (inst && on) {
@@ -207,7 +208,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy || keepCasters; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (sky !== null) { if (window.__acgl2SkyDefault === undefined) window.__acgl2SkyDefault = ac.acgl2.knobs.sky === true; ac.acgl2.knobs.sky = sky; } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy || keepCasters; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (sky !== null) { if (window.__acgl2SkyDefault === undefined) window.__acgl2SkyDefault = ac.acgl2.knobs.sky === true; ac.acgl2.knobs.sky = sky; if (skyLayers) { const kl = ac.acgl2.knobs; if (window.__acgl2SkyLayersDefault === undefined) window.__acgl2SkyLayersDefault = [kl.skyClouds, kl.skyDetail, kl.skyVeil]; kl.skyClouds = true; kl.skyDetail = true; kl.skyVeil = true; } } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -358,19 +359,38 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
         };
         const dOff = cmp(bOn, bOff), dDet = cmp(bOn, bDet), dFx = cmp(bFx1, bFx0), dSame = cmp(bSame, bSame2);
         const hpng = {};
-        { // M6: the sky takeover (gradient sphere and bare-clear pre-pass by acgl2, knob on) against three's (knob off) in the SAME frozen state, beside the same / same2 noise control.
-          const ks = ac.acgl2.knobs, keepS = ks.sky, bSOn = mk(), bSOff = mk();
-          try { ks.sky = true; shot(bSOn); ks.sky = false; shot(bSOff); } finally { ks.sky = keepS; }
-          let sn = 0, sbig = 0, smax = 0, sx0 = 1e9, sy0 = 1e9, sx1 = -1, sy1 = -1, nn = 0, nmax = 0;
-          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-            const o = (y * w + x) * 4;
-            const d = Math.max(Math.abs(bSOn[o] - bSOff[o]), Math.abs(bSOn[o + 1] - bSOff[o + 1]), Math.abs(bSOn[o + 2] - bSOff[o + 2]));
-            const e = Math.max(Math.abs(bSame[o] - bSame2[o]), Math.abs(bSame[o + 1] - bSame2[o + 1]), Math.abs(bSame[o + 2] - bSame2[o + 2]));
-            if (e > 0) { nn++; if (e > nmax) nmax = e; }
-            if (d === 0) continue;
-            sn++; if (d > 2) sbig++; if (d > smax) smax = d; if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y;
+        { // M6: the sky takeover (gradient sphere, sky objects and the three Enhanced layers by acgl2: the knob and the layer ports on) against three's (all off) in the SAME frozen state, beside the same / same2 noise control.
+          // Localisation: each differing pixel is classed layer-covered (within 2 px of a pixel the sky-object group or the Veil root changes in three's own frame: a frame with both hidden against the knob-off frame) or not; a second pass repeats it with the Enhanced look steps off.
+          const ks = ac.acgl2.knobs, keepS = [ks.sky, ks.skyClouds, ks.skyDetail, ks.skyVeil], gfxS = ac.gfx || null;
+          const skyRoots = sm.scene.children.filter((o) => o.name === 'sky_objects' || o.name === 'dw_veil');
+          const setSky = (on) => { ks.sky = on; ks.skyClouds = on; ks.skyDetail = on; ks.skyVeil = on; };
+          const deltaS = (a, b) => { let n = 0, big = 0, max = 0; for (let i = 0; i < w * h * 4; i += 4) { const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])); if (d > 0) n++; if (d > 2) big++; if (d > max) max = d; } return { n, over2: big, max }; };
+          const passS = () => {
+            const bSOn = mk(), bSOff = mk(), bNoLay = mk();
+            try {
+              setSky(true); shot(bSOn); setSky(false); shot(bSOff);
+              const kept = skyRoots.map((m) => m.visible); for (const m of skyRoots) m.visible = false; try { shot(bNoLay); } finally { skyRoots.forEach((m, i) => { m.visible = kept[i]; }); }
+            } finally { ks.sky = keepS[0]; ks.skyClouds = keepS[1]; ks.skyDetail = keepS[2]; ks.skyVeil = keepS[3]; }
+            const lay = new Uint8Array(w * h); let layPx = 0;
+            for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4; if (bSOff[o] !== bNoLay[o] || bSOff[o + 1] !== bNoLay[o + 1] || bSOff[o + 2] !== bNoLay[o + 2]) { layPx++; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < h && xx >= 0 && xx < w) lay[yy * w + xx] = 1; } } }
+            let n = 0, onLay = 0, offLay = 0, offOver2 = 0, offMax = 0, onMax = 0, bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
+            for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+              const o = (y * w + x) * 4, d = Math.max(Math.abs(bSOn[o] - bSOff[o]), Math.abs(bSOn[o + 1] - bSOff[o + 1]), Math.abs(bSOn[o + 2] - bSOff[o + 2]));
+              if (d === 0) continue;
+              n++; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+              if (lay[y * w + x]) { onLay++; if (d > onMax) onMax = d; } else { offLay++; if (d > 2) offOver2++; if (d > offMax) offMax = d; }
+            }
+            return { onVsOff: deltaS(bSOn, bSOff), cls: { n, onLayers: onLay, offLayers: offLay, offLayersOver2: offOver2, offLayersMax: offMax, onLayersMax: onMax, layerPx: layPx, bbox: n ? [bx0, by0, bx1, by1] : null } };
+          };
+          const firstS = passS();
+          let sn = firstS.onVsOff.n, sbig = firstS.onVsOff.over2, smax = firstS.onVsOff.max, nn = 0, nmax = 0;
+          for (let i = 0; i < w * h * 4; i += 4) { const e = Math.max(Math.abs(bSame[i] - bSame2[i]), Math.abs(bSame[i + 1] - bSame2[i + 1]), Math.abs(bSame[i + 2] - bSame2[i + 2])); if (e > 0) { nn++; if (e > nmax) nmax = e; } }
+          hs.sky = { onVsOff: { n: sn, over2: sbig, max: smax }, noise: { n: nn, max: nmax }, bbox: firstS.cls.bbox, cls: firstS.cls, w, h };
+          if (!window.__abSkyLocalised && gfxS && gfxS.get && gfxS.setEffects) { // once per page: the pass with the Enhanced look steps off
+            window.__abSkyLocalised = true;
+            const eff = gfxS.get().effects, prev = { hemi: eff.hemi, grade: eff.grade, lights: eff.lights, smoothing: eff.smoothing };
+            try { gfxS.setEffects({ hemi: false, grade: false, lights: false, smoothing: false }, { persist: false }); shot(mk()); shot(mk()); const off = passS(); hs.sky.looksOff = { onVsOff: off.onVsOff, cls: off.cls }; } finally { gfxS.setEffects(prev, { persist: false }); shot(mk()); shot(mk()); }
           }
-          hs.sky = { onVsOff: { n: sn, over2: sbig, max: smax }, noise: { n: nn, max: nmax }, bbox: sn ? [sx0, sy0, sx1, sy1] : null, w, h };
         }
         { // M6: the horizon ring drawn by acgl2 (knob on) against by three (knob off) in the SAME frozen state, beside the same / same2 noise control (same two buffers, rendered twice with identical settings).
           // Localisation: each differing pixel is classed ring-covered (within 2 px of a pixel the three ring changes: a frame with every ring sector invisible against the knob-off frame) or not; a second pass repeats it with the Enhanced look steps off.
@@ -431,7 +451,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.horizon = true; if (window.__acgl2SkyDefault !== undefined) { ac.acgl2.knobs.sky = window.__acgl2SkyDefault; window.__acgl2SkyDefault = undefined; } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; if (window.__acgl2ListFixDefault !== undefined) { ac.acgl2.knobs.objects.listFix = window.__acgl2ListFixDefault; window.__acgl2ListFixDefault = undefined; } ac.acgl2.knobs.objects.detach = false; if (window.__acgl2BatchSkipDefault !== undefined) { ac.acgl2.knobs.objects.batchSkip = window.__acgl2BatchSkipDefault; window.__acgl2BatchSkipDefault = undefined; } if (window.__acgl2BatchEmptyDefault !== undefined) { ac.acgl2.knobs.objects.batchEmpty = window.__acgl2BatchEmptyDefault; window.__acgl2BatchEmptyDefault = undefined; } if (window.__acgl2FeedFxDefault !== undefined) { ac.acgl2.knobs.objects.feedFx = window.__acgl2FeedFxDefault; window.__acgl2FeedFxDefault = undefined; } } }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.horizon = true; if (window.__acgl2SkyDefault !== undefined) { ac.acgl2.knobs.sky = window.__acgl2SkyDefault; window.__acgl2SkyDefault = undefined; } if (window.__acgl2SkyLayersDefault !== undefined) { const kl = ac.acgl2.knobs, d0 = window.__acgl2SkyLayersDefault; kl.skyClouds = d0[0]; kl.skyDetail = d0[1]; kl.skyVeil = d0[2]; window.__acgl2SkyLayersDefault = undefined; } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; if (window.__acgl2ListFixDefault !== undefined) { ac.acgl2.knobs.objects.listFix = window.__acgl2ListFixDefault; window.__acgl2ListFixDefault = undefined; } ac.acgl2.knobs.objects.detach = false; if (window.__acgl2BatchSkipDefault !== undefined) { ac.acgl2.knobs.objects.batchSkip = window.__acgl2BatchSkipDefault; window.__acgl2BatchSkipDefault = undefined; } if (window.__acgl2BatchEmptyDefault !== undefined) { ac.acgl2.knobs.objects.batchEmpty = window.__acgl2BatchEmptyDefault; window.__acgl2BatchEmptyDefault = undefined; } if (window.__acgl2FeedFxDefault !== undefined) { ac.acgl2.knobs.objects.feedFx = window.__acgl2FeedFxDefault; window.__acgl2FeedFxDefault = undefined; } } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

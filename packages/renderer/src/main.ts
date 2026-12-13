@@ -114,7 +114,7 @@ import { setAnimationPrefetch, storeAnimationPrefetch } from './animation/Animat
 import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
 import { setPoseBlend, poseBlendEnabled } from './animation/AnimationPlayer.js';
-import { setAnimQuantum, animQuantumEnabled } from './animation/AnimatedEntity.js';
+import { setAnimQuantum, animQuantumEnabled, setAnimQuantumAll, animQuantumAll, setAnimQuantumBlend, animQuantumBlend } from './animation/AnimatedEntity.js';
 import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
@@ -213,6 +213,8 @@ import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
 import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
+import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
+import { SkyVeilAdopter } from './dreamweave/acgl2/skyVeilAdopter.js';
 import { horizonShared } from './dreamweave/gfx/horizon/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -9241,8 +9243,15 @@ async function main() {
   const urlParams = new URLSearchParams(window.location.search);
   // ?noPoseBlend: start with the keyframe pose blend off (acDebug.setPoseBlend is the live A/B).
   if (urlParams.has('noPoseBlend')) setPoseBlend(false);
-  // ?animquantum=1 (H8): remote objects' parts are recomposed at most once per 1/30 s like retail's update_object (acDebug.setAnimQuantum is the live A/B).
-  if (urlParams.get('animquantum') === '1') setAnimQuantum(true);
+  // 30 Hz limb posing (H8, default on): every object but our own character (and what it wields) is recomposed at most once per 1/30 s, like retail's
+  // update_object. ?animquantum=0 turns it off for everyone; ?animquantum=all also quantises our own character (a test knob);
+  // ?animquantum=blend keeps the keyframe blend inside the 30 Hz pose (acDebug.setAnimQuantum / setAnimQuantumAll / setAnimQuantumBlend are the live A/B).
+  {
+    const aq = urlParams.get('animquantum');
+    if (aq === '0') setAnimQuantum(false);
+    else if (aq === 'all') setAnimQuantumAll(true);
+    else if (aq === 'blend') setAnimQuantumBlend(true);
+  }
   const bridgeUrl = runtimeConfig.bridgeUrl;
   // RELEASE.launcher-screen + .remove-test-defaults — the launcher (world
   // picker + login, launcher/LauncherScreen.ts) collects the world and
@@ -18473,8 +18482,12 @@ async function main() {
       setDoorwayClip: (on: boolean) => { surfaceCellClipEnabled = !!on; return surfaceCellClipEnabled; },
       /** Animation A/B: blend the pose between keyframes so a planted foot stays planted under the smoothed body (default on; `?noPoseBlend` starts it off). No argument reports the state. */
       setPoseBlend: (on?: boolean) => (on === undefined ? poseBlendEnabled() : setPoseBlend(on)),
-      /** Animation A/B (H8): recompose remote objects' parts at most once per 1/30 s (default off; `?animquantum=1` starts it on). No argument reports the state. */
+      /** Animation A/B (H8): pose every object but our own character (and what it wields) at most once per 1/30 s (default on; `?animquantum=0` starts it off). No argument reports the state. */
       setAnimQuantum: (on?: boolean) => (on === undefined ? animQuantumEnabled() : setAnimQuantum(on)),
+      /** Test knob: our own character and what it wields are quantised too (`?animquantum=all`). No argument reports the state. */
+      setAnimQuantumAll: (on?: boolean) => (on === undefined ? animQuantumAll() : setAnimQuantumAll(on)),
+      /** Keep the keyframe blend inside the 30 Hz pose (default off: whole keyframes, retail; `?animquantum=blend`). No argument reports the state. */
+      setAnimQuantumBlend: (on?: boolean) => (on === undefined ? animQuantumBlend() : setAnimQuantumBlend(on)),
       /** DreamWeave perf - A/B: the doorway-rectangle wall cull (default on); re-applied at once for a direct sceneManager.render(). */
       setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
@@ -24505,6 +24518,8 @@ async function main() {
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
       setVisible: setVisibleQuiet,
       // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
       // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).

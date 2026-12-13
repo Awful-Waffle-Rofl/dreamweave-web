@@ -126,6 +126,7 @@ export function poseBlendEnabled(): boolean {
 /** Operation counts for the blend (tests: work done per call, allocation-free steady state). */
 export const poseBlendStats = { computes: 0, partsBlended: 0 };
 
+const EMPTY_POSE: readonly Frame[] = [];
 const newFrame = (): Frame => ({ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
 
 /** Copy `n` frames of `src` into `dst` (growing it with preallocated Frames; no allocation once warm). */
@@ -475,6 +476,17 @@ export class AnimationPlayer {
     this.blendInto(keyframe.frames);
     this.outVersion = this.version;
     return this.out;
+  }
+
+  /**
+   * The whole keyframe `get_curr_animframe` returns (never blended), WITHOUT a copy: the animation's own frame array for the current whole frame (empty
+   * when nothing plays). Read-only and valid until the sequence next changes; the 30 Hz pose path (`AnimatedEntity.updateQuantised`) copies it into its
+   * held pose, so it allocates nothing per call. `getKeyframeTransforms` is the same pose as a fresh array.
+   */
+  keyframePose(): readonly Frame[] {
+    if (!this.animation || this.animation.numFrames === 0) return EMPTY_POSE;
+    const partFrame = this.animation.partFrames[this.currentFrameIndex];
+    return partFrame ? partFrame.frames : EMPTY_POSE;
   }
 
   /**
