@@ -82,7 +82,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     try {
       const out = await controller.start(indicator);
       // The budget's own cancel reads `cancelled`; say what it was.
-      if (expired && out.result === 'failed' && out.reason === 'cancelled') return { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was cancelled` };
+      if (expired && out.result === 'failed' && out.reason === 'cancelled') return { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was cancelled (${out.detail})` };
       return out;
     } finally {
       cancelTimer();

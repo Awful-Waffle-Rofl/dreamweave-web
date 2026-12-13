@@ -103,6 +103,30 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     expect(t.stops.length).toBeGreaterThan(0);
   });
 
+  it('a budget that cut off a walk says which step was running (the live bellows run reported only "budget" for 120 s with nothing to go on)', async () => {
+    const t = pageRig({ walk: 'hang' });
+    const p = t.travel(0, { timeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(6000);
+    const out = await p;
+    expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect(out.detail).toContain('step 1 of 1 walk still running');
+  });
+
+  it('a budget that cut off a trip waiting for the server to confirm a finished walk says so', async () => {
+    const t = pageRig({ walk: { result: 'ok', message: 'arrived' } });
+    const p = t.travel(0, { timeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(6000);
+    const out = await p;
+    expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect(out.detail).toMatch(/waiting \(confirm-arrival\)|step 1 of 1 walk ended ok: arrived/);
+  });
+
   it('a cancel that is not the budget keeps its own reason; the default budget is the planner\'s 120 s', async () => {
     expect(DEFAULT_AGENT_TRAVEL_MS).toBe(120_000);
     const t = pageRig({ walk: 'hang' });

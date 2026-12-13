@@ -141,6 +141,8 @@ export class TravelController {
   private total: number | null = null;
   private lastCurrent: number | null = null;
   private lastStep: TravelStepInfo | null = null;
+  /** Where the trip is right now, for a cancel's detail (a trip cut off by its caller's budget would otherwise say only that): the step, and what the host or the wait last said. */
+  private whereNow = '';
   private readonly limits: TravelLimits;
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
   private lastStartAt: number | null = null;
@@ -192,6 +194,7 @@ export class TravelController {
     this.total = null;
     this.lastCurrent = null;
     this.lastStep = null;
+    this.whereNow = 'before any step';
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
 
@@ -202,7 +205,8 @@ export class TravelController {
   }
 
   private fail(reason: TravelFailReason, detail: string): Finish {
-    return new Finish(this.outcome('failed', reason, detail, this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+    const said = reason === 'cancelled' && this.whereNow !== '' ? `${detail} (${this.whereNow})` : detail;
+    return new Finish(this.outcome('failed', reason, said, this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
   }
 
   private arrived(): Finish {
@@ -307,6 +311,7 @@ export class TravelController {
         case 'done': throw this.arrived();
         case 'failed': throw this.fail(action.reason, action.detail);
         case 'wait': {
+          this.whereNow = `waiting (${action.why}) after step ${this.lastStep ? this.lastStep.index + 1 : 0}${this.lastStep ? ` ${this.lastStep.kind}` : ''} of ${this.total ?? '?'}`;
           if (action.why === 'confirm-arrival' || action.why === 'confirm-jump') {
             planWaitSince = null;
             await this.waitChange(CONFIRM_POLL_MS);
@@ -329,6 +334,7 @@ export class TravelController {
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
           this.log(`step ${action.step + 1} ${action.kind}: ${res.result} (${res.message})`);
+          this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} ended ${res.result}: ${res.message.slice(0, 120)}`;
         }
       }
     }
@@ -338,6 +344,7 @@ export class TravelController {
   private async execute(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, key: string): Promise<HostResult | 'superseded' | 'cancelled'> {
     const { after } = this.deps;
     this.lastStep = { index: action.step, kind: action.kind, label: action.label };
+    this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} still running${action.kind === 'walk' && action.distanceM != null ? ` (${Math.round(action.distanceM)} m)` : ''}`;
     let trip: Inflight['trip'] = () => {};
     const stopped = new Promise<void>((resolve) => {
       trip = (why) => { if (!f.why) { f.why = why; resolve(); } };
