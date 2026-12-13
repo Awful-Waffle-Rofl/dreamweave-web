@@ -205,3 +205,44 @@ describe('formatting', () => {
     expect(md).toContain('Controls: ok');
   });
 });
+
+describe('landblock names and the sky gradient', () => {
+  const GRAD_MAIN = row({ pass: 'main', material: 'ShaderMaterial', rootName: '', name: '', chain: ['<Mesh>'], renderOrder: -100 });
+  const GRAD_PRE = row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '', name: '', chain: ['<Mesh>'], renderOrder: -100 });
+  it('files landblock roots as statics whatever the owner rules say, and keeps server roots out of them', () => {
+    for (const n of ['bldginst_#_lod2', 'sceneryinst_#', 'staticinst_#_lod1', 'blendmerge', 'roadmerge', 'terrainpool', 'setup_#', 'envcell_#', 'portal_punch']) {
+      expect(itemOfRow(row({ rootName: n, chain: [n] })).category, n).toBe('statics');
+    }
+    expect(itemOfRow(row({ rootName: 'server_#_Chest', guid: 5, chain: ['server_#_Chest'] })).category).toBe('server-objects');
+  });
+  it('the gradient dome is ONE item whether three drew it in the main scene (acgl2 off) or the sky pre-pass (acgl2 on)', () => {
+    expect(itemOfRow(GRAD_MAIN).key).toBe('sky-gradient');
+    expect(itemOfRow(GRAD_PRE).key).toBe('sky-gradient');
+  });
+  it('under threeoff the gradient is unexpected-absent while knobs.sky is off and drawn with the takeover knobs on', () => {
+    const a = scene({ residue: [GRAD_PRE] });
+    a['three'] = arm('three', [GRAD_MAIN, STATIC, OBJ(7)], inv([obj({ guid: 7, kind: 'creature' })]));
+    const r = buildSceneReport('s', 'high', a);
+    const g = r.verdicts['sky'].find((v) => v.key === 'sky-gradient')!;
+    expect(g.status).toBe('absent-unexpected');
+    expect(g.reason).toContain('knobs.sky');
+    // The takeover residue arm drew no gradient (acgl2 took it) and the knobs-on three-off arm has knobs.sky on: drawn.
+    expect(g.statusKnobs).toBe('drawn');
+  });
+  it('other sky items are drawn when acgl2 reports draws and three drops them with acgl2 on', () => {
+    const SKYOBJ = row({ rootName: 'sky_objects', chain: ['sky_objects'] });
+    const a = scene({ residue: [] });
+    a['three'] = arm('three', [SKYOBJ], inv([]));
+    const r = buildSceneReport('s', 'high', a);
+    expect(r.verdicts['sky'][0]).toMatchObject({ key: 'sky_objects', status: 'drawn' });
+  });
+  it('the notes carry the per-category three counts and flag a visible scene child that drew nothing', () => {
+    const a = scene();
+    a['three'].inventory!.scene = [{ name: 'quest-marker-warmup', type: 'Group', roots: 1, visibleRoots: 1, drawables: 2, visibleDrawables: 2, examples: [] }, { name: 'landblock_#', type: 'Group', roots: 1, visibleRoots: 1, drawables: 1, visibleDrawables: 1, examples: [] }];
+    const r = buildSceneReport('s', 'high', a);
+    const text = r.notes.join('\n');
+    expect(text).toContain('three draws by category');
+    expect(text).toContain('quest-marker-warmup x1');
+    expect(text).not.toContain('landblock_# x1');
+  });
+});

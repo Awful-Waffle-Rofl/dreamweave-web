@@ -244,6 +244,9 @@ export function rulingOf(item: Pick<Item, 'category' | 'sub' | 'key'>): Ruling |
   return null;
 }
 
+/** Roots of landblock content (the folded names ownerOf's owner rules do not all know: bldginst, setup, blendmerge, roadmerge, portal_punch, ...). */
+export const STATIC_ROOT_RE = /^(bldginst|sceneryinst|staticinst|envfurninst|blendmerge|roadmerge|terrainpool|portal_punch|envcell|physcoll|dungeon|setup_|landblock)/;
+
 /** The census category and sub-kind of a three draw row. Pure: the same rules for every arm. */
 export function itemOfRow(row: CensusRow): Omit<Item, 'count' | 'wcid' | 'setupId' | 'label'> & { label: string } {
   const owner = ownerOf(row);
@@ -255,13 +258,18 @@ export function itemOfRow(row: CensusRow): Omit<Item, 'count' | 'wcid' | 'setupI
     return { category: 'markers', sub: 'overlay marker', key: rootKey, label: rootKey };
   }
   if (row.pass === 'other:Mesh') return { category: 'other', sub: 'post-composite', key: 'post-composite', label: 'post chain full-screen draws (bloom, AO, grade, copy)' };
-  if (row.pass === 'other:Scene') return { category: 'sky', sub: 'sky pre-pass', key: 'sky-prepass', label: 'sky pre-pass scene (gradient dome and sky objects)' };
+  // The sky gradient dome: the one unnamed ShaderMaterial mesh at renderOrder -100. three draws it in the sky pre-pass scene while acgl2 is on and in the main scene
+  // while acgl2 is off, so it is one item whichever pass it ran in.
+  if (row.material === 'ShaderMaterial' && row.rootName === '' && row.renderOrder <= -100) return { category: 'sky', sub: 'sky gradient', key: 'sky-gradient', label: 'sky gradient dome (unnamed ShaderMaterial mesh, renderOrder -100)' };
+  if (row.pass === 'other:Scene') return { category: 'sky', sub: 'sky pre-pass', key: 'sky-prepass', label: 'sky pre-pass scene draw' };
   if (row.pass.startsWith('other:')) {
     const sc = row.pass.slice('other:'.length);
     const cat: Category = /wa|water|mirror/i.test(sc) ? 'water' : /shadow/i.test(sc) ? 'shadows' : 'other';
     const sub = /mirror/i.test(sc) ? 'water mirror render' : /sky|cube|capture/i.test(sc) ? 'sky capture render' : /haze/i.test(sc) ? 'haze probe render' : `hook render ${sc}`;
     return { category: cat, sub, key: `hook:${sc}`, label: `${sub} (${sc})` };
   }
+  // Landblock content three names by what it is: building, scenery and static instances, merged terrain and road meshes, cell groups, portal punches, setup groups.
+  if (owner !== 'server-object' && owner !== 'player' && owner !== 'wielded' && owner !== 'object-batch' && STATIC_ROOT_RE.test(row.rootName)) return { category: 'statics', sub: row.rootName.replace(/_lod\d$/, ''), key: rootKey, label: rootKey };
   switch (owner) {
     case 'server-object': case 'player': case 'wielded': case 'object-batch':
       return { category: 'server-objects', sub: owner, key: row.guid !== null ? `guid:${row.guid}` : owner, label: row.rootName };
@@ -317,16 +325,22 @@ export function objectItems(rows: readonly CensusRow[], frame: number, three: In
   return items;
 }
 
-/** What shows acgl2 draws this category in an arm (a coarse positive signal; a stat above zero, plus the knob where one gates the category). */
-export function acgl2Evidence(category: Category, arm: MissingArmData | undefined): { ok: boolean; why: string } {
+/**
+ * A coarse positive signal that acgl2 draws an item's category in an arm: acgl2's own stats above zero, plus the knob where one gates the item. The sky gradient
+ * needs `knobs.sky` (without it nothing draws the gradient under threeOff: there is no three pre-pass left to do it); the other sky items (the sky objects, the
+ * horizon ring) are acgl2's under threeOff whatever the knob. Not a pixel read: the pixel proof is `acgl2-ab-uncapped --frames`.
+ */
+export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: MissingArmData | undefined): { ok: boolean; why: string } {
   const inv = arm?.inventory?.acgl2 ?? null;
   const st = inv?.stats ?? arm?.census.stats ?? null;
   const knobs = (inv?.knobs ?? {}) as Record<string, unknown>;
   if (!arm || !st) return { ok: false, why: 'no acgl2 stats from this arm' };
   const draws = Number(st['draws'] ?? 0), parts = Number(st['partsDrawn'] ?? 0);
-  switch (category) {
+  switch (item.category) {
     case 'statics': case 'water': return draws > 0 && parts > 0 ? { ok: true, why: `acgl2 stats draws ${draws}, partsDrawn ${parts}` } : { ok: false, why: `acgl2 stats draws ${draws}, partsDrawn ${parts}` };
-    case 'sky': return knobs['sky'] === true && draws > 0 ? { ok: true, why: 'knobs.sky on and acgl2 draws' } : { ok: false, why: `knobs.sky is ${String(knobs['sky'])}: the sky takeover is off, so nothing draws the gradient` };
+    case 'sky':
+      if (item.key === 'sky-gradient') return knobs['sky'] === true && draws > 0 ? { ok: true, why: 'knobs.sky on and acgl2 draws' } : { ok: false, why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` };
+      return draws > 0 ? { ok: true, why: `acgl2 draws the sky objects under threeOff (draws ${draws})` } : { ok: false, why: 'acgl2 reports no draws' };
     case 'particles': return knobs['particles'] === true && draws > 0 ? { ok: true, why: 'knobs.particles on and acgl2 draws' } : { ok: false, why: `knobs.particles is ${String(knobs['particles'])}` };
     case 'shadows': return knobs['shadow'] === true && draws > 0 ? { ok: true, why: 'knobs.shadow on and acgl2 draws (a knob, not a pixel read)' } : { ok: false, why: `knobs.shadow is ${String(knobs['shadow'])}: acgl2 draws no shadow` };
     default: return { ok: false, why: 'no acgl2 counterpart is known for this category' };
@@ -399,7 +413,7 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     if (rule) return { status: 'absent-by-ruling', reason: `docs/acgl2-dropped-enhanced.md section ${rule.section}: ${rule.text}` };
     if (!off || !res) return { status: 'absent-unexpected', reason: 'a comparison arm is missing, so this cannot be shown drawn' };
     if (drawnKeys(res, frame).has(`${it.category}|${it.key}`)) return { status: 'absent-unexpected', reason: 'three keeps drawing it with acgl2 on: acgl2 declines it' };
-    const ev = acgl2Evidence(it.category, off);
+    const ev = acgl2Evidence(it, off);
     return ev.ok ? { status: 'drawn', reason: `three stops drawing it with acgl2 on; ${ev.why}` } : { status: 'absent-unexpected', reason: ev.why };
   };
 
@@ -419,6 +433,7 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   }
   if (!threeoff?.inventory) failures.push('threeoff: no inventory (the feed verdicts for server objects are unknown)');
   if (three && three.inventory && three.inventory.objectsTotal > three.inventory.objects.length) notes.push(`object list capped at ${three.inventory.objects.length} of ${three.inventory.objectsTotal}`);
+  notes.push(...sceneNotes(three, threeoff, frame));
   const fd = threeoff?.inventory?.feed;
   if (fd) notes.push(`three-off feed: tracked ${fd.tracked}, held ${fd.held}, drawn ${fd.drawn}, refused ${fd.refused}, copies ${fd.copies}, copiesRefused ${fd.copiesRefused}, faults ${fd.faults}; declined ${JSON.stringify(fd.declined)}`);
   return {
@@ -427,6 +442,30 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     controls: { ok: failures.length === 0, failures },
     notes,
   };
+}
+
+/** The side-by-side counts and the scene-graph walk, as note lines: what three drew by category vs what acgl2 reports, and visible three scene children that drew nothing. */
+export function sceneNotes(three: MissingArmData | undefined, off: MissingArmData | undefined, frame: number): string[] {
+  const out: string[] = [];
+  if (!three) return out;
+  const by = new Map<string, { draws: number; roots: Set<string> }>();
+  for (const r of three.census.rows ?? []) {
+    if (r.frame !== frame) continue;
+    const it = itemOfRow(r), e = by.get(it.category) ?? { draws: 0, roots: new Set<string>() };
+    e.draws++; e.roots.add(it.key); by.set(it.category, e);
+  }
+  out.push(`three draws by category (frame ${frame}): ${[...by].map(([c, e]) => `${c} ${e.draws} draws / ${e.roots.size} items`).join(', ') || 'none'}`);
+  const a = off?.inventory?.acgl2;
+  if (a) out.push(`acgl2 three-off report: stats ${JSON.stringify(a.stats)}; world ${JSON.stringify(a.worldStats)}`);
+  const drewRoot = new Set<string>();
+  let serverDrew = false;
+  for (const r of three.census.rows ?? []) { if (r.frame !== frame) continue; drewRoot.add(r.rootName); if (r.guid !== null) serverDrew = true; }
+  const idle = (three.inventory?.scene ?? []).filter((g) => g.visibleDrawables > 0 && !(g.name === 'server_*' ? serverDrew : drewRoot.has(g.name)));
+  if (idle.length) out.push(`three scene children with visible drawables but no draw this frame (culled, empty or warmup): ${idle.slice(0, 10).map((g) => `${g.name} x${g.roots} (${g.visibleDrawables} drawables)`).join('; ')}`);
+  const sp = three.inventory?.special ?? {};
+  const spk = Object.keys(sp);
+  if (spk.length) out.push(`special three nodes: ${spk.map((k) => `${k} ${sp[k].count} (${sp[k].visible} visible; e.g. ${sp[k].examples.slice(0, 3).join(' | ')})`).join('; ')}`);
+  return out;
 }
 
 export interface CategorySummary { category: Category; items: number; drawn: number; byRuling: number; unexpected: number; unexpectedKnobs: number; draws: number }
