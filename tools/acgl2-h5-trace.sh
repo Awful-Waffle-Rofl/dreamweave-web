@@ -5,7 +5,7 @@
 #     bash tools/acgl2-live-twin.sh bash tools/acgl2-h5-trace.sh <scenario> [<scenario> ...]
 #
 # Per scenario the order is three, acgl2, acgl2, three (ABBA, so a drift in the machine does not favour one arm). The acgl2 arm is `--param acgl2=1`
-# (the page must be a debug build: acgl2-live-twin.sh serves one). Extra perf-trace flags ride in H5_TRACE_ARGS (for example H5_TRACE_ARGS="--seconds 5").
+# H5_ORDER="three acgl2" shortens the order. (the page must be a debug build: acgl2-live-twin.sh serves one). Extra perf-trace flags ride in H5_TRACE_ARGS (for example H5_TRACE_ARGS="--seconds 5").
 # Writes runs-acgl2/h5-<scenario>-<arm>-<n>/ (trace.json.gz, trace-run.json, summary.json, summary.md). The last lines are one TRACE_EXIT= line per run.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
@@ -14,7 +14,7 @@ RUNS=runs-acgl2
 n=0
 for scn in "$@"; do
   i=0
-  for arm in three acgl2 acgl2 three; do
+  for arm in ${H5_ORDER:-three acgl2 acgl2 three}; do
     i=$((i + 1))
     label="h5-${scn}-${arm}-${i}"
     extra=()
