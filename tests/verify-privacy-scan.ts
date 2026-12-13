@@ -191,15 +191,14 @@ describe('the pre-push scan over a real repo', () => {
     const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: pushed }]);
     expect([r.code, r.err]).toEqual([0, '']);
   });
-  it('re-reads a leak an earlier overridden push already published, through the net diff (documented over-scan)', () => {
+  it('does not re-read a leak an earlier overridden push already published: the server has that commit', () => {
     branchWith('feat', { 'a.md': `${unixHome(USER_A)}\n` });
     const pushed = git(work, 'rev-parse', 'feat');
     git(work, 'push', '-q', '--no-verify', 'origin', 'feat');
     write(work, 'b.md', 'clean\n');
     commit(work, 'more');
     const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: pushed }]);
-    expect(r.code).toBe(1);
-    expect(r.err).toContain('a.md:1: [home path]');
+    expect([r.code, r.err]).toEqual([0, '']);
   });
   it('scans every commit, not only the net diff: a value added and then removed is still pushed', () => {
     git(work, 'checkout', '-q', '-b', 'feat');
@@ -922,6 +921,154 @@ describe('a NEW branch is measured against what any remote branch already has', 
     expect(l.code).toBe(1);
     expect(l.err).toContain('feat.md:1: [home path]');
     expect(l.err).not.toContain('old-leak.md');
+  });
+  describe('an EXISTING ref advanced to a merge of a published branch', () => {
+    /** acgl2 (existing, on the remote) and pick (a PR branch already on the remote, with an old leak that stays). */
+    function setup(extraCommits = 0) {
+      git(work, 'checkout', '-q', '-b', 'acgl2', 'main');
+      write(work, 'base.md', 'clean\n');
+      commit(work, 'acgl2 base');
+      for (let i = 0; i < extraCommits; i++) { write(work, `extra-${i}.md`, 'clean\n'); commit(work, `acgl2 extra ${i}`); }
+      publish('acgl2');
+      const oldTip = git(work, 'rev-parse', 'acgl2');
+      git(work, 'checkout', '-q', '-b', 'pick', 'main');
+      write(work, 'pick-leak.md', `${unixHome(USER_A)}\n`); // an old leak that is still in the file
+      write(work, 'pick-gone.md', `${lanIp(10, 9, 8, 7)}\n`);
+      commit(work, `pick 1 ssh ${mail('casey', 'corp.test')}`);
+      write(work, 'pick-gone.md', 'removed again\n'); // a leak a later commit removes: only the per-commit scan sees it
+      commit(work, 'pick 2');
+      publish('pick');
+      git(work, 'checkout', '-q', 'acgl2');
+      return oldTip;
+    }
+    const advance = (oldTip: string) => prePush(work, [{ ref: 'refs/heads/acgl2', sha: git(work, 'rev-parse', 'acgl2'), remoteSha: oldTip }]);
+    it('passes: the merge of a published branch with old leaks (even ones still in the tree) is not re-read', () => {
+      const oldTip = setup();
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge pick', 'pick');
+      const r = advance(oldTip);
+      expect([r.code, r.err]).toEqual([0, '']);
+    });
+    it('passes when the old-tip side of the merge is the long one: the net diff is judged against every server boundary, not only the nearest', () => {
+      const oldTip = setup(5); // the acgl2 side has more commits than the picked branch, so it is not the nearest boundary
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge pick', 'pick');
+      const r = advance(oldTip);
+      expect([r.code, r.err]).toEqual([0, '']);
+    });
+    it('blocks a new leak in a commit on top of that merge, and names only it', () => {
+      const oldTip = setup();
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge pick', 'pick');
+      write(work, 'new.md', `${unixHome('dana')}\n`);
+      commit(work, 'more work');
+      const r = advance(oldTip);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('new.md:1: [home path]');
+      expect(r.err).not.toContain('pick-leak.md');
+      expect(r.err).not.toContain('pick-gone.md');
+    });
+    it('blocks a new leak in the merge resolution itself', () => {
+      const oldTip = setup();
+      git(work, 'merge', '-q', '--no-commit', '--no-ff', 'pick');
+      write(work, 'res.md', `${unixHome('dana')}\n`);
+      git(work, 'add', '-A');
+      git(work, 'commit', '-q', '-m', 'merge pick');
+      const r = advance(oldTip);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('res.md:1: [home path]');
+      expect(r.err).not.toContain('pick-leak.md');
+    });
+    it('blocks a commit on the existing ref that no server branch has, even when the same text is public elsewhere', () => {
+      const oldTip = setup();
+      write(work, 'again.md', `${unixHome(USER_A)}\n`);
+      commit(work, 'fresh copy of an old leak');
+      const r = advance(oldTip);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('again.md:1: [home path]');
+    });
+    it('with ls-remote failing it reads the merged history again (the old behaviour, more not less)', () => {
+      const oldTip = setup();
+      git(work, 'merge', '-q', '--no-ff', '-m', 'merge pick', 'pick');
+      git(work, 'remote', 'add', 'dead', join(dir, 'no-such-remote.git'));
+      const input = `refs/heads/acgl2 ${git(work, 'rev-parse', 'acgl2')} refs/heads/acgl2 ${oldTip}\n`;
+      const r = spawnSync('node', [SCAN, '--pre-push', '--repo', work, '--remote', 'dead'], { input, encoding: 'utf8', env: envFor() });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('could not ask dead');
+      expect(r.stderr).toContain('pick-leak.md:1: [home path]');
+    });
+  });
+
+  describe('cost: the remote is asked only for a new ref, in one batch, with nothing on the command line', () => {
+    /** Many branches on the remote, so a per-tip git call or a tip list on the command line would show. */
+    function manyHeads(n: number) {
+      publishedSide();
+      const tip = git(work, 'rev-parse', 'main');
+      git(work, 'push', '-q', '--no-verify', 'origin', ...Array.from({ length: n }, (_, i) => `${tip}:refs/heads/bulk-${i}`));
+    }
+    function traced(branch: string, remoteSha?: string, extra: Record<string, string> = {}) {
+      const trace = join(dir, `trace-${branch}.log`);
+      const r = prePush(work, [{ ref: `refs/heads/${branch}`, sha: git(work, 'rev-parse', branch), remoteSha }], { GIT_TRACE: trace, ...extra });
+      return { r, trace: existsSync(trace) ? readFileSync(trace, 'utf8') : '' };
+    }
+    const count = (text: string, re: RegExp) => (text.match(re) || []).length;
+
+    it('R2: a new ref asks the remote once and checks the tips in one cat-file call, never one per tip', () => {
+      manyHeads(40);
+      git(work, 'checkout', '-q', '-b', 'feat', 'side');
+      write(work, 'feat.md', 'clean\n');
+      commit(work, 'feat work');
+      const { r, trace } = traced('feat');
+      expect([r.code, r.err]).toEqual([0, '']);
+      expect(count(trace, /built-in: git ls-remote /g)).toBe(1);
+      expect(count(trace, /built-in: git cat-file --batch-check/g)).toBe(1);
+      expect(count(trace, /built-in: git cat-file -e/g)).toBe(0);
+    });
+    it('R2: the remote is asked once per push, however many refs it has, and not at all for a delete-only push', () => {
+      publishedSide();
+      git(work, 'checkout', '-q', '-b', 'feat', 'main');
+      write(work, 'a.md', 'clean\n');
+      commit(work, 'feat 1');
+      git(work, 'checkout', '-q', '-b', 'feat2', 'main');
+      write(work, 'b.md', 'clean\n');
+      commit(work, 'feat2 work');
+      const trace = join(dir, 'trace-two.log');
+      const rows = [['feat', ZERO], ['feat2', ZERO]].map(([b, r]) => ({ ref: `refs/heads/${b}`, sha: git(work, 'rev-parse', b), remoteSha: r }));
+      expect(prePush(work, rows, { GIT_TRACE: trace }).code).toBe(0);
+      expect(count(readFileSync(trace, 'utf8'), /built-in: git ls-remote /g)).toBe(1);
+      const del = join(dir, 'trace-del.log');
+      expect(prePush(work, [{ ref: 'refs/heads/gone', sha: ZERO }], { GIT_TRACE: del }).code).toBe(0);
+      expect(existsSync(del) ? count(readFileSync(del, 'utf8'), /built-in: git ls-remote /g) : 0).toBe(0);
+    });
+    it('R1: no commit id of the remote reaches a rev-list or log command line (they go in on stdin), even with 300 branches', () => {
+      manyHeads(300);
+      git(work, 'checkout', '-q', '-b', 'feat', 'side');
+      write(work, 'feat.md', `${unixHome('dana')}\n`);
+      commit(work, 'feat work');
+      const { r, trace } = traced('feat');
+      expect(r.code).toBe(1); // the scan still works with that many tips, and still finds the new leak
+      expect(r.err).toContain('feat.md:1: [home path]');
+      expect(r.err).not.toContain('old-leak.md');
+      const lines = trace.split('\n').filter((l) => /built-in: git (rev-list|log) /.test(l) && !l.includes('--count'));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const l of lines) {
+        expect([l.includes('--stdin'), /[0-9a-f]{40}/.test(l)]).toEqual([true, false]);
+      }
+    });
+    it('R3: when the remote cannot be asked, one line says so and the fallback reads more; not printed when it can', () => {
+      publishedSide();
+      git(work, 'checkout', '-q', '-b', 'feat', 'side');
+      write(work, 'feat.md', 'clean\n');
+      commit(work, 'feat work');
+      git(work, 'checkout', '-q', '-b', 'feat2', 'side');
+      write(work, 'feat2.md', 'clean\n');
+      commit(work, 'feat2 work');
+      git(work, 'remote', 'add', 'dead', join(dir, 'no-such-remote.git'));
+      const rows = ['feat', 'feat2'].map((b) => `refs/heads/${b} ${git(work, 'rev-parse', b)} refs/heads/${b} ${ZERO}\n`).join('');
+      const dead = spawnSync('node', [SCAN, '--pre-push', '--repo', work, '--remote', 'dead'], { input: rows, encoding: 'utf8', env: envFor() });
+      expect(dead.status).toBe(1);
+      expect(dead.stderr.match(/could not ask dead which branches it has/g)).toHaveLength(1); // two new refs, one line
+      expect(dead.stderr).toContain('old-leak.md:1: [home path]');
+      const ok = spawnSync('node', [SCAN, '--pre-push', '--repo', work, '--remote', 'origin'], { input: rows, encoding: 'utf8', env: envFor() });
+      expect(ok.stderr).not.toContain('could not ask');
+    });
   });
   it('--remote names the remote whose branches count; a URL there falls back to the upstream remote', () => {
     publishedSide();
