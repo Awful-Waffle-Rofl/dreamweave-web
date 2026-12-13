@@ -47,7 +47,7 @@ export interface ExecPipeline {
   /** The gl_DrawID variant of `program`, used when multidraw is on and the extension exists. */
   programMulti?: LinkedProgram;
   /** null = blending off. */
-  blend: { src: number; dst: number } | null;
+  blend: { src: number; dst: number; srcA?: number; dstA?: number } | null;
   depthTest: boolean;
   depthWrite: boolean;
   /** gl.depthFunc for the pipeline (set explicitly every time apply runs; retail's SetSurface uses LESS, see Pipelines.ts). */
@@ -121,7 +121,7 @@ export class Executor {
     c.useProgram(prog.handle);
     if (pl.blend) {
       c.setBlend(true);
-      c.blendFuncSeparate(pl.blend.src, pl.blend.dst, pl.blend.src, pl.blend.dst);
+      c.blendFuncSeparate(pl.blend.src, pl.blend.dst, pl.blend.srcA ?? pl.blend.src, pl.blend.dstA ?? pl.blend.dst); // the alpha channel follows the colour's factors unless the pipeline says otherwise (a viewport's image target does)
       c.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
     } else c.setBlend(false);
     c.setDepthTest(pl.depthTest);

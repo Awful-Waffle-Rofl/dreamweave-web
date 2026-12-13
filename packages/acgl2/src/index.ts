@@ -23,6 +23,7 @@ import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
+import type { SurfaceRemap } from './world/DynamicParts.js';
 import { ServerObjects } from './world/ServerObjects.js';
 import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
 import { PortalTunnel } from './world/PortalTunnel.js';
@@ -54,6 +55,7 @@ export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './wor
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export * from './world/Viewports.js';
+export { ViewportOffscreen } from './world/ViewportOffscreen.js';
 export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
@@ -61,7 +63,7 @@ export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
-export { AppearanceLib, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
+export { AppearanceLib, type RemapSink, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
@@ -406,6 +408,16 @@ export class Acgl2 {
     };
   }
 
+  /**
+   * The appearance layer's remap sink (A4.8c): a viewport object's surface remap goes to the VIEWPORT that holds the handle (its fill reads its own band's remap),
+   * any other handle to the world band. A field, not a method: `AppearanceLib` keeps the function and calls it with no receiver.
+   */
+  private readonly routeRemap = (h: number, remap: SurfaceRemap | null): boolean => {
+    const vp = this.viewports?.ownerOf(h) ?? null;
+    if (vp !== null) return vp.setRemap(h, remap);
+    return this.world?.dyn?.setRemap(h, remap) ?? false;
+  };
+
   /** The particle layer of the viewport that holds the object `h`, or null for a world object (`Particles.start` routes a viewport object's emitter there; A4.8b). */
   scopeFor(h: number): Particles | null {
     const vp = this.viewports?.ownerOf(h) ?? null;
@@ -497,7 +509,7 @@ export class Acgl2 {
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
-    if (this.world.dyn) mutable.appearance = new AppearanceLib(this.world.dyn, lib);
+    if (this.world.dyn) mutable.appearance = new AppearanceLib(this.world.dyn, lib, this.routeRemap);
     const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64, filterSpace: this.filterSpace });
     const alpha = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
     terr.setAnisotropy(this.wantAniso); alpha.setAnisotropy(this.wantAniso); terr.setMipFilter(this.wantMip); alpha.setMipFilter(this.wantMip);

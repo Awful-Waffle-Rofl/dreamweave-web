@@ -73,6 +73,8 @@ export interface FakeGlOptions {
   readPixelsBytes?: number[];
   /** checkFramebufferStatus result is incomplete. */
   incompleteFramebuffer?: boolean;
+  /** isContextLost() answer (default false). */
+  contextLost?: boolean;
   /** Throw from the Nth texelFetch-style draw: used to test that a self-check exception is caught. */
   throwOnDrawArrays?: boolean;
   /** Check every draw (bound element buffer in the current VAO, aligned in-range offset, current program). Default true. */
@@ -277,12 +279,15 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     createShader: () => make('shader'),
     createProgram: () => make('program'),
     createFramebuffer: () => make('framebuffer'),
+    createRenderbuffer: () => make('renderbuffer'),
+    isContextLost: () => !!opts.contextLost,
     createVertexArray: () => make('vao'),
     deleteBuffer: (b) => { remove('buffer', b); buffers.delete(b as FakeObject); },
     deleteTexture: (t) => remove('texture', t),
     deleteShader: (s) => remove('shader', s),
     deleteProgram: (p) => remove('program', p),
     deleteFramebuffer: (f) => remove('framebuffer', f),
+    deleteRenderbuffer: (r) => remove('renderbuffer', r),
     deleteVertexArray: (v) => remove('vao', v),
     bindBuffer: (target, buf) => {
       const b = buf as FakeObject | null;
@@ -362,6 +367,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     checkFramebufferStatus: () => (opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
     readPixels: (...a) => {
       const out = a[6] as Uint8Array;
+      // WebGL2: an UNSIGNED_BYTE read needs a Uint8Array (a Uint8ClampedArray is INVALID_OPERATION on a real driver; the caller wraps its memory)
+      if (a[5] === REAL.UNSIGNED_BYTE && !(out instanceof Uint8Array)) throw new Error('fakeGl: readPixels(UNSIGNED_BYTE) needs a Uint8Array');
       out.set(opts.readPixelsBytes ?? [255, 255, 255, 255]);
     },
     drawArrays: () => { if (opts.throwOnDrawArrays) throw new Error('fakeGl: drawArrays threw'); },

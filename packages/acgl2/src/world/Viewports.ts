@@ -62,6 +62,9 @@ import type { ModelLib, ObjectRec } from './ModelLib.js';
 import type { World } from './World.js';
 import type { Particles } from '../particles/Particles.js';
 import { mul4 } from './Math4.js';
+import { ViewportOffscreen, imageBlend, type OffscreenView, type ViewportTarget } from './ViewportOffscreen.js';
+
+export type { OffscreenView, ViewportTarget } from './ViewportOffscreen.js';
 
 /** CreatureMode::CreatureMode @ 00454390: `m_fFOVRadians`, the VERTICAL field of view of a viewport that does not use the smartbox's. */
 export const CREATURE_MODE_FOV_RADIANS = 0.7853982;
@@ -339,9 +342,6 @@ export interface ViewportInit {
   far?: number;
 }
 
-/** Where a viewport draws: the host's framebuffer (null = the canvas). The rect is in its pixels. */
-export interface ViewportTarget { framebuffer: WebGLFramebuffer | null }
-
 export interface ViewportDrawStats { records: number; alphaRecords: number; objects: number; parts: number }
 
 /** Instances the staging buffer of a viewport's particle layer holds (36 B each): a creature view is a few emitters, so a fraction of the world's 16384. */
@@ -385,6 +385,16 @@ export class Viewport {
   private readonly execCtx: ExecContext;
   private noCullPipelines: ExecPipeline[] | null = null;
   private noCullBase: readonly ExecPipeline[] | null = null;
+  /** The table of an image target (`ViewportTarget.image`: coverage alpha, see `imagePipelinesFor`), with or without culling, and what it was made from. */
+  private imageTable: ExecPipeline[] | null = null;
+  private imageBase: readonly ExecPipeline[] | null = null;
+  private imageCull = false;
+  /** Whether the render in progress draws into an image target (`ViewportTarget.image`): read by `pipelines()`, which the particle layer calls too. */
+  private imageMode = false;
+  /** The pixel size of the target the render in progress draws into (the rect, or the whole image target); `prepareFrame` takes the aspect from them. */
+  private renderW = 1;
+  private renderH = 1;
+  private off: ViewportOffscreen | null = null;
 
   // draw lists
   private opRec = new Int32Array(REC_INTS * 256);
@@ -477,8 +487,22 @@ export class Viewport {
     this.layer = null; this.layerOwner = null;
   }
 
+  /**
+   * An offscreen target of `width` x `height` pixels for this viewport (A4.8c.1; see `ViewportOffscreen`): `vp.render(off.target)` draws the whole target, `off.read(into)`
+   * copies it top row first into a buffer the caller owns, display-encoded RGBA with coverage alpha, ready for `ImageData`. The same object comes back for the same size
+   * (the framebuffer and renderbuffers are kept and allocate nothing per frame); another size gives the old objects back, and a target obtained earlier then throws
+   * instead of drawing into the canvas.
+   */
+  offscreen(width: number, height: number): OffscreenView {
+    if (this.disposed) throw new Error('acgl2: viewport disposed');
+    const o = this.off;
+    if (o !== null && o.width === width && o.height === height) return o;
+    o?.dispose(); this.off = null;
+    return this.off = new ViewportOffscreen(this.host.gl, this.host.cache, width, height);
+  }
+
   /** The context was lost and restored: the uniform objects are gone. */
-  contextLost(): void { this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; }
+  contextLost(): void { this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.off?.contextLost(); }
 
   /** Remove every object (and the items they hold) and free the uniform objects. */
   dispose(): void {
@@ -486,14 +510,15 @@ export class Viewport {
     this.dropLayer();
     for (let x = 0; x < this.band.top; x++) { const h = this.band.handleOf(x); if (h >= 0) this.objects.remove(h); }
     this.disposed = true;
+    this.off?.dispose(); this.off = null;
     this.ubos?.dispose(); this.ubos = null;
   }
 
   // ------------------------------------------------------------------------------------------------------------- frame
   /** Write the Frame inputs of this viewport (camera matrices, light and ambient) into `lastFrame`; `render` calls it. */
-  private prepareFrame(timeSec: number): void {
-    const r = this.rect, f = this.lastFrame;
-    const aspect = r.width / r.height;
+  private prepareFrame(timeSec: number, image: boolean): void {
+    const f = this.lastFrame;
+    const aspect = this.renderW / this.renderH;
     const lens = resolveLensInto(this.resolved, this.lens, aspect);
     f.fovDeg = lens.fovDeg; f.near = lens.near; f.aspect = aspect;
     const pose = creatureCameraPoseInto(this.pose, this.cameraPos, this.rollDeg);
@@ -504,16 +529,36 @@ export class Viewport {
     if (this.lightOn) toLightInto(f.sunDir, this.lightDirection); else { f.sunDir[0] = 0; f.sunDir[1] = 1; f.sunDir[2] = 0; }
     f.sunColor[0] = li; f.sunColor[1] = li; f.sunColor[2] = li;
     f.ambient[0] = this.ambient; f.ambient[1] = this.ambient; f.ambient[2] = this.ambient;
-    this.frameIn.outputSrgb = this.outputSrgb;
+    this.frameIn.outputSrgb = image ? true : this.outputSrgb; // an image target holds display-encoded bytes whatever the viewport says
     this.frameIn.time = timeSec;
     this.frameIn.mipBias = this.mipBias ?? this.host.world.frameMipBias;
   }
 
   private pipelines(): readonly ExecPipeline[] | null {
     const base = this.host.standardPipelines();
-    if (!base || !this.cullNone) return base;
+    if (!base) return base;
+    if (this.imageMode) return this.imagePipelinesFor(base);
+    if (!this.cullNone) return base;
     if (this.noCullPipelines === null || this.noCullBase !== base) { this.noCullPipelines = base.map((p) => ({ ...p, cullBack: false })); this.noCullBase = base; }
     return this.noCullPipelines;
+  }
+
+  /**
+   * The table for an image target: an image keeps COVERAGE in alpha, so a source-alpha blend gets separate alpha factors (`a + (1 - a) * dst.a`; the colour's own
+   * factors would give `a * a`). Kept apart from the canvas path's table on purpose: folding both into one cache cost that path 40 B a frame
+   * (tests/verify-acgl2-viewport-alloc.ts; the mechanism was not traced).
+   */
+  private imagePipelinesFor(base: readonly ExecPipeline[]): readonly ExecPipeline[] {
+    if (this.imageTable === null || this.imageBase !== base || this.imageCull !== this.cullNone) {
+      const gl = this.host.gl, cullNone = this.cullNone;
+      this.imageTable = base.map((p) => {
+        let q = cullNone ? { ...p, cullBack: false } : p;
+        if (q.blend !== null) q = { ...q, blend: imageBlend(gl, q.blend) };
+        return q;
+      });
+      this.imageBase = base; this.imageCull = this.cullNone;
+    }
+    return this.imageTable;
   }
 
   /**
@@ -524,13 +569,19 @@ export class Viewport {
   render(target: ViewportTarget, timeSec = 0): ViewportDrawStats {
     if (this.disposed) throw new Error('acgl2: viewport disposed');
     const h = this.host, cache = h.cache, gl = h.gl;
+    const fb = target.framebuffer; // first: an image target rebuilds its GL objects here after a lost context, which resets the cache's shadow
+    const image = target.image === true;
+    this.imageMode = image;
     const pl = this.pipelines();
     if (!pl) throw new Error('acgl2: unusable (unhealthy GL core)');
     if (this.ubos === null) this.ubos = new FrameUbos(gl, cache, 1);
-    this.prepareFrame(timeSec);
+    const r = this.rect;
+    const rx = image ? 0 : r.x, ry = image ? 0 : r.y, rw = image ? target.width! : r.width, rh = image ? target.height! : r.height;
+    this.renderW = rw; this.renderH = rh;
+    this.prepareFrame(timeSec, image);
     this.fill();
     // Bring the shared GPU data up to date (the same set the world's passes flush).
-    cache.bindDrawFramebuffer(target.framebuffer);
+    cache.bindDrawFramebuffer(fb);
     h.arena.upload(cache);
     h.textures.flush();
     h.parts.flush();
@@ -542,16 +593,7 @@ export class Viewport {
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
     this.ubos.bind();
     h.lights?.bind();
-    const r = this.rect;
-    cache.viewport(r.x, r.y, r.width, r.height);
-    cache.setScissorTest(true);
-    cache.scissorBox(r.x, r.y, r.width, r.height);
-    cache.depthMask(true);
-    cache.colorMask(true, true, true, true);
-    let mask = gl.DEPTH_BUFFER_BIT;
-    if (this.clearColor) { gl.clearColor(this.clearColor[0], this.clearColor[1], this.clearColor[2], this.clearColor[3]); mask |= gl.COLOR_BUFFER_BIT; }
-    gl.clear(mask);
-    cache.note(this.clearColor ? 2 : 1);
+    this.clearTarget(rx, ry, rw, rh, image);
     const ctx = this.execCtx;
     ctx.vao = h.vao; ctx.pipelines = pl;
     // The particle layer (A4.8b), laid out for THIS camera. Its Frame block is the one just bound, so its draws read the viewport's view, not the world's.
@@ -568,6 +610,22 @@ export class Viewport {
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;
     return this.drawn;
+  }
+
+  /** The viewport, the scissor and the clear of one render (the target's pixels): the rect's, or the whole image target. */
+  private clearTarget(rx: number, ry: number, rw: number, rh: number, image: boolean): void {
+    const h = this.host, cache = h.cache, gl = h.gl;
+    cache.viewport(rx, ry, rw, rh);
+    cache.setScissorTest(true);
+    cache.scissorBox(rx, ry, rw, rh);
+    cache.depthMask(true);
+    cache.colorMask(true, true, true, true);
+    let mask = gl.DEPTH_BUFFER_BIT;
+    const cc = this.clearColor;
+    if (cc) { gl.clearColor(cc[0], cc[1], cc[2], cc[3]); mask |= gl.COLOR_BUFFER_BIT; }
+    else if (image) { gl.clearColor(0, 0, 0, 0); mask |= gl.COLOR_BUFFER_BIT; } // an image target starts transparent: what nothing covers reads alpha 0
+    gl.clear(mask);
+    cache.note(mask === gl.DEPTH_BUFFER_BIT ? 1 : 2);
   }
 
   /**
@@ -636,7 +694,7 @@ export class Viewport {
           // a faded part (world/PartFade.ts, as ListFill): its opaque rows move to the alpha list, its clip rows keep their clip rank; both draw with the alpha state
           const p = faded ? fadedPipeline(p0) : p0;
           let bk = batches.bucket[b], sl = batches.slot[b];
-          if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } }
+          if (rm !== null) { const j = rm.findAt(sl, k); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } }
           if (p0 === PIPE_MESH_CLIP || (p0 === PIPE_MESH_OPAQUE && !faded)) {
             if (mesh.ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
             else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
