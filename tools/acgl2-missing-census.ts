@@ -39,7 +39,7 @@ async function main(): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
   const base = deps.loadScenario(scenarioName);
-  const scenario = wantPreset ? scenarioAtPreset(base, wantPreset) : base;
+  const scenario = wantPreset === 'high' || wantPreset === 'classic' ? scenarioAtPreset(base, wantPreset) : base;
   return deps.runLive(async () => {
     let session: Awaited<ReturnType<typeof deps.openSession>> | null = null;
     try {
