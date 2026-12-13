@@ -4,7 +4,9 @@
  *   default2 - the same again (the noise control),
  *   forced   - the four sky knobs (`sky`, `skyClouds`, `skyDetail`, `skyVeil`) set true (the run this task replaced: the takeover forced on),
  *   off      - the four set false (three draws the gradient, the pre-pass and the Enhanced layers),
- * then compares default against forced (expect 0 differing pixels), against default2 (the noise floor) and against off (what the takeover changes). Output:
+ * then compares default against forced (expect 0 differing pixels), against default2 (the noise floor) and against off (what the takeover changes). A whole frame is NOT repeatable
+ * here (the player and the world animate on the game's own tick, not on the pinned clock), so the same four shots are taken again with `knobs.stopAfter = 'sky'` (the frame is the clear
+ * and the sky only: nothing animates in it), and THOSE are the verdict (`sky*` keys); the whole-frame numbers are reported as context beside their own noise floor. Output:
  * `<runs-dir>/<label>/sky-default.json` and `shot-<name>.png`. Exit 0, 3 when the page has no acgl2 contract.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-sky-default-probe.ts --scenario eastham-square-classic --label skydef-classic [--param acgl2threeoff=1]
@@ -114,6 +116,19 @@ export async function main(argv: string[]): Promise<number> {
       await page.evaluate(SET_SKY_JS(false));
       await shot('off');
       await page.evaluate(`(() => { const k = window.__ac.acgl2.knobs, v = ${JSON.stringify(keep)}; k.sky = v[0]; k.skyClouds = v[1]; k.skyDetail = v[2]; k.skyVeil = v[3]; })()`);
+      // the sky-only frames: acgl2 stops after its sky pass, so what is read is three's pre-pass (or the bare clear) plus acgl2's gradient and sky objects
+      await page.evaluate(`window.__ac.acgl2.knobs.stopAfter = 'sky'`);
+      await shot('skydefault');
+      await shot('skydefault2');
+      await page.evaluate(SET_SKY_JS(true));
+      await shot('skyforced');
+      await page.evaluate(SET_SKY_JS(false));
+      await shot('skyoff');
+      await page.evaluate(`(() => { const k = window.__ac.acgl2.knobs, v = ${JSON.stringify(keep)}; k.sky = v[0]; k.skyClouds = v[1]; k.skyDetail = v[2]; k.skyVeil = v[3]; k.stopAfter = 'none'; })()`);
+      out.skyDefaultVsForced = await page.evaluate(compareJs('skydefault', 'skyforced'));
+      out.skyDefaultVsDefault2 = await page.evaluate(compareJs('skydefault', 'skydefault2')); // the noise floor of a sky-only frame
+      out.skyDefaultVsOff = await page.evaluate(compareJs('skydefault', 'skyoff'));
+      out.skyForcedVsOff = await page.evaluate(compareJs('skyforced', 'skyoff'));
       out.defaultVsForced = await page.evaluate(compareJs('default', 'forced'));
       out.defaultVsDefault2 = await page.evaluate(compareJs('default', 'default2')); // the noise floor
       out.defaultVsOff = await page.evaluate(compareJs('default', 'off'));
