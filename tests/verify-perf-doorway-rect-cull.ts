@@ -10,7 +10,7 @@
  * triangle of a culled wall covers one.
  */
 import { existsSync } from 'node:fs';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
   DOORWAY_CULL_MARGIN_NDC, DOORWAY_FLOOD_OFF, DOORWAY_OCCLUSION_OFF, DOORWAY_PLANES_OFF, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, markWallDrawn, runDoorwayRectCull, wallDrawnOnce, punchWorldTriangles, wallMeshClipped, writesStencil,
@@ -20,6 +20,7 @@ import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/rendere
 import { furnitureClipped } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createStubRenderer } from './_harness/stubGl.js';
+import { threeOffGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 
 /**
  * A frame's stencil history as GL receives it: every clear that touches the stencil (with its clear value) and every
@@ -419,6 +420,19 @@ const VIEW_W = 1568, VIEW_H = 775; // CENSUS_VIEWPORT
 const PARK = { x: 32532, z: 34567 };
 
 /** Clip-space vertices of a world triangle, cut at w >= 1e-5, as screen-pixel points (x right, y up). */
+describe('doorway-rectangle wall cull: acgl2 threeOff (three draws no wall, so the first-draw rule must not hold the cull off)', () => {
+  afterEach(() => { threeOffGate.active = null; });
+  it('wallDrawnOnce answers true for a mesh three never drew while the gate is on, and the old answer (false until drawn) once it is off', () => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    threeOffGate.active = () => true;
+    expect(wallDrawnOnce(mesh)).toBe(true);
+    threeOffGate.active = () => false;
+    expect(wallDrawnOnce(mesh)).toBe(false); // the control: the rule itself is intact (this call hooks the mesh for its first draw)
+    threeOffGate.active = null;
+    expect(wallDrawnOnce(mesh)).toBe(false);
+  });
+});
+
 describe('doorway-rectangle wall cull: the stencil every later draw tests is unchanged', () => {
   /** A frame: the punch, one wall inside the doorway, one wall outside it, and a terrain overlay testing NotEqual. */
   function frame(wallWritesStencil: boolean) {

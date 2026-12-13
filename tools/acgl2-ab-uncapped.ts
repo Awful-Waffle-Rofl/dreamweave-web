@@ -137,6 +137,18 @@ async function main(): Promise<number> {
           console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'})`, verdict: cv.verdict }])}`);
           verdictExit = Math.max(verdictExit, cv.exitCode);
         }
+        // Every other arm against three.js too (other - three, paired per rep): the number an arm that replaces three's work is judged by.
+        for (const other of arms.filter((x) => x !== 'acgl2' && x !== 'three')) {
+          if (!arms.includes('three')) continue;
+          const d = pairedDelta(records, 'three', other, 'cpu'), t = pairedDelta(records, 'three', other, 'total');
+          console.log(`${live ? 'live' : 'frozen'}: ${other} - three paired CPU ${d.mean >= 0 ? '+' : ''}${d.mean.toFixed(3)} ms (sd ${d.sd.toFixed(3)}, ${other} faster in ${d.bFaster}/${d.reps}); CPU+sync ${t.mean >= 0 ? '+' : ''}${t.mean.toFixed(3)} ms (sd ${t.sd.toFixed(3)}, ${other} faster in ${t.bFaster}/${t.reps})`);
+          if (verdict && other === 'acgl2-threeoff') {
+            // The threeoff arm under the verdict rule: its chunks stand in for the acgl2 arm, against three.
+            const stand = records.filter((r) => r.arm === 'three' || r.arm === 'acgl2-threeoff').map((r) => (r.arm === 'acgl2-threeoff' ? { ...r, arm: 'acgl2' } : r));
+            const cv2 = cellVerdict(stand, { gpu: verdictGpu, gpuToleranceMs });
+            console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'}) acgl2-threeoff vs three`, verdict: cv2.verdict }])}`);
+          }
+        }
         for (const other of arms.filter((x) => x !== 'acgl2' && x !== 'three')) {
           if (arms.includes('acgl2')) {
             const d = pairedDelta(records, 'acgl2', other, 'cpu'), t = pairedDelta(records, 'acgl2', other, 'total');

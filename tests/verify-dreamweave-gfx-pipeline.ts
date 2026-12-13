@@ -489,6 +489,13 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
   });
 
+  it('the real feature set flags exactly the hooks whose work is a three render (the sun shadow pass, the water mirror and sky capture) and no data hook', () => {
+    const h = host();
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic'), setShaderExtension: vi.fn() });
+    expect(inst.pipeline.threeRenderingHookIds).toEqual(['shadows', 'water']);
+    expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze', 'water']));
+  });
+
   it('SceneManager.render skips the object batch pre-draw walk under the gate and runs it otherwise', () => {
     const sm = new SceneManager();
     const calls: string[] = [];

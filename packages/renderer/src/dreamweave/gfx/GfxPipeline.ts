@@ -310,6 +310,9 @@ export class GfxPipeline {
   /** The registered frame hooks in run order (tests, debug). */
   get frameHookIds(): string[] { return this.hooks.map((h) => h.id); }
 
+  /** The hooks flagged `rendersWithThree` (skipped in a threeOff frame), in run order (tests, debug). */
+  get threeRenderingHookIds(): string[] { return this.hooks.filter((h) => h.rendersWithThree === true).map((h) => h.id); }
+
   /**
    * Register a composite stage. Throws on a bad or duplicate id, or a uniform name that does not start
    * with `dw` or is already taken. The composite recompiles once, on the next frame. Returns its removal.
