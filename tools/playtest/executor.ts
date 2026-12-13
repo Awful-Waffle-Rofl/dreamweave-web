@@ -271,6 +271,8 @@ class Attempt implements AttemptApi {
   private readonly walkTries: number;
   /** The post assertion of the step whose actions are running (null outside a step, or when the step has none): `reach` asks it after a failed act. */
   private stepPost: string[] | null = null;
+  /** Set by `reach` when a failed act was credited by the shard (the agent's error text); `runAgent` reads and clears it to word the note and flag the step. */
+  private actErrorOverridden: string | null = null;
   private current: StepRecord | null = null;
   private inSetup = false;
   /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
@@ -400,16 +402,36 @@ class Attempt implements AttemptApi {
     this.note(rec, `${describeAction(a)} => ${describeResult(r)}`);
   }
 
-  /** Does the running step's post assertion hold now? A lost reply or a refusal reads as no. */
-  private async stepAlreadyDone(label: string): Promise<boolean> {
-    if (this.stepPost === null) return false;
+  /**
+   * The running step's post assertion, read once: true PASS, false FAIL, null no reading (no post assertion, a lost reply, an ERR or PEND answer). The guide deadline and a lost
+   * server still throw (they are not "no"); only an env reply failure reads as no.
+   */
+  private async readStepPost(label: string): Promise<boolean | null> {
+    if (this.stepPost === null) return null;
     try {
       const r = await this.shardCall(label, 'assert', this.stepPost);
-      return r.status === 'PASS';
+      return r.status === 'PASS' ? true : r.status === 'FAIL' ? false : null;
     } catch (e) {
       if (e instanceof AbortBatch) throw e;
-      return false;
+      if (e instanceof GuideFailure && e.classification === 'env') return null;
+      throw e;
     }
+  }
+
+  /** The post assertion after a failed act: read, and read once more a second later (a stamp can land a tick after `use` returns), within the guide deadline. */
+  private async stepDoneAfterFailedAct(label: string): Promise<boolean> {
+    for (let k = 0; k < 2; k++) {
+      this.checkDeadline(label);
+      if ((await this.readStepPost(label)) === true) return true;
+      if (k === 0) await this.sleep(1000);
+    }
+    return false;
+  }
+
+  /** A failed act the shard credits: remember the agent's error for `runAgent` (note and step flag) and return the text the action reports. */
+  private creditedByShard(what: string, agentError: string): string {
+    this.actErrorOverridden = agentError.slice(0, 300);
+    return `${what}: the agent reported a failure, the shard confirms the step is done`;
   }
 
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
@@ -418,10 +440,21 @@ class Attempt implements AttemptApi {
     let last = '';
     // The first failed act: a later try often fails for a different reason (the first act's side effect, say a teleport, moved the player), so `last` alone hides the cause.
     let firstActFailure = '';
+    // Was the step's post assertion already true before this reach's first act? Read once, just before that act. Only a step that was NOT done then can be credited to
+    // this act afterwards: a latched step (done before any act of its own) or a step an earlier action of the same step finished would otherwise hide a real failure.
+    let doneBefore: boolean | null = null;
+    let read = false;
     for (let i = 0; i < this.walkTries; i++) {
       this.checkDeadline(label);
       const w = await this.agentCall(() => this.ports.agent.walkTo(name));
-      if (!w.ok) { failedWalks++; last = `walk_to ${name}: ${w.text}`; await this.sleep(2000); continue; }
+      if (!w.ok) {
+        failedWalks++; last = `walk_to ${name}: ${w.text}`;
+        // The act that failed earlier may have teleported us somewhere no walk starts from: the shard's word still counts.
+        if (firstActFailure !== '' && doneBefore === false && await this.stepDoneAfterFailedAct(label)) return this.creditedByShard(what, firstActFailure);
+        await this.sleep(2000);
+        continue;
+      }
+      if (!read) { doneBefore = await this.readStepPost(label); read = true; }
       const r = await this.agentCall(act);
       if (r.ok) return r.text.slice(0, 160);
       last = `${what}: ${r.text}`;
@@ -429,7 +462,7 @@ class Attempt implements AttemptApi {
       // An act that failed in the agent's eyes can still have worked: a door that fires a teleport moves the player while `use` is still walking into it, and
       // `use` then reports "couldn't reach" from inside the dungeon. The shard is the judge (the step's own post assertion), so ask it before trying again
       // from a place the walk can no longer start from (Unbidden Door of Shoushi failed its first attempt in 5 of 5 chain rounds, 2026-12-12).
-      if (await this.stepAlreadyDone(label)) return `${what}: the agent reported a failure (${r.text.slice(0, 100)}) but the shard says the step is done`;
+      if (doneBefore === false && await this.stepDoneAfterFailedAct(label)) return this.creditedByShard(what, `${what} (try ${i + 1}): ${r.text}`);
       await this.sleep(2000);
     }
     if (failedWalks === this.walkTries) throw new StuckWalking(`${failedWalks} failed walks to ${name}; last: ${last.slice(0, 200)}`);
@@ -492,7 +525,12 @@ class Attempt implements AttemptApi {
           break;
         }
       }
-      this.note(rec, `${describeAction(a)} => ok: ${text}`);
+      const overridden = this.actErrorOverridden;
+      this.actErrorOverridden = null;
+      if (overridden !== null) {
+        rec.actErrorButDone = true;
+        this.note(rec, `${describeAction(a)} => act reported failure; shard confirms the step done (agent said: ${overridden})`);
+      } else this.note(rec, `${describeAction(a)} => ok: ${text}`);
     } finally {
       const after = before === null ? null : await this.stamps();
       if (before !== null && after !== null) rec.stampDiff = mergeDiffs(rec.stampDiff, diffStamps(before, after));

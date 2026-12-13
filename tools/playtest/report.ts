@@ -6,7 +6,7 @@
  *     guides: [ { id, repeat?, tier, mode, attempt, result, flaky, classification, ms,
  *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms, travel?, pickups? } ], fallbackSteps?,
  *                 failure: { step, reason, dumpDir } | null, firstFailure?: { step, reason, dumpDir } } ],
- *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups? },
+ *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups?, actErrorButDone? },
  *     aborted: { guide, reason } | null, pending: [ids not run] }
  *
  * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
@@ -70,6 +70,11 @@ export interface StepRecord {
   ms: number;
   /** Set when `pre` is `latched`: the later step that already read done. */
   latchedBy?: string;
+  /**
+   * An agent act reported a failure, but the shard's post assertion for the step was false before the act and true after it, so the step is counted done
+   * (a door that teleports the player while `use` is still walking into it). The step's result is not downgraded: no shortcut stood in.
+   */
+  actErrorButDone?: boolean;
   /** One entry per `travel` action the step ran (absent without `--travel`). */
   travel?: TravelTrace[];
   /** One entry per `pickUp` action the step ran (absent without `--pickups`). */
@@ -120,6 +125,8 @@ export interface Totals {
   travel?: { arrived: number; failed: number };
   /** Pickup actions run: `real` picked up, `fallback` the Phase 1 action ran, `held` skipped as already carried. Present only when some step ran one. */
   pickups?: { real: number; fallback: number; held: number };
+  /** Steps whose agent act reported a failure the shard overrode (`StepRecord.actErrorButDone`). Present only when some step had one. */
+  actErrorButDone?: number;
 }
 
 /** One tab of a parallel run: the 1-based session and the character it played (`null` when the run never learned it). */
@@ -155,6 +162,7 @@ export function computeTotals(guides: readonly GuideRecord[]): Totals {
     for (const st of g.steps) {
       for (const x of st.travel ?? []) { t.travel ??= { arrived: 0, failed: 0 }; t.travel[x.outcome]++; }
       for (const x of st.pickups ?? []) { t.pickups ??= { real: 0, fallback: 0, held: 0 }; t.pickups[x.outcome]++; }
+      if (st.actErrorButDone) t.actErrorButDone = (t.actErrorButDone ?? 0) + 1;
     }
   }
   return t;
@@ -255,6 +263,7 @@ function renderSummaryRaw(r: Report): string[] {
   if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
   if (t.travel) out.push(`- travel: ${t.travel.arrived} arrived, ${t.travel.failed} failed (the goto fallback ran)`);
   if (t.pickups) out.push(`- pickups: ${t.pickups.real} real, ${t.pickups.fallback} fallback (the Phase 1 action ran), ${t.pickups.held} already held`);
+  if (t.actErrorButDone) out.push(`- act errors the shard overrode: ${t.actErrorButDone} step(s) (the agent reported a failure, the step's post assertion went from false to true)`);
   if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);
   if (r.pending.length > 0) out.push(`- not run (${r.pending.length}): ${r.pending.join(', ')}`);
   const bySession = r.guides.some((g) => g.session !== undefined);
