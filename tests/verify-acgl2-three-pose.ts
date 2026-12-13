@@ -151,6 +151,22 @@ describe('the feed skips and wakes three\'s pose', () => {
     }
   });
 
+  it('a frame three draws alone (the feed does not run) gives every skipped object back with its current pose; it costs nothing when none is skipped', () => {
+    const a = creature(1, 100), b = creature(2, 110);
+    a.step.k = 2; b.step.k = 3;
+    const r = rig([a.obj, b.obj]);
+    r.feed.givePosesBack(); // nothing skipped yet: no pose is written
+    expect(a.poses.n + b.poses.n).toBe(0);
+    r.run(2);
+    expect(threePoseStats.skipped).toBe(2);
+    r.feed.givePosesBack();
+    expect(threePoseStats.skipped).toBe(0);
+    expect([a.poses.n, b.poses.n]).toEqual([1, 1]);
+    expect(b.obj.mesh.getObjectByName('part_2')!.position.x).toBe(frameAt(2, 3).origin.x);
+    r.run(2); // the feed runs again: it takes them back
+    expect(threePoseStats.skipped).toBe(2);
+  });
+
   it('the local player is never skipped', () => {
     const p = creature(9, 100);
     const world = new Map<number, FeedObject>();

@@ -367,6 +367,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
+      deps.objects?.feed.givePosesBack(); // three draws every object this frame: A5.5 poses of the ones acgl2 held are given back first
       plain();
       return;
     }
@@ -394,6 +395,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }
       }
     }
+    // A frame the object feed did not run (the noPorted knob, an error, no world feed) leaves three drawing every object: they need their poses.
+    if (!objectsDrawn) deps.objects?.feed.givePosesBack();
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not), then hidden from three only while acgl2 draws the world.
     let staticsDrawn = false;
     const held = deps.statics && feedState === 'attached' && !handle.knobs.noPorted ? a.statics : null;
@@ -429,7 +432,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     } catch (err) {
       if (!(err instanceof Acgl2FrameError)) throw err;
       fail(err.message, err.cause);
-      if (!err.mainPassDone) plain(); // three's own frame, so this frame is not blank
+      if (!err.mainPassDone) { deps.objects?.feed.givePosesBack(); plain(); } // three's own frame, so this frame is not blank
     }
   }
 

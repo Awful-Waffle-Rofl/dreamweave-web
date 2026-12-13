@@ -26,6 +26,7 @@ import {
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
+import { isThreePoseSkipped, registerThreePoseSource, wakeAllThreePose } from '../packages/renderer/src/dreamweave/perf/threePose.ts';
 import { applyViewerFade, viewerFadeLevelQ, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
@@ -1003,6 +1004,27 @@ describe('acgl2 install with the object feed', () => {
     expect(r.a.mesh.visible && r.b.mesh.visible).toBe(true); // the roots are never hidden
     expect([...r.a.mesh.children, ...r.b.mesh.children, r.land].every((o) => o.visible)).toBe(true); // restored
     expect(r.install.info().objects).toMatchObject({ tracked: 2, held: 2, drawn: 2 });
+  });
+
+  it('A5.5: the objects acgl2 draws are pose-skipped for three, and every frame three draws alone (noPorted, acgl2 off, the early-return path) gives them back posed', async () => {
+    const r = installRig();
+    const poses = { n: 0 };
+    registerThreePoseSource(r.a.mesh, () => { poses.n++; });
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(isThreePoseSkipped(r.a.mesh)).toBe(true);
+    expect(isThreePoseSkipped(r.b.mesh)).toBe(false); // no pose source: three never re-poses it anyway
+    r.install.handle.knobs.noPorted = true; // three draws the world as well: the feed does not run
+    r.frame();
+    expect(isThreePoseSkipped(r.a.mesh)).toBe(false);
+    expect(poses.n).toBe(1);
+    r.install.handle.knobs.noPorted = false;
+    r.frame();
+    expect(isThreePoseSkipped(r.a.mesh)).toBe(true);
+    r.install.setEnabled(false); // acgl2 off: the feed releases
+    expect(isThreePoseSkipped(r.a.mesh)).toBe(false);
+    expect(poses.n).toBe(2);
+    wakeAllThreePose();
   });
 
   it('an object acgl2 refused keeps its parts in three\'s pass', async () => {

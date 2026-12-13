@@ -11,7 +11,7 @@ import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
 import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
 import { nearCasterPoseNet } from '../gfx/shadows/live.js';
-import { hasThreePoseSource, mayCastShadow, setThreePoseSkipped, wakeAllThreePose, wakeThreePose } from '../perf/threePose.js';
+import { hasThreePoseSource, mayCastShadow, setThreePoseSkipped, threePoseStats, wakeAllThreePose, wakeThreePose } from '../perf/threePose.js';
 
 /**
  * The host's server-object feed for acgl2 (M3, A3.3): creatures, NPCs, players, items on the ground and the items they hold are POSED into acgl2's
@@ -559,6 +559,13 @@ export class Acgl2ObjectFeed {
     if (!rec.poseSkipped) return;
     rec.poseSkipped = false;
     if (rec.mesh) wakeThreePose(rec.mesh);
+  }
+
+  /** Give every skipped object back to three now: a frame three draws alone, with the feed not running (install.ts). Costs one comparison when nothing is skipped. */
+  givePosesBack(): void {
+    if (threePoseStats.skipped === 0) return;
+    this.wakePoses();
+    wakeAllThreePose();
   }
 
   private wakePoses(): void {
