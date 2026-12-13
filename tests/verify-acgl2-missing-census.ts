@@ -390,29 +390,76 @@ describe('evidence that is not hollow', () => {
 });
 
 describe('objects held offscreen', () => {
-  const mk = (over: Partial<ObjectInv>): SceneReport => {
+  const STATS = { on: true, unreached: 0, skipped: 3, tested: 60 };
+  /** Every arm gets `offObjs` except the three arm, which gets `threeObjs`; `stats` is the offscreen counters of the two three-off arms. */
+  const build = (offObjs: ObjectInv[], threeObjs: ObjectInv[] | null, stats: typeof STATS | null = STATS, rows?: CensusRow[]): SceneReport => {
     const a = scene();
-    const objs = [obj({ guid: 7, drawn: false, why: 'not-live', kind: 'creature', ...over }), obj({ guid: 8, drawn: true }), obj({ guid: 9, drawn: true })];
-    for (const n of ['threeoff', 'threeoff-last', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) a[n].inventory = { ...a[n].inventory!, objects: objs };
+    if (threeObjs) a['three'].inventory = { ...a['three'].inventory!, objects: threeObjs, objectsTotal: threeObjs.length };
+    if (rows) a['three'] = { ...a['three'], census: { ...a['three'].census, rows } };
+    for (const n of ['threeoff', 'threeoff-last', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) a[n].inventory = { ...a[n].inventory!, objects: offObjs, objectsTotal: offObjs.length, offscreenStats: stats };
+    for (const n of ['three']) a[n].inventory = { ...a[n].inventory!, objectsTotal: offObjs.length };
     return buildSceneReport('s', 'high', a);
   };
-  it('a not-live decline of an offscreen-suppressed root is offscreen-held, not unexpected', () => {
-    const v = mk({ offscreen: true }).verdicts['server-objects'].find((x) => x.key === 'guid:7')!;
+  const base = (over: Partial<ObjectInv>): ObjectInv[] => [obj({ guid: 7, drawn: false, why: 'not-live', kind: 'creature', ...over }), obj({ guid: 8, drawn: true }), obj({ guid: 9, drawn: true })];
+  const three3 = (): ObjectInv[] => [obj({ guid: 7, kind: 'creature' }), obj({ guid: 8 }), obj({ guid: 9 })];
+  const v7 = (r: SceneReport) => r.verdicts['server-objects'].find((x) => x.key === 'guid:7')!;
+  it('a not-live decline of an offscreen-suppressed root, with no in-frustum unreached suppression in the arm, is offscreen-held', () => {
+    const v = v7(build(base({ offscreen: true }), three3()));
     expect(v.status).toBe('offscreen-held');
     expect(v.reason).toContain('outside the frustum');
   });
-  it('without the offscreen flag (old data) or with another decline reason it stays unexpected', () => {
-    expect(mk({}).verdicts['server-objects'].find((x) => x.key === 'guid:7')!.status).toBe('absent-unexpected');
-    expect(mk({ offscreen: true, why: 'part-state' }).verdicts['server-objects'].find((x) => x.key === 'guid:7')!.status).toBe('absent-unexpected');
-    expect(mk({ offscreen: false }).verdicts['server-objects'].find((x) => x.key === 'guid:7')!.status).toBe('absent-unexpected');
+  it('offscreen plus unreached > 0 in an interior cell stays absent, unexpected; in a land cell the flood cannot have judged it, so it is held', () => {
+    const unr = { ...STATS, unreached: 2 };
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), unr)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true }), three3(), unr)).status).toBe('absent-unexpected'); // cell unknown: treated as interior
+    expect(v7(build(base({ offscreen: true, cell: 0x0020 }), three3(), unr)).status).toBe('offscreen-held');
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), null)).status).toBe('absent-unexpected'); // no counters at all
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), STATS)).status).toBe('offscreen-held');
+  });
+  it('the same guid carrying the mark on the three arm keeps it unexpected (a root three itself holds is not an excuse)', () => {
+    const t = [obj({ guid: 7, kind: 'creature', offscreen: true }), obj({ guid: 8 }), obj({ guid: 9 })];
+    expect(v7(build(base({ offscreen: true }), t)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true }), [obj({ guid: 8 }), obj({ guid: 9 })])).status).toBe('absent-unexpected'); // not on the three arm at all
+  });
+  it('without the offscreen flag (old data), with another decline reason, or flagged false it stays unexpected', () => {
+    expect(v7(build(base({}), three3())).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true, why: 'part-state' }), three3())).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: false }), three3())).status).toBe('absent-unexpected');
+  });
+  it('a held item of an offscreen-held holder inherits the status; of an unexpected holder it stays unexpected', () => {
+    const held = obj({ guid: 10, kind: 'item', wielderId: 7, drawn: false, why: 'not-live' });
+    const off = (mark: boolean): ObjectInv[] => [...base({ offscreen: mark }), held];
+    const three = [...three3(), obj({ guid: 10, kind: 'item', wielderId: 7 })];
+    const v10 = (r: SceneReport) => r.verdicts['server-objects'].find((x) => x.key === 'guid:10')!;
+    const yes = v10(build(off(true), three));
+    expect(yes.status).toBe('offscreen-held');
+    expect(yes.reason).toContain('holder held offscreen');
+    expect(v10(build(off(false), three)).status).toBe('absent-unexpected');
   });
   it('the table has a held offscreen column', () => {
-    const md = formatSceneReport(mk({ offscreen: true }));
+    const md = formatSceneReport(build(base({ offscreen: true }), three3()));
     expect(md).toContain('| held offscreen |');
     expect(md).toContain('[held offscreen:');
   });
-  it('the inventory page task reads the offscreen suppression mark', () => {
-    expect(inventoryJs({ itemTypeCreature: 16, descFlagPlayer: 8 })).toContain('dwOffscreenSuppressed');
+  it('the inventory page task reads the offscreen mark, the cell, the decision counters and the own guids', () => {
+    const js = inventoryJs({ itemTypeCreature: 16, descFlagPlayer: 8 });
+    for (const needle of ['dwOffscreenSuppressed', 'objCellId', 'setOffscreenObjects', 'ownGuids']) expect(js).toContain(needle);
+  });
+  it('the repeat-arm flip check counts only the LOCAL player (by guid) as three-shown, not every player', () => {
+    const mk2 = (guids: number[]): SceneReport => {
+      const a = scene();
+      const players = [obj({ guid: 40, kind: 'player', drawn: true }), obj({ guid: 41, kind: 'player', drawn: true })];
+      for (const n of Object.keys(a)) a[n].inventory = { ...a[n].inventory!, objects: [...a[n].inventory!.objects, ...players], objectsTotal: a[n].inventory!.objectsTotal + 2, player: { present: true, drawn: true, visible: true, guids } };
+      a['three'] = { ...a['three'], census: { ...a['three'].census, rows: [...a['three'].census.rows!, row({ player: true, rootName: 'player_+X', chain: ['part_0', 'player_+X'] })] } };
+      const flip = (guid: number): void => {
+        a['threeoff'].inventory!.objects = a['threeoff'].inventory!.objects.map((o) => (o.guid === guid ? { ...o, drawn: false, why: 'not-live' } : o));
+      };
+      flip(41);
+      return buildSceneReport('s', 'high', a);
+    };
+    // 41 is the local player: its flip is a flip of an object three showed. 41 not local (40 is): it is an ordinary object.
+    expect(mk2([41]).controls.failures.join(' ')).toContain('flipped for object(s) three showed');
+    expect(mk2([40]).controls.failures.join(' ')).not.toContain('three showed');
   });
 });
 

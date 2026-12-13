@@ -107,12 +107,17 @@ export interface ObjectInv {
   drawn: boolean; why: string | null; hasMesh: boolean; rootVisible: boolean; inBatch: boolean;
   /** The offscreen-objects decision holds the root suppressed (outside the frustum) as of the last frame; absent in data saved before the field existed. */
   offscreen?: boolean;
+  /** The env-cell index (low 16 bits of the root's `objCellId`): 0x100 and above is an interior cell, where the offscreen decision can also suppress an in-frustum root the cell flood does not reach. */
+  cell?: number;
 }
 
 export interface Inventory {
   objects: ObjectInv[];
   objectsTotal: number;
-  player: { present: boolean; drawn: boolean; visible: boolean } | null;
+  /** `guids`: the local player's own guids (`serverObjectManager.ownGuids()`), absent in data saved before the field existed. */
+  player: { present: boolean; drawn: boolean; visible: boolean; guids?: number[] } | null;
+  /** The offscreen decision's counters for this arm (read and reset by this inventory: they run since the previous arm's inventory). `unreached` counts roots suppressed because their env cell was not reached by the flood while IN the frustum. */
+  offscreenStats?: { on: boolean; unreached: number; skipped: number; tested: number } | null;
   scene: SceneGroup[];
   /** Special node types anywhere under the scene (Sprite, Points, Line, CSS label objects): count and example chains. */
   special: Record<string, { count: number; visible: number; examples: string[] }>;
@@ -130,7 +135,7 @@ export interface Inventory {
 export function inventoryJs(c: PageConsts, maxObjects = 800): string {
   return `(() => {
   const ac = window.__ac, T = window.__twin, sm = ac.sceneManager;
-  const out = { ok: true, objects: [], objectsTotal: 0, player: null, scene: [], special: {}, feed: null, acgl2: null, gfx: null };
+  const out = { ok: true, objects: [], objectsTotal: 0, player: null, offscreenStats: null, scene: [], special: {}, feed: null, acgl2: null, gfx: null };
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
   const realRaf = window.requestAnimationFrame;
   const h = ac.acgl2, feed = h && typeof h.objectFeed === 'function' ? h.objectFeed() : null;
@@ -157,10 +162,11 @@ export function inventoryJs(c: PageConsts, maxObjects = 800): string {
       const kind = (flags & ${c.descFlagPlayer}) !== 0 ? 'player' : ((it & ${c.itemTypeCreature}) !== 0 ? 'creature' : 'item');
       const stamp = root ? stampOf(root) : undefined;
       out.objects.push({ guid, wcid: typeof o.weenieClassId === 'number' ? o.weenieClassId : null, name: String(o.name || ''), setupId: typeof o.setupId === 'number' ? o.setupId : null, kind,
-        wielderId: o.wielderId || 0, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null, hasMesh: !!root, rootVisible: root ? visChain(root) : false, inBatch: root ? inBatch.has(root) : false, offscreen: root ? suppressedBy(root) : false });
+        wielderId: o.wielderId || 0, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null, hasMesh: !!root, rootVisible: root ? visChain(root) : false, inBatch: root ? inBatch.has(root) : false, offscreen: root ? suppressedBy(root) : false, cell: root && root.userData && typeof root.userData.objCellId === 'number' ? (root.userData.objCellId & 0xffff) : undefined });
     }
     const pm = ac.playerModel;
-    if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0, visible: visChain(pm) }; }
+    if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0, visible: visChain(pm), guids: som && typeof som.ownGuids === 'function' ? Array.from(som.ownGuids()) : [] }; }
+    try { const so = window.acDebug && typeof window.acDebug.setOffscreenObjects === 'function' ? window.acDebug.setOffscreenObjects() : null; out.offscreenStats = so ? { on: so.on === true, unreached: Number(so.unreached || 0), skipped: Number(so.skipped || 0), tested: Number(so.tested || 0) } : null; } catch (e) { out.offscreenStats = null; }
     // Scene graph: the top-level children grouped by folded name (server roots by their own group), with drawable counts and examples.
     const groups = new Map();
     for (const ch of sm.scene.children) {
@@ -390,7 +396,21 @@ export function drawnKeys(arm: MissingArmData | undefined, frame: number): Set<s
   return s;
 }
 
-function judgeObject(o: Item, out: Map<number, ObjectInv>, inv: Inventory | null, byGuid: Map<number, ObjectInv>): { status: Status; reason: string } {
+/**
+ * Why a not-live decline may be classed `offscreen-held`, or null when it may not. The offscreen decision suppresses a root that is OUTSIDE the frustum, and also an IN-frustum root whose env cell the cell flood does not
+ * reach, and the per-object mark cannot tell the two apart. So: the root carries the mark in this arm; the same guid is on the three arm WITHOUT the mark (a root three itself holds is not a gap to excuse); and it is either in
+ * a land cell (the flood never judges one: only the frustum can have suppressed it) or this arm's counter of in-frustum unreached suppressions is exactly 0.
+ */
+function offscreenHeldReason(t: ObjectInv, inv: Inventory | null, threeBy: Map<number, ObjectInv>): string | null {
+  if (t.why !== 'not-live' || t.offscreen !== true) return null;
+  const th = threeBy.get(t.guid);
+  if (!th || th.offscreen === true) return null;
+  const interior = t.cell === undefined || t.cell >= 0x100;
+  if (interior && inv?.offscreenStats?.unreached !== 0) return null;
+  return `the offscreen-objects decision holds the root outside the frustum (no pixel${interior ? '; unreached count 0 in this arm' : '; land cell'}); three draws it only for the sun-shadow exemption`;
+}
+
+function judgeObject(o: Item, out: Map<number, ObjectInv>, inv: Inventory | null, byGuid: Map<number, ObjectInv>, threeBy: Map<number, ObjectInv>): { status: Status; reason: string } {
   if (o.key === 'player-model') {
     const p = inv?.player ?? null;
     return p && p.drawn ? { status: 'drawn', reason: 'the feed posed the player root' } : { status: 'absent-unexpected', reason: p ? 'the feed did not pose the player root' : 'no player model on the page' };
@@ -401,11 +421,13 @@ function judgeObject(o: Item, out: Map<number, ObjectInv>, inv: Inventory | null
   if (o.sub === 'held item') {
     const holder = byGuid.get(t.wielderId);
     const refused = inv?.feed?.copiesRefused ?? 0;
+    if (holder && !holder.drawn) { const hr = offscreenHeldReason(holder, inv, threeBy); if (hr) return { status: 'offscreen-held', reason: `holder held offscreen: ${hr}` }; }
     if (!holder || !holder.drawn) return { status: 'absent-unexpected', reason: `holder ${holder ? `not drawn (${holder.why ?? 'unseen'})` : 'unknown'}` };
     return refused > 0 ? { status: 'absent-unexpected', reason: `holder drawn, but the feed refused ${refused} held cop${refused === 1 ? 'y' : 'ies'} (not resolved per item)` } : { status: 'drawn', reason: 'holder drawn, no held copy refused' };
   }
   if (t.drawn) return { status: 'drawn', reason: 'the feed posed the root' };
-  if (t.why === 'not-live' && t.offscreen === true) return { status: 'offscreen-held', reason: 'feed decline not-live: the offscreen-objects decision holds the root outside the frustum (no pixel); three draws it only for the sun-shadow exemption' };
+  const held = offscreenHeldReason(t, inv, threeBy);
+  if (held) return { status: 'offscreen-held', reason: `feed decline not-live: ${held}` };
   return { status: 'absent-unexpected', reason: `feed decline: ${t.why ?? (t.hasMesh ? 'unseen' : 'no mesh')}` };
 }
 
@@ -472,7 +494,7 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
         const l = last.get(o.guid);
         if (!l || l.drawn === o.drawn) continue;
         const text = `${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`;
-        if (shownKeys.has(`guid:${o.guid}`) || (o.kind === 'player' && shownKeys.has('player-model'))) onShown.push(text);
+        if (shownKeys.has(`guid:${o.guid}`) || (shownKeys.has('player-model') && (three?.inventory?.player?.guids ?? []).includes(o.guid))) onShown.push(text);
         else if (o.why === 'not-live' || l.why === 'not-live') liveChange.push(text);
         else changed.push(text);
       }
@@ -508,10 +530,11 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     const m = new Map((a?.inventory?.objects ?? []).map((o) => [o.guid, o] as const));
     return { map: m, byGuid: m };
   };
+  const threeBy = new Map((three?.inventory?.objects ?? []).map((o) => [o.guid, o] as const));
   const off = mk(threeoff), offK = mk(threeoffK);
   for (const it of objectItems(rows3, frame, three?.inventory ?? null)) {
-    const d = judgeObject(it, off.map, threeoff?.inventory ?? null, off.byGuid);
-    const k = judgeObject(it, offK.map, threeoffK?.inventory ?? null, offK.byGuid);
+    const d = judgeObject(it, off.map, threeoff?.inventory ?? null, off.byGuid, threeBy);
+    const k = judgeObject(it, offK.map, threeoffK?.inventory ?? null, offK.byGuid, threeBy);
     verdicts['server-objects'].push({ ...it, status: d.status, reason: d.reason, statusKnobs: k.status, reasonKnobs: k.reason });
   }
   if (!threeoff?.inventory) failures.push('threeoff: no inventory (the feed verdicts for server objects are unknown)');
@@ -659,7 +682,7 @@ export function trimRun(r: SavedRun): SavedRun {
     }
     const iv = a.inventory;
     const inventory: Inventory | null = iv ? {
-      objects: iv.objects.map((o) => ({ ...o, name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player,
+      objects: iv.objects.map((o) => ({ ...o, name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player, offscreenStats: iv.offscreenStats ?? null,
       scene: iv.scene.map((g) => ({ ...g, name: redact(g.name), examples: [] })), special: Object.fromEntries(Object.entries(iv.special).map(([k, v]) => [k, { ...v, examples: v.examples.map(redact) }])),
       feed: iv.feed, acgl2: iv.acgl2 ? { ...iv.acgl2, instanceKeys: [], worldKeys: [] } : null, gfx: null,
     } : null;
