@@ -125,7 +125,7 @@ export function targetIsDisplayEncoded(rt: THREE.WebGLRenderTarget | null): bool
  * GfxPipeline read describe the whole three side of the frame.
  */
 /** GPU bisect: turn the probe on around acgl2's draws; returns what to undo. Nothing at all (and no GL call) when the probe is off. */
-function probeBegin(renderer: FrameRenderer, probe: 'none' | 'discard' | 'scissor' | undefined): 'none' | 'discard' | 'scissor' {
+function probeBegin(renderer: Pick<FrameRenderer, 'getContext'>, probe: 'none' | 'discard' | 'scissor' | undefined): 'none' | 'discard' | 'scissor' {
   if (probe === undefined || probe === 'none') return 'none';
   const gl = renderer.getContext!() as WebGL2RenderingContext;
   if (probe === 'discard') gl.enable(gl.RASTERIZER_DISCARD);
@@ -133,7 +133,7 @@ function probeBegin(renderer: FrameRenderer, probe: 'none' | 'discard' | 'scisso
   return probe;
 }
 
-function probeEnd(renderer: FrameRenderer, on: 'none' | 'discard' | 'scissor'): void {
+function probeEnd(renderer: Pick<FrameRenderer, 'getContext'>, on: 'none' | 'discard' | 'scissor'): void {
   if (on === 'none') return;
   const gl = renderer.getContext!() as WebGL2RenderingContext;
   if (on === 'discard') gl.disable(gl.RASTERIZER_DISCARD);
