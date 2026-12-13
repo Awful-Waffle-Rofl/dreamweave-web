@@ -1012,8 +1012,9 @@ export class ObjectBatchRegistry {
    * (the agent test build's no-draw mode draws only to take a screenshot; a hidden tab steps without drawing) never reaches
    * RELEASE_AFTER_UNSEEN_FRAMES, so every part registered by one draw stayed in `live` (and with it the whole mesh, materials,
    * geometry and the object's animation data) after its object was deleted: about 45 MB a minute of live heap in a playtest tab.
-   * An entry whose mesh is no longer under the scene can never be drawn again, so it goes at once, by the same rule `sweep` uses
-   * for the offscreen-suppressed exception (a root hidden only because it is off screen keeps its parts). Throttled to
+   * An entry whose mesh is no longer under the scene can never be drawn again, so it goes at once. There is no offscreen-suppressed
+   * exception here (unlike `sweep`): suppression only hides a root for the draw and leaves it attached, so a root that is detached
+   * is a deleted one, whatever its flag says (the flag is cleared only by a drawn frame's decide). Throttled to
    * DETACHED_SWEEP_MS by the caller's clock. Returns how many entries were released.
    */
   sweepDetached(nowMs: number): number {
@@ -1024,14 +1025,18 @@ export class ObjectBatchRegistry {
     try {
       for (const e of this.live) {
         if (isUnder(e.mesh, scene)) continue;
-        if (e.root !== null && isOffscreenSuppressed(e.root) && isUnder(e.mesh, e.root)) continue;
         if (e.cls !== null) this.unregister(e, true);
         else e.mesh.layers.mask = e.origMask;
         this.live.delete(e);
         this.entries.delete(e.mesh);
         n++;
       }
-      for (const m of this.charParts.keys()) if (!isUnder(m, scene)) this.charParts.delete(m);
+      // Same hand-back as applyCharacterOrder / restoreCharacterOrder: a part left at the after-batch order gets its own back.
+      for (const [m, v] of this.charParts) {
+        if (isUnder(m, scene)) continue;
+        if (m.renderOrder === CLIP_AFTER_BATCH_RENDER_ORDER) m.renderOrder = v.orig;
+        this.charParts.delete(m);
+      }
     } catch (err) {
       // Same stance as beginFrame: a failure never reaches the frame; the registry stops and every part draws itself.
       this.failed = true;

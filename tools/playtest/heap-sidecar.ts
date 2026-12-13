@@ -13,8 +13,9 @@
  * makes the on-demand draws a failing guide would (a deliberate load for a before/after comparison). Without it the game is untouched: no input, no
  * navigation. It ends at --max-min, on SIGTERM, or when every tab it watches is gone.
  */
-import { createWriteStream, mkdirSync, appendFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createWriteStream, existsSync, mkdirSync, appendFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import type { CDPSession, Page } from 'playwright';
 
 interface Args { out: string; everyS: number; profileEveryS: number; snapMin: number[]; maxMin: number; gc: boolean; shotEveryS: number }
@@ -34,7 +35,35 @@ export function parseArgs(argv: string[]): Args {
     else throw new Error(`unknown argument ${k}`);
   }
   if (!a.out) throw new Error('--out <dir> is required');
+  const pos = (name: string, n: number): void => { if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a number above 0`); };
+  pos('--every', a.everyS); pos('--profile-every', a.profileEveryS); pos('--max-min', a.maxMin);
+  if (!Number.isFinite(a.shotEveryS) || a.shotEveryS < 0) throw new Error('--shot-every must be 0 or a number above 0');
+  for (const m of a.snapMin) if (!Number.isFinite(m) || m < 0) throw new Error('--snap takes minutes: a comma list of numbers, 0 or more');
   return a;
+}
+
+/** A DevTools call that cannot hang the sampling loop: a tab stuck in a long task, paused in the debugger or crashed ends the call, not the run. */
+export function cdpSend(cdp: CDPSession, method: string, params?: object, ms = 60_000): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const p = (cdp.send as (m: string, p?: object) => Promise<unknown>).call(cdp, method, params);
+  p.catch(() => undefined);
+  return Promise.race([p, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`${method} timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(timer));
+}
+
+/** Why `out` may not hold this tool's files, or null. Snapshots and profiles can hold session tokens and credentials, so a directory inside a git checkout must be ignored by it. */
+export function outDirProblem(out: string, cwd: string = process.cwd()): string | null {
+  const abs = resolve(cwd, out);
+  let root: string;
+  let near = abs; // the directory may not exist yet: ask git from its nearest existing ancestor
+  while (!existsSync(near) && dirname(near) !== near) near = dirname(near);
+  try { root = execFileSync('git', ['-C', near, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; }
+  const rel = relative(root, abs);
+  if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the checkout
+  for (const name of ['x.heapsnapshot', 'prof-0-m000.json', 'heap.jsonl']) {
+    const r = spawnSync('git', ['-C', root, 'check-ignore', '-q', '--', join(abs, name)], { stdio: 'ignore' });
+    if (r.status !== 0) return `--out ${out} is inside the checkout at ${root} and git does not ignore ${name} there: heap snapshots can hold tokens and passwords. Use a directory outside the repo or an ignored one.`;
+  }
+  return null;
 }
 
 interface Tab { idx: number; page: Page; cdp: CDPSession; gone: boolean }
@@ -43,6 +72,8 @@ async function main(): Promise<void> {
   const a = parseArgs(process.argv.slice(2));
   const attach = process.env.AC_ATTACH;
   if (!attach) throw new Error('AC_ATTACH (the browser DevTools URL) is not set');
+  const bad = outDirProblem(a.out);
+  if (bad) throw new Error(bad);
   mkdirSync(a.out, { recursive: true });
   const { chromium } = await import('playwright');
   const browser = await chromium.connectOverCDP(attach, { timeout: 30_000 });
@@ -63,9 +94,9 @@ async function main(): Promise<void> {
       known.add(page);
       try {
         const cdp = await ctx.newCDPSession(page);
-        await cdp.send('HeapProfiler.enable');
-        await cdp.send('Memory.getDOMCounters').catch(() => undefined);
-        await cdp.send('HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: false, includeObjectsCollectedByMinorGC: false });
+        await cdpSend(cdp, 'HeapProfiler.enable');
+        await cdpSend(cdp, 'Memory.getDOMCounters').catch(() => undefined);
+        await cdpSend(cdp, 'HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: false, includeObjectsCollectedByMinorGC: false });
         const tab: Tab = { idx: tabs.length, page, cdp, gone: false };
         page.on('close', () => { tab.gone = true; });
         tabs.push(tab);
@@ -76,11 +107,11 @@ async function main(): Promise<void> {
 
   const sampleTab = async (t: Tab): Promise<void> => {
     try {
-      if (a.gc) await t.cdp.send('HeapProfiler.collectGarbage');
-      const heap = await t.cdp.send('Runtime.getHeapUsage') as { usedSize: number; totalSize: number };
-      const dom = await t.cdp.send('Memory.getDOMCounters') as { documents: number; nodes: number; jsEventListeners: number };
+      if (a.gc) await cdpSend(t.cdp, 'HeapProfiler.collectGarbage');
+      const heap = await cdpSend(t.cdp, 'Runtime.getHeapUsage') as { usedSize: number; totalSize: number };
+      const dom = await cdpSend(t.cdp, 'Memory.getDOMCounters') as { documents: number; nodes: number; jsEventListeners: number };
       // The game's own size counters (the `?debug=1` global `__ac`): what the scene holds while the JS heap grows.
-      const cs = await t.cdp.send('Runtime.evaluate', { returnByValue: true, expression: `(() => { try { const a = window.__ac; if (!a || !a.contentSize) return null; const c = a.contentSize; const sm = a.serverObjectManager; return { sceneObjects: c.sceneObjects, sceneChildren: c.sceneChildren, shownBlocks: c.shownBlocks, shownModels: c.shownModels, serverObjects: c.serverObjects, textures: c.textures, geometries: c.geometries, programs: c.programs, terrainMeshes: c.terrainMeshes, collisionKeys: c.collisionKeys, objTable: sm && sm.getAllObjects ? sm.getAllObjects().size : null, som: sm ? { animated: sm.animatedObjects && sm.animatedObjects.size, defAnim: sm.defaultAnims && sm.defaultAnims.size, dying: sm.dyingObjects && sm.dyingObjects.size, destr: sm.destructionQueue && sm.destructionQueue.size, pendMotion: sm.pendingMotion && sm.pendingMotion.size, stamps: sm.serverActionStamps && sm.serverActionStamps.size, removals: sm.removals && sm.removals.length, maintRel: sm.maintReleased && sm.maintReleased.size } : null, ob: window.__acObjectBatch ? { frame: window.__acObjectBatch.frameNumber, live: window.__acObjectBatch.live && window.__acObjectBatch.live.size, entries: window.__acObjectBatch.entries && window.__acObjectBatch.entries.size } : null, drawFrame: (a.sceneManager && a.sceneManager.renderer && a.sceneManager.renderer.info) ? a.sceneManager.renderer.info.render.frame : null, noRender: new URLSearchParams(location.search).get('norender'), vis: document.visibilityState, perfMeasures: performance.getEntriesByType('measure').length, perfMarks: performance.getEntriesByType('mark').length, perfRes: performance.getEntriesByType('resource').length }; } catch (e) { return String(e); } })()` }).then((r) => (r as { result?: { value?: unknown } }).result?.value ?? null).catch(() => null);
+      const cs = await cdpSend(t.cdp, 'Runtime.evaluate', { returnByValue: true, expression: `(() => { try { const a = window.__ac; if (!a || !a.contentSize) return null; const c = a.contentSize; const sm = a.serverObjectManager; return { sceneObjects: c.sceneObjects, sceneChildren: c.sceneChildren, shownBlocks: c.shownBlocks, shownModels: c.shownModels, serverObjects: c.serverObjects, textures: c.textures, geometries: c.geometries, programs: c.programs, terrainMeshes: c.terrainMeshes, collisionKeys: c.collisionKeys, objTable: sm && sm.getAllObjects ? sm.getAllObjects().size : null, som: sm ? { animated: sm.animatedObjects && sm.animatedObjects.size, defAnim: sm.defaultAnims && sm.defaultAnims.size, dying: sm.dyingObjects && sm.dyingObjects.size, destr: sm.destructionQueue && sm.destructionQueue.size, pendMotion: sm.pendingMotion && sm.pendingMotion.size, stamps: sm.serverActionStamps && sm.serverActionStamps.size, removals: sm.removals && sm.removals.length, maintRel: sm.maintReleased && sm.maintReleased.size } : null, ob: window.__acObjectBatch ? { frame: window.__acObjectBatch.frameNumber, live: window.__acObjectBatch.live && window.__acObjectBatch.live.size, entries: window.__acObjectBatch.entries && window.__acObjectBatch.entries.size } : null, drawFrame: (a.sceneManager && a.sceneManager.renderer && a.sceneManager.renderer.info) ? a.sceneManager.renderer.info.render.frame : null, noRender: new URLSearchParams(location.search).get('norender'), vis: document.visibilityState, perfMeasures: performance.getEntriesByType('measure').length, perfMarks: performance.getEntriesByType('mark').length, perfRes: performance.getEntriesByType('resource').length }; } catch (e) { return String(e); } })()` }).then((r) => (r as { result?: { value?: unknown } }).result?.value ?? null).catch(() => null);
       const row = { t: Math.round((Date.now() - t0) / 1000), tab: t.idx, usedMb: Math.round(heap.usedSize / 1048576), totalMb: Math.round(heap.totalSize / 1048576), docs: dom.documents, nodes: dom.nodes, listeners: dom.jsEventListeners, gc: a.gc, game: cs };
       appendFileSync(join(a.out, 'heap.jsonl'), JSON.stringify(row) + '\n');
     } catch (e) { if (!t.gone) log(`sample tab ${t.idx} failed: ${(e as Error).message}`); }
@@ -88,8 +119,8 @@ async function main(): Promise<void> {
 
   const profileTab = async (t: Tab): Promise<void> => {
     try {
-      await t.cdp.send('HeapProfiler.collectGarbage').catch(() => undefined); // only what survives a full collection is retained
-      const r = await t.cdp.send('HeapProfiler.getSamplingProfile');
+      await cdpSend(t.cdp, 'HeapProfiler.collectGarbage').catch(() => undefined); // only what survives a full collection is retained
+      const r = await cdpSend(t.cdp, 'HeapProfiler.getSamplingProfile');
       writeFileSync(join(a.out, `prof-${t.idx}-m${String(minute()).padStart(3, '0')}.json`), JSON.stringify(r));
       log(`profile tab ${t.idx} written`);
     } catch (e) { log(`profile tab ${t.idx} failed: ${(e as Error).message}`); }
@@ -136,6 +167,7 @@ async function main(): Promise<void> {
     await new Promise((r) => setTimeout(r, a.everyS * 1000));
   }
   for (const t of tabs.filter((x) => !x.gone)) await profileTab(t);
+  for (const t of tabs.filter((x) => !x.gone)) await cdpSend(t.cdp, 'HeapProfiler.stopSampling', undefined, 20_000).catch(() => undefined);
   log('sidecar ended');
   // No browser.close(): it is the run's browser; the process ends and the DevTools connection drops with it.
   process.exit(0);
