@@ -1,6 +1,6 @@
 /**
  * DreamWeave game files: a browser that refuses its private file storage (Firefox private windows throw SecurityError
- * from navigator.storage.getDirectory, "Security error when calling GetDirectory"; stage, 2026-12-13) gets a line
+ * from navigator.storage.getDirectory, "Security error when calling GetDirectory"; stage, 2026-12-12) gets a line
  * that says what to do, never the browser's own text. Other failures pass through unchanged.
  */
 import { describe, expect, it } from 'vitest';

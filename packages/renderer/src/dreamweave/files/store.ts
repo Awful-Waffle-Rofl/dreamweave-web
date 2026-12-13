@@ -73,7 +73,7 @@ interface OpfsSyncHandle {
  * The browser refused its private file storage: Firefox private windows (getDirectory throws SecurityError, "Security
  * error when calling GetDirectory") and sites whose storage is blocked. Shown in place of the browser's own text.
  */
-export const STORAGE_REFUSED_TEXT = 'This browser window can\'t save the game files: private windows, and sites whose storage is blocked, can\'t keep them. Open DreamWeave in a normal window and sign in again.';
+export const STORAGE_REFUSED_TEXT = 'This browser window can\'t save the game files: private windows, and sites whose storage is blocked, can\'t keep them. Open DreamWeave in a normal window, or choose your own Asheron\'s Call folder below.';
 
 const isStorageRefused = (e: unknown) => { const n = (e as { name?: string })?.name; return n === 'SecurityError' || n === 'NotAllowedError'; };
 
