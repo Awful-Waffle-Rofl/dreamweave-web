@@ -163,7 +163,8 @@ export function buildSample(cur: readonly Reading[], prev: readonly Reading[] | 
 }
 
 export interface Sampler {
-  stop(): Promise<void>;
+  /** Take the last sample and end the timer; waits on the browser at most `capMs` (default STOP_CAP_MS) in all. */
+  stop(capMs?: number): Promise<void>;
   samples(): readonly Sample[];
   /** Hand over the browser probe once the run's tabs are open (null: nothing to add). From the next sample on, the line carries a `browser` block. */
   attachBrowser(probe: BrowserProbe | null): void;
@@ -183,6 +184,18 @@ export interface SamplerOptions {
 
 /** The longest `stop()` waits on the browser, ms. */
 export const STOP_CAP_MS = 10_000;
+/** The same wait on the SIGINT/SIGTERM path: the queue's TERM-to-KILL grace is short, and the session closers still have to run inside it. */
+export const SIGNAL_STOP_CAP_MS = 2_000;
+
+/**
+ * The end-of-run cleanup, in order: the sampler first (its last line reads the browser, which is gone once the sessions close), then each closer (every
+ * session's daemon and tab, then the shared browser and server). `stopCapMs` bounds the whole sampler stop, so a browser that never answers delays the
+ * closers by at most that long.
+ */
+export async function runCleanup(sampler: Pick<Sampler, 'stop'> | null, closers: ReadonlyArray<() => Promise<void>>, stopCapMs: number): Promise<void> {
+  await sampler?.stop(stopCapMs);
+  for (const close of closers) await close();
+}
 
 /** Resolves when `p` does, or after `ms`, whichever is first. Never rejects. */
 function capped(p: Promise<unknown>, ms: number): Promise<void> {
@@ -233,11 +246,10 @@ export function startSampler(o: SamplerOptions): Sampler {
   const timer = setInterval(() => { void take(); }, o.everyMs ?? 60_000);
   timer.unref();
   return {
-    // A browser that hangs must not hold the exit: the wait for the last reading, and the probe's close, are capped.
-    stop: async () => {
+    // A browser that hangs must not hold the exit: the wait for the last reading and the probe's close share one cap.
+    stop: async (capMs = STOP_CAP_MS) => {
       clearInterval(timer);
-      await capped((async () => { await inFlight; await take(); })(), STOP_CAP_MS);
-      if (probe !== null) await capped(probe.close().catch(() => undefined), STOP_CAP_MS);
+      await capped((async () => { await inFlight; await take(); if (probe !== null) await probe.close().catch(() => undefined); })(), capMs);
     },
     samples: () => all,
     attachBrowser: (p) => { probe = p; },

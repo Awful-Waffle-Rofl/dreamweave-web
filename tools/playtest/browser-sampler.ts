@@ -267,7 +267,7 @@ export async function createBrowserProbe(o: ProbeOptions): Promise<BrowserProbe 
       return { procs, tabs, winMem, local };
     },
     close: async () => {
-      for (const t of tabSessions) await t.cdp.send('Performance.disable').catch(() => undefined);
+      for (const t of tabSessions) await within(t.cdp.send('Performance.disable'), 2000, `tab s${t.session} Performance.disable`).catch(() => undefined);
       tabSessions.length = 0;
     },
   };

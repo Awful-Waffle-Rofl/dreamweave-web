@@ -52,7 +52,7 @@ import {
   effectiveSessions, effectiveViewport, initialPending, maskLogins, MAX_SESSIONS, ParallelError, ParallelReport, parseSessionLogins, parseViewport, resumeSlice, roundsForSession, sessionIds, sessionLines,
   sessionProfile, type SessionLogin, type Viewport, firstSha,
 } from './parallel.ts';
-import { attachBrowserSampling, startSampler } from './sampler.ts';
+import { attachBrowserSampling, runCleanup, SIGNAL_STOP_CAP_MS, startSampler, STOP_CAP_MS } from './sampler.ts';
 import { formatCoverage } from './plan-guides.ts';
 import { loadPlaybookFile, PlaybookError, type GuideTier, type Playbook } from './playbook.ts';
 import { coverageRowFor, planGuide, planGuides, planLines, selectGuides, type Plan, type PlanOptions, type Selection } from './planner.ts';
@@ -420,18 +420,14 @@ async function main(): Promise<number> {
       return exit;
     };
     // The sampler first (its last line reads the browser, which is gone once the sessions close), then every session's daemon and tab, then the shared browser and
-    // server. Runs once, from the end of the run or from a signal, whichever is first.
+    // server. Runs once, from the end of the run or from a signal, whichever is first (the first caller's sampler cap applies: a signal uses the short one).
     let cleaned: Promise<void> | null = null;
-    const cleanup = (): Promise<void> => (cleaned ??= (async () => {
-      await sampler?.stop();
-      for (let i = 0; i < specs.length; i++) await sessionRes[i].close(specs[i].profile);
-      await shared.closeShared();
-    })());
+    const cleanup = (stopCapMs: number = STOP_CAP_MS): Promise<void> => (cleaned ??= runCleanup(sampler, [...specs.map((sp, i) => () => sessionRes[i].close(sp.profile)), () => shared.closeShared()], stopCapMs));
     // Ctrl-C or a TERM: shut down what this run started (with --attach that includes every session's daemon, whose state file would block the next run), then exit 130.
     // Other listeners (the account lock, the preflight's process groups) run too; this one owns the exit.
     const onSignal = (sig: NodeJS.Signals): void => {
       console.error(`[run] ${sig}: shutting down the sessions`);
-      void cleanup().catch(() => undefined).finally(() => process.exit(130));
+      void cleanup(SIGNAL_STOP_CAP_MS).catch(() => undefined).finally(() => process.exit(130));
     };
     const onInt = (): void => onSignal('SIGINT');
     const onTerm = (): void => onSignal('SIGTERM');

@@ -8,7 +8,7 @@ import {
   browserRoleOf, buildBrowserSample, createBrowserProbe, isLocalBrowser, makeWinMemReader, parseProcessInfo, parseTabMetrics, parseWinMem, portOfAttach, winMemScript,
   type BrowserReading, type CdpLike, type ExecFileLike, type WinMemReader,
 } from '../tools/playtest/browser-sampler.ts';
-import { attachBrowserSampling, roleOf, startSampler, STOP_CAP_MS, type ProcFs, type Sample } from '../tools/playtest/sampler.ts';
+import { attachBrowserSampling, roleOf, runCleanup, SIGNAL_STOP_CAP_MS, startSampler, STOP_CAP_MS, type ProcFs, type Sample } from '../tools/playtest/sampler.ts';
 
 const MB = 1024 * 1024;
 
@@ -17,6 +17,8 @@ interface BrowserState {
   procs: Array<{ type: string; id: number; cpuTime: number }>;
   tabs: Record<number, { timestamp: number; task: number; script: number; heapUsed: number; heapTotal: number } | 'gone'>;
   hang?: boolean;
+  /** Performance.disable on a tab never answers. */
+  hangDisable?: boolean;
 }
 
 function fakeBrowser(state: BrowserState): { browser: { newBrowserCDPSession(): Promise<CdpLike> }; page: (k: number) => unknown; calls: string[] } {
@@ -36,6 +38,7 @@ function fakeBrowser(state: BrowserState): { browser: { newBrowserCDPSession(): 
       newCDPSession: async (): Promise<CdpLike> => ({
         send: async (method) => {
           calls.push(`tab${k} ${method}`);
+          if (method === 'Performance.disable' && state.hangDisable) return new Promise(() => undefined);
           if (method !== 'Performance.getMetrics') return {};
           const t = state.tabs[k];
           if (t === undefined || t === 'gone') throw new Error('Target closed');
@@ -375,7 +378,7 @@ describe('what reaches samples.jsonl', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('stop() does not wait on a browser that never answers: it is back within the cap, twice over, and still ends the timer', async () => {
+  it('stop() does not wait on a browser that never answers: it is back within the one cap, and still ends the timer', async () => {
     vi.useFakeTimers();
     try {
       const lines: string[] = [];
@@ -386,10 +389,54 @@ describe('what reaches samples.jsonl', () => {
       const stopping = sampler.stop().then(() => { done = true; });
       await vi.advanceTimersByTimeAsync(STOP_CAP_MS - 1);
       expect(done).toBe(false);
-      await vi.advanceTimersByTimeAsync(STOP_CAP_MS + 2);
+      await vi.advanceTimersByTimeAsync(3);
       await stopping;
       expect(done).toBe(true);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('a tab whose Performance.disable never answers does not hold close(): 2 s a tab, then it is done', async () => {
+    vi.useFakeTimers();
+    try {
+      const st: BrowserState = { procs: [{ type: 'browser', id: 5000, cpuTime: 1 }], tabs: {}, hangDisable: true };
+      const fb = fakeBrowser(st);
+      const probe = await createBrowserProbe({ browser: fb.browser, tabs: [{ session: 1, page: fb.page(1) }, { session: 2, page: fb.page(2) }], fs: procWith(null), winMem: null, log: () => undefined });
+      let done = false;
+      const closing = probe!.close().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      await closing;
+      expect(done).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('cleanup on the signal path: a probe that never answers delays the session closers by the short cap and no more', async () => {
+    vi.useFakeTimers();
+    try {
+      const sampler = startSampler({ file: '/x/s', root: 100, everyMs: 60_000, fs: procWith(null), append: () => undefined, now: () => 1_000, log: () => undefined });
+      const never = new Promise<never>(() => undefined);
+      sampler.attachBrowser({ localRoots: () => [], read: () => never, close: () => never });
+      const order: string[] = [];
+      const done = runCleanup(sampler, [async () => { order.push('session 1'); }, async () => { order.push('session 2'); }, async () => { order.push('shared'); }], SIGNAL_STOP_CAP_MS);
+      await vi.advanceTimersByTimeAsync(SIGNAL_STOP_CAP_MS - 1);
+      expect(order).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2);
+      await done;
+      expect(order).toEqual(['session 1', 'session 2', 'shared']);
+      expect(SIGNAL_STOP_CAP_MS).toBeLessThan(STOP_CAP_MS);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('cleanup on the normal path: the sampler stops before any closer runs, and the closers run in order, each after the one before finished', async () => {
+    const order: string[] = [];
+    const sampler = { stop: async (cap?: number) => { await new Promise((r) => setTimeout(r, 5)); order.push(`stop ${cap}`); } };
+    const slow = async (): Promise<void> => { order.push('session 1 start'); await new Promise((r) => setTimeout(r, 5)); order.push('session 1 end'); };
+    await runCleanup(sampler, [slow, async () => { order.push('shared'); }], STOP_CAP_MS);
+    expect(order).toEqual([`stop ${STOP_CAP_MS}`, 'session 1 start', 'session 1 end', 'shared']);
+    const none: string[] = [];
+    await runCleanup(null, [async () => { none.push('only'); }], STOP_CAP_MS);
+    expect(none).toEqual(['only']);
   });
 
   it('a run with no browser connection says so and the sampler carries on without a browser block', async () => {
