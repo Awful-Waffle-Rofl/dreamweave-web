@@ -250,6 +250,15 @@ export function degradeLevelDerived(degMul: number): DegradeLevelDerived {
 }
 
 /**
+ * The 1999 client's light caps for a degrade level (`Render_SetDegradeLevelInternal` @ 0x43ffd0): static `trunc(20 + 10 p)`, dynamic `trunc(7 + 3 p)` (p >= 0) or
+ * `trunc(7 + 2 p)`, p the controller's deg_mul clamped to [-1, 1]. 20 / 7 at 0, 30 / 10 at +1, 10 / 5 at -1. The host's `ac1999LightCaps` (DatLightBudget) is the same rule.
+ */
+export function ac1999LightCapsOf(degMul: number): { maxStaticLights: number; maxDynamicLights: number } {
+  const p = Math.max(-1, Math.min(1, degMul));
+  return { maxStaticLights: Math.trunc(20 + 10 * p), maxDynamicLights: Math.trunc(p >= 0 ? 7 + 3 * p : 7 + 2 * p) };
+}
+
+/**
  * The static initialisers `$E235 @ 007060c0` / `$E237 @ 007060d0` store
  * IDEAL_OBJECT_SORT_DISTANCE = 25.0 and IDEAL_PARTICLE_SORT_DISTANCE = 16.0
  * (0x7ca948 / 0x7ca954 — the same 25 / 16 the p = 0 formulas produce) into

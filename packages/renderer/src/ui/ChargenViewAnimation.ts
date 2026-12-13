@@ -233,6 +233,12 @@ export class ChargenViewAnimator {
   get playing(): boolean { return this.mode === 'idle' && this.player.isPlaying; }
   /** The fractional frame on the sequence. */
   get frame(): number { return this.player.currentFrame; }
+  /**
+   * The player's current part transforms exactly as `pose()` reads them. With pose blend on this is a buffer the
+   * player reuses (no allocation): read it before the next `update`/`start`/`stop` and copy anything kept longer.
+   * With blend off, or with nothing playing, each call returns a fresh array.
+   */
+  frames(): ReturnType<AnimationPlayer['getPartTransforms']> { return this.player.getPartTransforms(); }
   /** The bound group's parts (nulls for holes). */
   get partCount(): number { return this.partObjects.length; }
 

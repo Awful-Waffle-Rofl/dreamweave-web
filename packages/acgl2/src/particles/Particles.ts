@@ -131,6 +131,8 @@ export interface ParticleFrameInput {
   cameraPos: ArrayLike<number>;
   degMul: number;
   degradeDistance?: number;
+  /** `Render::particle_distance_2dsq` from the host's controller (see `FrameInput.particleDistance2dSq`); derived from `degMul` when omitted. */
+  particleDistance2dSq?: number;
 }
 
 export interface ParticleStats {
@@ -237,6 +239,8 @@ export class Particles {
   private readonly lvl = new Float64Array(3);
   private degMul = 0;
   private degMulKnown = false;
+  /** The `degMul` `particleDistance2dSq` was last derived from (NaN: it holds a host value or nothing). */
+  private pdFromMul = NaN;
   private particleDistance2dSq = 16;
 
   // Instances and draw records.
@@ -628,12 +632,14 @@ export class Particles {
     this.viewer.x = cam[0]; this.viewer.y = cam[1]; this.viewer.z = cam[2];
     this.viewerKnown = true;
     this.degradeDistance = f.degradeDistance ?? 50;
-    this.lvl[1] = this.degradeDistance; this.lvl[2] = f.degMul;
-    if (f.degMul !== this.degMul || !this.degMulKnown) {
-      this.degMul = f.degMul;
-      this.degMulKnown = true;
-      const pd = degradeLevelDerived(f.degMul).particleSortDistance;
+    this.lvl[1] = this.degradeDistance; this.lvl[2] = f.degMul; // the level pick's bias is the frame's degMul (the slider), as World's pickLevel; only the particle DISTANCE comes from the controller
+    if (f.degMul !== this.degMul || !this.degMulKnown) { this.degMul = f.degMul; this.degMulKnown = true; }
+    const hostPd = f.particleDistance2dSq;
+    if (hostPd !== undefined) { this.particleDistance2dSq = hostPd; this.pdFromMul = NaN; } // the host's controller value (A5.4), never the bias slider
+    else if (this.pdFromMul !== this.degMul) {
+      const pd = degradeLevelDerived(this.degMul).particleSortDistance;
       this.particleDistance2dSq = pd * pd;
+      this.pdFromMul = this.degMul;
     }
     this.used = 0; this.recN_ = 0; this.opaqueN = 0; this.alphaN = 0; this.uploaded = false;
     const st = this.stats;

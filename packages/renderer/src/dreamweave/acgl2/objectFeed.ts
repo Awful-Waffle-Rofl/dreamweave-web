@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import { objectLightsOf } from '../../effects/ObjectLights.js';
+import { DegradeLod } from '../../models/DegradeLod.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
 import { viewerFadeLevel, viewerFadeLevelQ } from '../../scene/ViewerFade.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
@@ -86,7 +87,8 @@ export interface FeedDesc {
 /** What the feed calls on acgl2 (`Acgl2.serverObjects` satisfies it; tests give a recording fake). */
 export interface Acgl2ObjectTarget {
   /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number }): number;
+  /** `noDegrade` (A5.4): the object's parts never degrade (the local player's own model, `DegradeLod.NO_DEGRADE_KEY`: CPhysicsPart::UpdateViewerDistance @ 0050e030). */
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;
   detach(item: number): boolean;
@@ -539,7 +541,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj) });
+      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: mesh.userData[DegradeLod.NO_DEGRADE_KEY] === true });
     } catch (err) { this.faults++; this.onError('create', err); }
     if (h < 0) {
       rec.retryAt = this.frame + rec.retryDelay;
