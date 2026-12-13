@@ -154,13 +154,14 @@ describe('ServerObjectManager — Hidden keeps the Setup lights (set_hidden)', (
     const [pl] = objectLightsOf(obj.mesh!);
     budget.update(new THREE.Vector3(), 0);
     expect(pl.visible).toBe(true);
-    som.setPhysicsState(obj.guid, PhysicsState.LightingOn | PhysicsState.Hidden);
+    // NoDraw hides the root; a Hidden-only object is drawn (set_hidden @ 00514c60 no-draws only its children).
+    som.setPhysicsState(obj.guid, PhysicsState.LightingOn | PhysicsState.NoDraw);
     expect(obj.mesh!.visible).toBe(false);
     budget.update(new THREE.Vector3(), 10);
     expect(pl.visible).toBe(true);
     expect(renderedObjectLights(scene)).toEqual([pl]);
-    // Hidden + LightingOff: DestroyLights.
-    som.setPhysicsState(obj.guid, PhysicsState.Hidden);
+    // NoDraw + LightingOff: DestroyLights.
+    som.setPhysicsState(obj.guid, PhysicsState.NoDraw);
     budget.update(new THREE.Vector3(), 20);
     expect(renderedObjectLights(scene)).toEqual([]);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(0);

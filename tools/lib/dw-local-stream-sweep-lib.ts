@@ -16,6 +16,11 @@
  *   count        `window.__datStream.store.stats.unresolvedMisses`, a number only: it says how many, never which
  *   none         nothing readable (the build exposes no `__datStream`, e.g. no `?diag=1`)
  * A run with the local store on that can only read `none` while misses were recorded is INCONCLUSIVE (exit 3), never a pass.
+ *
+ * THE STORE'S OWN COUNTERS. "Nothing unresolved" cannot tell a healthy store from a dead one: when a read fails twice the store goes `failed`, which
+ * CLEARS its unresolved set (LocalDatStore.fail), so a run that lost its files reads zero unresolved and looks clean. The probe therefore also reads
+ * `__datStream.store.failed`, `.stats` (misses, failures, retries, evictions, ...) and `.counters` (batches, reopens, ...) at every sample; each stop and
+ * the end of the route record them (StoreSnapshot) and `judge` fails a run whose store is `failed` or counts a failure.
  */
 
 export const EXIT_OK = 0;
@@ -147,6 +152,8 @@ export function validateRouteJson(raw: unknown): { stops: SweepStop[]; error?: u
 
 export interface SweepOptions {
   localStream: boolean;
+  /** `--local-phase 1|2`: the `localPhase=` URL param (a dev or agent build honours it, like `localStream`); null leaves the build's own constant. */
+  localPhase: 1 | 2 | null;
   stops: SweepStop[];
   /** Verdict threshold: stuck misses allowed per stop and at the end (default 0). */
   maxUnresolved: number;
@@ -166,8 +173,9 @@ export interface SweepOptions {
 
 export type ParsedArgs = { opts: SweepOptions; error?: undefined } | { error: string; opts?: undefined };
 
-const VALUE_FLAGS = new Set(['stops', 'route', 'settle-ms', 'max-unresolved', 'recheck-ms', 'final-settle-ms', 'out', 'label', 'character', 'local-stream']);
-const BOOL_FLAGS = new Set(['selftest', 'clean', 'fail-on-console-errors', 'no-screenshots']);
+const VALUE_FLAGS = new Set(['stops', 'route', 'settle-ms', 'max-unresolved', 'recheck-ms', 'final-settle-ms', 'out', 'label', 'character', 'local-stream', 'local-phase']);
+/** `gpu` is read from argv by game-session itself (sessionArgs); it is listed so the parser lets it through. */
+const BOOL_FLAGS = new Set(['selftest', 'clean', 'fail-on-console-errors', 'no-screenshots', 'gpu']);
 
 /** `--flag value` and `--flag=value` both work; a boolean flag takes none. `--param k=v` (game-session's own repeatable flag) is skipped with its value. */
 export function parseSweepArgs(argv: readonly string[]): ParsedArgs {
@@ -194,6 +202,8 @@ export function parseSweepArgs(argv: readonly string[]): ParsedArgs {
   };
   const lsRaw = vals.get('local-stream') ?? '1';
   if (lsRaw !== '0' && lsRaw !== '1') return { error: `--local-stream must be 0 or 1 (got ${JSON.stringify(lsRaw)})` };
+  const lpRaw = vals.get('local-phase');
+  if (lpRaw !== undefined && lpRaw !== '1' && lpRaw !== '2') return { error: `--local-phase must be 1 or 2 (got ${JSON.stringify(lpRaw)})` };
   const settle = vals.has('settle-ms') ? int('settle-ms', 0, MIN_SETTLE_MS, MAX_SETTLE_MS) : undefined;
   if (typeof settle === 'string') return { error: settle };
   if (vals.has('stops') && vals.has('route')) return { error: '--stops and --route are exclusive' };
@@ -209,7 +219,7 @@ export function parseSweepArgs(argv: readonly string[]): ParsedArgs {
   if (r.error !== undefined) return { error: r.error };
   return {
     opts: {
-      localStream: lsRaw === '1', stops: r.stops!, maxUnresolved: maxUnresolved as number, recheckMs: recheckMs as number, finalSettleMs: finalSettleMs as number,
+      localStream: lsRaw === '1', localPhase: lpRaw === undefined ? null : lpRaw === '1' ? 1 : 2, stops: r.stops!, maxUnresolved: maxUnresolved as number, recheckMs: recheckMs as number, finalSettleMs: finalSettleMs as number,
       out: vals.get('out') ?? null, label, character: vals.get('character') ?? null, clean: bools.has('clean'),
       failOnConsoleErrors: bools.has('fail-on-console-errors'), screenshots: !bools.has('no-screenshots'), selftest: bools.has('selftest'), routeFile,
     },
@@ -219,12 +229,51 @@ export function parseSweepArgs(argv: readonly string[]): ParsedArgs {
 /** The `localStream=` URL param for the run, as [k, v] for game-session's withParams. The param is honoured only in a dev (URL-overrides) or agent build (dreamweave/localDats/config.ts; a diagnostics-only build ignores it). */
 export function localStreamParam(on: boolean): [string, string] { return ['localStream', on ? '1' : '0']; }
 
+/** The URL params this run adds on top of `--param`: `localStream=`, and `localPhase=` when `--local-phase` was given. */
+export function streamParams(o: Pick<SweepOptions, 'localStream' | 'localPhase'>): Array<[string, string]> {
+  return o.localPhase === null ? [localStreamParam(o.localStream)] : [localStreamParam(o.localStream), ['localPhase', String(o.localPhase)]];
+}
+
+// -- which browser -------------------------------------------------------------------------------------------------------------------------
+
+export type BrowserPlan = { mode: 'attach'; endpoint: string; error?: undefined } | { mode: 'launch'; endpoint?: undefined; error?: undefined } | { error: string; mode?: undefined; endpoint?: undefined };
+
+/**
+ * Which browser the run uses. Inside a queue job (`inQueue`: a VALID grant, queueContext) the scheduler hands over its own muted, persistent-profile browser as
+ * AC_ATTACH, and the run attaches to it: that browser's profile already holds the imported game files, while a temporary profile of our own re-imports them
+ * into a small temp quota and fails with "not enough storage space (short write)", and on a machine with no Playwright Chromium (`alt`) a launch of our own
+ * cannot start at all. Outside a grant the tool launches its own muted Chromium (the persistent folder of AC_BROWSER_PROFILE_DIR, else a temporary one), and
+ * an AC_ATTACH there is not ours to use (refuseAttach exits before this is asked). `--clean` wants a fresh profile, which a granted browser's slot profile is not.
+ */
+export function browserPlan(env: Readonly<Record<string, string | undefined>>, inQueue: boolean, clean: boolean): BrowserPlan {
+  const endpoint = (env.AC_ATTACH ?? '').trim();
+  if (!inQueue || endpoint === '') return { mode: 'launch' };
+  if (clean) return { error: '--clean needs a fresh browser profile, and the queue-granted browser carries the slot\'s own persistent profile: run it outside a grant, or drop --clean' };
+  return { mode: 'attach', endpoint };
+}
+
 // -- misses -------------------------------------------------------------------------------------------------------------------------------
 
 export interface RawMiss { key: string; at: number; stack: string }
 export type UnresolvedSource = 'fn' | 'private-set' | 'count' | 'none';
 export interface UnresolvedSample { source: UnresolvedSource; keys: string[] | null; count: number | null }
-export interface ProbeResult { traceInstalled: boolean; storePresent: boolean; trace: RawMiss[]; unresolved: UnresolvedSample }
+/**
+ * What the page's store says about itself at one sample. `failed` is the store's own state (null: not readable here, e.g. a build whose store has no such
+ * getter); `stats` / `counters` hold only the finite numbers the page returned (null: no such object). A hosted store has no `counters`.
+ */
+export interface StoreSnapshot {
+  failed: boolean | null;
+  stats: Record<string, number> | null;
+  counters: Record<string, number> | null;
+  /** DatStoreStats.missesByType, as the store keeps it. */
+  missesByType: Record<string, number> | null;
+}
+export interface ProbeResult { traceInstalled: boolean; storePresent: boolean; trace: RawMiss[]; unresolved: UnresolvedSample; store: StoreSnapshot }
+
+/** Every field the probe copies out of `store.stats` / `store.counters`; anything else the page holds is ignored. */
+export const STORE_STAT_FIELDS: readonly string[] = ['misses', 'unresolvedMisses', 'failures', 'retries', 'evictions', 'evictedBytes', 'residentBytes', 'packBytes', 'cacheObjects', 'cacheBytes', 'stalls', 'yields'];
+export const STORE_COUNTER_FIELDS: readonly string[] = ['batches', 'readManyCalls', 'readEntries', 'arrivalNotices', 'reopens'];
+export const EMPTY_STORE: StoreSnapshot = { failed: null, stats: null, counters: null, missesByType: null };
 
 /**
  * Page-side source (a string: tsx injects helpers into evaluated closures that the page does not have). Drains `window.__missTrace` IN PLACE (splice, so a
@@ -232,7 +281,7 @@ export interface ProbeResult { traceInstalled: boolean; storePresent: boolean; t
  */
 export const MISS_PROBE_JS = `(() => {
   const w = window;
-  const out = { traceInstalled: Array.isArray(w.__missTrace), storePresent: !!(w.__datStream && w.__datStream.store), trace: [], unresolved: { source: 'none', keys: null, count: null } };
+  const out = { traceInstalled: Array.isArray(w.__missTrace), storePresent: !!(w.__datStream && w.__datStream.store), trace: [], unresolved: { source: 'none', keys: null, count: null }, store: { failed: null, stats: null, counters: null, missesByType: null } };
   if (out.traceInstalled) {
     out.trace = w.__missTrace.splice(0, w.__missTrace.length).map((m) => ({ key: String(m && m.key), at: Number(m && m.at) || 0, stack: String((m && m.stack) || '').slice(0, 3000) }));
   }
@@ -253,6 +302,15 @@ export const MISS_PROBE_JS = `(() => {
       }
     }
   } catch (e) { /* a probe must never throw into the page */ }
+  // The store's own state. Read AFTER the unresolved set and in its own try: a getter that throws costs the counters, never the miss answer.
+  try {
+    if (out.storePresent) {
+      const st = w.__datStream.store;
+      const pick = (o, names) => { if (!o || typeof o !== 'object') return null; const r = {}; for (const n of names) if (typeof o[n] === 'number' && isFinite(o[n])) r[n] = o[n]; return r; };
+      const byType = st.stats && st.stats.missesByType && typeof st.stats.missesByType === 'object' ? pick(st.stats.missesByType, Object.keys(st.stats.missesByType)) : null;
+      out.store = { failed: typeof st.failed === 'boolean' ? st.failed : null, stats: pick(st.stats, ${JSON.stringify(STORE_STAT_FIELDS)}), counters: pick(st.counters, ${JSON.stringify(STORE_COUNTER_FIELDS)}), missesByType: byType };
+    }
+  } catch (e) { /* the same */ }
   return out;
 })()`;
 
@@ -267,7 +325,38 @@ export function normalizeProbe(raw: unknown): ProbeResult {
   const source: UnresolvedSource = u.source === 'fn' || u.source === 'private-set' || u.source === 'count' ? u.source : 'none';
   const keys = source === 'fn' || source === 'private-set' ? (Array.isArray(u.keys) ? (u.keys as unknown[]).map(String) : []) : null;
   const count = source === 'none' ? null : typeof u.count === 'number' && Number.isFinite(u.count) ? Math.max(0, Math.floor(u.count)) : keys ? keys.length : null;
-  return { traceInstalled: r.traceInstalled === true, storePresent: r.storePresent === true, trace, unresolved: { source: count === null ? 'none' : source, keys, count } };
+  return { traceInstalled: r.traceInstalled === true, storePresent: r.storePresent === true, trace, unresolved: { source: count === null ? 'none' : source, keys, count }, store: normalizeStore(r.store) };
+}
+
+const numbersOf = (o: unknown): Record<string, number> | null => {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const r: Record<string, number> = {};
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (typeof v === 'number' && Number.isFinite(v)) r[k] = v;
+  return r;
+};
+
+/** Coerce the page's `store` answer: `failed` only when a real boolean; stats / counters / missesByType only their finite numbers. */
+export function normalizeStore(raw: unknown): StoreSnapshot {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return { failed: typeof r.failed === 'boolean' ? r.failed : null, stats: numbersOf(r.stats), counters: numbersOf(r.counters), missesByType: numbersOf(r.missesByType) };
+}
+
+/** Whether a snapshot says anything about the store's health: `failed` is a boolean or the failure count is a number. A run cannot be judged healthy without one. */
+export function storeHealthReadable(s: StoreSnapshot): boolean { return s.failed !== null || (s.stats !== null && typeof s.stats.failures === 'number'); }
+
+/** The store is in a failed state, or has counted a failed read: either way it stopped serving files. */
+export function storeFailed(s: StoreSnapshot): boolean { return s.failed === true || (s.stats !== null && (s.stats.failures ?? 0) > 0); }
+
+/** What changed between two snapshots of one run (cumulative counters only): the per-stop cost the report shows beside the running totals. `prev` null = since boot. */
+export function storeDelta(prev: StoreSnapshot | null, cur: StoreSnapshot): Record<string, number> {
+  const out: Record<string, number> = {};
+  const diff = (a: Record<string, number> | null, b: Record<string, number> | null, names: readonly string[]): void => {
+    if (!b) return;
+    for (const n of names) if (typeof b[n] === 'number' && n !== 'residentBytes' && n !== 'unresolvedMisses' && n !== 'evictableBytes') out[n] = b[n] - (a && typeof a[n] === 'number' ? a[n] : 0);
+  };
+  diff(prev?.stats ?? null, cur.stats, STORE_STAT_FIELDS);
+  diff(prev?.counters ?? null, cur.counters, STORE_COUNTER_FIELDS);
+  return out;
 }
 
 /**
@@ -356,12 +445,15 @@ export interface StopRecord {
   resolved: { count: number | null; exact: boolean };
   unresolved: { source: UnresolvedSource; atSettle: number | null; stuck: number | null; basis: StuckResult['basis']; keys: string[]; keysTruncated: boolean; byType: Record<string, number> };
   consoleErrors: { count: number; first: string[] };
+  /** The store's own state at the end of the stop (after the recheck sample), with what the stop changed in its cumulative counters. */
+  store: StoreSnapshot;
+  storeDelta: Record<string, number>;
   screenshot: string | null;
   /** A stop that could not be performed (the command was refused, the world was lost): the run failed there. */
   error: string | null;
 }
 
-export interface FinalRecord { source: UnresolvedSource; unresolved: number | null; keys: string[]; keysTruncated: boolean; byType: Record<string, number>; neverResolved: string[] | null }
+export interface FinalRecord { source: UnresolvedSource; unresolved: number | null; keys: string[]; keysTruncated: boolean; byType: Record<string, number>; neverResolved: string[] | null; store: StoreSnapshot; storeDelta: Record<string, number> }
 
 export const MAX_KEYS_LISTED = 100;
 
@@ -377,7 +469,8 @@ export interface Verdict { ok: boolean; exit: number; failures: string[]; notes:
 /**
  * The pass / fail rule. Exit 4 when a stop could not be performed; exit 1 when any stop's stuck misses, or the final unresolved count, exceed
  * `maxUnresolved` (or a console error under --fail-on-console-errors); exit 3 (inconclusive) when the local store is on but its state could not be read:
- * misses were recorded and no unresolved source answered, or the store never showed up at all. A pass is only returned when none of those hold.
+ * misses were recorded and no unresolved source answered, or the store never showed up at all. A pass is only returned when none of those hold. A store that is `failed` (or counted a failure) at any sample is exit 1: it clears its unresolved set, so
+ * the stuck rule alone would pass a run that lost its files. With the store on, a store whose health cannot be read at all is inconclusive for the same reason.
  * With the local store OFF (the A/B control) only the stuck rule applies, and an unreadable source is a note, not a failure: the control's job is to show
  * what the same route records without the local store.
  */
@@ -403,18 +496,36 @@ export function judge(stops: readonly StopRecord[], final: FinalRecord | null, o
     failures.push(`end of route: ${final.unresolved} miss(es) never resolved (limit ${o.maxUnresolved})`);
     bump(EXIT_STUCK);
   }
+  // The store's own state. A failed store CLEARS its unresolved set, so every check above reads zero for a run that lost its files: only these catch it.
+  const snaps = [...stops.filter((s) => !s.error).map((s) => ({ at: s.name, store: s.store })), ...(final ? [{ at: 'end of route', store: final.store }] : [])];
+  const failedAt = snaps.find((x) => storeFailed(x.store));
+  if (failedAt) {
+    const st = failedAt.store;
+    failures.push(`${failedAt.at}: the dat store failed (failed=${st.failed === null ? 'unread' : st.failed}, failures=${st.stats?.failures ?? 'unread'}): reads stopped being served, and a failed store reports zero unresolved, so the counts from here on prove nothing`);
+    bump(EXIT_STUCK);
+  }
   const anyMisses = stops.some((s) => s.misses.total > 0);
   const unreadable = stops.filter((s) => !s.error && s.unresolved.source === 'none').length;
   if (o.localStream) {
     if (!storeSeen) { failures.push('the local store never showed up (no window.__datStream on any sample): the run measured the whole-dat boot, not local streaming. Is the build a dev / diagnostics-on build, is ?diag=1 on, and is localStream wired?'); bump(EXIT_INCONCLUSIVE); }
     else if (anyMisses && unreadable > 0) { failures.push(`${unreadable} stop(s) recorded misses but no unresolved source answered (window.__missUnresolved / __datStream.store): cannot judge`); bump(EXIT_INCONCLUSIVE); }
     else if (!anyMisses) notes.push('no miss recorded at any stop: either every read hit, or the miss hook is not wired in this build (nothing here tells the two apart); compare with a --local-stream=0 control');
+    if (storeSeen && snaps.length > 0 && !snaps.some((x) => storeHealthReadable(x.store))) {
+      failures.push('the store showed up but neither its `failed` state nor its failure count could be read at any sample: a dead store would have looked clean here (it clears its unresolved set), so the run cannot be judged');
+      bump(EXIT_INCONCLUSIVE);
+    }
+    const last = final?.store ?? snaps[snaps.length - 1]?.store;
+    if (last?.stats && ((last.stats.retries ?? 0) > 0 || (last.counters?.reopens ?? 0) > 0)) notes.push(`the store retried reads: retries=${last.stats.retries ?? 0}, reopens=${last.counters?.reopens ?? 0} (a read failed once and succeeded after a re-open)`);
   } else {
     if (unreadable > 0) notes.push(`control run: ${unreadable} stop(s) had no unresolved source (expected without the local store)`);
     if (anyMisses) notes.push('control run recorded misses: another streaming store is active (a hosted datSet?), so this is not a whole-dat control');
   }
   return { ok: failures.length === 0, exit, failures, notes };
 }
+
+/** The store's own log lines (`[AC:LocalDats] opened: whole ... ranged ...`, `portal prefetch: ...`, its warnings): the report keeps them, because they say which phase booted and what the prefetch made resident. */
+export function isLocalDatsLine(text: string): boolean { return text.startsWith('[AC:LocalDats]'); }
+export const MAX_LOCAL_DATS_LINES = 40;
 
 /** Console lines worth keeping: errors and uncaught page errors. Warnings are not kept (the game logs many). */
 export function isConsoleError(type: string): boolean { return type === 'error' || type === 'pageerror'; }
