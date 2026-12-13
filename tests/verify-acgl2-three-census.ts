@@ -162,10 +162,16 @@ function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boo
   const material = { type: 'MeshBasicMaterial', name: '', blending: 1, transparent: false, alphaTest: 0, depthWrite: true };
   let target: object | null = null;
   const info = { render: { calls: 0, triangles: 0 }, programs: [] as unknown[] };
-  const main = mk('', 'Scene', null, true);
+  class FakeScene {
+    name = ''; type = 'Scene'; parent = null; children: FakeObj[] = []; userData = {}; layers = { mask: 1 }; renderOrder = 0; isScene = true;
+    add(o: FakeObj): void { o.parent = this as unknown as FakeObj; this.children.push(o); }
+  }
+  const main = new FakeScene() as unknown as FakeObj;
   const terrain = mk('terrain_a', 'Mesh', main);
   const overlay = mk('pin-label', 'Mesh', main);
-  if (!opts.noMesh) Object.assign(terrain, { isMesh: true, geometry: {}, material }); // the instrument's self-test draw needs one plain world mesh
+  const mainAny = main as unknown as { add(o: FakeObj): void };
+  void mainAny;
+  if (!opts.noMesh) Object.assign(terrain, { isMesh: true, geometry: {}, material, clone: () => Object.assign(mk('terrain_probe', 'Mesh'), { isMesh: true, geometry: {}, material }) }); // the instrument's self-test draw needs one plain world mesh
   const mirrorScene = mk('dwWaMirror.carrier', 'Scene', null, true); mk('mirror_mesh', 'Mesh', mirrorScene);
   const shadowScene = mk('dwShadow.carrier', 'Scene', null, true); mk('shadow_mesh', 'Mesh', shadowScene);
   const caster = mk('caster', 'Mesh');
@@ -187,7 +193,7 @@ function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boo
     info, properties: { get: () => ({}) },
     getRenderTarget: () => target,
     renderBufferDirect(_c: unknown, scene: unknown, _g: unknown, _m: unknown, obj: unknown): void {
-      if (opts.probeDrawThrows && scene === null && obj === terrain) throw new Error('draw failed');
+      if (opts.probeDrawThrows && (obj as FakeObj).name === 'terrain_probe') throw new Error('draw failed');
       info.render.calls++; info.render.triangles += 10; },
     render(this: { renderBufferDirect(...a: unknown[]): void }, scene: FakeObj, camera: unknown): void {
       if (scene === main) this.renderBufferDirect(camera, null, {}, material, caster, null); // three's shadow depth draw, inside the main render

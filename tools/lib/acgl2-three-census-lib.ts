@@ -176,7 +176,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
     };
     out.hooks = { before: hookSnap(), frames: [] };
     measuring = true;
-    // Self-test of the instrument: one real draw through the wrapped renderBufferDirect (a plain world mesh, scene null like a shadow draw). If the
+    // Self-test of the instrument: one real draw through the wrapped renderBufferDirect (a clone of a plain world mesh, rendered in a scratch scene). If the
     // wrapper does not see it, nothing it records can be trusted, so the gate fails. The probe row and its pass entry are removed again.
     {
       const plain = (o) => o.isMesh && !o.isInstancedMesh && !o.isBatchedMesh && !o.isSkinnedMesh && o.geometry && o.material && !Array.isArray(o.material);
@@ -184,7 +184,16 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       while (st.length && guard++ < 20000) { const o = st.pop(); if (o !== sm.scene && plain(o)) { pm = o; break; } for (const k of o.children || []) st.push(k); }
       const n0 = pending.length, p0 = out.passes.length;
       let perr = null;
-      if (pm) { try { r.renderBufferDirect(sm.camera, null, pm.geometry, pm.material, pm, null); } catch (e) { perr = String(e && e.message ? e.message : e).slice(0, 200); } }
+      // renderBufferDirect needs three's render state, which only exists inside render(): so the probe is a real render() of a scratch scene holding
+      // a clone of that mesh (shared geometry and material), autoClear off, into the current target. The next frame redraws everything.
+      if (pm) {
+        const prevAuto = r.autoClear;
+        try {
+          const sc = new sm.scene.constructor(); const c = pm.clone(false);
+          c.frustumCulled = false; c.visible = true; c.layers.mask = (sm.camera.layers && sm.camera.layers.mask) || 1; sc.add(c);
+          r.autoClear = false; r.render(sc, sm.camera);
+        } catch (e) { perr = String(e && e.message ? e.message : e).slice(0, 200); } finally { r.autoClear = prevAuto; }
+      }
       out.probeSeen = pending.length > n0;
       out.probeInfo = { mesh: pm ? (fold(pm.name) || pm.type) : null, error: perr, scanned: guard };
       pending.length = n0; out.passes.length = p0;
