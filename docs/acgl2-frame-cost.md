@@ -51,10 +51,11 @@ unprofiled means are cullMs 0.48 to 0.64 and submitMs 0.30 to 0.39. I found no a
 the cull already carries allocation-free comments and a part visit costs about one cache line. Nothing was changed there; a win would need a
 change in what is culled (for example the H12 `listFix` reuse of a static part's visit result), which is a design change with its own risk, not a clear win.
 
-Found on the way, not done: `SceneryInstancePool.updateLod` (scenery, statics and buildings pools) costs 0.33 ms per frame at eastham
-(`selectLevel` 0.26 self) and exists only for three's instanced meshes. acgl2 does not read pool state (`feed.ts` uses only `addBlock`,
-`removeBlock`, `setVisible`; its own degrade pick is `World.cull`), so the scenery and statics pools could skip it under threeOff. The
-buildings pool must keep running: its meshes feed the camera-collision raycast list (`main.ts` pool comment near `buildingsPool`).
+Found on the way, done in the stacked PR (#586): `SceneryInstancePool.updateLod` (scenery, statics and buildings pools) costs 0.26 to 0.33 ms per frame at eastham
+(`selectLevel` 0.21 to 0.26 self) and exists only for three's instanced meshes. acgl2 does not read pool state (`feed.ts` uses only `addBlock`,
+`removeBlock`, `setVisible`; its own degrade pick is `World.cull`), so the scenery and statics passes are skipped under threeOff. The
+buildings pass keeps running: its meshes feed the camera-collision raycast list (`main.ts` pool comment near `buildingsPool`). Measured there: `updateLod`
+inclusive 0.264 -> 0.063 ms per frame.
 
 ## Live A/B (acgl2-threeoff, High, midrange1, paired against three, 24 reps x 100 frames, `--verdict-gpu --time live`)
 

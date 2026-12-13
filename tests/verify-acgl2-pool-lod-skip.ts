@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
-import { updateWorldPoolLods, type LodPool } from '../packages/renderer/src/dreamweave/perf/poolLod.js';
+import { createWorldPoolLodUpdate, updateWorldPoolLods, type LodPool } from '../packages/renderer/src/dreamweave/perf/poolLod.js';
 import { Acgl2FeedHub, teeObjectsSignal } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
 
@@ -119,27 +119,57 @@ describe('updateWorldPoolLods', () => {
   });
 });
 
+describe('createWorldPoolLodUpdate (the wiring main.ts uses)', () => {
+  const stubs = () => {
+    const calls: string[] = [];
+    const mk = (n: string): LodPool => ({ updateLod: () => { calls.push(n); } });
+    return { calls, pools: { sceneryPool: mk('scenery'), staticsPool: mk('statics'), buildingsPool: mk('buildings') } };
+  };
+
+  it('maps each named pool to its own slot, and reads threeOff at call time', () => {
+    const { calls, pools } = stubs();
+    let off = false;
+    const update = createWorldPoolLodUpdate(pools, () => off);
+    update(new THREE.Vector3());
+    expect(calls).toEqual(['scenery', 'statics', 'buildings']);
+    calls.length = 0;
+    off = true;
+    update(new THREE.Vector3());
+    expect(calls).toEqual(['buildings']); // a threeOff read once at construction (or a constant false) would still run all three
+    calls.length = 0;
+    off = false;
+    update(new THREE.Vector3());
+    expect(calls).toEqual(['scenery', 'statics', 'buildings']);
+  });
+
+  it('passes the viewer through to every pool it runs', () => {
+    const seen: THREE.Vector3[] = [];
+    const rec: LodPool = { updateLod: (v) => { seen.push(v); } };
+    const v = new THREE.Vector3(7, 8, 9);
+    createWorldPoolLodUpdate({ sceneryPool: rec, staticsPool: rec, buildingsPool: rec }, () => false)(v);
+    expect(seen).toEqual([v, v, v]);
+    expect(seen.every((x) => x === v)).toBe(true);
+  });
+});
+
 describe('acgl2 pool feed', () => {
-  it('forwards addBlock / removeBlock / setVisible and the objects signal the same with or without the level pass', () => {
-    const run = (pass: boolean): string[] => {
-      const log: string[] = [];
-      const w = makePool('staticinst');
-      const real = w.pool;
-      const spy = { addBlock: (k: number, e: InstanceEntry[]) => { log.push(`add ${k} ${e.length}`); real.addBlock(k, e); }, removeBlock: (k: number) => { log.push(`remove ${k}`); real.removeBlock(k); }, setVisible: (v: boolean) => { log.push(`vis ${v}`); real.setVisible(v); } };
-      const hub = new Acgl2FeedHub();
-      hub.objectsShown = ((id: number, shown: boolean) => { log.push(`signal ${id.toString(16)} ${shown}`); }) as typeof hub.objectsShown;
-      const tee = teeObjectsSignal(spy, hub);
-      const lod = { scenery: real, statics: real, buildings: real };
-      tee.addBlock(0xa9b4, ENTRIES);
-      if (pass) updateWorldPoolLods(lod, new THREE.Vector3(5, 0, 0), true);
-      tee.setVisible(false);
-      tee.setVisible(true);
-      if (pass) updateWorldPoolLods(lod, new THREE.Vector3(90, 0, 0), false);
-      tee.removeBlock(0xa9b4);
-      return log;
-    };
-    const withPass = run(true), without = run(false);
-    expect(withPass).toEqual(without);
-    expect(without).toEqual(['add 43444 5', 'signal a9b4ffff true', 'vis false', 'vis true', 'remove 43444', 'signal a9b4ffff false']);
+  it('under threeOff the skipped passes are never entered (throwing stubs), and the feed forwards what it always did', () => {
+    const boom: LodPool = { updateLod: () => { throw new Error('a skipped pass ran'); } };
+    const real = makePool('bldginst');
+    const log: string[] = [];
+    const spy = { addBlock: (k: number, e: InstanceEntry[]) => { log.push(`add ${k} ${e.length}`); real.pool.addBlock(k, e); }, removeBlock: (k: number) => { log.push(`remove ${k}`); real.pool.removeBlock(k); }, setVisible: (v: boolean) => { log.push(`vis ${v}`); real.pool.setVisible(v); } };
+    const hub = new Acgl2FeedHub();
+    hub.objectsShown = ((id: number, shown: boolean) => { log.push(`signal ${id.toString(16)} ${shown}`); }) as typeof hub.objectsShown;
+    const tee = teeObjectsSignal(spy, hub);
+    const update = createWorldPoolLodUpdate({ sceneryPool: boom, staticsPool: boom, buildingsPool: real.pool }, () => true);
+    tee.addBlock(0xa9b4, ENTRIES);
+    expect(() => update(new THREE.Vector3(5, 0, 0))).not.toThrow(); // scenery and statics (both throwing) are skipped; buildings runs on the real pool
+    tee.setVisible(false);
+    tee.setVisible(true);
+    expect(() => update(new THREE.Vector3(90, 0, 0))).not.toThrow();
+    tee.removeBlock(0xa9b4);
+    expect(log).toEqual(['add 43444 5', 'signal a9b4ffff true', 'vis false', 'vis true', 'remove 43444', 'signal a9b4ffff false']);
+    // the same stubs with threeOff off do enter the throwing passes: the throw is what makes the skip observable
+    expect(() => createWorldPoolLodUpdate({ sceneryPool: boom, staticsPool: boom, buildingsPool: real.pool }, () => false)(new THREE.Vector3())).toThrow('a skipped pass ran');
   });
 });

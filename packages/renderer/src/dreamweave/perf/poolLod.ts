@@ -24,3 +24,15 @@ export function updateWorldPoolLods(pools: WorldLodPools, viewerPos: THREE.Vecto
   }
   pools.buildings.updateLod(viewerPos);
 }
+
+/**
+ * The per-frame call `main.ts` makes, built once: `pools` are named as `main.ts` names the pools (shorthand properties there, so a swap cannot
+ * hide in a rename), and `threeOff` is read at call time, not captured.
+ */
+export function createWorldPoolLodUpdate(
+  pools: { readonly sceneryPool: LodPool; readonly staticsPool: LodPool; readonly buildingsPool: LodPool },
+  threeOff: () => boolean,
+): (viewerPos: THREE.Vector3) => void {
+  const lodPools: WorldLodPools = { scenery: pools.sceneryPool, statics: pools.staticsPool, buildings: pools.buildingsPool };
+  return (viewerPos) => updateWorldPoolLods(lodPools, viewerPos, threeOff());
+}
