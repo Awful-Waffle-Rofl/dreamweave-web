@@ -11,17 +11,21 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { formatSceneReport, reportOfRun, trimRun, type SavedRun } from './lib/acgl2-missing-census-lib.ts';
+import { formatSceneReport, isSavedRun, reportOfRun, trimRun, type SavedRun } from './lib/acgl2-missing-census-lib.ts';
 
 const dir = resolve(process.argv[2] ?? 'runs-acgl2'), prefix = process.argv[3] ?? 'missing-';
 const ti = process.argv.indexOf('--trim');
 const trimDir = ti >= 0 ? resolve(process.argv[ti + 1] ?? '') : null;
 if (!existsSync(dir)) { console.error(`[missing-census-report] no such directory ${dir}`); process.exit(2); }
 const runs: SavedRun[] = [];
+const take = (file: string): void => {
+  const v: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  if (isSavedRun(v)) runs.push(v); else console.error(`[missing-census-report] skipped ${file}: not a saved run (no scenario or arms)`);
+};
 for (const d of readdirSync(dir).sort()) {
   const full = join(dir, d);
-  if (statSync(full).isFile() && d.endsWith('.json')) runs.push(JSON.parse(readFileSync(full, 'utf8')) as SavedRun);
-  else if (d.startsWith(prefix) && existsSync(join(full, 'missing-census.json'))) runs.push(JSON.parse(readFileSync(join(full, 'missing-census.json'), 'utf8')) as SavedRun);
+  if (statSync(full).isFile() && d.endsWith('.json')) take(full);
+  else if (d.startsWith(prefix) && existsSync(join(full, 'missing-census.json'))) take(join(full, 'missing-census.json'));
 }
 if (runs.length === 0) { console.error(`[missing-census-report] no runs under ${dir}`); process.exit(2); }
 // Scene order: scenario name, then Classic before High.

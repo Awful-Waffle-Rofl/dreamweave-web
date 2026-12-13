@@ -7,7 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { CensusRow } from '../tools/lib/acgl2-three-census-lib.ts';
 import {
-  MISSING_ARMS, acgl2Evidence, buildSceneReport, expandRun, reportOfRun, trimRun, type SavedRun, type SceneReport, describeItem, examplesOf, formatSceneReport, inventoryJs, itemOfRow, knobsJs, objectItems, rulingOf, scenarioAtPreset, summarizeScene, threeItems,
+  MISSING_ARMS, acgl2Evidence, isSavedRun, buildSceneReport, expandRun, reportOfRun, trimRun, type SavedRun, type SceneReport, describeItem, examplesOf, formatSceneReport, inventoryJs, itemOfRow, knobsJs, objectItems, rulingOf, scenarioAtPreset, summarizeScene, threeItems,
   type Inventory, type MissingArmData, type ObjectInv,
 } from '../tools/lib/acgl2-missing-census-lib.ts';
 
@@ -315,11 +315,12 @@ describe('evidence that is not hollow', () => {
     b['threeoff-last'].inventory!.objects = b['threeoff-last'].inventory!.objects.map((o, i) => (i === 0 ? { ...o, drawn: false, why: 'part-state' } : o)); // the fake arms share one array: replace, never mutate
     expect(buildSceneReport('s', 'high', b).controls.failures.join(' ')).toContain('threeoff-last');
     expect(buildSceneReport('s', 'high', scene()).controls.ok).toBe(true);
-    // An object that went not-live between the arms is the world moving: a note, not a failure.
+    // An object that went not-live between the arms is the world moving: a note, not a failure. guid 30 has no three draw row and is in no batch.
     const c = scene();
-    c['three'].inventory!.objects = c['three'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: false } : o)); // three did not show it
-    c['threeoff'].inventory!.objects = c['threeoff'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: false, why: 'not-live' } : o));
-    c['threeoff-last'].inventory!.objects = c['threeoff-last'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: true, why: 'drawn' } : o));
+    const add = (m: Record<string, MissingArmData>, per: Record<string, ObjectInv>): void => {
+      for (const n of Object.keys(m)) m[n].inventory = { ...m[n].inventory!, objects: [...m[n].inventory!.objects, per[n] ?? per['*']], objectsTotal: m[n].inventory!.objectsTotal + 1 };
+    };
+    add(c, { '*': obj({ guid: 30, drawn: true, why: 'drawn' }), threeoff: obj({ guid: 30, drawn: false, why: 'not-live' }) });
     const rc = buildSceneReport('s', 'high', c);
     expect(rc.controls.ok).toBe(true);
     expect(rc.notes.join('\n')).toContain('went live or not-live');
@@ -363,9 +364,126 @@ describe('evidence that is not hollow', () => {
     for (const n of ['three', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) many[n].inventory = { ...many[n].inventory!, objectsTotal: 7 };
     expect(buildSceneReport('s', 'high', many).controls.failures.join(' ')).toContain('4 objects went live or not-live');
   });
+  it('the three-shown set comes from the draw rows, not the three arm drawn stamp (NEW-D)', () => {
+    const flip = (m: Record<string, MissingArmData>, guid: number): void => {
+      m['threeoff'].inventory!.objects = m['threeoff'].inventory!.objects.map((o) => (o.guid === guid ? { ...o, drawn: false, why: 'not-live' } : o));
+      m['threeoff-last'].inventory!.objects = m['threeoff-last'].inventory!.objects.map((o) => (o.guid === guid ? { ...o, drawn: true, why: 'drawn' } : o));
+    };
+    // 1: the three arm's drawn stamp for guid 8 is false (a stale prebuild stamp) but three drew it (a row): the flip fails the controls.
+    const a = scene();
+    a['three'].inventory!.objects = a['three'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: false } : o));
+    flip(a, 8);
+    expect(buildSceneReport('s', 'high', a).controls.failures.join(' ')).toContain('flipped for object(s) three showed');
+    // 2: a stale drawn: true stamp with no draw row and no batch is not a three-shown object: the flip is only a counted live change.
+    const b = scene();
+    const add = (m: Record<string, MissingArmData>, o: ObjectInv): void => { for (const n of Object.keys(m)) m[n].inventory = { ...m[n].inventory!, objects: [...m[n].inventory!.objects, o], objectsTotal: m[n].inventory!.objectsTotal + 1 }; };
+    add(b, obj({ guid: 31, drawn: true, why: 'drawn', inBatch: false }));
+    flip(b, 31);
+    const rb = buildSceneReport('s', 'high', b);
+    expect(rb.controls.failures.join(' ')).not.toContain('three showed');
+    expect(rb.controls.ok).toBe(true);
+  });
   it('the first three-off arm gets extra warm-up frames', () => {
     expect(MISSING_ARMS.find((m) => m.name === 'threeoff')!.warmFactor).toBeGreaterThan(1);
     expect(MISSING_ARMS.find((m) => m.name === 'threeoff-last')!.warmFactor ?? 1).toBe(1);
+  });
+});
+
+describe('objects held offscreen', () => {
+  const STATS = { on: true, unreached: 0, skipped: 3, tested: 60 };
+  /** Every arm gets `offObjs` except the three arm, which gets `threeObjs`; `stats` is the offscreen counters of the two three-off arms. */
+  const build = (offObjs: ObjectInv[], threeObjs: ObjectInv[] | null, stats: typeof STATS | null = STATS, rows?: CensusRow[]): SceneReport => {
+    const a = scene();
+    if (threeObjs) a['three'].inventory = { ...a['three'].inventory!, objects: threeObjs, objectsTotal: threeObjs.length };
+    if (rows) a['three'] = { ...a['three'], census: { ...a['three'].census, rows } };
+    for (const n of ['threeoff', 'threeoff-last', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) a[n].inventory = { ...a[n].inventory!, objects: offObjs, objectsTotal: offObjs.length, offscreenStats: stats };
+    for (const n of ['three']) a[n].inventory = { ...a[n].inventory!, objectsTotal: offObjs.length };
+    return buildSceneReport('s', 'high', a);
+  };
+  const base = (over: Partial<ObjectInv>): ObjectInv[] => [obj({ guid: 7, drawn: false, why: 'not-live', kind: 'creature', ...over }), obj({ guid: 8, drawn: true }), obj({ guid: 9, drawn: true })];
+  const three3 = (): ObjectInv[] => [obj({ guid: 7, kind: 'creature' }), obj({ guid: 8 }), obj({ guid: 9 })];
+  const v7 = (r: SceneReport) => r.verdicts['server-objects'].find((x) => x.key === 'guid:7')!;
+  it('a not-live decline of an offscreen-suppressed root, with no in-frustum unreached suppression in the arm, is offscreen-held', () => {
+    const v = v7(build(base({ offscreen: true }), three3()));
+    expect(v.status).toBe('offscreen-held');
+    expect(v.reason).toContain('outside the frustum');
+  });
+  it('offscreen plus unreached > 0 in an interior cell stays absent, unexpected; in a land cell the flood cannot have judged it, so it is held', () => {
+    const unr = { ...STATS, unreached: 2 };
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), unr)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true }), three3(), unr)).status).toBe('absent-unexpected'); // cell unknown: treated as interior
+    expect(v7(build(base({ offscreen: true, cell: 0x0020 }), three3(), unr)).status).toBe('offscreen-held');
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), null)).status).toBe('absent-unexpected'); // no counters at all
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), STATS)).status).toBe('offscreen-held');
+  });
+  it('the same guid carrying the mark on the three arm keeps it unexpected (a root three itself holds is not an excuse)', () => {
+    const t = [obj({ guid: 7, kind: 'creature', offscreen: true }), obj({ guid: 8 }), obj({ guid: 9 })];
+    expect(v7(build(base({ offscreen: true }), t)).status).toBe('absent-unexpected');
+  });
+  it('an interior root needs the decision to have run: on and tested above 0 (a decision that tested nothing proves nothing)', () => {
+    const dead = { on: true, unreached: 0, skipped: 0, tested: 0 };
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), dead)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true }), three3(), dead)).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), { ...STATS, on: false })).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true, cell: 0x0105 }), three3(), STATS)).status).toBe('offscreen-held');
+    expect(v7(build(base({ offscreen: true, cell: 0x0020 }), three3(), dead)).status).toBe('offscreen-held'); // a land cell does not depend on the counters
+  });
+  it('without the offscreen flag (old data), with another decline reason, or flagged false it stays unexpected', () => {
+    expect(v7(build(base({}), three3())).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: true, why: 'part-state' }), three3())).status).toBe('absent-unexpected');
+    expect(v7(build(base({ offscreen: false }), three3())).status).toBe('absent-unexpected');
+  });
+  it('a held item of an offscreen-held holder inherits the status; of an unexpected holder it stays unexpected', () => {
+    const held = obj({ guid: 10, kind: 'item', wielderId: 7, drawn: false, why: 'not-live' });
+    const off = (mark: boolean): ObjectInv[] => [...base({ offscreen: mark }), held];
+    const three = [...three3(), obj({ guid: 10, kind: 'item', wielderId: 7 })];
+    const v10 = (r: SceneReport) => r.verdicts['server-objects'].find((x) => x.key === 'guid:10')!;
+    const yes = v10(build(off(true), three));
+    expect(yes.status).toBe('offscreen-held');
+    expect(yes.reason).toContain('holder held offscreen');
+    expect(v10(build(off(false), three)).status).toBe('absent-unexpected');
+  });
+  it('the table has a held offscreen column', () => {
+    const md = formatSceneReport(build(base({ offscreen: true }), three3()));
+    expect(md).toContain('| held offscreen |');
+    expect(md).toContain('[held offscreen:');
+  });
+  it('the inventory page task reads the offscreen mark, the cell, the decision counters and the own guids', () => {
+    const js = inventoryJs({ itemTypeCreature: 16, descFlagPlayer: 8 });
+    for (const needle of ['dwOffscreenSuppressed', 'objCellId', 'setOffscreenObjects', 'ownGuids']) expect(js).toContain(needle);
+  });
+  it('the repeat-arm flip check counts only the LOCAL player (by guid) as three-shown, not every player', () => {
+    const mk2 = (guids: number[]): SceneReport => {
+      const a = scene();
+      const players = [obj({ guid: 40, kind: 'player', drawn: true }), obj({ guid: 41, kind: 'player', drawn: true })];
+      for (const n of Object.keys(a)) a[n].inventory = { ...a[n].inventory!, objects: [...a[n].inventory!.objects, ...players], objectsTotal: a[n].inventory!.objectsTotal + 2, player: { present: true, drawn: true, visible: true, guids } };
+      a['three'] = { ...a['three'], census: { ...a['three'].census, rows: [...a['three'].census.rows!, row({ player: true, rootName: 'player_+X', chain: ['part_0', 'player_+X'] })] } };
+      const flip = (guid: number): void => {
+        a['threeoff'].inventory!.objects = a['threeoff'].inventory!.objects.map((o) => (o.guid === guid ? { ...o, drawn: false, why: 'not-live' } : o));
+      };
+      flip(41);
+      return buildSceneReport('s', 'high', a);
+    };
+    // 41 is the local player: its flip is a flip of an object three showed. 41 not local (40 is): it is an ordinary object.
+    expect(mk2([41]).controls.failures.join(' ')).toContain('flipped for object(s) three showed');
+    expect(mk2([40]).controls.failures.join(' ')).not.toContain('three showed');
+  });
+});
+
+describe('saved-run detection (the report script skips stray JSON)', () => {
+  it('a saved run is accepted; a probe dump, an empty object, arms that are not an array and a non-object are not', () => {
+    const run: SavedRun = { scenario: 's', preset: 'high', arms: [] };
+    expect(isSavedRun(run)).toBe(true);
+    expect(isSavedRun({ scenario: 'eastham-square', preset: 'high', hooked: { ok: true }, threeoff: {} })).toBe(false);
+    expect(isSavedRun({})).toBe(false);
+    expect(isSavedRun({ scenario: 's', arms: 'x' })).toBe(false);
+    expect(isSavedRun({ arms: [] })).toBe(false);
+    expect(isSavedRun(null)).toBe(false);
+    expect(isSavedRun([run])).toBe(false);
+  });
+  it('every committed trimmed run is a saved run', () => {
+    const dataDir = new URL('../docs/acgl2-missing-census-data/', import.meta.url);
+    for (const f of readdirSync(dataDir).filter((n) => n.endsWith('.json'))) expect(isSavedRun(JSON.parse(readFileSync(new URL(f, dataDir), 'utf8'))), f).toBe(true);
   });
 });
 
@@ -377,6 +495,15 @@ describe('the committed trimmed runs', () => {
     const three = t.arms.find((a) => a.arm === 'three')!;
     expect(three.census.rows?.length).toBe(4);
     expect(JSON.stringify(t)).not.toContain('Some Name');
+    // A persistent player guid never reaches the trimmed copy, and the placeholder is the same wherever it appears.
+    const pg = run();
+    pg.arms = pg.arms.map((a) => ({ ...a, inventory: a.inventory ? { ...a.inventory, objects: [...a.inventory.objects, obj({ guid: 1342177300, kind: 'player', name: '+Real' })], objectsTotal: a.inventory.objectsTotal + 1, player: { present: true, drawn: true, visible: true, guids: [1342177300] } } : null, census: { ...a.census, rows: [...(a.census.rows ?? []), row({ guid: 1342177300, player: true, rootName: 'player_+Real' })] } }));
+    const tp = trimRun(pg), txt = JSON.stringify(tp);
+    expect(txt).not.toContain('1342177300');
+    const threeArm = tp.arms.find((a) => a.arm === 'three')!;
+    const al = threeArm.inventory!.player!.guids![0];
+    expect(threeArm.inventory!.objects.some((o) => o.guid === al && o.kind === 'player')).toBe(true);
+    expect(threeArm.census.rows!.some((r) => r.guid === al)).toBe(true);
     // A player object's name never reaches an item label or the trimmed copy either.
     const withPlayer = run();
     withPlayer.arms.find((a) => a.arm === 'three')!.inventory!.objects.push(obj({ guid: 99, name: '+Handle', kind: 'player' }));
