@@ -16123,19 +16123,27 @@ export class GameUI {
       this.paperdollViewSet = { view, setupId: figure.setupId, objScale: figure.objScale, desc: figure.desc, appearance: figure.appearance, heritage };
     }
     // gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0 / EndPartSelectionLighting (RestoreLighting): the blink's levels on the selected parts, the figure's own after.
+    // Only the parts the Setup has (three's path skips an absent part silently; a part the core cannot find would fail the step and flip the portrait between renderers).
+    const lightParts = partLighting && partLighting.parts !== null ? this.paperdollPartsPresent(partLighting.parts) : null;
     const lit = this.paperdollViewLit;
-    if (lit.on && (!partLighting || !sameParts(lit.parts, partLighting.parts))) {
+    if (lit.on && (!partLighting || !sameParts(lit.parts, lightParts))) {
       lit.on = false;
       if (!view.setPartLighting(lit.parts, null)) return null;
     }
     if (partLighting) {
       lit.on = true;
-      lit.parts = partLighting.parts;
-      if (!view.setPartLighting(partLighting.parts, partLighting.levels)) return null;
+      lit.parts = lightParts;
+      if (!view.setPartLighting(lightParts, partLighting.levels)) return null;
     }
     const canvas = (this.paperdollViewCanvas ??= document.createElement('canvas'));
     if (canvas.width !== width * 2 || canvas.height !== height * 2) { canvas.width = width * 2; canvas.height = height * 2; }
     return view.draw(canvas) ? canvas : null;
+  }
+
+  /** `parts` without the Setup part indexes the player's model does not have (the same parts three's blink finds). */
+  private paperdollPartsPresent(parts: readonly number[]): number[] {
+    const have = collectPartObjects(this.uiHost?.playerModel as THREE.Object3D);
+    return parts.filter((i) => !!have[i]);
   }
 
   /** The paperdoll's acgl2 view goes (the portrait canvas is gone, or the session ends): its figure holds band rows the world shares. */

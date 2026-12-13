@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
+import { createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
@@ -26,11 +27,15 @@ const FRAMES = [
   { origin: { x: 0.1, y: 0.2, z: 0.3 }, orientation: { x: 0, y: 0, z: 0.7071, w: 0.7071 } },
 ];
 
-function playerModel(): THREE.Group {
+/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them). */
+function playerModel(nParts = 17): THREE.Group {
   const g = new THREE.Group();
   g.scale.setScalar(1.1);
-  const part = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), applyRetailLighting(new THREE.MeshLambertMaterial(), 'object'));
-  g.add(part);
+  for (let i = 0; i < nParts; i++) {
+    const part = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), applyRetailLighting(new THREE.MeshLambertMaterial(), 'object'));
+    part.name = `part_${i}`;
+    g.add(part);
+  }
   return g;
 }
 
@@ -122,7 +127,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
   beforeEach(() => { look = lookOf(1); });
   afterEach(() => { vi.useRealTimers(); });
 
-  function setup(opts: { views?: boolean; frames?: boolean } = {}) {
+  function setup(opts: { views?: boolean; frames?: boolean; parts?: number } = {}) {
     const r = rig();
     const threeDraws = { n: 0 };
     const renderer = {
@@ -136,7 +141,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const ui = new GameUI(container);
     ui.setUIHost({
       renderer: renderer as never,
-      playerModel: playerModel(),
+      playerModel: playerModel(opts.parts),
       ...(opts.views === false ? {} : { creatureViews: r.host }),
       paperdollFigure: () => look,
     } as never);
@@ -321,5 +326,118 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     draw();
     expect(r.viewportsMade).toBe(2);
     expect(r.host.openCount).toBe(1);
+  });
+
+  it('a view the host closed under the caller (the switch went off and on) is asked for again on the next draw', () => {
+    const { r, draw, threeDraws } = setup();
+    draw();
+    r.host.closeAll(true); // what setEnabled(false) does to every open view
+    expect(r.host.openCount).toBe(0);
+    draw();
+    expect(r.viewportsMade).toBe(2);
+    expect(r.host.openCount).toBe(1);
+    expect(threeDraws.n).toBe(0);
+    expect(r.created).toHaveLength(2); // the figure was made again on the new view
+  });
+
+  it('hiding the inventory closes the view: the figure is removed and the viewport disposed', () => {
+    const { r, ui, draw } = setup();
+    draw();
+    r.log.length = 0;
+    ui.setInventoryShown(false);
+    expect(r.log).toEqual(['remove 7', 'dispose']);
+    expect(r.host.openCount).toBe(0);
+  });
+
+  it('returning to character select (logout) closes the view', () => {
+    const { r, ui, draw } = setup();
+    draw();
+    r.log.length = 0;
+    ui.showCharacterSelect([], 0);
+    expect(r.log).toContain('remove 7');
+    expect(r.log).toContain('dispose');
+    expect(r.host.openCount).toBe(0);
+  });
+
+  it('a change of the ObjDesc alone, or of the appearance alone, replaces the figure', () => {
+    const { r, draw } = setup();
+    draw();
+    look = { ...look, desc: { ...look.desc } }; // a new desc object, the same appearance
+    draw();
+    expect(r.created).toHaveLength(2);
+    expect(r.dressed).toHaveLength(2);
+    look = { ...look, appearance: { ...look.appearance!, paletteColors: [9] } }; // a new appearance object, the same desc
+    draw();
+    expect(r.created).toHaveLength(3);
+    expect(r.dressed).toHaveLength(3);
+    expect(r.dressed[2].input).toBe(look.appearance);
+  });
+
+  it('a blink on parts the Setup does not have lights only the ones it has, and the step still draws with acgl2', () => {
+    const { r, draw, threeDraws } = setup({ parts: 3 }); // part_0 .. part_2
+    draw();
+    r.log.length = 0;
+    draw({ parts: [2, 6], levels: LIGHT_HIGH }); // the arms: parts 2 and 6; this Setup has no part 6
+    draw();
+    expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([
+      `luminosity 7 2 ${LIGHT_HIGH.luminosity}`, `diffuse 7 2 ${LIGHT_HIGH.diffuse}`, 'luminosity 7 2 0', 'diffuse 7 2 1',
+    ]);
+    expect(threeDraws.n).toBe(0);
+  });
+
+  it('a blink on parts the Setup has none of lights nothing and still draws with acgl2', () => {
+    const { r, draw, threeDraws } = setup({ parts: 3 });
+    draw();
+    r.log.length = 0;
+    draw({ parts: [10, 13], levels: LIGHT_HIGH });
+    expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([]);
+    expect(threeDraws.n).toBe(0);
+  });
+});
+
+describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
+  function source() {
+    const state = { setupId: 0x02000001, scale: 1.1 as number | null, drawn: lookOf(1).desc as object | null, rebuilds: 0, appearanceCalls: 0 };
+    const get = createPaperdollFigureSource({
+      setupId: () => state.setupId,
+      modelScale: () => state.scale,
+      drawn: () => state.drawn,
+      rebuilds: () => state.rebuilds,
+      appearanceOf: () => { state.appearanceCalls++; return { paletteColors: [state.appearanceCalls] }; },
+    });
+    return { state, get };
+  }
+
+  it('reads the setup, the scale and the drawn look; the same inputs give the same appearance object', () => {
+    const { state, get } = source();
+    const a = get()!;
+    expect(a.setupId).toBe(0x02000001);
+    expect(a.objScale).toBe(1.1);
+    expect(a.desc).toBe(state.drawn);
+    const first = a.appearance;
+    expect(get()!.appearance).toBe(first);
+    expect(state.appearanceCalls).toBe(1);
+  });
+
+  it('a model rebuilt in place under the same look (streamed files landed) gets its appearance made again', () => {
+    const { state, get } = source();
+    const first = get()!.appearance;
+    state.rebuilds++;
+    const second = get()!.appearance;
+    expect(second).not.toBe(first);
+    expect(state.appearanceCalls).toBe(2);
+  });
+
+  it('another drawn look gets its appearance made again; no model, no look or no setup is no figure', () => {
+    const { state, get } = source();
+    const first = get()!.appearance;
+    state.drawn = lookOf(2).desc;
+    expect(get()!.appearance).not.toBe(first);
+    state.scale = null;
+    expect(get()).toBeNull();
+    state.scale = 1; state.drawn = null;
+    expect(get()).toBeNull();
+    state.drawn = lookOf(2).desc; state.setupId = 0;
+    expect(get()).toBeNull();
   });
 });
