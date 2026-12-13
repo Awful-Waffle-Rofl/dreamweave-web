@@ -78,6 +78,11 @@ export const HORIZON_DEBUG_SWITCH = 'horizonProbe';
 export const HORIZON_DEBUG_INFO = 'horizon';
 /** The ring root's name (a plain Object3D, a direct child of the scene while drawn). */
 export const HORIZON_ROOT_NAME = 'dw-horizon-ring';
+/**
+ * The live ring root (the last installer made), for the acgl2 adopter (dreamweave/acgl2/horizonAdopter.ts), which draws the sectors instead of three while
+ * acgl2 draws the frame. Read only; the installer stays the owner of the meshes and of the root's visibility.
+ */
+export const horizonShared: { root: THREE.Object3D | null } = { root: null };
 /** Sector side in landblocks (sectors sit on a fixed world grid). */
 export const HORIZON_SECTOR_BLOCKS = 8;
 /** Building time allowed per frame, ms (the hook's whole run, planning included). */
@@ -174,6 +179,7 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
   return (rt) => {
     const root = new THREE.Object3D();
     root.name = HORIZON_ROOT_NAME;
+    horizonShared.root = root;
     root.visible = false;
     root.matrixAutoUpdate = false;
     const built = new Map<number, Built>();

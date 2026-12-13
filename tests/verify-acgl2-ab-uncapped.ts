@@ -49,6 +49,10 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-nolistfix', 2, 3)).toContain('listFix = false');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('listFix = null');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('__acgl2ListFixDefault');
+    // M6: only `acgl2-nohorizon` sends the horizon ring back to three (knobs.horizon false); every other arm restores it on
+    expect(ARM_SPECS.filter((a) => a.noHorizon === true).map((a) => a.name)).toEqual(['acgl2-nohorizon']);
+    expect(chunkTaskJs('acgl2-nohorizon', 2, 3)).toContain('noHorizon = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('noHorizon = false');
     // H8: only the two anim-quantum arms touch the animation knobs; every other arm leaves them at the default
     expect(ARM_SPECS.filter((a) => a.animQuantum === true).map((a) => a.name)).toEqual(['acgl2-aq', 'acgl2-aq-npb']);
     expect(ARM_SPECS.filter((a) => a.noPoseBlend === true).map((a) => a.name)).toEqual(['acgl2-aq-npb']);
@@ -304,7 +308,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'render').length).toBe(3); // the hash re-renders without running the game loop again
     expect(out!.hash).toMatchObject({ skipOn: null, skipOff: null }); // no object knobs on this fake page: no skip comparison
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toMatchObject({ calls: 5, triangles: 9, programs: 2 });
   });
@@ -318,7 +322,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
     expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -341,7 +345,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
     expect(f.restored()).toBe(true);
     expect(String(f.win.__ac.sceneManager.render)).toContain('calls.push("render")'); // the page's own render is back
     expect(f.perf.now() - f.perf.now()).not.toBe(0);

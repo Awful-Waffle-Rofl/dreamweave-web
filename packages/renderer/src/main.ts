@@ -210,6 +210,8 @@ import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables 
 import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
 import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
+import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
+import { horizonShared } from './dreamweave/gfx/horizon/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -24492,6 +24494,11 @@ async function main() {
       host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
+      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
+      horizon: new HorizonAdopter({
+        root: () => horizonShared.root,
+        glTexture: (tex) => ((sceneManager.renderer?.properties.get(tex) as { __webglTexture?: WebGLTexture } | undefined)?.__webglTexture ?? null),
+      }),
       setVisible: setVisibleQuiet,
       // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
       // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).

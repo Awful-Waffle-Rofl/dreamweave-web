@@ -20,6 +20,9 @@ export const TEX_UNIT_BLOCKS = 6;
 export const TEX_UNIT_DETAIL_BUILDING = 7;
 export const TEX_UNIT_DETAIL_ENV = 8;
 
+/** The horizon ring's haze probe (`samplerCube`, fragment stage): a cube map the host owns, bound only while the ring draws. */
+export const TEX_UNIT_HAZE = 9;
+
 export const UBO_BINDING_FRAME = 0;
 /** The std140 `Lights` block (gl/Lights.ts): the `cell` program's lights and light sets. */
 export const UBO_BINDING_LIGHTS = 1;

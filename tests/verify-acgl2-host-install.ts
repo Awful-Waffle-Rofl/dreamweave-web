@@ -12,6 +12,7 @@ import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/root
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
+import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -53,7 +54,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, dynFeed: 0, listFix: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, dynFeed: 0, listFix: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -88,7 +89,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -111,6 +112,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
     ...(opts.particles ? { particles: opts.particles } : {}),
+    ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
@@ -118,7 +120,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter } = {}) {
+function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -150,6 +152,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
     outdoors: () => state.outdoors,
     setVisible: opts.setVisible,
     worldParticles: opts.worldParticles,
+    horizon: opts.horizon,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as typeof loads.inits[number]); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -819,5 +822,50 @@ describe('acgl2 world particles on the installation: every frame three draws alo
     r.frame();
     expect(r.inst.handle.enabled).toBe(false);
     expect(last(events)).toBe('release');
+  });
+});
+
+describe('acgl2 horizon ring on the installation: acgl2 draws it while it draws the frame, three on every other frame (M6)', () => {
+  const TARGET = { active: false } as unknown as HorizonRingTarget;
+  /** A recording stand-in for the adopter; `root` is what it tells the install to leave out of three's main pass. */
+  function adopterLog(root: THREE.Object3D | null, opts: { frameThrows?: boolean } = {}) {
+    const events: string[] = [];
+    const ad = {
+      frame: (t: HorizonRingTarget | null) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.frameThrows) throw new Error('horizon adopter broke'); return t === null ? null : root; },
+      release: () => { events.push('release'); },
+    } as unknown as HorizonAdopter;
+    return { ad, events };
+  }
+
+  it('hands the adopter the instance ring; the knob off hands it null; the root it returns is hidden from three\'s main pass only', async () => {
+    const ring = new THREE.Mesh(); ring.name = 'ring';
+    const { ad, events } = adopterLog(ring);
+    const r = rig({ horizon: ad, acgl2: fakeAcgl2({ horizon: TARGET }) });
+    r.host.scene.add(ring);
+    await r.enable();
+    r.frame();
+    expect(events).toEqual(['frame target']);
+    expect(r.renders[r.renders.length - 1]).toBe('0 meshes'); // three's main pass left the ring out (and the sky, and the ported land)
+    expect(ring.visible).toBe(true); // restored after the call
+    r.inst.handle.knobs.horizon = false;
+    r.frame();
+    expect(events[events.length - 1]).toBe('frame null');
+  });
+
+  it('a frame three draws alone (acgl2 switched off) releases the ring; an adopter that throws is logged and released, the frame still draws', async () => {
+    const { ad, events } = adopterLog(null);
+    const r = rig({ horizon: ad, acgl2: fakeAcgl2({ horizon: TARGET }) });
+    await r.enable();
+    r.frame();
+    events.length = 0;
+    r.inst.setEnabled(false);
+    expect(events).toContain('release');
+    const t = adopterLog(null, { frameThrows: true });
+    const r2 = rig({ horizon: t.ad, acgl2: fakeAcgl2({ horizon: TARGET }) });
+    await r2.enable();
+    r2.frame();
+    expect(t.events).toEqual(['frame target', 'release']);
+    expect(r2.logs.some((l) => l.includes('horizon ring threw'))).toBe(true);
+    expect(r2.inst.handle.enabled).toBe(true);
   });
 });
