@@ -54,6 +54,9 @@ export const FPS_TEMPLATE_FALLBACK: readonly string[] = Object.freeze(['FPS: ', 
 /** DreamWeave edition template: FPS then MaxFPS; independent of the DAT's "\nDEG: " fragment. */
 export const DW_FPS_TEMPLATE: readonly string[] = Object.freeze(['FPS: ', '\nMaxFPS: ', '']);
 
+/** Largest MaxFPS shown (5 digits), so the line fits the 128 px meter element. */
+export const MAX_FPS_DISPLAY = 99999;
+
 /** Layout 0x2100000f (gameplay screen): the 3D view element gmSmartBoxUI (class 0x10000014). */
 export const SMARTBOX_LAYOUT_ID = 0x2100000f;
 export const SMARTBOX_ELEMENT_ID = 0x10000037;
@@ -109,6 +112,8 @@ export class FramerateMeter {
   private fps = 0;
   /** DreamWeave MaxFPS: the last 20 frames' CPU work times in seconds, newest first. */
   private readonly workSamples = new Float32Array(FPS_SAMPLE_COUNT);
+  /** How many work samples have been recorded, capped at FPS_SAMPLE_COUNT (so startup divides by the real count). */
+  private workCount = 0;
   /** gmSmartBoxUI::m_pFPSDisplay != null. */
   private _shown = false;
 
@@ -131,19 +136,25 @@ export class FramerateMeter {
   work(seconds: number): void {
     this.workSamples.copyWithin(1, 0, FPS_SAMPLE_COUNT - 1);
     this.workSamples[0] = seconds;
+    if (this.workCount < FPS_SAMPLE_COUNT) this.workCount++;
   }
 
-  /** DreamWeave MaxFPS = 20 / sum of the work ring; 0 while the sum is <= F_EPSILON. */
+  /** DreamWeave MaxFPS = recorded samples (up to 20) / their sum; 0 with no samples or while the sum is <= F_EPSILON. */
   get maxFps(): number {
     let sum = 0;
     for (let i = 0; i < FPS_SAMPLE_COUNT; i++) sum = Math.fround(sum + this.workSamples[i]);
-    return sum > FPS_SUM_EPSILON ? Math.fround(FPS_SAMPLE_COUNT / sum) : 0;
+    return this.workCount > 0 && sum > FPS_SUM_EPSILON ? Math.fround(this.workCount / sum) : 0;
   }
 
-  /** DreamWeave edition text, "FPS: x\nMaxFPS: y", or null while hidden. Uses DW_FPS_TEMPLATE, not the DAT. */
+  /**
+   * DreamWeave edition text, "FPS: x\nMaxFPS: y", or null while hidden. Uses DW_FPS_TEMPLATE, not the DAT. FPS keeps the
+   * retail format; MaxFPS is a whole number clamped at MAX_FPS_DISPLAY so it fits the 128 px element.
+   */
   maxFpsText(): string | null {
     if (!this._shown) return null;
-    return formatFramerateText(DW_FPS_TEMPLATE, this.fps, this.maxFps);
+    const fps = formatStringInfoFloat(this.fps, FPS_VARIABLE_PRECISION);
+    const max = String(Math.min(MAX_FPS_DISPLAY, Math.round(this.maxFps)));
+    return DW_FPS_TEMPLATE[0] + fps + DW_FPS_TEMPLATE[1] + max + DW_FPS_TEMPLATE[2];
   }
 
   /** Render::GetFramerate — the rate as of the last frame() call (also what Render::CalcDegLevel reads). */

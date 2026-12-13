@@ -110,16 +110,33 @@ describe('FramerateMeter — gmSmartBoxUI::UpdateFPSMeter text', () => {
 });
 
 describe('FramerateMeter - DreamWeave MaxFPS', () => {
-  it('20 samples of 4 ms give MaxFPS 250 and the two-line text', () => {
+  it('a steady 4 ms gives MaxFPS 250 as a whole number, FPS stays retail-formatted', () => {
     const m = new FramerateMeter();
     run(m, 0, 1 / 32, 22);
     for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(0.004);
     m.setShown(true);
     expect(m.maxFps).toBeCloseTo(250, 2);
-    // The text truncates the float32 value (249.99...), so pin its exact text with a dyadic sample: 2^-8 s -> 256.
-    for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(1 / 256);
-    expect(m.maxFpsText()).toBe('FPS: 32.00\nMaxFPS: 256.00');
+    expect(m.maxFpsText()).toBe('FPS: 32.00\nMaxFPS: 250');
     expect(DW_FPS_TEMPLATE).toEqual(['FPS: ', '\nMaxFPS: ', '']);
+  });
+
+  it('one 4 ms sample gives 250, not 5000 (divides by the samples recorded)', () => {
+    const m = new FramerateMeter();
+    m.setShown(true);
+    m.work(0.004);
+    expect(m.maxFps).toBeCloseTo(250, 2);
+    expect(m.maxFpsText()).toBe('FPS: 0.00\nMaxFPS: 250');
+    m.work(0.004);
+    expect(m.maxFps).toBeCloseTo(250, 2);
+  });
+
+  it('0.01 ms samples never print more than 5 digits', () => {
+    const m = new FramerateMeter();
+    m.setShown(true);
+    for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(0.00001);
+    expect(m.maxFpsText()).toMatch(/^FPS: [\d,.]+\nMaxFPS: \d{1,5}$/);
+    m.work(0.0003);
+    expect(m.maxFpsText()).toMatch(/\nMaxFPS: \d{1,5}$/);
   });
 
   it('is null while hidden', () => {
