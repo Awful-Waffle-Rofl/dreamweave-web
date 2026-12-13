@@ -137,6 +137,78 @@ function countPick(): Record<string, number> {
   return c;
 }
 
+/**
+ * --mode acgl2 (A5.3): the same hover ray answered three ways, interleaved: three's stock raycast over every object (`pickNearest`), acgl2's own answer over the parts it
+ * drew last frame (`Acgl2ObjectFeed.pick`), and the host's merged find (`acgl2FindUnderRay`: acgl2 for what it drew, three's raycast for the rest). The Acgl2 runs on the
+ * recording fake GL with the real object feed; one frame is drawn per heading so a pick has a "last frame". Every ray also checks merged == stock (same object, same distance).
+ *   npx tsx tools/bench-hover-pick.ts --mode acgl2 --ray hover
+ */
+if (MODE === 'acgl2') {
+  const { Acgl2, RECOMMENDED_DYNAMIC_PARTS } = await import('../packages/acgl2/src/index.js');
+  const { createFakeGl } = await import('../tests/_harness/acgl2FakeGl.js');
+  const { Acgl2ObjectFeed } = await import('../packages/renderer/src/dreamweave/acgl2/objectFeed.js');
+  const { acgl2FindUnderRay } = await import('../packages/renderer/src/dreamweave/acgl2/pick.js');
+  const fake = createFakeGl();
+  const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
+  if (a.finishPrograms() !== null) throw new Error('acgl2 programs did not link on the fake GL');
+  a.attachDats({ cell: world.dats.cellDb, portal: world.dats.portalDb as never, region: world.dats.regionDesc });
+  for (let bx = 0xa8; bx <= 0xaa; bx++) for (let by = 0xb3; by <= 0xb5; by++) a.world!.addBlock(((bx << 24) | (by << 16)) >>> 0);
+  const feed = new Acgl2ObjectFeed({ objects: () => som.getAllObjects(), frames: (g) => som.partFramesOf(g), appearanceOf: (o) => som.appearanceOf(o) });
+  feed.attach(a.serverObjects as never, a.appearance as never);
+  const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+  const TARGET = { framebuffer: null, width: 1568, height: 775 };
+  const rayLike = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
+  const arms: Record<string, () => unknown> = {
+    threeStock: () => som.pickNearest(raycaster),
+    acgl2Only: () => {
+      const r = raycaster.ray; rayLike.origin.x = r.origin.x; rayLike.origin.y = r.origin.y; rayLike.origin.z = r.origin.z;
+      rayLike.direction.x = r.direction.x; rayLike.direction.y = r.direction.y; rayLike.direction.z = r.direction.z;
+      return feed.pick(rayLike);
+    },
+    merged: () => acgl2FindUnderRay(feed, som as never, raycaster),
+  };
+  const names = Object.keys(arms);
+  const t: Record<string, number[]> = {}; for (const k of names) t[k] = [];
+  let disagree = 0, rays = 0, acglHits = 0, stockHits = 0, drawnObjects = 0, frameNo = 0;
+  const firstPickUs: number[] = [];
+  for (const h of HEADINGS) {
+    camAt(h);
+    for (let i = 0; i < 10; i++) step();
+    scene.updateMatrixWorld();
+    const cam = world.sceneManager.camera; cam.updateMatrixWorld(true);
+    feed.update(++frameNo, knobs);
+    a.beginFrame({
+      view: Float64Array.from(cam.matrixWorldInverse.elements), proj: Float32Array.from(cam.projectionMatrix.elements),
+      cameraPos: Float64Array.from([cam.position.x, cam.position.y, cam.position.z]),
+      env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+      degMul: 0, degradeDistance: tier.degradeDistance as number, outputSrgb: true, frameNo,
+    });
+    a.drawOpaque(TARGET); a.drawAlpha(TARGET);
+    drawnObjects += feed.counts.drawn;
+    const g = aim();
+    // The first pick after this heading's first frame: it builds the pick geometry of every drawn mesh not picked before (ModelLib.pickGeometryOf, once per mesh).
+    { const t0 = now(); arms.acgl2Only(); firstPickUs.push(us(t0)); }
+    for (let f = 0; f < FRAMES / HEADINGS.length; f++) {
+      const rot = f % names.length;
+      for (let j = 0; j < names.length; j++) {
+        const k = names[(j + rot) % names.length];
+        const t0 = now(); arms[k](); t[k].push(us(t0));
+      }
+      rays++;
+      const ref = som.pickAtScreenPos(raycaster), m = acgl2FindUnderRay(feed, som as never, raycaster);
+      if (ref) stockHits++;
+      if (feed.pick({ origin: raycaster.ray.origin, direction: raycaster.ray.direction, near: 0, far: Infinity })) acglHits++;
+      if ((ref?.obj.guid ?? 0) !== (m?.obj.guid ?? 0) || Math.abs((ref?.distance ?? 0) - (m?.distance ?? 0)) > 1e-6) disagree++;
+    }
+    log(`# heading ${h}: aimed 0x${g.toString(16)}, acgl2 drew ${feed.counts.drawn} of ${feed.counts.tracked} objects`);
+  }
+  log(`rays ${rays}, three found ${stockHits}, acgl2 answered ${acglHits}, merged != three ${disagree}, objects drawn by acgl2 (sum over headings) ${drawnObjects}`);
+  log(`first acgl2 pick after each heading's first frame (builds the pick geometry of newly drawn meshes), us: ${firstPickUs.map((x) => x.toFixed(0)).join(', ')}`);
+  log(`ray=${RAY}, microseconds per pick (median of ${t[names[0]].length}):`);
+  for (const k of names) log(`  ${k.padEnd(10)} ${median(t[k])} us  (min ${Math.min(...t[k]).toFixed(1)}, p90 ${[...t[k]].sort((x, y) => x - y)[Math.floor(t[k].length * 0.9)].toFixed(1)})`);
+  process.exit(disagree === 0 ? 0 : 1);
+}
+
 /** Variant timings of the same work, each a subset of the stock pick. */
 const pickWith = (on: boolean): unknown => { setPickPrefilterOverride(on); return som.pickAtScreenPos(raycaster); };
 const variants: Record<string, () => unknown> = {

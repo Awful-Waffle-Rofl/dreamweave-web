@@ -203,6 +203,7 @@ import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
+import { acgl2FindUnderRay } from './dreamweave/acgl2/pick.js';
 import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables } from './dreamweave/acgl2/roots.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -2744,6 +2745,8 @@ async function main() {
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
   const acgl2Page = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
+  // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
+  let acgl2PickFeed: Acgl2ObjectFeed | null = null;
   const acgl2CellHub = acgl2Page ? new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err)) : null;
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
@@ -4961,7 +4964,8 @@ async function main() {
   /** A find that is no ServerObject: the player, or an item it holds. */
   type OwnFind = { ownGuid: number; name: string };
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
-    const pick = serverObjectManager?.pickAtScreenPos(raycaster) ?? null;
+    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster) : null;
     const self = myPlayerGuid && playerModel ? selfHitUnderRay(raycaster, playerModel, pick?.distance) : null;
     if (self) {
       const held = heldItemById(heldCopyGuidAt(self.object, playerModel!));
@@ -7793,7 +7797,8 @@ async function main() {
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
-    const pick = serverObjectManager?.pickAtScreenPos(raycaster) ?? null;
+    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster) : null;
     const hit = pick?.obj ?? null;
     if (playerModel?.visible && aceCharGuid) {
       // The pick's own distance: a found held item's own mesh is not drawn
@@ -24497,14 +24502,14 @@ async function main() {
       // player's own part frames, the root's place and cell), and only the ones acgl2 drew lose their part nodes in three's main pass. `serverObjectManager` is read
       // fresh each call: it is built after this block, at login.
       objects: {
-        feed: new Acgl2ObjectFeed({
+        feed: (acgl2PickFeed = new Acgl2ObjectFeed({
           objects: () => serverObjectManager?.getAllObjects() ?? NO_SERVER_OBJECTS,
           frames: (guid) => serverObjectManager?.partFramesOf(guid) ?? null,
           cellHeld: (id) => acgl2CellHub.holds(id),
           cellVersion: () => acgl2CellHub.version,
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
           player: selfSource.read,
-        }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err)),
+        }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.
       statics: { drawables: createAcgl2StaticDrawables(staticAnimations) },

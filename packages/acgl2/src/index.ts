@@ -57,6 +57,7 @@ export * from './world/Viewports.js';
 export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
+export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
@@ -513,7 +514,7 @@ export class Acgl2 {
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
-    mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
+    mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib, this.world.dyn) : null;
     this.portalDat = dats.portal;
     this.viewportHostObj = null;
     this.particles?.dispose(); // a second attachDats: the old VAO, instance buffer and retained models go first

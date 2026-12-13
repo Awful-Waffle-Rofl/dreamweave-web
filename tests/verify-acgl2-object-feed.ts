@@ -33,6 +33,8 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
+import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
+import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
 import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
@@ -132,6 +134,13 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   detach(item: number): boolean { return this.attached.delete(item); }
+  /** Objects a ray passes through, with the distance along it (the picking tests set this): `pick` answers the nearest one the layer draws (filed), as its walk over the drawn parts does. */
+  rayHits: Array<{ handle: number; distance: number }> = [];
+  pick(): { readonly handle: number; readonly distance: number } | null {
+    let best: { handle: number; distance: number } | null = null;
+    for (const hit of this.rayHits) if (this.isFiled(hit.handle) && (best === null || hit.distance < best.distance)) best = hit;
+    return best;
+  }
   hide(h: number): boolean { this.hides++; this.posed.delete(h); return this.live.has(h); }
   remove(h: number): boolean {
     if (!this.live.has(h)) return false;
@@ -1255,13 +1264,13 @@ describe('the local player (A4.7b)', () => {
   }
   const FR = (z: number): FeedFrame[] => [{ origin: { x: 0, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
 
-  function selfRig(opts: { dress?: boolean } = {}) {
+  function selfRig(opts: { dress?: boolean; objs?: FeedObject[] } = {}) {
     const w: SelfWorld = { model: rootOf('player_model', 100, 1, 200), guid: GUID, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
     const src = new SelfFeedSource({
       guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
     });
-    const r = rig([], undefined, { player: src.read, dress: opts.dress });
+    const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress });
     return { r, w, src };
   }
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
@@ -1419,6 +1428,61 @@ describe('the local player (A4.7b)', () => {
       const [[itemH]] = [...r.layer.attached.entries()];
       expect(r.layer.noDegrade.get(itemH)).not.toBe(true);
     }
+  });
+
+  describe('picking (A5.3 with the player drawn by acgl2)', () => {
+    const NPC = 0x80000200;
+    /** What the host's ServerObjectManager answers for: the world's objects, never the local player. */
+    const hostObjects = (r: Rig): Acgl2PickObjects => ({
+      pickNearest: () => null,
+      getAllObjects: () => new Map([...r.world.keys()].map((g) => [g, { guid: g, uiHidden: false } as unknown as ServerObject])),
+    });
+    const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
+    const hits = (r: Rig, list: Array<[number, number]>): void => { r.layer.rayHits = list.map(([handle, distance]) => ({ handle, distance })); };
+
+    it('the feed maps the player\'s own handle to the player guid, a held copy\'s to the held item\'s guid and an NPC\'s to its own, whichever is nearest on the ray', () => {
+      const npc = plain(NPC, 0x02000002, ItemType.Creature, 200);
+      const { r, w } = selfRig({ objs: [npc] });
+      addCopy(w, 0x80000011);
+      r.run(4);
+      const me = r.feed.handleOf(GUID), sword = [...r.layer.attached.keys()][0], other = r.feed.handleOf(NPC);
+      expect(new Set([me, sword, other]).size).toBe(3);
+      hits(r, [[me, 2], [other, 6]]);
+      expect(r.feed.pick(ray)).toEqual({ guid: GUID, distance: 2 }); // the player in front of the NPC behind it
+      hits(r, [[me, 6], [other, 2]]);
+      expect(r.feed.pick(ray)).toEqual({ guid: NPC, distance: 2 }); // the NPC in front of the player behind it
+      hits(r, [[sword, 1.5], [me, 2], [other, 6]]);
+      expect(r.feed.pick(ray)).toEqual({ guid: 0x80000011, distance: 1.5 }); // the sword in the player's hand is its own object
+      expect(r.feed.handleToGuid(me)).toBe(GUID);
+      expect(r.feed.handleToGuid(sword)).toBe(0x80000011);
+    });
+
+    it('through acgl2FindUnderRay: an NPC in front is the find; the player in front is acgl2\'s nearest and is no ServerObject, so acgl2 answers nothing and the host\'s own-model test (selfHitUnderRay) takes it; the NPC behind is never picked through the player', () => {
+      const npc = plain(NPC, 0x02000002, ItemType.Creature, 200);
+      const { r, w } = selfRig({ objs: [npc] });
+      r.run(3);
+      const me = r.feed.handleOf(GUID), other = r.feed.handleOf(NPC);
+      const rc = new THREE.Raycaster(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+      hits(r, [[me, 6], [other, 2]]);
+      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc);
+      expect(front?.obj.guid).toBe(NPC);
+      expect(front?.distance).toBe(2);
+      hits(r, [[me, 2], [other, 6]]);
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc)).toBeNull();
+      expect(w.guid).toBe(GUID);
+    });
+
+    it('a player acgl2 does not draw (skipSelf, unfiled in a dungeon with no env cell id) answers no pick: the handle is not drawn, and a handle that is gone maps to nothing', () => {
+      const { r, w } = selfRig();
+      r.run(3);
+      const me = r.feed.handleOf(GUID);
+      hits(r, [[me, 2]]);
+      expect(r.feed.pick(ray)?.guid).toBe(GUID);
+      w.cell = -1; r.run(2); // indoors with no env cell id: unfiled, three draws it
+      expect(r.feed.pick(ray)).toBeNull();
+      w.guid = null; r.run(2); // logout: the record is gone, its handle maps to nothing
+      expect(r.feed.handleToGuid(me)).toBe(0);
+    });
   });
 
   describe('held items', () => {

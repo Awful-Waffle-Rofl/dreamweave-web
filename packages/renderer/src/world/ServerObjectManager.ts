@@ -2958,6 +2958,24 @@ export class ServerObjectManager {
    * selects the sword.
    */
   pickAtScreenPos(raycaster: THREE.Raycaster): { obj: ServerObject; distance: number } | null {
+    // BUG.uihidden-never-read — retail UIElement_SmartBoxWrapper::
+    // RecvNotice_SmartBoxObjectFound @ 004e5ad0 opens with: if the found
+    // object's PublicWeenieDesc bitfield has 0x80 (BF_UI_HIDDEN) set, call
+    // SmartBox::set_found_object(0, -1) and return — the mouse-over pipeline
+    // treats a UI-hidden object as NOTHING found (no hover label, no cursor
+    // change, no select, no use/examine), it does NOT fall through to the
+    // object behind it. This is the equivalent chokepoint: all five pick
+    // call sites (click, dblclick, hover, armed target mode, context menu)
+    // route through here.
+    const nearest = this.pickNearest(raycaster);
+    return nearest !== null && !nearest.obj.uiHidden ? nearest : null;
+  }
+
+  /**
+   * The nearest object under the ray over the three.js meshes alone, UI-hidden or not (the caller applies the retail UI-hidden rule, see `pickAtScreenPos`).
+   * `skip` leaves out the objects another renderer answers for (acgl2, A5.3): it is asked once per root, before any ray test.
+   */
+  pickNearest(raycaster: THREE.Raycaster, skip?: (guid: number) => boolean): { obj: ServerObject; distance: number } | null {
     let closestObj: ServerObject | null = null;
     let closestDist = Infinity;
     const prefilter = pickPrefilterEnabled();
@@ -2967,6 +2985,7 @@ export class ServerObjectManager {
     for (const obj of this.objects.values()) {
       // An object suppressed outside the frustum (dreamweave/perf/offscreenObjects.ts) cannot be under a screen ray, and its parts' world matrices are stale.
       if (!obj.mesh || !obj.mesh.visible || isOffscreenSuppressed(obj.mesh)) continue;
+      if (skip !== undefined && skip(obj.guid)) continue;
       // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
       if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
       const intersections = raycaster.intersectObject(obj.mesh, true);
@@ -2980,18 +2999,7 @@ export class ServerObjectManager {
       }
     }
 
-    // BUG.uihidden-never-read — retail UIElement_SmartBoxWrapper::
-    // RecvNotice_SmartBoxObjectFound @ 004e5ad0 opens with: if the found
-    // object's PublicWeenieDesc bitfield has 0x80 (BF_UI_HIDDEN) set, call
-    // SmartBox::set_found_object(0, -1) and return — the mouse-over pipeline
-    // treats a UI-hidden object as NOTHING found (no hover label, no cursor
-    // change, no select, no use/examine), it does NOT fall through to the
-    // object behind it. This is the equivalent chokepoint: all five pick
-    // call sites (click, dblclick, hover, armed target mode, context menu)
-    // route through here.
-    if (!closestObj || closestObj.uiHidden) return null;
-
-    return { obj: closestObj, distance: closestDist };
+    return closestObj === null ? null : { obj: closestObj, distance: closestDist };
   }
 
   /**
