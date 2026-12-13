@@ -170,7 +170,7 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     expect(got).toEqual(golden);
   }, 300_000);
 
-  it('buildCharacterLook (the plain-data look) matches the same golden, and buildCharacterModel draws exactly it', () => {
+  it('buildCharacterLook (the plain-data look) matches the same golden (the model build is pinned by the test above)', () => {
     const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as Record<string, Digest>;
     let n = 0;
     for (const { heritage, gender, sex } of builder.sexes()) {
@@ -185,6 +185,44 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     }
     expect(n).toBe(Object.keys(golden).length - Object.keys(golden).filter((k) => k.endsWith('-alternate-setup')).length);
   }, 300_000);
+
+  it('buildCharacterModel hands the mesh builder undefined for an empty change map and a null palette, and the look\'s own maps otherwise', () => {
+    const pass = { partChanges: new Map([[1, 2]]), perPartTextureOverrides: new Map([[1, new Map([[3, 4]])]]), paletteColors: [7, 8] };
+    const orig = builder.buildCharacterLook;
+    try {
+      builder.buildCharacterLook = () => ({ setupId: 5, partChanges: new Map(), perPartTextureOverrides: new Map(), paletteColors: null });
+      captured = null;
+      builder.buildCharacterModel(1, 1, appearance());
+      expect(captured![0]).toBe(5);
+      expect(captured!.slice(2, 5)).toEqual([undefined, undefined, undefined]);
+      builder.buildCharacterLook = () => ({ setupId: 5, ...pass });
+      builder.buildCharacterModel(1, 1, appearance(), 9);
+      expect(captured![0]).toBe(9);
+      expect(captured![2]).toBe(pass.partChanges);
+      expect(captured![3]).toBe(pass.perPartTextureOverrides);
+      expect(captured![4]).toBe(pass.paletteColors);
+    } finally { builder.buildCharacterLook = orig; }
+  });
+
+  it('a sex the CharGen does not have gives a null look and no model; a missing base palette gives a null palette', () => {
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      captured = null;
+      expect(builder.buildCharacterLook(9999, 1, appearance())).toBeNull();
+      expect(builder.buildCharacterModel(9999, 1, appearance())).toBeNull();
+      expect(captured).toBeNull();
+    } finally { console.warn = warn; }
+    const am = builder.appearanceManager;
+    const orig = am.loadPaletteColors;
+    try {
+      am.loadPaletteColors = () => null;
+      const first = builder.sexes()[0];
+      const look = builder.buildCharacterLook(first.heritage, first.gender, appearance());
+      expect(look.paletteColors).toBeNull();
+      expect(look.partChanges.size).toBeGreaterThan(0);
+    } finally { am.loadPaletteColors = orig; }
+  });
 
   it('the corpus is not trivial: the presets differ from each other and carry real parts, overrides and palettes', () => {
     const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as Record<string, Digest>;
