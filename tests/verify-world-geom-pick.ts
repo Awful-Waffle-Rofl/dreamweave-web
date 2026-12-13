@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import {
-  computePickSphere, nearestPartHit, occluderNearer, pickParts, rayPartDistance, selfWinsPick,
+  computePickSphere, nearestPartHit, occluderNearer, pickParts, rayPartDistance, rayPartFirstHitBuf, selfWinsPick,
   PICK_BACK_SIDE, PICK_DOUBLE_SIDE, PICK_FRONT_SIDE, type PickPart, type PickRay,
 } from '@ac/world-geom/pickGeom.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -210,6 +210,16 @@ describe('@ac/world-geom pickGeom - literal cases', () => {
     const grew = leastGrowth(() => { rayPartDistance(down, parts[0]); }, 200000);
     const control = heapGrowthBytes(() => { (globalThis as { __sink?: unknown }).__sink = [quadPart(1, 2, PICK_DOUBLE_SIDE)]; }, 200000);
     expect(control).toBeGreaterThan(1_000_000);
+    expect(grew).toBeLessThan(1_048_576);
+  });
+
+  it('the retail-rule part test (rayPartFirstHitBuf, A5.3b) allocates nothing per call either, its per-part grazing cut included', () => {
+    const part = quadPart(1, 2, PICK_FRONT_SIDE);
+    pickParts(down, [part]);
+    const ray8 = Float64Array.from([0, 0, 10, 0, 0, -1, 0, Infinity]), out = new Float64Array(1), both = Uint8Array.from([1, 1]);
+    rayPartFirstHitBuf(ray8, part, both, out);
+    expect(out[0]).toBe(8);
+    const grew = leastGrowth(() => { rayPartFirstHitBuf(ray8, part, both, out); }, 200000);
     expect(grew).toBeLessThan(1_048_576);
   });
 });
