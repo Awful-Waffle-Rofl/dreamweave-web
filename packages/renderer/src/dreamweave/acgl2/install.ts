@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
-import { casterExclusion, shadowPassGate } from '../gfx/shadows/live.js';
+import { acgl2ShadowRecord, casterExclusion, shadowPassGate } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
@@ -56,6 +56,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setListFix?(on: boolean): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
+  /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into the host's map, and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
+  drawShadowCasters?(framebuffer: WebGLFramebuffer, size: number, map: ArrayLike<number>): number;
+  setShadowReceiver?(r: { texture: WebGLTexture; map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -458,12 +461,45 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     for (let i = excluded.length - 1; i >= 0; i--) show(excluded[i], true);
     excluded.length = 0;
   };
-  const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; };
+  const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; acgl2ShadowRecord.takeover = takeoverNow; };
+  // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass does not run (live.ts acgl2ShadowRecord.takeover).
+  const takeoverNow = (): boolean => handle.knobs.shadow && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
   const releaseExclusion = (): void => {
+    if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
     if (casterExclusion.begin !== exclusionBegin) return;
     exclusionEnd(); // nothing is left hidden if this runs between a begin and its end
     casterExclusion.begin = null;
     casterExclusion.end = null;
+  };
+
+  // M6 sun shadow (`knobs.shadow`): the near cascade map is three's; its framebuffer and depth texture come from public GL queries after binding its render target, kept while the
+  // target is the same object (three reallocates a map only on a size change or after it was freed).
+  let shTarget: unknown = null;
+  let shFb: WebGLFramebuffer | null = null;
+  let shTex: WebGLTexture | null = null;
+  const shSun = [0, 1, 0];
+  const shRecv = { texture: null as unknown as WebGLTexture, map: acgl2ShadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
+  const shadowStep = (a: Acgl2Instance): void => {
+    const rec = acgl2ShadowRecord;
+    if (!handle.knobs.shadow || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
+    const r = host.renderer!;
+    if (rec.target !== shTarget) {
+      shTarget = rec.target; shFb = null; shTex = null;
+      const gl = r.getContext() as WebGL2RenderingContext;
+      const prev = r.getRenderTarget();
+      try {
+        r.setRenderTarget(rec.target as THREE.WebGLRenderTarget);
+        shFb = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+        // A depth TEXTURE attachment (the map is sampled), not a renderbuffer: the type says which the name is.
+        const isTex = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.TEXTURE;
+        shTex = isTex ? gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) as WebGLTexture | null : null;
+      } finally { r.setRenderTarget(prev); }
+    }
+    if (!shFb || !shTex) return;
+    if (a.drawShadowCasters(shFb, rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
+    shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
+    shRecv.texture = shTex; shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
+    a.setShadowReceiver(shRecv);
   };
 
   const readFramebuffer = deps.readFramebuffer ?? ((): WebGLFramebuffer | null => {
@@ -652,6 +688,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         setVisible: deps.setVisible,
         input: (srgb, sky) => inputs.build(srgb, sky),
         readFramebuffer, emptyScene, now,
+        shadow: () => shadowStep(a),
       });
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);

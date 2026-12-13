@@ -10,6 +10,7 @@
  * pass 0 or 1: the list fill moves its subsets to the alpha pipeline.
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
+import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
   GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
   type ShaderParams,
@@ -20,7 +21,7 @@ export function meshVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
 flat out int v_slot;
@@ -32,6 +33,8 @@ void main() {
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
+  v_sh = shadowCoord(rel, n);
+  v_sunShare = sunShareD(n, partDiffuse());
   v_light = vertexLightD(n, partDiffuse()); // A4.7: the part material's diffuse scales the sun term only, not the ambient (see vertexLightD)
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
@@ -46,7 +49,7 @@ void main() {
 
 export function meshFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp sampler2DArray;
-${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
@@ -57,6 +60,7 @@ flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DETAIL_FRAGMENT}void main() {
+  vec3 lit = shadedLight(v_light);
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
@@ -67,8 +71,8 @@ ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
-  else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, lit, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
+  else rgb = retailColor(texel.rgb, lit, emissive, v_fog, additive);
   o_color = vec4(rgb, alpha);
 }
 `;

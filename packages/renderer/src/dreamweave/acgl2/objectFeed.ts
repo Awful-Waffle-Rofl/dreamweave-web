@@ -101,6 +101,8 @@ export interface Acgl2ObjectTarget {
   setScale(h: number, objScale: number): boolean;
   /** The host's PhysicsState changed after create (`CPhysicsObj::set_state`, #482): only a LightingOn edge changes the object's lights. */
   setPhysicsState(h: number, state: number): boolean;
+  /** Mark the object a character (creature, player, what they hold) for the shadow-caster rule (M6 S1): the layer's `create` leaves every object unmarked. Absent: nothing is marked. */
+  setObjectCharacter?(h: number, on: boolean): boolean;
   /** Part translucency (A4.0; `part` -1 = every part of the object): 1 = not drawn, above 0 = drawn faded. */
   setTranslucency(h: number, part: number, t: number): boolean;
   /** Part luminosity (A4.0; a negative value clears it). */
@@ -244,6 +246,8 @@ class ObjRec {
   readonly mat = new MatState();
   gen = 0;
   kind: ObjectKind = 'item';
+  /** Whether the layer object (and its held copies) was last marked a character. */
+  character = false;
   /** What the acgl2 object was created from; a change rebuilds it. */
   mesh: THREE.Object3D | null = null;
   /** The ObjScale the layer holds for the object (`create`, then `setScale` when the mesh's scale changes). */
@@ -592,6 +596,7 @@ export class Acgl2ObjectFeed {
       if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // later frames: the cap is per frame, not a backoff
       if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
     }
+    if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
     // The held copies first: a holder is only drawn by acgl2 when every copy on it is.
     const complete = this.syncCopies(t, rec, obj, mesh);
     if (!complete) { this.decline(FeedWhy.CopiesIncomplete, guid); this.unfile(rec); return; }
@@ -734,11 +739,29 @@ export class Acgl2ObjectFeed {
     }
     if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2); return false; }
     this.guidOfHandle.set(h, obj.guid);
+    rec.character = rec.self || kind !== 'item';
+    this.markCharacter(t, h, rec.character);
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
     rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; // a new layer object starts from the defaults
     return true;
+  }
+
+  /** The caster rule's character mark (a creature, a player, the local player, and what they hold; items alone are not). A fault leaves the object unmarked. */
+  private markCharacter(t: Acgl2ObjectTarget, h: number, on: boolean): void {
+    if (t.setObjectCharacter === undefined) return;
+    try { t.setObjectCharacter(h, on); } catch (err) { this.faults++; this.onError('character', err); }
+  }
+
+  /** The object's kind changed without a rebuild: re-mark it and the copies it holds. */
+  private recharacter(t: Acgl2ObjectTarget, rec: ObjRec, kind: ObjectKind): void {
+    rec.kind = kind;
+    const on = rec.self || kind !== 'item';
+    if (on === rec.character) return;
+    rec.character = on;
+    this.markCharacter(t, rec.h, on);
+    for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h >= 0) this.markCharacter(t, rec.held[i].h, on);
   }
 
   /** Take the object (and, with it, its held copies) out of acgl2. */
@@ -898,7 +921,7 @@ export class Acgl2ObjectFeed {
         hr.h = h;
         this.guidOfHandle.set(h, hr.guid as number);
         hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1;
-        if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) hr.ok = true;
+        if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) { hr.ok = true; this.markCharacter(t, h, rec.character); }
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
     if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }
