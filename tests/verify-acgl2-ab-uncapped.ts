@@ -219,6 +219,9 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true };
   const anim = { quantum: false, blend: true };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
+  // the gfx effect api the shadow arms use: `shadows` is the page's value (on at High), `setCalls` records every write and its options
+  const gfxState = { effects: { shadows: true, hemi: true }, setCalls: [] as Array<{ patch: Record<string, boolean>; opts: unknown }>, seenShadows: [] as boolean[] };
+  const gfx = { get: () => ({ effects: { ...gfxState.effects } }), setEffects: (patch: Record<string, boolean>, opts: unknown) => { gfxState.setCalls.push({ patch: { ...patch }, opts }); Object.assign(gfxState.effects, patch); } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
     camera: cam,
@@ -238,10 +241,11 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
         seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky });
         seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
         seenRandoms.push(Math.random());
+        gfxState.seenShadows.push(gfxState.effects.shadows);
         if (opts.loopThrows) throw new Error('loop boom');
       },
     },
-    __ac: { sceneManager: sm, acgl2 },
+    __ac: { sceneManager: sm, acgl2, gfx },
     acDebug: {
       setAcgl2: (on: boolean) => { acgl2.enabled = on; calls.push(`setAcgl2(${on})`); },
       setAnimQuantum: (on?: boolean) => { if (on !== undefined) anim.quantum = on; return anim.quantum; },
@@ -257,7 +261,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
       return { out: new Function('window', `return ${js}`)(win) as Record<string, unknown>, error: null };
     } catch (error) { return { out: null, error }; }
   };
-  return { win, run, anim, loopArgs, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow && perf.now === origPerfNow };
+  return { win, run, gfxState, anim, loopArgs, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow && perf.now === origPerfNow };
 }
 
 describe('time modes', () => {
@@ -308,6 +312,58 @@ describe('chunk page task (against a fake page)', () => {
   });
   it('is valid JS for every arm', () => {
     for (const a of ARM_SPECS) expect(() => new Function('window', `return ${chunkTaskJs(a.name, 2, 3)}`)).not.toThrow();
+  });
+  it('no chunk task carries a backtick, comments included (the task is a template literal)', () => {
+    for (const a of ARM_SPECS) expect(chunkTaskJs(a.name, 2, 3)).not.toContain('`');
+  });
+  it('the shadow arms: only the two noshadow arms force the shadows effect off (persist false) for the loop and put the page value back; every other arm never writes it', () => {
+    expect(ARM_SPECS.filter((a) => a.noShadow === true).map((a) => a.name)).toEqual(['three-noshadow', 'acgl2-noshadow']);
+    expect(ARM_SPECS.filter((a) => a.keepCasters === true).map((a) => a.name)).toEqual(['acgl2-keepcasters']);
+    expect(armSpec('three-noshadow')).toMatchObject({ on: false, stopAfter: 'none', noPorted: false, legacy: false });
+    expect(armSpec('acgl2-noshadow')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    expect(armSpec('acgl2-keepcasters')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    for (const arm of ['three-noshadow', 'acgl2-noshadow']) {
+      const f = fakePage();
+      const { out } = f.run(arm, 2, 3);
+      expect(out).toMatchObject({ ok: true, arm });
+      expect(f.gfxState.seenShadows.every((v) => v === false)).toBe(true);
+      expect(f.gfxState.seenShadows.length).toBe(5);
+      expect(f.gfxState.setCalls).toEqual([{ patch: { shadows: false }, opts: { persist: false } }, { patch: { shadows: true }, opts: { persist: false } }]);
+      expect(f.gfxState.effects).toEqual({ shadows: true, hemi: true });
+    }
+    // a page that had shadows off keeps them off
+    const g = fakePage();
+    g.gfxState.effects.shadows = false;
+    g.run('acgl2-noshadow', 1, 1);
+    expect(g.gfxState.effects.shadows).toBe(false);
+    // and they are restored when the loop throws
+    const t = fakePage({ loopThrows: true });
+    expect(String(t.run('three-noshadow', 1, 1).error)).toContain('loop boom');
+    expect(t.gfxState.effects.shadows).toBe(true);
+    for (const arm of ['three', 'acgl2', 'acgl2-keepcasters', 'acgl2-legacy']) {
+      const f = fakePage();
+      f.run(arm, 1, 1);
+      expect(f.gfxState.setCalls).toEqual([]);
+      expect(f.gfxState.seenShadows.every((v) => v === true)).toBe(true);
+    }
+  });
+  it('acgl2-keepcasters sets keepShadowCasters alone (not the legacy prepass or three sky), and the host knob is back at its default after', () => {
+    const f = fakePage();
+    const seen: Array<{ keep: boolean; prepass: boolean; sky: boolean }> = [];
+    const inner = f.win.__twin.loop;
+    f.win.__twin.loop = (t?: number) => { inner(t); seen.push({ keep: f.knobs.keepShadowCasters, prepass: f.knobs.legacyPrepass, sky: f.knobs.threeSky }); };
+    const { out } = f.run('acgl2-keepcasters', 1, 2);
+    expect(out).toMatchObject({ ok: true, on: true });
+    expect(seen.length).toBe(3);
+    expect(seen.every((k) => k.keep && !k.prepass && !k.sky)).toBe(true);
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
+    // the other acgl2 arms leave the casters out of three's maps
+    const g = fakePage();
+    const seen2: boolean[] = [];
+    const inner2 = g.win.__twin.loop;
+    g.win.__twin.loop = (t?: number) => { inner2(t); seen2.push(g.knobs.keepShadowCasters); };
+    g.run('acgl2', 1, 2);
+    expect(seen2.every((k) => k === false)).toBe(true);
   });
   it('runs warm + n frames, measures only n, sets the arm knobs for the loop and clears them after', () => {
     const f = fakePage();
