@@ -29,7 +29,7 @@ export interface CellPortalView<V extends Vec3Like = Vec3Like> {
   other: number;
   /** The portal polygon's plane in AC world coordinates (CPolygon::make_plane), null when unresolved. */
   plane: GatePlane | null;
-  /** portal_side 0 (CellPortal flags & 2): the viewer must be on the plane's positive side to see through. */
+  /** CellPortal flags bit 0x2 set (portal_side 0, since portal_side = (~flags >> 1) & 1): the viewer must be on the plane's positive side to see through; clear (portal_side 1): the negative side. */
   requirePositive: boolean;
   /** The polygon in three world coordinates; empty when unresolved (the portal is then always open). */
   verts: readonly V[];

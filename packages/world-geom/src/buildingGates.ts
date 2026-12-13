@@ -101,8 +101,9 @@ export function collectWalkableCells(
 // model's drawing BSP to outdoor_portal_list[portal_index] (the building's
 // CBldPortal), and PView::ConstructView(CBldPortal*, CPolygon*) @ 005a59a0
 // (1) sidedness-tests the viewer against the polygon plane — portal_side==0
-// requires POSITIVE, else NEGATIVE (portal_side = (~flags>>1)&1 per
-// CBldPortal::UnPack @ 0053bc40, i.e. flags bit 0x2 set → POSITIVE side) —
+// requires POSITIVE, else NEGATIVE; portal_side = (~flags>>1)&1 per
+// CBldPortal::UnPack @ 0053bc40, so flags bit 0x2 SET is portal_side 0 (POSITIVE
+// side) and CLEAR is portal_side 1 (NEGATIVE side) —
 // and (2) clips the polygon against the view frustum; a fully clipped or
 // wrong-side portal draws zero interior cells. We reproduce that as a
 // conservative superset: bounding-sphere-vs-frustum instead of exact

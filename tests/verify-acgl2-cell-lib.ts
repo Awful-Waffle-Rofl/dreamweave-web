@@ -76,9 +76,9 @@ const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
 
 /** A punch table that records what it is told (World's addPunchMesh / setPunchMesh). */
 class FakePunches implements PunchRegistry {
-  first: number[] = []; count: number[] = [];
-  addPunchMesh(first: number, count: number): number { this.first.push(first); this.count.push(count); return this.first.length - 1; }
-  setPunchMesh(id: number, first: number, count: number): void { this.first[id] = first; this.count[id] = count; }
+  first: number[] = []; count: number[] = []; sides: Array<ArrayLike<number> | null> = [];
+  addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number { this.first.push(first); this.count.push(count); this.sides.push(sides ?? null); return this.first.length - 1; }
+  setPunchMesh(id: number, first: number, count: number, sides?: ArrayLike<number> | null): void { this.first[id] = first; this.count[id] = count; if (sides !== undefined) this.sides[id] = sides; }
 }
 
 interface Rig { a: Acgl2; lib: ModelLib; cells: CellLib; arena: MeshArena; gl: WebGL2RenderingContext; punches: FakePunches }
@@ -163,6 +163,25 @@ describe('CellLib - synthetic cell (no dats)', () => {
     const none = r.cells.acquireBuilt(0xa9b40102, sc.cellStruct, { ...src, cellPortals: [{ polygonId: 23, otherCellId: 0x0105 }] });
     expect(none.punchCount).toBe(0);
     expect(none.punchPolygons).toBe(0);
+  });
+
+  it('the punch carries the portal\'s plane and side: flags bit 0x2 set needs the positive side, clear the negative, absent never gates; a recycled id drops them', () => {
+    const sidesOf = (v: ArrayLike<number>): number[] => Array.from(v).map((x) => x + 0); // +0 folds -0, which toEqual tells apart
+    const r = rig();
+    const withFlags = (flags: number | undefined) => ({ ...src, cellPortals: sc.cellPortals.map((p) => (p.polygonId === 20 ? { ...p, flags } : p)) });
+    // Polygon 20 is (1,0,0) (2,0,0) (2,0,2) (1,0,2): make_plane's normal is -y (AC), so the mesh-space (x, z, y) plane is (0, 0, -1) through the origin.
+    const a = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, withFlags(2));
+    expect(sidesOf(r.punches.sides[a.punchId]!)).toEqual([0, 12, 0, 0, -1, 0, 1]);
+    const b = r.cells.acquireBuilt(0xa9b40102, sc.cellStruct, withFlags(0));
+    expect(sidesOf(r.punches.sides[b.punchId]!)).toEqual([0, 12, 0, 0, -1, 0, 0]);
+    const c = r.cells.acquireBuilt(0xa9b40103, sc.cellStruct, withFlags(undefined));
+    expect(sidesOf(r.punches.sides[c.punchId]!)).toEqual([0, 12, 0, 0, 0, 0, 1]); // no flags: a zero normal, which never gates
+    const id = a.punchId;
+    r.cells.release(a);
+    expect(r.punches.sides[id]).toBeNull();
+    const d = r.cells.acquireBuilt(0xa9b40104, sc.cellStruct, withFlags(0));
+    expect(d.punchId).toBe(id); // the recycled id carries the new cell's side, not the old one's
+    expect(sidesOf(r.punches.sides[id]!)).toEqual([0, 12, 0, 0, -1, 0, 0]);
   });
 
   it('lifecycle: the last release returns the arena ranges, batch rows, surface slots and texture layers exactly to where they started', () => {
