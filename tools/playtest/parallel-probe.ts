@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { effectiveViewport, parseSessionLogins, parseViewport, sessionProfile } from './parallel.ts';
 import { openAllSessions } from './parallel-open.ts';
-import { parseMeminfo, startSampler } from './sampler.ts';
+import { attachBrowserSampling, parseMeminfo, startSampler } from './sampler.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 
 const argv = process.argv.slice(2);
@@ -46,6 +46,7 @@ async function main(): Promise<number> {
       specs, character: logins[0].character, attach: undefined, port: 3231, viewport, dist: flag('dist', '') || null, rebuild: false, urlParams: playtestUrlParams(n, process.argv.includes('--render') ? true : null), chatSource: 'daemon', command: '@test', shared, sessionRes,
     });
     if (!all.ok) { console.error(`open failed, exit ${all.exit}`); return all.exit; }
+    await attachBrowserSampling(sampler, { tabs: all.sessions.map((s) => ({ session: s.spec.k, page: s.session.page })), attach: undefined });
     const readyS = (Date.now() - t0) / 1000;
     const boots = all.sessions.map((s) => ({ session: s.spec.k, character: s.session.character, bootS: Math.round(s.bootMs / 100) / 10 }));
     console.log(`[probe] ${n} session(s) in the world after ${readyS.toFixed(0)} s: ${boots.map((b) => `s${b.session} ${b.bootS} s (${b.character})`).join(', ')}; MemAvailable ${availableMb()} MB`);

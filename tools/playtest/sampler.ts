@@ -5,12 +5,16 @@
  * (a process that exited between them has no delta).
  *
  * Linux only (/proc). Elsewhere, or when /proc cannot be read, the sampler records nothing and says so once. A browser attached over CDP (`--attach`) is not a
- * child of the run, so its tabs are not counted: the daemons and the runner still are.
+ * child of the run, and under the sim queue it is a Windows process /proc cannot see, so the run hands the sampler a browser probe (browser-sampler.ts) once
+ * its tabs are open: every sample then also carries a `browser` block read over DevTools (CPU per process type and per session tab, Windows memory), and a
+ * browser that IS a Linux process has its tree walked here as an extra root, so its PSS is in the totals.
  *
  * Everything that reads /proc goes through `ProcFs`, so tests drive it with a fake tree.
  */
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { BrowserProbe, BrowserReading, BrowserSample } from './browser-sampler.ts';
+import { buildBrowserSample, createBrowserProbe, realWinMemReader, type BrowserLike, type WinMemReader } from './browser-sampler.ts';
 
 /** Kernel clock ticks per second (`getconf CLK_TCK`): 100 on every Linux kernel this runs on. */
 export const CLK_TCK = 100;
@@ -70,7 +74,7 @@ export function roleOf(cmdline: string): string {
   if (c.includes('--type=zygote')) return 'zygote';
   if (c.includes('--type=utility')) return 'utility';
   if (c.includes('--type=')) return /--type=(\S+)/.exec(c)![1];
-  if (/chrom(e|ium)|headless_shell|headless-shell/i.test(c) && c.includes('--remote-debugging')) return 'browser';
+  if (/chrom(e|ium)|headless_shell|headless-shell|msedge|microsoft-edge/i.test(c) && c.includes('--remote-debugging')) return 'browser';
   if (/daemon\.ts/.test(c)) return 'daemon';
   if (/vite/.test(c)) return 'vite';
   if (/run-guides/.test(c)) return 'runner';
@@ -90,8 +94,8 @@ export function descendantsOf(root: number, ppids: ReadonlyMap<number, number>):
 
 export interface Reading { pid: number; role: string; pssKb: number; rssKb: number; ticks: number }
 
-/** One look at the tree under `root`: a reading per live descendant that exposes smaps_rollup. */
-export function readTree(root: number, fs: ProcFs = realProcFs): Reading[] {
+/** One look at the trees under `root` (and under any extra roots, such as a browser the run attached to): a reading per live descendant that exposes smaps_rollup. */
+export function readTree(root: number, fs: ProcFs = realProcFs, extraRoots: readonly number[] = []): Reading[] {
   const ppids = new Map<number, number>();
   const ticks = new Map<number, number>();
   for (const pid of fs.pids()) {
@@ -100,7 +104,9 @@ export function readTree(root: number, fs: ProcFs = realProcFs): Reading[] {
     if (st) { ppids.set(pid, st.ppid); ticks.set(pid, st.ticks); }
   }
   const out: Reading[] = [];
-  for (const pid of descendantsOf(root, ppids)) {
+  const wanted = new Set<number>();
+  for (const r of [root, ...extraRoots]) if (r === root || ppids.has(r)) for (const pid of descendantsOf(r, ppids)) wanted.add(pid);
+  for (const pid of wanted) {
     const sm = fs.read(pid, 'smaps_rollup');
     const mem = sm === null ? null : parseSmapsRollup(sm);
     if (!mem) continue;
@@ -124,6 +130,8 @@ export interface Sample {
   memAvailableMb: number | null;
   loadavg: string | null;
   roles: Record<string, RoleTotal>;
+  /** The browser as DevTools reports it (see browser-sampler.ts); absent when no probe is attached or the browser did not answer this time. */
+  browser?: BrowserSample;
 }
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
@@ -154,7 +162,12 @@ export function buildSample(cur: readonly Reading[], prev: readonly Reading[] | 
   };
 }
 
-export interface Sampler { stop(): Promise<void>; samples(): readonly Sample[] }
+export interface Sampler {
+  stop(): Promise<void>;
+  samples(): readonly Sample[];
+  /** Hand over the browser probe once the run's tabs are open (null: nothing to add). From the next sample on, the line carries a `browser` block. */
+  attachBrowser(probe: BrowserProbe | null): void;
+}
 
 export interface SamplerOptions {
   /** The file samples.jsonl is appended to. */
@@ -176,24 +189,64 @@ export function startSampler(o: SamplerOptions): Sampler {
   const log = o.log ?? ((l: string) => console.log(l));
   const append = o.append ?? ((line: string) => { mkdirSync(dirname(o.file), { recursive: true }); appendFileSync(o.file, line + '\n'); });
   const all: Sample[] = [];
-  if (fs.pids().length === 0) { log('[run] resource log: /proc is not readable here, so samples.jsonl is not written'); return { stop: async () => undefined, samples: () => all }; }
+  const none: Sampler = { stop: async () => undefined, samples: () => all, attachBrowser: () => undefined };
+  if (fs.pids().length === 0) { log('[run] resource log: /proc is not readable here, so samples.jsonl is not written'); return none; }
   const t0 = now();
   let prev: Reading[] | null = null;
   let prevAt = t0;
-  const take = (): void => {
+  let probe: BrowserProbe | null = null;
+  let prevBrowser: BrowserReading | null = null;
+  let prevBrowserAt = t0;
+  let inFlight: Promise<void> | null = null;
+  // The /proc half is read at once, so the instant of the reading is the tick's; the browser is asked next and may take a moment. A tick that arrives while
+  // the previous one is still waiting on the browser is skipped, so a hung browser cannot pile up reads.
+  const take = (): Promise<void> => {
+    if (inFlight !== null) return inFlight;
+    let work: Promise<void>;
     try {
       const at = now();
-      const cur = readTree(root, fs);
+      const cur = readTree(root, fs, probe?.localRoots() ?? []);
       const mem = fs.meminfo();
       const s = buildSample(cur, prev, (at - prevAt) / 1000, { t: new Date(at).toISOString(), elapsedS: (at - t0) / 1000, memAvailableMb: mem === null ? null : parseMeminfo(mem).availableMb, loadavg: fs.loadavg() });
       prev = cur;
       prevAt = at;
-      all.push(s);
-      append(JSON.stringify(s));
-    } catch (e) { log(`[run] resource log: a sample failed: ${(e as Error).message}`); }
+      const p = probe;
+      const emit = (): void => { all.push(s); append(JSON.stringify(s)); };
+      if (p === null) { try { emit(); } catch (e) { log(`[run] resource log: a sample failed: ${(e as Error).message}`); } return Promise.resolve(); }
+      work = p.read().then((b) => {
+        if (b !== null) { s.browser = buildBrowserSample(b, prevBrowser, (at - prevBrowserAt) / 1000); prevBrowser = b; prevBrowserAt = at; }
+      }, () => undefined).then(emit).catch((e: Error) => log(`[run] resource log: a sample failed: ${e.message}`));
+    } catch (e) { log(`[run] resource log: a sample failed: ${(e as Error).message}`); return Promise.resolve(); }
+    inFlight = work.finally(() => { inFlight = null; });
+    return inFlight;
   };
-  take();
-  const timer = setInterval(take, o.everyMs ?? 60_000);
+  void take();
+  const timer = setInterval(() => { void take(); }, o.everyMs ?? 60_000);
   timer.unref();
-  return { stop: async () => { clearInterval(timer); take(); }, samples: () => all };
+  return {
+    stop: async () => { clearInterval(timer); await inFlight; await take(); await probe?.close().catch(() => undefined); },
+    samples: () => all,
+    attachBrowser: (p) => { probe = p; },
+  };
+}
+
+export interface BrowserSamplingOptions {
+  /** One entry per session: its number and its Playwright page. */
+  tabs: ReadonlyArray<{ session: number; page: unknown }>;
+  /** The DevTools URL the run attached to (the debug port identifies a browser that is a Linux process); undefined when the run launched its own browser. */
+  attach?: string | undefined;
+  fs?: ProcFs;
+  winMem?: WinMemReader | null;
+  log?: (line: string) => void;
+}
+
+/** Give `sampler` the browser the run's tabs live in. Never throws: a browser that cannot be asked leaves samples.jsonl as it was, with one line saying so. */
+export async function attachBrowserSampling(sampler: Sampler, o: BrowserSamplingOptions): Promise<void> {
+  const log = o.log ?? ((l: string) => console.log(l));
+  try {
+    const first = o.tabs[0]?.page as { context(): { browser(): BrowserLike | null } } | undefined;
+    const browser = first?.context().browser() ?? null;
+    if (!browser || typeof browser.newBrowserCDPSession !== 'function') { log('[run] resource log: the run has no browser connection to sample; samples.jsonl has no browser block'); return; }
+    sampler.attachBrowser(await createBrowserProbe({ browser, tabs: o.tabs, attach: o.attach ?? null, fs: o.fs ?? realProcFs, winMem: o.winMem === undefined ? realWinMemReader : o.winMem, log }));
+  } catch (e) { log(`[run] resource log: the browser could not be sampled (${(e as Error).message})`); }
 }
