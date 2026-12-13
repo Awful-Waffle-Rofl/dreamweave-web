@@ -66,7 +66,7 @@ describe('acgl2 URL switch', () => {
 describe('acgl2 pick predicates (M6 threeOff)', () => {
   it('threeDrawsNothing is the knob while acgl2 is on, and false the moment it is off (three picks again)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
-    expect(r.inst.threeDrawsNothing()).toBe(false); // not enabled yet
+    expect(r.inst.threeDrawsNothing()).toBe(true); // the landed threeOff installs the hook with the switch: from then on every frame is acgl2's (a clear until it is built), so three is out of the find too
     await r.settle();
     expect(r.inst.threeDrawsNothing()).toBe(true);
     r.inst.setEnabled(false);
