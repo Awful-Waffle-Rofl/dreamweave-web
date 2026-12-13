@@ -92,7 +92,7 @@ import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitu
 import { objectClipRoots } from './objectClip.js';
 import { casterShadowsLive, cullHiddenCasters, sunShadowsLive, threeOffOn } from '../gfx/shadows/live.js';
 import type { CellPortalData } from '../../scene/IndoorView.js';
-import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
+import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type BlockFlood, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
 import { DoorTracker, gateFootprint, type DoorProbe, type GateFootprint } from './doorwayDoors.js';
 import { DoorwayQueries, cameraCut } from './doorwayQuery.js';
 import { PortalViews } from './portalViews.js';
@@ -559,11 +559,32 @@ export function sphereNdcRect(sphere: THREE.Sphere, e: ArrayLike<number>, out: N
   return boxNdcRect(e, sphereCorners, out);
 }
 
+/** Stamp of the update that last brought an ancestor's own matrices current (`syncChainOnce`). */
+const SYNCED_AT = Symbol('dwDoorwaySyncedAt');
+type SyncStamped = THREE.Object3D & { [SYNCED_AT]?: number };
+/** One per `DoorwayRectCull.update`: nothing moves a matrix between its first and last mesh, so an ancestor brought current once stays current for the rest of that update. */
+let syncEpoch = 0;
+
 /**
- * A furniture mesh's or object part's world bounding sphere, from its matrices brought up to date now (a SHARED scratch: valid until the next call); null when it has none
- * or its radius is unusable (the caller keeps the mesh).
+ * `mesh.updateWorldMatrix(true, false)` with each ancestor brought current once per update instead of once per mesh: the same calls in the same order for the first mesh under an
+ * ancestor, and for the next ones the ancestors' matrices are already what a second pass would recompute (same inputs, same arithmetic). The meshes of one cell share the cell group's
+ * chain, and a furniture stab shares its holder's.
  */
-export function furnitureWorldSphere(mesh: THREE.Mesh): THREE.Sphere | null {
+function syncChainOnce(mesh: THREE.Object3D): void {
+  const parent = mesh.parent;
+  if (parent !== null) syncAncestorOnce(parent as SyncStamped);
+  mesh.updateWorldMatrix(false, false);
+}
+function syncAncestorOnce(a: SyncStamped): void {
+  if (a[SYNCED_AT] === syncEpoch) return;
+  const parent = a.parent;
+  if (parent !== null) syncAncestorOnce(parent as SyncStamped);
+  a.updateWorldMatrix(false, false);
+  a[SYNCED_AT] = syncEpoch;
+}
+
+/** `mesh`'s geometry sphere to apply its matrixWorld to; null when it has none or its radius is unusable. */
+function localSphere(mesh: THREE.Mesh): THREE.Sphere | null {
   const inst = mesh as THREE.InstancedMesh;
   let sphere: THREE.Sphere | null;
   if (inst.isInstancedMesh) {
@@ -576,7 +597,25 @@ export function furnitureWorldSphere(mesh: THREE.Mesh): THREE.Sphere | null {
     sphere = g.boundingSphere;
   }
   if (!sphere || sphere.radius < 0 || !Number.isFinite(sphere.radius)) return null;
+  return sphere;
+}
+
+/**
+ * A furniture mesh's or object part's world bounding sphere, from its matrices brought up to date now (a SHARED scratch: valid until the next call); null when it has none
+ * or its radius is unusable (the caller keeps the mesh). Each call brings the whole parent chain current.
+ */
+export function furnitureWorldSphere(mesh: THREE.Mesh): THREE.Sphere | null {
+  const sphere = localSphere(mesh);
+  if (!sphere) return null;
   mesh.updateWorldMatrix(true, false);
+  return tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
+}
+
+/** `furnitureWorldSphere` for the calls inside one `update`: each ancestor is brought current once per update (`syncChainOnce`). Not exported: a caller outside an update has no epoch. */
+function furnitureWorldSphereInUpdate(mesh: THREE.Mesh): THREE.Sphere | null {
+  const sphere = localSphere(mesh);
+  if (!sphere) return null;
+  syncChainOnce(mesh);
   return tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
 }
 
@@ -725,6 +764,21 @@ export class DoorwayRectCull {
   /** A cell group -> blockKey * 65536 + cell index, filled as the registry is walked (the object parts find their cell through it). */
   private readonly cellKeys = new WeakMap<THREE.Object3D, number>();
   private readonly roomScratch: FloodRect[] = [];
+  /**
+   * The last `roomRectsFor` answer, kept for the next ask with the same flood result, cell and scope: `verdict` and `planesCull` both ask for each mesh, and a cell's meshes come one after
+   * the other. Every ask goes through `roomRects`, so `roomScratch` holds this answer until another key replaces it; `update` drops it first thing (the flood runs again each update).
+   */
+  private rrValid = false;
+  private rrRes: BlockFlood | undefined = undefined;
+  private rrCell = -1;
+  private rrScope: boolean | 'gate' = false;
+  private rrOut: readonly FloodRect[] | null = null;
+  private roomRects(res: BlockFlood | undefined, cell: number, scope: boolean | 'gate'): readonly FloodRect[] | null {
+    if (this.rrValid && res === this.rrRes && cell === this.rrCell && scope === this.rrScope) return this.rrOut;
+    const out = roomRectsFor(res, cell, scope, this.roomScratch);
+    this.rrValid = true; this.rrRes = res; this.rrCell = cell; this.rrScope = scope; this.rrOut = out;
+    return out;
+  }
   private readonly floodInputs: FloodGateInput[] = [];
   private readonly floodInputPool: FloodGateInput[] = [];
   private readonly floodInputsW: FloodGateInput[] = [];
@@ -756,6 +810,13 @@ export class DoorwayRectCull {
   private epoch = 0;
   private readonly viewProj = new THREE.Matrix4();
   private readonly rect: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+
+  /** Debug timing (`acDebug.doorwayCullTiming`): ms spent in each section of `update`, summed over `timingFrames` updates. Off by default: no clock is read. */
+  timing = false;
+  readonly sectionMs = new Float64Array(8);
+  timingFrames = 0;
+  private lapAt = 0;
+  private lap(i: number): void { const t = performance.now(); this.sectionMs[i] += t - this.lapAt; this.lapAt = t; }
 
   /** Whether the latest update ran to the end: false while the cull stands down (released: an indoor frame, a switch off, an unreadable punch, a failed frame), so zero counters then mean "not running", not "nothing kept". */
   get active(): boolean { return this.ran; }
@@ -814,7 +875,7 @@ export class DoorwayRectCull {
     if (!rectMeetsUnion(rect, ev.union, ev.count, this.margin)) return 1;
     if (!ev.floodOn) { this.why = 'unionOverlap'; return 0; }
     if (cell < 0) { this.why = 'noCell'; return 0; }
-    const rects = roomRectsFor(ev.flood.result(blockKey), cell, scope, this.roomScratch);
+    const rects = this.roomRects(ev.flood.result(blockKey), cell, scope);
     if (rects === null) { this.why = 'floodFallback'; return 0; }
     if (!rectMeetsAny(rect, rects, this.margin)) return 2;
     this.why = scope === 'gate' ? 'gateScope' : 'roomOverlap';
@@ -839,7 +900,7 @@ export class DoorwayRectCull {
   private planesCull(ev: CullEval, e: ArrayLike<number>, blockKey: number, cell: number, scope: boolean | 'gate', sphere: THREE.Sphere | null, corners: Float64Array | null): boolean {
     const views = ev.views;
     if (ev.floodOn && cell >= 0) {
-      const rects = roomRectsFor(ev.flood.result(blockKey), cell, scope, this.roomScratch);
+      const rects = this.roomRects(ev.flood.result(blockKey), cell, scope);
       if (rects !== null) {
         const ids = this.idScratch;
         ids.length = 0;
@@ -1030,8 +1091,12 @@ export class DoorwayRectCull {
   }
 
   update(registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+    const T = this.timing;
+    if (T) { this.lapAt = performance.now(); this.timingFrames++; }
     this.afterRender(); // a hide left over from a draw that did not happen
     this.resetStats();
+    syncEpoch++;
+    this.rrValid = false;
     const st = this.stats;
     camera.updateMatrixWorld();
     const e = this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
@@ -1092,6 +1157,7 @@ export class DoorwayRectCull {
     // 0c. Query slots of gates that left the registry (a landblock unloaded) are freed: their GL queries, hooks and proxy meshes (F5).
     if (queries && queries.keyCount > 0) this.sweepQuerySlots(queries, gates);
 
+    if (T) this.lap(0); // 0: the prelude (afterRender, stats, flood begin, doors)
     // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not), minus the dead gates.
     //    With the flood on, each open gate with a complete punch also gets its own seed (the bounding rectangle of its triangles)
     //    and the block's gates are walked (dreamweave/world/doorwayFlood.ts). A dead gate is walked with no seed (it reaches no room).
@@ -1202,6 +1268,7 @@ export class DoorwayRectCull {
       return;
     }
 
+    if (T) this.lap(1); // 1: the union and the flood
     // 2. Every wall mesh of every drawn cell.
     const epoch = ++this.epoch;
     const next = this.nextHidden;
@@ -1240,6 +1307,7 @@ export class DoorwayRectCull {
         }
       }
     }
+    if (T) this.lap(2); // 2: walls
     // Sections 3 and 3b must agree on three things: this one read of the switch, the reveal push, and the never-drawn-yet
     // guard (wallDrawnOnce). The list's one clear point is afterRender (release and releaseAfterFailure reach it).
     const cullCasters = this.cullCasters;
@@ -1259,7 +1327,7 @@ export class DoorwayRectCull {
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
           if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
-          const sphere = furnitureWorldSphere(mesh);
+          const sphere = furnitureWorldSphereInUpdate(mesh);
           if (!sphere) { st.furnitureKeptBehind++; this.noteKeep('furniture', 'noBound', mesh, cellKey); continue; }
           const bounded = sphereNdcRect(sphere, e, rect);
           // Own room and the rooms sharing a cell portal with it: furniture can straddle two.
@@ -1281,6 +1349,7 @@ export class DoorwayRectCull {
         }
       }
     }
+    if (T) this.lap(3); // 3: furniture
     // 3b. Parts of server objects held to the punch (objectClip.ts lists their roots), for this draw only.
     for (const root of objectClipRoots) {
       if (!root.visible) continue;
@@ -1300,7 +1369,7 @@ export class DoorwayRectCull {
         const partCell = rootCell ?? -1;
         if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) { this.noteKeep('part', 'skinned', mesh, partCell); continue; }
-        const sphere = furnitureWorldSphere(mesh);
+        const sphere = furnitureWorldSphereInUpdate(mesh);
         if (!sphere) { st.objectPartsKeptBehind++; this.noteKeep('part', 'noBound', mesh, partCell); continue; }
         const bounded = sphereNdcRect(sphere, e, rect);
         // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept
@@ -1323,11 +1392,13 @@ export class DoorwayRectCull {
         st.objectPartsCulled++;
       }
     }
+    if (T) this.lap(4); // 4: parts
     // 4. Restore what the previous update hid and this one did not.
     for (const m of this.hidden) if (m.userData[CULLED_KEY] !== epoch) this.restore(m);
     this.nextHidden = this.hidden;
     this.hidden = next;
     this.ran = true;
+    if (T) this.lap(5); // 5: restore
   }
 
   private restore(m: THREE.Object3D): void {
