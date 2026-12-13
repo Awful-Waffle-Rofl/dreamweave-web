@@ -313,11 +313,44 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
           return { n, outside, bbox: n ? [bx0, by0, bx1, by1] : null, mask };
         };
         const dOff = cmp(bOn, bOff), dDet = cmp(bOn, bDet);
+        const hpng = {};
         { // M6: the horizon ring drawn by acgl2 (knob on) against by three (knob off) in the SAME frozen state, beside the same / same2 noise control (same two buffers, rendered twice with identical settings).
-          const kh = ac.acgl2.knobs, keepH = kh.horizon, bHOn = mk(), bHOff = mk();
-          try { kh.horizon = true; shot(bHOn); kh.horizon = false; shot(bHOff); } finally { kh.horizon = keepH; }
+          // Localisation: each differing pixel is classed ring-covered (within 2 px of a pixel the three ring changes: a frame with every ring sector invisible against the knob-off frame) or not; a second pass repeats it with the Enhanced look steps off.
+          const kh = ac.acgl2.knobs, keepH = kh.horizon, gfx = ac.gfx || null;
+          const ringRoot = sm.scene.children.find((o) => o.name === 'dw-horizon-ring') || null;
+          const ringMeshes = ringRoot ? ringRoot.children.slice() : [];
           const delta = (a, b) => { let n = 0, big = 0, max = 0; for (let i = 0; i < w * h * 4; i += 4) { const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])); if (d > 0) n++; if (d > 2) big++; if (d > max) max = d; } return { n, over2: big, max }; };
-          hs.horizon = { onVsOff: delta(bHOn, bHOff), noise: delta(bSame, bSame2), w, h };
+          const pass = () => {
+            const bHOn = mk(), bHOff = mk(), bNo = mk();
+            try { kh.horizon = true; shot(bHOn); kh.horizon = false; shot(bHOff); const kept = ringMeshes.map((m) => m.visible); for (const m of ringMeshes) m.visible = false; try { shot(bNo); } finally { ringMeshes.forEach((m, i) => { m.visible = kept[i]; }); } } finally { kh.horizon = keepH; }
+            const ring = new Uint8Array(w * h); let ringPx = 0;
+            for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4; if (bHOff[o] !== bNo[o] || bHOff[o + 1] !== bNo[o + 1] || bHOff[o + 2] !== bNo[o + 2]) { ringPx++; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < h && xx >= 0 && xx < w) ring[yy * w + xx] = 1; } } }
+            const code = new Uint8Array(w * h); let n = 0, onRing = 0, offRing = 0, offOver2 = 0, offMax = 0, onMax = 0, bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1, ox0 = 1e9, oy0 = 1e9, ox1 = -1, oy1 = -1;
+            for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+              const o = (y * w + x) * 4, d = Math.max(Math.abs(bHOn[o] - bHOff[o]), Math.abs(bHOn[o + 1] - bHOff[o + 1]), Math.abs(bHOn[o + 2] - bHOff[o + 2]));
+              if (d === 0) continue;
+              n++; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+              if (ring[y * w + x]) { onRing++; code[y * w + x] = 1; if (d > onMax) onMax = d; } else { offRing++; code[y * w + x] = 2; if (d > 2) offOver2++; if (d > offMax) offMax = d; if (x < ox0) ox0 = x; if (x > ox1) ox1 = x; if (y < oy0) oy0 = y; if (y > oy1) oy1 = y; }
+            }
+            return { res: { n, onRing, offRing, offRingOver2: offOver2, offRingMax: offMax, onRingMax: onMax, ringPx, bbox: n ? [bx0, by0, bx1, by1] : null, bboxOffRing: offRing ? [ox0, oy0, ox1, oy1] : null }, d: delta(bHOn, bHOff), code, base: bHOn };
+          };
+          const png = (r) => {
+            const c = document.createElement('canvas'); c.width = w; c.height = h;
+            const cx = c.getContext('2d'), img = cx.createImageData(w, h);
+            for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4, t = ((h - 1 - y) * w + x) * 4, k = r.code[y * w + x]; img.data[t] = k === 1 ? 255 : k === 2 ? 255 : r.base[o] >> 2; img.data[t + 1] = k === 1 ? 0 : k === 2 ? 255 : r.base[o + 1] >> 2; img.data[t + 2] = k ? 0 : r.base[o + 2] >> 2; img.data[t + 3] = 255; }
+            cx.putImageData(img, 0, 0);
+            return c.toDataURL('image/png');
+          };
+          const first = pass();
+          hs.horizon = { onVsOff: first.d, noise: delta(bSame, bSame2), w, h, cls: first.res };
+          if (!noHorizon && !window.__abHorizonLocalised) { // once per page: the diff PNG (red = on the ring, yellow = off it) and the pass with the Enhanced look steps off
+            window.__abHorizonLocalised = true;
+            hpng.horizon = png(first);
+            if (gfx && gfx.get && gfx.setEffects) {
+              const eff = gfx.get().effects, prev = { hemi: eff.hemi, grade: eff.grade, lights: eff.lights, smoothing: eff.smoothing };
+              try { gfx.setEffects({ hemi: false, grade: false, lights: false, smoothing: false }, { persist: false }); shot(mk()); shot(mk()); const off = pass(); hs.horizon.looksOff = { onVsOff: off.d, cls: off.res }; hpng.horizonLooksOff = png(off); } finally { gfx.setEffects(prev, { persist: false }); shot(mk()); shot(mk()); }
+            }
+          }
         }
         const toPng = (base, d) => {
           const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -330,7 +363,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
           return c.toDataURL('image/png');
         };
         hs.diff = { w, h, footprints: rects.length, stampedRoots: stamped.length, drawnRoots: stamped.filter((e) => e[1] === mx).length, skipOnVsOff: { n: dOff.n, outside: dOff.outside, bbox: dOff.bbox }, skipOnVsDetach: { n: dDet.n, outside: dDet.outside, bbox: dDet.bbox } };
-        hs.png = { skipOnVsOff: toPng(bOn, dOff), skipOnVsDetach: toPng(bOn, dDet) };
+        hs.png = Object.assign({ skipOnVsOff: toPng(bOn, dOff), skipOnVsDetach: toPng(bOn, dDet) }, hpng);
       }
       out.hash = hs;
     }
