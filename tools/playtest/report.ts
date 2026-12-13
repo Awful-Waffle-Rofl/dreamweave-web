@@ -75,6 +75,8 @@ export interface GuideRecord {
   firstFailure?: FailureInfo;
   /** The later step that latched before its turn (an effect the planner does not model); the guide is then `wired`, never `pass`. */
   latchedBy?: string;
+  /** 1-based session (tab) that played the guide: set only by a `--sessions N` run with N > 1 (tools/playtest/parallel.ts). */
+  session?: number;
 }
 
 export interface Totals {
@@ -88,6 +90,9 @@ export interface Totals {
   byClassification: Record<Classification, number>;
 }
 
+/** One tab of a parallel run: the 1-based session and the character it played (`null` when the run never learned it). */
+export interface SessionInfo { session: number; character: string | null }
+
 export interface Report {
   schema: 1;
   runId: string;
@@ -96,6 +101,8 @@ export interface Report {
   server: { guidesSha: string | null; playbookSha: string };
   clientSha: string;
   character: string;
+  /** Present only in a `--sessions N` run with N > 1: who played in which session. */
+  sessions?: SessionInfo[];
   guides: GuideRecord[];
   totals: Totals;
   aborted: { guide: string | null; reason: string } | null;
@@ -155,12 +162,14 @@ export interface ReportHeader {
   playbookSha: string;
   clientSha: string;
   character: string;
+  /** A parallel run's sessions; absent for one session, so a single-session report is unchanged. */
+  sessions?: SessionInfo[];
 }
 
 export function buildReport(h: ReportHeader, guides: readonly GuideRecord[], aborted: Report['aborted'], pending: readonly string[]): Report {
   return {
     schema: 1, runId: h.runId, label: h.label, startedAt: h.startedAt, server: { guidesSha: h.guidesSha, playbookSha: h.playbookSha }, clientSha: h.clientSha,
-    character: h.character, guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
+    character: h.character, ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
   };
 }
 
@@ -199,6 +208,7 @@ function renderSummaryRaw(r: Report): string[] {
     '',
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
     `- character: ${r.character}`,
+    ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
     `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}  flaky ${t.flaky}  (${sec(t.ms)})`,
@@ -209,11 +219,12 @@ function renderSummaryRaw(r: Report): string[] {
   if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
   if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);
   if (r.pending.length > 0) out.push(`- not run (${r.pending.length}): ${r.pending.join(', ')}`);
-  out.push('', '| guide | tier | mode | result | class | try | time | detail |', '|---|---|---|---|---|---|---|---|');
+  const bySession = r.guides.some((g) => g.session !== undefined);
+  out.push('', `| guide |${bySession ? ' session |' : ''} tier | mode | result | class | try | time | detail |`, `|---|${bySession ? '---|' : ''}---|---|---|---|---|---|---|`);
   for (const g of r.guides) {
     const f = g.failure ?? g.firstFailure;
     const detail = f ? `${f.step}: ${f.reason}${g.flaky ? ' (first try)' : ''}` : '';
-    out.push(`| ${cell(recordKey(g.id, g.repeat))} | ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
+    out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
   }
   const failed = r.guides.filter((g) => g.failure !== null);
   if (failed.length > 0) {
@@ -238,14 +249,34 @@ export interface ReportFs {
 const REAL_FS: ReportFs = { mkdirSync, writeFileSync, renameSync };
 
 /**
- * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
- * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does).
+ * The report with `mask` applied to its free-text fields only: every step's action lines, a failure's step and reason (and a flaky guide's first one) and the
+ * abort reason. Ids, names, counts and enums are never touched, so a short or common password (`true`, `test`) cannot corrupt a field a reader parses (`--resume`).
  */
-export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS): void {
+export function maskReportText(r: Report, mask: (text: string) => string): Report {
+  const fail = (f: FailureInfo): FailureInfo => ({ ...f, step: mask(f.step), reason: mask(f.reason) });
+  return {
+    ...r,
+    guides: r.guides.map((g) => ({
+      ...g,
+      steps: g.steps.map((st) => ({ ...st, actions: st.actions.map(mask) })),
+      failure: g.failure ? fail(g.failure) : null,
+      ...(g.firstFailure ? { firstFailure: fail(g.firstFailure) } : {}),
+    })),
+    aborted: r.aborted ? { ...r.aborted, reason: mask(r.aborted.reason) } : null,
+  };
+}
+
+/**
+ * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
+ * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does), and `mask`
+ * (a parallel run's session passwords) is applied to the free-text fields only (maskReportText), never to the serialized text.
+ */
+export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS, mask: ((text: string) => string) | null = null): void {
   fs.mkdirSync(dir, { recursive: true });
   const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); fs.writeFileSync(tmp, text); fs.renameSync(tmp, join(dir, name)); };
-  put('report.json', redactSecrets(JSON.stringify(r, null, 2)) + '\n');
-  put('summary.md', renderSummary(r).join('\n') + '\n');
+  const m = mask === null ? r : maskReportText(r, mask);
+  put('report.json', redactSecrets(JSON.stringify(m, null, 2)) + '\n');
+  put('summary.md', renderSummary(m).join('\n') + '\n');
 }
 
 export class ReportError extends Error {}

@@ -64,7 +64,7 @@ export function acquireProfileLock(dir: string, tool: string, isAlive: (pid: num
       try { held = JSON.parse(readFileSync(file, 'utf8')) as typeof held; } catch { /* unreadable: stale */ }
       const pid = typeof held.pid === 'number' ? held.pid : 0;
       if (pid && pid !== selfPid && isAlive(pid)) {
-        throw new ProfileBusyError(`the browser profile folder is in use by ${typeof held.tool === 'string' ? held.tool : 'another tool'} (pid ${pid}). One browser process per profile folder: point ${BROWSER_PROFILE_ENV} at a different folder for this session (or unset it for a temp profile).`);
+        throw new ProfileBusyError(`the browser profile folder is in use by ${typeof held.tool === 'string' ? held.tool : 'another tool'} (pid ${pid}). One browser process per profile folder: point ${BROWSER_PROFILE_ENV} at a different folder for this session.`);
       }
       try { rmSync(file, { force: true }); } catch { /* retry */ }
       if (attempt === 2) throw new ProfileBusyError(`could not take over the stale profile lock in the browser profile folder (${LOCK_FILE})`);
