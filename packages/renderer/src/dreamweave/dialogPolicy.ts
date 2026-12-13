@@ -6,7 +6,10 @@
  *   - a dialog with ONE button (an OK message or popup) is answered with that button at once;
  *   - a dialog with several buttons is answered by the first runner-supplied rule whose text regex matches the dialog text AND whose button the
  *     dialog has; with no such rule it is answered No (Cancel for a Done/Cancel entry box); with neither button it is left open;
- *   - an open Book or Examine window is closed.
+ *   - an open Book or Examine window is closed, by `sweep()` only: the page tick never closes a window, because a book the agent just opened is still being
+ *     read (AgentApi.use / readBook) when the next tick fires, and closing it there would reset the book state under the read.
+ * "OK-only" means ANY dialog with exactly one button: the button is pressed whatever it says. Today every one-button plate is an OK plate (the message and
+ * PopupString plates); a future single-button plate with a destructive label would be pressed too, so give it a second button or extend `chooseButton`.
  * Every answer is told to `emit` (the agent API's `dialog` event: the text and the button). `sweep()` is what the runner calls after each action:
  * it does the same work at once, then reports what it answered and which blocking window (GameUI.openBlockingWindow) is still open.
  *
@@ -16,9 +19,6 @@
  * also refuses to build outside an agent test build, so a caller that skipped the branch still gets nothing.
  */
 import { agentTestApiAllowed } from './edition.js';
-
-/** The literal a built test bundle carries and a player bundle must not: the property name on the page API. */
-export const dialogPolicyMarker = 'dwDialogPolicy';
 
 /** One rule of the runner's policy: a dialog whose text matches `text` (a RegExp source, case-insensitive) is answered `button`. */
 export interface DialogRule { text: string; button: string }
@@ -37,6 +37,9 @@ export interface SweepResult { answered: DialogAnswer[]; modal: string | null }
 
 /** The windows the policy closes: a book or note, and the Examine panel. They are not dialogs (no button answers them). */
 const CLOSED_WINDOWS: readonly string[] = ['Book', 'Examine'];
+
+/** The most answers kept for the runner, and the most `dialog` events emitted between two sweeps: a policy left on with no runner (a dialog that reopens on OK) stays bounded; the oldest are dropped. */
+export const MAX_PENDING_ANSWERS = 200;
 
 /** The most answers one sweep makes: a dialog that opens the next one on its answer is followed, but never forever. */
 const MAX_ANSWERS_PER_SWEEP = 12;
@@ -93,13 +96,19 @@ export class DialogPolicy {
     return { ok: true, rules: this.rules.length };
   }
 
+  /** Events emitted since the last sweep (capped at MAX_PENDING_ANSWERS). */
+  private emitted = 0;
+
   private note(a: DialogAnswer): void {
     this.pending.push(a);
+    if (this.pending.length > MAX_PENDING_ANSWERS) this.pending.splice(0, this.pending.length - MAX_PENDING_ANSWERS);
+    if (this.emitted >= MAX_PENDING_ANSWERS) return;
+    this.emitted++;
     this.deps.emit(`answered "${a.button}" (${a.why}): ${a.text.replace(/\s+/g, ' ').slice(0, 200)}`);
   }
 
-  /** Answer every answerable open dialog, then close an open Book or Examine window. */
-  private act(): void {
+  /** Answer every answerable open dialog, then (`closeWindows`, a sweep only) close an open Book or Examine window. */
+  private act(closeWindows: boolean): void {
     for (let n = 0; n < MAX_ANSWERS_PER_SWEEP; n++) {
       const open = this.deps.dialogs();
       let done = false;
@@ -111,20 +120,22 @@ export class DialogPolicy {
       }
       if (!done) break;
     }
+    if (!closeWindows) return;
     for (const w of this.deps.openWindows()) {
       const name = CLOSED_WINDOWS.find((c) => w === c || w.startsWith(`${c} (`));
       if (name !== undefined && this.deps.closeWindow(name) === null) this.note({ text: name, button: 'close', why: 'close' });
     }
   }
 
-  /** The page tick (about ten a second): answer at once. */
-  tick(): void { if (this.enabled) this.act(); }
+  /** The page tick (about ten a second): answer dialogs at once. It never closes a window (see the header). */
+  tick(): void { if (this.enabled) this.act(false); }
 
   /** After a runner action: answer and close what is open now, hand back every answer since the last read and the blocking window still open. */
   sweep(): SweepResult {
-    if (this.enabled) this.act();
+    if (this.enabled) this.act(true);
     const answered = this.pending;
     this.pending = [];
+    this.emitted = 0;
     return { answered, modal: this.deps.modal() };
   }
 }

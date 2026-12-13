@@ -6,8 +6,9 @@
 import { describe, expect, it } from 'vitest';
 import { runPlan, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
-import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, parseDialogRules, type PopupPort, type PopupSweep } from '../tools/playtest/popups.ts';
+import { makePopupPort, MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, parseDialogRules, type PopupPort, type PopupSweep } from '../tools/playtest/popups.ts';
 import { computeTotals, renderSummary, buildReport } from '../tools/playtest/report.ts';
+import { wantsDialogPolicy } from '../tools/playtest/run-guides.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 
 const res = (verb: string, status: ReplyStatus, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason: null, kv, lines: [] });
@@ -146,5 +147,48 @@ describe('dialog rules from a file', () => {
     expect(() => parseDialogRules({})).toThrow(/expected an array/);
     expect(() => parseDialogRules([{ text: 'x' }])).toThrow(/rule 0 needs/);
     expect(() => parseDialogRules([{ text: 'ok', button: 'Yes' }, { text: '(', button: 'Yes' }])).toThrow(/rule 1: bad regex/);
+  });
+});
+
+/** A page whose `evaluate` runs the callback against a stub `window` (what Playwright does in the page). */
+function fakeEvalPage(agent: unknown) {
+  return {
+    evaluate: async <R, A>(fn: (arg: A) => R, arg: A): Promise<R> => {
+      const saved = (globalThis as { window?: unknown }).window;
+      (globalThis as { window?: unknown }).window = { __acAgent: agent };
+      try { return fn(arg); } finally { (globalThis as { window?: unknown }).window = saved; }
+    },
+  };
+}
+
+describe('makePopupPort: the page shim', () => {
+  it('setPolicy hands the rules to __acAgent.dwDialogPolicy, and sweep returns dwPopupSweep\'s answer', async () => {
+    const got: unknown[] = [];
+    const agent = {
+      dwDialogPolicy: (r: unknown) => { got.push(r); return { ok: true }; },
+      dwPopupSweep: () => ({ answered: [{ text: 'hi', button: 'OK', why: 'ok-only' }], modal: 'popup' }),
+    };
+    const port = makePopupPort(fakeEvalPage(agent));
+    await port.setPolicy([{ text: 'x', button: 'Yes' }]);
+    expect(got).toEqual([[{ text: 'x', button: 'Yes' }]]);
+    expect(await port.sweep()).toEqual({ answered: [{ text: 'hi', button: 'OK', why: 'ok-only' }], modal: 'popup' });
+  });
+  it('a page without the policy (no __acAgent, or no dwDialogPolicy): setPolicy throws a clear error, sweep reports nothing open', async () => {
+    for (const agent of [undefined, {}]) {
+      const port = makePopupPort(fakeEvalPage(agent));
+      await expect(port.setPolicy([])).rejects.toThrow(/no dialog policy/);
+      expect(await port.sweep()).toEqual({ answered: [], modal: null });
+    }
+  });
+  it('a refusal from the page (a bad rule) is an Error naming it', async () => {
+    const port = makePopupPort(fakeEvalPage({ dwDialogPolicy: () => ({ ok: false, message: 'dialog rule 0: bad regex' }) }));
+    await expect(port.setPolicy([{ text: '(', button: 'Yes' }])).rejects.toThrow(/dialog rule 0: bad regex/);
+  });
+});
+
+describe('the run sets the policy only when asked', () => {
+  it('--dialog-rules asks; nothing else does today', () => {
+    expect(wantsDialogPolicy({ dialogRules: null })).toBe(false);
+    expect(wantsDialogPolicy({ dialogRules: 'rules.json' })).toBe(true);
   });
 });

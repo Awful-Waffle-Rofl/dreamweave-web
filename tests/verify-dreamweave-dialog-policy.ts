@@ -6,7 +6,7 @@
  * an unmatched confirmation is answered No, and a rule can answer Yes.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chooseButton, compileRules, createDialogPolicy, DialogPolicy, type DialogPolicyDeps, type PolicyDialog } from '../packages/renderer/src/dreamweave/dialogPolicy.js';
+import { chooseButton, compileRules, createDialogPolicy, DialogPolicy, MAX_PENDING_ANSWERS, type DialogPolicyDeps, type PolicyDialog } from '../packages/renderer/src/dreamweave/dialogPolicy.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 
 /** A page with a list of open dialogs and windows; `answer` removes the dialog it presses. */
@@ -107,6 +107,36 @@ describe('DialogPolicy', () => {
     const r = pol.sweep();
     expect(p.closed).toEqual(['Examine', 'Book']);
     expect(r.answered).toEqual([{ text: 'Examine', button: 'close', why: 'close' }, { text: 'Book', button: 'close', why: 'close' }]);
+  });
+
+  it('the tick answers dialogs but never closes a Book or Examine window; only a sweep does', () => {
+    const p = fakePage([{ text: 'Welcome', buttons: ['OK'] }], ['Book', 'Examine']);
+    const pol = new DialogPolicy(p.deps);
+    pol.setRules([]);
+    pol.tick();
+    pol.tick();
+    expect(p.pressed).toEqual(['OK:Welcome']);
+    expect(p.closed).toEqual([]);
+    expect(pol.sweep().answered.map((a) => a.button)).toEqual(['OK', 'close', 'close']);
+    expect(p.closed).toEqual(['Book', 'Examine']);
+  });
+
+  it('a policy nobody sweeps stays bounded: a dialog that reopens on OK, a thousand ticks, keeps the newest answers and emits a capped number of events', () => {
+    const open: PolicyDialog[] = [];
+    const p = fakePage(open);
+    const answer = p.deps.answer;
+    p.deps.answer = (l, i) => { const ok = answer(l, i); open.push({ text: 'again', buttons: ['OK'] }); return ok; };
+    open.push({ text: 'again', buttons: ['OK'] });
+    const pol = new DialogPolicy(p.deps);
+    pol.setRules([]);
+    for (let i = 0; i < 1000; i++) pol.tick();
+    expect(p.events.length).toBe(MAX_PENDING_ANSWERS);
+    const r = pol.sweep();
+    expect(r.answered.length).toBe(MAX_PENDING_ANSWERS);
+    // The sweep resets the event budget.
+    const before = p.events.length;
+    pol.tick();
+    expect(p.events.length).toBeGreaterThan(before);
   });
 
   it('a dialog nobody can answer (no buttons, or two with no No) stays open: the sweep reports the blocking window for the runner to fail on', () => {
