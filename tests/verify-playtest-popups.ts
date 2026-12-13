@@ -187,8 +187,9 @@ describe('makePopupPort: the page shim', () => {
 });
 
 describe('the run sets the policy only when asked', () => {
-  it('--dialog-rules asks; nothing else does today', () => {
-    expect(wantsDialogPolicy({ dialogRules: null })).toBe(false);
-    expect(wantsDialogPolicy({ dialogRules: 'rules.json' })).toBe(true);
+  it('--dialog-rules and --strict ask; nothing else does', () => {
+    expect(wantsDialogPolicy({ dialogRules: null, strict: false })).toBe(false);
+    expect(wantsDialogPolicy({ dialogRules: 'rules.json', strict: false })).toBe(true);
+    expect(wantsDialogPolicy({ dialogRules: null, strict: true })).toBe(true);
   });
 });

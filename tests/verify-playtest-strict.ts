@@ -475,6 +475,7 @@ describe('report and CLI', () => {
     expect(dialogPolicyFailureIsSetup(strict)).toBe(true);
     expect(dialogPolicyFailureIsSetup(plain)).toBe(false);
     expect(wantsDialogPolicy({ dialogRules: 'r.json', strict: false })).toBe(true);
+    expect(wantsDialogPolicy({ dialogRules: null, strict: false })).toBe(false);
   });
 
   it('--resume must match --strict: a strict report cannot be resumed plain, nor a plain one strict', () => {
