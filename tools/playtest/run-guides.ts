@@ -33,7 +33,7 @@
  *                    costing about 4 cores of software rendering; failure screenshots draw one frame on demand); --render turns that off. One session draws, as before.
  *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/playtest/<stamp>, reused while HEAD, tracked changes
  *                    and the VITE_ and ACJS_ env are unchanged; --rebuild forces a build). A diagnostics-on TEST build: never deploy it. With --sessions 1 and --dist the same static server serves the single run.
- *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, one line a minute, Linux only).
+ *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
  *
  * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
  *       batch aborted (server lost; the report is resumable) | 3 not the agent TEST build | 4 guides were selected and none held (all skipped: nothing
@@ -52,7 +52,7 @@ import {
   effectiveSessions, effectiveViewport, initialPending, maskLogins, MAX_SESSIONS, ParallelError, ParallelReport, parseSessionLogins, parseViewport, resumeSlice, roundsForSession, sessionIds, sessionLines,
   sessionProfile, type SessionLogin, type Viewport, firstSha,
 } from './parallel.ts';
-import { startSampler } from './sampler.ts';
+import { attachBrowserSampling, runCleanup, SIGNAL_STOP_CAP_MS, startSampler, STOP_CAP_MS } from './sampler.ts';
 import { formatCoverage } from './plan-guides.ts';
 import { loadPlaybookFile, PlaybookError, type GuideTier, type Playbook } from './playbook.ts';
 import { coverageRowFor, planGuide, planGuides, planLines, selectGuides, type Plan, type PlanOptions, type Selection } from './planner.ts';
@@ -346,6 +346,7 @@ async function main(): Promise<number> {
       });
       if (!all.ok) return all.exit;
       const opened = all.sessions;
+      if (sampler) await attachBrowserSampling(sampler, { tabs: opened.map((o, i) => ({ session: specs[i].k, page: o.session.page })), attach: args.attach });
       if (n > 1) {
         header.character = opened.map((o) => o.session.character).join(', ');
         header.sessions = opened.map((o, i) => ({ session: specs[i].k, character: o.session.character }));
@@ -418,18 +419,15 @@ async function main(): Promise<number> {
       if (aborted) console.error(mask(`[run] ABORTED: ${aborted.reason}`) + (chainSpec === null ? `\n[run] resume with: --resume ${join(runDir, 'report.json')}` : '\n[run] a chain starts again from its first guide (--resume does not apply)'));
       return exit;
     };
-    // Every session's daemon and tab, then the shared browser and server, then the sampler. Runs once, from the end of the run or from a signal, whichever is first.
+    // The sampler first (its last line reads the browser, which is gone once the sessions close), then every session's daemon and tab, then the shared browser and
+    // server. Runs once, from the end of the run or from a signal, whichever is first (the first caller's sampler cap applies: a signal uses the short one).
     let cleaned: Promise<void> | null = null;
-    const cleanup = (): Promise<void> => (cleaned ??= (async () => {
-      for (let i = 0; i < specs.length; i++) await sessionRes[i].close(specs[i].profile);
-      await shared.closeShared();
-      await sampler?.stop();
-    })());
+    const cleanup = (stopCapMs: number = STOP_CAP_MS): Promise<void> => (cleaned ??= runCleanup(sampler, [...specs.map((sp, i) => () => sessionRes[i].close(sp.profile)), () => shared.closeShared()], stopCapMs));
     // Ctrl-C or a TERM: shut down what this run started (with --attach that includes every session's daemon, whose state file would block the next run), then exit 130.
     // Other listeners (the account lock, the preflight's process groups) run too; this one owns the exit.
     const onSignal = (sig: NodeJS.Signals): void => {
       console.error(`[run] ${sig}: shutting down the sessions`);
-      void cleanup().catch(() => undefined).finally(() => process.exit(130));
+      void cleanup(SIGNAL_STOP_CAP_MS).catch(() => undefined).finally(() => process.exit(130));
     };
     const onInt = (): void => onSignal('SIGINT');
     const onTerm = (): void => onSignal('SIGTERM');

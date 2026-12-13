@@ -162,7 +162,12 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   - **Memory** is linear in sessions: measured 2026-12-12, one session is about 2.5 GB PSS at the default 1568x775 viewport (renderer 1.2 GB, GPU 0.6, Vite 0.26,
     runner 0.17, daemon and wrappers 0.16, browser 0.13), the shared browser overhead is only about 120 MB. `--viewport WxH` sets the tab size; with `--sessions` above 1 it
     defaults to 640x400 (about 180 MB less each). `samples.jsonl` in the run folder gets one line a minute (`--no-samples` turns it off): total PSS and CPU cores of the
-    run's process tree and per role, `memAvailableMb`, the load average (Linux; a browser you `--attach` to is not in the tree). Check `free -m` first: stop adding sessions
+    run's process tree and per role, `memAvailableMb`, the load average (Linux or WSL). A browser you `--attach` to (the sim queue's case: a Windows msedge.exe the runner in WSL cannot see in /proc) is not in that tree, so each line also
+    carries a `browser` block read over DevTools: `cpuCores` and per-process-type `roles` (browser, renderer, gpu, utility; cores from `SystemInfo.getProcessInfo` cpuTime),
+    `tabs` (one row per session: main-thread `taskCores` and `scriptCores`, `jsHeapUsedMb`, `jsHeapTotalMb`; the compositor and GPU work a tab causes is in the process rows, not its own)
+    and, for a Windows browser, `workingSetMb` and `privateMb` from `Get-Process` (not PSS: working sets count shared pages once per process, so they over-state; never add them to `pssMb`).
+    A browser that is a Linux process is walked in /proc instead, so its PSS is in the totals (`browser.visibility` says which). CDP gives no renderer-to-tab join, so
+    per-process rows are browser-wide; only `tabs` is per session. CPU is counted over the processes present in two consecutive readings, so a process born or gone inside a minute adds nothing for it (the rate can under-state); the first reading has `cpuCores: null`. The last line is taken before the sessions close. Check `free -m` first: stop adding sessions
     when available memory would fall under about 6 GB. Measured 2026-12-13 with `parallel-probe.ts` (3 sessions, 640x400, built bundle, one browser, the daemons as
     `node --import tsx`, all three walking): total PSS 4.5 GB, so about 1.5 GB a session (renderers 1.05 GB each, the one GPU process 0.75 GB, daemons 0.12 GB each); the
     first boot on a fresh origin took 35 s with the 14 s file import, a warm first boot 17 s, and the two tabs booting together about 44 s each. CPU is the limit, not
