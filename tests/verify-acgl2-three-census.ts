@@ -47,6 +47,15 @@ describe('owner and verdict', () => {
     expect(ownerOf(o)).toBe('ui-overlay');
     expect(verdictOf(o)).toBe('C');
   });
+  it('the horizon ring, the post chain and the sky dome are named, and the post chain is intended three (C)', () => {
+    expect(ownerOf(row({ chain: ['dw-horizon-sector'], name: 'dw-horizon-sector', rootName: 'dw-horizon-ring' }))).toBe('horizon-ring');
+    const post = row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '', chain: ['<Mesh>'], name: '' });
+    expect(ownerOf(post)).toBe('post-process');
+    expect(verdictOf(post)).toBe('C');
+    const dome = row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '', chain: ['<Mesh>'], name: '' });
+    expect(ownerOf(dome)).toBe('sky-dome');
+    expect(verdictOf(dome)).toBe('B');
+  });
   it('terrain, sky, water, particles and cells are told apart by their chain names', () => {
     expect(ownerOf(row({ chain: ['terrain_pool_3'], name: 'terrain_pool_3' }))).toBe('terrain');
     expect(ownerOf(row({ chain: ['skydome'], name: 'skydome', rootName: 'skydome' }))).toBe('sky');

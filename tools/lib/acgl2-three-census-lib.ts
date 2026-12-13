@@ -200,12 +200,13 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
 /** Who owns a three draw. */
 export type Owner =
   | 'server-object' | 'player' | 'wielded' | 'object-batch'
-  | 'terrain' | 'sky' | 'water' | 'particles' | 'cell' | 'static' | 'ui-overlay' | 'other';
+  | 'terrain' | 'horizon-ring' | 'sky' | 'sky-dome' | 'water' | 'particles' | 'cell' | 'static' | 'post-process' | 'ui-overlay' | 'other';
 
 /** The census class of a draw: A double draw (acgl2 also drew it), B not yet ported (an M6 work item), C intended three (UI or overlay). */
 export type Verdict = 'A' | 'B' | 'C';
 
 const RULES: ReadonlyArray<readonly [Owner, RegExp]> = [
+  ['horizon-ring', /horizon/i],
   ['terrain', /terrain|landscape|landblock_ground|ground_pool|height/i],
   ['sky', /sky|cloud|sun|moon|star|weather|horizon|fog_dome/i],
   ['water', /water|ocean|river/i],
@@ -216,7 +217,11 @@ const RULES: ReadonlyArray<readonly [Owner, RegExp]> = [
 ];
 
 /** The owner of a row, from what the page recorded (rules are checked on the chain names, nearest ancestor first). */
-export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'name' | 'rootName' | 'chain' | 'batch'>): Owner {
+export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'name' | 'rootName' | 'chain' | 'batch' | 'pass' | 'material'>): Owner {
+  // three's FullScreenQuad passes (bloom, AO, copy: renderer.render(mesh, camera)) are the Enhanced post chain, not the world.
+  if (row.pass.startsWith('other:Mesh')) return 'post-process';
+  // The one unnamed ShaderMaterial mesh in the sky pre-pass scene is the sky dome (SkyboxRenderer): acgl2 does not draw it.
+  if (row.pass.startsWith('other:Scene') && row.material === 'ShaderMaterial' && row.rootName === '') return 'sky-dome';
   if (row.batch) return 'object-batch';
   if (row.player) return row.wielded ? 'wielded' : 'player';
   if (row.guid !== null) return row.wielded ? 'wielded' : 'server-object';
@@ -232,7 +237,7 @@ export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'na
  */
 export function verdictOf(row: CensusRow): Verdict {
   const owner = ownerOf(row);
-  if (owner === 'ui-overlay') return 'C';
+  if (owner === 'ui-overlay' || owner === 'post-process') return 'C';
   if (row.batch) return row.batch.partsUnderDrawnRoots > 0 && row.pass === 'main' ? 'A' : 'B';
   if (row.acgl2Drew === true && row.pass === 'main') return 'A';
   return 'B';
