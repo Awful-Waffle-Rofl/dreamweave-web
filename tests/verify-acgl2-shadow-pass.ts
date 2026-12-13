@@ -95,9 +95,11 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
     expect(cm.some((c) => c.args.every((v) => v === false))).toBe(true);
   });
 
-  it('drawShadowCasters before beginFrame draws nothing (the part rows are not uploaded yet)', () => {
+  it('drawShadowCasters before beginFrame answers -1 and touches nothing (the part rows are not uploaded yet; the host then sets no receiver)', () => {
     const r = shadowRig();
-    expect(r.a.drawShadowCasters(FB, 1024, MAP)).toBe(0);
+    const from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(FB, 1024, MAP)).toBe(-1);
+    expect(r.fake.since(from).filter((c) => c.name === 'clear' || c.name === 'drawElementsInstanced')).toEqual([]);
   });
 
   it('a frame that never sets a receiver draws its world with the receiver off, and the compare sampler is unbound afterwards (hand-back)', () => {

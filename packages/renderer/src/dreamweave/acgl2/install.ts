@@ -464,7 +464,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       } finally { r.setRenderTarget(prev); }
     }
     if (!shFb || !shTex) return;
-    a.drawShadowCasters(shFb, rec.size, rec.map);
+    if (a.drawShadowCasters(shFb, rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.texture = shTex; shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);

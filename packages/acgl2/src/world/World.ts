@@ -170,7 +170,7 @@ export class World {
   flags!: Uint8Array; alive!: Uint8Array;
   /**
    * M6 S1: per part row, the shadow-caster bits (`PartCaster.ts`: CASTER_NEAR / CASTER_FAR / CASTER_CLIP), set when the row is made (and for a dynamic
-   * row when its object is marked a character). Nothing reads them yet but the `casters` query; no frame changes.
+   * row when its object is marked a character). Read by the `casters` query, which the sun shadow pass (`ShadowPass.build`) walks; with the shadow off nothing reads them.
    */
   casterFlags!: Uint8Array;
   /** Per part row: how many times the row was freed. A holder of a row (a particle emitter's parent) keeps the value it saw and compares: a freed row is reused by `freeParts.pop()`, so `alive` alone cannot tell the old part from its replacement. */

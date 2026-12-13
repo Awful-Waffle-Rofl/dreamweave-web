@@ -136,6 +136,7 @@ const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: ()
 const FB = { kind: 'fb' };
 const TEX = { kind: 'depth' };
 
+const drawResult = { n: 1 };
 function fakeAcgl2(calls: string[]): Acgl2Instance {
   const health: Acgl2Health = { ok: true };
   return {
@@ -143,7 +144,7 @@ function fakeAcgl2(calls: string[]): Acgl2Instance {
     invalidateGlState: () => undefined, beginFrame: () => { calls.push('beginFrame'); },
     drawOpaque: () => { calls.push('drawOpaque'); }, drawAlpha: () => undefined,
     attachDats: () => null, loadBlock: () => true, setFocus: () => undefined, unloadBlock: () => undefined, setObjectsLoaded: () => undefined, restoreContext: () => undefined,
-    drawShadowCasters: (fb, size) => { calls.push(`casters:${fb === (FB as unknown) ? 'fb' : '?'}:${size}`); return 1; },
+    drawShadowCasters: (fb, size) => { calls.push(`casters:${fb === (FB as unknown) ? 'fb' : '?'}:${size}`); return drawResult.n; },
     setShadowReceiver: (r) => { calls.push(r ? `receiver:${r.texture === (TEX as unknown) ? 'tex' : '?'}:${r.strength}` : 'receiver:off'); },
   };
 }
@@ -236,6 +237,25 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
     r.inst.handle.knobs.noPorted = false;
     r.inst.setEnabled(false);
     expect(acgl2ShadowRecord.takeover).toBeNull();
+  });
+
+  it('drawShadowCasters answering -1 (it did not clear and draw): no receiver is set; 0 (cleared, nothing in the light box) still sets it', async () => {
+    const calls: string[] = [];
+    const r = installRig(calls);
+    await r.enable();
+    r.inst.handle.knobs.shadow = true;
+    drawResult.n = -1;
+    try {
+      r.publish();
+      r.frame();
+      expect(calls.filter((c) => c.startsWith('casters'))).toEqual(['casters:fb:2048']);
+      expect(calls.filter((c) => c.startsWith('receiver'))).toEqual([]);
+      calls.length = 0;
+      drawResult.n = 0;
+      r.publish();
+      r.frame();
+      expect(calls.filter((c) => c.startsWith('receiver'))).toEqual(['receiver:tex:0.6']);
+    } finally { drawResult.n = 1; }
   });
 
   it('a frame acgl2 does not draw (noPorted) leaves the shadow entirely to three: no acgl2 step at all', async () => {
