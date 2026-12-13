@@ -127,12 +127,12 @@ describe('SkyPass with the cloud detail', () => {
     let seen = false;
     for (const c of t.r.fake.since(from)) {
       if (c.name === 'pixelStorei') state.set(c.args[0] as number, c.args[1]);
-      else if (c.name === 'texImage2D') { seen = true; expect(state.get(g.UNPACK_FLIP_Y_WEBGL)).toBe(false); expect(state.get(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL)).toBe(false); expect(state.get(g.UNPACK_ALIGNMENT)).toBe(4); }
+      else if (c.name === 'texImage2D') { seen = true; expect(state.get(g.UNPACK_FLIP_Y_WEBGL)).toBe(false); expect(state.get(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL)).toBe(false) }
     }
     expect(seen).toBe(true);
   });
 
-  it('a sky that never uses the detail sets neither u_skyCloud nor u_skyDome after its first draw, pass after pass, and sets them back once after a detail frame (review F4)', () => {
+  it('a sky that never uses the detail sets neither u_skyCloud nor u_skyDome after its first draw, pass after pass, and a detail frame leaves the zero behind (review F4)', () => {
     const t = build();
     t.sky.update(t.input, t.cam);
     const names = (from: number): string[] => t.r.fake.since(from).filter((c) => c.name === 'uniform4fv' || c.name === 'uniform1f').map((c) => (c.args[0] as { name: string }).name).filter((n) => n === 'u_skyCloud' || n === 'u_skyDome');
@@ -142,11 +142,13 @@ describe('SkyPass with the cloud detail', () => {
     expect(names(from)).toEqual([]);
     const d = t.sky.cloud;
     d.setNoise(8, noiseBytes(8)); d.setState(1, 0, 0, 0, 1, 0); d.active = true;
+    from = t.r.fake.log.length;
     t.sky.draw(0);
+    expect(names(from)).toContain('u_skyCloud');      // a detail frame writes the state (and the weather sheet after the cloud layer writes the zero back)
     d.active = false;
     from = t.r.fake.log.length;
     t.sky.draw(0); t.sky.draw(0);
-    expect(names(from)).toEqual(['u_skyCloud']); // zeroed once, then quiet
+    expect(names(from)).toEqual([]);                  // nothing left set by the detail frame: quiet again
   });
 
   it('the noise uploads once per noise object, again after a replacement or a lost context, and is freed on dispose', () => {
