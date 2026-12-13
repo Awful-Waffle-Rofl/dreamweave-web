@@ -221,6 +221,21 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       let drawnRoots = 0, rootsWithShown = 0, shownUnder = 0;
       if (out.enabledSeen) for (const [root, v] of stamps) if (v === max) { drawnRoots++; const n = window.__acObjectBatch.shownPartsUnder(root); if (n > 0) rootsWithShown++; shownUnder += n; }
       ov = { drawnRoots, rootsWithShown, shownUnder };
+      // Orphans (review F2): meshes under an acgl2-drawn root with no part_N ancestor. acgl2 draws only the part_N nodes and the batch skip leaves the root's batch parts out, so these would be drawn by neither.
+      const orphans = { roots: 0, meshes: 0, batched: 0, visible: 0, names: [] };
+      if (out.enabledSeen) for (const [root, v] of stamps) if (v === max) {
+        let any = false;
+        root.traverse((o) => {
+          if (!o.isMesh || /^particle/.test(o.name)) return;
+          for (let p = o; p; p = p.parent) { if (/^part_/.test(p.name)) return; if (p === root) break; }
+          any = true; orphans.meshes++;
+          if (window.__acObjectBatch.isBatched(o)) orphans.batched++;
+          if (o.visible) orphans.visible++;
+          if (orphans.names.length < 8 && !orphans.names.includes(o.name || '(unnamed)')) orphans.names.push(o.name || '(unnamed)');
+        });
+        if (any) orphans.roots++;
+      }
+      ov.orphans = orphans;
     }
     { // Pixel hashes of ONE frozen game state (FNV-1a over the whole drawing buffer). The loop above moves the game on, so a hash taken after different chunks cannot be compared; here the loop is NOT run again, only the render, so
       // same / same2 are the determinism control (identical settings, must match) and skipOn / skipOff differ only in the object batch skip (must match if the skip changes no pixel).

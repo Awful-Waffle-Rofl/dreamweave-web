@@ -148,6 +148,8 @@ export interface ObjectBatchOptions {
    * parts stay registered), and `revealSkipped` puts back the ones that renderer then did not draw. Absent: every root is walked.
    */
   skipRoot?: (root: THREE.Object3D) => boolean;
+  /** Asked once per walk, before any `skipRoot` call: false leaves `skipRoot` unasked (nothing is skipped this frame). It carries the answer's per-frame part so `skipRoot` is only per-root. Absent: always open. */
+  skipOpen?: () => boolean;
 }
 
 export interface ObjectBatchStats {
@@ -689,7 +691,9 @@ export class ObjectBatchRegistry {
    * answers false. A part of such a root becomes shown again before the world draw, so the frame never loses an object. Roots `keep` accepts stay out.
    */
   revealSkipped(keep: (root: THREE.Object3D) => boolean): void {
-    if (this.failed || this.skipped.length === 0) return;
+    // While the batch is off (indoor view: suspended, or inactive) nothing was walked this frame and its parts draw themselves: whatever the last walk skipped is stale, so there is nothing to put back (and `walkOne` would move parts to the proxy layer under hidden batches).
+    if (this.failed || this.suspended || !this.wasActive) { this.skipped.length = 0; this.skippedMeshes.clear(); return; }
+    if (this.skipped.length === 0) return;
     const list = this.skipped;
     let w = 0;
     try {
@@ -703,7 +707,8 @@ export class ObjectBatchRegistry {
   }
 
   private walkRoots(): void {
-    const skip = this.opts.skipRoot;
+    let skip = this.opts.skipRoot;
+    if (skip !== undefined && this.opts.skipOpen !== undefined) { let open = false; try { open = this.opts.skipOpen(); } catch { open = false; } if (!open) skip = undefined; }
     this.skipped.length = 0;
     this.skippedMeshes.clear();
     for (const r of this.opts.roots()) {

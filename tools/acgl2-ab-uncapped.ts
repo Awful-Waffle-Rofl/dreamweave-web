@@ -107,6 +107,7 @@ async function main(): Promise<number> {
             if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
             const hs = (r as { hash?: { same: string; same2: string; skipOn: string | null; skipOff: string | null; detach?: string | null; diff?: unknown; png?: { skipOnVsOff: string; skipOnVsDetach: string } | null } }).hash;
             log(`[ab] pixel-hash rep ${rep} ${arm} same=${hs?.same} same2=${hs?.same2} skipOn=${hs?.skipOn} skipOff=${hs?.skipOff} detach=${hs?.detach} diff=${JSON.stringify(hs?.diff ?? null)}`);
+            log(`[ab] overlap rep ${rep} ${arm} ${JSON.stringify((r.info as { overlap?: unknown } | null)?.overlap ?? null)}`);
             if (hs?.png && arm === 'acgl2') for (const [k, v] of Object.entries(hs.png)) { const d = join(runsDir, label); mkdirSync(d, { recursive: true }); writeFileSync(join(d, `diff-${k}-rep${rep}.png`), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64')); }
             // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
             if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }

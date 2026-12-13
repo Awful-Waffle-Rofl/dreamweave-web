@@ -1770,16 +1770,17 @@ describe('acgl2 install: the object batch skip and its reveal path', () => {
     expect(verdicts[0]).toEqual({ a: false, b: false, other: false });
     expect(r.install.skipsBatch(r.a.mesh)).toBe(false);
   });
-  it('a root holding a light is never skipped by the batch and never detached (its light carrier follows the root)', async () => {
+  it('a root holding a light is still skipped by the batch (its root stays visible, so the light carrier stays lit) but is never detached', async () => {
     let litRoot: THREE.Object3D | null = null;
     const verdicts: boolean[][] = [];
     const r = installRig({ search: '?acgl2detach=1', holdsLight: (root) => root === litRoot, reveal: (keep) => { verdicts.push([keep(r.a.mesh), keep(r.b.mesh)]); } });
     litRoot = r.a.mesh;
     expect(await r.enable()).toBe(true);
     r.frame();
-    expect(verdicts[0]).toEqual([false, true]);
-    expect(r.install.skipsBatch(r.a.mesh)).toBe(false);
-    expect(new Set(r.hiddenAtMain)).toEqual(new Set([r.land, ...r.a.mesh.children, r.b.mesh])); // a: its parts as before; b: the root
+    expect(verdicts[0]).toEqual([true, true]);
+    expect(r.install.skipsBatch(r.a.mesh)).toBe(true);
+    expect(r.install.skipsBatchOpen() && r.install.skipsBatchRoot(r.a.mesh)).toBe(true);
+    expect(new Set(r.hiddenAtMain)).toEqual(new Set([r.land, ...r.a.mesh.children, r.b.mesh])); // a: its parts as before (never detached); b: the root
   });
   it('`?acgl2detach=1` hides the ROOT of a drawn object from the main pass instead of its parts, and the sun shadow pass takes the parts path back', async () => {
     const r = installRig({ search: '?acgl2detach=1' });

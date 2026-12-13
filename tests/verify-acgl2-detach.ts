@@ -21,10 +21,10 @@ function material(): THREE.MeshLambertMaterial {
   return markSharedMaterial(m);
 }
 
-function rig(skip: (root: THREE.Object3D) => boolean) {
+function rig(skip: (root: THREE.Object3D) => boolean, active: () => boolean = () => true) {
   const scene = new THREE.Scene();
   const roots: Array<{ mesh: THREE.Object3D }> = [];
-  const registry = new ObjectBatchRegistry({ scene, roots: () => roots, isActive: () => true, skipRoot: skip });
+  const registry = new ObjectBatchRegistry({ scene, roots: () => roots, isActive: active, skipRoot: skip });
   made.push(registry);
   const mat = material();
   const add = (): { root: THREE.Group; mesh: THREE.Mesh } => {
@@ -71,6 +71,39 @@ describe('object batch: skipRoot / revealSkipped (acgl2detach)', () => {
     skip = false;
     r.registry.beginFrame();
     expect(r.shown(a.mesh)).toBe(true);
+  });
+  it('while the batch is suspended (indoor view) a reveal puts nothing back: parts keep the mask they drew with and nothing gets registered', () => {
+    let on = true;
+    const r = rig(() => true, () => on);
+    const a = r.add();
+    const original = a.mesh.layers.mask;
+    r.registry.beginFrame(); // outdoors: A is skipped (never registered)
+    expect(r.registry.isBatched(a.mesh)).toBe(false);
+    on = false;
+    r.registry.beginFrame(); // indoors: the walk does not run, the skipped list is last frame's
+    r.registry.revealSkipped(() => false);
+    expect(a.mesh.layers.mask).toBe(original);
+    expect(r.registry.isBatched(a.mesh)).toBe(false);
+    on = true;
+    r.registry.beginFrame(); // back outdoors: the walk is normal again
+    r.registry.revealSkipped(() => false);
+    expect(r.registry.isBatched(a.mesh)).toBe(true);
+    expect(r.shown(a.mesh)).toBe(true);
+  });
+  it('skipOpen false leaves skipRoot unasked (nothing skipped); true asks it per root', () => {
+    let open = false, asked = 0;
+    const scene = new THREE.Scene();
+    const mat = material();
+    const g = new THREE.BoxGeometry(1, 1, 1); g.clearGroups();
+    const mesh = new THREE.Mesh(g, mat); const root = new THREE.Group(); const part = new THREE.Group(); part.add(mesh); root.add(part); scene.add(root); root.updateMatrixWorld(true);
+    const registry = new ObjectBatchRegistry({ scene, roots: () => [{ mesh: root }], isActive: () => true, skipRoot: () => { asked++; return true; }, skipOpen: () => open });
+    made.push(registry);
+    registry.beginFrame();
+    expect(asked).toBe(0);
+    expect(registry.isBatched(mesh)).toBe(true);
+    open = true;
+    registry.beginFrame();
+    expect(asked).toBe(1);
   });
   it('with no skipRoot the walk is the old one (every root walked)', () => {
     const scene = new THREE.Scene();
