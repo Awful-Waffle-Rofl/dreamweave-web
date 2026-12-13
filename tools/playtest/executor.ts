@@ -986,6 +986,17 @@ function setupItemsOf(plan: Plan): SetupItem[] {
   return Array.isArray(v) ? v.filter((x): x is SetupItem => typeof x === 'object' && x !== null && typeof (x as SetupItem).wcid === 'number' && typeof (x as SetupItem).name === 'string' && typeof (x as SetupItem).step === 'string').map((x) => ({ wcid: x.wcid, name: x.name, step: x.step })) : [];
 }
 
+/** The kit the run's `extraSetup` gave (`give <wcid> [n]` actions), as setup items: named from what the server called them when it is known. */
+function extraSetupItems(extra: readonly Action[], names: ReadonlyMap<string, string> | undefined): SetupItem[] {
+  const out: SetupItem[] = [];
+  for (const a of extra) {
+    const t = a.kind === 'shard' ? a.verb.trim().split(/\s+/) : [];
+    if (t[0] !== 'give' || !/^\d+$/.test(t[1] ?? '')) continue;
+    out.push({ wcid: Number(t[1]), name: names?.get(t[1]) ?? t[1], step: 'kit' });
+  }
+  return out;
+}
+
 /** `extra` spliced into a copy of `setup` right before its first `goto` (the kit is given before the character is moved), else appended. `setup` is not changed. */
 export function withExtraSetup(setup: readonly Action[], extra: readonly Action[]): Action[] {
   if (extra.length === 0) return [...setup];
@@ -1026,7 +1037,8 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     };
     if (o.repeat !== undefined && o.repeat > 1) rec.repeat = o.repeat;
     if (rec.flaky && first) rec.firstFailure = first;
-    const items = setupItemsOf(plan);
+    const items = [...setupItemsOf(plan)];
+    for (const k of extraSetupItems(o.extraSetup ?? [], o.names)) if (!items.some((i) => i.wcid === k.wcid)) items.push(k);
     if (items.length > 0) rec.setupItems = items;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;
     if (out.fallbackSteps.length > 0) rec.fallbackSteps = out.fallbackSteps;

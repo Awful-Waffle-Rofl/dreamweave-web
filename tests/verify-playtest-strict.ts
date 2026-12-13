@@ -153,7 +153,7 @@ class Agent {
   travelOk = true;
   pickOk = true;
   onUse: () => void = () => undefined;
-  onPickUp: () => void = () => undefined;
+  onPickUp: (item: string) => void = () => undefined;
   walkTo = async (t: string) => { this.calls.push(`walk ${t}`); return { ok: this.walkOk, text: this.walkOk ? 'arrived' : 'no path' }; };
   use = async (t: string) => { this.calls.push(`use ${t}`); this.onUse(); return { ok: true, text: 'done' }; };
   give = async () => ({ ok: true, text: 'done' });
@@ -163,7 +163,7 @@ class Agent {
     this.calls.push('travel');
     return this.travelOk ? { ok: true, text: 'arrived', reason: null, elapsedMs: 1000 } : { ok: false, text: 'travel failed (stuck)', reason: 'stuck', elapsedMs: 1000 };
   };
-  pickUp = async (item: string) => { this.calls.push(`pickUp ${item}`); if (this.pickOk) this.onPickUp(); return { ok: this.pickOk, text: this.pickOk ? 'in your pack' : 'refused' }; };
+  pickUp = async (item: string) => { this.calls.push(`pickUp ${item}`); if (this.pickOk) this.onPickUp(item); return { ok: this.pickOk, text: this.pickOk ? 'in your pack' : 'refused' }; };
 }
 
 function rig(): { w: World; agent: Agent; ports: ExecPorts } {
@@ -305,6 +305,24 @@ describe('strict budget, retries and extra setup', () => {
     expect(defaultGuideTimeoutMs(planOf([stepOf('s0', [useNpc])]), true)).toBe(defaultGuideTimeoutMs(planOf([stepOf('s0', [useNpc])])));
   });
 
+  it('25 pickups that each wait ~100 s need the strict budget: the base budget is shorter than the summed waits, and the run passes only with it', async () => {
+    const n = 25;
+    const steps = Array.from({ length: n }, (_, i): PlannedStep => stepOf(`p${i}`, [{ kind: 'agent', op: 'pickUp', target: { wcid: 5000 + i, name: `Token ${i}` }, fallback: shard(`give ${5000 + i}`) }]));
+    const plan = planOf(steps);
+    const waitMs = n * 100_000;
+    expect(defaultGuideTimeoutMs(plan, false)).toBeLessThan(waitMs);
+    expect(defaultGuideTimeoutMs(plan, true)).toBeGreaterThan(waitMs + 60_000);
+    const { w, agent, ports } = rig();
+    w.required = steps.map((s) => s.id);
+    const firstSeen = new Map<string, number>();
+    for (let i = 0; i < n; i++) w.ground.set(String(5000 + i), { kind: 'generator', live: false });
+    w.onLocate = (wcid, world) => { const t0 = firstSeen.get(wcid) ?? world.now; firstSeen.set(wcid, t0); if (world.now - t0 >= 100_000) world.ground.get(wcid)!.live = true; };
+    agent.onPickUp = (item) => { w.done.add(`p${item.split(' ')[1]}`); };
+    const rec = await runPlan(plan, ports, { strict: true, retries: 0 });
+    expect(rec).toMatchObject({ result: 'pass', failure: null });
+    expect(w.now).toBeGreaterThan(defaultGuideTimeoutMs(plan, false) + 1);
+  });
+
   it('a pickup that never appears ends as strict notpresent, not as a guide timeout, with the default budget', async () => {
     const { w, ports } = rig();
     w.ground.set('12709', { kind: 'generator', live: false });
@@ -335,6 +353,16 @@ describe('strict budget, retries and extra setup', () => {
     expect(w.sent.filter((l) => l === 'goto step G s0')).toHaveLength(2);
     expect(w.sent).not.toContain('goto npc 11');
     expect(afterSetup(w).filter((l) => SKIP_AFTER_SETUP.test(l) && l !== 'goto step G s0' && l !== 'reset quests G' && l !== 'reset inv' && l !== 'track G' && l !== 'give 4242')).toEqual([]);
+  });
+
+  it('extraSetup kit gives are recorded as setup items (named from the names the server gave), once per wcid', async () => {
+    const { w, agent, ports } = rig();
+    w.required = ['s0'];
+    agent.onUse = () => { w.done.add('s0'); };
+    const names = new Map([['4242', 'Iron Sword']]);
+    const plan = { ...planOf([stepOf('s0', [useNpc])]), setupItems: [{ wcid: 7, name: 'Start Item', step: 'a' }] } as Plan;
+    const rec = await runPlan(plan, ports, { strict: true, retries: 0, names, extraSetup: [shard('give 4242'), shard('give 7'), shard('give 99 2')] });
+    expect(rec.setupItems).toEqual([{ wcid: 7, name: 'Start Item', step: 'a' }, { wcid: 4242, name: 'Iron Sword', step: 'kit' }, { wcid: 99, name: '99', step: 'kit' }]);
   });
 
   it('a plan whose setup gave items carries them on the record, and the STRICT summary shows them (absent field: nothing)', async () => {
