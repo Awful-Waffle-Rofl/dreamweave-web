@@ -11,7 +11,8 @@
  *
  * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
  * own mechanism was not exercised for) | fail | skipped (not run to a verdict: the server refused to track it, the plan has nothing to run, or a chain
- * stopped before it). `classification` says why it did not pass (null for pass and wired): setup | guide-data | content | runner | env.
+ * stopped before it). `classification` says why it did not pass (null for pass and wired): setup | guide-data | content | runner | env | strict (a strict run only: the
+ * failure reason starts with `skip:<verb>`, `fallback:<why>` or `notpresent`, see strict.ts).
  * An aborted batch lists the guide it was on in `aborted.guide`; that guide is NOT in `guides`, so `--resume` runs it again.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -21,8 +22,8 @@ import { redactSecrets } from './runner-core.ts';
 import type { GuideTier } from './playbook.ts';
 
 export type GuideResult = 'pass' | 'wired' | 'fail' | 'skipped';
-export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env';
-export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env'];
+export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env' | 'strict';
+export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env', 'strict'];
 
 export interface StampDiffEntry {
   name: string;
@@ -146,6 +147,8 @@ export interface Report {
   server: { guidesSha: string | null; playbookSha: string };
   clientSha: string;
   character: string;
+  /** Present (true) only in a `--strict` run: no shortcut after setup, so `pass` means the guide was played for real. */
+  strict?: true;
   /** Present only in a `--sessions N` run with N > 1: who played in which session. */
   sessions?: SessionInfo[];
   guides: GuideRecord[];
@@ -159,7 +162,7 @@ export interface Report {
 export const recordKey = (id: string, repeat?: number): string => (repeat !== undefined && repeat > 1 ? `${id}#${repeat}` : id);
 
 export function computeTotals(guides: readonly GuideRecord[]): Totals {
-  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0 } };
+  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0, strict: 0 } };
   for (const g of guides) {
     t[g.result]++;
     if (g.flaky) t.flaky++;
@@ -213,6 +216,8 @@ export interface ReportHeader {
   playbookSha: string;
   clientSha: string;
   character: string;
+  /** `--strict` run (see Report.strict). */
+  strict?: boolean;
   /** A parallel run's sessions; absent for one session, so a single-session report is unchanged. */
   sessions?: SessionInfo[];
 }
@@ -220,7 +225,7 @@ export interface ReportHeader {
 export function buildReport(h: ReportHeader, guides: readonly GuideRecord[], aborted: Report['aborted'], pending: readonly string[]): Report {
   return {
     schema: 1, runId: h.runId, label: h.label, startedAt: h.startedAt, server: { guidesSha: h.guidesSha, playbookSha: h.playbookSha }, clientSha: h.clientSha,
-    character: h.character, ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
+    character: h.character, ...(h.strict ? { strict: true as const } : {}), ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
   };
 }
 
@@ -258,6 +263,7 @@ function renderSummaryRaw(r: Report): string[] {
     `# Playtest run ${r.runId}`,
     '',
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
+    ...(r.strict ? ['**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran; a pass here means the guide was played for real.', ''] : []),
     `- character: ${r.character}`,
     ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
