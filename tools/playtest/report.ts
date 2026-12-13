@@ -252,11 +252,11 @@ const REAL_FS: ReportFs = { mkdirSync, writeFileSync, renameSync };
  * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
  * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does).
  */
-export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS): void {
+export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS, mask: (text: string) => string = (t) => t): void {
   fs.mkdirSync(dir, { recursive: true });
   const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); fs.writeFileSync(tmp, text); fs.renameSync(tmp, join(dir, name)); };
-  put('report.json', redactSecrets(JSON.stringify(r, null, 2)) + '\n');
-  put('summary.md', renderSummary(r).join('\n') + '\n');
+  put('report.json', mask(redactSecrets(JSON.stringify(r, null, 2))) + '\n');
+  put('summary.md', mask(renderSummary(r).join('\n')) + '\n');
 }
 
 export class ReportError extends Error {}

@@ -9,19 +9,21 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { daemonCommand, startDaemon } from '../tools/ac-agent/client.ts';
 import { logFile } from '../tools/ac-agent/state.ts';
-import { canReuse, buildStamp, ensureAgentBundle, serveBundle, STAMP_FILE, TEST_BUNDLE_ENV, type BundleDeps } from '../tools/playtest/bundle.ts';
+import { bundleDirFor, canReuse, buildStamp, ensureAgentBundle, envFingerprint, serveBundle, STAMP_FILE, TEST_BUNDLE_ENV, type BundleDeps } from '../tools/playtest/bundle.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, parseDevToolsActivePort, waitForDevToolsPort, type DevToolsFs } from '../tools/playtest/devtools-port.ts';
 import { runBatch, runChain, type BatchOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
   effectiveSessions, effectiveViewport, globalRound, initialPending, loginSecrets, maskLogins, MAX_SESSIONS, mergeParts, ParallelError, ParallelReport, parseSessionLogins,
   parseViewport, PARALLEL_VIEWPORT, resumeSlice, roundsForSession, sessionIds, sessionProfile, splitKey, type SessionPart,
 } from '../tools/playtest/parallel.ts';
+import { openAllSessions, sessionTag, type OpenAllDeps, type OpenAllOptions } from '../tools/playtest/parallel-open.ts';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
-import { buildReport, renderSummary, type GuideRecord, type Report, type ReportHeader } from '../tools/playtest/report.ts';
+import { buildReport, renderSummary, writeReport, type GuideRecord, type Report, type ReportHeader } from '../tools/playtest/report.ts';
 import { parseArgs, UsageError } from '../tools/playtest/run-guides.ts';
 import { loadChainFile } from '../tools/playtest/run-data.ts';
 import { buildSample, descendantsOf, parseMeminfo, parseSmapsRollup, parseStat, readTree, roleOf, startSampler, type ProcFs } from '../tools/playtest/sampler.ts';
+import { playtestProfileDir, SessionResources } from '../tools/playtest/session.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -478,46 +480,116 @@ describe('the daemon starts as node --import tsx, not npx', () => {
 
 // ------------------------------------------------------------------------------------------------------------------------------ the bundle
 
-function bundleDeps(files: Map<string, string>, o: { head?: string; diff?: string; code?: number } = {}): { deps: BundleDeps; runs: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }> } {
+function bundleDeps(files: Map<string, string>, o: { head?: string; diff?: string; code?: number; clash?: boolean } = {}): { deps: BundleDeps; runs: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }>; removed: string[]; renamed: Array<[string, string]> } {
   const runs: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
+  const removed: string[] = [];
+  const renamed: Array<[string, string]> = [];
+  let u = 0;
   const deps: BundleDeps = {
-    git: (args) => (args[0] === 'rev-parse' ? `${o.head ?? 'abc123'}\n` : o.diff ?? ''),
-    run: async (cmd, args, _cwd, env) => { runs.push({ cmd, args, env }); if ((o.code ?? 0) === 0) files.set('/repo/dist/web/index.html', '<html>'); return o.code ?? 0; },
+    git: (args) => (args[0] === 'rev-parse' ? (o.head === undefined ? 'abc123\n' : `${o.head}\n`) : o.diff ?? ''),
+    run: async (cmd, args, _cwd, env) => { runs.push({ cmd, args, env }); if ((o.code ?? 0) === 0) files.set(`${args[args.indexOf('--outDir') + 1]}/index.html`, '<html>'); return o.code ?? 0; },
     exists: (p) => files.has(p),
     read: (p) => files.get(p) ?? null,
     write: (p, t) => { files.set(p, t); },
+    rename: (a, b) => {
+      if (o.clash) throw new Error('ENOTEMPTY');
+      for (const [k, v] of [...files]) if (k.startsWith(`${a}/`)) { files.set(`${b}/${k.slice(a.length + 1)}`, v); files.delete(k); }
+      renamed.push([a, b]);
+    },
+    remove: (p) => { removed.push(p); for (const k of [...files.keys()]) if (k === p || k.startsWith(`${p}/`)) files.delete(k); },
+    list: () => [],
+    uniq: () => `u${++u}`,
   };
-  return { deps, runs };
+  return { deps, runs, removed, renamed };
 }
 
+const NOLOG = (): void => undefined;
+const stampDir = (head: string, diff = ''): string => bundleDirFor('/repo', buildStamp(head, diff, envFingerprint({ ...process.env, ...TEST_BUNDLE_ENV })));
+
 describe('the bundle one static server serves', () => {
-  it('builds the agent test bundle once with the test-build environment, stamps it, and reuses it while HEAD and the tracked diff are the same', async () => {
+  it('builds the agent test bundle once into a folder of its own, stamps it, moves it to the stamp folder, and reuses it while HEAD, the tracked diff and the build env are the same', async () => {
     const files = new Map<string, string>();
     const log: string[] = [];
     const first = bundleDeps(files);
     const a = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: (l) => log.push(l) }, first.deps);
-    expect(a).toEqual({ dir: '/repo/dist/web', built: true });
+    expect(a).toEqual({ dir: stampDir('abc123'), built: true });
+    expect(a.dir).toMatch(/^\/repo\/dist\/playtest\/abc123-/);
     expect(first.runs).toHaveLength(1);
-    expect(first.runs[0].args.slice(-1)).toEqual(['build']);
+    expect(first.runs[0].args.slice(1, 4)).toEqual(['build', '--outDir', '/repo/dist/playtest/build-u1']);
+    expect(first.runs[0].args.slice(-1)).toEqual(['--emptyOutDir']);
     expect(first.runs[0].env).toMatchObject({ ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', VITE_ACJS_URL_OVERRIDES: '1' });
     expect(TEST_BUNDLE_ENV).toMatchObject({ ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', VITE_ACJS_URL_OVERRIDES: '1' });
-    expect(files.get(`/repo/dist/web/${STAMP_FILE}`)?.trim()).toBe(buildStamp('abc123', ''));
+    expect(first.renamed).toEqual([['/repo/dist/playtest/build-u1', a.dir]]);
+    expect(files.get(`${a.dir}/${STAMP_FILE}`)?.trim()).toBe(buildStamp('abc123', '', envFingerprint({ ...process.env, ...TEST_BUNDLE_ENV })));
     const again = bundleDeps(files);
     expect((await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: (l) => log.push(l) }, again.deps)).built).toBe(false);
     expect(again.runs).toHaveLength(0);
     expect(log.join('\n')).toContain('reusing the agent test build');
-    // a changed tracked file, a new HEAD or --rebuild builds again
-    for (const o of [{ diff: '+x' }, { head: 'def456' }]) expect((await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: () => undefined }, bundleDeps(files, o).deps)).built).toBe(true);
-    expect((await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: true, log: () => undefined }, bundleDeps(files).deps)).built).toBe(true);
+    // a changed tracked file or a new HEAD builds again, into ITS OWN folder (the first one is untouched)
+    const b = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files, { diff: '+x' }).deps);
+    const c = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files, { head: 'def456' }).deps);
+    expect(new Set([a.dir, b.dir, c.dir]).size).toBe(3);
+    expect(b.built && c.built).toBe(true);
+    expect(files.has(`${a.dir}/index.html`)).toBe(true);
   });
 
-  it('--dist serves the given folder as it is and never builds; a folder with no index.html is refused; a failed build says its exit code', async () => {
+  it('a build made under other VITE_* / ACJS_* values is not reused', async () => {
+    const files = new Map<string, string>();
+    const a = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files).deps, { VITE_SOMETHING: '1' });
+    const same = bundleDeps(files);
+    expect((await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, same.deps, { VITE_SOMETHING: '1' })).dir).toBe(a.dir);
+    expect(same.runs).toHaveLength(0);
+    const other = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files).deps, { VITE_SOMETHING: '2' });
+    expect(other.built).toBe(true);
+    expect(other.dir).not.toBe(a.dir);
+    expect(envFingerprint({ VITE_A: '1', OTHER: 'x' })).toBe(envFingerprint({ VITE_A: '1' }));
+    expect(envFingerprint({ VITE_A: '1' })).not.toBe(envFingerprint({ VITE_A: '2' }));
+  });
+
+  it('git giving no HEAD (a snapshot, a copied tree) is never reused: every call builds, into a folder of its own, and leaves no stamp', async () => {
+    const files = new Map<string, string>();
+    const one = bundleDeps(files, { head: '' });
+    const a = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, one.deps);
+    const two = bundleDeps(files, { head: '' });
+    const b = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, two.deps);
+    expect([a.built, b.built]).toEqual([true, true]);
+    expect(one.runs).toHaveLength(1);
+    expect(two.runs).toHaveLength(1);
+    expect(a.dir).toBe('/repo/dist/playtest/build-u1');
+    expect([...files.keys()].some((k) => k.endsWith(STAMP_FILE))).toBe(false);
+  });
+
+  it('--rebuild builds again into a folder of its own and does not touch the stamp folder another run may be serving', async () => {
+    const files = new Map<string, string>();
+    const a = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files).deps);
+    const r = bundleDeps(files);
+    const b = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: true, log: NOLOG }, r.deps);
+    expect(b.built).toBe(true);
+    expect(b.dir).not.toBe(a.dir);
+    expect(r.renamed).toEqual([]);
+    expect(r.removed).toEqual([]);
+    expect(files.has(`${a.dir}/index.html`)).toBe(true);
+  });
+
+  it('two runs finishing the same stamp: the loser drops its copy and serves the winner\'s', async () => {
+    const files = new Map<string, string>([[`${stampDir('abc123')}/index.html`, 'winner']]);
+    const d = bundleDeps(files, { clash: true });
+    // the winner finished after this run decided to build: reuse said no (no stamp yet), then the rename found the folder taken
+    const out = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, d.deps);
+    expect(out).toEqual({ dir: stampDir('abc123'), built: true });
+    expect(d.removed).toContain('/repo/dist/playtest/build-u1');
+    expect(files.get(`${stampDir('abc123')}/index.html`)).toBe('winner');
+  });
+
+  it('--dist serves the given folder as it is and never builds; a folder with no index.html is refused; a failed build says its exit code and removes its folder', async () => {
     const files = new Map([['/given/index.html', 'x']]);
     const d = bundleDeps(files);
-    expect(await ensureAgentBundle({ repo: '/repo', dist: '/given', rebuild: true, log: () => undefined }, d.deps)).toEqual({ dir: '/given', built: false });
+    expect(await ensureAgentBundle({ repo: '/repo', dist: '/given', rebuild: true, log: NOLOG }, d.deps)).toEqual({ dir: '/given', built: false });
     expect(d.runs).toHaveLength(0);
-    await expect(ensureAgentBundle({ repo: '/repo', dist: '/nope', rebuild: false, log: () => undefined }, d.deps)).rejects.toThrow('no index.html');
-    await expect(ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: () => undefined }, bundleDeps(new Map(), { code: 3 }).deps)).rejects.toThrow('vite build exited 3');
+    await expect(ensureAgentBundle({ repo: '/repo', dist: '/nope', rebuild: false, log: NOLOG }, d.deps)).rejects.toThrow('no index.html');
+    const failing = bundleDeps(new Map(), { code: 3 });
+    await expect(ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, failing.deps)).rejects.toThrow('vite build exited 3');
+    expect(failing.removed).toEqual(['/repo/dist/playtest/build-u1']);
   });
 
   it('canReuse needs an index, the same stamp and no --rebuild', () => {
@@ -537,6 +609,148 @@ describe('the bundle one static server serves', () => {
     expect((await serveBundle('/d', 3231, start)).port).toBe(3233);
     expect(tried).toEqual([3231, 3232, 3233]);
     await expect(serveBundle('/d', 3231, (async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }) as unknown as Parameters<typeof serveBundle>[2])).rejects.toThrow('denied');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------ opening the sessions
+
+type FakeOpen = OpenAllDeps['openSession'];
+interface Harness { deps: OpenAllDeps; calls: Array<{ profile: string; host: unknown; base: unknown; signal?: { expired: boolean } }>; daemons: string[]; bundleCalls: number; hostCalls: number }
+
+/** openAllSessions with every outside piece faked. `script[k]` decides what session k's open does: `fail` after `ms`, or succeed after `ms` (starting its daemon only if the run has not been aborted by then, as the real open checks its signal before the daemon). */
+function harness(script: Record<number, { ms: number; fail?: boolean }>): Harness {
+  const h: Harness = { deps: undefined as unknown as OpenAllDeps, calls: [], daemons: [], bundleCalls: 0, hostCalls: 0 };
+  const openSession = (async (o: Parameters<FakeOpen>[0]) => {
+    h.calls.push({ profile: o.profile, host: o.host, base: o.base, signal: o.signal });
+    const k = Number(/-s(\d+)$/.exec(o.profile)?.[1] ?? 1);
+    const sc = script[k] ?? { ms: 0 };
+    await new Promise((r) => setTimeout(r, sc.ms));
+    if (sc.fail) return { ok: false as const, exit: 2 };
+    if (o.signal?.expired) return { ok: false as const, exit: 2 };
+    h.daemons.push(o.profile);
+    return { ok: true as const, session: { character: `c${k}` } as never };
+  }) as unknown as FakeOpen;
+  h.deps = {
+    ensureBundle: (async () => { h.bundleCalls++; return { dir: '/b', built: false }; }) as unknown as OpenAllDeps['ensureBundle'],
+    serve: (async () => ({ port: 3231, close: async () => undefined })) as unknown as OpenAllDeps['serve'],
+    openHost: (async () => { h.hostCalls++; return { cdp: 'http://127.0.0.1:1', openTab: async () => { throw new Error('unused'); } }; }) as unknown as OpenAllDeps['openHost'],
+    openSession,
+  };
+  return h;
+}
+
+const specsOf = (n: number): OpenAllOptions['specs'] => Array.from({ length: n }, (_, i) => ({ k: i + 1, profile: sessionProfile('p', i + 1, n), login: n > 1 ? { session: i + 1, account: `acct${i + 1}`, [PWK]: fakePw(String(i)), character: null } as never : null }));
+const optsOf = (n: number): OpenAllOptions => ({
+  specs: specsOf(n), character: n > 1 ? null : 'Solo', attach: undefined, port: 3231, viewport: undefined, dist: null, rebuild: false, chatSource: 'daemon', command: '@test',
+  shared: new SessionResources(), sessionRes: Array.from({ length: n }, () => new SessionResources()),
+});
+
+describe('opening the sessions', () => {
+  it('one session with no --dist is the original open: no shared host, no served bundle, no base handed down', async () => {
+    const h = harness({});
+    const out = await openAllSessions(optsOf(1), h.deps);
+    expect(out.ok).toBe(true);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].host).toBeUndefined();
+    expect(h.calls[0].base).toBeUndefined();
+    expect([h.bundleCalls, h.hostCalls]).toEqual([0, 0]);
+    expect(sessionTag(1, 1)).toBe('');
+  });
+
+  it('three sessions share one built bundle, one host and one base; session 1 opens alone before the others start', async () => {
+    const h = harness({ 1: { ms: 30 } });
+    const out = await openAllSessions(optsOf(3), h.deps);
+    expect(out.ok).toBe(true);
+    expect([h.bundleCalls, h.hostCalls]).toEqual([1, 1]);
+    expect(h.calls.map((c) => c.profile)).toEqual(['p-s1', 'p-s2', 'p-s3']);
+    expect(new Set(h.calls.map((c) => c.base))).toEqual(new Set(['http://127.0.0.1:3231/']));
+    expect(h.calls.every((c) => c.host !== undefined)).toBe(true);
+    expect(out.ok && out.sessions.map((s) => s.spec.k)).toEqual([1, 2, 3]);
+  });
+
+  it('session 2 failing fast while session 3 is still opening: the open waits for session 3, which starts no daemon, and nothing starts after it returns', async () => {
+    const h = harness({ 2: { ms: 5, fail: true }, 3: { ms: 120 } });
+    const out = await openAllSessions(optsOf(3), h.deps);
+    expect(out.ok).toBe(false);
+    // every sibling had settled when the open returned (the caller closes next, and sees every daemon there will be)
+    const daemonsAtReturn = [...h.daemons];
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls[2].signal?.expired).toBe(true);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(h.daemons).toEqual(daemonsAtReturn);
+    expect(h.daemons).not.toContain('p-s3');
+  });
+
+  it('a session that throws is a failed open too, and the run deadline reaches the sessions through the same signal', async () => {
+    const h = harness({});
+    const boom = (async () => { throw new Error('boom'); }) as unknown as FakeOpen;
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((m: unknown) => { errs.push(String(m)); });
+    try {
+      const calls: string[] = [];
+      const out = await openAllSessions(optsOf(2), { ...h.deps, openSession: ((o: Parameters<FakeOpen>[0]) => { calls.push(o.profile); return o.profile.endsWith('s2') ? boom(o) : h.deps.openSession(o); }) as FakeOpen });
+      expect(out).toEqual({ ok: false, exit: 2 });
+      expect(errs.join('\n')).toContain('[s2] open failed');
+      const dl = { expired: false };
+      const h2 = harness({});
+      await openAllSessions({ ...optsOf(2), signal: dl }, h2.deps);
+      dl.expired = true;
+      expect(h2.calls[0].signal?.expired).toBe(true);
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('closing what a run opened', () => {
+  it('closeShared ends the tab, then the browser, then the temporary profile, then the static server, and kills no pid it was not given', async () => {
+    const order: string[] = [];
+    const r = new SessionResources();
+    r.tab = async () => { order.push('tab'); };
+    r.browser = { close: async () => { order.push('browser'); } } as never;
+    r.profile = { dir: '/p', dispose: async () => { order.push('profile'); } } as never;
+    r.server = { close: async () => { order.push('server'); } };
+    await r.closeShared();
+    expect(order).toEqual(['tab', 'browser', 'profile', 'server']);
+  });
+
+  it('a step that throws does not stop the ones after it', async () => {
+    const order: string[] = [];
+    const r = new SessionResources();
+    r.tab = async () => { throw new Error('gone'); };
+    r.browser = { close: async () => { order.push('browser'); throw new Error('x'); } } as never;
+    r.server = { close: async () => { order.push('server'); } };
+    await r.closeShared();
+    expect(order).toEqual(['browser', 'server']);
+  });
+});
+
+describe('the browser profile of a launched playtest browser', () => {
+  it('is AC_BROWSER_PROFILE_DIR when set and else one fixed folder under the home directory, never a temporary one', () => {
+    expect(playtestProfileDir({ AC_BROWSER_PROFILE_DIR: '/data/prof' }, '/home/x')).toBe('/data/prof');
+    expect(playtestProfileDir({}, '/home/x')).toBe('/home/x/.cache/dw-playtest-profile');
+    expect(playtestProfileDir({ AC_BROWSER_PROFILE_DIR: '  ' }, '/home/x')).toBe('/home/x/.cache/dw-playtest-profile');
+    expect(playtestProfileDir({}, '/home/x')).toBe(playtestProfileDir({}, '/home/x'));
+  });
+});
+
+describe('the report files carry no session password', () => {
+  it('writeReport passes both files through the mask', () => {
+    const files = new Map<string, string>();
+    const secret = fakePw('s2');
+    const fs = { mkdirSync: () => undefined, writeFileSync: (p: string, t: string) => { files.set(p, t); }, renameSync: (a: string, b: string) => { files.set(b, files.get(a)!); } };
+    const rep = buildReport(header({ label: `run ${secret}` }), [rec('g')], null, []);
+    expect(JSON.stringify(rep)).toContain(secret);
+    writeReport('/out', rep, fs, (t) => t.split(secret).join('***'));
+    expect([...files.entries()].filter(([k]) => /report\.json$|summary\.md$/.test(k)).length).toBe(2);
+    for (const [, t] of files) expect(t).not.toContain(secret);
+  });
+});
+
+describe('the daemon command keeps the PATH variable under whatever case the platform spells it', () => {
+  it('replaces `Path` in place and adds no second PATH', () => {
+    const c = daemonCommand([], '/repo', '/n', { Path: '/usr/bin' });
+    expect(c.env.Path).toBe('/repo/node_modules/.bin:/usr/bin');
+    expect(Object.keys(c.env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['Path']);
+    expect(Object.keys(daemonCommand([], '/repo', '/n', {}).env)).toEqual(['PATH']);
   });
 });
 

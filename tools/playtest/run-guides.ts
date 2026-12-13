@@ -26,8 +26,8 @@
  *                    results are merged into ONE report.json / summary.md (each guide record gets a `session`). A chain with N > 1 needs --repeat >= 2: every session
  *                    runs the whole chain, and the rounds are split between them (session k plays rounds k, k+N, ...). Default 1 = a single run, exactly as before.
  *   --viewport WxH   the tab size; default 640x400 with --sessions > 1 (about 180 MB less per session), else the tools' usual size.
- *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/web, reused while HEAD and tracked changes
- *                    are unchanged; --rebuild forces a build). With --sessions 1 and --dist the same static server serves the single run.
+ *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/playtest/<stamp>, reused while HEAD, tracked changes
+ *                    and the VITE_ and ACJS_ env are unchanged; --rebuild forces a build). A diagnostics-on TEST build: never deploy it. With --sessions 1 and --dist the same static server serves the single run.
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, one line a minute, Linux only).
  *
  * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
@@ -317,6 +317,8 @@ async function main(): Promise<number> {
     const shared = new SessionResources();
     const sessionRes = specs.map(() => new SessionResources());
     const sampler = args.samples ? startSampler({ file: join(runDir, 'samples.jsonl') }) : null;
+    // The report files go through the same mask as the log lines: sessions 2..N's passwords never reach disk (writeReport only redacts what looks like a secret).
+    const write = (r: Report): void => writeReport(runDir, r, undefined, mask);
     const inner = async (signal: { expired: boolean }): Promise<number> => {
       const all = await openAllSessions({
         specs, character, attach: args.attach, port: args.port, viewport, dist: args.dist, rebuild: args.rebuild, chatSource: args.chatSource, command: args.command,
@@ -337,7 +339,7 @@ async function main(): Promise<number> {
 
       const stamp = stampReaders(pb, plans);
       const merged = n > 1
-        ? new ParallelReport({ order: ids, ...(chainSpec !== null ? { chain: { total: args.repeat, sessions: n } } : {}), header, write: (r) => writeReport(runDir, r) })
+        ? new ParallelReport({ order: ids, ...(chainSpec !== null ? { chain: { total: args.repeat, sessions: n } } : {}), header, write })
         : null;
       if (merged !== null) {
         for (const sp of specs) {
@@ -353,7 +355,7 @@ async function main(): Promise<number> {
           dumpFailure: (key, step, detail, chat) => makeDumpFailure(page, join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key))(mask(step), mask(detail), chat.map(mask)),
         };
         const onProgress: NonNullable<BatchOptions['onProgress']> = merged === null
-          ? (guides, pending, aborted) => writeReport(runDir, buildReport(header, guides, aborted, pending))
+          ? (guides, pending, aborted) => write(buildReport(header, guides, aborted, pending))
           : (guides, pending, aborted) => merged.update(sp.k, guides, pending, aborted);
         const opts: BatchOptions = {
           playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
@@ -367,6 +369,7 @@ async function main(): Promise<number> {
       };
       // Every session runs at once; one that throws is recorded as aborted and does not stop the others.
       const results = await Promise.all(specs.map((sp, i) => resultOf(i).catch((e: unknown): BatchResult | null => {
+        if (n === 1) throw e; // a single session reports as it always did: the run failed
         console.error(mask(`${tag(sp.k)} session failed: ${(e as Error).stack ?? e}`));
         merged?.fail(sp.k, mask(`the session threw: ${(e as Error).message}`));
         return null;
@@ -388,20 +391,37 @@ async function main(): Promise<number> {
         exit = results.some((r) => r === null) ? EXIT.SETUP : exitFor(guides, aborted);
       }
       const report = buildReport(header, guides, aborted, pending);
-      writeReport(runDir, report);
+      write(report);
       for (const l of renderSummary(report)) console.log(l);
       if (guides.length > 0 && !guides.some((g) => g.result === 'pass' || g.result === 'wired')) console.error('[run] WARNING: no guide held, so this run verified nothing');
       console.log(`[run] report: ${join(runDir, 'report.json')}`);
       if (aborted) console.error(mask(`[run] ABORTED: ${aborted.reason}`) + (chainSpec === null ? `\n[run] resume with: --resume ${join(runDir, 'report.json')}` : '\n[run] a chain starts again from its first guide (--resume does not apply)'));
       return exit;
     };
+    // Every session's daemon and tab, then the shared browser and server, then the sampler. Runs once, from the end of the run or from a signal, whichever is first.
+    let cleaned: Promise<void> | null = null;
+    const cleanup = (): Promise<void> => (cleaned ??= (async () => {
+      for (let i = 0; i < specs.length; i++) await sessionRes[i].close(specs[i].profile);
+      await shared.closeShared();
+      await sampler?.stop();
+    })());
+    // Ctrl-C or a TERM: shut down what this run started (with --attach that includes every session's daemon, whose state file would block the next run), then exit 130.
+    // Other listeners (the account lock, the preflight's process groups) run too; this one owns the exit.
+    const onSignal = (sig: NodeJS.Signals): void => {
+      console.error(`[run] ${sig}: shutting down the sessions`);
+      void cleanup().catch(() => undefined).finally(() => process.exit(130));
+    };
+    const onInt = (): void => onSignal('SIGINT');
+    const onTerm = (): void => onSignal('SIGTERM');
+    process.once('SIGINT', onInt);
+    process.once('SIGTERM', onTerm);
     try {
       return await withDeadline(runMs, (signal) => inner(signal).catch((e) => { console.error(mask(`run failed: ${(e as Error).stack ?? e}`)); return EXIT.SETUP; }),
         () => { console.error(`the run did not finish within ${Math.round(runMs / 1000)} s (--run-timeout-s); the report so far is in ${runDir}`); return EXIT.SETUP; }, 135_000);
     } finally {
-      for (let i = 0; i < specs.length; i++) await sessionRes[i].close(specs[i].profile);
-      await shared.closeShared();
-      await sampler?.stop();
+      process.off('SIGINT', onInt);
+      process.off('SIGTERM', onTerm);
+      await cleanup();
     }
   };
   return runLive(() => body());

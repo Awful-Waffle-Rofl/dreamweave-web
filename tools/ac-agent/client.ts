@@ -141,8 +141,11 @@ export function startAccount(profile: string, base: string, eraKey: string | und
  */
 export function daemonCommand(rest: string[], root: string, execPath: string = process.execPath, env: NodeJS.ProcessEnv = process.env): { cmd: string; args: string[]; env: NodeJS.ProcessEnv } {
   const bin = join(root, 'node_modules', '.bin');
-  const path = (env.PATH ?? '').split(delimiter).includes(bin) ? env.PATH : `${bin}${delimiter}${env.PATH ?? ''}`;
-  return { cmd: execPath, args: ['--import', 'tsx', 'tools/ac-agent/daemon.ts', ...rest], env: { ...env, PATH: path } };
+  // The PATH variable is `Path` on Windows: find the key whatever its case, so the entry is replaced rather than added beside it.
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  const cur = env[key] ?? '';
+  const path = cur.split(delimiter).includes(bin) ? cur : `${bin}${delimiter}${cur}`;
+  return { cmd: execPath, args: ['--import', 'tsx', 'tools/ac-agent/daemon.ts', ...rest], env: { ...env, [key]: path } };
 }
 
 export async function startDaemon(opts: StartOptions = {}): Promise<{ info: DaemonInfo; started: boolean }> {

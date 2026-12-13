@@ -43,7 +43,7 @@ async function main(): Promise<number> {
   const t0 = Date.now();
   try {
     const all = await openAllSessions({
-      specs, character: logins[0].character ?? '', attach: undefined, port: 3231, viewport, dist: flag('dist', '') || null, rebuild: false, chatSource: 'daemon', command: '@test', shared, sessionRes,
+      specs, character: logins[0].character, attach: undefined, port: 3231, viewport, dist: flag('dist', '') || null, rebuild: false, chatSource: 'daemon', command: '@test', shared, sessionRes,
     });
     if (!all.ok) { console.error(`open failed, exit ${all.exit}`); return all.exit; }
     const readyS = (Date.now() - t0) / 1000;

@@ -127,11 +127,16 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
     `AC_ACCOUNT_2..N` / `AC_PASSWORD_2..N` / `AC_CHARACTER_2..N` for the others (session 1's character is `--character` / `AC_CHARACTER`; a character left out is the
     one the tab entered, read from the page, so an account with one character needs none). A missing, blank or repeated account, or `AC_URL` (it names one account),
     exits 2 with every problem listed. Every account must be Developer-access for `/test`.
-  - **One origin.** The agent TEST build is built once (`vite build` into `dist/web`; reused while HEAD and the tracked diff are unchanged, `--rebuild` forces one;
-    `--dist <dir>` serves a build you already have) and served by one static server, so the game files are imported into the browser's per-origin file system ONCE
-    for all tabs (the first session boots alone and imports; the others boot together after it). The static server's origin is `http://127.0.0.1:<--port or the next free>/`,
-    so keep `--port` fixed and `AC_BROWSER_PROFILE_DIR` on one persistent folder to skip the 16 s import on later runs. `AC_BASE` set = that page is used and nothing is built.
-    The bundle needs no Vite per session (-145 MB each); the daemon starts as `node --import tsx` instead of `npx tsx` (-100-130 MB each, no wrapper processes).
+  - **One origin.** The agent TEST build is built once (`vite build` into `dist/playtest/<stamp>`, one folder per HEAD + tracked diff + `VITE_` and `ACJS_` environment, so two
+    runs never empty a folder the other is serving; only the newest few are kept; a tree with no git HEAD is never reused; `--rebuild` always builds again into a folder of
+    its own; `--dist <dir>` serves a build you already have) and served by one static server, so the game files are imported into the browser's per-origin file system
+    ONCE for all tabs (the first session boots alone and imports; the others boot together after it). **This is a diagnostics-on TEST build** (the agent API and URL logins
+    are in it): serve it to a local browser only, never deploy it. The static server's origin is `http://127.0.0.1:<--port or the next free>/`: a `--port` that is
+    busy moves the run to the next free port, which is a NEW origin, so the browser imports the game files again (about 15 s warm disk, 1.3-1.8 GB of private file system
+    per origin); keep `--port` fixed and free. A launched browser always uses ONE persistent profile folder, `AC_BROWSER_PROFILE_DIR` or else `~/.cache/dw-playtest-profile`
+    (never a temporary folder per run), so later runs skip the import; one browser per folder, so a second run at once needs its own `AC_BROWSER_PROFILE_DIR`.
+    `AC_BASE` set = that page is used and nothing is built. The bundle needs no Vite per session (-145 MB each); the daemon starts as `node --import tsx` instead of
+    `npx tsx` (-100-130 MB each, no wrapper processes). Ctrl-C or a TERM shuts every session's daemon and the browser down before exiting 130.
   - **Memory** is linear in sessions: measured 2026-12-12, one session is about 2.5 GB PSS at the default 1568x775 viewport (renderer 1.2 GB, GPU 0.6, Vite 0.26,
     runner 0.17, daemon and wrappers 0.16, browser 0.13), the shared browser overhead is only about 120 MB. `--viewport WxH` sets the tab size; with `--sessions` above 1 it
     defaults to 640x400 (about 180 MB less each). `samples.jsonl` in the run folder gets one line a minute (`--no-samples` turns it off): total PSS and CPU cores of the

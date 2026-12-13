@@ -16,8 +16,8 @@ export interface SessionSpecLite { k: number; profile: string; login: SessionLog
 
 export interface OpenAllOptions {
   specs: readonly SessionSpecLite[];
-  /** The character of a single run (no logins); with logins each session's own. */
-  character: string;
+  /** The character of a single run (no logins); with logins each session's own. null = the one the tab enters. */
+  character: string | null;
   attach: string | undefined;
   /** Vite's first port (one session), or the static server's first port (shared). */
   port: number;
@@ -37,13 +37,22 @@ export interface OpenAllOptions {
   mask?: (text: string) => string;
 }
 
+/** The pieces openAllSessions calls out to; a test hands in fakes. */
+export interface OpenAllDeps {
+  ensureBundle: typeof ensureAgentBundle;
+  serve: typeof serveBundle;
+  openHost: typeof openBrowserHost;
+  openSession: typeof openPlaytestSession;
+}
+const REAL_DEPS: OpenAllDeps = { ensureBundle: ensureAgentBundle, serve: serveBundle, openHost: openBrowserHost, openSession: openPlaytestSession };
+
 export interface OpenedSession { spec: SessionSpecLite; session: PlaytestSession; bootMs: number }
 
 export type OpenAllResult = { ok: true; sessions: OpenedSession[]; base: string | undefined } | { ok: false; exit: number };
 
 export const sessionTag = (k: number, n: number): string => (n > 1 ? `[s${k}]` : '');
 
-export async function openAllSessions(o: OpenAllOptions): Promise<OpenAllResult> {
+export async function openAllSessions(o: OpenAllOptions, deps: OpenAllDeps = REAL_DEPS): Promise<OpenAllResult> {
   const log = o.log ?? ((l: string) => console.log(l));
   const mask = o.mask ?? ((t: string) => t);
   const n = o.specs.length;
@@ -56,31 +65,40 @@ export async function openAllSessions(o: OpenAllOptions): Promise<OpenAllResult>
       log(`[run] using the page at AC_BASE=${base} (it must be the agent TEST build; the identity check decides)`);
     } else {
       let dir: string;
-      try { dir = (await ensureAgentBundle({ repo: REPO, dist: o.dist, rebuild: o.rebuild, log })).dir; } catch (e) {
+      try { dir = (await deps.ensureBundle({ repo: REPO, dist: o.dist, rebuild: o.rebuild, log })).dir; } catch (e) {
         console.error(`cannot prepare the agent test bundle: ${(e as Error).message}`);
         return { ok: false, exit: EXIT.SETUP };
       }
-      const server = await serveBundle(dir, o.port);
+      const server = await deps.serve(dir, o.port);
       o.shared.server = server;
       base = `http://127.0.0.1:${server.port}/`;
       log(`[run] serving the agent test build on ${base} (one origin for ${n} session${n === 1 ? '' : 's'})`);
     }
-    host = await openBrowserHost({ attach: o.attach, viewport: o.viewport, resources: o.shared });
+    host = await deps.openHost({ attach: o.attach, viewport: o.viewport, resources: o.shared });
   }
+  // Once any session fails (or the run deadline fires) no session still opening may start anything new: each checks this at its phase boundaries, the last one
+  // right before it spawns its daemon. Without it a sibling still booting could start a daemon after the failure was reported and the caller had begun closing.
+  let aborted = false;
+  const signal = { get expired(): boolean { return aborted || !!o.signal?.expired; }, get reason(): string { return aborted ? 'another session failed to open' : 'run deadline reached'; } };
   const open = async (sp: SessionSpecLite): Promise<{ ok: true; opened: OpenedSession } | { ok: false; exit: number }> => {
     const t0 = Date.now();
-    const r = await openPlaytestSession({
+    const r = await deps.openSession({
       port: o.port, attach: o.attach, profile: sp.profile, character: sp.login ? sp.login.character : o.character, chatSource: o.chatSource, command: o.command,
-      resources: o.sessionRes[sp.k - 1], signal: o.signal, buildHint: o.buildHint, ...(o.viewport ? { viewport: o.viewport } : {}), ...(host ? { host, base } : {}),
+      resources: o.sessionRes[sp.k - 1], signal, buildHint: o.buildHint, ...(o.viewport ? { viewport: o.viewport } : {}), ...(host ? { host, base } : {}),
       ...(sp.login ? { login: { account: sp.login.account, password: sp.login.password }, tag: sessionTag(sp.k, n) } : {}),
     });
     return r.ok ? { ok: true, opened: { spec: sp, session: r.session, bootMs: Date.now() - t0 } } : r;
   };
-  const first = await open(o.specs[0]);
+  type Opened = { ok: true; opened: OpenedSession } | { ok: false; exit: number };
+  // A session that throws counts as a failed open; any failure raises the abort flag.
+  const guarded = (sp: SessionSpecLite): Promise<Opened> => open(sp).catch((e: unknown): Opened => { console.error(mask(`${sessionTag(sp.k, n)} open failed: ${(e as Error).stack ?? e}`)); return { ok: false, exit: EXIT.SETUP }; })
+    .then((r) => { if (!r.ok) aborted = true; return r; });
+  const first = await guarded(o.specs[0]);
   if (!first.ok) return first;
   const sessions: OpenedSession[] = [first.opened];
   if (n > 1) {
-    const rest = await Promise.all(o.specs.slice(1).map((sp) => open(sp).catch((e: unknown) => { console.error(mask(`${sessionTag(sp.k, n)} open failed: ${(e as Error).stack ?? e}`)); return { ok: false as const, exit: EXIT.SETUP }; })));
+    // Wait for EVERY sibling to settle before returning, failed or not: the caller's cleanup then sees every tab and daemon that exists, and nothing starts after it.
+    const rest = await Promise.all(o.specs.slice(1).map(guarded));
     for (const r of rest) { if (!r.ok) return r; sessions.push(r.opened); }
   }
   return { ok: true, sessions, base };

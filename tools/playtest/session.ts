@@ -9,12 +9,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
-import { createRunProfile, envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
+import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
 import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity } from './runner-core.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
@@ -114,7 +115,7 @@ export interface PlaytestSessionOptions {
   /** Where the caller keeps its resources, so its cleanup can reach them. Defaults to a fresh one (returned as `resources`). */
   resources?: SessionResources;
   /** The run deadline's signal: once expired, no new phase starts and the open returns `{ ok: false, exit: SETUP }`. */
-  signal?: { expired: boolean };
+  signal?: { expired: boolean; /** Why it expired, for the log (default: the run deadline). */ reason?: string };
   log?: (line: string) => void;
   /** The browser window size (a launched browser at launch, an attached one per tab). Unset = game-session.ts's DEFAULT_VIEWPORT, as before. */
   viewport?: Viewport;
@@ -178,9 +179,17 @@ const wireExtraPage = (page: Page, browser: Browser): void => {
   attachCrashAlarms(page);
 };
 
+/** The persistent browser profile of a launched playtest browser when AC_BROWSER_PROFILE_DIR is unset (the game files are imported into it once, about 1.3-1.8 GB, and every later run reuses them). */
+export const DEFAULT_PLAYTEST_PROFILE_NAME = join('.cache', 'dw-playtest-profile');
+
+/** The profile folder of a launched playtest browser: AC_BROWSER_PROFILE_DIR, else the one fixed default. Never a temporary folder per run (that re-imported the game files every run). Pure. */
+export function playtestProfileDir(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+  return envProfileDir(env) ?? join(home, DEFAULT_PLAYTEST_PROFILE_NAME);
+}
+
 /**
  * Open the browser of a run. Attached: nothing starts (each tab connects over CDP). Launched: one browser through openSession, in the persistent profile
- * (AC_BROWSER_PROFILE_DIR) or a temporary one made here, started with `--remote-debugging-port=0` so the BROWSER picks its DevTools port and reports it in
+ * (AC_BROWSER_PROFILE_DIR, else ~/.cache/dw-playtest-profile; one browser per profile folder, so a second run at once is refused naming it), started with `--remote-debugging-port=0` so the BROWSER picks its DevTools port and reports it in
  * `<profile>/DevToolsActivePort` (devtools-port.ts); the old probe-then-release of a fixed port let two runs started together attach to each other's browser.
  */
 export async function openBrowserHost(o: { attach?: string; viewport?: Viewport; resources: SessionResources }): Promise<BrowserHost> {
@@ -188,10 +197,7 @@ export async function openBrowserHost(o: { attach?: string; viewport?: Viewport;
     const attach = o.attach;
     return { cdp: attach, openTab: async (viewport) => { const s = await openSession({ attach, timeoutMs: 120_000, ...(viewport ?? o.viewport ? { viewport: (viewport ?? o.viewport)! } : {}) }); return { page: s.page, close: () => s.browser.close() }; } };
   }
-  const persist = envProfileDir();
-  const tmp = persist ? null : createRunProfile('dw-playtest-', { tool: 'run-guides' });
-  o.resources.profile = tmp;
-  const dir = persist ?? tmp!.dir;
+  const dir = playtestProfileDir();
   const since = Date.now() - 1000;
   const s = await openSession({ userDataDir: dir, extraArgs: [DEVTOOLS_PORT_ARG], timeoutMs: 120_000, ...(o.viewport ? { viewport: o.viewport } : {}) });
   o.resources.browser = s.browser;
@@ -235,7 +241,7 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   const resources = o.resources ?? new SessionResources();
   const buildHint = o.buildHint ?? '';
   // At every phase boundary: once the run deadline has fired, start nothing new (the cleanup waits for the caller to settle, then shuts down what exists).
-  const expiredAt = (phase: string): boolean => { if (o.signal?.expired) console.error(`[gate] run deadline reached before ${phase}`); return !!o.signal?.expired; };
+  const expiredAt = (phase: string): boolean => { if (o.signal?.expired) console.error(`${o.tag ? `${o.tag} ` : ''}[gate] ${o.signal.reason ?? 'run deadline reached'} before ${phase}`); return !!o.signal?.expired; };
   const fail = (exit: number): { ok: false; exit: number } => ({ ok: false, exit });
 
   // 1. The page: an already served TEST build (a parallel run's `base`, AC_BASE, a sim grant), or this worktree on a free port.
