@@ -208,6 +208,7 @@ import { acgl2FindUnderRay } from './dreamweave/acgl2/pick.js';
 import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables } from './dreamweave/acgl2/roots.js';
 import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
+import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -24483,6 +24484,8 @@ async function main() {
     acgl2Self = selfSource;
     const acgl2Install: Acgl2Installation = installAcgl2({
       host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
+      worldParticles: new WorldParticleAdopter(spellEffects),
       setVisible: setVisibleQuiet,
       // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
       // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).

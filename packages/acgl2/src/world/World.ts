@@ -915,10 +915,10 @@ export class World {
 
   /**
    * The cell lists (`slot * 64 + cell`) part `i`'s bounding sphere touches among the LOADED blocks, written to `out` in the order `fileSphere` would
-   * file them. Returns how many there are, which can exceed `out.length` (only the first `out.length` are written: grow and call again).
+   * file them. Returns how many there are, which can exceed `out.length` (only the first `out.length` are written: grow and call again). `pad` grows the radius (H4 `paddedFiling`).
    */
-  dynTouchedCells(i: number, out: Int32Array): number {
-    const cx = this.cx[i], cz = this.cz[i], r = this.rad[i];
+  dynTouchedCells(i: number, out: Int32Array, pad = 0): number {
+    const cx = this.cx[i], cz = this.cz[i], r = this.rad[i] + pad;
     const x0 = Math.floor((cx - r) / CELL_SIZE), x1 = Math.floor((cx + r) / CELL_SIZE);
     const z0 = Math.floor((cz - r) / CELL_SIZE), z1 = Math.floor((cz + r) / CELL_SIZE);
     const r2 = r * r;

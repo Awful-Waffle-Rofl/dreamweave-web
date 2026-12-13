@@ -20,6 +20,8 @@ export interface FrameRenderer {
   setRenderTarget(rt: THREE.WebGLRenderTarget | null): void;
   render(scene: THREE.Object3D, camera: THREE.Camera): void;
   getDrawingBufferSize(target: THREE.Vector2): THREE.Vector2;
+  /** Only the GPU bisect (`gpuProbe`) reads the context. */
+  getContext?(): WebGL2RenderingContext | WebGLRenderingContext;
 }
 
 export interface Acgl2FrameDeps {
@@ -57,6 +59,8 @@ export interface Acgl2FrameDeps {
   setVisible?(o: THREE.Object3D, v: boolean): void;
   /** Debug (the live probe): return right after the named step; the later steps are not drawn. */
   stopAfter?: 'none' | 'sky' | 'opaque' | 'main';
+  /** GPU bisect (knobs.gpuProbe): what acgl2's sky pass 0, opaque pass and alpha pass run under (not sky pass 1). Default 'none'. */
+  gpuProbe?: 'none' | 'discard' | 'scissor';
 }
 
 export type Acgl2Phase = 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha';
@@ -111,6 +115,22 @@ export function targetIsDisplayEncoded(rt: THREE.WebGLRenderTarget | null): bool
  * three's `info.render` is accumulated over both passes (autoReset off, reset once here) so the counters the recorder and
  * GfxPipeline read describe the whole three side of the frame.
  */
+/** GPU bisect: turn the probe on around acgl2's draws; returns what to undo. Nothing at all (and no GL call) when the probe is off. */
+function probeBegin(renderer: FrameRenderer, probe: 'none' | 'discard' | 'scissor' | undefined): 'none' | 'discard' | 'scissor' {
+  if (probe === undefined || probe === 'none') return 'none';
+  const gl = renderer.getContext!() as WebGL2RenderingContext;
+  if (probe === 'discard') gl.enable(gl.RASTERIZER_DISCARD);
+  else { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1); }
+  return probe;
+}
+
+function probeEnd(renderer: FrameRenderer, on: 'none' | 'discard' | 'scissor'): void {
+  if (on === 'none') return;
+  const gl = renderer.getContext!() as WebGL2RenderingContext;
+  if (on === 'discard') gl.disable(gl.RASTERIZER_DISCARD);
+  else gl.disable(gl.SCISSOR_TEST);
+}
+
 export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   const { renderer, scene, camera, acgl2 } = d;
   const skyPivots = d.acglSkyPivots && acgl2.drawSky ? d.acglSkyPivots : null;
@@ -183,9 +203,12 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
-    if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
-    phase = 'drawOpaque';
-    acgl2.drawOpaque(target);
+    const probeOn = probeBegin(renderer, d.gpuProbe);
+    try {
+      if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
+      phase = 'drawOpaque';
+      acgl2.drawOpaque(target);
+    } finally { probeEnd(renderer, probeOn); }
     frameMs += d.now() - t;
     phase = null;
     if (d.stopAfter === 'opaque') { resetTo(); finished = true; return { frameMs }; }
@@ -211,7 +234,8 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     // PView::DrawCells @ 005a4840 flushes the alpha list after LScape::draw, so the landscape's translucent surfaces blend over the weather sheet.
     if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 1); }
     phase = 'drawAlpha';
-    acgl2.drawAlpha(target);
+    const probeAlpha = probeBegin(renderer, d.gpuProbe);
+    try { acgl2.drawAlpha(target); } finally { probeEnd(renderer, probeAlpha); }
     frameMs += d.now() - t;
     phase = null;
     resetTo();

@@ -39,7 +39,7 @@ function info(over: Record<string, unknown> = {}): ParticleEmitterInfo {
 interface Setup { r: Rig; p: Particles; host: ParticleHost; released: () => number; mesh: number; chain: number }
 
 /** A rig whose model library hands back one chain (one mesh, batches of `pipelines`) for the HW gfxobj; a Particles on it. */
-function setup(pipelines: number[] = [PIPE_MESH_ALPHA], capacity?: number, maxDists: number[] | null = null): Setup {
+function setup(pipelines: number[] = [PIPE_MESH_ALPHA], capacity?: number, maxDists: number[] | null = null, maxCapacity?: number): Setup {
   const r = rig();
   const mesh = addMesh(r, pipelines);
   const chain = maxDists
@@ -54,7 +54,7 @@ function setup(pipelines: number[] = [PIPE_MESH_ALPHA], capacity?: number, maxDi
     releaseObject: () => { released++; },
   } as unknown as ModelLib;
   const host = particleHostOf(r.a, lib);
-  const p = new Particles(host, { getFileData: () => null }, capacity);
+  const p = new Particles(host, { getFileData: () => null }, capacity, null, undefined, 1, maxCapacity);
   return { r, p, host, released: () => released, mesh, chain };
 }
 
@@ -615,6 +615,43 @@ describe('acgl2 particles - the manager', () => {
     expect(sp.scans).toBe(1); // a key inside the range still scans
   });
 
+  it('F3: the bounded scan answers what the unbounded one does on lists with ties and outliers, reads fewer elements than two full passes, and records of one key (and the run boundary) are answered from the memo', () => {
+    let seed = 99;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const sp = new ParticleSplitter();
+    for (let trial = 0; trial < 300; trial++) {
+      const n = 1 + Math.floor(rnd() * 120);
+      const wk = new Float32Array(n);
+      // mostly far-to-near (descending, as the planner fills) with a few outliers and many equal keys
+      for (let i = 0; i < n; i++) wk[i] = Math.round(200 - (i * 200) / n + (rnd() < 0.15 ? (rnd() - 0.5) * 120 : 0)) ;
+      const keys = new Float64Array(10);
+      for (let i = 0; i < 10; i++) keys[i] = Math.round(rnd() * 220 - 10);
+      sp.prepare(wk, n);
+      for (let r = 0; r < 10; r++) for (const from of [0, Math.floor(n / 3), Math.floor((2 * n) / 3), n]) expect(sp.split(r, from, n, keys, wk)).toBe(particleSplit(r, from, n, keys, wk));
+    }
+    // reads: a mid-range key near the far end of a descending list scans only to the last world record at least as far as it
+    const n = 1000, wk = new Float32Array(n);
+    for (let i = 0; i < n; i++) wk[i] = 1000 - i;
+    sp.prepare(wk, n);
+    expect(sp.split(0, 0, n, Float64Array.of(900.5), wk)).toBe(particleSplit(0, 0, n, Float64Array.of(900.5), wk));
+    expect(sp.scans).toBe(1);
+    expect(sp.scanned).toBeLessThan(2 * 110); // the records past index 100 are all nearer: not read
+    // memo: one emitter's records share a key, asked with the same `from`
+    const keys = Float64Array.of(500.5, 500.5, 500.5, 300.25);
+    sp.prepare(wk, n);
+    const a = sp.split(0, 0, n, keys, wk), b = sp.split(1, 0, n, keys, wk), c = sp.split(2, 0, n, keys, wk);
+    expect(b).toBe(a); expect(c).toBe(a);
+    expect(sp.scans).toBe(1);
+    expect(sp.memoHits).toBe(2);
+    // the boundary record: asked in the run loop with the new `from`, then again as the first of the next run with the same `from`
+    const d = sp.split(3, a, n, keys, wk), d2 = sp.split(3, a, n, keys, wk);
+    expect(d2).toBe(d);
+    expect(sp.memoHits).toBe(3);
+    // a different `from` is not a hit
+    sp.split(3, a + 1, n, keys, wk);
+    expect(sp.memoHits).toBe(3);
+  });
+
   it('R3: a land-cell alpha record already drawn before the depth clear takes no part in the split: no extra cut of the world list', () => {
     const zero = { x: 0, y: 0, z: 0 };
     const target = { framebuffer: null, width: 64, height: 64 };
@@ -669,8 +706,14 @@ describe('acgl2 particles - the manager', () => {
     expect(seen.size).toBe(300);
   });
 
-  it('capacity: instances that do not fit the staging buffer are dropped and counted, nothing throws', () => {
-    const s = setup([PIPE_MESH_ALPHA], 2);
+  it('capacity: past the maximum the staging buffer takes, an emitter is dropped WHOLE and counted, nothing throws; the world layer grows to the maximum first', () => {
+    const grow = setup([PIPE_MESH_ALPHA], 2); // default maximum: it grows
+    grow.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    grow.p.beginFrame(cam(0, 0, 5));
+    expect(grow.p.instanceCount).toBe(3);
+    expect(grow.p.stats.dropped).toBe(0);
+    expect(grow.p.stats.grown).toBe(1);
+    const s = setup([PIPE_MESH_ALPHA], 2, null, 2);
     s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(0, 0, 5));
     expect(s.p.instanceCount).toBe(0);

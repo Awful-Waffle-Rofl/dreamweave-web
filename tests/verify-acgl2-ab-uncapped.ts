@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
-  type ChunkRecord,
+  ARM_SPECS, DEFAULT_ARMS, LIVE_FRAME_MS, armOrder, budgetForModes, timeModesOf, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
+  type ChunkOptions, type ChunkRecord,
 } from '../tools/lib/acgl2-ab-lib.ts';
 
 describe('arm table', () => {
@@ -34,6 +34,21 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('inst.setExecutorOptions(window.__acgl2ExecDefault)');
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
+    // the GPU-bisect arms (H5) are the only ones with a probe, and each sets exactly the probe it names; every other arm leaves it 'none'
+    expect(ARM_SPECS.filter((a) => a.gpuProbe !== undefined).map((a) => `${a.name}:${a.gpuProbe}`)).toEqual(['opaque-discard:discard', 'opaque-scissor:scissor', 'acgl2-discard:discard']);
+    expect(armSpec('opaque-discard')).toMatchObject({ on: true, stopAfter: 'opaque', noPorted: false, legacy: false });
+    expect(chunkTaskJs('opaque-discard', 2, 3)).toContain('probe = "discard"');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('probe = "none"');
+    expect(ARM_SPECS.filter((a) => a.dynFeed !== undefined).map((a) => [a.name, a.dynFeed])).toEqual([['acgl2-dynfeed', 1], ['acgl2-dynfeed2', 2]]);
+    expect(chunkTaskJs('acgl2-dynfeed', 2, 3)).toContain('dynFeed = 1');
+    expect(chunkTaskJs('acgl2-dynfeed2', 2, 3)).toContain('dynFeed = 2');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('dynFeed = 0');
+    expect(chunkTaskJs('acgl2', 2, 3, { liveTime: true, sample: true })).toContain('liveTime = true, sample = true');
+    // only the no-particles arm keeps the world emitters on three (A4.4c); it is acgl2 with nothing else changed
+    expect(ARM_SPECS.filter((x) => x.noParticles === true).map((x) => x.name)).toEqual(['acgl2-noparticles']);
+    expect(armSpec('acgl2-noparticles')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    expect(chunkTaskJs('acgl2-noparticles', 2, 3)).toContain('noParticles = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('noParticles = false');
   });
   it('refuses an unknown arm', () => {
     expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);
@@ -170,9 +185,10 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const calls: string[] = [];
   const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean; threeSky: boolean }> = [];
   const seenTimes: number[] = [];
+  const loopArgs: Array<number | undefined> = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
@@ -187,8 +203,9 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
     performance: perf,
     requestAnimationFrame: () => 99,
     __twin: {
-      loop: () => {
+      loop: (t?: number) => {
         calls.push('loop');
+        loopArgs.push(t);
         seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky });
         seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
         seenRandoms.push(Math.random());
@@ -200,16 +217,62 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   };
   const origRandom = Math.random;
   const origNow = Date.now;
-  const run = (arm: string, warm: number, n: number): { out: Record<string, unknown> | null; error: unknown } => {
-    const js = chunkTaskJs(arm, warm, n);
+  const origPerfNow = perf.now;
+  const run = (arm: string, warm: number, n: number, o: ChunkOptions = {}): { out: Record<string, unknown> | null; error: unknown } => {
+    const js = chunkTaskJs(arm, warm, n, o);
     try {
       return { out: new Function('window', `return ${js}`)(win) as Record<string, unknown>, error: null };
     } catch (error) { return { out: null, error }; }
   };
-  return { win, run, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow };
+  return { win, run, loopArgs, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow && perf.now === origPerfNow };
 }
 
+describe('time modes', () => {
+  it('--time names the rep sets to run, and the wall-clock ceiling scales with how many', () => {
+    expect(timeModesOf('frozen')).toEqual([false]);
+    expect(timeModesOf('live')).toEqual([true]);
+    expect(timeModesOf('both')).toEqual([false, true]);
+    expect(timeModesOf('')).toBeNull();
+    expect(timeModesOf('Live')).toBeNull();
+    expect(budgetForModes(35, 1)).toBe(35);
+    expect(budgetForModes(35, 2)).toBe(70);
+    expect(budgetForModes(defaultBudgetMin(24, 4), 2)).toBe(2 * defaultBudgetMin(24, 4));
+  });
+});
+
 describe('chunk page task (against a fake page)', () => {
+  it('frozen time hands the loop frame time 0 every frame and holds the clock; live time hands it a nonzero frame time that rises by one step per frame, across chunks, and moves the clock with it', () => {
+    const f = fakePage();
+    f.run('acgl2', 2, 3);
+    expect(f.loopArgs).toEqual([0, 0, 0, 0, 0]);
+    expect(f.seenTimes.every((x) => x === 0)).toBe(true);
+    f.loopArgs.length = 0;
+    const live = f.run('acgl2', 2, 3, { liveTime: true });
+    expect(live.out).toMatchObject({ ok: true });
+    const a = [...f.loopArgs] as number[]; // a copy: the array is emptied for the next chunk
+    expect(a.length).toBe(5);
+    expect(a.every((x) => x > 0)).toBe(true);
+    for (let k = 1; k < a.length; k++) expect(a[k] - a[k - 1]).toBeCloseTo(LIVE_FRAME_MS, 9);
+    // the next live chunk carries on from where this one ended (FrameClock never goes back), whatever the real clock says
+    f.loopArgs.length = 0;
+    f.run('acgl2', 1, 2, { liveTime: true });
+    const b = [...f.loopArgs] as number[];
+    expect(b[0]).toBeCloseTo(a[a.length - 1] + LIVE_FRAME_MS, 9);
+    // a frozen chunk after a live one is frozen again, and the page clock and Date.now are the page's own once the chunk ends
+    f.loopArgs.length = 0;
+    f.run('acgl2', 1, 1);
+    expect(f.loopArgs).toEqual([0, 0]);
+    expect(f.restored()).toBe(true);
+  });
+  it('in live time the page clock the loop reads is the frame time it was handed', () => {
+    const f = fakePage();
+    const seen: number[] = [];
+    const inner = f.win.__twin.loop;
+    f.win.__twin.loop = (t?: number) => { inner(t); seen.push(f.perf.now() - (t as number)); };
+    f.run('acgl2', 1, 3, { liveTime: true });
+    expect(seen.length).toBe(4);
+    expect(seen.every((d) => Math.abs(d) < 1e-9)).toBe(true);
+  });
   it('is valid JS for every arm', () => {
     for (const a of ARM_SPECS) expect(() => new Function('window', `return ${chunkTaskJs(a.name, 2, 3)}`)).not.toThrow();
   });
@@ -224,7 +287,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'render').length).toBe(3); // the hash re-renders without running the game loop again
     expect(out!.hash).toMatchObject({ skipOn: null, skipOff: null }); // no object knobs on this fake page: no skip comparison
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toMatchObject({ calls: 5, triangles: 9, programs: 2 });
   });
@@ -232,7 +295,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
     expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -255,7 +318,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
     expect(f.restored()).toBe(true);
     expect(String(f.win.__ac.sceneManager.render)).toContain('calls.push("render")'); // the page's own render is back
     expect(f.perf.now() - f.perf.now()).not.toBe(0);

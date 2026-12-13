@@ -322,6 +322,13 @@ export class ParticleSystem {
    */
   private readonly sim: ParticleEmitterSim;
   private disposed = false;
+  /** The emitter's DAT info (what acgl2 builds its draw model from, `adoptionSource`). */
+  private readonly info: ParticleEmitterInfo;
+  /**
+   * acgl2 draws this system's particles (A4.4c, `setExternalDraw`): three's meshes are hidden and `update` keeps the simulation going (frame, clock, emission, caps,
+   * the degraded-out rule, `sim.updateOutputs`) without laying instances out.
+   */
+  private externalDraw = false;
   /** The system's root (hidden by owners); holds `drawRoot`. */
   private readonly root = new THREE.Group();
   /** Hidden while the emitter is beyond its degrade distance (ShouldDrawParticles). */
@@ -348,6 +355,7 @@ export class ParticleSystem {
   private readonly fades: boolean;
 
   constructor(info: ParticleEmitterInfo, color = 0xffffff, sprite?: ParticleSpriteOptions, frameSource?: ParticleFrameSource) {
+    this.info = info;
     this.frameSource = frameSource ?? null;
     this.sim = new ParticleEmitterSim(info, () => Math.random(), this.frameSource ? this.frameSource.offset : null);
     if (this.frameSource) this.readFrame();
@@ -544,6 +552,35 @@ export class ParticleSystem {
     this.frameSource?.rebind?.(from, to);
   }
 
+  /**
+   * What acgl2 needs to draw this system instead (A4.4c): its DAT info and its simulation (the shared `ParticleEmitterSim`, which this class keeps stepping). Null for a
+   * system acgl2 does not take: one with no parent frame (a bare emitter local to its node) and a sky-pass one (the sky objects' own layers draw those).
+   */
+  get adoptionSource(): { readonly info: ParticleEmitterInfo; readonly sim: ParticleEmitterSim } | null {
+    return this.frameSource !== null && this.skyPass === null ? { info: this.info, sim: this.sim } : null;
+  }
+
+  /** Whether the owner of the draw is acgl2 right now (`setExternalDraw`). */
+  get isExternalDraw(): boolean {
+    return this.externalDraw;
+  }
+
+  /** The parent object's cell is an outdoor land cell (ParticleFrameSource.inLandCell): acgl2's draw takes it per frame. */
+  get inLandCell(): boolean {
+    return this.frameSource?.inLandCell?.() === true;
+  }
+
+  /**
+   * Hand the DRAW to acgl2 (`on`) or take it back. While on, three's meshes are hidden and `update` still runs the whole simulation but writes no instances (the
+   * layout is acgl2's, from the same `sim` arrays); going off re-lays the instances out at once, so a frame three draws is never stale.
+   */
+  setExternalDraw(on: boolean): void {
+    if (on === this.externalDraw) return;
+    this.externalDraw = on;
+    for (const d of this.draws) d.mesh.visible = !on;
+    if (!on) this.writeInstances();
+  }
+
   /** True when particles are simulated in world space against a parent frame. */
   get isWorldSpace(): boolean {
     return this.frameSource !== null;
@@ -685,6 +722,8 @@ export class ParticleSystem {
   /** Particle::Update for every live particle: position, orientation, scale, translucency (ParticleEmitterSim.updateOutputs). */
   private updateBuffers(): void {
     this.sim.updateOutputs();
+    // An update that was not frozen is within the degrade distance: writeInstances' own gate would say the same (freezeReason / the distance rule above).
+    if (this.externalDraw) this.drawRoot.visible = true;
     this.writeInstances();
   }
 
@@ -767,6 +806,7 @@ export class ParticleSystem {
    * - SetTranslucency(1) sets the part's no-draw bit.
    */
   private writeInstances(): void {
+    if (this.externalDraw) return; // acgl2 lays the particles out (setExternalDraw); `updateBuffers` keeps the degraded-out gate
     const view = this.view;
     const gfx = this.gfx;
     const degrades = gfx.degrades;
