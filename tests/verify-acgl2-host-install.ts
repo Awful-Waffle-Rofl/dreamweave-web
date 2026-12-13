@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
@@ -61,6 +61,29 @@ describe('acgl2 URL switch', () => {
     ['?acgl2=1', true], ['?acgl2=true', true], ['?acgl2=ON', true], ['?x=1&acgl2=yes', true],
     ['', false], ['?acgl2=0', false], ['?acgl2=', false], ['?acgl2=off', false], ['?acgl2=2', false], ['?other=1', false],
   ])('%s -> %s', (search, want) => { expect(acgl2Requested(search)).toBe(want); });
+});
+
+describe('acgl2 in a release build (M6)', () => {
+  it('a release page keeps the ?acgl2=1 switch and drops every debug knob, so the handle runs on the defaults', () => {
+    const search = '?acgl2=1&acgl2particles=0&acgl2skip=creature&acgl2sky=1&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
+    const rel = acgl2SearchFor(search, false);
+    expect(acgl2Requested(rel)).toBe(true);
+    expect(new URLSearchParams(rel).size).toBe(1);
+    expect(createAcgl2Handle(rel).knobs).toEqual(createAcgl2Handle().knobs);
+    expect(acgl2ExecFromSearch(rel)).toEqual(ACGL2_EXEC_DEFAULT);
+    expect(acgl2FilterSpace(rel)).toBe('gamma');
+    expect(acgl2TextureBudgetBytes(rel)).toBeUndefined();
+    // discriminates: the unfiltered search does carry the knobs
+    expect(createAcgl2Handle(search).knobs.particles).toBe(false);
+  });
+  it('a release page without the switch (or with it off) gets an empty search: default OFF', () => {
+    expect(acgl2SearchFor('?acgl2particles=0', false)).toBe('');
+    expect(acgl2SearchFor('?acgl2=0&acgl2sky=1', false)).toBe('');
+    expect(acgl2Requested(acgl2SearchFor('', false))).toBe(false);
+  });
+  it('the diagnostics build with its debug tools on passes the search through untouched', () => {
+    expect(acgl2SearchFor('?acgl2=1&acgl2sky=1', true)).toBe('?acgl2=1&acgl2sky=1');
+  });
 });
 
 describe('__ac.acgl2 handle', () => {

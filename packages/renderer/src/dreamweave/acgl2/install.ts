@@ -291,8 +291,8 @@ export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
 }
 
 /**
- * Wire acgl2 into the page as a runtime switch (default off): `?acgl2=1` or `acDebug.setAcgl2(bool)`. Nothing here runs on a
- * player page (main.ts installs it only where acDebug exists), and nothing is built until the switch is first turned on.
+ * Wire acgl2 into the page as a runtime switch (default off): `?acgl2=1` or `acDebug.setAcgl2(bool)`. Main.ts installs it in every build (M6: the `?acgl2=1`
+ * switch is open to release pages, the knobs and `acDebug` stay diagnostics-only), and nothing is built until the switch is first turned on.
  *
  * Failure policy: an unhealthy Acgl2 (self-check, device limits, link failure) is logged once and the page stays on three. An
  * acgl2 call that throws mid-frame is logged once, the switch turns itself off, and that frame is redrawn by three if three's main

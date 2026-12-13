@@ -154,7 +154,7 @@ import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
-import { acgl2Requested } from './dreamweave/acgl2/switch.js';
+import { acgl2Requested, acgl2SearchFor } from './dreamweave/acgl2/switch.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -247,7 +247,7 @@ import { modeOfStance } from './agent/macro/modeGate.js';
 import type { AgentScreen, AgentSelf } from './agent/types.js';
 
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
-/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (debug builds with ?acgl2=1). */
+/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (any build, `?acgl2=1`; knobs diagnostics-only). */
 const acgl2SkyWeather = new SkyWeatherEmitters();
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
@@ -2755,9 +2755,13 @@ async function main() {
   // move through instanceMatrix) — freeze them once attached (the per-cell
   // furniture pools under an EnvCell group are NOT frozen here: their parent
   // is placed after the mesh exists).
-  // DreamWeave acgl2 (dreamweave/acgl2, debug builds only; the page never carries any of it otherwise): the pooled scenery and
+  // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
-  const acgl2Page = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
+  // M6: the URL switch `?acgl2=1` works in a release build too (default OFF); every other `?acgl2*` knob and the acDebug hooks stay diagnostics-only
+  // (`acgl2DiagTools`): `acgl2SearchFor` hands the install nothing but the switch unless the diagnostics build has its debug tools on.
+  const acgl2DiagTools = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
+  const acgl2Search = acgl2SearchFor(window.location.search, acgl2DiagTools);
+  const acgl2Page = acgl2DiagTools || acgl2Requested(acgl2Search);
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
@@ -24225,7 +24229,7 @@ async function main() {
   // DEBT.main-ts-extractions — GameUI's world services, injected (UIHost.ts)
   // instead of read back from window.__ac. Installed at the same point the
   // __ac bridge below is, so GameUI sees them exactly when it used to.
-  let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (a debug build)
+  let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (any build)
   let examineFigurePoser: ExamineFigurePoser | null = null;
   // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
   const paperdollFigure = createPaperdollFigureSource({
@@ -24488,9 +24492,9 @@ async function main() {
     });
   }
 
-  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), debug builds only, default OFF: `?acgl2=1` or `acDebug.setAcgl2(bool)` draws outdoor
+  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), default OFF: `?acgl2=1` (any build) or `acDebug.setAcgl2(bool)` draws outdoor
   // frames with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
-  if (DW_DIAG_BUILD && acgl2Hub && acgl2CellHub) {
+  if (acgl2Hub && acgl2CellHub) {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
     const selfSource = new SelfFeedSource(createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,
@@ -24507,7 +24511,7 @@ async function main() {
     }));
     acgl2Self = selfSource;
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      host: sceneManager, search: acgl2Search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
       // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
@@ -24599,7 +24603,7 @@ async function main() {
     acgl2DetachOpen = () => acgl2Install.skipsBatchOpen();
     acgl2HideEmptyBatches = () => acgl2Install.hidesEmptyBatches();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
-    if (dbg) {
+    if (dbg && acgl2DiagTools) {
       /** DreamWeave acgl2: `acDebug.setAcgl2(true|false)` switches the acgl2 world draw live (false = three.js exactly); returns whether it is on. */
       dbg.setAcgl2 = (on: boolean) => acgl2Install.setEnabled(on === true);
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
