@@ -52,7 +52,7 @@ function fakeBrowser(state: BrowserState): { browser: { newBrowserCDPSession(): 
 
 /** A /proc holding the runner (100) and, outside its tree, a Linux msedge (300) with a renderer child (301). `portArg` is what 300's command line says. */
 function procWith(portArg: string | null, ticks: Record<number, number> = {}): ProcFs {
-  const tree: Record<number, { ppid: number; cmd: string; pss: number }> = {
+  const tree: Partial<Record<number, { ppid: number; cmd: string; pss: number }>> = {
     100: { ppid: 1, cmd: 'node\0tools/playtest/run-guides.ts', pss: 100_000 },
     ...(portArg === null ? {} : {
       300: { ppid: 1, cmd: `msedge\0${portArg}\0--user-data-dir=x`, pss: 200_000 },
