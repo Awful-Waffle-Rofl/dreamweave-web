@@ -25,6 +25,10 @@ describe('acgl2 shader family structure', () => {
   const base = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
   const multi = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true });
 
+  it('the horizon fragment clamps the vertex colour to 0..1 before the sRGB encode (sliver triangles overshoot: the old ring drew blue dots)', () => {
+    expect(norm(byName(base, 'horizon').fragment)).toContain('clamp( v_color, 0.0, 1.0 )');
+  });
+
   it('land, mesh, punch and cell always; the gl_DrawID variants only with multiDraw', () => {
     expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'shadow', 'cell', 'particle', 'sky', 'horizon', 'marker', 'skygrad', 'veil', 'veilstars']);
     expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'shadow', 'cell', 'particle', 'sky', 'horizon', 'marker', 'skygrad', 'veil', 'veilstars', 'meshMulti', 'punchMulti', 'cellMulti']);
