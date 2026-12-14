@@ -128,7 +128,7 @@ export class SelfFeedSource {
   /**
    * A held item's slice. The host's desc is looked up when the item is new and then every HELD_REFRESH_FRAMES frames (a miss is remembered for as long), so an
    * ObjDescEvent on the held item reaches acgl2 within that many frames; the slice is made again when the desc object changed. (Unequip is not delayed: the copy's record leaves the
-   * player record's `held` list at once, when the host takes the `wielded_*` node off the model.)
+   * player record's `held` list at once, when the host drops it, `dropHeldCopy`.)
    */
   private readonly heldItem = (guid: number): FeedObject | undefined => {
     let e = this.held.get(guid);

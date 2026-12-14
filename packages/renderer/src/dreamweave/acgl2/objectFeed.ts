@@ -165,7 +165,7 @@ export interface FeedPlayer {
   readonly frames: ArrayLike<FeedFrame | null | undefined> | null;
   /** The player's object record (SelfFeedSource's `record`): its pose, scale, cell (an int32: 0 outdoors, -1 indoors with no env cell id, where the player stays out of acgl2), drawn state and viewer fade. */
   readonly record: ObjectRecord;
-  /** The item held in the player's hand by guid (a `wielded_*` copy's `wieldedGuid`), or undefined: it is not a ServerObject, the host builds the slice from its equipment. */
+  /** The item held in the player's hand by guid (a held copy record's `heldGuid`), or undefined: it is not a ServerObject, the host builds the slice from its equipment. */
   heldItem(guid: number): FeedObject | undefined;
 }
 
@@ -876,7 +876,7 @@ export class Acgl2ObjectFeed {
   // ---- held copies ---------------------------------------------------------------------------------------------------------------
 
   /**
-   * Make acgl2's attachments equal the `wielded_*` copies hanging on the holder's parts. True when every copy is attached (so the holder may be drawn by
+   * Make acgl2's attachments equal the copy records on the holder's `held` list. True when every copy is attached (so the holder may be drawn by
    * acgl2 without losing one), false when one is not (an item holder then stays on three; a character is drawn without that copy).
    */
   private syncCopies(t: Acgl2ObjectTarget, rec: ObjRec, holder: FeedObject, rc: ObjectRecord): boolean {
