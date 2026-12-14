@@ -19,7 +19,7 @@ export function hangCopy(part: NodeLike, copy: NodeLike): ObjectRecord {
   const holder = parent === null ? undefined : linkedRecord(parent);
   if (holder === undefined) throw new Error('hangCopy: the part\'s root has no record');
   const placement = copy.userData.acWieldedPlacement;
-  const r = fileHeldCopy(holder, copy.userData.wieldedGuid as number, Number(/^wielded_(\d+)$/.exec(copy.name)?.[1] ?? -1), typeof placement === 'number' ? placement : NaN, undefined);
+  const r = fileHeldCopy(holder, copy.userData.wieldedGuid as number, Number(/^wielded_(\d+)$/.exec(copy.name)?.[1] ?? -1), typeof placement === 'number' ? placement : NaN, { setupId: 0, objScale: 1 });
   recordOf.set(copy, r);
   // The feed still reads a copy record's part slots (a record-side writer may fill them later): the fixture's copy node stands in for that writer, so its parts file into the copy's record.
   linkPartRecord(copy, r);

@@ -57,7 +57,7 @@ export interface ObjectLightSink {
  * NOT DRAWN — PhysicsState NoDraw, a NoDraw hook, the viewer fade — while
  * it is still in the world, so its lights stay lit. (A Hidden-only object is
  * drawn, frozen, so its root is visible and needs no flag; its held items are
- * hidden by world/HiddenDraw.)
+ * hidden by the object feed: a Hidden holder's copies are not asked for.)
  *
  * BUG.hidden-object-lights-leave-pool — retail keeps a hidden object's
  * LIGHTOBJs in its cell: `CPhysicsObj::set_hidden` @ 00514c60 and

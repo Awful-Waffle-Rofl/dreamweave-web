@@ -3857,7 +3857,7 @@ async function main() {
    *   - HoldingLocations parsing is the same — load the creature's SetupModel
    *     and look up the entry for the given parentLocation.
    *
-   * Idempotent — replaces an earlier copy of the same item (attachHeldChild).
+   * Idempotent — replaces an earlier copy of the same item (fileHeldCopy).
    * Silent no-op when any prerequisite is missing.
    */
   function attachWieldedToCreature(creatureGuid: number, wieldedGuid: number, parentLocation: number, placement?: number): void {

@@ -626,7 +626,7 @@ export function isSequenceNewer(newSeq: number, lastSeq: number): boolean {
  * Hidden (0x4000) is NOT in this mask: a Hidden-only object is drawn, frozen
  * (UpdatePositionInternal @ 00512c30 skips its part update and physics step),
  * and only the items it holds are no-drawn (CPhysicsObj::set_hidden @
- * 00514c60). See world/HiddenDraw.ts.
+ * 00514c60): `heldCopyShown` and the object feed's `hiddenHolder`.
  */
 export const PHYSICS_NODRAW_MASK = PhysicsState.NoDraw;
 

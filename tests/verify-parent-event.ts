@@ -97,7 +97,7 @@ describe('attachWieldedToPlayer (UI.60 production-switch)', () => {
     // onParentEvent invokes it with isMe gate, threading the wire-parsed placement through.
     expect(main).toMatch(/if \(isMe\) \{\s*attachWieldedToPlayer\(data\.wieldedGuid, data\.parentLocation, data\.placement\)/);
     // The held item is a copy RECORD on the holder's record (HeldRecords.fileHeldCopy; replaces only an earlier copy of the same item -
-    // BUG.held-items-same-location-evict): behavioral in verify-acgl2-held-wield.ts.
+    // BUG.held-items-same-location-evict): behavioral in verify-missile-aim-reload-substates.ts and verify-world-geom-object-record.ts.
     expect(main).toContain('fileHeldCopy(holder, wieldedGuid, parentLocation, place,');
     // (The held item's setup + ObjDesc source is covered behaviorally in verify-wielded-item-objdesc.ts - RECON.wielded-item-objdesc.)
   });

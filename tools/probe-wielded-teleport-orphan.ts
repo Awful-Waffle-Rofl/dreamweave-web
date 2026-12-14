@@ -28,7 +28,9 @@ const stoneState = (page: Page, stone: number, wielder: number) => page.evaluate
   const reachable = (o) => { let live = true; for (let p = o; p; p = p.parent) { if (p === scene) return { inScene: true, live }; if (!p.visible) live = false; } return { inScene: false, live }; };
   const pos = (o) => { const v = o.getWorldPosition(new o.position.constructor()); return [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)]; };
   const so = som.getObject(${stone}); const w = som.getObject(${wielder});
-  const copies = []; scene.traverse((o) => { if (o.name && o.name.startsWith('wielded_') && o.userData && o.userData.wieldedGuid === ${stone}) copies.push({ name: o.name, ...reachable(o), at: pos(o), holder: o.userData.wielderGuid }); });
+  // C1b-3d-3: a held copy is a record on its holder's list (no node): it is "live" while the holder draws it (visible chain, not Hidden)
+  const copies = []; const holders = [...som.getAllObjects().values()].filter((x) => x.record).map((x) => [x.guid, x.record]).concat(som.records && som.records.self ? [[0, som.records.self]] : []);
+  for (const [hg, hr] of holders) for (const r of hr.held) if (r.heldGuid === ${stone}) copies.push({ name: 'held_' + r.heldLoc, inScene: true, live: !!(so && som.heldCopyShown(so)), at: [+r.pos[0].toFixed(2), +r.pos[1].toFixed(2), +r.pos[2].toFixed(2)], holder: hg });
   return {
     stone: so ? { wielderId: so.wielderId, outOfWorld: !!so.outOfWorld, lostCell: !!so.lostCell, hasMesh: !!so.mesh,
       mesh: so.mesh ? { ...reachable(so.mesh), visible: so.mesh.visible, at: pos(so.mesh) } : null } : null,

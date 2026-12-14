@@ -19,7 +19,7 @@ import { oneProgOn, elidePartsOn } from '../../packages/renderer/src/dreamweave/
 import { applyPartTransforms, collectPartObjects } from '../../packages/renderer/src/animation/AnimatedEntity.js';
 import { ExamineFigurePoser } from '../../packages/renderer/src/ui/ExamineFigurePose.js';
 import type { AcFrameVec3 } from '@ac/world-geom/acFrame.js';
-import type { HeldPartFrame } from '@ac/world-geom/heldItem.js';
+import type { HeldHoldFrame, HeldPartFrame } from '@ac/world-geom/heldItem.js';
 import { HOLDER_PARTS, ITEM_PARTS, SYNTH_HOLD_PART, scaleHolder, type PartSpec, type RealCase, type RootXform, type SynthCase } from './worldGeomHeldCases.js';
 
 // ------------------------------------------------------------------ held copies (was tests/verify-world-geom-held-item.ts)
@@ -76,6 +76,34 @@ export function measureSynthetic(c: SynthCase): HeldMeasure {
   item.position.set(c.hold.origin.x, c.hold.origin.z, c.hold.origin.y);
   item.quaternion.set(-c.hold.orientation.x, -c.hold.orientation.z, -c.hold.orientation.y, c.hold.orientation.w);
   attachHeldChild(root, root.getObjectByName(`part_${SYNTH_HOLD_PART}`)!, item, 1, 7001);
+  return measure({ root, holdPart: SYNTH_HOLD_PART, item, itemParts: ITEM_PARTS });
+}
+
+/**
+ * C1b-3d-3: one case's three matrices AFTER a ScaleHook ramp wrote `value` to the held copy node: PhysicsScriptPlayer 'scale' runs `node.scale.setScalar(value)` on the copy node, which
+ * hangs under the holder's part (attachHeldChild + cancelHolderScale). Used by tools/c1b3d3-ramp-golden-gen.ts, run at the commit that still had the node ramp (998e8f07).
+ */
+export function measureRamp(rx: RootXform, partScale: AcFrameVec3 | null, hold: HeldHoldFrame, value: number): HeldMeasure {
+  const root = new THREE.Group();
+  applyRoot(root, rx);
+  HOLDER_PARTS.map((p, i): PartSpec => (i === SYNTH_HOLD_PART ? { ...p, scale: partScale } : p)).forEach((p, i) => {
+    const g = new THREE.Group();
+    g.name = `part_${i}`;
+    poseNode(g, p.frame, p.scale);
+    root.add(g);
+  });
+  // the wield step: the item at its own scale 1 at the holding frame, hung on the holder's part
+  const item = new THREE.Group();
+  for (const p of ITEM_PARTS) {
+    const g = new THREE.Group();
+    g.name = `part_${p.partIndex}`;
+    poseNode(g, p.frame, p.scale);
+    item.add(g);
+  }
+  item.position.set(hold.origin.x, hold.origin.z, hold.origin.y);
+  item.quaternion.set(-hold.orientation.x, -hold.orientation.z, -hold.orientation.y, hold.orientation.w);
+  attachHeldChild(root, root.getObjectByName(`part_${SYNTH_HOLD_PART}`)!, item, 1, 7001);
+  item.scale.setScalar(value);
   return measure({ root, holdPart: SYNTH_HOLD_PART, item, itemParts: ITEM_PARTS });
 }
 

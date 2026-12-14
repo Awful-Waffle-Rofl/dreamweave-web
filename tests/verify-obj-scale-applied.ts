@@ -291,7 +291,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     return { player, script };
   }
 
-  it('a script scale ramp reaches the server object\'s record, and a later server scale rescales held copies from it', async () => {
+  it('a script scale ramp reaches the server object\'s record', async () => {
     const som = await makeSOM();
     const obj = som.createObject(create(0x80008105))!;
     const { player, script } = await scaleRampPlayer(som, null);
@@ -301,12 +301,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     expect(obj.record!.objScale).toBeCloseTo(obj.mesh!.scale.x, 12);
     player.update(0.5);
     expect(obj.record!.objScale).toBeCloseTo(3, 4);
-    // A held copy keeps its own world scale (CPhysicsObj::UpdateChild), so setObjectScale divides it by the holder's scale ratio, which is read from the record: 3 -> 6 is x2, 1.5 -> 0.75
-    // (a record left at its creation scale of 1 would make the ratio x6 and give 0.25).
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80009999; copy.scale.setScalar(1.5);
-    const part = new THREE.Group(); part.name = 'part_0'; part.add(copy); obj.mesh!.add(part);
-    som.setObjectScale(0x80008105, 6);
-    expect(copy.scale.x).toBeCloseTo(0.75, 4);
+    // (A held copy is a record on its holder, C1b-3d-3: its scale follows its own ramp, not the holder's - pinned in tests/verify-acgl2-held-scale-ramp.ts.)
   });
 
   it('a script scale ramp on the local player\'s model reaches the player\'s record (it has no server object); an unknown anchor writes nothing', async () => {

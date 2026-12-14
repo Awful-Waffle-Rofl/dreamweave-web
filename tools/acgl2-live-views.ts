@@ -8,13 +8,14 @@
  *   PARTS      (C1a-2) every object's record part slots equal the part flags on its three nodes (the mirror the part writers keep): a live slot per `part_N` child, and its hidden bit,
  *              translucency, undrawn mesh and script luminosity / diffuse agree; read before and after the walk / turn / head stages. The count of parts in a non-default state is printed
  *              (a scene with none proves only that the slots exist and are default)
- *   HELD       (C1b-1) the PARTS read also covers held copies: every `wielded_<n>` copy hanging on an object's (or the player's) part nodes has exactly one record on its holder's
- *              `held` list (guid, location), and that record's part slots equal the copy's own part flags. `--wield-wcid N --wield-name NAME` puts an item in the local player's hand
- *              first (`@ci`, then the retail auto-wield), `--spawn-wielder N` creates a creature that wields something (`@create`); after the stages the item is unwielded
- *              (its copy and record go, no mismatch) and wielded again. Printed: copies on the player and on others; the PARTS verdict requires a copy when a wield was asked for.
- *   HELDEMIT   (C1b-3d-2) with a wield or a spawned wielder: a root emitter and a part-0 emitter are started on every held copy (the copy's record is the script anchor). Each emitter's frame
- *              source is the record's (`parentKind` record), the root emitter sits at the copy record's pose (< 0.1 mm), the part emitter at the copy's `part_0` three node (the old read, < 1 mm), and
- *              the copy record's pose equals the copy node's three world position (< 1 mm) and is within 0.6 m of the holder's hand part node. Printed per copy.
+ *   HELD       (C1b-3d-3) a held item is ONLY a record on its holder's `held` list (no `wielded_<n>` node exists): the PARTS read counts the copies on the player and on others, and every copy
+ *              record must carry an item guid and a location. `--wield-wcid N --wield-name NAME` puts an item in the local player's hand first (`@ci`, then the retail auto-wield),
+ *              `--spawn-wielder N` creates a creature that wields something (`@create`). Printed: copies on the player and on others; the PARTS verdict requires a copy when a wield was asked for.
+ *   HELDEMIT   (C1b-3d-2, C1b-3d-3) with a wield or a spawned wielder: a root emitter and a part-0 emitter are started on every held copy (the copy's record is the script anchor). Each emitter's frame
+ *              source is the record's (`parentKind` record), the root emitter sits at the copy record's pose (< 0.1 mm), the part emitter at the copy record's part-0 world frame (< 1 mm), and
+ *              the copy record's pose is within 0.6 m of the holder's hand part node (the part `heldCopyOnPart` names for the copy's location). Printed per copy.
+ *   HELDGEAR   (C1b-3d-3) a remote holder's gear change: the holder's own ObjDesc is re-applied through `updateAppearance` (the rebuild a server ObjDescEvent runs) with emitters running on its copies; the
+ *              copy records are the same instances with the same epochs, the emitters are still alive on the record pose, and the copy count is unchanged. Printed per holder.
  *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
  *              gives the boom are sampled and printed, not asserted: the scenario need not stand beside a wall)
  *
@@ -75,21 +76,15 @@ const PARTS_JS = `(() => {
     }
     for (let i = 0; i < rec.partCount; i++) if (rec.partLive[i] === 1 && !seen.has(i)) bad('slot-without-node', guid, i, 1, null);
   };
-  // C1b-1: the copies on a root's parts against the root's record list: one record per copy (by item guid and location), and its slots against the copy's own part flags.
+  // C1b-3d-3: a held item is a record on its holder's list and nothing else: every copy has an item guid and a location, and none holds a copy; no `wielded_<n>` node may exist under the holder.
   const heldOf = (guid, root, rec, self) => {
-    const nodes = [];
-    for (const part of root.children) {
-      if (!/^part_\\d+$/.test(part.name)) continue;
-      for (const k of part.children) if (/^wielded_\\d+$/.test(k.name) && typeof k.userData.wieldedGuid === 'number') nodes.push(k);
+    const n = rec.held.length;
+    out.held += n; if (self) out.selfHeld += n; else out.otherHeld += n;
+    for (const r of rec.held) {
+      if (!(r.heldGuid > 0) || !(r.heldLoc >= 0)) bad('held-unfiled', guid, r.heldLoc, r.heldGuid, null);
+      if (r.held.length !== 0) bad('held-nested', guid, r.heldLoc, r.held.length, 0);
     }
-    out.held += nodes.length; if (self) out.selfHeld += nodes.length; else out.otherHeld += nodes.length;
-    if (rec.held.length !== nodes.length) bad('held-count', guid, -1, rec.held.length, nodes.length);
-    for (const n of nodes) {
-      const loc = +n.name.slice(8), g = n.userData.wieldedGuid;
-      const r = rec.held.find((x) => x.heldGuid === g && x.heldLoc === loc);
-      if (!r) { bad('held-missing', guid, loc, 0, g); continue; }
-      check(guid + ':held:' + g, n, r);
-    }
+    for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name)) bad('held-node-left', guid, -1, 0, k.name);
   };
   for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) { check(guid, o.mesh, o.record); heldOf(guid, o.mesh, o.record, false); }
   if (ac.playerModel) { check('self', ac.playerModel, som.records.self); heldOf('self', ac.playerModel, som.records.self, true); }
@@ -97,42 +92,55 @@ const PARTS_JS = `(() => {
 })()`;
 
 /**
- * Page task (C1b-3d-2, HELDEMIT): start a root emitter and a part-0 emitter on every held copy (the copy's RECORD is the script anchor), or read them. A copy's emitters follow the pose the host
- * composes from records; the read compares the emitter's frame with the copy's record, with the copy node's three world position (the old read, until the copy tree goes) and with the holder's
- * hand part node (the part the copy hangs on). Positions in metres. \`stop\` ends the probe's emitters.
+ * Page task (C1b-3d-2, HELDEMIT; C1b-3d-3, records only): start a root emitter and a part-0 emitter on every held copy (the copy's RECORD is the script anchor), or read them. A copy's emitters
+ * follow the pose the host composes from records; the read compares the emitter's frame with the copy's record, with the copy record's part-0 world frame, and with the holder's hand part node (the
+ * part \`heldCopyOnPart\` names for the copy's location). Positions in metres. \`stop\` ends the probe's emitters. \`gear\` re-applies each holder's own ObjDesc through updateAppearance (the rebuild
+ * a server ObjDescEvent runs) and reports whether the copy records survived (same instance and epoch) with their emitters alive.
  */
-const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop'): string => `(() => {
+const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager, player = ac && ac.physicsScriptPlayer;
   if (!som || !player) return null;
   const V = () => new (ac.playerModel.position.constructor)();
   const out = [];
-  const one = (label, root, rec) => {
+  const live = (r) => [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
+  const one = (label, root, rec, obj) => {
+    const before = rec.held.map((r) => ({ r, epoch: r.epoch }));
+    if ('${mode}' === 'gear') {
+      if (!obj) return;
+      for (const r of rec.held) for (const pi of [0xFFFFFFFF, 0]) player.play({ id: 0x33000001, steps: [{ startTime: 0, hook: { hookType: 13, direction: 0, emitterInfoId: 0x320002cd, partIndex: pi, offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 0 } }] }, r);
+      const n0 = rec.held.length;
+      som.updateAppearance({ guid: obj.guid, basePalette: obj.basePalette, subPalettes: obj.subPalettes, textureChanges: obj.textureChanges, animPartChanges: obj.animPartChanges, instanceSequence: obj.instanceSequence || 0, visualDescSequence: ((obj.lastVisualDescSeq | 0) + 1) & 0xffff });
+      const same = before.length === rec.held.length && before.every((b, i) => rec.held[i] === b.r && b.r.epoch === b.epoch);
+      const alive = before.every((b) => { const ss = live(b.r); return ss.length === 2 && ss.every((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; return s.frameSource.getFrame(p, q); }); });
+      out.push({ holder: label, copies: n0, after: rec.held.length, same, alive, meshKept: !!obj.mesh });
+      for (const b of before) player.stopForAnchor(b.r);
+      return;
+    }
     for (const r of rec.held) {
-      let node = null;
-      for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name) && k.userData.wieldedGuid === r.heldGuid) node = k;
-      if (!node) continue;
       if ('${mode}' === 'start') {
         for (const pi of [0xFFFFFFFF, 0]) player.play({ id: 0x33000001, steps: [{ startTime: 0, hook: { hookType: 13, direction: 0, emitterInfoId: 0x320002cd, partIndex: pi, offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 0 } }] }, r);
         continue;
       }
       if ('${mode}' === 'stop') { player.stopForAnchor(r); continue; }
-      const systems = [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
-      const copyW = node.getWorldPosition(V()), hand = node.parent.getWorldPosition(V());
+      const systems = live(r);
       const d = (a, b) => Math.hypot(a.x - b[0], a.y - b[1], a.z - b[2]);
       const frames = systems.map((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; const ok = s.frameSource.getFrame(p, q); return { kind: s.parentKind, ok, p }; });
+      let hand = null;
+      for (let i = 0; i < 64 && !hand; i++) { const c = som.heldCopyOnPart(rec, i); if (c && c.heldLoc === r.heldLoc) { const n = root.getObjectByName('part_' + i); if (n) hand = n.getWorldPosition(V()); } }
+      const p0 = { x: 0, y: 0, z: 0 }, q0 = { x: 0, y: 0, z: 0, w: 1 };
+      const part0 = r.partWorldFrameInto(0, p0, q0);
       out.push({
         holder: label, item: r.heldGuid, loc: r.heldLoc, recPos: [r.pos[0], r.pos[1], r.pos[2]], stamp: r.partFrameStamp, want: r.wantPartFrames, emitters: frames.length,
         kinds: frames.map((f) => f.kind), alive: frames.every((f) => f.ok),
-        // the first emitter started is the root emitter (copy root = the record's pos), the second the part-0 emitter (the copy's part_0 node, the old read)
+        // the first emitter started is the root emitter (copy root = the record's pos), the second the part-0 emitter (the copy record's part-0 world frame)
         emitterToRecord: frames.length > 0 ? d(frames[0].p, [r.pos[0], r.pos[1], r.pos[2]]) : -1,
-        partEmitterToPartNode: frames.length > 1 && node.getObjectByName('part_0') ? d(frames[1].p, (() => { const w = node.getObjectByName('part_0').getWorldPosition(V()); return [w.x, w.y, w.z]; })()) : -1,
-        recordToCopyNode: d(copyW, [r.pos[0], r.pos[1], r.pos[2]]),
-        recordToHandPart: d(hand, [r.pos[0], r.pos[1], r.pos[2]]),
+        partEmitterToPartFrame: frames.length > 1 && part0 ? d(frames[1].p, [p0.x, p0.y, p0.z]) : -1,
+        recordToHandPart: hand ? d(hand, [r.pos[0], r.pos[1], r.pos[2]]) : 99,
       });
     }
   };
-  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) one('obj:' + guid, o.mesh, o.record);
-  if (ac.playerModel) one('self', ac.playerModel, som.records.self);
+  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) one('obj:' + guid, o.mesh, o.record, o);
+  if ('${mode}' !== 'gear' && ac.playerModel) one('self', ac.playerModel, som.records.self, null);
   return out;
 })()`;
 
@@ -214,16 +222,24 @@ export async function main(argv: string[]): Promise<number> {
       if (spawnWielder !== '') { await chatLine(`@create ${spawnWielder}`); await page.waitForTimeout(6000); }
       const p0 = await partsRead();
 
-      // HELDEMIT (C1b-3d-2): emitters on the held copies ride the pose composed from records.
-      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartNode: number; recordToCopyNode: number; recordToHandPart: number }
+      // HELDEMIT (C1b-3d-2, C1b-3d-3): emitters on the held copies ride the pose composed from records.
+      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartFrame: number; recordToHandPart: number }
       await page.evaluate(HELDEMIT_JS('start'));
       await page.waitForTimeout(1500);
       await shot('held-emitters');
       const emit = (await page.evaluate(HELDEMIT_JS('read')) as HeldEmit[] | null) ?? [];
       await page.evaluate(HELDEMIT_JS('stop'));
       verdicts.HELDEMIT = {
-        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartNode >= 0 && e.partEmitterToPartNode < 1e-3 && e.recordToCopyNode < 1e-3 && e.recordToHandPart < 0.6)),
-        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToPartNodeThree=${e.partEmitterToPartNode.toExponential(1)}m recordToCopyNodeThree=${e.recordToCopyNode.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
+        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartFrame >= 0 && e.partEmitterToPartFrame < 1e-3 && e.recordToHandPart < 0.6)),
+        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToPartFrame=${e.partEmitterToPartFrame.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
+      };
+      // HELDGEAR (C1b-3d-3): a remote holder's gear changes (its ObjDesc is re-applied through the rebuild a server ObjDescEvent runs) while emitters run on its copies.
+      interface HeldGear { holder: string; copies: number; after: number; same: boolean; alive: boolean; meshKept: boolean }
+      const gear = (await page.evaluate(HELDEMIT_JS('gear')) as HeldGear[] | null) ?? [];
+      const gearHolders = gear.filter((g) => g.copies > 0);
+      verdicts.HELDGEAR = {
+        ok: spawnWielder === '' || (gearHolders.length > 0 && gearHolders.every((g) => g.same && g.alive && g.after === g.copies && g.meshKept)),
+        note: `holders=${gearHolders.length} ${gearHolders.map((g) => `${g.holder}: copies ${g.copies}->${g.after} sameRecords=${g.same} emittersAlive=${g.alive} meshKept=${g.meshKept}`).join('; ')}`,
       };
 
       // CREATURES: two reads 4 s apart, with a frame captured at each.
