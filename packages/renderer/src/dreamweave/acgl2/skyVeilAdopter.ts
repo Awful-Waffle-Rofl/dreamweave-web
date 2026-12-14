@@ -39,6 +39,8 @@ export class SkyVeilAdopter {
   /** Debug: data copies and frames taken, cumulative. */
   copies = 0;
   taken = 0;
+  /** The record's row-major `rot` transposed into the column-major order `SkyVeil.setState` (and GL's uniformMatrix3fv, transpose = false) takes. Reused: a frame allocates nothing. */
+  private readonly rotColumnMajor = new Float64Array(9);
 
   constructor(private readonly record: SkyVeilRecord = sharedRecord) {}
 
@@ -61,7 +63,14 @@ export class SkyVeilAdopter {
       this.mirroredVersion = r.dataVersion; this.copies++;
     }
     if (target.domeGfx.length === 0) for (let i = 0; i < REPLACED_GFX_IDS.length; i++) target.domeGfx.push(REPLACED_GFX_IDS[i]);
-    target.setState(r.rot, r.opacity, r.pixelRatio, r.maxPointSize);
+    const m = r.rot, c = this.rotColumnMajor;
+    // The record holds the REF-to-world matrix row-major; three's `Matrix3.set(...)` took it row-major and uploaded `.elements`, which is column-major, so the shader saw the matrix.
+    // Handing the row-major array through unchanged made the shader see its TRANSPOSE (the inverse rotation): the glow cube and the stars sat off from where
+    // fdf0e334 drew them (C4-vl-n; measured in review at about 1.8 degrees at time of day 0.9533, 8.5 at 0.25, 12.0 at 0.5 and 9.7 at 0.7). A symmetric matrix hides it, which is why the earlier pin missed it.
+    c[0] = m[0]; c[1] = m[3]; c[2] = m[6];
+    c[3] = m[1]; c[4] = m[4]; c[5] = m[7];
+    c[6] = m[2]; c[7] = m[5]; c[8] = m[8];
+    target.setState(c, r.opacity, r.pixelRatio, r.maxPointSize);
     target.active = true;
     this.taken++;
     return 'taken';
