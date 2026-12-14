@@ -589,12 +589,12 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     w.indoor = ctx;
     const own = new Map<number, ClipRect>();
     const src = w.sources();
-    src.indoorClip = (c) => floodIndoorClips(ctx, c, own);          // the host's source: the flood renderIndoorView makes, now
+    src.indoorClip = () => floodIndoorClips(ctx, cam, own);          // the host's source: the flood renderIndoorView makes, now
 
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
-    hub.update(src, cam, 1);
+    hub.update(src, CAMERA, 1);
     const want = floodIndoorView(0x101, graph, cam, new Map());
     expect(want.size).toBe(3);                                       // the flood reaches all three cells from here
     expect(fake.last.mode).toBe(CELL_MODE_INDOOR_VIEW);
@@ -607,12 +607,12 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     cam.lookAt(-50, 1, 0);
     cam.updateMatrixWorld();
     cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
-    hub.update(src, cam, 2);
+    hub.update(src, CAMERA, 2);
     expect(fake.last.rects.map((r) => r[0])).toEqual([full(BLOCK_A, 0x101)]);
     expect(hub.lastFrame.rects.indexOf(full(BLOCK_A, 0x103))).toBe(-1);
     // Unplugged source (the old wiring: nothing on the context): no rects at all - the check above would fail.
     src.indoorClip = () => null;
-    hub.update(src, cam, 3);
+    hub.update(src, CAMERA, 3);
     expect(fake.last.rects).toEqual([]);
     expect(fake.last.pool).toEqual([0x101, 0x102, 0x103].map((i) => full(BLOCK_A, i)));
     expect(fake.last.drawn).toEqual(threeVisible(w));
@@ -620,7 +620,7 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     expect(floodIndoorClips({ portalGraph: undefined, viewerCell: 0x101 }, cam, own)).toBeNull();
     // A frame with no indoor view drops the rects and the pool; the landscape flag follows the host.
     w.indoor = null; w.landscape = false;
-    hub.update(w.sources(), cam, 4);
+    hub.update(w.sources(), CAMERA, 4);
     expect([fake.last.mode, fake.last.landscape, fake.last.rects, fake.last.pool]).toEqual([CELL_MODE_OUTDOORS, false, [], []]);
   });
 
@@ -801,7 +801,7 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
         for (const g of w.groups.values()) g.visible = true;
         rule.beginFrame();
         rule.apply(cam);
-        hub.update(w.sources(), cam, ++frameNo);
+        hub.update(w.sources(), CAMERA, ++frameNo);
         const want = threeVisible(w);
         if (JSON.stringify(fake.last.drawn) !== JSON.stringify(want)) bad.push(`${id.toString(16)} yaw ${yaw}: feed ${fake.last.drawn.length} cells vs three ${want.length}`);
         if (!fake.last.drawn.includes(id)) bad.push(`${id.toString(16)} yaw ${yaw}: camera cell not drawn`);
