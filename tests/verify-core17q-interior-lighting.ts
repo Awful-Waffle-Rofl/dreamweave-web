@@ -39,18 +39,8 @@ import {
   VIEWER_LIGHT_DEFAULT_GAME_BRIGHTNESS,
   VIEWER_LIGHT_BASE_GAMMA_MULTIPLIER,
 } from '../packages/renderer/src/effects/ViewerLight.js';
-import {
-  applyRetailLighting,
-  patchLambertFragment,
-  patchLambertVertex,
-  retailLightRange,
-  rawByteColor,
-  retailLightingCacheKey,
-  RETAIL_LIGHT_RANGE_ADJUST,
-  RETAIL_AMBIENT_BOOST,
-  LANDSCAPE_DEFINE,
-  GLSL_POINT_GUARD, GLSL_SUN_GUARD,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, patchLambertFragment, patchLambertVertex, rawByteColor, LANDSCAPE_DEFINE, GLSL_POINT_GUARD, GLSL_SUN_GUARD } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightRange, retailLightingCacheKey, RETAIL_LIGHT_RANGE_ADJUST, RETAIL_AMBIENT_BOOST } from '@ac/world-geom/lightingMath.js';
 import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';

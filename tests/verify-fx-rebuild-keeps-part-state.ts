@@ -24,7 +24,8 @@ import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/s
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { transplantPartChildren } from '../packages/renderer/src/models/PartTransplant.js';
-import { setCellLighting, cellObjectBaseOf, retailLightingKindOf } from '../packages/renderer/src/models/RetailLighting.js';
+import { setCellLighting, cellObjectBaseOf } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { setObjectTranslucency, setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 

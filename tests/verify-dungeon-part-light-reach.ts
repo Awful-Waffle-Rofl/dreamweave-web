@@ -15,11 +15,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
-import {
-  patchLambertVertex, applyRetailLighting, cellObjectVariantOf, cellObjectBaseOf, setCellLighting,
-  retailLightReachesPart, retailLightRange, partSphereOf, retailLightingKindOf,
-  CELLOBJECT_DEFINE, PART_SPHERE_UNIFORM, DRAWING_SPHERE_KEY, RETAIL_F_EPSILON, RETAIL_LIGHT_RANGE_ADJUST,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { patchLambertVertex, applyRetailLighting, cellObjectVariantOf, cellObjectBaseOf, setCellLighting, partSphereOf, CELLOBJECT_DEFINE, PART_SPHERE_UNIFORM, DRAWING_SPHERE_KEY } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightReachesPart, retailLightRange, retailLightingKindOf, RETAIL_F_EPSILON, RETAIL_LIGHT_RANGE_ADJUST } from '@ac/world-geom/lightingMath.js';
 import { openDat } from './_harness/dat.js';
 
 const PORTAL = 'dat/client_portal.dat';

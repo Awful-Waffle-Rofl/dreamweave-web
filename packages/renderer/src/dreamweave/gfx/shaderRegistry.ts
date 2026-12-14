@@ -56,10 +56,8 @@
  */
 import type * as THREE from 'three';
 import { NO_EFFECTS, type GfxEffects } from './contract.js';
-import {
-  GLSL_BACK_LIGHT, LIGHT_VARYING, LIGHT_VARYING_BACK, RETAIL_LIGHT_LINE,
-  type RetailLightingKind, type RetailShaderExtension,
-} from '../../models/RetailLighting.js';
+import { GLSL_BACK_LIGHT, LIGHT_VARYING, LIGHT_VARYING_BACK, RETAIL_LIGHT_LINE, type RetailShaderExtension } from '../../models/RetailLighting.js';
+import { type RetailLightingKind } from '@ac/world-geom/lightingMath.js';
 import type { GfxFrameContext } from './GfxPipeline.js';
 import { GFX_ID_PATTERN, SCAFFOLD_DEFAULTS } from './uniforms.js';
 

@@ -37,7 +37,8 @@ import { LandblockLoadScheduler, blockLoadScore, type LoadViewer } from '../pack
 import { LandblockObjectStreamer, MAX_PREFETCH_BLOCK_FETCHES, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { INVALID_DID } from '@ac/world-geom/degrade.js';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
 import { DatClosure, type ClosureStore } from '../packages/renderer/src/dat/streaming/DatClosure.js';

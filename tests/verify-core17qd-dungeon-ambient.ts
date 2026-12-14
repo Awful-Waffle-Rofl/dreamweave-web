@@ -29,13 +29,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import {
-  DUNGEON_LIGHT_MINIMUM,
-  DUNGEON_AMBIENT_COLOR,
-  LSCAPE_LIGHT_MINIMUM,
-  currentObjectAmbientScale,
-  retailObjectAmbientScale,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { DUNGEON_LIGHT_MINIMUM, DUNGEON_AMBIENT_COLOR, LSCAPE_LIGHT_MINIMUM, currentObjectAmbientScale, retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 
 // The real Dereth "Sunny" keyframes (tools/dump-region-lighting.ts, portal.dat

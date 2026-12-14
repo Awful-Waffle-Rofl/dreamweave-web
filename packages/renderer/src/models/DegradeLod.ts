@@ -10,18 +10,10 @@ import { inheritPartState } from './PartMaterialState.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
   DegradeMode, INVALID_DID, LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ,
-  STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, landCellCenterInto, landCellViewerDistanceInto, selectDegradeLevel,
+  STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, landCellViewerDistanceInto, selectDegradeLevel,
   type DegradeChain as WorldGeomDegradeChain, type DegradeLevelDerived, type DegradePrefs,
 } from '@ac/world-geom/degrade.js';
 import { billboardRotationInto, isBillboardMode } from '@ac/world-geom/billboard.js';
-
-// The level selection, deg_mul derived values and cell-distance maths are three-free and live in @ac/world-geom
-// (shared with the acgl2 renderer); these names stay importable from here. The Vector3 cell helpers below wrap them.
-export {
-  DegradeMode, INVALID_DID, LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ,
-  STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, selectDegradeLevel,
-};
-export type { DegradeLevelDerived, DegradePrefs };
 
 /**
  * CORE.17.h.g.c.c — retail's per-part LOD ("degrade") system.
@@ -54,24 +46,6 @@ export type { DegradeLevelDerived, DegradePrefs };
  * anchors, including the Render::CalcDegLevel @ 0054caf0 controller and the
  * min/ideal/max framerate constants recovered from acclient.exe.
  */
-
-const _cell = new THREE.Vector3();
-
-/** The centre of the land cell containing three.js world (x, z) → out.x / out.z; out.y = 0. */
-export function landCellCenter(x: number, z: number, out: THREE.Vector3 = new THREE.Vector3()): THREE.Vector3 {
-  return landCellCenterInto(x, z, out);
-}
-
-/**
- * CLandCell::GetViewerDistance for the cell containing `pos`: the 2-D
- * (horizontal) distance from the viewer to that cell's centre; returns it
- * and leaves the centre (at the viewer's height, i.e. the pitch-free
- * heading source) in `outCenter`.
- */
-export function landCellViewerDistance(pos: THREE.Vector3, viewer: THREE.Vector3, outCenter: THREE.Vector3 = _cell): number {
-  return landCellViewerDistanceInto(pos, viewer, outCenter);
-}
-
 
 /**
  * Render::CalcDegLevel @ 0054caf0 — the "Adaptive Degrade" controller.
@@ -203,8 +177,6 @@ export interface DegradeDatSource {
 }
 
 /** Whether the level's degrade_mode re-orients the part toward the viewer (shared copy: @ac/world-geom billboard.ts). */
-export { isBillboardMode };
-
 const _d = new THREE.Vector3();
 const _bout = { x: 0, y: 0, z: 0, w: 1 };
 
@@ -383,7 +355,7 @@ class ObjectDistance {
   object = -1;
 
   cellDistance(viewer: THREE.Vector3): number {
-    if (this.cell < 0) this.cell = landCellViewerDistance(this.position, viewer, _cc);
+    if (this.cell < 0) this.cell = landCellViewerDistanceInto(this.position, viewer, _cc);
     return this.cell;
   }
 
@@ -873,7 +845,7 @@ export class DegradeLod {
     _op.set(e[12], e[13], e[14]);
     let from: DistanceSource;
     let metric: number;
-    const cell = g.landCell ? landCellViewerDistance(_op, viewerPos, _cc) : -1;
+    const cell = g.landCell ? landCellViewerDistanceInto(_op, viewerPos, _cc) : -1;
     if (g.landCell && cell > MAX_CELL_2D_DEGRADE_DISTANCE) { from = 'cell'; metric = cell; }
     else {
       from = usesObjectDistance(_op, viewerPos, this.objectDistance2dSq) ? 'object' : 'part';
@@ -1079,7 +1051,7 @@ export class DegradeLod {
     if (!holder) return;
     const mode = entry.chain.degrades[entry.level].degradeMode;
     entry.part.matrixWorld.decompose(_wp, _wq, _ws);
-    if (from === 'cell') { this.objectPosition(entry, _op); landCellViewerDistance(_op, viewerPos, _d); }
+    if (from === 'cell') { this.objectPosition(entry, _op); landCellViewerDistanceInto(_op, viewerPos, _d); }
     else if (from === 'object') this.objectPosition(entry, _d);
     else _d.copy(entry.chain.sortCenter).applyMatrix4(entry.part.matrixWorld);
     billboardRotation(mode, _wq, _d, viewerPos, _bq);

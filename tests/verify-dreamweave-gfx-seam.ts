@@ -19,9 +19,8 @@ import {
 import { DW_LIGHT_CEILING_HDR, SCAFFOLD_DEFAULTS, STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { createGfxWorldEnv, NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import {
-  applyRetailLighting, RETAIL_LIGHT_LINE, setRetailShaderExtension, type RetailLightingKind,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, RETAIL_LIGHT_LINE, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { type RetailLightingKind } from '@ac/world-geom/lightingMath.js';
 import { BASE_TABLE } from '../tools/lib/gfx-ab-expect/base.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';

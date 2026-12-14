@@ -24,16 +24,10 @@ import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import {
   AC1999_LANDSCAPE_DETAIL, CLASSIC_LANDSCAPE_DETAIL, CLASSIC_WORLD_RULES, EOR_WORLD_RULES, landscapeDetailTexturesOption,
 } from '../packages/renderer/src/era/EraWorldRules.js';
-import {
-  DetailTexturing, detailTexturing, regionDetailSurfaces, retailLandscapeDetail, landscapeDetailFade,
-  landscapeDetailUv, patchLandscapeDetailFragment, patchLandscapeDetailVertex, RETAIL_OUTGOING_LINE,
-  LAND_DETAIL_MAP_UNIFORM, LAND_DETAIL_ON_UNIFORM, LAND_DETAIL_SCALE_UNIFORM, LAND_DETAIL_ORIGIN_UNIFORM,
-  LAND_DETAIL_FADE_UNIFORM, LAND_DETAIL_UV_VARYING, LAND_DETAIL_ALPHA_VARYING, LAND_DETAIL_CACHE_KEY,
-  DETAIL_MAP_UNIFORM, DETAIL_CACHE_KEY, landscapeDetailSeeThrough, LANDSCAPE_DETAIL_MAX_MEAN_ALPHA,
-} from '../packages/renderer/src/models/DetailTexturing.js';
-import {
-  applyRetailLighting, patchLambertFragment, patchLambertVertex, retailLightingCacheKey,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { DetailTexturing, detailTexturing, retailLandscapeDetail, landscapeDetailFade, landscapeDetailUv, patchLandscapeDetailFragment, patchLandscapeDetailVertex, RETAIL_OUTGOING_LINE, LAND_DETAIL_MAP_UNIFORM, LAND_DETAIL_ON_UNIFORM, LAND_DETAIL_SCALE_UNIFORM, LAND_DETAIL_ORIGIN_UNIFORM, LAND_DETAIL_FADE_UNIFORM, LAND_DETAIL_UV_VARYING, LAND_DETAIL_ALPHA_VARYING, LAND_DETAIL_CACHE_KEY, DETAIL_MAP_UNIFORM, DETAIL_CACHE_KEY, landscapeDetailSeeThrough, LANDSCAPE_DETAIL_MAX_MEAN_ALPHA } from '../packages/renderer/src/models/DetailTexturing.js';
+import { regionDetailSurfaces } from '@ac/world-geom/detailSurfaces.js';
+import { applyRetailLighting, patchLambertFragment, patchLambertVertex } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingCacheKey } from '@ac/world-geom/lightingMath.js';
 import { patchSamplerBias, SAMPLER_BIAS_CACHE_KEY, MIP_BIAS_UNIFORM } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { DatDatabase, DatReader } from '../packages/dat-parser/src/index.js';

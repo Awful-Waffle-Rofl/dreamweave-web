@@ -20,7 +20,7 @@ import {
   SkyboxRenderer, ENVIRON_OVERRIDE_TRANSITION_STEP, type EnvironOverride,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { SceneManager, RETAIL_ZFAR, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
-import { currentObjectAmbientScale, LSCAPE_LIGHT_MINIMUM } from '../packages/renderer/src/models/RetailLighting.js';
+import { currentObjectAmbientScale, LSCAPE_LIGHT_MINIMUM } from '@ac/world-geom/lightingMath.js';
 import { ENVIRON_FOG, EnvironChangeType } from '../packages/shared/src/index.js';
 import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, retailLightingKindOf } from './RetailLighting.js';
+import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf } from './RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 /**
  * REND.shared-cached-material-disposed-faded — who owns a material.

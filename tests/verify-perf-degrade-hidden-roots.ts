@@ -11,7 +11,8 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
-import { DegradeLod, DegradeMode, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeMode } from '@ac/world-geom/degrade.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 const GFX = 0x01000001;

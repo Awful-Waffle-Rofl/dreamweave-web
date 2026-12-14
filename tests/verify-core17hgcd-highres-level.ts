@@ -19,10 +19,8 @@
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import {
-  HIFI_DAT_ID, VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL, retainedSurfaceTextureLevels,
-  TextureSamplerPrefs, textureSamplerPrefs, type RgbaImage,
-} from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { HIFI_DAT_ID, VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL, retainedSurfaceTextureLevels, TextureSamplerPrefs, textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { type RgbaImage } from '@ac/world-geom/TextureDecoder.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { DetailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { DatDatabase, DatReader } from '../packages/dat-parser/src/index.js';
