@@ -293,6 +293,8 @@ export class DatLightBudget {
    * A light hung straight off the root has no owner and keeps its own position.
    */
   rankFromHolder = false;
+  /** Whether the dungeon's drawn set holds an env cell (its full id); null = every cell counts. The dungeon cell groups stay visible, so a light under an undrawn cell is judged here instead of by `visible`. */
+  cellDrawn: ((cellId: number) => boolean) | null = null;
 
   constructor(private readonly root: THREE.Object3D, options: DatLightBudgetOptions = {}) {
     this.deviceMaxLights = options.deviceMaxLights ?? Infinity;
@@ -422,7 +424,7 @@ export class DatLightBudget {
       // never enters retail's lists: CObjCell::add_dynamic_lights /
       // add_static_to_global_lights walk only the visible ENV cells.
       if (((this.fixedLightCount || mustBeAttached) ? !attachedAndVisible(e.light, this.root) : !ancestorsVisible(e.light))
-        || inLandCell(e.light)) {
+        || inLandCell(e.light) || inUndrawnCell(e.light, this.cellDrawn)) {
         e.light.visible = false;
         return;
       }
@@ -609,6 +611,16 @@ export function inLandCell(o: THREE.Object3D): boolean {
     const v = p.userData?.[CELL_LIGHTING_KEY];
     if (v === false) return true;
     if (v === true) return false;
+  }
+  return false;
+}
+
+/** True when an env-cell group above `o` (userData.envCellId) is one `drawn` says is not drawn; false when `drawn` is null. */
+export function inUndrawnCell(o: THREE.Object3D, drawn: ((cellId: number) => boolean) | null): boolean {
+  if (!drawn) return false;
+  for (let p = o.parent; p; p = p.parent) {
+    const id = p.userData?.envCellId;
+    if (typeof id === 'number') return !drawn(id);
   }
   return false;
 }
