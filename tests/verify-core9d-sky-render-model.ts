@@ -22,7 +22,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { skyGradient } from '@ac/world-geom/records/skyGradient.js';
+import { createSkyGradientRecord, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 /** Replace-table row (SkyObjectReplace). */
@@ -53,7 +53,7 @@ function skyObject(over: Partial<Record<string, number>> = {}) {
  * tr=-1, lum 11 night / 100 day, rot=270) + star dome (idx 1, tr 0
  * night / 100 day, lum=0). Night at t=0, day at t=0.5.
  */
-function makeSunnySky(): SkyboxRenderer {
+function makeSunnySky(gradient?: SkyGradientRecord): SkyboxRenderer {
   const desc = {
     tickSize: 30, lightTickSize: 30,
     dayGroups: [{
@@ -68,7 +68,7 @@ function makeSunnySky(): SkyboxRenderer {
       ],
     }],
   } as never;
-  const sky = new SkyboxRenderer(desc, { dayLength: 10 } as never);
+  const sky = new SkyboxRenderer(desc, { dayLength: 10 } as never, gradient);
   sky.initSkyObjects(stubModelRenderer());
   return sky;
 }
@@ -204,25 +204,30 @@ describe('CORE.9.d — star dome overlay (previously never rendered)', () => {
 
 describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws the gradient from)', () => {
   it('centres the sphere exactly on the camera (unlike the sky set, which is offset) and carries the light tick\'s two colours, linear', () => {
-    const sky = makeSunnySky();
+    const day = createSkyGradientRecord();
+    const sky = makeSunnySky(day);
     const cam = new THREE.Vector3(1000, 50, 2000);
     sky.updateSkyObjectPositions(cam);
-    expect([skyGradient.x, skyGradient.y, skyGradient.z]).toEqual([1000, 50, 2000]);
+    expect([day.x, day.y, day.z]).toEqual([1000, 50, 2000]);
     sky.updateTimeOfDay(0.5);
-    expect(Array.from(skyGradient.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
-    expect(Array.from(skyGradient.bottom)).toEqual([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]);
-    const noonTop = Array.from(skyGradient.top);
-    sky.updateTimeOfDay(0.0);
-    expect(Array.from(skyGradient.top)).not.toEqual(noonTop); // the colours follow the time of day
-    expect(Array.from(skyGradient.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
+    expect(Array.from(day.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
+    expect(Array.from(day.bottom)).toEqual([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]);
+    // a second sky at another time of day, with its own record: the colours follow the clock and each sky writes only its own record
+    const night = createSkyGradientRecord();
+    const nightSky = makeSunnySky(night);
+    nightSky.updateTimeOfDay(0.0);
+    expect(Array.from(night.top)).toEqual([nightSky.skyColor.r, nightSky.skyColor.g, nightSky.skyColor.b]);
+    expect(Array.from(night.top)).not.toEqual(Array.from(day.top));
+    expect(Array.from(night.bottom)).not.toEqual(Array.from(day.bottom));
   });
 
   it('is off in a sealed interior and on again after', () => {
-    const sky = makeSunnySky();
+    const rec = createSkyGradientRecord();
+    const sky = makeSunnySky(rec);
     sky.setSealedInterior(true);
-    expect(skyGradient.on).toBe(false);
+    expect(rec.on).toBe(false);
     sky.setSealedInterior(false);
-    expect(skyGradient.on).toBe(true);
+    expect(rec.on).toBe(true);
   });
 });
 
