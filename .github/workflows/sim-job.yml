@@ -62,13 +62,14 @@ jobs:
           SIM_PULL: ${{ inputs.pull }}
         run: |
           cat > "$RUNNER_TEMP/sim-validate.mjs" <<'SIM_VALIDATE_EOF'
-          import { appendFileSync } from 'node:fs';
+          import { writeFileSync } from 'node:fs';
+          import { posix } from 'node:path';
           const bad = [];
           const e = process.env;
           if (!/^[0-9a-f]{40}$/.test(e.SIM_SHA ?? '')) bad.push('sha');
           if (!/^[0-9]{14}-[0-9a-f]{6}$/.test(e.SIM_JOB_ID ?? '')) bad.push('job_id');
           const parse = (name, v) => { try { return JSON.parse(v); } catch { bad.push(`${name}: not JSON`); return undefined; } };
-          const relOk = (p) => typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.startsWith('\\') && !/^[A-Za-z]:/.test(p) && !p.split(/[\\/]/).includes('..') && !p.includes('\0');
+          const relOk = (p) => typeof p === 'string' && p !== '' && p !== '.' && !p.startsWith('/') && !p.startsWith('\\') && !/^[A-Za-z]:/.test(p) && !p.split(/[\\/]/).includes('..') && !p.includes('\0');
           const argv = parse('argv', e.SIM_ARGV);
           if (argv !== undefined && !(Array.isArray(argv) && argv.length > 0 && argv.every((a) => typeof a === 'string') && argv[0] !== '')) bad.push('argv: need non-empty string array');
           const env = parse('env', e.SIM_ENV);
@@ -82,9 +83,13 @@ jobs:
           if ((e.SIM_CWD ?? '') !== '' && !relOk(e.SIM_CWD)) bad.push('cwd');
           const pull = parse('pull', e.SIM_PULL);
           if (pull !== undefined) {
-            if (!Array.isArray(pull) || !pull.every(relOk)) bad.push('pull: need relative paths without ..');
+            const underOut = (p) => { const n = posix.normalize(p.replace(/\\/g, '/')).replace(/\/+$/, ''); return n === '.' || n === 'sim-out' || n.startsWith('sim-out/'); };
+            if (!Array.isArray(pull) || !pull.every((p) => relOk(p) && !underOut(p))) bad.push('pull: need relative paths, not ., not under sim-out, no ..');
           }
-          if (!/^[0-9]+$/.test(e.SIM_DEADLINE_MS ?? '') || !Number.isSafeInteger(Number(e.SIM_DEADLINE_MS))) bad.push('deadline_ms');
+          const dl = Number(e.SIM_DEADLINE_MS);
+          if (!/^[0-9]+$/.test(e.SIM_DEADLINE_MS ?? '') || !Number.isSafeInteger(dl)) bad.push('deadline_ms');
+          else if (dl < Date.now() - 60000 || dl > Date.now() + 80 * 60000) bad.push('deadline_ms: outside [now-60s, now+80min]');
+          if (!bad.length) writeFileSync(`${e.RUNNER_TEMP}/validated.json`, JSON.stringify({ pull, cwd: e.SIM_CWD ?? '' }));
           if (bad.length) { console.error('::error title=sim-job input validation::' + bad.join('; ')); process.exit(2); }
           SIM_VALIDATE_EOF
           node "$RUNNER_TEMP/sim-validate.mjs"
@@ -109,7 +114,7 @@ jobs:
       # The pin is read from the checked-out sha's own ci.yml so it always matches that tree.
       - name: Clone ACE reference (pinned)
         run: |
-          ACE_REF="$(grep -m1 -oE 'ACE_REF: *[0-9a-f]{40}' .github/workflows/ci.yml | grep -oE '[0-9a-f]{40}' || true)"
+          ACE_REF="$(grep -m1 -oE '^[[:space:]]*ACE_REF:[[:space:]]*[0-9a-f]{40}([[:space:]]|$)' .github/workflows/ci.yml | grep -oE '[0-9a-f]{40}' || true)"
           if [ -z "$ACE_REF" ]; then
             echo "::error title=sim-job::ACE_REF not found in .github/workflows/ci.yml"
             exit 1
@@ -120,7 +125,21 @@ jobs:
           git -C reference/ACE fetch -q --depth=1 origin "$ACE_REF"
           git -C reference/ACE checkout -q FETCH_HEAD
 
-      - uses: ./.github/actions/setup-deps
+      # Not ./.github/actions/setup-deps: that action saves caches (setup-node `cache: npm` and actions/cache's post
+      # step) after the arbitrary command has run. Same node version and node_modules key, restore only.
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: '20'
+
+      - uses: actions/cache/restore@v4
+        id: nm
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci
 
       # Restore only (never save): jobs here must not write caches other workflows then read.
       - uses: actions/cache/restore@v4
@@ -141,6 +160,7 @@ jobs:
           SIM_DEADLINE_MS: ${{ inputs.deadline_ms }}
         run: |
           cat > "$RUNNER_TEMP/sim-launch.mjs" <<'SIM_LAUNCH_EOF'
+          import { constants } from 'node:os';
           import { spawn } from 'node:child_process';
           import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
           import { join, resolve } from 'node:path';
@@ -166,46 +186,62 @@ jobs:
             });
           };
           const child = spawn(argv[0], argv.slice(1), {
-            cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+            cwd, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, ...extra, CI: 'true' },
           });
           for (const s of [child.stdout, child.stderr]) {
             s.on('data', (d) => { log.write(d); process.stdout.write(d); });
           }
           let killTimer;
+          let graceTimer;
+          // Signal the whole process group (the child is a group leader) so grandchildren die too.
+          const killGroup = (sig) => {
+            try { process.kill(-child.pid, sig); } catch { /* group already gone */ }
+            try { child.kill(sig); } catch { /* child already gone */ }
+          };
           const arm = setTimeout(() => {
             timedOut = true;
-            child.kill('SIGTERM');
-            killTimer = setTimeout(() => child.kill('SIGKILL'), 30000);
-          }, Math.max(0, deadline - Date.now()));
+            killGroup('SIGTERM');
+            killTimer = setTimeout(() => { killGroup('SIGKILL'); }, 30000);
+          }, Math.min(2 ** 31 - 1, Math.max(0, deadline - Date.now())));
+          const done = (code, signal) => {
+            clearTimeout(arm); clearTimeout(killTimer); clearTimeout(graceTimer);
+            if (code === null) {
+              const n = constants.signals[signal];
+              finish({ exit_code: n === undefined ? null : 128 + n, signal });
+            } else finish({ exit_code: code });
+          };
           child.on('error', (e) => {
-            clearTimeout(arm); clearTimeout(killTimer);
+            clearTimeout(arm); clearTimeout(killTimer); clearTimeout(graceTimer);
             log.write(`spawn error: ${e.message}\n`);
             finish({ exit_code: 127, spawn_error: e.message });
           });
-          child.on('close', (code, signal) => {
-            clearTimeout(arm); clearTimeout(killTimer);
-            finish(code === null ? { exit_code: null, signal } : { exit_code: code });
-          });
+          // 'close' waits for the pipes; a leaked pipe holder (grandchild) can stall it, so 'exit' + a grace also finishes.
+          child.on('exit', (code, signal) => { graceTimer = setTimeout(() => done(code, signal), 5000); });
+          child.on('close', (code, signal) => done(code, signal));
           SIM_LAUNCH_EOF
           node "$RUNNER_TEMP/sim-launch.mjs"
 
+      # Pull paths are relative to the workspace root (not to `cwd`). The validated list comes from the validate step.
       - name: Collect pull paths
         if: always()
-        env:
-          SIM_PULL: ${{ inputs.pull }}
         run: |
           mkdir -p sim-out/pull
+          if [ ! -f "$RUNNER_TEMP/validated.json" ]; then
+            echo "no validated.json (validation failed); nothing to pull"
+            exit 0
+          fi
           node -e '
             const fs = require("fs"), path = require("path");
-            let list = [];
-            try { list = JSON.parse(process.env.SIM_PULL || "[]"); } catch {}
+            const list = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/validated.json", "utf8")).pull;
             for (const p of list) {
-              if (typeof p !== "string" || p === "" || path.isAbsolute(p) || p.split(/[\\/]/).includes("..")) continue;
-              if (!fs.existsSync(p)) continue;
-              const dest = path.join("sim-out", "pull", p);
-              fs.mkdirSync(path.dirname(dest), { recursive: true });
-              fs.cpSync(p, dest, { recursive: true });
+              try {
+                if (!fs.existsSync(p)) { console.log("pull: missing " + p); continue; }
+                if (fs.lstatSync(p).isSymbolicLink()) { console.log("pull: skipping symlink " + p); continue; }
+                const dest = path.join("sim-out", "pull", p);
+                fs.mkdirSync(path.dirname(dest), { recursive: true });
+                fs.cpSync(p, dest, { recursive: true, verbatimSymlinks: true });
+              } catch (e) { console.log("pull: failed " + p + ": " + e.message); }
             }
           '
 
