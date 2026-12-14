@@ -20,7 +20,7 @@ export interface BuildPage {
 }
 
 export interface PerfRunOptions extends PerfVerdictOptions {
-  reps: number; chunk: number; warm: number; liveTime: boolean; rounds: 1 | 2;
+  reps: number; chunk: number; warm: number; liveTime: boolean; rounds: number;
   /** Wall-clock ceiling in ms, checked between chunks. */
   budgetMs: number;
   now?: () => number;
@@ -70,7 +70,7 @@ export async function runPerf(
     if (stopped) break;
   }
   // A stopped run keeps only reps that have both builds; the verdict is then judged on what is paired (and is not judged at all under minReps).
-  const verdict = perfVerdict(records, { ...o, perRound: o.rounds === 2 ? plan[0].reps.length : undefined });
+  const verdict = perfVerdict(records, { ...o, perRound: o.rounds >= 2 ? plan[0].reps.length : undefined });
   if (stopped) verdict.reasons.push(stopped), verdict.judged = false, verdict.pass = false;
   return { records, verdict, rounds: plan.map((p) => ({ round: p.round, host: p.host, reps: p.reps.length })), stopped };
 }

@@ -92,6 +92,14 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       expect(interior.exitCode).toBe(EXIT_PASS); expect(interior.cellCulled).toBe(1);
     }
   });
+  it('the interior threshold is env cell 0x100: 0x100 is interior (excused), 0xff is not (MISSING), and so are 0x0 and 0x21', () => {
+    for (const [cell, excused] of [[0x100, true], [0x101, true], [0xff, false], [0x21, false], [0x0, false]] as Array<[number, boolean]>) {
+      const r = judgeCensus(capture([OWN(), obj(), obj({ drawn: false, why: 'cell-not-held', cell })]));
+      expect(r.exitCode, `cell 0x${cell.toString(16)}`).toBe(excused ? EXIT_PASS : EXIT_MISSING);
+    }
+    expect(judgeObject(obj({ drawn: false, why: 'cell-unknown', cell: 0x100 }), 'in-frustum').status).toBe('expected');
+    expect(judgeObject(obj({ drawn: false, why: 'cell-unknown', cell: 0xff }), 'in-frustum').status).toBe('MISSING');
+  });
   it('a scene where EVERY in-frustum object is declined cell-unknown is never a pass (exit 4 for exterior objects, exit 3 for interior ones that left nothing drawn)', () => {
     const ext = judgeCensus(capture([OWN(), obj({ drawn: false, why: 'cell-unknown' }), obj({ drawn: false, why: 'cell-unknown', x: 2 })], { feed: { tracked: 2, held: 2, drawn: 0, faults: 0, declined: { 'cell-unknown': 2 } } }));
     expect(ext.exitCode).not.toBe(EXIT_PASS);
@@ -177,7 +185,7 @@ describe('the page task', () => {
     const js = objectCensusJs({ itemTypeCreature: 16, descFlagPlayer: 8 }, 30);
     expect(js.includes('`')).toBe(false);
     expect(() => new Script(js)).not.toThrow();
-    expect(js).toContain('serverObjectManager'); expect(js).toContain('matrixWorldInverse');
+    expect(js).toContain('serverObjectManager'); expect(js).toContain('matrixWorldInverse'); expect(js).toContain('o.objCellId'); // the cell comes from the host record first
     expect(js).not.toContain('renderBufferDirect'); // no three draw hook: the reference is the host's records
   });
 });

@@ -4,13 +4,14 @@
  * a "not worse than parent within a tolerance" rule instead of "strictly faster"); drivers: tools/lib/acgl2-verify-run.ts; docs/acgl2-verify.md has the method and the limits.
  *
  *   sim submit --class batch --no-page --account simb01 --account simb02 --mem 5 --budget 60m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 \
- *     -- bash tools/acgl2-verify-ab.sh --parent origin/acgl2 -- --mode perf --scenario eastham-square --label verify-eastham
+ *     -- bash tools/acgl2-verify-ab.sh --parent "$(cat ab-parent.sha)" -- --mode perf --scenario eastham-square --label verify-eastham
  *
  * The wrapper (tools/acgl2-verify-ab.sh) serves the PARENT tree and this (candidate) tree with two Vite servers and sets AC_BASE_PARENT / AC_BASE_CANDIDATE; everything after its `--` is this tool's:
  *   --mode perf|pixels|both   (default perf; pixels is a GALLERY, not a verdict)
  *   --scenario <name>         the perf scene (default eastham-square); --scenarios a,b the pixel scenes (default: the perf scene)
  *   --reps 96 --chunk 100 --warm 20   perf: reps are paired chunks (rounded up to a whole number per round); every chunk is `chunk` frames after `warm` unmeasured ones
- *   --rounds 2|1              2 (default) swaps which page hosts which build after the first half, so the page difference cancels; 1 keeps them
+ *   --rounds 2                2 (default) swaps which page hosts which build after the first half, so the page offset cancels IF it is the same in both logins; 4, 6 ... (even) log in afresh each round and swap each
+ *                             round, and widen the bound with the between-round variance of the offset; 1 keeps the pages (no crossover)
  *   --tolerance-ms 0.3        per column; --tolerance-cpu-ms / --tolerance-total-ms / --tolerance-gpu-ms override one
  *   --time frozen|live        frozen (default): the clock, Math.random and camera held inside each chunk. live: the page clock runs (animation steps; the page is spent afterwards)
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
@@ -33,7 +34,7 @@ import { runPerf, runPixels, type Build, type BuildPage } from './lib/acgl2-veri
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
-  mode: 'perf' | 'pixels' | 'both'; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
+  mode: 'perf' | 'pixels' | 'both'; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: number; time: 'frozen' | 'live';
   toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; maxDiffPx: number; budgetMin: number; label: string; runsDir: string;
 }
 
@@ -46,7 +47,7 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const time = get('time', 'frozen');
   if (time !== 'frozen' && time !== 'live') throw new Error('--time is frozen or live');
   const rounds = num('rounds', 2, 1);
-  if (rounds !== 1 && rounds !== 2) throw new Error('--rounds is 1 or 2');
+  if (!Number.isInteger(rounds) || (rounds !== 1 && (rounds % 2 !== 0 || rounds > 12))) throw new Error('--rounds is 1 or an even number up to 12 (a fresh login per round, the builds swap pages each round)');
   const scenario = get('scenario', 'eastham-square');
   const tol = num('tolerance-ms', DEFAULT_TOLERANCE_MS, 0);
   const toleranceMs: Partial<Record<Column, number>> = { cpu: tol, total: tol, gpu: tol };

@@ -28,7 +28,7 @@ export interface CensusObject {
   live: boolean;
   /** The offscreen-objects decision holds the root suppressed. */
   offscreen: boolean;
-  /** Low 16 bits of the root's env cell (0x100 and above = an interior cell); absent = unknown. */
+  /** Low 16 bits of the object's env cell (0x100 and above = an interior cell): the host record's own `objCellId`, else the root's `userData.objCellId`; absent = unknown. */
   cell?: number;
   own: boolean;
 }
@@ -78,7 +78,7 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
       out.objects.push({ guid, wcid: num(o.weenieClassId), name: String(o.name || ''), setupId: num(o.setupId), kind, wielderId: o.wielderId || 0, physicsState: typeof o.physicsState === 'number' ? o.physicsState : 0,
         x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasMesh: !!root, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
         live: !(o.lostCell === true || o.outOfWorld === true), offscreen: root ? suppressedBy(root) : false,
-        cell: root && root.userData && typeof root.userData.objCellId === 'number' ? (root.userData.objCellId & 0xffff) : undefined, own: own.has(guid) });
+        cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (root && root.userData && typeof root.userData.objCellId === 'number' && root.userData.objCellId !== 0 ? (root.userData.objCellId & 0xffff) : undefined), own: own.has(guid) });
     }
     const pm = ac.playerModel;
     if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0 }; }
