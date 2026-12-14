@@ -111,8 +111,13 @@ export interface OwnLookHost<Look extends { visualDescSequence: number }> {
  * The own ObjDescEvent path in order (BUG.own-objdescevent-dropped): the sequence gate (the retail timestamp rule), the residency gate, and at the release the wanted look and the
  * hand-over - only if the player still wears the same Setup (a relog drops it; a re-sent own CreateObject keeps the Setup, so main.ts cancels the gate there).
  */
-export function createOwnLookApplier<Look extends { visualDescSequence: number }>(host: OwnLookHost<Look>, gate: PlayerLookGate): (look: Look) => void {
-  return (look) => {
+export type OwnLookApplier<Look> = ((look: Look) => void) & {
+  /** A fresh own model (the own CreateObject, a session end): the sequence baseline is -1 again and a look held for the OLD model is dropped, even when the Setup is the same. */
+  reset(): void;
+};
+
+export function createOwnLookApplier<Look extends { visualDescSequence: number }>(host: OwnLookHost<Look>, gate: PlayerLookGate): OwnLookApplier<Look> {
+  const apply = (look: Look): void => {
     const setupId = host.setupId();
     if (setupId === null || setupId === 0) return;
     const last = host.lastSequence();
@@ -126,4 +131,10 @@ export function createOwnLookApplier<Look extends { visualDescSequence: number }
       host.show(look, setupId, !sync);
     });
   };
+  return Object.assign(apply, {
+    reset(): void {
+      host.setLastSequence(-1);
+      gate.cancel();
+    },
+  });
 }

@@ -360,7 +360,7 @@ export function pickParts(ray: PickRay, parts: ArrayLike<PickPart>): PickHit | n
 }
 
 /**
- * PickOcclusion.selfHitUnderRay's decision: the player's own model, hit at `selfDistance`, is the find unless an object was
+ * PickOcclusion.ownFindUnderRay's decision (selfHitUnderRay before C1b-3e-2): the player's own model, hit at `selfDistance`, is the find unless an object was
  * hit nearer (`targetDistance`; undefined = none, the player wins). The model is drawn only in third person: the caller
  * passes no parts for an invisible one.
  */

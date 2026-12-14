@@ -1,5 +1,6 @@
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { Acgl2PickRay } from './objectFeed.js';
+import type { OwnPickHit } from '../../world/PickOcclusion.js';
 
 /**
  * The mouse find over server objects (M5, A5.3; P5: acgl2 alone).
@@ -10,8 +11,9 @@ import type { Acgl2PickRay } from './objectFeed.js';
  * nothing in the world frame (the hook is installed with the switch and stays installed), so an object acgl2 did not draw is absent: there is no second answer to merge.
  * Then retail's UI-hidden rule (`RecvNotice_SmartBoxObjectFound @ 004e5ad0`): a nearest object that is UI-hidden is NOTHING found, it never falls through to what is behind it.
  *
- * The local player (A4.7b) is in the feed but is no ServerObject: when it is acgl2's nearest hit, this returns null (nothing is looked up for its guid) and `findUnderRay`
- * tests the player's model on three's own path (`selfHitUnderRay`, the parts are visible during a pick), against the distance this returns when something nearer was found.
+ * The local player (A4.7b) is in the feed but is no ServerObject: when it (or an item in its hand) is acgl2's nearest hit, the find returns null for it (nothing is looked
+ * up for its guid) and the answer goes to `own` when the caller gave one (C1b-3e-2); `findUnderRay` then applies the retail own-body rule (`ownFindUnderRay`). `own` is cleared
+ * by every call, and stays empty when the nearest hit is a server object (that object is the find, or the UI-hidden rule makes it nothing).
  */
 
 /** What the find needs of acgl2's object feed. */
@@ -46,7 +48,9 @@ export function acgl2FindUnderRay(
   objects: Acgl2PickObjects,
   raycaster: PickRaycaster,
   drewFrame: boolean,
+  own?: OwnPickHit,
 ): { obj: ServerObject; distance: number } | null {
+  if (own !== undefined) own.guid = 0;
   if (feed === null || !feed.attached || !drewFrame) return null;
   // The raycaster's own vectors by reference (a double copied into a reused object's field can box a heap number per store), and near / far stored only
   // when they change (in practice never: the host's raycaster keeps three's defaults).
@@ -55,6 +59,7 @@ export function acgl2FindUnderRay(
   if (scratchRay.far !== raycaster.far) scratchRay.far = raycaster.far;
   const a = feed.pick(scratchRay);
   const obj = a === null ? undefined : objects.getAllObjects().get(a.guid);
+  if (a !== null && obj === undefined && own !== undefined) { own.guid = a.guid; own.distance = a.distance; } // the player, or an item in its hand: no ServerObject (C1b-3e-2)
   if (a === null || obj === undefined || obj.uiHidden) return null;
   acglHit.obj = obj; acglHit.distance = a.distance;
   return acglHit;

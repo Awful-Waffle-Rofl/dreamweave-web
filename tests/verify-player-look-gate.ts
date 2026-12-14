@@ -217,13 +217,14 @@ describe('createOwnLookApplier: the own ObjDescEvent path in main.ts order', () 
     expect(h.log).toEqual([]);
   });
 
-  it('a re-sent own CreateObject with the SAME Setup: main.ts cancels the gate, so the look held for the old model never lands over the new one', async () => {
+  it('a re-sent own CreateObject with the SAME Setup: the applier reset() drops it, so the look held for the old model never lands over the new one', async () => {
     const h = harness();
     h.apply({ visualDescSequence: 5, name: 'a' });
     expect(h.gate.holding).toBe(true);
-    // the own CreateObject path: same Setup, a fresh sequence baseline, and gate.cancel() beside it
-    h.state.last = -1;
-    h.gate.cancel();
+    // the own CreateObject path (main.ts calls exactly this): same Setup, a fresh sequence baseline, and the held look dropped
+    h.apply.reset();
+    expect(h.state.last).toBe(-1);
+    expect(h.gate.holding).toBe(false);
     await h.f.landed();
     expect(h.log).toEqual([]);
     expect(h.state.wanted).toBeNull();
@@ -233,7 +234,7 @@ describe('createOwnLookApplier: the own ObjDescEvent path in main.ts order', () 
     expect(h.log).toEqual(['wanted:a2', 'show:a2:2000001:now']);
   });
 
-  it('without the cancel the SAME-Setup re-send would let the held look show (the discriminating control for the cancel above)', async () => {
+  it('without reset() the SAME-Setup re-send would let the held look show (the discriminating control for the reset above)', async () => {
     const h = harness();
     h.apply({ visualDescSequence: 5, name: 'a' });
     h.state.last = -1; // the re-send resets the baseline, the Setup is unchanged, and nothing cancels
