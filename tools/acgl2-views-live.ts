@@ -31,7 +31,7 @@ const inkOf = (page: Page, selector: string): Promise<number[]> => page.evaluate
 const views = (page: Page): Promise<unknown> => page.evaluate(`(() => { const v = window.__ac && window.__ac.acgl2CreatureViews; return v ? 'present' : 'absent'; })()`);
 
 async function world(): Promise<void> {
-  const s = await enterWorld({ url: withParams(gameUrl({ cb: 'c10-views' }), [['acgl2', '1']]), settleMs: 6000 });
+  const s = await enterWorld({ url: withParams(gameUrl({ cb: 'c10-views' }), [['acgl2', '1']]), settleMs: 6000, ...sessionArgs(), gpu: true });
   const page = s.page;
   results.views = await views(page);
   await page.waitForTimeout(3000);
@@ -70,7 +70,7 @@ async function world(): Promise<void> {
 }
 
 async function chargen(): Promise<void> {
-  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), viewport: { width: 1280, height: 800 } });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), gpu: true, viewport: { width: 1280, height: 800 } });
   await page.goto(withParams(gameUrl({ autoenter: false, cb: 'c10-chargen' }), [['acgl2', '1']]), { waitUntil: 'domcontentloaded' });
   await waitForCharSelect(page, { timeoutMs: 240_000, pollMs: 1000, reloadEveryMs: 0 });
   await page.waitForTimeout(2000);

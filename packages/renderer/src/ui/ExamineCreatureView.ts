@@ -1,11 +1,11 @@
 /**
- * The examine portrait drawn by acgl2 (A4.8c.4): the examined object's figure on the host's `creatureViews` seam (dreamweave/acgl2/creatureViews.ts), instead of
- * the offscreen three.js draw of the clone `GameUI.renderExaminePreview` always made. The clone stays, on the CPU only: its bounding box frames the camera
- * (`examineCameraPosition`, retail's `BasicCreatureExamineUI::Init @ 004ab9c0`) until acgl2 can give the box itself.
+ * The examine portrait drawn by acgl2 (A4.8c.4): the examined object's figure on the host's `creatureViews` seam (dreamweave/acgl2/creatureViews.ts) (no other
+ * draw exists). The host's clone of the examined mesh stays, on the CPU only: its bounding box frames the camera (`examineCameraPosition`, retail's
+ * `BasicCreatureExamineUI::Init @ 004ab9c0`) until acgl2 can give the box itself (C1b, which owns the model build, retires the clone).
  *
  * Contract (shared with the paperdoll, chargen and barber wirings): a view comes from `views.open('examine')`, reopened by
  * `if (view === null || view.closed) view = views.open('examine')`; a null view, a missing figure, a refused figure or a false from `draw` all end as
- * `false` here, and the caller then runs its existing three.js draw unchanged. There is no other fallback.
+ * `false` here, and the caller then leaves the canvas empty (`blankViewCanvas`). There is no fallback.
  *
  * One view, created lazily, closed with the panel (`close`). The part frames handed to the view are a snapshot COPY, kept in buffers this object reuses.
  */

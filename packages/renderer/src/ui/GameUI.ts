@@ -9254,8 +9254,8 @@ export class GameUI {
    * gmCGAppearancePage's camera (m_vectCurPosition, AC axes, looking along
    * +y — direction (0, 0, 0)) at CreatureMode's π/4 vertical FOV, the model
    * turned to m_fCurHeading (180 = facing the camera). CORE.18.f — placed
-   * through the world's (x, z, y) mapping and drawn by a mirrored camera
-   * (CreatureViewCamera.ts), so the figure's right hand is on screen-left.
+   * through the world's (x, z, y) mapping and drawn by
+   * acgl2's creature view, so the figure's right hand is on screen-left.
    */
   private renderChargenPreview(rebuild: boolean): void {
     const canvas = this.screenContainer.querySelector('.chargen-preview-canvas') as HTMLCanvasElement | null;
