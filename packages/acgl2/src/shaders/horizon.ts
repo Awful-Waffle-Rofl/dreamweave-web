@@ -1,12 +1,12 @@
 /**
  * `horizon` program (M6): the DreamWeave Enhanced horizon ring, a low-poly vertex-coloured terrain ring beyond the drawn landscape that the host
- * builds (three-side `dreamweave/gfx/horizon`) and hands over. It is NOT a retail feature; this program reproduces what three's MeshLambertMaterial
- * result of the ring is, in acgl2's gamma-space colour model:
+ * builds (the gfx `horizon` feature, `dreamweave/gfx/horizon`, written to the horizon record) and the host hands over. It is NOT a retail feature; this program reproduces what the pre-acgl2 three MeshLambertMaterial
+ * result of the ring was, in acgl2's gamma-space colour model:
  *
  *  - Lighting: RetailLighting's `landscape` kind, per vertex: `clamp01(ambient + sunColor * max(0, N.L))` (the same sum the `land` program takes, ambient scale 1).
  *    No point lights (the ring is beyond the drawn grid), no emissive, none of the Enhanced look steps (hemisphere tint, HDR ceiling, light set): acgl2's terrain
  *    does not take them either.
- *  - Albedo: the vertex colour is a LINEAR mean texture colour, clamped to 0..1 per fragment (three's `RING_COLOR_CLAMP`: sliver triangles overshoot), then
+ *  - Albedo: the vertex colour is a LINEAR mean texture colour, clamped to 0..1 per fragment (the old three ring's colour clamp: sliver triangles overshoot), then
  *    sRGB-encoded, which is what RetailLighting's fragment patch does with `diffuseColor` (`sRGBTransferOETF`), and multiplied by the light in gamma space.
  *  - Fog: three's RetailFog on this material: LINEAR in the eye-to-fragment RANGE (`length(mvPosition.xyz)`, `RANGE_LINE`), per fragment, from the Frame's
  *    fog near and far, mixed in gamma space toward the HAZE colour (`dreamweave/gfx/haze/shader.ts`): `mix(fog, probe cube along the view ray flattened to
