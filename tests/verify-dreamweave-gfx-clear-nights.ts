@@ -259,7 +259,7 @@ describe('clear nights: what the hook reads is wired', () => {
 
   it('the env hands the hook SkyboxRenderer\'s absolute day and weather switch', () => {
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false, currentAbsoluteDay: 3734, isWeatherEnabled: false },
+      skybox: { lights: null, isSealedInterior: false, currentAbsoluteDay: 3734, isWeatherEnabled: false },
       setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
     });
     expect(env.absoluteDay()).toBe(3734);

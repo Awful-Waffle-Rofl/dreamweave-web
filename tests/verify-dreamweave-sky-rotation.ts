@@ -129,7 +129,7 @@ describe('GfxWorldEnv sky members', () => {
   });
   it('createGfxWorldEnv forwards the skybox group and time of day', () => {
     const group = new THREE.Group();
-    const skybox = { directionalLight: null, isSealedInterior: false, skyObjectsGroup: group as THREE.Object3D | null, currentTimeOfDay: 0.25 };
+    const skybox = { lights: null, isSealedInterior: false, skyObjectsGroup: group as THREE.Object3D | null, currentTimeOfDay: 0.25 };
     const env = createGfxWorldEnv({
       skybox, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
     });

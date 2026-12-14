@@ -41,7 +41,7 @@ import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
 import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
-import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
+import { objectFloodCell } from '../dreamweave/perf/dungeonCellFlood.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
@@ -55,7 +55,7 @@ import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInterior
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
-import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLightTint } from '../effects/ObjectLights.js';
+import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, objectLightCarrierOf, type ObjectLightTint } from '../effects/ObjectLights.js';
 import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from './HiddenDraw.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
@@ -2960,6 +2960,31 @@ export class ServerObjectManager {
   }
 
   /**
+   * C2-ob (the three-era `?unreachedobjects` rule, perf/indoor-unreached-hide): in a dungeon, an object standing in an env cell the portal flood from the CAMERA's cell does not
+   * reach is not drawn, though the PVS-only dungeon draw keeps it (the rooms behind a wall; retail PView::DrawCells draws only the reached cells' contents). Called once per frame
+   * after the camera is final and after updateInteriorVisibility, with `DungeonCellFlood.consumerCells` (the cells the cell groups draw: the flood, the player's cell and the cells
+   * whose statics spill into those; null = the flood has no answer, nothing is judged) and the player's cell (`playerCellForFlood`; its own cell is never judged).
+   *
+   * The verdict is the object's record (`drawn` false) and `_culledByCell`, as the PVS rule's: `root.visible` is NOT written (the next updateInteriorVisibility recomputes both, so it
+   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder), a root already hidden, and a root holding a light
+   * (a LightingOn object's carrier: its light stays in the pool, and a light is not behind a wall for the cells it reaches). Not kept: the measurement-budget holds, which only
+   * spread work over frames.
+   */
+  applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void {
+    if (drawnCells === null) return;
+    for (const obj of this.objects.values()) {
+      const mesh = obj.mesh;
+      const rec = obj.record;
+      if (!mesh || rec === undefined || obj._culledByCell === true || !mesh.visible || mesh.parent !== this.scene) continue;
+      const cell = objectFloodCell(((mesh.userData.objCellId as number | undefined) ?? 0) & 0xffff, playerCell) & 0xffff;
+      if (cell < 0x100 || drawnCells.has(cell)) continue;
+      if (objectLightCarrierOf(mesh) !== undefined) continue;
+      obj._culledByCell = true;
+      rec.drawn = false;
+    }
+  }
+
+  /**
    * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws, the object's own, or
    * the local player's (the player has no ServerObject). An anchor that is neither (a held copy, a static, a loose anchor) is not drawn from a record of this store: nothing to write.
    */
@@ -3048,8 +3073,8 @@ export class ServerObjectManager {
     let closestDist = Infinity;
     const prefilter = pickPrefilterEnabled();
     for (const obj of this.objects.values()) {
-      // An object suppressed outside the frustum (dreamweave/perf/offscreenObjects.ts) cannot be under a screen ray, and its parts' world matrices are stale.
-      if (!obj.mesh || !obj.mesh.visible || isOffscreenSuppressed(obj.mesh)) continue;
+      // An object the dungeon flood culls (applyFloodCull) is behind a wall: not under a screen ray, as an object the PVS culls (its root is not visible).
+      if (!obj.mesh || !obj.mesh.visible || obj._culledByCell === true) continue;
       if (skip !== undefined && skip(obj.guid)) continue;
       // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
       if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;

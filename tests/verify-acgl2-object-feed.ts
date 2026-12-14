@@ -1309,7 +1309,6 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const withLayer = opts.withLayer ?? true;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
-  const sun = new THREE.DirectionalLight(); scene.add(sun);
   const a = plain(0x80000001, 0x02000001, ItemType.Creature, 10), b = plain(0x80000002, 0x02000002, ItemType.Misc, 20);
   scene.add(a.mesh, b.mesh);
   const layer = new FakeLayer();
@@ -1339,7 +1338,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const install = installAcgl2({
     host, search: opts.search ?? '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     objects: { feed },
     load: () => Promise.resolve((init) => { factoryInits.push(init); return inst; }), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),

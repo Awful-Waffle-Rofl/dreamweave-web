@@ -26,14 +26,14 @@ async function main() {
   const LEFTFLOOR: [number, number, number, number] = [300, 600, 600, 700];
   const step = async (label: string, js: string) => { await page.evaluate(js); await page.waitForTimeout(8000); const m = { feet: await mean(page, FEET), leftFloor: await mean(page, LEFTFLOOR) }; console.log(label, JSON.stringify(m)); return m; };
   await step('asis', '0');
-  await step('skyAmbientHidden_viewer2.25', '(() => { window.__ac.skybox.ambient.visible = false; })()');
-  await step('skyAmbientHidden_viewer0', '(() => { window.__ac.viewerLight.intensity = 0; })()');
+  await step('skyAmbientHidden_viewer2.25', '(() => { window.__ac.skyLights.ambientIntensity = 0; })()');
+  await step('skyAmbientHidden_viewer0', '(() => { window.__ac.skyLights.viewer[6] = 0; })()');
   await page.screenshot({ path: OUT + '/probe11-noambient-noviewer.png' });
   await step('skyAmbientHidden_viewer0_datLightsOff', '(() => { window.__ac.sceneManager.scene.traverse((o) => { if (o.isPointLight && o.userData.datLight) o.visible = false; }); window.__ac.datLightBudget.update = () => {}; })()');
   await page.screenshot({ path: OUT + '/probe11-nolights.png' });
   await step('emissiveRedOnFloorCell', '(() => { window.__ac.sceneManager.scene.traverse((o) => { if (o.isMesh && o.userData.cellGeometry && o.parent && o.parent.name === "envcell_86020115" && o.parent.parent && o.parent.parent.name === "dungeon_stream_8602") { o.material.emissive.setHex(0xff0000); } }); })()');
   await page.screenshot({ path: OUT + '/probe11-emissive.png' });
-  await page.evaluate(() => { const ac = (window as any).__ac; ac.skybox.ambient.visible = true; ac.viewerLight.intensity = 2.25; (window as any).acDebug?.freezeTimeOfDay?.(null); });
+  await page.evaluate(() => { const ac = (window as any).__ac; ac.skyLights.ambientIntensity = 0.5; ac.skyLights.viewer[6] = 2.25; (window as any).acDebug?.freezeTimeOfDay?.(null); });
   await browser.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

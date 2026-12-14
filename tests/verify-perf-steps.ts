@@ -176,8 +176,8 @@ describe('planTransition', () => {
   });
   it('handleLeaks ignores the handles that change on their own; handleResetJs builds the setter call from the baseline, or null for an unknown handle', () => {
     expect(handleLeaks({ a: '1', 'serverObjectManager.remoteTransitionWorld': 'on' }, { a: '1', 'serverObjectManager.remoteTransitionWorld': 'off' })).toEqual([]);
-    expect(handleLeaks({ 'acDebug.unreachedObjects': 'null' }, { 'acDebug.unreachedObjects': 'false' })).toEqual(['acDebug.unreachedObjects: null -> false']);
-    expect(handleResetJs('acDebug.unreachedObjects', 'null')).toContain('d.setUnreachedObjects(null)');
+    expect(handleLeaks({ 'acDebug.animLod': 'null' }, { 'acDebug.animLod': 'false' })).toEqual(['acDebug.animLod: null -> false']);
+    expect(handleResetJs('acDebug.animLod', 'null')).toContain('d.setAnimLod(null)');
     expect(handleLeaks({ 'acDebug.unreachedEmitters': 'null' }, { 'acDebug.unreachedEmitters': 'false' })).toEqual(['acDebug.unreachedEmitters: null -> false']);
     expect(handleResetJs('acDebug.unreachedEmitters', 'null')).toContain('d.setUnreachedEmitters(null)');
     expect(handleResetJs('renderer.render', 'proto')).toBeNull();
@@ -212,7 +212,7 @@ function fakeHost(log: string[], o: FakeOpts = {}): StepHost & { sessions: numbe
     async openSession(spec: { url: string; viewport: { width: number; height: number }; scenario: PerfScenario }): Promise<StepSession> {
       host.sessions++;
       log.push(`open ${spec.scenario.name} ${spec.viewport.width}x${spec.viewport.height}`);
-      const page: PerfPage = { evaluate: async (js: string) => { evals.push(js); if (/setUnreachedObjects\(null\)/.test(js)) resetSeen = true; return null; }, waitForTimeout: async () => undefined };
+      const page: PerfPage = { evaluate: async (js: string) => { evals.push(js); if (/setAnimLod\(null\)/.test(js)) resetSeen = true; return null; }, waitForTimeout: async () => undefined };
       return { page, setViewport: async (v) => { log.push(`viewport ${v.width}x${v.height}`); }, close: async () => { log.push('close'); } };
     },
     closeOwnPages: async () => { log.push('closeOwnPages'); },
@@ -224,7 +224,7 @@ function fakeHost(log: string[], o: FakeOpts = {}): StepHost & { sessions: numbe
       return { held, checks: held ? [] : [{ pin: 'heading', want: 1, got: 2, ok: false }], state: {} as never };
     },
     async readHandles(): Promise<Record<string, string>> {
-      const list = o.handles ?? [{ 'acDebug.unreachedObjects': 'null' }];
+      const list = o.handles ?? [{ 'acDebug.animLod': 'null' }];
       const h = list[Math.min(handleCalls++, list.length - 1)]!;
       return resetSeen && o.afterReset ? o.afterReset : h;
     },
@@ -345,13 +345,13 @@ describe('runSteps: isolation between steps', () => {
   });
 
   it('a switch a step left set is put back and verified by reading the handles again; the page is not reopened', async () => {
-    const r = await run([{ scenario: hub }, { scenario: hub }], { handles: [{ 'acDebug.unreachedObjects': 'null' }, { 'acDebug.unreachedObjects': 'false' }], afterReset: { 'acDebug.unreachedObjects': 'null' } });
+    const r = await run([{ scenario: hub }, { scenario: hub }], { handles: [{ 'acDebug.animLod': 'null' }, { 'acDebug.animLod': 'false' }], afterReset: { 'acDebug.animLod': 'null' } });
     const iso = r.summary.steps[1]!.isolation;
-    expect(iso.handleLeaks).toEqual(['acDebug.unreachedObjects: null -> false']);
+    expect(iso.handleLeaks).toEqual(['acDebug.animLod: null -> false']);
     expect(iso.handleReset).toMatch(/^put back \(1 switch\)/);
     expect(iso.reopened).toBe(false);
     expect(r.host.sessions).toBe(1);
-    expect(r.host.evals.some((e) => e.includes('setUnreachedObjects(null)'))).toBe(true);
+    expect(r.host.evals.some((e) => e.includes('setAnimLod(null)'))).toBe(true);
   });
 
   it('a switch that cannot be put back reopens the page: the step then starts from a login, with its own prep', async () => {
@@ -603,13 +603,13 @@ describe('the untrusted-heading retry', () => {
   });
 
   // The pixel twin: the same retry in its sample loop.
-  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, offscreenOn: false, lodOn: false, offscreenFailed: false, walks: 0, suppressed: 0, lodSkipped: 0, lodEvaluated: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
+  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, lodOn: false, walks: 0, lodSkipped: 0, lodEvaluated: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
   const sample = (inj: number): SampleResult => {
     const arms: SampleResult['arms'] = {};
     // which switch each arm turns on (the lib's own table: ALL and ALL2 every switch, OFF and INJ none, the others one each)
     const ON: Record<string, string[]> = {
-      ALL: ['walkOn', 'offscreenOn', 'lodOn', 'pcullOn', 'pfreezeOn'], ALL2: ['walkOn', 'offscreenOn', 'lodOn', 'pcullOn', 'pfreezeOn'],
-      WALK: ['walkOn'], OFFSCREEN: ['offscreenOn'], LOD: ['lodOn'], PCULL: ['pcullOn'], PFREEZE: ['pfreezeOn'],
+      ALL: ['walkOn', 'lodOn', 'pcullOn', 'pfreezeOn'], ALL2: ['walkOn', 'lodOn', 'pcullOn', 'pfreezeOn'],
+      WALK: ['walkOn'], LOD: ['lodOn'], PCULL: ['pcullOn'], PFREEZE: ['pfreezeOn'],
     };
     for (const a of ARMS) arms[a] = { ...arm(), ...Object.fromEntries((ON[a] ?? []).map((k) => [k, true])) };
     // the particle in-view freeze must have had an emitter out of view in at least one sample, or the run is untrusted (main's judgeRun)

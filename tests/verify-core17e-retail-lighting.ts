@@ -206,40 +206,40 @@ describe('CORE.17.e — SkyboxRenderer publishes the RegionDesc curve verbatim',
   it('midnight: sun 0.25 #dcdcdc, ambient 0.40 #c864ff, object scale 1.125', () => {
     const sky = makeSky();
     sky.updateTimeOfDay(0.0);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 6);
-    expect(sky.ambient.intensity).toBeCloseTo(0.40, 6);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.25, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.40, 6);
     // light colours are raw bytes/255 (gamma-space factors for the patch)
-    expect(sky.ambient.color.r).toBeCloseTo(200 / 255, 6);
-    expect(sky.ambient.color.g).toBeCloseTo(100 / 255, 6);
-    expect(sky.ambient.color.b).toBeCloseTo(1, 6);
-    expect(sky.directionalLight.color.r).toBeCloseTo(220 / 255, 6);
+    expect(sky.lights.ambientColor[0]).toBeCloseTo(200 / 255, 6);
+    expect(sky.lights.ambientColor[1]).toBeCloseTo(100 / 255, 6);
+    expect(sky.lights.ambientColor[2]).toBeCloseTo(1, 6);
+    expect(sky.lights.sunColor[0]).toBeCloseTo(220 / 255, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo(1.125, 6);
   });
 
   it('noon: sun 0.8 #fad797, ambient 0.35 #e6e6ff, object scale 1.457', () => {
     const sky = makeSky();
     sky.updateTimeOfDay(0.5);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.8, 6);
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 6);
-    expect(sky.ambient.color.b).toBeCloseTo(1, 6);
-    expect(sky.directionalLight.color.g).toBeCloseTo(215 / 255, 6);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.8, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 6);
+    expect(sky.lights.ambientColor[2]).toBeCloseTo(1, 6);
+    expect(sky.lights.sunColor[1]).toBeCloseTo(215 / 255, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo((0.35 + 0.16) / 0.35, 6);
   });
 
   it('the sun goes to the horizon at night (pitch 0.9°) and overhead at noon', () => {
     const sky = makeSky();
     sky.updateTimeOfDay(0.0);
-    const n = sky.directionalLight.position.clone().normalize();
+    const n = { y: sky.lights.sunDir[1] };
     expect(n.y).toBeCloseTo(Math.sin((0.9 * Math.PI) / 180), 4);
     sky.updateTimeOfDay(0.5);
-    expect(sky.directionalLight.position.clone().normalize().y).toBeCloseTo(1, 4);
+    expect(sky.lights.sunDir[1]).toBeCloseTo(1, 4);
   });
 
   it('ambient level is floored at LScape::min_ambient (0.2)', () => {
     const dim = { ...NIGHT, ambBright: 0.05 };
     const sky = makeSky([dim, { ...NOON, ambBright: 0.05 }, { ...dim, begin: 0.999 }]);
     sky.updateTimeOfDay(0.0);
-    expect(sky.ambient.intensity).toBeCloseTo(LSCAPE_LIGHT_MINIMUM, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(LSCAPE_LIGHT_MINIMUM, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo((0.2 + 0.05) / 0.2, 6);
   });
 
@@ -290,11 +290,11 @@ describe('CORE.17.e / CORE.17.q — SceneManager carries no undriven world light
     for (let i = 0; i < 60; i++) sky.update(0.8);
     sky.resetTickTimers();
     sky.update(0.01);
-    expect(sky.ambient.intensity).toBeCloseTo(0.4, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.4, 6);
     sky.setEnvironOverride(null);
     sky.resetTickTimers();
     sky.update(0.01);
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 2);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 2);
   });
 });
 

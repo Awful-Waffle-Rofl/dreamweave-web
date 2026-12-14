@@ -11,7 +11,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *
  * Nothing here moves or animates anything: the object's place is its record's (`ObjectRecord`: pos, quat, objScale; the host's server-object manager writes them),
  * the part frames are the animation player's own (`frames(guid)`: the same `getPartTransforms()` that poses three's part nodes), the env cell is the record's
- * `cellId`, and whether the object is drawn at all is the record's `drawn` as the host's cell, offscreen and hide rules left it (C1a-1: the feed reads no three
+ * `cellId`, and whether the object is drawn at all is the record's `drawn` as the host's cell, dungeon-flood (ServerObjectManager.applyFloodCull) and hide rules left it (C1a-1: the feed reads no three
  * transform, `visible` or `userData.objCellId` any more). A held item is a copy the host files on the holder record's `held` list (C1b-1; the feed reads no `wielded_*` node): acgl2 attaches
  * its own copy to the holder's holding location (the layer follows the holder from then on).
  *

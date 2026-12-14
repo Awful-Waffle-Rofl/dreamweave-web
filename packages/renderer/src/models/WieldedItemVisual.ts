@@ -346,18 +346,3 @@ export function destroyDrawnTree(root: THREE.Object3D, hooks: DrawnTreeRelease):
   root.parent?.remove(root);
   disposeObjectTree(root);
 }
-
-/**
- * Take every held copy off `root` (a clone of a holder). Retail's paperdoll
- * figure is a fresh object (gmPaperDollUI::RedressCreature @ 004a3bc0:
- * CPhysicsObj::makeObject from the player's Setup, then
- * DoObjDescChangesFromDefault with the player's visual desc). It has no
- * children, so a wielded weapon, shield or torch never shows on it, and the
- * click map (GetPaperDollItemUnderMouse @ 004a4920) has body regions only.
- * Those items are picked from their slots. Returns the copies removed.
- */
-export function stripHeldCopies(root: THREE.Object3D): THREE.Object3D[] {
-  const held = heldCopiesUnder(root);
-  for (const o of held) o.parent?.remove(o);
-  return held;
-}

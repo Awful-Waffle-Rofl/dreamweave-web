@@ -23,6 +23,7 @@ import { PatrolMarkerOverlay } from '../../packages/renderer/src/dreamweave/auto
 import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
 import { NametagOverlay, nametagTextRaster } from '../../packages/renderer/src/scene/Nametags.js';
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
+import { createSkyLightsRecord, setSunDir } from '../../packages/world-geom/src/records/skyLight.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
 const W = 240;
@@ -76,7 +77,7 @@ try {
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
 
   const scene = new THREE.Scene();
-  const sun = new THREE.DirectionalLight(0xffffff, 1); const ambient = new THREE.AmbientLight(0xffffff, 1);
+  const lights = createSkyLightsRecord(); setSunDir(lights, 0, 1, 0); lights.sunColor.set([1, 1, 1]); lights.sunIntensity = 1; lights.ambientColor.set([1, 1, 1]); lights.ambientIntensity = 1;
   const camera = new THREE.PerspectiveCamera(60, W / H, 0.1, 6000);
   mirrorCameraX(camera);
 
@@ -92,7 +93,7 @@ try {
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
-  const builder = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const builder = new FrameInputBuilder({ camera, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const navLines = new NavLinesOverlay(record);
   const tags = new NametagOverlay(record, nametagTextRaster);
   const adopter = new MarkerAdopter(record);

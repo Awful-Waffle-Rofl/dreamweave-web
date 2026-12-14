@@ -110,18 +110,17 @@ export class ShadowHost implements SunAimSource {
     let strength = 0;
     let aimW = 0;
     if (sun && ctx.effects.shadows) {
-      this.sunRaw.subVectors(sun.position, sun.target.position);
+      this.sunRaw.set(sun.sunDir[0], sun.sunDir[1], sun.sunDir[2]);
       if (this.sunRaw.lengthSq() > 0) {
-        this.sunRaw.normalize();
         // High aims the sun at the visible disc (sunAim.ts): the cascade, the strength and the world draw all use it. The aimed share fades by the disc (SH_AIM_Y_FADE), the retail share
         // by retail's band, blended by the weight.
         aimW = this.aimEnabled ? sunAimFor(ctx, this.sunRaw, this.aimDir) : 0;
         if (aimW > 0) {
-          const s = aimW * shadowStrength(this.aimDir.y, sun.intensity, SH_AIM_Y_FADE) + (1 - aimW) * shadowStrength(this.sunRaw.y, sun.intensity);
+          const s = aimW * shadowStrength(this.aimDir.y, sun.sunIntensity, SH_AIM_Y_FADE) + (1 - aimW) * shadowStrength(this.sunRaw.y, sun.sunIntensity);
           strength = s < SH_STRENGTH_FLOOR ? 0 : s;
           blendAim(this.sunRaw, this.aimDir, aimW, this.sunRaw);
         } else {
-          strength = shadowStrength(this.sunRaw.y, sun.intensity);
+          strength = shadowStrength(this.sunRaw.y, sun.sunIntensity);
         }
       }
     }

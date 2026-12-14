@@ -28,14 +28,13 @@ Note the probe ran on a different machine than the profile (which is why the wal
 | doorway rect cull (`applyDoorwayRectCull`) | 1.69 | 0.12 | no: output is read by acgl2 feeds |
 | `ServerObjectManager.updateAnimations` | 0.58 | 0.79 | no: poses acgl2 reads |
 | spell / particle update | 0.49 | 0.29 | no: acgl2 draws the particles |
-| `DatLightBudget.update` | 0.08 | 0.05 | unproven |
 | three leftovers (`WebGLRenderer.resetState`, `info.reset`, shadow carrier hooks, `ObjectLights` sync) | under 0.1 each | under 0.1 each | yes, but tiny |
 
 ## The candidates, and why none is shipped
 
 **Scene matrix walk (1.5 ms, the largest).** Three's own walk is 0.70 / 0.43 ms of it, the owned creature walk 0.33 / 0.34 (needed: it computes the part poses), the top-level loop itself 0.35 / 0.28. Two facts block a skip:
 - acgl2's object feed reads `mesh.position` and `mesh.quaternion` (`acgl2/objectFeed.ts:1190`), not `matrixWorld`, and `frameInput.ts` reads only the camera's `matrixWorld`. So acgl2 itself needs almost none of the walk.
-- But the host reads `matrixWorld` of scene nodes in many other places (a `grep` over `packages/renderer/src` finds readers in `DegradeLod`, `offscreenObjects`, `RaycastBroadPhase`, `doorwayRectCull`, `doorwayDoors`, `backdropClip`, `ParticleSystem`, `DungeonCollision`, `main.ts`, the water mirror and the shadow pass). Which of those still run under threeOff, and on which subtrees, is not established, so a class-by-class skip would be a guess.
+- But the host reads `matrixWorld` of scene nodes in many other places (a `grep` over `packages/renderer/src` finds readers in `DegradeLod`, `offscreenObjects` (history: deleted by C2-ob, #648; the measurement predates it), `RaycastBroadPhase`, `doorwayRectCull`, `doorwayDoors`, `backdropClip`, `ParticleSystem`, `DungeonCollision`, `main.ts`, the water mirror and the shadow pass). Which of those still run under threeOff, and on which subtrees, is not established, so a class-by-class skip would be a guess.
 - The probe says the walk is cheap when hot: 0.30 / 0.34 ms for the whole scene (visible nodes 0.16 / 0.18 ms; 1860 / 1518 top-level children, 3346 / 4052 nodes under hidden ones). The 1.5 ms in the frame is mostly cold-cache cost, which narrowing to a few subtrees would only partly recover. By class, the visible `envcell_*` groups are about a quarter of the visible walk (0.045 of 0.16 ms hot at eastham).
 - A safe version needs a runtime read audit (count `matrixWorld` reads per top-level class over a play session) before any class is dropped. That is a separate piece of work and was not started.
 
@@ -50,5 +49,5 @@ Per frame at eastham, in the same units: acgl2 `beginFrame` 0.86, acgl2 `cull` 0
 ## Open items
 
 - Matrix-walk read audit (above), then a per-class skip with a test that pins each consumer.
-- `DatLightBudget` under threeOff: its outputs (the enabled-light lists and `census()`) have consumers outside three (the light census, `viewerLight`); not audited.
+- `DatLightBudget` is deleted (C4-lt): acgl2 builds and pools its own object and cell lights.
 - The live A/B (`--verdict-gpu`, before and after) has no "after" because nothing was skipped.

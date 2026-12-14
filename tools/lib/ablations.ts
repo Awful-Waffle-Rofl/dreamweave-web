@@ -847,92 +847,6 @@ const creatureWalkOff: Ablation = {
 };
 
 /**
- * creature.offscreen.off: the A/B for perf-lab lead 2 (packages/renderer/src/dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=`). It
- * ADDS work: with the switch on (the DreamWeave default) a server object whose bounding sphere is outside the frustum is hidden for the world
- * draw only, so its matrix walk, three's projectObject descent, the object batch's pre-draw walk and its DegradeLod update are skipped; the
- * row turns that off through `acDebug.setOffscreenObjects(false)`, so its delta is the candidate's saving. Nothing drawn changes either way
- * (the object is outside the view), so the flip is safe live. Apply remembers the override it found and revert puts it back (null hands the
- * switch back to the page). The control counts suppressed objects per frame (the report's `skipped`, reset by each read): above 0 on, 0 off.
- * A page with every server object in view, or opened with ?offscreenobjects=0, reads 0 in base and the row is refused as vacuous.
- */
-const CREATURE_OFFSCREEN_NAME = 'creature.offscreen.off';
-
-const creatureOffscreenOff: Ablation = {
-  name: CREATURE_OFFSCREEN_NAME,
-  addsWork: true,
-  describe: 'draws every server object outside the frustum again (acDebug.setOffscreenObjects(false)) in place of hiding it for the world draw (dreamweave/perf/offscreenObjects.ts), so its matrix walk, the draw descent, the object batch walk and its DegradeLod update come back; the row\'s delta is what the offscreen-objects candidate saves; animation, hooks and everything outside the draw run either way',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error(${JSON.stringify(CREATURE_OFFSCREEN_NAME)} + ': acDebug.setOffscreenObjects is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setOffscreenObjects();
-    S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}] = { was: cur.override };
-    const r = d.setOffscreenObjects(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setOffscreenObjects === 'function' ? d.setOffscreenObjects(rec.was) : null;
-    delete S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'server objects suppressed outside the frustum per frame (acDebug.setOffscreenObjects().skipped)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
-      d.setOffscreenObjects();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      return d.setOffscreenObjects().skipped / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
- * objects.unreached.cull.off: the A/B for perf/indoor-unreached-hide (dreamweave/perf/unreachedCells.ts, `?unreachedobjects=`). It ADDS work: with the
- * switch on (the DreamWeave default) a dungeon server object standing in an env cell the portal flood from the camera's cell does not reach is hidden for
- * the world draw even though it is inside the frustum (the PVS-only dungeon draw keeps it), so its draw calls and the descent into it are skipped. The row
- * turns that off through `acDebug.setUnreachedObjects(false)`; its delta is the fix's saving. What is drawn does not change (the object is behind a wall), so
- * the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts, per frame, the roots suppressed only because
- * their cell is unreached (`acDebug.setOffscreenObjects().unreached`, reset by each read): above 0 on, 0 off. A pose that sees no unreached object, or a
- * page outside a dungeon, reads 0 in base and the row is refused as vacuous.
- */
-const UNREACHED_CULL_NAME = 'objects.unreached.cull.off';
-
-const unreachedCullOff: Ablation = {
-  name: UNREACHED_CULL_NAME,
-  addsWork: true,
-  describe: 'draws every dungeon server object of the PVS again (acDebug.setUnreachedObjects(false)) in place of hiding the ones in env cells the portal flood from the camera cell does not reach (dreamweave/perf/unreachedCells.ts), so the rooms behind a wall are submitted to the GPU as before',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setUnreachedObjects !== 'function') throw new Error(${JSON.stringify(UNREACHED_CULL_NAME)} + ': acDebug.setUnreachedObjects is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(UNREACHED_CULL_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setUnreachedObjects();
-    S[${JSON.stringify(UNREACHED_CULL_NAME)}] = { was: cur.override };
-    const r = d.setUnreachedObjects(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(UNREACHED_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setUnreachedObjects === 'function' ? d.setUnreachedObjects(rec.was) : null;
-    delete S[${JSON.stringify(UNREACHED_CULL_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'server objects suppressed only because their env cell is unreached, per frame (acDebug.setOffscreenObjects().unreached)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
-      d.setOffscreenObjects();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      return d.setOffscreenObjects().unreached / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
  * dungeoncells.flood.off: the A/B for perf/dungeon-cell-flood (dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=`). It ADDS work: with the switch on (the DreamWeave
  * default) the dungeon's streamed cell groups draw only when the portal flood from the camera's cell reaches them (plus the player's own cell), so the rooms behind a wall
  * and their baked furniture are not submitted; a cell the player's PVS lacks but the camera sees is drawn. The row turns the rule off through
@@ -1136,9 +1050,8 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
 // (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
 // set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
 // stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
-// NOTE: once the default-on `unreachedobjects` fix (perf/indoor-unreached-hide) is in the base, the game already hides the OBJECTS for the draw, so
-// `objects.unreached.hidden` reads about 0 on it: it measures a base WITHOUT the fix. To price the fix itself, run the base with
-// `?unreachedobjects=0` (or use that PR's `unreachedobjects` row, which turns it off). The EMITTERS were not covered by it (their draw nodes are scene children, outside the
+// NOTE: the game already culls the OBJECTS the flood does not reach (ServerObjectManager.applyFloodCull, C2-ob; it has no switch of its own since the `?unreachedobjects`
+// switch and its ablation row were deleted), so `objects.unreached.hidden` reads about 0 in a dungeon. The EMITTERS were not covered by it (their draw nodes are scene children, outside the
 // object's root); `particles.unreached.hidden` read the whole draw saving until perf/cull-unreached-emitters (`?unreachedemitters=`, default on) took it: on a base with that
 // switch on the row reads about 0, so price it with `?unreachedemitters=0`. The anim and update rows are not covered by either fix and stay meaningful.
 
@@ -1306,8 +1219,6 @@ export const ABLATIONS: readonly Ablation[] = [
   combatOverlayOff,
   particlesUpdateOff,
   creatureWalkOff,
-  creatureOffscreenOff,
-  unreachedCullOff,
   dungeonCellsFloodOff,
   lodFastOff,
   animLodOff,
@@ -1351,11 +1262,9 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
       'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (creature.walk.off, lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
-      'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
-      'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
       'acDebug.unreachedEmitters': dbg && typeof dbg.setUnreachedEmitters === 'function' ? String(dbg.setUnreachedEmitters().override) : 'none',
       'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',

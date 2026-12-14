@@ -317,8 +317,7 @@ describe('acgl2 detail textures: the host builder carries the option', () => {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera();
     mirrorCameraX(camera);
-    const sun = new THREE.DirectionalLight(); scene.add(sun);
-    return new FrameInputBuilder({ camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, detailTexturing: on });
+    return new FrameInputBuilder({ camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, detailTexturing: on });
   }
   it('FrameInput.detailTexturing is the option, re-read on every build; a source without it reads false', () => {
     let opt = true;

@@ -141,7 +141,11 @@ const sky = (dirColor: number, ambColor: number): SkyboxRenderer => {
   s.update(0.8);
   return s;
 };
-const lights = (s: SkyboxRenderer) => s as unknown as { sunLight: THREE.DirectionalLight; ambientLight: THREE.AmbientLight };
+/** The light tick's output as the lights record holds it (raw colour 0..1, level kept apart), shaped as the old three lights were read. */
+const lights = (s: SkyboxRenderer) => ({
+  sunLight: { color: { toArray: () => Array.from(s.lights.sunColor) }, intensity: s.lights.sunIntensity },
+  ambientLight: { color: { toArray: () => Array.from(s.lights.ambientColor) }, intensity: s.lights.ambientIntensity },
+});
 
 function light(over: Partial<LightInfo> = {}): LightInfo {
   return {

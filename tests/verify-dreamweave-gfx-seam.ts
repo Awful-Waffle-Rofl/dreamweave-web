@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
+import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 import { GfxPipeline, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -613,7 +614,7 @@ describe('Wave B seam: the world env', () => {
   it('NULL_ENV and an env without the horizon sources have no land heights and no terrain centre', () => {
     expect([NULL_ENV.landHeights(), NULL_ENV.terrainCentre()]).toEqual([null, null]);
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
+      skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, playerRoot: () => null, equipment: () => null,
     });
     expect([env.landHeights(), env.terrainCentre()]).toEqual([null, null]);
@@ -624,7 +625,7 @@ describe('Wave B seam: the world env', () => {
     let centre: { blockX: number; blockY: number } | null = null;
     const terrain = { getLoadedMeshes: () => new Map(), getLoadRadius: () => 3, getLoadedCentre: () => centre };
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
+      skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, playerRoot: () => null, equipment: () => null, terrain: () => terrain, landHeights: () => land,
     });
     expect(env.landHeights()).toBe(land);
@@ -640,7 +641,7 @@ describe('Wave B seam: the world env', () => {
     const sm = { camera: cam, isFogSystemDisabled: false };
     let dd = 5;
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false, ...host }, setupModels: { loadSetupModel: () => null },
+      skybox: { lights: null, isSealedInterior: false, ...host }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, playerRoot: () => null, equipment: () => null,
       sceneManager: sm, fog, effectiveDrawDistance: () => dd,
     });
@@ -660,7 +661,7 @@ describe('Wave B seam: the world env', () => {
 
   it('loadedDrawDistance: Infinity (no lag) in NULL_ENV and without a source; otherwise the source, read live', () => {
     expect(NULL_ENV.loadedDrawDistance()).toBe(Infinity);
-    const base = { skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
+    const base = { skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
     expect(createGfxWorldEnv({ ...base, effectiveDrawDistance: () => 9 }).loadedDrawDistance()).toBe(Infinity);
     let loaded = 0;
     const env = createGfxWorldEnv({ ...base, effectiveDrawDistance: () => 9, loadedDrawDistance: () => loaded });
@@ -672,8 +673,8 @@ describe('Wave B seam: the world env', () => {
   it('worldFogActive: NULL_ENV and a sky without the field say true; otherwise the sky\'s value, read live', () => {
     expect(NULL_ENV.worldFogActive()).toBe(true);
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
-    expect(createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false } }).worldFogActive()).toBe(true);
-    const sky = { directionalLight: null, isSealedInterior: false, worldFogActive: false };
+    expect(createGfxWorldEnv({ ...base, skybox: { lights: null, isSealedInterior: false } }).worldFogActive()).toBe(true);
+    const sky = { lights: null, isSealedInterior: false, worldFogActive: false };
     const env = createGfxWorldEnv({ ...base, skybox: sky });
     expect(env.worldFogActive()).toBe(false);
     sky.worldFogActive = true;
@@ -683,16 +684,16 @@ describe('Wave B seam: the world env', () => {
   it('fogHost passes restoreRetailFog through when the sky has it, and omits it when it does not', () => {
     let restored = 0;
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
-    const withIt = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false, setFogExtension: () => {}, restoreRetailFog: () => { restored++; } } });
+    const withIt = createGfxWorldEnv({ ...base, skybox: { lights: null, isSealedInterior: false, setFogExtension: () => {}, restoreRetailFog: () => { restored++; } } });
     withIt.fogHost()!.restoreRetailFog!();
     expect(restored).toBe(1);
-    const without = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false, setFogExtension: () => {} } });
+    const without = createGfxWorldEnv({ ...base, skybox: { lights: null, isSealedInterior: false, setFogExtension: () => {} } });
     expect(without.fogHost()!.restoreRetailFog).toBeUndefined();
   });
 
   it('createGfxWorldEnv without the far-haze sources falls back to the NULL_ENV defaults', () => {
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
+      skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, playerRoot: () => null, equipment: () => null,
     });
     expect([env.camera(), env.effectiveDrawDistance(), env.fogHost(), env.distanceFogEnabled(), env.mapView()])
@@ -700,8 +701,8 @@ describe('Wave B seam: the world env', () => {
   });
 
   it('createGfxWorldEnv reads main\'s objects live, including the ones created late', () => {
-    const sun = new THREE.DirectionalLight();
-    const sky = { directionalLight: sun, isSealedInterior: false };
+    const sun = createSkyLightsRecord();
+    const sky = { lights: sun, isSealedInterior: false };
     let som: { getAllObjects(): Map<number, never> } | null = null;
     let player: THREE.Object3D | null = null;
     const items = [{ id: 7, uiEffects: 0x20 }, { id: 8 }];
@@ -1418,29 +1419,28 @@ describe('Water seam: rt.shader.retailOnly', () => {
 });
 
 describe('Water seam: the world env sources', () => {
-  it('NULL_ENV: outdoors view, no ambient, no sky colours, no blocks, radius 0', () => {
-    expect([NULL_ENV.indoorView(), NULL_ENV.ambient(), NULL_ENV.skyColors(), NULL_ENV.terrainBlocks().size, NULL_ENV.terrainLoadRadius()])
-      .toEqual([false, null, null, 0, 0]);
+  it('NULL_ENV: outdoors view, no sky colours, no blocks, radius 0', () => {
+    expect([NULL_ENV.indoorView(), NULL_ENV.skyColors(), NULL_ENV.terrainBlocks().size, NULL_ENV.terrainLoadRadius()])
+      .toEqual([false, null, 0, 0]);
   });
 
-  it('createGfxWorldEnv forwards the indoor view, ambient, sky colours, terrain live; absent sources read empty', () => {
-    const ambient = new THREE.AmbientLight();
+  it('createGfxWorldEnv forwards the indoor view, sky colours, terrain live; absent sources read empty', () => {
     const horizon = new THREE.Color(0.2, 0.3, 0.4), zenith = new THREE.Color(0.1, 0.1, 0.3);
-    const sky = { directionalLight: null, isSealedInterior: false, ambient, horizonColor: horizon, skyColor: zenith };
+    const sky = { lights: null, isSealedInterior: false, horizonColor: horizon, skyColor: zenith };
     let indoor: object | null = null;
     const blocks = new Map([[0x7f7fffff, { cellTerrainTypes: [], cellCornerTerrainTypes: [], geometry: { positions: new Float32Array(0) } }]]);
     let terrain: { getLoadedMeshes(): typeof blocks; getLoadRadius(): number } | null = null;
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
     const env = createGfxWorldEnv({ ...base, skybox: sky, indoorView: () => indoor, terrain: () => terrain });
-    expect([env.indoorView(), env.ambient(), env.terrainBlocks().size, env.terrainLoadRadius()]).toEqual([false, ambient, 0, 0]);
+    expect([env.indoorView(), env.terrainBlocks().size, env.terrainLoadRadius()]).toEqual([false, 0, 0]);
     expect(env.skyColors()).toEqual({ horizon, zenith });
     expect(env.skyColors()!.horizon).toBe(horizon);
     indoor = {};
     terrain = { getLoadedMeshes: () => blocks, getLoadRadius: () => 8 };
     expect([env.indoorView(), env.terrainBlocks(), env.terrainLoadRadius()]).toEqual([true, blocks, 8]);
-    const bare = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false } });
-    expect([bare.indoorView(), bare.ambient(), bare.skyColors(), bare.terrainBlocks().size, bare.terrainLoadRadius()])
-      .toEqual([false, null, null, 0, 0]);
+    const bare = createGfxWorldEnv({ ...base, skybox: { lights: null, isSealedInterior: false } });
+    expect([bare.indoorView(), bare.skyColors(), bare.terrainBlocks().size, bare.terrainLoadRadius()])
+      .toEqual([false, null, 0, 0]);
   });
 });
 

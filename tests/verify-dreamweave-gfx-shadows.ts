@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
+import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { SH_AIM_Y_FADE, SH_SUN_KEY_HYSTERESIS_DEG, SH_SUN_STEP_DEG, shadowStrength } from '@ac/world-geom/shadowFit.js';
 import {
   indoorShadowSkip, installShadows, installSunAim, ShadowHost, SHADOW_INDOOR_SKIP_DEBUG_SWITCH, type ShadowHostOptions,
@@ -29,13 +30,14 @@ import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 
 // ---------------------------------------------------------------- fixtures
 
-function sun(y: number, intensity = 1): THREE.DirectionalLight {
-  const s = new THREE.DirectionalLight(0xffffff, intensity);
-  s.position.set(Math.sqrt(1 - y * y) * 200, y * 200, 0);
+function sun(y: number, intensity = 1): SkyLightsRecord {
+  const s = createSkyLightsRecord();
+  s.sunIntensity = intensity;
+  setSunDir(s, Math.sqrt(1 - y * y), y, 0);
   return s;
 }
 
-function env(over: Partial<GfxWorldEnv> = {}, sunLight: THREE.DirectionalLight | null = sun(0.8)): GfxWorldEnv {
+function env(over: Partial<GfxWorldEnv> = {}, sunLight: SkyLightsRecord | null = sun(0.8)): GfxWorldEnv {
   return { ...NULL_ENV, sun: () => sunLight, ...over };
 }
 
@@ -147,7 +149,7 @@ describe('the shadow host: the gate and the record', () => {
 
 // ---------------------------------------------------------------- High: the sun light aims at the visible sun disc (sunAim.ts; owner ruling 2026-12-02)
 
-function aimEnv(sunLight: THREE.DirectionalLight, sky: THREE.Object3D | null, over: Partial<GfxWorldEnv> = {}): GfxWorldEnv {
+function aimEnv(sunLight: SkyLightsRecord, sky: THREE.Object3D | null, over: Partial<GfxWorldEnv> = {}): GfxWorldEnv {
   return { ...NULL_ENV, sun: () => sunLight, skyObjects: () => sky, ...over };
 }
 
@@ -226,7 +228,7 @@ describe('High sun aim: the world draw and the fit', () => {
     it(`t=${t}: shading and the shadow both point at the disc on High, and the light is retail again after the frame`, () => {
       const { host, rec, hook } = aimRig();
       const sunLight = retailSun(...row.retail);
-      const retailPos = sunLight.position.clone();
+      const retailPos = lightDir(sunLight);
       const { group, expected } = skyWithSun(VIEWER, row.angle, 96.3);
       const ctx = ctxFor(1, { env: aimEnv(sunLight, group), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
       host.frame(ctx);
@@ -239,8 +241,8 @@ describe('High sun aim: the world draw and the fit', () => {
       expect(angleDeg(seen, dirAt(...row.retail))).toBeGreaterThan(1); // it moved (every row is at least 3 deg off retail)
       expect(fitted.valid).toBe(true); // every row is above the fade band
       expect(angleDeg(fitted.sun, expected)).toBeLessThan(SH_SUN_STEP_DEG);
-      expect(fitted.strength).toBeCloseTo(shadowStrength(expected.y, sunLight.intensity, SH_AIM_Y_FADE), 12);
-      expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+      expect(fitted.strength).toBeCloseTo(shadowStrength(expected.y, sunLight.sunIntensity, SH_AIM_Y_FADE), 12);
+      expect(lightDir(sunLight).toArray()).toEqual(retailPos.toArray());
       expect(hook.aimedFrames).toBe(1);
     });
   }
@@ -248,7 +250,7 @@ describe('High sun aim: the world draw and the fit', () => {
   it('Low and Medium keep the retail direction exactly; leaving High restores it on the next frame', () => {
     const { host, hook } = aimRig();
     const sunLight = retailSun(62.79, 270);
-    const retailPos = sunLight.position.clone();
+    const retailPos = lightDir(sunLight);
     const { group } = skyWithSun(VIEWER, 133.46, 96.3);
     const retailDir = lightDir(sunLight);
     let f = 0;
@@ -259,7 +261,7 @@ describe('High sun aim: the world draw and the fit', () => {
     expect(angleDeg(high, retailDir)).toBeGreaterThan(10);
     const back = aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, group), effects: { ...presetEffects('medium') }, camera: cameraAt(VIEWER) }));
     expect(back.toArray()).toEqual(retailDir.toArray());
-    expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+    expect(lightDir(sunLight).toArray()).toEqual(retailPos.toArray());
     expect(hook.aimedFrames).toBe(1);
   });
 
@@ -278,7 +280,7 @@ describe('High sun aim: the world draw and the fit', () => {
       expect([name, seen.toArray()]).toEqual([name, retailDir.toArray()]);
       expect([name, hook.aimedFrames]).toEqual([name, 0]);
       // Shadows as retail casts them, retail's band.
-      expect([name, host.report().strength]).toEqual([name, shadowStrength(retailDir.y, sunLight.intensity)]);
+      expect([name, host.report().strength]).toEqual([name, shadowStrength(retailDir.y, sunLight.sunIntensity)]);
     }
   });
 
@@ -312,7 +314,7 @@ describe('High sun aim: the world draw and the fit', () => {
     hook.after();
     host.endFrame();
     expect(seen.toArray()).toEqual(retailDir.toArray());
-    expect(host.report().strength).toBe(shadowStrength(retailDir.y, sunLight.intensity));
+    expect(host.report().strength).toBe(shadowStrength(retailDir.y, sunLight.sunIntensity));
     expect(host.report().strength).toBeGreaterThan(0);
     expect(angleDeg(fitSun, retailDir)).toBeLessThan(SH_SUN_STEP_DEG);
     expect(hook.aimedFrames).toBe(0);
@@ -334,11 +336,11 @@ describe('High sun aim: the world draw and the fit', () => {
     // 45.125 deg is a 0.25 deg boundary: alternate 0.05 deg either side of it.
     const frames = 12;
     for (let f = 1; f <= frames; f++) {
-      sunLight.position.copy(dirAt(f % 2 ? 45.10 : 45.15, 90)).multiplyScalar(200);
+      { const d = dirAt(f % 2 ? 45.10 : 45.15, 90); setSunDir(sunLight, d.x, d.y, d.z); }
       aimFrame(host, hook, ctxFor(f, { env: aimEnv(sunLight, null), effects: HIGH_FX() }));
     }
     expect(host.report().sunKeyChanges).toBe(1);
-    sunLight.position.copy(dirAt(45.1 + SH_SUN_KEY_HYSTERESIS_DEG + 0.2, 90)).multiplyScalar(200);
+    { const d = dirAt(45.1 + SH_SUN_KEY_HYSTERESIS_DEG + 0.2, 90); setSunDir(sunLight, d.x, d.y, d.z); }
     aimFrame(host, hook, ctxFor(frames + 1, { env: aimEnv(sunLight, null), effects: HIGH_FX() }));
     expect(host.report().sunKeyChanges).toBe(2);
   });
@@ -377,7 +379,7 @@ describe('High sun aim: installed', () => {
 
   it('through GfxPipeline.renderFrame: aimed while the world draws, retail after, also when the draw throws', () => {
     const sunLight = retailSun(62.79, 270);
-    const retailPos = sunLight.position.clone();
+    const retailPos = lightDir(sunLight);
     const { group, expected } = skyWithSun(VIEWER, 133.46, 96.3);
     const scene = new THREE.Scene();
     const camera = cameraAt(VIEWER);
@@ -399,10 +401,10 @@ describe('High sun aim: installed', () => {
       let during = new THREE.Vector3();
       inst.pipeline.renderFrame(r as never, () => { during = lightDir(sunLight); });
       expect(angleDeg(during, expected)).toBeLessThan(1e-6);
-      expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+      expect(lightDir(sunLight).toArray()).toEqual(retailPos.toArray());
       expect(() => inst.pipeline.renderFrame(r as never, () => { during = lightDir(sunLight); throw new Error('draw'); })).toThrow('draw');
       expect(angleDeg(during, expected)).toBeLessThan(1e-6);
-      expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+      expect(lightDir(sunLight).toArray()).toEqual(retailPos.toArray());
       expect(angleDeg(lightDir(sunLight), retailPos)).toBeLessThan(1e-9);
       expect(errors).toEqual([]); // no hook failed (a failing before would skip the aim and pass for the wrong reason)
     } finally { console.error = origError; inst.uninstall(); }
@@ -413,7 +415,7 @@ describe('High sun aim: installed', () => {
 
 describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no shadow (dreamweave/acgl2/shadowHost.ts)', () => {
   /** An env whose indoor view draws the backdrop (`backdrop` true), does not (false), or has no indoor view (outdoors: also true); counts every question. */
-  function indoorEnv(state: { backdrop: boolean; asked: number }, over: Partial<GfxWorldEnv> = {}, sunLight: THREE.DirectionalLight | null = sun(0.8)): GfxWorldEnv {
+  function indoorEnv(state: { backdrop: boolean; asked: number }, over: Partial<GfxWorldEnv> = {}, sunLight: SkyLightsRecord | null = sun(0.8)): GfxWorldEnv {
     return env({ outdoorSurfacesInView: () => { state.asked++; return state.backdrop; }, ...over }, sunLight);
   }
   const rigOf = (page = true) => rig({ indoorSkipPage: () => page });
@@ -528,7 +530,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
     const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
     const sourceEnv = (m: ReturnType<typeof sm>): GfxWorldEnv => ({
       ...env(), ...createGfxWorldEnv({
-        skybox: { directionalLight: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+        skybox: { lights: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
         // the one source main.ts hands the env (its scene manager): the backdrop question is read off it, with no separate wiring
         sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
       }),
@@ -551,7 +553,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       expect(sourceEnv(sm(view(), c)).outdoorSurfacesInView()).toBe(true);
       expect(sourceEnv(sm(null, c)).outdoorSurfacesInView()).toBe(true); // outdoors
       expect(NULL_ENV.outdoorSurfacesInView()).toBe(true);
-      const bare = createGfxWorldEnv({ skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+      const bare = createGfxWorldEnv({ skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
       expect(bare.outdoorSurfacesInView()).toBe(true);
     });
 
