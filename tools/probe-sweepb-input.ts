@@ -22,9 +22,6 @@
  *              it sends IdentifyObject for our own guid.
  *  rightdrag   a right press 40 px off B and a release on it still
  *              examines B (no 5 px drag threshold, MouseUp @ 004e5820).
- *  hoverframe  with the mouse still over the 3D view the mouse-over find runs
- *              once per rendered frame (counted getObjectAtScreenPos calls vs
- *              requestAnimationFrame frames over 3 s), not at 10 Hz.
  * Writes verification/sweepb-input/{results.json,*.png}; exits 1 on a failure.
  *
  * Usage: AC_BASE=http://localhost:3000/ npx tsx tools/probe-sweepb-input.ts [--only a,b]
@@ -214,21 +211,6 @@ async function main(): Promise<void> {
         identified = logA.some((l) => l.includes(`IdentifyObject (0x00C8) for entity 0x${(b.guid >>> 0).toString(16)}`));
       }
       record('rightdrag', !!pt && identified, { pt, under, stationary, target: (b.guid >>> 0).toString(16), lines: logA.slice() });
-    }
-
-    if (want('hoverframe')) {
-      const r = await ev<{ x: number; y: number }>(A, '(() => { const r = window.__ac.sceneManager.renderer.domElement.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 3 }; })()');
-      await A.mouse.move(r.x, r.y);
-      await A.waitForTimeout(300);
-      const counts = await ev<{ finds: number; frames: number }>(A, `new Promise((done) => {
-        const som = window.__ac.serverObjectManager; const orig = som.getObjectAtScreenPos.bind(som);
-        let finds = 0, frames = 0, live = true;
-        som.getObjectAtScreenPos = (rc) => { finds++; return orig(rc); };
-        const tick = () => { if (!live) return; frames++; requestAnimationFrame(tick); }; requestAnimationFrame(tick);
-        setTimeout(() => { live = false; som.getObjectAtScreenPos = orig; done({ finds, frames }); }, 3000); })`);
-      // One find per frame (allow the first / last frame to straddle the window).
-      record('hoverframe', counts.frames > 0 && counts.finds >= counts.frames - 2,
-        { ...counts, tenHzCap: 30 });
     }
   } finally {
     // Probe hygiene: remove what this probe spawned (it would show up in other sessions' captures).

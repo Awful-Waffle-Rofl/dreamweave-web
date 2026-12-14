@@ -1848,7 +1848,6 @@ describe('the local player (A4.7b)', () => {
     const NPC = 0x80000200;
     /** What the host's ServerObjectManager answers for: the world's objects, never the local player. */
     const hostObjects = (r: Rig): Acgl2PickObjects => ({
-      pickNearest: () => null,
       getAllObjects: () => new Map([...r.world.keys()].map((g) => [g, { guid: g, uiHidden: false } as unknown as ServerObject])),
     });
     const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
@@ -1878,11 +1877,11 @@ describe('the local player (A4.7b)', () => {
       const me = r.feed.handleOf(GUID), other = r.feed.handleOf(NPC);
       const rc = new THREE.Raycaster(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
       hits(r, [[me, 6], [other, 2]]);
-      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc);
+      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc, true);
       expect(front?.obj.guid).toBe(NPC);
       expect(front?.distance).toBe(2);
       hits(r, [[me, 2], [other, 6]]);
-      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc)).toBeNull();
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, true)).toBeNull();
       expect(w.guid).toBe(GUID);
     });
 

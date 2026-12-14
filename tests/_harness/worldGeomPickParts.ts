@@ -1,8 +1,7 @@
 /**
  * Plain part records from a three.js scene for the @ac/world-geom pick (tests/verify-world-geom-pick.ts): what an acgl2
- * renderer would hand `pickParts`, read off the SAME meshes the three.js pick raycasts. The traversal, layer test and held-copy
- * resolution mirror ServerObjectManager.pickAtScreenPos; the answer line mirrors worldGeomPickScene.oldAnswerLine, so one
- * golden covers the three path and the pure path.
+ * renderer would hand `pickParts`, read off the scene's meshes. The traversal, layer test and held-copy resolution are those of
+ * the deleted ServerObjectManager.pickAtScreenPos; the answer line is the line the pinned goldens were recorded in.
  */
 import * as THREE from 'three';
 import { occluderNearer, nearestPartHit, pickParts, selfWinsPick, type PickPart, type PickRay } from '@ac/world-geom/pickGeom.js';
@@ -80,7 +79,7 @@ export const pickRayOf = (c: RayCase): PickRay => {
   return { origin: { x: rc.ray.origin.x, y: rc.ray.origin.y, z: rc.ray.origin.z }, direction: { x: rc.ray.direction.x, y: rc.ray.direction.y, z: rc.ray.direction.z }, near: rc.near, far: rc.far };
 };
 
-/** worldGeomPickScene.oldAnswerLine, answered by the pure functions. */
+/** The answer line of the pinned goldens (recorded from the deleted three.js pick), answered by the pure functions. */
 export function pureAnswerLine(parts: SceneParts, c: RayCase, selfVisible: boolean): string {
   const ray = pickRayOf(c);
   const drawn = parts.objects.filter((p) => p.rootVisible);
