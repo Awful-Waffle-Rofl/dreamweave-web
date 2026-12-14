@@ -32,13 +32,17 @@ describe('acgl2 fog is retail D3DFOG_LINEAR over the eye distance', () => {
     expect(shaderFactor(3000, 150, 2400)).toBe(1);
   });
 
-  it('every world vertex program feeds it the eye distance length(rel), never the clip w (view depth)', () => {
+  it('every world vertex program (land, mesh, cell, particle, sky) feeds it the eye distance length(rel), never the clip w (view depth)', () => {
     const progs = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
     for (const n of ['land', 'mesh', 'cell']) {
       const vs = progs.find((p) => p.name === n)!.vertex;
       expect(vs, n).toContain('v_fog = vertexFog(length(rel), gl_Position.w);');
       expect(vs, n).not.toContain('vertexFog(gl_Position.w');
     }
+    const sky = progs.find((p) => p.name === 'sky')!.vertex;
+    expect(sky).toContain('float range = length(rel) * 4.0;');
+    expect(sky).toContain('clamp((range - u_fogParams.x)');
+    expect(sky).not.toContain('gl_Position.w * 4.0');
     const part = progs.find((p) => p.name === 'particle')!.vertex;
     expect(part).toContain('vertexFog(length(rel), gl_Position.w)');
     expect(part).not.toContain('vertexFog(gl_Position.w');

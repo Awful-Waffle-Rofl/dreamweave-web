@@ -104,8 +104,8 @@ void main() {
   vec3 n = normalize(mat3(u_skyModel) * a_normal);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_rel = rel;
-  float depth = gl_Position.w * 4.0;
-  float f = (u_skyParams.w > 0.5 && u_fogColor.w > 0.5) ? clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
+  float range = length(rel) * 4.0; // the eye distance (RANGEFOGENABLE), the geometry being 1/4 size about the camera
+  float f = (u_skyParams.w > 0.5 && u_fogColor.w > 0.5) ? clamp((range - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
   v_fog = vec2(f * gl_Position.w, gl_Position.w);
   // The material's Ambient is 1; Diffuse scales the sun term only (SetDiffuseSimple).
   v_light = clamp(u_ambient.rgb * u_ambient.w + u_skyParams.y * u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0), 0.0, 1.0);
