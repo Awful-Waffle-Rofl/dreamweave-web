@@ -147,7 +147,7 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
     const anyCell = (Array.from(all.values()).map((o) => (typeof o.objCellId === 'number' ? o.objCellId : 0)).find((c) => (c & 0xffff) >= 0x100) || 0) >>> 0;
     out.drawnCells = [];
     if (anyCell && window.acDebug && typeof window.acDebug.dungeonCellDrawn === 'function') { const lb = (anyCell >>> 16) * 65536; for (let i = 0x100; i < 0x200; i++) { if (window.acDebug.dungeonCellDrawn((lb + i) >>> 0) === true) out.drawnCells.push(i); } }
-    const pm = ac.playerModel;
+    const pm = selfRec && selfRec.partCount > 0; // C1b-3e-3: the player exists while its record holds its parts
     if (pm) { const s = stampOf(selfRec); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0 }; }
     const cam = sm.camera;
     if (cam && cam.projectionMatrix && cam.matrixWorldInverse) { cam.updateMatrixWorld(true); out.camera = { view: Array.from(cam.matrixWorldInverse.elements), proj: Array.from(cam.projectionMatrix.elements) }; }

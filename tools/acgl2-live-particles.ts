@@ -68,7 +68,7 @@ export const PARTICLES_JS = `(() => {
     };
     for (const o of som.getAllObjects().values()) check(o.record, o.mesh, o.guid);
     const pre = partChecked, preD = partMaxDelta;
-    check(som.records.self, ac.playerModel, som.localPlayerGuid);
+    if (ac.playerModel) check(som.records.self, ac.playerModel, som.localPlayerGuid); // C1b-3e-3: the player has no node to compare with (self stays 0 checked)
     selfClaim = som.records.self.wantPartFrames ?? 0; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet || []).filter((v) => v === 1).length;
     selfMaxDelta = selfChecked > 0 ? partMaxDelta : 0; void preD;
   }

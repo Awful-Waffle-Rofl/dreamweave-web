@@ -106,7 +106,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const realRaf = (cb: (t: number) => void): number => { raf.push(cb); return raf.length; };
   Object.assign(g, {
     performance: perf, acDebug, requestAnimationFrame: realRaf,
-    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects }, playerModel: null },
+    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects } },
   });
   g.window = g;
   const ctx = vm.createContext(g);

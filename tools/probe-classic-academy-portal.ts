@@ -55,7 +55,7 @@ for (const [n, off] of [['a', 0], ['b', 0.5], ['c', -0.5]] as const) {
   await ev(`window.__ac.cameraController.cameraYawOffset = ${off}`);
   await page.waitForTimeout(1500); await shot(page, join(out, `view-${n}.png`));
 }
-console.log(JSON.stringify(await ev(`(() => { const p = window.__ac.playerModel.position; return [p.x, p.y, p.z]; })()`)));
+console.log(JSON.stringify(await ev(`(() => { const p = window.__ac.selfPos; return [p.x, p.y, p.z]; })()`)));
 const pst = await ev(`(async () => { const anchors = await import('/src/effects/ScriptAnchors.ts'); const ac = window.__ac; const psp = ac.physicsScriptPlayer; const som = ac.serverObjectManager; let o; som.getAllObjects().forEach(x => { if (/Training Academy Portal/.test(x.name)) o = x; });
   if (!o) return 'no portal'; const rec = anchors.scriptAnchorIfAny(o.mesh); const sys = psp.objectSystems.get(rec); const st = psp.states.get(rec);
   return { systems: sys ? [...sys].map(s => ({ done: s.isDone, disp: s.isDisposed, n: s.sim && s.sim.particles.length, id: s.sim && s.sim.info.id.toString(16) })) : null, suspended: psp.isAnchorSuspended(rec), hidden: psp.hiddenAnchors && psp.hiddenAnchors.has(rec), queued: st ? st.scripts.map(x => x.script.id && x.script.id.toString(16)) : null, clock: st && st.clock, parent: !!o.mesh.parent }; })()`);
@@ -99,7 +99,7 @@ if (process.env.CHECK_COMPONENTS) {
 }
 if (process.env.CHECK_DUNGEON) {
   // Inside an interior landblock: its collision + streamed cells, and whether we stand on its floor.
-  const d = () => ev<Record<string, unknown>>(`(() => { const c = window.__dungeonCollision; const ac = window.__ac; const p = ac.playerModel.position;
+  const d = () => ev<Record<string, unknown>>(`(() => { const c = window.__dungeonCollision; const ac = window.__ac; const p = ac.selfPos;
     return { cells: c ? c.cellCount : null, cyl: c ? c.cylinderCount : null, sph: c ? c.sphereCount : null, streamCells: ac.dungeonRenderer.streamCellCount, y: +p.y.toFixed(2) }; })()`);
   const a = await d();
   await page.waitForTimeout(3000);

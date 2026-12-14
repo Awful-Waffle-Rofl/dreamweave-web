@@ -19,7 +19,7 @@
  *     updated every frame for the rest of the page.
  *
  * Every test drives the shipped modules (PhysicsScriptPlayer, SpellEffects, ParticleSystem,
- * StaticScriptDriver / StaticAnimationDriver, destroyDrawnTree, WorldReporter, the bridge's
+ * StaticScriptDriver / StaticAnimationDriver, the own object's teardown, WorldReporter, the bridge's
  * sanitizer). Retail: ~CPhysicsObj takes the object's script manager, hook list and particle
  * manager with it (CPhysicsObj::unparent_children for the held children).
  */
@@ -30,7 +30,7 @@ import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { destroyDrawnTree } from '../packages/renderer/src/models/DrawnTree.js';
+import { unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, findHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { StaticAnimationDriver } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
@@ -140,24 +140,21 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     expect(psp.fxState().scripts).toBeGreaterThan(0);
   });
 
-  it('the teardown drops the held copies (scripts stopped while the record is theirs), then destroyDrawnTree stops the model and frees every part\'s geometry', () => {
-    const { psp, effects, scene, model: player, holder, copy, geos } = playerWithWand();
+  it('the teardown drops the held copies (scripts stopped while the record is theirs), then stops the player\'s anchor and takes it out of the scene', () => {
+    const { psp, effects, scene, model: player, holder, copy } = playerWithWand();
     const other = model('npc', 1);
     scene.add(other.root);
     psp.play(GLOW, scriptAnchor(other.root)); // a live object beside us keeps its effects
     expect(effects.activeCount).toBe(3);
-    const disposed = disposedCount(geos);
-    const releaseLights = vi.fn();
     const stopped: Array<{ rec: unknown; held: number }> = [];
     const release = (c: typeof copy): void => { stopped.push({ rec: c, held: c.heldGuid }); psp.stopForAnchor(c); };
     dropHeldRecordsOf(holder, release);
-    const stop = vi.fn((a: THREE.Object3D) => psp.stopForAnchor(scriptAnchor(a)));
-    destroyDrawnTree(player, { stop, releaseLights });
+    // main.ts's session-end teardown of the own object: its scripts and emitters stop through the anchor, the node leaves the scene, the link to the self record goes.
+    psp.stopForNode(player);
+    player.parent?.remove(player);
+    unlinkPartRecord(player);
     expect(player.parent).toBeNull();
-    expect(disposed()).toBe(4); // the model's parts: the +N geometries a relog leaked (the wand has no geometry of its own to free now)
-    expect(releaseLights).toHaveBeenCalledWith(player);
     expect(stopped).toEqual([{ rec: copy, held: 0x80001234 }]); // stopped while it was still the copy's, once
-    expect(stop.mock.calls.map((c) => c[0])).toEqual([player]);
     expect(psp.queuedScripts(copy)).toHaveLength(0);
     expect(psp.queuedScripts(holder)).toHaveLength(0);
     expect(psp.detachedAnchorCount()).toBe(0);
@@ -179,7 +176,9 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
       for (let i = 0; i < 10; i++) { psp.update(0.5); effects.update(0.5); }
       counts.push(psp.fxState());
       dropHeldRecordsOf(holder, (c) => psp.stopForAnchor(c));
-      destroyDrawnTree(p.root, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
+      psp.stopForNode(p.root);
+      p.root.parent?.remove(p.root);
+      unlinkPartRecord(p.root);
     }
     expect(counts.every((c) => c.emitters === counts[0].emitters && c.scripts === counts[0].scripts)).toBe(true);
     expect(counts[0].detached).toBe(0);

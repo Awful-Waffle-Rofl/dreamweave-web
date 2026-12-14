@@ -124,9 +124,10 @@ describe('PERF.inventory-equip-rebuild - PaperdollRedrawGate (owner ruling: armo
   });
 });
 
-/** A player figure: the portrait only needs an identity (a relog is another object) and a drawn look for acgl2's creature view. */
-function playerFigure(): object {
-  return {};
+/** A player figure: the portrait only needs an identity (a relog is another figure: another serial) and a drawn look for acgl2's creature view. */
+let figureSerial = 0;
+function playerFigure(): number {
+  return ++figureSerial;
 }
 
 /** The held doll frame the poser would hand the view (the poser's dat read is not under test). */
@@ -186,7 +187,7 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
       close: () => {},
     };
     ui.setUIHost({
-      playerModel: playerFigure(),
+      playerFigure: ((n) => () => n)(playerFigure()),
       creatureViews: { open: () => view },
       paperdollFigure: () => ({ setupId: 0x02000001, objScale: 1, desc: {}, appearance: {} }),
     } as never);
@@ -314,7 +315,7 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
    * gate's basis. Returns the draw count after it.
    */
   const settledWith = (equipped: Array<Record<string, unknown>>, lookKey = 'base-look') => {
-    ui.uiHost.playerModel = playerFigure();
+    { const n = playerFigure(); ui.uiHost.playerFigure = () => n; }
     set(equipped);
     const before = dollDraws;
     ui.onPlayerObjDescChanged({ lookKey, equipped: equipped as never[] });
@@ -361,7 +362,7 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
     const draws = settledWith([{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }], 'relog-look');
     ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
     expect(dollDraws).toBe(draws); // control: the same figure with the same look is not drawn again
-    ui.uiHost.playerModel = playerFigure();
+    { const n = playerFigure(); ui.uiHost.playerFigure = () => n; }
     ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
     expect(dollDraws).toBe(draws + 1);
   });

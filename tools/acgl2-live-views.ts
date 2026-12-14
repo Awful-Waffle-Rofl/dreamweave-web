@@ -43,8 +43,7 @@ const RECORDS_JS = (max: number): string => `(() => {
     if (!o.record || o.wielderId || (o.itemType & 16) === 0) continue; // creatures and players only
     others.push(Object.assign({ guid, fed: feed && typeof feed.isDrawn === 'function' ? !!feed.isDrawn(guid) : null }, fix(o.record)));
   }
-  const pm = ac.playerModel;
-  return { self: fix(som.records.self), selfModelVisible: pm ? pm.visible : null, others };
+  return { self: fix(som.records.self), selfModelVisible: som.records.self.viewerFadeQ < 1000000, others };
 })()`;
 
 /** Page task: for every object with a mesh and a record, and the local player, compare the record's part slots with the part flags on the three nodes. */
@@ -102,7 +101,7 @@ const PARTS_JS = `(() => {
 const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager, player = ac && ac.physicsScriptPlayer;
   if (!som || !player) return null;
-  const V = () => new (ac.playerModel.position.constructor)();
+  const V = () => new (ac.selfPos.constructor)();
   const out = [];
   const live = (r) => [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
   const one = (label, root, rec, obj) => {

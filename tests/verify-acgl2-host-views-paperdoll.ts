@@ -26,10 +26,8 @@ const FRAMES = [
   { origin: { x: 0.1, y: 0.2, z: 0.3 }, orientation: { x: 0, y: 0, z: 0.7071, w: 0.7071 } },
 ];
 
-/** The player's model: the paperdoll code only compares it by identity (the figure it draws comes from `paperdollFigure`), so a plain token stands in. */
-function playerModel(_nParts = 17): never {
-  return { name: 'player_model' } as never;
-}
+/** The own figure's serial: the paperdoll code only compares it (the figure it draws comes from `paperdollFigure`); 0 is no figure. */
+const PLAYER_FIGURE = 1;
 
 /** The player's drawn ObjDesc, and its appearance as `ServerObjectManager.appearanceOf` would build it (a fixed stand-in: the test compares references). */
 function lookOf(seed: number): PaperdollFigureSource {
@@ -126,7 +124,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const nParts = opts.parts ?? 17;
     const fakeSetup = { parts: Array.from({ length: nParts }, (_, i) => 0x01000100 + i), placementFrames: new Map(), defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map() };
     ui.setUIHost({
-      playerModel: playerModel(opts.parts),
+      playerFigure: () => PLAYER_FIGURE,
       ...(opts.views === false ? {} : { creatureViews: r.host }),
       paperdollFigure: () => look,
       loadSetup: (id: number) => (id === look.setupId ? fakeSetup : null),
@@ -196,11 +194,11 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(ui.paperdollCanvasCache).toBeNull();
   });
 
-  it('no player model (a relog tears it down) clears a previous portrait too', () => {
+  it('no own figure (a relog tears it down) clears a previous portrait too', () => {
     const { ui, el, draw } = setup();
     draw();
     expect(el.querySelector('canvas[data-paperdoll-portrait]')).not.toBeNull();
-    ui.uiHost.playerModel = null;
+    ui.uiHost.playerFigure = () => 0;
     ui.renderPaperdollToElement(el, W, H);
     expect(el.querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
     expect(ui.paperdollCanvasCache).toBeNull();

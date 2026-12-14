@@ -27,7 +27,7 @@ import {
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { applyViewerFade, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -949,7 +949,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const h = r.feed.handleOf(a.guid);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(effective(r.layer, 't', h, 0)).toEqual([0, 0.25, 0, 0, 0.5, 0]);
-    applyViewerFade(a.record, a.mesh, 0.5); r.run(2);
+    applyViewerFade(a.record, 0.5); r.run(2);
     expect(effective(r.layer, 't', h, 0)).toEqual([0.5, 0.625, 0.5, 0.5, 0.75, 0.5]);
     set(1, 0); set(4, 0); r.run(2); // uniform again: the one whole-object write
     expect(effective(r.layer, 't', h, 0)).toEqual(Array(PARTS).fill(0.5));
@@ -1857,28 +1857,24 @@ describe('the local player (A4.7b)', () => {
     const h = r.feed.handleOf(GUID);
     expect(tWrites(r, h)).toEqual([]); // opaque: the layer's default stands
     expect(fadeBitsOf(0)).toBe(0);
-    applyViewerFade(w.record, model, cameraPlayerTranslucency(false, 0.325)); // retail: 0.5 at 0.325 m from the pivot
+    applyViewerFade(w.record, cameraPlayerTranslucency(false, 0.325)); // retail: 0.5 at 0.325 m from the pivot
     r.run(6);
     expect(tWrites(r, h).length).toBe(1);
     expect(tWrites(r, h)[0]).toBeCloseTo(0.5, 12);
     expect(fadeBitsOf(tWrites(r, h)[0])).toBe(PART_FADED);
-    expect(model.visible).toBe(true);
-    applyViewerFade(w.record, model, cameraPlayerTranslucency(true, 3)); // first person / in the head: 1
+    applyViewerFade(w.record, cameraPlayerTranslucency(true, 3)); // first person / in the head: 1
     r.run(6);
-    expect(model.visible).toBe(false); // three's own answer
     expect(r.feed.isDrawn(GUID)).toBe(true); // acgl2 keeps it filed and draws it as translucency 1
     expect(r.layer.hides).toBe(0);
     expect(tWrites(r, h).length).toBe(2);
     expect(fadeBitsOf(tWrites(r, h)[1])).toBe(PART_UNDRAWN);
-    applyViewerFade(w.record, model, 0); r.run(6);
+    applyViewerFade(w.record, 0); r.run(6);
     expect(tWrites(r, h)).toEqual([tWrites(r, h)[0], 1, 0]);
-    expect(model.visible).toBe(true);
-    // the integer mirror the feed compares (no boxed double per frame) follows every level applyViewerFade writes, the lift of withoutViewerFade included
-    for (const t of [0.5, 1, 0.123457, 0]) { applyViewerFade(w.record, model, t); expect(w.record.viewerFadeQ).toBe(Math.round(t * 1e6)); }
-    applyViewerFade(w.record, model, 0.5);
-    withoutViewerFade(w.record, model, () => { expect(w.record.viewerFadeQ).toBe(0); });
+    // the integer mirror the feed compares (no boxed double per frame) follows every level applyViewerFade writes
+    for (const t of [0.5, 1, 0.123457, 0]) { applyViewerFade(w.record, t); expect(w.record.viewerFadeQ).toBe(Math.round(t * 1e6)); }
+    applyViewerFade(w.record, 0.5);
     expect(w.record.viewerFadeQ).toBe(500000);
-    applyViewerFade(w.record, model, 0); r.run(2);
+    applyViewerFade(w.record, 0); r.run(2);
     expect(r.layer.creates).toBe(1);
   });
 
@@ -1887,7 +1883,7 @@ describe('the local player (A4.7b)', () => {
     const other = plain(0x80000077, 0x02000020, ItemType.Creature, 70);
     r.world.set(other.guid, other);
     r.run(2);
-    applyViewerFade(w.record, w.model!, 0.5); r.run(3);
+    applyViewerFade(w.record, 0.5); r.run(3);
     expect(tWrites(r, r.feed.handleOf(other.guid))).toEqual([]);
     expect(tWrites(r, r.feed.handleOf(GUID))).toEqual([0.5]);
   });
@@ -2013,7 +2009,7 @@ describe('the local player (A4.7b)', () => {
       expect(r.layer.live.get(itemH)!.setupId).toBe(0x02000011);
       expect(r.feed.counts).toMatchObject({ copies: 1, copiesRefused: 0 });
       expect(r.feed.isDrawn(GUID)).toBe(true);
-      applyViewerFade(w.record, w.model!, 0.5); r.run(2); // SetTranslucencyHierarchical fades the children too
+      applyViewerFade(w.record, 0.5); r.run(2); // SetTranslucencyHierarchical fades the children too
       expect(tWrites(r, itemH)).toEqual([0.5]);
       expect(tWrites(r, h)).toEqual([0.5]);
       src.setHeldLevels(0x80000011, LIGHT_HIGH); r.run(2);
@@ -2040,7 +2036,7 @@ describe('the local player (A4.7b)', () => {
         expect(r.feed.isDrawn(GUID), how).toBe(false);
         expect(r.parts(), how).toEqual([]);
         expect(r.layer.posedHandles(), how).toEqual([]);
-        applyViewerFade(w.record, w.model!, 0.5); r.run(2, KNOBS({ skipHeld: true })); // three runs the fade then, on its own
+        applyViewerFade(w.record, 0.5); r.run(2, KNOBS({ skipHeld: true })); // three runs the fade then, on its own
         expect(r.parts(), how).toEqual([]);
       }
       // the control: the same copy, plain, is drawn; so is the player holding a torch or a translucent item
@@ -2154,32 +2150,9 @@ describe('the local player (A4.7b)', () => {
       expect(r.feed.isDrawn(GUID)).toBe(false);
       w.ps = PhysicsState.Hidden; r.run(2);
       expect(r.feed.isDrawn(GUID)).toBe(true);
-      applyViewerFade(w.record, w.model!, 1); r.run(2);
+      applyViewerFade(w.record, 1); r.run(2);
       expect(r.feed.isDrawn(GUID)).toBe(true);
       expect(fadeBitsOf(tWrites(r, r.feed.handleOf(GUID)).at(-1)!)).toBe(PART_UNDRAWN);
-    });
-  });
-
-  describe('the paperdoll', () => {
-    it('draws a clone made with the viewer fade lifted: the clone is not the feed\'s (its parts are never hidden), and the lift writes nothing to acgl2', () => {
-      for (const t of [0.5, 1]) {
-        const { r, w } = selfRig();
-        const model = w.model!;
-        applyViewerFade(w.record, model, t); r.run(3);
-        const h = r.feed.handleOf(GUID);
-        const writes = r.layer.matCalls.length;
-        let clone!: THREE.Group;
-        withoutViewerFade(w.record, model, () => { clone = model.clone(true); });
-        expect(clone.visible, `t=${t}`).toBe(true); // the doll is blank when the camera's fade rides along (Coldeve 2026-10-10)
-        expect(clone.children.every((c) => c.visible)).toBe(true);
-        expect(model.visible).toBe(t < 1); // lifted and put back
-        r.run(3);
-        expect(r.layer.matCalls.length, `t=${t}`).toBe(writes); // no flicker through acgl2 either: the same level was back before the next frame
-        expect(r.feed.handleOf(GUID)).toBe(h);
-        const hide = new Set(r.parts());
-        for (const c of clone.children) expect(hide.has(c)).toBe(false);
-        expect(r.feed.isDrawn(GUID)).toBe(true);
-      }
     });
   });
 

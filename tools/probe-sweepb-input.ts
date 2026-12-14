@@ -168,7 +168,7 @@ async function main(): Promise<void> {
       await A.keyboard.press('Escape');
       await A.waitForTimeout(400);
       const pt = await screenOf(A, 'self');
-      const visible = await ev<boolean>(A, '!!window.__ac.playerModel?.visible');
+      const visible = await ev<boolean>(A, 'window.__ac.serverObjectManager.records.self.viewerFadeQ < 1e6');
       let selAfter = 0; let cursor = ''; let identified = false;
       if (pt && visible) {
         await A.mouse.move(pt.x, pt.y);

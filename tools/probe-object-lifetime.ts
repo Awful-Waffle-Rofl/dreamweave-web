@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   await page.evaluate('window.__olt.pos = []');
   await page.waitForTimeout(8000);
   const humsTown = (await page.evaluate('window.__olt.pos') as Array<{ wave: string }>).filter((x) => x.wave === HUM).length;
-  const portals = await page.evaluate(`(() => { const ac = window.__ac, me = ac.playerModel.position;
+  const portals = await page.evaluate(`(() => { const ac = window.__ac, me = ac.selfPos;
     return [...ac.serverObjectManager.getAllObjects().values()].filter(o => o.setupId === 0x020001b3 && o.mesh)
       .map(o => ({ guid: o.guid, d: Math.hypot(o.worldX - me.x, o.worldZ - me.z) })).sort((a, b) => a.d - b.d); })()`) as Array<{ guid: number; d: number }>;
   console.log(`town: ${humsTown} hums in 8 s, ${portals.length} portals`);

@@ -8,7 +8,7 @@
  * This gate asks the question directly: are the files the look is made of resident (`resident(roots)`: the DAT closure of the look's roots is complete)? Until they are,
  * the current look stays; the closure's fetch is started once per request (`ensure`), and the request is released when the closure lands, or at the cap (a fetch that
  * keeps failing, a file absent from the set) so a stall never strands the old look. What a release then does (build the figure, hand it over) is the caller's: after a
- * cap release the caller's build still rebuilds on arrival (`StreamingDats.buildOrRebuild`), which is what the old gate's late rebuilds were.
+ * cap release the caller's `whenOwnLookFilesLand` still asks the paperdoll, the examine figure and the nametag height again once the files land, which is what the old gate's late rebuilds were.
  *
  * Whole DATs never miss: `resident` is always true and every request is handed over before `request` returns.
  *
@@ -125,8 +125,8 @@ export function createOwnLookApplier<Look extends { visualDescSequence: number }
     host.setLastSequence(look.visualDescSequence);
     gate.request(host.rootsOf(setupId, look), (sync) => {
       if (host.setupId() !== setupId) return;
-      // Wanted only when the look is shown: until then the model wears the OLD look, and an arrival rebuild of that old look (streamedPlayerBuild reads the wanted look) must
-      // rebuild the old look, not draw the held one early.
+      // Wanted only when the look is shown: until then the figure wears the OLD look, and the refresh when the old look's files land (main.ts whenOwnLookFilesLand reads the
+      // wanted look) must be about the old look, not the held one.
       host.setWanted(look);
       host.show(look, setupId, !sync);
     });

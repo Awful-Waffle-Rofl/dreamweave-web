@@ -162,7 +162,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
       frames: () => arrays[n & 1], cell: () => (indoor ? 0xa9b40155 | 0 : 0), heldVisual: () => visual,
     });
     src.setLevels(LIGHT_HIGH); src.setHeldLevels(0x80000011, LIGHT_HIGH);
-    if (fade > 0) applyViewerFade(record, model, fade);
+    if (fade > 0) applyViewerFade(record, fade);
     const read = allocatingSource ? (): ReturnType<typeof src.read> => { const p = src.read(); return p ? { ...p } : p; } : src.read;
     const noWorld = new Map<number, FeedObject>(); // one empty world for every frame: a `new Map()` in the source is the test's own 184 B
     const feed = new Acgl2ObjectFeed({ objects: () => noWorld, frames: () => null, cellHeld: () => true, cellVersion: () => 1, player: read }, () => {});

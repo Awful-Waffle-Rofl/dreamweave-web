@@ -23676,6 +23676,9 @@ async function main() {
     selectionLighting, movementSync, layoutRenderer, skybox,
     /** C4-fg: the sky fog record (colour, range, on) the frame reads; live probes read the fog here. */
     skyFog,
+    /** C1b-3e-3: the player's place (the self record's pose, Y-up) and sound table: the live probes' reads of the old `playerModel`. A fresh object per read (a debug getter, not a frame path). */
+    get selfPos() { const p = objectRecords.self.pos; return { x: p[0], y: p[1], z: p[2] }; },
+    get playerSoundTable() { return playerSoundTable; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */
     get charGuid() { return aceCharGuid; },

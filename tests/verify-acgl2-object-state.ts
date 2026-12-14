@@ -263,10 +263,10 @@ describe('a fade reaches acgl2 as part translucency', () => {
     const r = rig([a]);
     r.run(1);
     const h = r.feed.handleOf(a.guid);
-    applyViewerFade(a.record, a.mesh, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
+    applyViewerFade(a.record, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
     r.run(2);
     setObjectTranslucency(a.mesh, 0.5); r.run(2); // three draws the two alphas multiplied: 1 - 0.5 * 0.5
-    applyViewerFade(a.record, a.mesh, 0); r.run(2);
+    applyViewerFade(a.record, 0); r.run(2);
     const v = valuesOf(r.layer, 't', h);
     expect(v.length).toBe(3);
     expect(v[0]).toBeCloseTo(0.5, 12);
@@ -279,11 +279,11 @@ describe('a fade reaches acgl2 as part translucency', () => {
     const r = rig([a]);
     r.run(1);
     const h = r.feed.handleOf(a.guid);
-    applyViewerFade(a.record, a.mesh, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
+    applyViewerFade(a.record, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
     expect(a.mesh.visible).toBe(false); // the three root's mirror (the scene-graph consumers), not what the feed reads
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([1]);
-    applyViewerFade(a.record, a.mesh, 0); r.run(2);
+    applyViewerFade(a.record, 0); r.run(2);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([0]);
   });
