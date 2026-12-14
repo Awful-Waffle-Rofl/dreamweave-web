@@ -449,6 +449,7 @@ export class LocalDatStore implements StreamingStore {
         return null;
       },
       has: (id: number) => dir.has(id >>> 0),
+      isResident: (id: number) => r.resident.has(id >>> 0),
       listIds: (typePrefix?: number) => dir.listIds(typePrefix),
       get count(): number { return dir.count; },
       sizeOf: (id: number) => dir.sizeOf(id >>> 0),

@@ -5,12 +5,12 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, rendererChoice, type RendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
-import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { threeOffFrameCount, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
@@ -21,6 +21,7 @@ import type { SkyCloudAdopter, SkyCloudTarget, SkyCloudVerdict } from '../packag
 import type { SkyDetailAdopter, SkyDetailVerdict } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyVeilAdopter, SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.ts';
 import type { SkyLayersPorted } from '../packages/renderer/src/dreamweave/acgl2/skySource.ts';
+import { legacyInstall } from './_harness/acgl2LegacyInstall.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -55,13 +56,6 @@ describe('acgl2 executor switches (?acgl2exec)', () => {
     await off.settle();
     expect(off.loads.inits.map((i) => i.executor)).toEqual([{ coalesce: false, multidraw: false }]);
   });
-});
-
-describe('acgl2 URL switch', () => {
-  it.each([
-    ['?acgl2=1', true], ['?acgl2=true', true], ['?acgl2=ON', true], ['?x=1&acgl2=yes', true],
-    ['', false], ['?acgl2=0', false], ['?acgl2=', false], ['?acgl2=off', false], ['?acgl2=2', false], ['?other=1', false],
-  ])('%s -> %s', (search, want) => { expect(acgl2Requested(search)).toBe(want); });
 });
 
 describe('acgl2 pick predicates (M6 threeOff)', () => {
@@ -126,26 +120,189 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
   });
 });
 
-describe('acgl2 in a release build (M6)', () => {
-  it('a release page keeps the ?acgl2=1 switch and drops every debug knob, so the handle runs on the defaults', () => {
-    const search = '?acgl2=1&acgl2particles=0&acgl2skip=creature&acgl2sky=0&acgl2skyveil=0&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
+describe('the install reads the renderer choice, never the URL (rendererChoice, switch.ts)', () => {
+  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true };
+
+  it('a handed choice turns acgl2 on and starts the handle three-off, whatever the search says', async () => {
+    const r = rig({ search: '', choice: ACGL2 });
+    await r.settle();
+    expect(r.inst.handle.knobs.threeOff).toBe(true);
+    expect(r.loads.n).toBe(1);
+    expect(r.inst.handle.enabled).toBe(true);
+  });
+  it('the page choice is what decides, not a URL spelling in the search: no `?acgl2=1` is needed, and `?acgl2=0` or `?renderer=three` change nothing', async () => {
+    for (const search of ['', '?acgl2=0', '?renderer=three', '?acgl2=off&renderer=three']) {
+      const r = rig({ search, choice: rendererChoice() });
+      await r.settle();
+      expect(r.inst.handle.enabled).toBe(true);
+      expect(r.inst.handle.knobs.threeOff).toBe(true);
+    }
+  });
+  it('no search spelling asks for three back: `?acgl2threeoff=0` starts the handle three-off like any other page', async () => {
+    for (const search of ['?acgl2threeoff=0', '?acgl2threeoff=off&renderer=three']) {
+      const r = rig({ search, choice: rendererChoice() });
+      await r.settle();
+      expect(r.inst.handle.enabled).toBe(true);
+      expect(r.inst.handle.knobs.threeOff).toBe(true);
+    }
+  });
+});
+
+describe('acgl2 failure: a blank world and a notice, never a three.js frame', () => {
+  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true };
+  afterEach(() => { threeOffGate.active = null; });
+
+  it('the notice text is short and plain', () => {
+    expect(ACGL2_FAILURE_NOTICE).toBe('The 3D view stopped working. Reload the page to restore it.');
+  });
+
+  /** After a failure: every frame is a clear (no plain three render), the handle is off, and the notice was given once. */
+  const expectBlank = (r: ReturnType<typeof rig>, notices: Array<string | null>): void => {
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.inst.handle.knobs.threeOff).toBe(true);
+    expect(r.host.worldDrawHook).not.toBeNull();
+    r.renders.length = 0;
+    r.frame();
+    r.frame();
+    expect(r.renders).not.toContain('plain');
+    expect(r.renders.filter((x) => x.endsWith('meshes'))).toEqual([]); // three drew no scene
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+  };
+
+  it.each([
+    ['an unhealthy device', { health: { ok: false, reason: 'self-check failed' } as Acgl2Health }],
+    ['a program link failure', { linkFail: 'fragment shader: link error' }],
+  ])('%s: the world is blank and the player is told, on the player path', async (_name, opts) => {
+    for (const choice of [ACGL2]) {
+      const notices: Array<string | null> = [];
+      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2(opts) });
+      await r.settle();
+      expectBlank(r, notices);
+      expect(r.logs.join('\n')).toMatch(/\[acgl2\] failed/);
+    }
+  });
+
+  it('a module that does not load: the world is blank and the player is told', async () => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices, loadFails: true });
+    await r.settle();
+    await r.settle();
+    expectBlank(r, notices);
+  });
+
+  it('missing client dats: the world is blank and the player is told', async () => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices, dats: null });
+    await r.settle();
+    expectBlank(r, notices);
+  });
+
+  it('a throw while drawing: the failed frame is not redrawn by three, every frame after is a clear, the player is told once', async () => {
+    for (const choice of [ACGL2]) {
+      const notices: Array<string | null> = [];
+      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+      await r.settle();
+      expect(r.inst.handle.enabled).toBe(true);
+      r.renders.length = 0;
+      r.frame();
+      expect(r.renders).not.toContain('plain');
+      expectBlank(r, notices);
+    }
+  });
+
+  it.each([
+    ['a throw outside any frame phase (invalidateGlState)', { acgl2: fakeAcgl2({ throwIn: 'invalidateGlState' }) }],
+    ['a throw in the host before the frame (the sky root list)', { skyPivotsFn: () => { throw new Error('sky roots broke'); } }],
+  ])('%s: one notice, a blank world, no three frame and no throw on any later frame', async (_name, extra) => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices, ...extra });
+    await r.settle();
+    expect(r.inst.handle.enabled).toBe(true);
+    expect(() => r.frame()).not.toThrow(); // the frame that threw is absorbed, not rethrown into the render loop
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    expect(r.logs.join('\n')).toMatch(/\[acgl2\] failed.*hook threw/);
+    r.renders.length = 0;
+    for (let i = 0; i < 3; i++) expect(() => r.frame()).not.toThrow();
+    expectBlank(r, notices); // still one notice, hook kept, no plain render, no three scene draw
+  });
+
+  it('a clear that keeps throwing after the first failure: still exactly one notice, no throw, no plate rebuilt per frame', async () => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await r.settle();
+    r.frame(); // the draw throw: the first failure, the one notice
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    (r.renderer as { getContext: () => unknown }).getContext = () => { throw new Error('context gone'); }; // every clear from here on throws, on a device that is not lost
+    for (let i = 0; i < 5; i++) expect(() => r.frame()).not.toThrow();
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    expect(r.host.worldDrawHook).not.toBeNull();
+    expect(r.renders).not.toContain('plain');
+  });
+
+  it('a hook that keeps throwing after the first failure (an adopter release outside any try): the wrapper reports only the first, so still one notice and no throw', async () => {
+    const notices: Array<string | null> = [];
+    let broken = false;
+    const horizon = { frame: () => null, release: () => { if (broken) throw new Error('release broke'); } } as unknown as HorizonAdopter;
+    const r = rig({ search: '', choice: ACGL2, notices, horizon, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await r.settle();
+    r.frame(); // the draw throw: the first failure, the one notice
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    broken = true; // from here the clear branch throws before its own try, every frame
+    for (let i = 0; i < 5; i++) expect(() => r.frame()).not.toThrow();
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    expect(r.renders).not.toContain('plain');
+  });
+
+  it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
+    for (const choice of [ACGL2]) {
+      const notices: Array<string | null> = [];
+      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ restoreThrows: true }) });
+      await r.settle();
+      expect(r.inst.handle.enabled).toBe(true);
+      r.canvas.dispatchEvent(new Event('webglcontextlost'));
+      expect(notices).toEqual([ACGL2_FAILURE_NOTICE]); // the device is gone: the notice is up at once
+      r.renders.length = 0;
+      r.frame();
+      expect(r.renders).not.toContain('plain'); // a lost device is a clear, not a three frame
+      r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+      expect(r.inst.handle.enabled).toBe(false);
+      expect(r.inst.handle.knobs.threeOff).toBe(true);
+      expect(notices).toEqual([ACGL2_FAILURE_NOTICE, ACGL2_FAILURE_NOTICE]);
+      r.renders.length = 0;
+      r.frame();
+      expect(r.renders).not.toContain('plain');
+      expect(notices.at(-1)).not.toBeNull();
+    }
+  });
+
+  it('a device that was lost and came back: the notice goes up, then is taken down, and acgl2 draws again', async () => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices });
+    await r.settle();
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE, null]);
+    expect(r.inst.handle.enabled).toBe(true);
+  });
+});
+
+describe('acgl2 in a release build', () => {
+  it('a release page drops every URL knob, so the handle runs on the defaults: acgl2, three off', () => {
+    const search = '?acgl2=1&acgl2threeoff=0&acgl2particles=0&acgl2skip=creature&acgl2sky=0&acgl2skyveil=0&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
     const rel = acgl2SearchFor(search, false);
-    expect(acgl2Requested(rel)).toBe(true);
-    expect(new URLSearchParams(rel).size).toBe(1);
+    expect(rel).toBe('');
+    expect(rendererChoice()).toEqual({ renderer: 'acgl2', threeOff: true });
     expect(createAcgl2Handle(rel).knobs).toEqual(createAcgl2Handle().knobs);
     expect(acgl2ExecFromSearch(rel)).toEqual(ACGL2_EXEC_DEFAULT);
     expect(acgl2FilterSpace(rel)).toBe('gamma');
     expect(acgl2TextureBudgetBytes(rel)).toBeUndefined();
     // discriminates: the unfiltered search does carry the knobs
     expect(createAcgl2Handle(search).knobs.particles).toBe(false);
+    expect(createAcgl2Handle(search).knobs.threeOff).toBe(true); // even the unfiltered search cannot turn three back on
     // the sky layers' opt-outs are debug knobs too: a release page keeps them ON
     expect(createAcgl2Handle(search).knobs).toMatchObject({ sky: false, skyVeil: false });
     expect(createAcgl2Handle(rel).knobs).toMatchObject({ sky: true, skyClouds: true, skyDetail: true, skyVeil: true });
-  });
-  it('a release page without the switch (or with it off) gets an empty search: default OFF', () => {
-    expect(acgl2SearchFor('?acgl2particles=0', false)).toBe('');
-    expect(acgl2SearchFor('?acgl2=0&acgl2sky=1', false)).toBe('');
-    expect(acgl2Requested(acgl2SearchFor('', false))).toBe(false);
   });
   it('the diagnostics build with its debug tools on passes the search through untouched', () => {
     expect(acgl2SearchFor('?acgl2=1&acgl2sky=1', true)).toBe('?acgl2=1&acgl2sky=1');
@@ -157,7 +314,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, markers: true, sky: true, skyClouds: true, skyDetail: true, skyVeil: true, shadow: false, threeOff: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, markers: true, sky: true, skyClouds: true, skyDetail: true, skyVeil: true, shadow: null, threeOff: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -192,7 +349,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -203,7 +360,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     stats: STATS,
     profile: false,
     dispose: () => { calls.push('dispose'); },
-    invalidateGlState: () => { calls.push('invalidate'); },
+    invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
     beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
@@ -214,6 +371,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     unloadBlock: (id) => { feedCalls.push(`unload ${id.toString(16)}`); },
     setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
+    ...(opts.ready ? { readiness: () => ({ ...opts.ready!.r }), settleUploads: () => { calls.push('settle'); if (opts.ready!.settleThrows) throw new Error('settle broke'); opts.ready!.r.uploadDebt = 0; return 0; } } : {}),
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
@@ -224,7 +382,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { choice?: RendererChoice; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -254,7 +412,7 @@ function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; 
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
-    host, search: opts.search ?? '', debugBag: () => bagRef.cur, hub,
+    host, search: opts.search ?? '', ...(opts.choice ? { choice: opts.choice } : legacyInstall(opts.search ?? '')), notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { sky: () => [sky], ported: () => [land], skyPivots: opts.skyPivotsFn ?? (opts.skyPivots ? () => [pivot] : undefined), ...(opts.skyThreeLeft === undefined ? {} : { skyThreeLeft: () => opts.skyThreeLeft! }) },
     sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
@@ -358,14 +516,16 @@ describe('acgl2 install / switch', () => {
     expect(r.inst.handle.enabled).toBe(true);
   });
 
-  it('an unhealthy acgl2 is logged once and the page stays on three, with no hook', async () => {
+  it('an unhealthy acgl2 is logged once and the world is blank: the hook stays, so no frame is three\'s', async () => {
     const r = rig({ acgl2: fakeAcgl2({ health: { ok: false, reason: 'self-check: depth' } }) });
     expect(await r.enable()).toBe(false);
     expect(r.inst.setEnabled(true)).toBe(false);
     expect(r.logs).toHaveLength(1);
     expect(r.logs[0]).toContain('self-check: depth');
     expect(r.inst.handle.enabled).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.host.worldDrawHook).not.toBeNull();
+    r.frame();
+    expect(r.renders).not.toContain('plain');
     expect(r.a.calls).toContain('dispose');
     expect(r.inst.info().failure).toContain('self-check: depth');
   });
@@ -404,20 +564,18 @@ describe('acgl2 install / switch', () => {
     expect(r.inst.handle.stats.draws).toBe(41);
   });
 
-  it('acgl2 throwing in drawOpaque (the not-implemented state of the core today): one log, the switch turns itself off, three redraws THIS frame', async () => {
+  it('acgl2 throwing in drawOpaque (the not-implemented state of the core today): one log, the switch turns itself off, the frame is NOT redrawn by three', async () => {
     const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
     await r.enable();
     r.frame();
-    expect(r.renders[r.renders.length - 1]).toBe('plain');
+    expect(r.renders).not.toContain('plain');
     expect(r.logs).toHaveLength(1);
     expect(r.logs[0]).toContain('drawOpaque');
     expect(r.inst.handle.enabled).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
-    expect(r.land.visible).toBe(true);
-    expect(r.sky.visible).toBe(true);
+    expect(r.host.worldDrawHook).not.toBeNull();
     r.renders.length = 0;
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).not.toContain('plain');
     expect(r.logs).toHaveLength(1);
     expect(r.inst.setEnabled(true)).toBe(false); // a failed session does not retry on its own
   });
@@ -552,12 +710,12 @@ describe('acgl2 world feed', () => {
     expect(r.a.feedCalls.slice(2)).toEqual(['objects a9b5ffff true', 'unload a9b4ffff']);
   });
 
-  it('no dats yet: logged once, the page stays on three', async () => {
+  it('no dats yet: logged once, the world is blank (the hook stays)', async () => {
     const r = rig({ dats: null });
     expect(await r.enable()).toBe(false);
     expect(r.logs).toHaveLength(1);
     expect(r.logs[0]).toContain('dats');
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.host.worldDrawHook).not.toBeNull();
     expect(r.a.calls).toContain('dispose');
   });
 
@@ -581,7 +739,7 @@ describe('acgl2 camera mirror and context loss', () => {
     expect(r.inst.handle.stats.draws).toBe(0);
   });
 
-  it('context lost: three draws; restored: acgl2 rebuilds (restoreContext, finishPrograms) and draws again', async () => {
+  it('context lost: the frame is a clear (no three draw); restored: acgl2 rebuilds (restoreContext, finishPrograms) and draws again', async () => {
     const r = rig({ search: '?acgl2=1' });
     await r.settle();
     r.frame();
@@ -590,10 +748,10 @@ describe('acgl2 camera mirror and context loss', () => {
     r.canvas.dispatchEvent(new Event('webglcontextlost'));
     expect(r.inst.info().contextLost).toBe(true);
     r.frame();
-    expect(r.renders).toEqual(['plain']);
-    expect(r.a.calls).toEqual([]);
+    expect(r.renders).not.toContain('plain');
+    expect(r.a.calls).not.toContain('begin');
     r.canvas.dispatchEvent(new Event('webglcontextrestored'));
-    expect(r.a.calls).toEqual(['restore']);
+    expect(r.a.calls).toContain('restore');
     expect(r.inst.info().contextLost).toBe(false);
     r.renders.length = 0;
     r.frame();
@@ -601,7 +759,7 @@ describe('acgl2 camera mirror and context loss', () => {
     expect(r.inst.handle.enabled).toBe(true);
   });
 
-  it('a restore that throws: logged once, the switch is off, three draws', async () => {
+  it('a restore that throws: logged once, the switch is off, the world is a clear (the hook stays)', async () => {
     const r = rig({ search: '?acgl2=1', acgl2: fakeAcgl2({ restoreThrows: true }) });
     await r.settle();
     r.canvas.dispatchEvent(new Event('webglcontextlost'));
@@ -609,7 +767,7 @@ describe('acgl2 camera mirror and context loss', () => {
     expect(r.logs).toHaveLength(1);
     expect(r.logs[0]).toContain('restore');
     expect(r.inst.handle.enabled).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.host.worldDrawHook).not.toBeNull();
   });
 
   it('dispose removes the context listeners', async () => {
@@ -623,19 +781,19 @@ describe('acgl2 camera mirror and context loss', () => {
 });
 
 describe('acgl2 host: world feed required, failure cleanup, handle exposure', () => {
-  it('F1: an instance that draws but lacks the world-feed methods fails to three: no hide, not enabled, logged once', async () => {
+  it('F1: an instance that draws but lacks the world-feed methods fails blank: no hide, not enabled, logged once', async () => {
     const a = fakeAcgl2();
     delete (a as Partial<Acgl2Instance>).loadBlock;
     delete (a as Partial<Acgl2Instance>).setObjectsLoaded;
     const r = rig({ acgl2: a });
     expect(await r.enable()).toBe(false);
     expect(r.inst.handle.enabled).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.host.worldDrawHook).not.toBeNull();
     expect(r.logs).toHaveLength(1);
     expect(r.logs[0]).toContain('no world feed');
     r.frame();
-    expect(r.renders).toEqual(['plain']); // three's whole frame, the ported roots untouched
-    expect(r.land.visible).toBe(true);
+    expect(r.renders).not.toContain('plain'); // no three frame in its place
+    expect(r.land.visible).toBe(true); // nothing was hidden: acgl2 never drew
     expect(a.calls).not.toContain('begin');
     expect(a.calls).toContain('dispose');
   });
@@ -706,14 +864,14 @@ describe('acgl2 sky wiring through the install (roots.skyPivots, knobs.threeSky,
   });
 });
 
-describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world frame alone', () => {
+describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
   afterEach(() => { threeOffGate.active = null; });
 
   it.each([
-    ['', false], ['?acgl2=1', false], ['?acgl2threeoff=', false], ['?acgl2threeoff=0', false], ['?acgl2threeoff=off', false], ['?acgl2threeoff=2', false],
-    ['?acgl2threeoff=1', true], ['?acgl2=1&acgl2threeoff=TRUE', true], ['?acgl2threeoff=on', true], ['?acgl2threeoff=yes', true],
-  ])('%s -> knobs.threeOff %s (default off)', (search, want) => { expect(createAcgl2Handle(search).knobs.threeOff).toBe(want); });
+    ['', true], ['?acgl2=1', true], ['?acgl2threeoff=', true], ['?acgl2threeoff=2', true], ['?acgl2threeoff=1', true], ['?acgl2=1&acgl2threeoff=TRUE', true],
+    ['?acgl2threeoff=0', true], ['?acgl2threeoff=off', true], ['?acgl2=1&acgl2threeoff=no', true], // no spelling turns it off
+  ])('%s -> knobs.threeOff %s (always on: the page handle has no off spelling)', (search, want) => { expect(createAcgl2Handle(search).knobs.threeOff).toBe(want); });
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
@@ -1072,7 +1230,7 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     await r.enable();
     r.glCalls.length = 0;
     r.frame();
-    expect(r.logs.filter((l) => l.includes('threeOff: every frame is now a clear')).length).toBe(1);
+    expect(r.logs.filter((l) => l.includes('every frame is now a clear')).length).toBe(1);
     expect(r.logs.filter((l) => l.includes('staying on three.js')).length).toBe(0); // under the knob three is not what stays
     expect(r.inst.handle.enabled).toBe(false);
     expect(r.renders).toEqual([]);
@@ -1082,12 +1240,12 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     r.frame();
     expect(r.renders).toEqual([]);
     expect(r.glCalls.filter((c) => c.startsWith('clear ')).length).toBe(1);
-    // The control: without threeOff the same failure drops the hook and three redraws the frame.
+    // The same failure in a test rig that started three in the frame (the install-test seam, no page can ask for it) is blank too: there is no fallback to three.
     const ctl = rig({ search: '?acgl2=1', acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
     await ctl.enable();
     ctl.frame();
-    expect(ctl.host.worldDrawHook).toBeNull();
-    expect(ctl.renders).toContain('plain');
+    expect(ctl.host.worldDrawHook).not.toBeNull();
+    expect(ctl.renders).not.toContain('plain');
   });
 
   it('turning the switch off returns to three exactly (the hook goes, the gate reads off); dispose clears the gate', async () => {
@@ -1728,5 +1886,53 @@ describe('acgl2 Veil on the installation: the `sky` layer is acgl2\'s only behin
     expect(r.logs.some((l) => l.includes('sky veil threw'))).toBe(true);
     expect(r.a.seenSky.at(-1)).toBeUndefined();
     expect(r.inst.handle.enabled).toBe(true);
+  });
+});
+
+describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
+  const READY = () => ({ r: { programsReady: true, uploadDebt: 3, waitingBlocks: 0 } });
+
+  it('reports null while acgl2 is off, the core readiness while it draws, and null again once it is switched off', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
+    await r.settle();
+    expect(r.inst.worldReady.readiness()).toBeNull();
+    expect(await r.enable()).toBe(true);
+    expect(r.inst.worldReady.readiness()).toEqual({ programsReady: true, uploadDebt: 3, waitingBlocks: 0 });
+    r.inst.setEnabled(false);
+    expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+
+  it('settle hands the GL state over, issues the uploads, and the debt reads 0 after', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
+    await r.enable();
+    r.a.calls.length = 0;
+    r.inst.worldReady.settle();
+    expect(r.a.calls).toEqual(['invalidate', 'settle']);
+    expect(r.inst.worldReady.readiness()!.uploadDebt).toBe(0);
+  });
+
+  it('settle is a no-op while acgl2 is off, and a throwing settle is logged and never reaches the caller', async () => {
+    const off = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
+    await off.settle();
+    off.inst.worldReady.settle();
+    expect(off.a.calls).not.toContain('settle');
+    const bad = rig({ acgl2: fakeAcgl2({ ready: { ...READY(), settleThrows: true } }) });
+    await bad.enable();
+    expect(() => bad.inst.worldReady.settle()).not.toThrow();
+    expect(bad.logs.some((l) => l.includes('settleUploads threw'))).toBe(true);
+  });
+
+  it('an acgl2 that failed (a frame call threw, the switch turned itself off) reports null: no hold, a blank world and the notice', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawOpaque', ready: READY() }) });
+    await r.enable();
+    r.frame();
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+
+  it('a core without readiness (older build) reports null, so the tunnel is not held for it', async () => {
+    const r = rig();
+    await r.enable();
+    expect(r.inst.worldReady.readiness()).toBeNull();
   });
 });

@@ -26,7 +26,7 @@ export const ACGL2_DRIVERS: Drivers = { parent: 'acgl2', candidate: 'acgl2' };
 export interface PerfRunOptions extends PerfVerdictOptions {
   /** Which frame loop each build is timed with (default acgl2 for both; the milestone reference times the pre-acgl2 build through the three frame). */
   drivers?: Drivers;
-  reps: number; chunk: number; warm: number; liveTime: boolean; rounds: 1 | 2;
+  reps: number; chunk: number; warm: number; liveTime: boolean; rounds: number;
   /** Wall-clock ceiling in ms, checked between chunks. */
   budgetMs: number;
   now?: () => number;
@@ -78,7 +78,7 @@ export async function runPerf(
     if (stopped) break;
   }
   // A stopped run keeps only reps that have both builds; the verdict is then judged on what is paired (and is not judged at all under minReps).
-  const verdict = perfVerdict(records, { ...o, perRound: o.rounds === 2 ? plan[0].reps.length : undefined });
+  const verdict = perfVerdict(records, { ...o, perRound: o.rounds >= 2 ? plan[0].reps.length : undefined });
   if (stopped) verdict.reasons.push(stopped), verdict.judged = false, verdict.pass = false;
   return { records, verdict, rounds: plan.map((p) => ({ round: p.round, host: p.host, reps: p.reps.length })), stopped };
 }

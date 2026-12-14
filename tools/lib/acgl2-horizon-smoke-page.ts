@@ -7,7 +7,7 @@
  *   - fogged: a fog band across the ring, so three's per-fragment RANGE fog is compared with acgl2's;
  *   - noise control: three rendered twice (must be identical) and acgl2 rendered twice (likewise);
  *   - the hand-over: the root hidden from three's main pass while acgl2 draws (drawAcgl2Frame `ported`), and the frame with acgl2 inactive equals three's own frame;
- *   - haze: a solid-colour probe cube bound by the host turns a fully fogged ring pixel into the haze colour (analytic: haze/shader.ts `hazeFogColour`).
+ *   - haze: a solid-colour probe cube bound by the host turns a fully fogged ring pixel into the haze colour (analytic: `hazeFogColour` below).
  * Not compared: three's Enhanced look steps (hemisphere tint, HDR ceiling, light set), which the page does not install and acgl2's terrain does not take either.
  * Writes JSON into <pre id="glsl-check-result">.
  */
@@ -18,9 +18,23 @@ import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { createRingMaterial, HORIZON_ROOT_NAME } from '../../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
-import { hazeFogColour } from '../../packages/renderer/src/dreamweave/gfx/haze/shader.js';
 import { installRetailFog } from '../../packages/renderer/src/effects/RetailFog.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+
+/**
+ * The analytic haze colour the smoke page expects from acgl2's `HorizonRing.setHaze`: `mix(fog, sky, k * on)`, scaled down to at most 1.15 x the fog
+ * colour's luminance (Rec. 709 weights). Copied from the dropped three-side haze step (docs/acgl2-dropped-enhanced.md section 14; its
+ * `hazeFogColour`), because acgl2's ring still implements this mix.
+ */
+function hazeFogColour(fog: readonly number[], sky: readonly number[], k: number, on: number): [number, number, number] {
+  const a = k * on;
+  const m = [0, 1, 2].map((i) => fog[i] + (sky[i] - fog[i]) * a);
+  const luma = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+  const cap = luma(fog) * 1.15;
+  const lm = luma(m);
+  const sc = lm > cap ? cap / lm : 1;
+  return [m[0] * sc, m[1] * sc, m[2] * sc];
+}
 
 const W = 160;
 const H = 120;
@@ -107,7 +121,7 @@ try {
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
-  const adopter = new HorizonAdopter({ root: () => root, glTexture: () => null });
+  const adopter = new HorizonAdopter({ root: () => root });
   const emptyScene = new THREE.Scene();
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   /** One acgl2 frame: the adopter, then the host frame with the ring root left out of three's main pass. */
@@ -187,7 +201,7 @@ try {
   let best: number[] | null = null;
   for (let y = H - 1; y >= 0 && !best; y--) for (let x = 0; x < W && !best; x++) { const i = (y * W + x) * 4; if (hz[i] !== 10 || hz[i + 1] !== 20 || hz[i + 2] !== 30) best = [hz[i], hz[i + 1], hz[i + 2]]; }
   const fogged = best !== null && best.every((v, i) => Math.abs(v - want[i]) <= 3);
-  results.push({ name: 'haze: a fully fogged ring pixel takes mix(fog, probe cube, k) through the luma cap (haze/shader.ts hazeFogColour)', ok: fogged, note: `got ${best} want ${want}` });
+  results.push({ name: 'haze: a fully fogged ring pixel takes mix(fog, probe cube, k) through the luma cap (hazeFogColour above)', ok: fogged, note: `got ${best} want ${want}` });
 
   result.results = results;
   result.errors = errors;

@@ -11,7 +11,7 @@ import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { chunkTaskJs, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  DEFAULT_REPS, DEFAULT_TOLERANCE_MS, EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, crossoverEstimate, diffRgba, foldExit, formatPixelGallery, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
+  DEFAULT_REPS, DEFAULT_TOLERANCE_MS, EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, crossoverEstimate, diffRgba, foldExit, formatPerfVerdict, formatPixelGallery, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
 } from '../tools/lib/acgl2-verify-lib.ts';
 import { redactAll } from '../tools/lib/acgl2-verify-redact.ts';
 import { CONTROL_NUDGE_RAD, measureChunk, pinWorldLook, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -55,6 +55,12 @@ describe('perfVerdict: candidate against parent, not worse within a tolerance', 
     expect(v.pass).toBe(false);
     expect(perfExitCode(v)).toBe(EXIT_WORSE);
   });
+  it('a regression in the gpu column ONLY fails the run: cpu 0.5 ms faster, total unchanged means gpu (total - cpu) is 0.5 ms slower while cpu and total both pass', () => {
+    const v = perfVerdict(records(24, -0.5, 0, 11, 0.01));
+    expect(Object.fromEntries(v.columns.map((c) => [c.column, c.pass]))).toEqual({ cpu: true, total: true, gpu: false });
+    expect(v.pass).toBe(false);
+    expect(perfExitCode(v)).toBe(EXIT_WORSE);
+  });
   it('a GPU-only regression (CPU+sync up, CPU flat) fails total and gpu, not cpu', () => {
     const v = perfVerdict(records(24, 0, 0.6));
     const by = Object.fromEntries(v.columns.map((c) => [c.column, c.pass]));
@@ -91,6 +97,51 @@ describe('perfVerdict: candidate against parent, not worse within a tolerance', 
     const sd = Math.sqrt((8 * 0.01) / 7);
     expect(c.sd).toBeCloseTo(sd, 9);
     expect(c.upper95).toBeCloseTo(1.8946 * sd / Math.sqrt(8), 6);
+    expect(c.roundMeans).toHaveLength(1);
+  });
+});
+
+describe('crossoverEstimate: group sizes and the round boundary', () => {
+  it('the reported sd weights the groups by their size (n - 1); the mean is the mean of the round MEANS, not of the pooled reps', () => {
+    const e = crossoverEstimate([[0, 2], [10, 10, 10, 10, 10, 12]]); // sample variances 2 and 2/3, sizes 2 and 6
+    expect(e.sd).toBeCloseTo(Math.sqrt((1 * 2 + 5 * (2 / 3)) / 6), 12);
+    expect(e.mean).toBeCloseTo((1 + 10.333333333333334) / 2, 12);
+  });
+  it('perfVerdict groups the reps by floor(rep / perRound): rep perRound - 1 is the last of round 0 and rep perRound the first of round 1', () => {
+    const rs: ChunkRecord[] = [];
+    for (let rep = 0; rep < 8; rep++) { rs.push({ rep, arm: 'parent', cpu: [5], total: [8] }); const d = (rep < 4 ? 1 : -1) + (rep % 2) * 0.01; rs.push({ rep, arm: 'candidate', cpu: [5 + d], total: [8 + d] }); }
+    const c = perfVerdict(rs, { perRound: 4 }).columns[0];
+    expect(c.roundMeans[0]).toBeCloseTo(1.005, 12); expect(c.roundMeans[1]).toBeCloseTo(-0.995, 12);
+    expect(c.mean).toBeCloseTo(0.005, 12);
+  });
+});
+
+describe('crossoverEstimate, four rounds: the login-to-login spread of the page offset widens the bound', () => {
+  it('hand-computed: round means +0.5 / -0.3 / +0.3 / -0.1 (offsets 0.4 and 0.2 differ between logins), tiny within-round noise: the between-round variance of each parity class sets the se', () => {
+    const grp = (m: number): number[] => [m - 0.005, m + 0.005, m - 0.005, m + 0.005];
+    const e = crossoverEstimate([grp(0.5), grp(-0.3), grp(0.3), grp(-0.1)]);
+    expect(e.seBasis).toBe('between');
+    expect(e.mean).toBeCloseTo(0.1, 12); // mean of the four round means
+    // each parity class has two round means 0.2 apart: sample variance 0.02; se^2 = (0.02/2 + 0.02/2) / 4 = 0.005
+    expect(e.se).toBeCloseTo(Math.sqrt(0.005), 9);
+    expect(e.df).toBeCloseTo(2, 9);
+    expect(e.upper95).toBeCloseTo(0.1 + 2.92 * Math.sqrt(0.005), 3); // t(0.95, 2) = 2.920
+    expect(e.roundMeans.map((x) => Math.round(x * 1e6) / 1e6)).toEqual([0.5, -0.3, 0.3, -0.1]);
+    // the two-round estimator on the first two rounds alone would have trusted the within-round noise and called the same data tight
+    const two = crossoverEstimate([grp(0.5), grp(-0.3)]);
+    expect(two.seBasis).toBe('within'); expect(two.se).toBeLessThan(0.01);
+  });
+  it('when the offset does not vary between logins the within-round se is kept, and a regression shows in the mean', () => {
+    const grp = (m: number): number[] => [m - 0.1, m + 0.1, m - 0.1, m + 0.1];
+    const e = crossoverEstimate([grp(0.4), grp(-0.4), grp(0.4), grp(-0.4)]);
+    expect(e.seBasis).toBe('within'); expect(e.mean).toBeCloseTo(0, 12);
+    expect(crossoverEstimate([grp(0.7), grp(-0.1), grp(0.7), grp(-0.1)]).mean).toBeCloseTo(0.3, 12);
+  });
+  it('six rounds use the parity classes too (3 + 3), and an odd count of rounds is a within-round estimate only', () => {
+    const grp = (m: number): number[] => [m - 0.001, m + 0.001, m - 0.001, m + 0.001];
+    const e = crossoverEstimate([grp(0.5), grp(-0.5), grp(0.3), grp(-0.3), grp(0.1), grp(-0.1)]);
+    expect(e.seBasis).toBe('between'); expect(e.df).toBeLessThan(5);
+    expect(crossoverEstimate([grp(0.5), grp(-0.5), grp(0.3)]).seBasis).toBe('within');
   });
 });
 
@@ -142,11 +193,10 @@ function identicalPair(z: () => number, reps: number): ChunkRecord[] {
 }
 
 describe('the false-FAIL rate of two identical builds', () => {
-  it('at the default reps and tolerance, identical builds with the demo spreads FAIL in at most 10% of 2000 seeded trials (measured below the 5% target)', () => {
+  it('at the default reps and tolerance, identical builds with the demo spreads FAIL in at most 5% of 2000 seeded trials', () => {
     const z = gauss(20261214), perRound = DEFAULT_REPS / 2;
     let fails = 0;
     for (let i = 0; i < 2000; i++) if (!perfVerdict(identicalPair(z, DEFAULT_REPS), { perRound }).pass) fails++;
-    expect(fails / 2000).toBeLessThanOrEqual(0.1);
     expect(fails / 2000).toBeLessThanOrEqual(0.05);
   });
   it('control: the old rule (pooled estimate, 48 reps, 0.2 ms) false-FAILs the same identical builds in over a quarter of the trials, so the simulation can see a bad rule', () => {
@@ -165,6 +215,27 @@ describe('the false-FAIL rate of two identical builds', () => {
     expect(caught).toBe(200);
   });
   it('the defaults are the sized ones', () => { expect(DEFAULT_REPS).toBe(96); expect(DEFAULT_TOLERANCE_MS).toBe(0.3); });
+});
+
+describe('round means are printed and saved, so an unequal page offset can be read', () => {
+  it('the verdict carries the round means per column, the table prints them, and a run with unequal offsets shows them apart', async () => {
+    const res = await runPerf(perfRig({ bias: { A: 0, B: 0.4 }, slow: {} }).open, { ...PERF, rounds: 2 });
+    for (const c of res.verdict.columns) expect(c.roundMeans).toHaveLength(2);
+    // gpu = total - cpu: the page bias is in both, so it cancels there
+    for (const c of res.verdict.columns.filter((x) => x.column !== 'gpu')) { expect(c.roundMeans[0]).toBeGreaterThan(0.3); expect(c.roundMeans[1]).toBeLessThan(-0.3); }
+    expect(JSON.parse(JSON.stringify(res.verdict)).columns[0].roundMeans).toHaveLength(2);
+    expect(formatPerfVerdict(res.verdict, 'x')).toMatch(/\| \+0\.\d{3} \/ -0\.\d{3} \|/);
+  });
+  it('--rounds 4: four rounds, a fresh login (two pages) per round, the builds swap pages every round, and identical builds pass', async () => {
+    const rig = perfRig({ bias: { A: 0, B: 0.4 }, slow: {} });
+    const res = await runPerf(rig.open, { ...PERF, reps: 48, rounds: 4 });
+    expect(rig.opened).toEqual(['parent@A', 'candidate@B', 'parent@B', 'candidate@A', 'parent@A', 'candidate@B', 'parent@B', 'candidate@A']);
+    expect(res.rounds.map((r) => r.reps)).toEqual([12, 12, 12, 12]);
+    expect(res.verdict.columns[0].roundMeans).toHaveLength(4);
+    expect(res.verdict.pass).toBe(true);
+    const bad = await runPerf(perfRig({ bias: { A: 0, B: 0.4 }, slow: { candidate: 0.6 } }).open, { ...PERF, reps: 48, rounds: 4 });
+    expect(bad.verdict.pass).toBe(false);
+  });
 });
 
 describe('planRounds and repOrder', () => {
@@ -428,7 +499,8 @@ describe('page tasks and the wrapper', () => {
     expect(a).toMatchObject({ mode: 'perf', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 96, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, toleranceMs: { cpu: 0.3, total: 0.3, gpu: 0.3 } });
     expect(parseVerifyArgs(['--mode', 'pixels']).mode).toBe('pixels');
     expect(parseVerifyArgs(['--tolerance-ms', '0.5', '--tolerance-gpu-ms', '0.1']).toleranceMs).toEqual({ cpu: 0.5, total: 0.5, gpu: 0.1 });
-    for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
+    expect(parseVerifyArgs(['--rounds', '4']).rounds).toBe(4); expect(parseVerifyArgs(['--rounds', '1']).rounds).toBe(1); expect(parseVerifyArgs([]).rounds).toBe(2);
+    for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--rounds', '5'], ['--rounds', '14'], ['--rounds', '2.5'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
   });
   const SH = resolve(__dirname, '..', 'tools', 'acgl2-verify-ab.sh');
   it('the wrapper scripts are valid bash and refuse a run with no parent tree, and an unknown wrapper argument, with exit 2 before starting anything', () => {

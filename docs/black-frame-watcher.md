@@ -107,6 +107,7 @@ Verified in this tree (`path:line`):
    portal covers it: the canvas keeps its last frame (not black unless it was resized, see 1).
 4. `GfxPipeline.renderFrame`: a throw in `draw()` (`dreamweave/gfx/GfxPipeline.ts:392`) skips the composite
    (`GfxPipeline.ts:423`), so the canvas keeps its last frame. A hook `before` that throws is logged and the frame still draws.
-5. Warm-up passes draw into the canvas (`scene/RendererWarmup.ts`, `setRenderTarget(null)`); `main.ts:23633` holds them
-   while the tunnel reveal is pending. The watcher's `NON_WORLD_RENDER` flag catches a draw into the canvas without the world.
+5. (Retired in C0w: three's `scene/RendererWarmup.ts` warm-up passes drew into the canvas under the cover; acgl2's cover-time
+   upload settle (`Acgl2.settleUploads`) issues buffer and texture uploads only, no draw.) The watcher's `NON_WORLD_RENDER` flag still
+   catches a draw into the canvas without the world.
 6. WebGL context loss: three's `render` returns at once while lost (`WebGLRenderer.js:1646`).

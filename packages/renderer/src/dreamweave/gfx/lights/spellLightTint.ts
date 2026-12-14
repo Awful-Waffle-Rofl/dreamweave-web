@@ -6,7 +6,7 @@
  * 0x0200040D (light 0xffffffff, intensity 100, falloff 8), Frost Bolt's own 0x020003F4 is white too, and so are the
  * tier variants 0x02000881-0x02000887. The projectile's colour lives in its particles, which light nothing. So in
  * this edition a white object light takes the colour of the element its object's name names, in the same palette
- * as the elemental weapon glow (weaponLights.ts). A coloured DAT light (Lightning Bolt 0xffc800ff, Acid Stream
+ * as the (dropped) elemental weapon glow (elementLight.ts). A coloured DAT light (Lightning Bolt 0xffc800ff, Acid Stream
  * 0xff009600) keeps its own colour (ObjectLights.tintedLightColor), and a name that names no element keeps white
  * (Force Bolt, Whirling Blade, Shock Wave: physical damage).
  *
@@ -15,7 +15,7 @@
  */
 import { ObjectDescriptionFlag, ItemType, PhysicsState } from '@ac/shared';
 import type { ObjectLightTint } from '../../../effects/ObjectLights.js';
-import { elementLightColor, UI_EFFECTS_ACID, UI_EFFECTS_FIRE, UI_EFFECTS_FROST, UI_EFFECTS_LIGHTNING } from './weaponLights.js';
+import { elementLightColor, UI_EFFECTS_ACID, UI_EFFECTS_FIRE, UI_EFFECTS_FROST, UI_EFFECTS_LIGHTNING } from './elementLight.js';
 
 /** Nether (void) light: a dim violet, darker than lightning's. */
 export const NETHER_LIGHT_COLOR = Object.freeze([0.55, 0.3, 0.8] as const);

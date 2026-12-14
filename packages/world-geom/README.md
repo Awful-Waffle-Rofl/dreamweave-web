@@ -118,3 +118,11 @@ player's own position. The web client's ray over render meshes and cylinders, th
 (`DungeonCollision.viewerSphereContact`) that may only shorten it, is an approximation of that one sphere sweep, and the ray
 stage's 0.25 m cylinder padding and 0.5 m / `CAMERA_MIN_BOOM` floors are web-client inventions, so retail's collision does not
 match it exactly (the sphere stage is the closer copy).
+
+## math/ (three-free vector math)
+
+`src/math/` (`vec3`, `quat`, `mat4`, `box3`, `sphere`, imported as `@ac/world-geom/math/index.js`) is the replacement for the three.js
+math classes: write-into-`out` functions over `Float64Array` or plain number tuples, no allocation. Layouts are three's: vec3
+`[x, y, z]`, quat `[x, y, z, w]`, mat4 column-major, box3 `[minX, minY, minZ, maxX, maxY, maxZ]`, sphere `[cx, cy, cz, r]`.
+`tests/verify-world-geom-math.ts` compares every function with three on seeded random inputs (1e-9); `tests/verify-world-geom-math-three-free.ts`
+is its boundary check. `mat4.invert` is `invert4Into` from `cameraMatrices.ts`. No caller uses it yet.

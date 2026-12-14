@@ -1,19 +1,44 @@
 import { viewKnobsFromSearch, type Acgl2ViewKnobs } from './creatureViews.js';
 
-/** The URL spellings of the acgl2 switch: `?acgl2=1` (also `true`, `on`, `yes`) turns it on, anything else (or no parameter) is off. */
-export function acgl2Requested(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2');
-  if (raw === null) return false;
-  return /^(1|true|on|yes)$/i.test(raw.trim());
+export interface RendererChoice {
+  /** acgl2 is the only renderer a player gets: there is no opt-out, no stored choice and no fallback (a failure is a blank world and a notice, install.ts). */
+  renderer: 'acgl2';
+  /** acgl2 is the only drawer of the world frame (the handle's `knobs.threeOff` start value). Always true from `rendererChoice`; the field stays so the install tests can hand a rig a three-in-the-frame start (tests/_harness/acgl2LegacyInstall.ts) until the three code is deleted. */
+  threeOff: boolean;
 }
 
 /**
- * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) honours the `?acgl2=1` switch and nothing else: every other `?acgl2*`
- * parameter is a debug knob and is dropped, so the page runs on the defaults. `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
+ * THE renderer decision: the one place that answers "who draws the world frame". Main's streaming check, the page setup, the install and the handle's threeOff default all
+ * read it, and none of them looks at the URL. The answer is acgl2 with three off, for every page of every build: there is no parameter, diagnostics or otherwise, that brings three
+ * back into the frame (the A/B tools compare a parent build with a candidate build, never three with acgl2).
+ */
+export function rendererChoice(): RendererChoice {
+  return { renderer: 'acgl2', threeOff: true };
+}
+
+/**
+ * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps nothing: every `?acgl2*` parameter is a debug knob and is dropped, so the
+ * page runs on the defaults (acgl2, three off). `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
  */
 export function acgl2SearchFor(search: string, diagTools: boolean): string {
-  if (diagTools) return search;
-  return acgl2Requested(search) ? '?acgl2=1' : '';
+  return diagTools ? search : '';
+}
+
+/** What main.ts reads of the renderer decision: every field is derived here, so a consumer never re-derives it from the URL. */
+export interface PageRenderer {
+  /** The release-filtered search the install reads its knobs from (`acgl2SearchFor`). */
+  search: string;
+  choice: RendererChoice;
+  /** acgl2 draws the world frame on this boot (always), and the install turns acgl2 on. Local dat streaming does not depend on it (acgl2 follows the miss rule: a null read of a streamed file is "not yet", retried on arrival). */
+  drawsWorld: boolean;
+  /** The page carries acgl2's feed hubs and pooled-mesh tracking (always). */
+  page: boolean;
+}
+
+export function pageRenderer(rawSearch: string, diagTools: boolean): PageRenderer {
+  const search = acgl2SearchFor(rawSearch, diagTools);
+  const choice = rendererChoice();
+  return { search, choice, drawsWorld: choice.renderer === 'acgl2', page: true };
 }
 
 /**
@@ -205,11 +230,12 @@ export interface Acgl2Knobs {
    */
   sky: boolean;
   /**
-   * The lightweight sun shadow (M6, default OFF): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one
-   * hardware-PCF tap. On a frame where it runs, three's shadow pass does not run at all (no far cascade, no caster draws, no traversal); the host fits the near cascade
-   * itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`); read every frame.
+   * The lightweight sun shadow (M6): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one hardware-PCF tap. On a frame where
+   * it runs, three's shadow pass does not run at all (no far cascade, no caster draws, no traversal); the host fits the near cascade itself and hands the map over. `?acgl2shadow=1` (also `on`,
+   * `true`, `yes`) forces it on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off, and with no parameter (`null`) it follows the frame: ON under `threeOff` (three has no shadow to fall
+   * back on, so the host's `shadows` Enhanced effect, the High tier's, decides whether a shadow is fitted and drawn), OFF while three draws the frame. Read every frame.
    */
-  shadow: boolean;
+  shadow: boolean | null;
   /**
    * The cloud detail (M6, a sky layer port): acgl2 draws DreamWeave's `clouds` effect on the cloud layers of the sky objects (default ON). `?acgl2skyclouds=0` (also `off`,
    * `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `clouds` layer is on. Forced on under `threeOff`; read every frame.
@@ -226,17 +252,11 @@ export interface Acgl2Knobs {
    */
   skyVeil: boolean;
   /**
-   * M6 step 5: three.js renders NOTHING in the world frame (default OFF). `?acgl2threeoff=1` (also `on`, `true`, `yes`) turns it on; read every frame. The frame is the matrix walk, an acgl2 clear
+   * M6 step 5: three.js renders NOTHING in the world frame (default ON from the page's renderer choice, no URL parameter sets it; a test rig may start it off); read every frame. The frame is the matrix walk, an acgl2 clear
    * to the fog colour, the sky, the world and the overlay hook; what acgl2 cannot draw is absent that frame and is never handed to three (no `plain()` hand-back, no hide lists, no pre-pass,
    * no Enhanced scene target or composite). `threeSky` and `legacyPrepass` have no meaning under it.
    */
   threeOff: boolean;
-}
-
-/** `?acgl2threeoff=1` (also `on`, `true`, `yes`) makes acgl2 the only drawer of the world frame; anything else, or no parameter, keeps three in the frame. */
-export function acgl2ThreeOffFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2threeoff');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
 /** `?acgl2skyveil=0` (also `off`, `false`, `no`) keeps the sky on three while the `sky` layer is on; anything else, or no parameter, lets acgl2 draw the Veil. */
@@ -263,10 +283,21 @@ export function acgl2SkyFromSearch(search: string): boolean {
   return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
-/** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */
-export function acgl2ShadowFromSearch(search: string): boolean {
+/**
+ * `?acgl2shadow=1` (also `on`, `true`, `yes`) forces acgl2's own sun shadow on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off; no parameter, or anything else, is `null`:
+ * the default, which `shadowWanted` resolves to on (the host's `shadows` effect, High tier, still gates the fit).
+ */
+export function acgl2ShadowFromSearch(search: string): boolean | null {
   const raw = new URLSearchParams(search).get('acgl2shadow');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+  if (raw === null) return null;
+  if (/^(1|true|on|yes)$/i.test(raw.trim())) return true;
+  if (/^(0|false|off|no)$/i.test(raw.trim())) return false;
+  return null;
+}
+
+/** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else on (the host's `shadows` effect still gates the fit). */
+export function shadowWanted(knobs: { readonly shadow: boolean | null }): boolean {
+  return knobs.shadow ?? true;
 }
 
 /** `?acgl2horizon=0` (also `off`, `false`, `no`) keeps the horizon ring on three; anything else, or no parameter, lets acgl2 draw it. */
@@ -296,8 +327,8 @@ export function zeroStats(): Acgl2HandleStats {
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
-export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+export function createAcgl2Handle(search = '', choice: RendererChoice = rendererChoice()): Acgl2Handle {
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: choice.threeOff, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

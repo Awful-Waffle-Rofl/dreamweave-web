@@ -22,43 +22,25 @@ import {
   applyRetailLighting, RETAIL_LIGHT_LINE, setRetailShaderExtension, type RetailLightingKind,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { BASE_TABLE } from '../tools/lib/gfx-ab-expect/base.ts';
-import { LOOK_TABLE } from '../tools/lib/gfx-ab-expect/look.ts';
-import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
-import { LIGHTS_TABLE } from '../tools/lib/gfx-ab-expect/lights.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
-import { SMOOTH_TABLE } from '../tools/lib/gfx-ab-expect/smooth.ts';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
-import { FOLIAGE_TABLE } from '../tools/lib/gfx-ab-expect/foliage.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
-import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
-import { installFoliage } from '../packages/renderer/src/dreamweave/gfx/foliage/index.js';
-import { MIP_BUILD_BUDGET } from '../packages/renderer/src/dreamweave/gfx/foliage/mipCoverage.js';
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
-import { installFarShading } from '../packages/renderer/src/dreamweave/gfx/farshading/index.js';
 import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
-import { createHazeStep } from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
-import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
-import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
-import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
-import { installWater } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
-import { waterUniforms } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
 import { createReflectablesSource } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { recordTerrainMaterial, resetWaterMaterialsForTests, waterMaterials } from '../packages/renderer/src/dreamweave/gfx/water/registry.js';
-import { WATER_ROLE } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { TerrainRenderer, terrainMaterialHooks, type TerrainMaterialInfo } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
 import type { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import type { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import type { TMTerrainDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
-import { createLightsStep } from '../packages/renderer/src/dreamweave/gfx/lights/lightSet.js';
 import {
   GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
 } from '../packages/renderer/src/models/RetailLighting.js';
@@ -66,9 +48,6 @@ import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js'
 import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
-import { captureGfxGolden, stringifyGfxGolden, WAVE_B_FEATURES, type GfxGolden } from './_harness/gfxGolden.ts';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
@@ -665,8 +644,8 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the five phase installers, cloud detail, sky detail, the Veil, clear nights, the horizon ring, far haze, far shading, the cut-out edges, water and the sun aim, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(15);
+  it('the default features are shadows, the sun aim, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(8);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -890,7 +869,7 @@ describe('Wave B seam: the world env', () => {
 });
 
 describe('Wave B seam: gfx-ab expectation tables', () => {
-  it('base: every scene gets classic vs classic, fx:none, fx:raw, fx:direct and classic@end, all identical; waveb appends the phase tables', () => {
+  it('base: every scene gets classic vs classic, fx:none, fx:raw, fx:direct and classic@end, all identical; waveb is the base table alone', () => {
     expect(BASE_TABLE.rows.map((r) => [r.scene, r.a, r.b, r.expect])).toEqual([
       ['*', 'classic', 'classic', 'identical'],
       ['*', 'classic', 'fx:none', 'identical'],
@@ -898,11 +877,8 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
       ['*', 'classic', 'fx:direct', 'identical'],
       ['*', 'classic', 'classic@end', 'identical'],
     ]);
-    // waveb = base first, then each phase's own rows, each tagged with its table.
     const w = resolveExpect('waveb');
-    expect(w.rows.slice(0, 5).map((r) => r.table)).toEqual(['base', 'base', 'base', 'base', 'base']);
-    const phaseRows = [...LOOK_TABLE.rows, ...POST_TABLE.rows, ...LIGHTS_TABLE.rows].length;
-    expect(w.rows.length).toBe(5 + phaseRows);
+    expect(w.rows.map((r) => r.table)).toEqual(['base', 'base', 'base', 'base', 'base']);
   });
 
   it('the fx:raw debug handle forces the raw branch through updateScaffold, and install exposes it on the debug bag only', () => {
@@ -932,75 +908,9 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
 
 // ================================================================ Wave C seam (gfx-wave-c-plan.md 4.1, section 6 "Seam")
 
-/** Captured at e99b3b1 by tests/_harness/gfxGolden.ts, re-captured for the portal-glow luminous clamp (see its header). */
-const GOLDEN = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'gfx-wave-b-medium-golden.json'), 'utf8')) as GfxGolden;
 const LIT_KINDS = ['landscape', 'object', 'envcell', 'cellobject'] as const;
 
-/** Compare two goldens entry by entry, so a failure names the program that moved. */
-function expectGolden(got: GfxGolden, want: GfxGolden): void {
-  expect(got.extensionKey).toBe(want.extensionKey);
-  expect(Object.keys(got.medium).sort()).toEqual(Object.keys(want.medium).sort());
-  for (const k of Object.keys(want.medium)) {
-    const g = got.medium[k], w = want.medium[k];
-    expect({ k, vs: g.vertexShader === w.vertexShader, fs: g.fragmentShader === w.fragmentShader }).toEqual({ k, vs: true, fs: true });
-    expect([k, g.uniforms, g.cacheKey]).toEqual([k, w.uniforms, w.cacheKey]);
-  }
-  for (const k of Object.keys(want.patchVertex)) expect([k, got.patchVertex[k] === want.patchVertex[k]]).toEqual([k, true]);
-  for (const k of Object.keys(want.patchFragment)) expect([k, got.patchFragment[k] === want.patchFragment[k]]).toEqual([k, true]);
-}
-
-describe('Wave C seam: the Medium golden (e99b3b1 plus the portal-glow luminous clamp)', () => {
-  it('the fixture covers every kind and point rule, and Medium compiles Wave B\'s steps', () => {
-    expect(Object.keys(GOLDEN.medium).sort()).toEqual([
-      'cellobject|d3d', 'cellobject|software1999', 'envcell|d3d', 'envcell|software1999', 'landscape|d3d', 'landscape|software1999',
-      'object|d3d', 'object|software1999', 'sky|d3d', 'sky|software1999',
-    ]);
-    expect(GOLDEN.extensionKey).toBe('gfx1:hemi.hdr.lights');
-  });
-
-  it('the fixture file is pure ASCII and is exactly stringifyGfxGolden of its contents', () => {
-    const text = readFileSync(join(__dirname, 'fixtures', 'gfx-wave-b-medium-golden.json'), 'utf8');
-    expect(/[^\x00-\x7f]/.test(text)).toBe(false);
-    expect(stringifyGfxGolden(GOLDEN)).toBe(text);
-    expect(Object.values(GOLDEN.patchFragment).some((f) => /[^\x00-\x7f]/.test(f)) || Object.values(GOLDEN.patchVertex).some((v) => /[^\x00-\x7f]/.test(v))).toBe(true); // escapes decode back
-  });
-
-  it('Wave B\'s steps only, Medium chosen: every program (vertex, fragment, uniforms, key) and patchLambertVertex/Fragment equal the fixture', () => {
-    expectGolden(captureGfxGolden(WAVE_B_FEATURES, 'medium'), GOLDEN);
-  });
-
-  it('every shipped feature (Wave C stubs included), Medium chosen without far haze: still the fixture', () => {
-    expectGolden(captureGfxGolden(GFX_FEATURES, 'medium', { haze: false }), GOLDEN);
-  });
-
-  it('far haze (on from Low) is the only change at Medium: its fragment pars in landscape and object, its uniforms, its key', () => {
-    // Task 6: the haze step compiles while the chosen effects have haze. Everything else is still the fixture's text.
-    const got = captureGfxGolden(GFX_FEATURES, 'medium');
-    expect(got.extensionKey).toBe(`${GOLDEN.extensionKey}.haze`);
-    const pars = createHazeStep().step.fragmentPars!;
-    const hazeUniforms = ['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe'];
-    // The view-to-world turn reads three's own viewMatrix (the rendering camera's), not a haze uniform.
-    expect(pars).toContain('transpose( mat3( viewMatrix ) ) * normalize( - vViewPosition )');
-    expect(Object.keys(got.medium).sort()).toEqual(Object.keys(GOLDEN.medium).sort());
-    for (const k of Object.keys(GOLDEN.medium)) {
-      const g = got.medium[k], w = GOLDEN.medium[k];
-      const hazed = k.startsWith('landscape|') || k.startsWith('object|');
-      // The registry joins every compiled step's pars with '\n': the haze step adds its fragment pars plus one separator, and
-      // (having no vertex pars) one empty entry, so one more newline just before the vertex main. Nothing else moves.
-      expect([k, g.vertexShader === (hazed ? w.vertexShader.replace('\nvoid main() {', '\n\nvoid main() {') : w.vertexShader)]).toEqual([k, true]);
-      expect([k, g.fragmentShader.split(pars).length - 1]).toEqual([k, hazed ? 1 : 0]);
-      expect([k, g.fragmentShader.replace(`\n${pars}`, '') === w.fragmentShader]).toEqual([k, true]);
-      expect([k, g.uniforms]).toEqual([k, hazed ? [...w.uniforms, ...hazeUniforms].sort() : w.uniforms]);
-      expect([k, g.cacheKey]).toEqual([k, w.cacheKey.replace(GOLDEN.extensionKey, `${GOLDEN.extensionKey}.haze`)]);
-    }
-    for (const k of Object.keys(GOLDEN.patchVertex)) expect([k, got.patchVertex[k] === GOLDEN.patchVertex[k]]).toEqual([k, true]);
-    for (const k of Object.keys(GOLDEN.patchFragment)) expect([k, got.patchFragment[k] === GOLDEN.patchFragment[k]]).toEqual([k, true]);
-  });
-
-  it('Low and High with Wave B\'s steps only compile the same text as Medium (every Wave B step is compile: always)', () => {
-    for (const p of ['low', 'high'] as const) expectGolden(captureGfxGolden(WAVE_B_FEATURES, p), GOLDEN);
-  });
-
+describe('Wave C seam: the retail point-light GLSL', () => {
   it('the exported point-light GLSL is the retail vertex stage\'s own text (one struct, one term, in order)', () => {
     expect(GLSL_RETAIL_POINT_LIGHT).toBe(GLSL_POINT_LIGHT_STRUCT + GLSL_AC_POINT_LIGHT_FN);
     expect(GLSL_POINT_LIGHT_STRUCT).toMatch(/^\tstruct PointLight \{[\s\S]*\t\};\n$/);
@@ -1204,11 +1114,11 @@ describe('Wave C seam: GLSL placement', () => {
     expect(o).toBeLessThan(vs.indexOf(VERTEX_BACK_ANCHOR));
     expect(vs.indexOf('/* dw:once */', vs.indexOf('vDwRaw = clamp'))).toBeLessThan(o);
   });
-
-  it('dwPN is declared once, only with the share, and Phase 3\'s lights read it there (plain normal otherwise)', () => {
-    const lights = () => createLightsStep(() => 0);
+  it('dwPN is declared once, only with the share, and a lit step reads it there (plain normal otherwise)', () => {
+    // A plain test step in place of the dropped lights phase: its fragment light reads the shading normal.
+    const lit = () => step('lit', STEP_ORDER.lights, { fragmentLight: '\t\t/* dw:lights */ vec3 dwLN = normalize( normal );', fragmentLightDirect: '\t\t/* dw:lights */ vec3 dwLN = dwPN;' });
     const reg = createRetailShaderRegistry();
-    reg.add(lights());
+    reg.add(lit());
     for (const kind of LIT_KINDS) {
       const fs = extended(reg, kind).fragmentShader;
       expect([kind, count(fs, 'dwPN'), count(fs, 'vec3 dwLN = normalize( normal );')]).toEqual([kind, 0, 1]);
@@ -1293,8 +1203,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     inst.uninstall();
   });
 
-  it('the built-in switches drive the existing handles: forceRawLight, weaponLights, forceDirect (re-keying while attached)', () => {
-    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling']);
+  it('the built-in switches drive the existing handles: forceRawLight, forceDirect (re-keying while attached)', () => {
+    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'luminousClassicCeiling']);
     const bag: Record<string, unknown> = {};
     const setExt = vi.fn();
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: setExt, debugBag: bag, features: [] });
@@ -1311,8 +1221,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     dbg.forceDirect(false);
     expect(setExt).toHaveBeenLastCalledWith(inst.shader.extension(), 'gfx1');
     expect((dbg.info().shader as { forceDirect: boolean }).forceDirect).toBe(false);
-    expect(dbg.set('weaponLights', false)).toBe(true);
-    inst.uninstall(); // puts weapon lights back on
+    inst.uninstall();
   });
 
   it('luminousClassicCeiling (portal-glow): on by default; off lets luminous surfaces reach the HDR ceiling; the programs read the scaffold uniform', () => {
@@ -1356,21 +1265,21 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, the Veil, clear nights, the horizon ring, far haze, far shading, the cut-out edges and water (last), with the sun aim right after shadows', () => {
-    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installFarShading, installFoliage, installWater]);
-    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
+  it('GFX_FEATURES is shadows, the sun aim, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze (the dropped Enhanced effects are gone)', () => {
+    expect(GFX_FEATURES).toEqual([installShadows, installSunAim, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze]);
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
-        .toEqual([['smooth', 'shadows'], [], [], ['scaffold', 'shadows', 'smooth']]);
+        .toEqual([['shadows'], [], [], ['scaffold', 'shadows']]);
     } finally {
       inst.uninstall(); // a failed assertion must not leak a phase's upstream hook into later tests
     }
   });
 
-  it('wavec is base + look + post + lights + shadows + smooth + sky + foliage; both Wave C tables carry rows', () => {
-    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'look', 'post', 'lights', 'shadows', 'smooth', 'sky', 'foliage']);
-    expect([SHADOWS_TABLE.rows.length > 0, SMOOTH_TABLE.rows.length > 0]).toEqual([true, true]);
-    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length + SMOOTH_TABLE.rows.length + SKY_TABLE.rows.length + FOLIAGE_TABLE.rows.length);
+  it('wavec is base + shadows + sky; both tables carry rows', () => {
+    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'shadows', 'sky']);
+    expect([SHADOWS_TABLE.rows.length > 0, SKY_TABLE.rows.length > 0]).toEqual([true, true]);
+    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length + SKY_TABLE.rows.length);
   });
 });
 
@@ -1717,45 +1626,6 @@ describe('Water seam: TerrainRenderer.terrainMaterialHooks', () => {
     const roads = [made[6], made[7]];
     for (const m of made) expect(reported.has(m)).toBe(!roads.includes(m));
   });
-
-  it('a null hook changes nothing, and neither does the DreamWeave recorder: the same materials, keys, compile hooks and user data', () => {
-    const shape = (m: THREE.Material) => ({
-      type: m.type, key: m.customProgramCacheKey(), hook: m.onBeforeCompile.toString(), userData: JSON.stringify(m.userData),
-      transparent: m.transparent, depthWrite: m.depthWrite, side: m.side, version: m.version, defines: JSON.stringify((m as THREE.MeshLambertMaterial).defines ?? null),
-    });
-    const plain = buildAllSites();
-    expect(plain.made.length).toBe(16);
-    resetWaterMaterialsForTests();
-    try {
-      terrainMaterialHooks.created = recordTerrainMaterial;
-      const recorded = buildAllSites();
-      expect(recorded.made.map(shape)).toEqual(plain.made.map(shape));
-    } finally { resetWaterMaterialsForTests(); }
-  });
-
-  it('recordTerrainMaterial records each material once with its water role (running water flagged)', () => {
-    resetWaterMaterialsForTests();
-    try {
-      terrainMaterialHooks.created = recordTerrainMaterial;
-      const v0 = waterMaterials.version;
-      buildAllSites();
-      const recs = waterMaterials.records();
-      expect(recs.map((r) => [r.terrainType, r.kind, r.coarse, r.role, r.running])).toEqual([
-        [0x01, 'base', false, WATER_ROLE.none, false],
-        [0x10, 'base', false, WATER_ROLE.waterBase, true],
-        [0x01, 'blend', false, WATER_ROLE.landOverlay, false],
-        [0x01, 'base', true, WATER_ROLE.none, false],
-        [0x01, 'blend', true, WATER_ROLE.none, false],
-        [0x10, 'blend', false, WATER_ROLE.waterOverlay, true],
-        [0x10, 'base', true, WATER_ROLE.waterBase, true],
-        [0x10, 'blend', true, WATER_ROLE.waterOverlay, true],
-      ]);
-      expect(waterMaterials.version - v0).toBe(8);
-      recordTerrainMaterial(recs[0].material, { terrainType: 0x14, role: 'base', coarse: false }); // a repeat keeps the first record
-      expect(waterMaterials.records()).toHaveLength(8);
-      expect(waterMaterials.get(recs[0].material)?.terrainType).toBe(0x01);
-    } finally { resetWaterMaterialsForTests(); }
-  });
 });
 
 describe('Water seam: pool meshes and the reflectables source', () => {
@@ -1844,62 +1714,3 @@ describe('Water seam: the world env sources', () => {
   });
 });
 
-describe('gfx-ab harness switches: wired through gfxDebug.set (tools/lib/gfx-ab-lib.ts HARNESS_DEBUG)', () => {
-  it('foliageMipsSync drives MIP_BUILD_BUDGET.sync and waterFieldSync the water field sync flag, both ways', () => {
-    const bag: Record<string, unknown> = {};
-    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installFoliage, installWater], debugBag: bag });
-    try {
-      const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
-      const water = () => (debug.info().water as { fieldSync: boolean }).fieldSync;
-      expect([MIP_BUILD_BUDGET.sync, water()]).toEqual([false, false]); // shipped: both off
-      expect([debug.set('foliageMipsSync', true), debug.set('waterFieldSync', true)]).toEqual([true, true]);
-      expect([MIP_BUILD_BUDGET.sync, water()]).toEqual([true, true]);
-      expect([debug.set('foliageMipsSync', false), debug.set('waterFieldSync', false)]).toEqual([true, true]);
-      expect([MIP_BUILD_BUDGET.sync, water()]).toEqual([false, false]);
-    } finally {
-      MIP_BUILD_BUDGET.sync = false;
-      inst.uninstall();
-    }
-  });
-});
-
-describe('gfx-ab moon-glint control: wired through gfxDebug.set (tools/lib/gfx-ab-expect/water.ts night rows)', () => {
-  it('waterMoonGlint false zeroes a visible moon\'s glint on the next frame; true brings it back', () => {
-    // The sky group as SkyboxRenderer shapes it: Moon A's pivot, its textured (not DAT-additive) disc 1000 m up and north.
-    const group = new THREE.Group();
-    const pivot = new THREE.Group(); pivot.userData.skyGfxId = 0x01001f67;
-    pivot.add(new THREE.Mesh(new THREE.PlaneGeometry(20, 20).translate(0, 700, 700), new THREE.MeshBasicMaterial({ map: new THREE.Texture() })));
-    group.add(pivot);
-    group.updateMatrixWorld(true);
-    const bag: Record<string, unknown> = {};
-    const h = host();
-    const inst = installEnhancedGraphics({
-      sceneManager: h, controller: fakeController('medium'), setShaderExtension: () => {}, features: [installWater], debugBag: bag,
-      env: { ...NULL_ENV, skyObjects: () => group },
-    });
-    try {
-      const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
-      const frame = (): number => { h.frameHook!(asRenderer(fakeRenderer()), () => {}); return waterUniforms.dwWaMoon0.value.x; };
-      expect(frame()).toBeGreaterThan(0); // shipped: on
-      expect(debug.set('waterMoonGlint', false)).toBe(true);
-      expect(frame()).toBe(0);
-      expect(debug.set('waterMoonGlint', true)).toBe(true);
-      expect(frame()).toBeGreaterThan(0);
-    } finally { inst.uninstall(); }
-  });
-});
-
-describe('Water seam: the installer', () => {
-  it('registers no step, pass or stage: one frame hook (water), one report (water), the probe and three mirror lever switches', () => {
-    const bag: Record<string, unknown> = {};
-    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installWater], debugBag: bag });
-    try {
-      expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold', 'water']]);
-      const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
-      expect(Object.keys(debug.info()).sort()).toEqual(['scaffold', 'shader', 'water']);
-      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterFieldSync', 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock', 'waterMirror'].map((n) => debug.set(n, false)))
-        .toEqual([true, true, true, true, true, true, true, true, true, true, false]);
-      debug.set('waterSkyCapture', true); // its shipped value
-    } finally { inst.uninstall(); }
-  });
-});

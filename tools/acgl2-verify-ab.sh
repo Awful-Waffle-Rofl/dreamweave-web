@@ -1,7 +1,7 @@
 #!/bin/bash
 # acgl2-verify-ab.sh - the live wrapper of tools/acgl2-verify-ab.ts: serve a PARENT tree and THIS (candidate) tree with two Vite servers, then run the tool against both.
 #
-#   bash tools/acgl2-verify-ab.sh --parent <rev> [--parent-dir <dir>] -- <tool args: --mode both --scenario eastham-square --label verify-eastham ...>
+#   bash tools/acgl2-verify-ab.sh --parent <rev> [--parent-dir <dir>] -- <tool args: --mode perf --scenario eastham-square --label verify-eastham ...>
 #
 # The parent tree, first match wins:
 #   --candidate-is-parent  serve the parent tree on the second port too (an A/A of the parent: both sides identical, for calibrating the pixel and perf noise)

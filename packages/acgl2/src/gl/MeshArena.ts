@@ -338,6 +338,12 @@ export class MeshArena {
     }
   }
 
+  /** Upload work the next `upload()` would do: staged ranges, plus one when a GL buffer is missing or must grow. 0 = what the GPU holds is current. */
+  get pendingUploads(): number {
+    const grow = !this.vbo || !this.ibo || this.glVertexCap !== this.vAlloc.capacity || this.glIndexCap !== this.iAlloc.capacity;
+    return this.staged.size + (grow ? 1 : 0);
+  }
+
   /** Create or grow the GL objects and write every staged range. `cache` is told about the calls and the VAO binding. */
   upload(cache: GlStateCache): void {
     const gl = this.gl;

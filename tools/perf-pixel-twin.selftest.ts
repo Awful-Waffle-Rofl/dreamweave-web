@@ -35,7 +35,7 @@ const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: 
 }
 
 // ---- the fake page -------------------------------------------------------------------------------------------------------------
-type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'cut-recolours' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides' | 'filler-darkens';
+type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'cut-recolours' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides';
 interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
 
 const W = 128, H = 64;
@@ -50,9 +50,9 @@ function fakePage(bug: Bug, opts: { behind?: boolean; acgl2?: 'differs' | 'same'
   const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
   creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
-  const sw: Record<'walk' | 'off' | 'lod' | 'cut' | 'fill' | 'pcull' | 'pfrz', boolean | null> = { walk: null, off: null, lod: null, cut: null, fill: null, pcull: null, pfrz: null };
+  const sw: Record<'walk' | 'off' | 'lod' | 'cut' | 'pcull' | 'pfrz', boolean | null> = { walk: null, off: null, lod: null, cut: null, pcull: null, pfrz: null };
   const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0, plain: 0, bounded: 0, frozen: 0 };
-  const on = (k: 'walk' | 'off' | 'lod' | 'cut' | 'fill' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
+  const on = (k: 'walk' | 'off' | 'lod' | 'cut' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
   const acgl2 = { enabled: false, frameMs: 0, stats: { draws: 0, glCalls: 0 } };
   let drawn = 0;
@@ -88,8 +88,6 @@ function fakePage(bug: Bug, opts: { behind?: boolean; acgl2?: 'differs' | 'same'
         if ((bug === 'pcull-hides' && on('pcull') || bug === 'pfreeze-hides' && on('pfrz')) && c === creatures[1]) continue;
         for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90 + tint; fb[i + 2] = 255 - 30 * c.guid; }
       }
-      // The filler skip: an inexact skip would shift one creature pixel by one level (the filler lights' term must contribute exactly nothing).
-      if (bug === 'filler-darkens' && on('fill')) fb[(creatures[0].rect[1] * W + creatures[0].rect[0]) * 4 + 1] += 1;
       if (on('walk')) counters.walks += creatures.length;
     },
   };
@@ -119,17 +117,11 @@ function fakePage(bug: Bug, opts: { behind?: boolean; acgl2?: 'differs' | 'same'
     setPlayerYaw: () => 0,
     ...(opts.acgl2 ? { setAcgl2: (v: boolean) => { acgl2.enabled = !!v; if (!v) { acgl2.stats.draws = 0; acgl2.stats.glCalls = 0; acgl2.frameMs = 0; } return acgl2.enabled; } } : {}),
   };
-  // __ac.gfxDebug.set('fillerSkip') / info().lights.fillerSkipEnabled and __ac.datLightBudget.fillerSkippedCount (13 fillers while the skip is on).
-  const gfxDebug = {
-    set: (name: string, v: boolean) => { if (name !== 'fillerSkip') return false; sw.fill = !!v; return true; },
-    info: () => ({ lights: { fillerSkipEnabled: on('fill') } }),
-  };
-  const datLightBudget = { get fillerSkippedCount(): number { return on('fill') ? 13 : 0; } };
   const objects = new Map(creatures.map((c) => [c.guid, c]));
   const realRaf = (cb: (t: number) => void): number => { raf.push(cb); return raf.length; };
   Object.assign(g, {
     performance: perf, acDebug, requestAnimationFrame: realRaf,
-    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects }, playerModel: null, gfxDebug, datLightBudget, ...(opts.acgl2 ? { acgl2 } : {}) },
+    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects }, playerModel: null, ...(opts.acgl2 ? { acgl2 } : {}) },
   });
   g.window = g;
   const ctx = vm.createContext(g);
@@ -162,19 +154,18 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const realNow = p.perf.now, realRandom = p.M().random, renderBefore = p.sm.render;
   const s = p.run<SampleResult>(task);
   const j = judgeSample(s);
-  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'fillVsOff', 'pcullVsOff', 'pfreezeVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
+  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'pcullVsOff', 'pfreezeVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
   const c1 = p.creatures[0];
   const areaOf = (c: Creature): number => (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]);
   check('honest switches: the positive control hid the on-screen creatures (nearest first, all three here) and saw exactly their pixels',
     s.injected?.guid === 1 && s.injected?.count === 3 && s.cmp.injVsOff!.n === p.creatures.reduce((a, c) => a + areaOf(c), 0) && s.cmp.injVsOff!.n >= INJ_MIN_PIXELS, JSON.stringify({ inj: s.injected, d: s.cmp.injVsOff, c1: c1.guid }));
   check('honest switches: each capture frame rendered the world once', Object.values(s.arms).every((a) => a!.renders === 1));
   check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2 && s.arms.OFFSCREEN!.suppressed === 1
-    && s.arms.CUT!.cutClipInstances === 4 && s.arms.CUT!.cutPlainInstances === 2 && s.arms.OFF!.cutClipInstances === 0 && s.arms.OFF!.cutPlainInstances === 0 && s.arms.CUT!.cutOn && !s.arms.LOD!.cutOn
-    && s.arms.FILL!.fillOn && s.arms.FILL!.fillSkipped === 13 && s.arms.ALL!.fillSkipped === 13 && s.arms.OFF!.fillOn === false && s.arms.OFF!.fillSkipped === 0 && !s.arms.WALK!.fillOn, JSON.stringify(s.arms));
+    && s.arms.CUT!.cutClipInstances === 4 && s.arms.CUT!.cutPlainInstances === 2 && s.arms.OFF!.cutClipInstances === 0 && s.arms.OFF!.cutPlainInstances === 0 && s.arms.CUT!.cutOn && !s.arms.LOD!.cutOn, JSON.stringify(s.arms));
   check('honest switches: the particle arms took their switch states and report the capture frame\'s own work', s.arms.PCULL!.pcullOn && !s.arms.PFREEZE!.pcullOn && s.arms.PCULL!.pcullBounded === 3 && s.arms.OFF!.pcullBounded === 0
     && s.arms.PFREEZE!.pfreezeOn && !s.arms.PCULL!.pfreezeOn && s.arms.PFREEZE!.pfreezeFrozen === 2 && s.arms.OFF!.pfreezeFrozen === 0 && s.arms.PFREEZE!.pfreezeEmitters === 5, JSON.stringify(s.arms));
   check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
-  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.sw.fill === true && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
+  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
   check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
   check('formatSampleRow names the verdict', /IDENTICAL$/.test(formatSampleRow(0, 12, s)), formatSampleRow(0, 12, s));
   p.run(UNINSTALL_TWIN_JS);
@@ -190,48 +181,6 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   check('injected (offscreen hides a creature): allVsOff and offscreenVsOff carry exactly its pixels and box', s.cmp.allVsOff!.n === area && s.cmp.offscreenVsOff!.n === area && JSON.stringify(s.cmp.allVsOff!.bbox) === JSON.stringify(rect(c1)), JSON.stringify(s.cmp));
   check('injected: the walk and lod comparisons stay 0 (the difference is attributed to its switch)', s.cmp.walkVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0);
   check('injected: the sample differs and the run exits 4', j.verdict === 'differs' && judgeRun([s]).exitCode === 4, JSON.stringify(j));
-}
-
-{
-  // The FILL arm (gfxDebug fillerSkip): a skip that is not exact darkens one pixel by one level.
-  const p = installed('filler-darkens');
-  const s = p.run<SampleResult>(task);
-  const c1 = p.creatures[0];
-  check('a filler skip that changes one pixel by one level is caught in fillVsOff and allVsOff only, with its box',
-    s.cmp.fillVsOff!.n === 1 && s.cmp.allVsOff!.n === 1 && s.cmp.fillVsOff!.maxD === 1 && JSON.stringify(s.cmp.fillVsOff!.bbox) === JSON.stringify([c1.rect[0], H - 1 - c1.rect[1], c1.rect[0], H - 1 - c1.rect[1]])
-      && s.cmp.walkVsOff!.n === 0 && s.cmp.offscreenVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0 && s.cmp.cutVsOff!.n === 0 && judgeSample(s).verdict === 'differs' && judgeRun([s]).exitCode === 4, JSON.stringify(s.cmp));
-}
-
-{
-  // A pool with no filler to skip (a FILL arm that skipped nothing) cannot differ: its identical verdict would prove nothing.
-  const p = installed('none');
-  (p.g.__ac as { datLightBudget: Record<string, unknown> }).datLightBudget = { fillerSkippedCount: 0 };
-  const j = judgeSample(p.run<SampleResult>(task));
-  check('a FILL arm that skipped no filler light is untrusted, naming it', j.verdict === 'untrusted' && /FILL arm skipped no filler/.test(j.reasons.join(' ')), JSON.stringify(j));
-}
-
-{
-  // The OFF arm still reading skipped fillers means the lights were not refreshed under the switch: the arm did not take.
-  const p = installed('none');
-  (p.g.__ac as { datLightBudget: Record<string, unknown> }).datLightBudget = { fillerSkippedCount: 13 };
-  const j = judgeSample(p.run<SampleResult>(task));
-  check('an arm whose filler skip is off but whose fillers still read as skipped is untrusted', j.verdict === 'untrusted' && /still read as skipped/.test(j.reasons.join(' ')), JSON.stringify(j));
-}
-
-{
-  // A page without the switch (no Enhanced graphics): the install refuses instead of comparing nothing.
-  const p = fakePage('none');
-  delete (p.g.__ac as Record<string, unknown>).gfxDebug;
-  const r = p.run<{ ok: boolean; why?: string }>(INSTALL_TWIN_JS);
-  check('install refuses a page without gfxDebug fillerSkip, naming it', !r.ok && /fillerSkip is missing/.test(r.why ?? ''), JSON.stringify(r));
-}
-
-{
-  // The page's own filler-skip state is put back as it was (here: off), not forced on.
-  const p = installed('none');
-  p.sw.fill = false;
-  const s = p.run<SampleResult>(task);
-  check('the sample puts the filler skip back to the page\'s own state', s.ok && p.sw.fill === false, JSON.stringify({ ok: s.ok, fill: p.sw.fill }));
 }
 
 {
@@ -417,7 +366,7 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const jz = judgeSample(sz);
   check('an ACGL2 arm in which acgl2 drew 0 is untrusted with a reason (the comparison measures nothing), and the run exits 3', sz.arms.ACGL2?.acgl2Draws === 0 && jz.verdict === 'untrusted' && /arm ACGL2 drew 0/.test(jz.reasons.join(' ')) && judgeRun([sz]).exitCode === 3, JSON.stringify(jz));
   check('the ACGL2 arm and acgl2VsOff come LAST: every earlier arm and comparison runs in the old order, so the repeat control is unaffected',
-    JSON.stringify(ARMS) === JSON.stringify(['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'FILL', 'PCULL', 'PFREEZE', 'INJ', 'ALL2', 'ACGL2'])
+    JSON.stringify(ARMS) === JSON.stringify(['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'PCULL', 'PFREEZE', 'INJ', 'ALL2', 'ACGL2'])
       && COMPARISONS[COMPARISONS.length - 1][0] === 'acgl2VsOff' && COMPARISONS[COMPARISONS.length - 2][0] === 'repeat'
       && JSON.stringify(Object.keys(s1.arms)) === JSON.stringify(ARMS) && JSON.stringify(Object.keys(s0.arms)) === JSON.stringify(ARMS.slice(0, -1)), JSON.stringify(Object.keys(s1.arms)));
   check('the page ends with acgl2 as it began (off), and the twin put the switch back', (diff.g.__ac as { acgl2: { enabled: boolean } }).acgl2.enabled === false);

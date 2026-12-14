@@ -126,10 +126,11 @@ export const RETAIL_MAX_LIGHT_CAPS: Readonly<LightCaps> = Object.freeze({ maxSta
 export type LightPoolRule = 'eor' | 'ac1999';
 
 /**
- * Debug switch (gfx debug `setupLights`, through `__ac.gfxDebug.set`; the perf lab's lights.setup.off ablation): with it off, update() enables no DAT light at
+ * Module switch (no gfxDebug name or perf-lab ablation drives it any more: the `setupLights` switch and the lights.setup.off row went with the three-side
+ * lights, docs/acgl2-dropped-enhanced.md; tests call the setter directly): with it off, update() enables no DAT light at
  * all, neither the static torches and braziers of the cells nor any physics object's own Setup lights, so the world is lit by the sun, the ambient, the
  * Enhanced lights and the viewer light only. The fixed point-light total is kept (fillers take the freed slots), so no lit program recompiles when it flips.
- * On by default; the gfx uninstall puts it back on. `setupLightsActive()` is how many DAT lights the last update() left enabled (fillers excluded).
+ * On by default. `setupLightsActive()` is how many DAT lights the last update() left enabled (fillers excluded).
  */
 let setupLightsOn = true;
 let setupActiveLast = 0;
@@ -138,7 +139,8 @@ export function setupLightsEnabled(): boolean { return setupLightsOn; }
 export function setupLightsActive(): number { return setupActiveLast; }
 
 /**
- * Perf switch (the `lights.filler.skip.off` perf-lab row, module state read by update(), flipped through `__ac.gfxDebug.set('fillerSkip', on)` (dreamweave/gfx/lights/index.ts); the gfx uninstall puts it back on): with it on (the default) the zero-intensity
+ * Perf switch (module state read by update(); no gfxDebug name or perf-lab row flips it any more, the `fillerSkip` switch and the lights.filler.skip.off row went with
+ * the three-side lights, and tests call the setter directly): with it on (the default) the zero-intensity
  * filler lights carry `distance = 0`, and the retail light term rejects a light whose `distance <= 0` before it reads anything else (RetailLighting.ts
  * `acPointLight` / `acPartLit`), so the per-vertex loop pays one uniform compare for each of the ~60 fillers instead of a full evaluation. The output is
  * identical: the term already returned 0 for `d >= light.distance`, which is every `d` once the distance is 0, and a filler's colour is black anyway. The

@@ -22,6 +22,7 @@ import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
+import type { WorldReadiness } from './world/Readiness.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
 import type { SurfaceRemap } from './world/DynamicParts.js';
@@ -41,6 +42,8 @@ import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from '.
 import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
+import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
@@ -71,6 +74,7 @@ export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
+export { isWorldReady, type WorldReadiness } from './world/Readiness.js';
 export { AppearanceLib, type RemapSink, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
@@ -495,6 +499,36 @@ export class Acgl2 {
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
+  /** What is left that would land on the first frame (see `world/Readiness.ts`). Cheap: a few counters and one pass over the data-texture row flags. */
+  readiness(): WorldReadiness {
+    return {
+      programsReady: this.programsReady(),
+      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
+        + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0),
+      waitingBlocks: this.loader?.waitingBlocks ?? 0,
+    };
+  }
+
+  /**
+   * Issue every pending upload (mesh arena, texture layers, part and surface rows, detail textures, and the landscape's terrain / alpha arrays and cell-layer rows) WITHOUT drawing: the prelude `runWorldList` runs, on its own. For a host
+   * whose world is covered (a portal-space tunnel) and so draws no frame, which would leave all of it for the first uncovered one. Call `invalidateGlState()` first and
+   * reset the host's own GL state cache after (the host contract of any raw GL call). A no-op when unhealthy or before `attachDats`. Returns `readiness().uploadDebt` after.
+   */
+  settleUploads(): number {
+    if (!this.healthState.ok || !this.arena || !this.textures || !this.parts || !this.surfaces) return 0;
+    this.arena.upload(this.cache);
+    this.textures.flush();
+    this.parts.flush();
+    this.surfaces.flush();
+    this.detail?.flush();
+    if (this.world?.cellTex && this.terrainArrays) { // the landscape textures, the same guard and flushes as `runWorldList`'s prelude
+      this.terrainArrays.terr.flush();
+      this.terrainArrays.alpha.flush();
+      this.world.cellTex.flush();
+    }
+    return this.readiness().uploadDebt;
+  }
+
   /** Resolve the program links (blocks if one is still running). Returns the failure reason or null; the same answer on every call. */
   finishPrograms(): string | null {
     if (!this.programs) return this.programFailure;
@@ -528,6 +562,7 @@ export class Acgl2 {
     const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     const n = sp.build(w, map, this.frameCamera);
+    w.stats.shadowCasters = n;
     // The map is cleared here, every frame: on a frame acgl2 owns the near cascade the host's own shadow pass does not run, so nothing else clears it.
     this.cache.bindDrawFramebuffer(framebuffer);
     this.cache.viewport(0, 0, size, size);
@@ -615,6 +650,8 @@ export class Acgl2 {
     // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
     this.particles?.dispose();
     this.sky?.dispose();
+    this.offArrival?.();
+    this.stopPoll?.();
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -642,7 +679,32 @@ export class Acgl2 {
     // The sky's weather carriers (A4.5b): two layers, before the world (`before_sky_cell`) and after it (props & 1), scaled with the sky objects.
     mutable.skyParticles = [mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY), mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY)];
     mutable.sky = new SkyPass(this, dats.region.skyInfo?.dayGroups ?? null);
+    // Local dat streaming (dreamweave/localDats): a file that read as "not yet" arrives later. The signal is coalesced by the store (one call per burst) and each retry below is
+    // free while nothing waits, so a whole-file dat (which never misses, so never signals) and a settled streamed one pay nothing.
+    this.offArrival = onDatMissResolved(() => this.retryAfterArrival());
+    // The slow poll: the signal can be lost (a hidden tab, a store that failed and recovered), and a wait that made no progress for a while is left out of the per-signal retry.
+    // Everything still waiting is asked again on this clock, so nothing is forgotten. Free while nothing waits.
+    let warned = false;
+    const timer = setInterval(() => {
+      try { this.retryAfterArrival(true); } catch (e) { if (!warned) { warned = true; console.warn('[acgl2] the streaming poll failed', e); } }
+    }, MISS_POLL_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.stopPoll = () => { clearInterval(timer); this.stopPoll = null; };
     return this.loader!;
+  }
+  private offArrival: (() => void) | null = null;
+  private stopPoll: (() => void) | null = null;
+
+  /**
+   * A streamed dat file arrived: finish what was waiting for it. Texture bindings that fell to a flat colour take their texture, blocks whose terrain had not arrived are
+   * loaded, and blocks built while a model was on its way are rebuilt. Called by the dat store's arrival signal (`poll` false) and by the slow poll (`poll` true: it also asks
+   * for what stopped getting per-signal retries); public so a host (or a test) can drive it.
+   */
+  retryAfterArrival(poll = false): void {
+    // An unusable core or a lost context: nothing to rebuild into. A skipped signal costs nothing, because the slow poll asks again (it is gated on residency, not on the signal).
+    if (!this.healthState.ok || this.gl.isContextLost?.()) return;
+    this.lib?.retryOnArrival(poll);
+    this.loader?.retryOnArrival(poll);
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
 
@@ -776,8 +838,14 @@ export class Acgl2 {
    */
   loadCell(cellId: number): boolean {
     if (!this.cellLoader) throw new Error('acgl2: attachDats first');
-    return this.cellLoader.loadCell(cellId);
+    const missed = structuralMisses();
+    const ok = this.cellLoader.loadCell(cellId);
+    this.refusalWasMiss = !ok && structuralMisses() !== missed;
+    return ok;
   }
+  private refusalWasMiss = false;
+  /** Whether the last `loadCell` that returned false did so because a streamed file (the cell, a Surface, a stab's model) is on its way. False for any other refusal (no such cell, the world is full). */
+  lastRefusalWasMiss(): boolean { return this.refusalWasMiss; }
 
   /** Give a cell back (its parts, its mesh, surfaces and texture layers); a cell that is not held is ignored. */
   unloadCell(cellId: number): void { this.cellLoader?.unloadCell(cellId); }
@@ -1192,7 +1260,7 @@ export class Acgl2 {
     let drawn = 0;
     // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
     const grad = pass === 0 ? this.skyGradient : null;
-    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) drawn++; } // an inactive gradient only runs its idle bookkeeping
+    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
     if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
     // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
@@ -1319,6 +1387,9 @@ export class Acgl2 {
   }
 
   dispose(): void {
+    this.offArrival?.();
+    this.offArrival = null;
+    this.stopPoll?.();
     this.viewports?.dispose();
     this.particles?.dispose();
     this.sky?.dispose();

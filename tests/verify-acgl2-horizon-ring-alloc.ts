@@ -45,7 +45,7 @@ describe('the horizon ring allocates nothing per frame once uploaded', () => {
       g.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2]), 1));
       root.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial()));
     }
-    const ad = new HorizonAdopter({ root: () => root, glTexture: () => null });
+    const ad = new HorizonAdopter({ root: () => root });
     const target = { active: false, set: () => true, remove: () => true, setHaze: () => undefined };
     const step = (): void => { ad.frame(target); };
     for (let i = 0; i < 8; i++) step();

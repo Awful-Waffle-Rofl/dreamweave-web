@@ -36,7 +36,7 @@ export const DEFAULT_REPS = 96;
 /** Fewer paired reps than this has no verdict (a spread from three reps bounds nothing). */
 export const MIN_REPS = 6;
 
-export interface ColumnResult { column: Column; reps: number; mean: number; sd: number; se: number; df: number; upper95: number; toleranceMs: number; candidateFaster: number; pass: boolean }
+export interface ColumnResult { column: Column; reps: number; mean: number; sd: number; se: number; df: number; upper95: number; toleranceMs: number; candidateFaster: number; pass: boolean; roundMeans: number[]; seBasis: 'within' | 'between' }
 export interface PerfVerdict { columns: ColumnResult[]; judged: boolean; pass: boolean; reasons: string[] }
 
 export interface PerfVerdictOptions {
@@ -64,28 +64,43 @@ export function deltasByRep(records: readonly ChunkRecord[], field: 'cpu' | 'tot
   return out;
 }
 
-export interface CrossoverEstimate { reps: number; mean: number; sd: number; se: number; df: number; upper95: number; faster: number }
+export interface CrossoverEstimate { reps: number; mean: number; sd: number; se: number; df: number; upper95: number; faster: number; roundMeans: number[]; seBasis: 'within' | 'between' }
 
 /**
  * The crossover-aware estimate of mean(candidate - parent). Each round has its own page assignment, so a page offset enters a round's deltas with opposite signs in the two rounds. Pooling every rep
  * into one sample counts that offset as noise (its spread inflates the sd and the bound); the estimator here takes the mean of the ROUND means, so the offset cancels in the mean, and builds the
  * standard error from the within-round variances only: for G groups of n_g reps, weights w = 1/G, se^2 = sum(w^2 s_g^2 / n_g) (for two rounds (se0^2 + se1^2) / 4), with Welch-Satterthwaite
  * degrees of freedom df = se^4 / sum((w^2 s_g^2 / n_g)^2 / (n_g - 1)). One group is the plain paired estimate (df = n - 1). The bound is mean + t95(df) * se. A group under two reps has no variance: NaN.
+ *
+ * ASSUMPTION at two rounds: the page offset is the same in both rounds, so the mean of the two round means cancels it. Each round is a fresh login, so the offsets are e0 and e1 and the bias (e0 - e1) / 2
+ * is not modelled; the round means are returned (and printed) so it can be read, and four or more rounds model it (the parity-class between-round variance below).
  */
 export function crossoverEstimate(groups: readonly (readonly number[])[]): CrossoverEstimate {
   const G = groups.length, all = groups.flat();
   const faster = all.filter((v) => v < 0).length;
-  if (G === 0 || groups.some((g) => g.length < 2)) return { reps: all.length, mean: all.length ? mean(all) : NaN, sd: NaN, se: NaN, df: NaN, upper95: NaN, faster };
+  const roundMeans = groups.map((g) => (g.length ? mean(g) : NaN));
+  if (G === 0 || groups.some((g) => g.length < 2)) return { reps: all.length, mean: all.length ? mean(all) : NaN, sd: NaN, se: NaN, df: NaN, upper95: NaN, faster, roundMeans, seBasis: 'within' };
   const w = 1 / G;
   const m = groups.reduce((a, g) => a + w * mean(g), 0);
   const terms = groups.map((g) => w * w * sampleSd(g) ** 2 / g.length);
-  const se2 = terms.reduce((a, b) => a + b, 0);
-  const df = se2 === 0 ? Infinity : se2 * se2 / terms.reduce((a, t, i) => a + t * t / (groups[i].length - 1), 0);
+  let se2 = terms.reduce((a, b) => a + b, 0);
+  let df = se2 === 0 ? Infinity : se2 * se2 / terms.reduce((a, t, i) => a + t * t / (groups[i].length - 1), 0);
+  let seBasis: 'within' | 'between' = 'within';
+  // Four or more rounds (an even count: each parity class holds half the rounds) can see the login-to-login spread of the page offset. Round g carries the offset with sign (-1)^g, so the rounds of one
+  // parity share the sign: their means differ only by the offset's spread plus noise. The mean of the two parity-class means cancels the offset's MEAN; the spread of the offset between logins enters
+  // the standard error through the between-round variance inside each class, se^2 = (v_even / n_even + v_odd / n_odd) / 4 with Welch df. The wider of that and the within-round se is used (the between
+  // variance already contains the within-round noise, so the two are not added).
+  if (G >= 4 && G % 2 === 0) {
+    const cls = [roundMeans.filter((_, i) => i % 2 === 0), roundMeans.filter((_, i) => i % 2 === 1)];
+    const t2 = cls.map((c) => sampleSd(c) ** 2 / c.length / 4);
+    const b2 = t2[0] + t2[1];
+    if (b2 > se2) { se2 = b2; df = b2 === 0 ? Infinity : b2 * b2 / t2.reduce((a, t, i) => a + t * t / (cls[i].length - 1), 0); seBasis = 'between'; }
+  }
   const se = Math.sqrt(se2);
   // The within-group sd, pooled by group size: what one rep's delta scatters by once the page offset is taken out.
   const sd = Math.sqrt(groups.reduce((a, g) => a + (g.length - 1) * sampleSd(g) ** 2, 0) / groups.reduce((a, g) => a + g.length - 1, 0));
   const t = Number.isFinite(df) ? tCritical95(df) : 1.6448536269514722;
-  return { reps: all.length, mean: m, sd, se, df, upper95: se2 === 0 ? m : m + t * se, faster };
+  return { reps: all.length, mean: m, sd, se, df, upper95: se2 === 0 ? m : m + t * se, faster, roundMeans, seBasis };
 }
 
 /**
@@ -106,7 +121,7 @@ export function perfVerdict(records: readonly ChunkRecord[], opts: PerfVerdictOp
   const columns = COLUMNS.map((column): ColumnResult => {
     const d = column === 'gpu' ? deltasByRep(gpuRecords(records), 'cpu') : deltasByRep(records, column);
     const e = crossoverEstimate(groupsOf(d));
-    return { column, reps: e.reps, mean: e.mean, sd: e.sd, se: e.se, df: e.df, upper95: e.upper95, toleranceMs: tol(column), candidateFaster: e.faster, pass: Number.isFinite(e.upper95) && e.upper95 <= tol(column) };
+    return { column, reps: e.reps, mean: e.mean, sd: e.sd, se: e.se, df: e.df, upper95: e.upper95, toleranceMs: tol(column), candidateFaster: e.faster, pass: Number.isFinite(e.upper95) && e.upper95 <= tol(column), roundMeans: e.roundMeans, seBasis: e.seBasis };
   });
   const reps = Math.min(...columns.map((c) => c.reps));
   if (reps < minReps) reasons.push(`${reps} paired reps, need at least ${minReps}`);
@@ -120,8 +135,8 @@ export function perfExitCode(v: PerfVerdict): number { return !v.judged ? EXIT_U
 const sign = (x: number): string => (Number.isNaN(x) ? 'n/a' : `${x >= 0 ? '+' : ''}${x.toFixed(3)}`);
 
 export function formatPerfVerdict(v: PerfVerdict, label: string): string {
-  const lines = [`| cell | column | reps | delta ms (mean, within-round sd) | upper95 ms | tolerance ms | candidate faster | result |`, '|---|---|---|---|---|---|---|---|'];
-  for (const c of v.columns) lines.push(`| ${label} | ${c.column} | ${c.reps} | ${sign(c.mean)}, ${Number.isNaN(c.sd) ? 'n/a' : c.sd.toFixed(3)} | ${sign(c.upper95)} | ${c.toleranceMs} | ${c.candidateFaster}/${c.reps} | ${c.pass ? 'pass' : 'FAIL'} |`);
+  const lines = [`| cell | column | reps | delta ms (mean, within-round sd) | round means ms | upper95 ms (se basis) | tolerance ms | candidate faster | result |`, '|---|---|---|---|---|---|---|---|---|'];
+  for (const c of v.columns) lines.push(`| ${label} | ${c.column} | ${c.reps} | ${sign(c.mean)}, ${Number.isNaN(c.sd) ? 'n/a' : c.sd.toFixed(3)} | ${c.roundMeans.map(sign).join(' / ')} | ${sign(c.upper95)} (${c.seBasis}) | ${c.toleranceMs} | ${c.candidateFaster}/${c.reps} | ${c.pass ? 'pass' : 'FAIL'} |`);
   lines.push('', `delta = candidate - parent per rep (negative = candidate cheaper). A column passes when its one-sided 95% upper bound (crossover-aware: mean of the round means, se from the within-round variances, Welch df) is at most its tolerance. gpu = CPU+sync - CPU per frame (a proxy, not a timer query).`);
   lines.push(v.judged ? `verdict: ${v.pass ? 'PASS (candidate not worse than parent within noise)' : 'FAIL (candidate worse than parent)'}` : `verdict: NOT JUDGED (${v.reasons.join('; ')})`);
   return lines.join('\n');
@@ -137,7 +152,7 @@ export interface RoundPlan { round: number; host: Record<'parent' | 'candidate',
  * character standing in view), so a one-round run folds that difference into the delta. With `rounds` 2 the builds swap pages after the first half, and the page difference cancels in the
  * mean over all reps. `reps` is rounded up to a whole number of reps per round, each an even count (the arm order alternates by rep, so each round is balanced).
  */
-export function planRounds(reps: number, rounds: 1 | 2): RoundPlan[] {
+export function planRounds(reps: number, rounds: number): RoundPlan[] {
   const per = Math.max(2, Math.ceil(Math.ceil(reps / rounds) / 2) * 2);
   const plan: RoundPlan[] = [];
   for (let r = 0; r < rounds; r++) {

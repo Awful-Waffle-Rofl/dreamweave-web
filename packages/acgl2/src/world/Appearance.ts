@@ -124,7 +124,7 @@ export class AppearanceLib {
     }
     if (old) this.giveBack(old); // after the new references are held: an image both objects' sets name is never released in between
     this.state.set(h, { input: input!, bindings, resolved, refused });
-    if (refused > 0) { this.incomplete.add(h); this.triedAt = this.lib.layersFreed; } else this.incomplete.delete(h);
+    if (refused > 0) { this.incomplete.add(h); this.triedAt = this.lib.retryStamp; } else this.incomplete.delete(h);
     return true;
   }
 
@@ -177,7 +177,7 @@ export class AppearanceLib {
   /** Objects whose (part, surface) pairs were refused for want of texture room get another try once a layer was freed since the last. Returns how many were tried. */
   retryRefused(): number {
     if (this.incomplete.size === 0) return 0;
-    const freed = this.lib.layersFreed;
+    const freed = this.lib.retryStamp;
     if (freed === this.triedAt) return 0;
     this.triedAt = freed;
     let n = 0;

@@ -70,7 +70,6 @@ async function runArm(arm: 'on' | 'off', blockX: number, blockY: number): Promis
     som.setPortalDb(world.dats.portalDb);
     for (const o of fx.objects) som.createObject(o as never);
     const gfx = installCensusGfx(world, preset, () => som);
-    gfx.set('waterFieldSync', true);
     const st = { playerX: x, playerZ: z, feetY, surfaceCellId: 0, objects: som };
     const step = (): void => { clock.advance(1000 / 60); frameStep(world, st as never, 1 / 60); world.sceneManager.render(); afterDraw(world); };
     placeCamera(world, { kind: 'rig', x, z, yaw: lib.headingYaw(8, 12) }, feetY);

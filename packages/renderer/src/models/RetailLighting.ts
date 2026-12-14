@@ -901,17 +901,6 @@ function cellDelayedVariantOf(mat: THREE.MeshLambertMaterial): THREE.Material {
   return variant;
 }
 
-/**
- * The in-cell variant the cover warm should compile for `material` (RendererWarmupOptions.cellVariantFor), or null when entering a cell would not draw a program of its own: only a delayed-list
- * `object` material has a variant, and the variant is a program of its own only while a compiled step skips cell-delayed materials (the sun-shadow receiver at the High preset). Without the
- * warm the first transparent or clip-map part to walk into a cell compiles that program in the frame it enters. The variant is made here, once, the same instance setCellLighting will swap in.
- */
-export function cellDelayedVariantForWarmup(material: THREE.Material): THREE.Material | null {
-  if (!(material instanceof THREE.MeshLambertMaterial) || !drawsFromDelayedList(material) || cellDelayedMade.has(material)) return null;
-  if (patched.get(material) !== 'object' || retailShaderExtension?.skipsCellDelayed?.() !== true) return null;
-  return cellDelayedVariantOf(material);
-}
-
 /** userData key on a material: its batch is in retail's clip list (MaterialFactory tags it, prepareSurfaceMesh orders it). */
 export const CLIP_LIST_KEY = 'acClipList';
 

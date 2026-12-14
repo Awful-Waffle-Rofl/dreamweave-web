@@ -28,22 +28,14 @@ import { setRetailShaderExtension, type RetailShaderExtension } from '../../mode
 import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { GfxPipeline } from './GfxPipeline.js';
-import { installLights, setWeaponLightsEnabled } from './lights/index.js';
-import { setFillerSkipEnabled, setSetupLightsEnabled } from '../../effects/DatLightBudget.js';
-import { installLook } from './look/index.js';
-import { installPost } from './post/index.js';
 import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
 import { installShadows, installSunAim } from './shadows/index.js';
-import { installFoliage } from './foliage/index.js';
 import { installSky } from './sky/index.js';
 import { installClearNights } from './sky/clearNights.js';
 import { installClouds } from './clouds/index.js';
 import { installSkyDetail } from './skydetail/index.js';
 import { installHaze } from './haze/index.js';
-import { installFarShading } from './farshading/index.js';
 import { installHorizon } from './horizon/index.js';
-import { installSmooth } from './smooth/index.js';
-import { installWater } from './water/index.js';
 import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
 
 /** The parts of SceneManager install touches (structural, so tests pass a plain object). */
@@ -87,8 +79,6 @@ export interface GfxDebugTools {
   forceRawLight(on: boolean): void;
   /** The scaffold uniforms as last set. */
   scaffold(): { dwRawLight: number; dwCeiling: number };
-  /** Weapon lights on or off (gfx-ab `fx:lights-static`: the outdoor statics alone). On again at uninstall. */
-  weaponLights(on: boolean): void;
   /**
    * Compile the direct share into every Enhanced program and turn it on with no step contributing (gfx-ab
    * `fx:direct`; RetailShaderRegistry.debugForceDirect). Re-keys the programs while attached.
@@ -108,26 +98,21 @@ export interface GfxDebugTools {
 }
 
 /** The switches install.ts itself registers on `gfxDebug.set`. */
-export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
+export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'luminousClassicCeiling'] as const;
 
 /**
- * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4 and its High sun aim, Phase 5, cloud detail,
- * sky detail, the Veil night sky, clear nights (after the Veil: both read the star dome), the horizon ring, far haze, far
- * shading, the cut-out edges, then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun light toward the visible
- * disc right after the lamps read their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the
- * High mirror and the world draw all see the disc. Far haze comes after every sky layer: its sky probe renders in its own
- * `before` and must see the sky as this frame draws it (the Veil shown, the retail dome hidden, the clouds thinned by clear
- * nights, haze/index.ts). The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
+ * The effect phases, in install order: shadows and their High sun aim, cloud detail, sky detail, the Veil night sky, clear
+ * nights (after the Veil: both read the star dome), the horizon ring, then far haze (reach only). The non-retail Enhanced
+ * effects acgl2 drops (post, look, lights, smooth, foliage, far shading, water, the haze tint) are gone; see
+ * docs/acgl2-dropped-enhanced.md. The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
  * farState.ringDrawnM, so the ring publishes this frame's values first and haze never runs a frame behind them. Install order
  * alone does not keep the fog off a dropped ring: haze's ease takes 1 s. What does is ringDrawnM: when a teleport drops the
  * ring, both values are null in the same frame and haze snaps its fog end in to its goal and re-applies the fog at once
  * (haze/index.ts, SkyboxRenderer.reapplyFog). The ring does read what haze writes in `before`, one frame late:
  * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
  * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
- * Water is LAST so its frame hook (the High mirror) runs after every other phase has set up the frame, far haze's camera
- * far plane included.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installFarShading, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;
@@ -216,7 +201,6 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const forceDirect = (on: boolean): void => { registry.debugForceDirect = on === true; rekey(); };
   debug.addSwitch('forceDirect', forceDirect);
   debug.addSwitch('forceRawLight', (on) => { registry.debugForceRawLight = on; });
-  debug.addSwitch('weaponLights', (on) => setWeaponLightsEnabled(on));
   debug.addSwitch('luminousClassicCeiling', (on) => { registry.debugLuminousHdr = !on; });
   debug.addInfo('scaffold', () => ({
     dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value, dwDirectOn: registry.scaffold.dwDirectOn.value,
@@ -231,7 +215,6 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
 
   const debugTools: GfxDebugTools = {
     forceRawLight(on) { registry.debugForceRawLight = on; },
-    weaponLights(on) { setWeaponLightsEnabled(on); },
     scaffold: () => ({ dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value }),
     forceDirect,
     set: (name, on) => debug.set(name, on),
@@ -257,9 +240,6 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       if (host.frameShed) host.frameShed = null;
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
-      setWeaponLightsEnabled(true);
-      setSetupLightsEnabled(true);
-      setFillerSkipEnabled(true);
     },
   };
 }
