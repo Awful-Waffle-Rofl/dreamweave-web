@@ -31,6 +31,8 @@ export const FAR_HILL_SUNSET: SceneDef = { name: 'far-hill-sunset', teleport: FA
 /** Night on the hill (report only). */
 export const FAR_HILL_NIGHT: SceneDef = { name: 'far-hill-night', teleport: FAR_HILL_TELELOC, timeOfDay: 0.02, look: FAR_HILL_LOOK };
 
+/** fx:horizon against fx:none: the ring alone draws past the grid edge (a ring that never builds, or never reaches the frame, leaves these identical). Floor: see the measurement note on the row. */
+export const HORIZON_VS_NONE_MIN_PCT = 0.6;
 /**
  * low against medium: Medium moves the far frame. Measured 2026-12-02 on the RTX 4080 SUPER, far-hill, pct over 2/255: 8.85 at draw
  * distance 8; 6.39 and 12.41 at 15 (two runs). The floor sits near a third of the lowest run. This does NOT isolate the ring (Medium
@@ -43,11 +45,15 @@ export const FAR_TABLE: GfxExpectTable = {
   scenes: [FAR_HILL_NOON, FAR_HILL_SUNSET, FAR_HILL_NIGHT],
   rows: [
     {
+      scene: 'far-hill', a: 'fx:horizon', b: 'fx:none', expect: 'differs', minPctOver: HORIZON_VS_NONE_MIN_PCT,
+      note: 'the horizon ring alone draws past the grid edge (acgl2 draws it from the horizon record)',
+    },
+    {
       scene: 'far-hill', a: 'low', b: 'medium', expect: 'differs', minPctOver: MEDIUM_VS_LOW_MIN_PCT,
       note: 'Medium moves the far frame (ring plus ao, bloom, lights, waterdetail: not a ring-only test)',
     },
-    { scene: 'far-hill-sunset', a: 'low', b: 'medium', expect: 'any', note: 'the ring at dusk: report only' },
-    { scene: 'far-hill-night', a: 'low', b: 'medium', expect: 'any', note: 'the ring at night: report only' },
+    { scene: 'far-hill-sunset', a: 'fx:horizon', b: 'fx:none', expect: 'any', note: 'the ring at dusk: report only' },
+    { scene: 'far-hill-night', a: 'fx:horizon', b: 'fx:none', expect: 'any', note: 'the ring at night: report only' },
     // gfx-ab rows compare pixels only; it cannot assert on the debug report (horizon.reason === 'sealed') at a capture.
     { scene: 'dungeon', a: 'fx:horizon', b: 'fx:none', expect: 'identical', note: 'nothing leaks into a sealed interior' },
     { scene: 'dungeon', b: 'fx:haze', expect: 'identical', note: 'a sealed interior has no haze' },

@@ -1,7 +1,7 @@
 /**
  * The horizon ring (M6): DreamWeave Enhanced's distant low-poly terrain ring, drawn by acgl2 instead of three.js.
  *
- * It is NOT retail. The host (dreamweave/acgl2/horizonAdopter.ts) owns the geometry and its lifecycle (the three-side `dreamweave/gfx/horizon`
+ * It is NOT retail. The host (dreamweave/acgl2/horizonAdopter.ts) mirrors the geometry and its lifecycle (the gfx `horizon` feature, `dreamweave/gfx/horizon`,
  * installer decides which sectors exist, builds them and keeps them current; there is no second simulation) and hands each sector to this class:
  * `set(key, positions, normals, colors, indices)` replaces sector `key`'s geometry, `remove(key)` drops it, `setHaze` carries the fog colour's haze
  * inputs (the host's sky probe cube), and `active` says whether `draw` draws this frame at all. The program (`shaders/horizon.ts`) takes three's
@@ -14,7 +14,7 @@
  * keeps CCW front, so `set` swaps two indices per triangle (the same swap `ModelLib.addMesh` does).
  *
  * Culling: each sector carries a bounding sphere (from its positions) tested against the frame's view frustum, like three's per-mesh cull; a frame where the host gave
- * no view / projection draws every sector. GPU objects of a ring nobody has drawn for `IDLE_FREE_FRAMES` frames (handed back to three for a while) are freed and re-uploaded
+ * no view / projection draws every sector. GPU objects of a ring nobody has drawn for `IDLE_FREE_FRAMES` frames (not drawn for a while) are freed and re-uploaded
  * from the CPU copies when drawing resumes.
  *
  * Allocation: a frame allocates nothing once the sectors are uploaded; `set` allocates its interleaved copy (a sector rebuild is rare).
@@ -31,7 +31,7 @@ const STRIDE = FLOATS * 4;
 /** Polygon offset of the ring's old three material: where the ring meets real terrain, the terrain wins the depth test. */
 export const RING_POLY_OFFSET_FACTOR = 1;
 export const RING_POLY_OFFSET_UNITS = 4;
-/** Frames the ring may sit inactive (handed back to three) before its GPU objects are freed. */
+/** Frames the ring may sit inactive (not drawn) before its GPU objects are freed. */
 export const IDLE_FREE_FRAMES = 600;
 
 interface Sector {

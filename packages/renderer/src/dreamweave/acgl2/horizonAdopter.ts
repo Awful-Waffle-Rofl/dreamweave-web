@@ -53,8 +53,9 @@ export class HorizonAdopter {
       this.target = target; this.mirroredInto = target;
     }
     const r = this.record;
-    if (!r.shown) { target.active = false; return; }
+    // Sync first: a ring that is cleared or shed while hidden frees acgl2's CPU copies now, not when it shows again.
     if (this.seenVersion !== r.version) this.sync(target, r);
+    if (!r.shown) { target.active = false; return; }
     if (this.bad > 0) { target.active = false; return; }
     target.setHaze(null, 0, false); // the haze colour tint is dropped (docs/acgl2-dropped-enhanced.md section 14): the ring fogs to the plain fog colour
     target.active = r.sectors.size > 0;

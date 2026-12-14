@@ -229,6 +229,20 @@ describe('HorizonAdopter mirrors the horizon record into acgl2', () => {
     expect(ad.sectors).toBe(1);
   });
 
+  it('a ring cleared while hidden is removed from acgl2 at once (the CPU copies are freed, not kept until it shows again)', () => {
+    const r = shown();
+    put(r, 1); put(r, 2);
+    const ad = new HorizonAdopter(r);
+    const t = target();
+    ad.frame(t);
+    r.shown = false;
+    clearHorizonRing(r);
+    ad.frame(t);
+    expect(t.removed.sort()).toEqual([1, 2]);
+    expect(ad.sectors).toBe(0);
+    expect(t.active).toBe(false);
+  });
+
   it('the lifecycle: the effect off and on again (a new set of sectors) and a context restore (a new acgl2 ring) each end with every current sector drawn', () => {
     const r = shown();
     put(r, 1); put(r, 2);

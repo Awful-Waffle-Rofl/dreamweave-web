@@ -70,6 +70,27 @@ function blockOf(bx: number, by: number): RingBlockData {
 }
 const COLOURS: Array<[number, number, number]> = [[0.05, 0.3, 0.05], [0.4, 0.3, 0.15], [0.55, 0.55, 0.5], [0.02, 0.1, 0.4], [0.3, 0.45, 0.1], [0.6, 0.5, 0.3]];
 
+/**
+ * Placement goldens: eight fixed pixels (buffer index (y * W + x) * 4) per case, read from the OLD three ring (`createRingMaterial` on the same sectors, camera, sun, ambient and fog) with the
+ * smoke of origin/acgl2 6935fb6d, the last build that drew a three ring. A ring that is missing, mirrored or misplaced (the sign of `u_ringRel`) moves these by tens of levels; a correct one
+ * stays within GOLDEN_TOL. The last two points of each case sit in the fog colour (140,158,184): the ring must not cover them either.
+ */
+const GOLDEN_PTS: Array<[number, number]> = [[30, 20], [80, 20], [130, 20], [30, 50], [80, 50], [130, 50], [30, 80], [110, 95]];
+const GOLDEN_TOL = 3;
+const GOLDEN: Record<string, number[][]> = {
+  lit: [[174, 167, 146], [81, 96, 50], [58, 77, 123], [85, 83, 69], [106, 129, 118], [191, 182, 166], [140, 158, 184], [140, 158, 184]],
+  fogged: [[168, 165, 153], [88, 104, 66], [69, 89, 131], [108, 113, 115], [118, 139, 142], [167, 171, 174], [140, 158, 184], [140, 158, 184]],
+  mostly: [[154, 162, 168], [107, 123, 108], [97, 115, 151], [140, 158, 184], [138, 156, 179], [140, 158, 184], [140, 158, 184], [140, 158, 184]],
+};
+function goldenMiss(buf: Uint8Array, key: string): number[] {
+  const miss: number[] = [];
+  GOLDEN_PTS.forEach(([x, y], k) => {
+    const i = (y * W + x) * 4;
+    if ([0, 1, 2].some((c) => Math.abs(buf[i + c] - GOLDEN[key][k][c]) > GOLDEN_TOL)) miss.push(k);
+  });
+  return miss;
+}
+
 const result: { error?: string; renderer?: string; health?: { ok: boolean; reason?: string }; glError?: number; errors?: string[]; results?: Case[]; allOk?: boolean } = {};
 try {
   const gl0 = document.createElement('canvas').getContext('webgl2');
@@ -132,9 +153,9 @@ try {
 
   const results: Case[] = [];
   for (const c of [
-    { name: 'lit (fog far away)', near: 1e6, far: 2e6 },
-    { name: 'fogged (range fog across the ring)', near: 300, far: 2600 },
-    { name: 'mostly fogged (a short fog)', near: 100, far: 1200 },
+    { key: 'lit', name: 'lit (fog far away)', near: 1e6, far: 2e6 },
+    { key: 'fogged', name: 'fogged (range fog across the ring)', near: 300, far: 2600 },
+    { key: 'mostly', name: 'mostly fogged (a short fog)', near: 100, far: 1200 },
   ]) {
     fog.near = c.near; fog.far = c.far;
     acglFrame(true);
@@ -147,8 +168,9 @@ try {
     rec.shown = true;
     const covered = compare(a1, bare).over3 / (W * H);
     // A real share of the frame is ring (it differs from the ring-less frame; the mostly fogged case is nearly fog colour, so only the other two must show a share), and a repeat frame is identical.
-    const ok = same(a1, a2) && (covered > 0.05 || c.far < 2000);
-    results.push({ name: `acgl2 ring ${c.name}`, ok, metrics: { triangles: tris, covered: Math.round(covered * 1000) / 1000, acgl2RepeatIdentical: same(a1, a2) ? 1 : 0 } });
+    const miss = goldenMiss(a1, c.key);
+    const ok = same(a1, a2) && (covered > 0.05 || c.far < 2000) && miss.length === 0;
+    results.push({ name: `acgl2 ring ${c.name}`, ok, metrics: { triangles: tris, covered: Math.round(covered * 1000) / 1000, acgl2RepeatIdentical: same(a1, a2) ? 1 : 0, goldenMisses: miss.length } });
   }
 
   // Positive control: the same frame with the ring not shown differs by a large margin (the checks above can see a missing or misplaced ring).
