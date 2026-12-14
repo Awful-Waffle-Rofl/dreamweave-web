@@ -4,7 +4,7 @@ Owner ruling: while acgl2 (`packages/acgl2`) draws the world frame, the features
 
 Every "Code:" line below is a permalink at that commit, under `packages/renderer/src/dreamweave/gfx/`, so the original code and its line numbers can be read exactly as they were. Lines written `GfxSettings.ts:N` (presets) are the same at the current head and at that commit.
 
-Not deleted, on purpose: the foliage alpha-to-coverage files (`foliage/`) are still imported by the cut-out batch (`dreamweave/perf/cutoutBatch.ts`) and the shadow caster pass (`shadows/casters.ts`), both three.js code owned by other cutover tasks. Only their installer is unwired (it is no longer in `GFX_FEATURES`), so the effect never turns on. They go with those tasks. Also left behind, dead: `terrainMaterialHooks.created` (the water recorder is gone, the hook stays null), and the gfx-ab expectation tables for these effects (`tools/lib/gfx-ab-expect/`).
+Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files (`foliage/`), which nothing imported any more. Also left behind, dead: `terrainMaterialHooks.created` (the water recorder is gone, the hook stays null), and the gfx-ab expectation tables for these effects (`tools/lib/gfx-ab-expect/`).
 
 ## Summary
 

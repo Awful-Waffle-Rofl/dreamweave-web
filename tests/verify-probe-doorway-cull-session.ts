@@ -6,7 +6,8 @@
  */
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+/** The far shadow cascade's redraw cadence (renders), as tools/lib/doorway-cull-ab-session.ts keeps it. */
+const SH_FAR_EVERY = 4;
 import {
   CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, judgeDefaultsSnapshot, summarizeDefaultsLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry, type DefaultsSnapshot,
 } from '../tools/lib/doorway-cull-ab-session.ts';

@@ -1,13 +1,14 @@
 /**
- * The sun-shadow casters and receiver state (M6, `?acgl2shadow=1` in the host; default OFF, nothing here runs without it).
+ * The sun-shadow near cascade: its depth map, the casters drawn into it and the receiver state (M6; the host turns it on per frame, nothing here runs without it).
  *
- * The host fits the near cascade and owns its map (three's shadow pass, `gfx/shadows/pass.ts`): acgl2 never fits a cascade. Per frame the host hands
- *  - `drawCasters`: the map's framebuffer and size and the world -> map matrix (three's `shadow.matrix`: world to [0,1]^3, depth included). The casters of
- *    `world.casters` (PartCaster.ts, NEAR cascade) that touch the light's box are drawn depth-only into it, ADDING to what three drew there;
- *  - `setReceiver`: the same matrix, the map's depth texture, the sun direction, the strength, the normal offset (m) and the depth bias, which the `land` and
- *    `mesh` programs sample (shaders/shadow.ts). The receiver state is program uniforms, not a uniform block.
+ * acgl2 OWNS the map: a DEPTH_COMPONENT24 texture and its depth-only framebuffer, allocated by the first `drawCasters` and reallocated when the host's size changes. The host fits
+ * the cascade (it says WHERE the map sits: packages/world-geom/src/shadowFit.ts) and hands, per frame,
+ *  - `drawCasters`: the map's size and the world -> map matrix (world to [0,1]^3, depth included). The map is cleared, then the casters of `world.casters` (PartCaster.ts, NEAR
+ *    cascade) that touch the light's box are drawn into it depth-only;
+ *  - `setReceiver`: the same matrix, the sun direction, the strength, the normal offset (m) and the depth bias, which the `land` and `mesh` programs sample (shaders/shadow.ts)
+ *    against the map. The receiver state is program uniforms, not a uniform block. `texture` is an override for a caller that drew into a map of its own (the GL smoke).
  *
- * Nothing allocates per frame once the record list has reached its working size.
+ * Nothing allocates per frame once the record list has reached its working size and the map exists.
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram, ProgramSet } from '../gl/ProgramSet.js';
@@ -19,14 +20,14 @@ import { REC_INTS } from './Executor.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
 
 export interface ShadowReceiverInput {
-  /** The map's depth texture (the host's, compare mode left to the sampler object this class binds). */
-  texture: WebGLTexture;
-  /** World -> map [0,1]^3, column-major f64 (the host's `shadow.matrix`). */
+  /** Override: a depth texture the caller drew into itself (compare mode left to the sampler object this class binds). Absent: the map `drawCasters` filled. */
+  texture?: WebGLTexture;
+  /** World -> map [0,1]^3, column-major f64 (the host's fit). */
   map: ArrayLike<number>;
   /** Unit vector toward the sun, world space (the cascade's own sun). */
   sun: ArrayLike<number>;
   strength: number;
-  /** Normal offset in metres and depth bias in map depth units (the host's constants times the cascade's texel and depth range). */
+  /** Normal offset in metres and depth bias in map depth units (the fit's constants times the cascade's texel and depth range). */
   offset: number;
   bias: number;
 }
@@ -50,6 +51,10 @@ export class ShadowPass {
   private readonly recvSun = new Float32Array(3);
   private placeholder: WebGLTexture | null = null;
   private sampler: WebGLSampler | null = null;
+  /** The near cascade's map (a depth texture and the depth-only framebuffer it is attached to), or null before the first `ensureMap`. */
+  private mapTex: WebGLTexture | null = null;
+  private mapFb: WebGLFramebuffer | null = null;
+  private mapSide = 0;
   private locs = new Map<WebGLProgram, { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null }>();
   private lightLoc: WebGLUniformLocation | null = null;
   private lightLocFor: WebGLProgram | null = null;
@@ -80,8 +85,52 @@ export class ShadowPass {
     this.cache.note(10);
   }
 
-  /** Context restored: the objects are gone (the program uniforms with them: a new ProgramSet follows). */
-  rebuild(): void { this.locs.clear(); this.lightLoc = null; this.lightLocFor = null; this.applied = -1; this.makeObjects(); }
+  /** The near map's side in texels (0 before the first `ensureMap`). */
+  get mapSize(): number { return this.mapSide; }
+  /** The map's framebuffer (depth attachment only), or null before the first `ensureMap`. */
+  get mapFramebuffer(): WebGLFramebuffer | null { return this.mapFb; }
+  /** The map's depth texture, or null before the first `ensureMap`. */
+  get mapTexture(): WebGLTexture | null { return this.mapTex; }
+
+  /**
+   * Make sure the map exists at `size` x `size` (allocate it, or reallocate on a size change). False when the size is unusable or the framebuffer is not complete (the map is then
+   * freed: the host draws no shadow). Leaves the new framebuffer as the cache's draw framebuffer.
+   */
+  ensureMap(size: number): boolean {
+    if (!(size >= 1) || !Number.isFinite(size)) return false;
+    const side = Math.floor(size);
+    if (this.mapTex !== null && this.mapFb !== null && this.mapSide === side) return true;
+    this.freeMap();
+    const gl = this.gl;
+    const t = gl.createTexture(), fb = gl.createFramebuffer();
+    if (!t || !fb) { if (t) gl.deleteTexture(t); if (fb) gl.deleteFramebuffer(fb); return false; }
+    this.cache.bindTexture2D(TEX_UNIT_SHADOW, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, side, side);
+    this.cache.bindDrawFramebuffer(fb);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+    gl.drawBuffers([gl.NONE]);
+    // readBuffer acts on the READ binding: point it at the map's framebuffer for the call, then back to the default (leaving the default framebuffer's read buffer at NONE would make every later readPixels return zeros).
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    const ok = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    this.cache.note(6);
+    if (!ok) { this.cache.bindTexture2D(TEX_UNIT_SHADOW, this.placeholder); gl.deleteFramebuffer(fb); gl.deleteTexture(t); return false; }
+    this.mapTex = t; this.mapFb = fb; this.mapSide = side;
+    return true;
+  }
+
+  /** Free the map (its texture is taken off the shadow unit first, so the cache never names a deleted object; `dispose` skips that: the context may be a new one). */
+  freeMap(rebind = true): void {
+    if (this.mapTex === null && this.mapFb === null) { this.mapSide = 0; return; }
+    const gl = this.gl;
+    if (rebind) this.cache.bindTexture2D(TEX_UNIT_SHADOW, this.placeholder);
+    if (this.mapFb) gl.deleteFramebuffer(this.mapFb);
+    if (this.mapTex) gl.deleteTexture(this.mapTex);
+    if (this.tex === this.mapTex) this.tex = null;
+    this.mapTex = null; this.mapFb = null; this.mapSide = 0;
+    this.cache.note(1);
+  }
 
   /** A new frame: no receiver until `setReceiver` says otherwise (a frame the host does not set one for samples nothing). */
   beginFrame(): void { this.on = false; }
@@ -116,7 +165,7 @@ export class ShadowPass {
     for (let row = 0; row < 4; row++) o[12 + row] = m[row] * cam[0] + m[4 + row] * cam[1] + m[8 + row] * cam[2] + m[12 + row];
     this.recvSun[0] = r.sun[0]; this.recvSun[1] = r.sun[1]; this.recvSun[2] = r.sun[2];
     const a = this.recvA; a[0] = 1; a[1] = r.strength; a[2] = r.offset; a[3] = r.bias;
-    this.tex = r.texture;
+    this.tex = r.texture ?? this.mapTex;
   }
 
   /** Before a world draw (opaque, alpha): the frame's receiver, or none when the frame set none. */
@@ -209,6 +258,7 @@ export class ShadowPass {
   }
 
   dispose(): void {
+    this.freeMap(false);
     if (this.placeholder) this.gl.deleteTexture(this.placeholder);
     if (this.sampler) this.gl.deleteSampler(this.sampler);
     this.placeholder = null; this.sampler = null;
