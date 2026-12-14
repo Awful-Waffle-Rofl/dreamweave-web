@@ -1081,6 +1081,45 @@ function main(): unknown {
       sv.render(off.target, 0);
       g.err('scene viewport dungeon-scale render');
       off.read(into);
+      // bisect (diagnostic, always ok): the same floor with one thing changed each, centre pixel read back
+      {
+        const variants: Array<[string, () => void]> = [
+          ['base', () => {}],
+          ['color shade', () => { for (let i = 0; i < 2; i++) { /* set below */ } }],
+        ];
+        void variants;
+        const notes: string[] = [];
+        const tryOne = (name: string, eye: number[], shade: number, a: number, depth: number, items: number): void => {
+          sv.setLookAt(eye as [number, number, number], [0, 0, 0], 45, 0.5, 600);
+          mk.begin();
+          for (let k = 0; k < items; k++) {
+            const it = mk.next();
+            it.mesh = k === 0 ? 2 : 3; it.r = 0.1878; it.g = 0.2789; it.b = 0.3916; it.a = k === 0 ? a : 0.16; it.shade = shade; it.depth = k === 0 ? depth : 0; it.order = k;
+          }
+          ga.invalidateGlState(); ga.cache.resetFrame();
+          sv.render(off.target, 0);
+          off.read(into);
+          notes.push(`${name}: ${at(32, 32)}`);
+        };
+        tryOne('lit pitched a.96 write +ghost', [0, 34, -34], LITSHADE, 0.96, 1, 2);
+        tryOne('lit pitched a.96 write only', [0, 34, -34], LITSHADE, 0.96, 1, 1);
+        tryOne('lit pitched a1 default', [0, 34, -34], LITSHADE, 1, 0, 1);
+        tryOne('color pitched a1 default', [0, 34, -34], 0, 1, 0, 1);
+        tryOne('lit straight above-ish (0,34,-0.01)', [0, 34, -0.01], LITSHADE, 1, 0, 1);
+        tryOne('lit low pitch (0,10,-34)', [0, 10, -34], LITSHADE, 1, 0, 1);
+        tryOne('color eye (0,0,-34) edge-on-ish', [0, 0.5, -34], 0, 1, 0, 1);
+        results.push({ name: 'scene viewport: bisect of the dungeon-scale floor (diagnostic)', samples: [], ok: true, note: notes.join(' | ') });
+        // restore the case's own state
+        sv.setLookAt([0, 34, -34], [0, 0, 0], 45, 0.5, 600);
+        mk.begin();
+        for (const spec of [{ mesh: 2, a: 0.96, depth: 1, order: 0 }, { mesh: 3, a: 0.16, depth: 0, order: 1 }]) {
+          const it = mk.next();
+          it.mesh = spec.mesh; it.r = 0.1878; it.g = 0.2789; it.b = 0.3916; it.a = spec.a; it.shade = LITSHADE; it.depth = spec.depth; it.order = spec.order;
+        }
+        ga.invalidateGlState(); ga.cache.resetFrame();
+        sv.render(off.target, 0);
+        off.read(into);
+      }
       const sunN = Math.hypot(-30, 80, 20), nl = 80 / sunN; // the toward-sun direction in the renderer frame is (-30, 80, 20) / |.|; the floor normal is +y
       const enc = (lin: number): number => Math.round((lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055) * 255);
       const floorWant = [0.1878 * (1.6 + 1.2 * nl) / Math.PI, 0.2789 * (1.4206 + 1.2 * nl) / Math.PI, 0.3916 * (1.1568 + 1.2 * nl) / Math.PI].map(enc);
