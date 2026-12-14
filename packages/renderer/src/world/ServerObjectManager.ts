@@ -2921,7 +2921,7 @@ export class ServerObjectManager {
       // (RemotePhysicsObject.update re-finds it as the body moves), else the server's newest position's.
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
       obj.record.cellId = objCellId | 0;
-      // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
+      // BUG.bunker-terrain-over-stairs - the cell the indoor view's passes sorted this object by (three's old indoor-view draw, deleted in C3-z).
       obj.mesh.userData.objCellId = objCellId;
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.

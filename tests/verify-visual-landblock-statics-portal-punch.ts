@@ -1,7 +1,7 @@
 /**
  * VISUAL.landblock-statics-missing-vs-retail — Xarabydun's dungeon pit.
  *
- * (1) The portal punch (world/PortalPunch.ts): retail draws a building's
+ * (1) The portal punch (world/PortalPunch.ts; C3-z deleted its three meshes and stencil materials, acgl2 draws it): retail draws a building's
  *     drawing-BSP portal polygons with D3DPolyRender::DrawPortalPolyInternal
  *     @ 0059bc90 — DEPTHTEST_ALWAYS, depth write, z = 0.99999899, alpha 0 —
  *     so the building's cells show through the terrain that caps them. The
@@ -11,19 +11,15 @@
  *     terrain at 16) stands on it instead of falling through to the terrain.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_D3D_Z,
-  retailPortalPunchDrawn, applyPortalPunchMask,
-  portalPunchMarkMaterial, portalPunchEraseMaterial,
+  PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_D3D_Z, retailPortalPunchDrawn,
 } from '../packages/renderer/src/world/PortalPunch.js';
 import {
   buildBuildingGates, applySurfaceCellVisibility, type SurfaceCellBlock, type SurfaceView,
 } from '../packages/renderer/src/world/buildingCells.js';
 import { outdoorGroundY, floorSearchFromY, type OutdoorGroundSources } from '../packages/renderer/src/world/outdoorGround.js';
-import { isSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { openDat } from './_harness/dat.js';
 
 const REPO = resolve(__dirname, '..');
@@ -46,48 +42,10 @@ describe('DrawPortalPolyInternal edge guard', () => {
   });
 });
 
-describe('portal punch passes', () => {
-  it('mark pass: depth-tested, no colour / depth write, sets the stencil bit', () => {
-    const m = portalPunchMarkMaterial();
-    expect(m.colorWrite).toBe(false);
-    expect(m.depthTest).toBe(true);
-    expect(m.depthWrite).toBe(false);
-    expect(m.stencilWrite).toBe(true);
-    expect(m.stencilFunc).toBe(THREE.AlwaysStencilFunc);
-    expect(m.stencilZPass).toBe(THREE.ReplaceStencilOp);
-    expect(m.stencilRef & PORTAL_PUNCH_STENCIL_BIT).toBe(PORTAL_PUNCH_STENCIL_BIT);
-    expect(m.side).toBe(THREE.DoubleSide);
-    expect(isSharedMaterial(m)).toBe(true);
-  });
-
-  it('erase pass: DEPTHTEST_ALWAYS + depth write at z 0.99999899 on marked pixels only', () => {
-    const m = portalPunchEraseMaterial();
-    expect(m.colorWrite).toBe(false);
-    expect(m.depthWrite).toBe(true);
-    expect(m.depthFunc).toBe(THREE.AlwaysDepth);
-    expect(m.stencilFunc).toBe(THREE.EqualStencilFunc);
-    expect(m.stencilWriteMask).toBe(0);
-    expect(m.stencilFuncMask).toBe(PORTAL_PUNCH_STENCIL_BIT);
+describe('the punch constants (three\'s punch materials, overlay mask and handle group are deleted: acgl2 draws the punch)', () => {
+  it('the stencil bit and the far-plane depth stay the world-geom constants acgl2\'s punch pipeline reads', () => {
     expect(PORTAL_PUNCH_D3D_Z).toBeCloseTo(0.99999899, 8);
-    const shader = { vertexShader: '#include <project_vertex>\n', fragmentShader: '', uniforms: {} };
-    m.onBeforeCompile(shader as never, undefined as never);
-    // D3D [0, 1] depth 0.99999899 → GL NDC 2·z − 1
-    const z = /gl_Position\.z = ([0-9.]+) \* gl_Position\.w/.exec(shader.vertexShader);
-    expect(z).not.toBeNull();
-    expect(Number(z![1])).toBeCloseTo(2 * 0.99999899 - 1, 7);
-    expect(isSharedMaterial(m)).toBe(true);
-  });
-
-  it('overlay masking: the stencil test skips pixels carrying the punch bit, writes nothing', () => {
-    const mats = [new THREE.MeshLambertMaterial(), new THREE.MeshLambertMaterial()];
-    applyPortalPunchMask(mats);
-    for (const m of mats) {
-      expect(m.stencilWrite).toBe(true); // three only enables the test with this set
-      expect(m.stencilWriteMask).toBe(0);
-      expect(m.stencilFunc).toBe(THREE.NotEqualStencilFunc);
-      expect(m.stencilRef).toBe(PORTAL_PUNCH_STENCIL_BIT);
-      expect(m.stencilFuncMask).toBe(PORTAL_PUNCH_STENCIL_BIT);
-    }
+    expect(PORTAL_PUNCH_STENCIL_BIT).toBeGreaterThan(0);
   });
 });
 

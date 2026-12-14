@@ -169,7 +169,7 @@ export interface FirstMinuteEvent {
   workP95Ms?: number | null;
   /** Main-thread long tasks (> 50 ms) in the minute, total ms; null where the browser has no longtask timing. */
   longTaskMs?: number | null;
-  /** Per drawn world frame, means: renderer draw calls and triangles (three.js renderer.info: the whole frame, both passes of an indoor view (IndoorView.renderIndoorView)). */
+  /** Per drawn world frame, means: renderer draw calls and triangles (three.js renderer.info: the whole frame, both passes of an indoor view, when three drew one). */
   drawCalls?: number | null;
   triangles?: number | null;
   /** The player's landblock at the event, 4 hex digits (XXYY), or null. */

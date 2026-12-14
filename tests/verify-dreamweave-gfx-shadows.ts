@@ -3,6 +3,7 @@
  * The cascade math itself is pinned in verify-world-geom-shadow-fit.ts; acgl2's own map and caster draw in verify-acgl2-shadow-*.ts. Functions are called; no source text is read.
  */
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { feedThreeCamera } from '../packages/renderer/src/scene/WorldCameraBridge.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
@@ -12,7 +13,9 @@ import { SH_AIM_Y_FADE, SH_SUN_KEY_HYSTERESIS_DEG, SH_SUN_STEP_DEG, shadowStreng
 import {
   indoorShadowSkip, installShadows, installSunAim, ShadowHost, SHADOW_INDOOR_SKIP_DEBUG_SWITCH, type ShadowHostOptions,
 } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.js';
-import { backdropVisibleMemo, renderIndoorView, type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
+import { IndoorViewRecord } from '@ac/world-geom/records/cellVisibility.js';
+import { createIndoorBackdropSource } from '../packages/renderer/src/dreamweave/gfx/indoorBackdropSource.js';
+import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import {
   aimSunDirection, addSunAimHook, blendAim, SUN_AIM_DEBUG_SWITCH, SUN_AIM_END_RAMP, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID, sunAimWeight,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
@@ -22,7 +25,7 @@ import { createSkyDiscRecord, findSkyDisc, skyDiscDirection, type SkyDiscRecord 
 import { CLOUDS_HOOK_ID } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import { createGfxWorldEnv, indoorBackdropOf, NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { createGfxWorldEnv, NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -529,36 +532,48 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
     expect([indoorShadowSkip(false, q(false)), asked]).toEqual([false, 2]);
   });
 
-  describe('through the real backdrop gate (scene/IndoorView.ts backdropVisible), the env and the host', () => {
+  describe('through the real backdrop gate (records/cellVisibility.ts backdropVisible), the env and the host', () => {
     const SHOP = 0x7d640105;
-    const doorway = (z: number): PortalPolygon => [new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z)];
-    const view = (over: Partial<IndoorViewContext> = {}): IndoorViewContext => ({ blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: SHOP, cellAt: () => SHOP, outsidePortals: [doorway(-4)], ...over });
-    const sm = (indoorView: IndoorViewContext | null, camera: THREE.Camera | null, renderSerial?: number): { indoorView: IndoorViewContext | null; camera: THREE.Camera | null; renderSerial?: number } => ({ indoorView, camera, renderSerial });
+    const doorway = (z: number): { x: number; y: number; z: number }[] => [{ x: -1, y: -1, z }, { x: 1, y: -1, z }, { x: 1, y: 2, z }, { x: -1, y: 2, z }];
+    /** The indoor-view record as main.ts's updateIndoorView sets it: the shop's PVS, one outside doorway (null portals = no portal data yet). */
+    const view = (over: { outsidePortals?: { x: number; y: number; z: number }[][] | null } = {}): IndoorViewRecord => {
+      const r = new IndoorViewRecord();
+      r.set(0x7d64, new Set([0x105]), 0x105, null, over.outsidePortals === undefined ? [doorway(-4)] : over.outsidePortals, () => SHOP);
+      return r;
+    };
     const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
-    const sourceEnv = (m: ReturnType<typeof sm>): GfxWorldEnv => ({
+    /** The env's `indoorBackdrop` source as main.ts wires it (createIndoorBackdropSource over sceneManager.cameraRecord and a CellCameraArrays): the indoor record's backdrop test on the WORLD CAMERA RECORD's arrays, null outdoors. `world` is the record the scene manager publishes (default: the one of the three camera's current pose). */
+    const sourceEnv = (rec: IndoorViewRecord | null, camera: THREE.PerspectiveCamera, world: () => CameraRecord = () => recordOfCamera(camera)): GfxWorldEnv => ({
       ...env(), ...createGfxWorldEnv({
         skybox: { lights: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
-        // the one source main.ts hands the env (its scene manager): the backdrop question is read off it, with no separate wiring
-        sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
+        sceneManager: { camera, isFogSystemDisabled: false },
+        indoorView: () => (rec ? rec : null),
+        indoorBackdrop: createIndoorBackdropSource(rec ?? new IndoorViewRecord(), world, new CellCameraArrays()),
       }),
     });
 
-    it('the source answers backdropVisible on the scene manager\'s own context and camera: a doorway ahead draws it, one behind does not, the near plane leaving the cell does, no portal data always does, no indoor view is null', () => {
+    it('createIndoorBackdropSource: the record\'s own backdrop test on this frame\'s camera arrays; null with no indoor view or no camera; a doorway ahead draws, one behind does not, no portal data always does', () => {
       const c = cam();
-      expect(indoorBackdropOf(sm(view(), c))).toBe(true); // a doorway ahead of the camera
-      expect(indoorBackdropOf(sm(view({ outsidePortals: [doorway(4)] }), c))).toBe(false); // behind it
-      let n = 0;
-      expect(indoorBackdropOf(sm(view({ outsidePortals: [doorway(4)], cellAt: () => (n++ === 0 ? SHOP : SHOP + 1) }), c))).toBe(true); // the near plane cuts the wall
-      expect(indoorBackdropOf(sm(view({ outsidePortals: undefined }), c))).toBe(true); // no portal data yet
-      expect(indoorBackdropOf(sm(null, c))).toBeNull();
-      expect(indoorBackdropOf(sm(view(), null))).toBeNull();
+      const src = (rec: IndoorViewRecord, camera: THREE.PerspectiveCamera | null) => createIndoorBackdropSource(rec, () => (camera ? recordOfCamera(camera) : null), new CellCameraArrays())();
+      expect(src(view(), c)).toBe(true); // a doorway ahead of the camera
+      expect(src(view({ outsidePortals: [doorway(4)] }), c)).toBe(false); // behind it
+      expect(src(view({ outsidePortals: null }), c)).toBe(true); // no portal data yet
+      expect(src(new IndoorViewRecord(), c)).toBeNull(); // no indoor view: outdoors
+      expect(src(view(), null)).toBeNull(); // no camera yet
+      // The camera record is read at call time, not at construction: the same source answers for the pose the record has now.
+      const rec = view({ outsidePortals: [doorway(-4)] });
+      const world = recordOfCamera(c);
+      const live = createIndoorBackdropSource(rec, () => world, new CellCameraArrays());
+      expect(live()).toBe(true);
+      world.setPose(0, 0, 0, 0, 1, 0, 0); world.update(); // yaw pi: the doorway is behind
+      expect(live()).toBe(false);
     });
 
     it('createGfxWorldEnv.outdoorSurfacesInView is false only for a frame whose indoor view draws no backdrop; NULL_ENV and an env with no source are always true', () => {
       const c = cam();
-      expect(sourceEnv(sm(view({ outsidePortals: [doorway(4)] }), c)).outdoorSurfacesInView()).toBe(false);
-      expect(sourceEnv(sm(view(), c)).outdoorSurfacesInView()).toBe(true);
-      expect(sourceEnv(sm(null, c)).outdoorSurfacesInView()).toBe(true); // outdoors
+      expect(sourceEnv(view({ outsidePortals: [doorway(4)] }), c).outdoorSurfacesInView()).toBe(false);
+      expect(sourceEnv(view(), c).outdoorSurfacesInView()).toBe(true);
+      expect(sourceEnv(null, c).outdoorSurfacesInView()).toBe(true); // outdoors
       expect(NULL_ENV.outdoorSurfacesInView()).toBe(true);
       const bare = createGfxWorldEnv({ skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
       expect(bare.outdoorSurfacesInView()).toBe(true);
@@ -566,10 +581,9 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
 
     it('turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record and the production feed (feedThreeCamera): no stale view', () => {
       const c = cam();
-      const m = sm(view(), c);
-      const e = sourceEnv(m);
-      const { host } = rigOf();
       const rec = recordOfCamera(c);
+      const e = sourceEnv(view(), c, () => rec); // the gate reads the published world camera record, not the three camera
+      const { host } = rigOf();
       /** A pose change as the shipped frame makes it: into the record, then fed to the three camera (no updateMatrixWorld here: the feed brings the matrices current). */
       const turn = (yaw: number): void => { rec.setPose(0, 0, 0, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)); rec.update(); feedThreeCamera(c, rec); };
       expect(runFrame(host, ctxFor(1, { env: e, camera: c })).valid).toBe(true); // looking at the doorway
@@ -580,68 +594,6 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
     });
   });
 });
-
-// ---------------------------------------------------------------- perf/indoor-shadow-skip: the backdrop test runs once a frame
-
-describe('perf/indoor-shadow-skip: backdropVisible is asked once a frame, shared by the sun-shadow gate and renderIndoorView', () => {
-  const SHOP = 0x7d640105;
-  const doorway = (z: number): PortalPolygon => [new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z)];
-  const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
-  /** A doorway BEHIND the camera: no portal in view, so the near-plane test runs (ten cell lookups) and the answer is false. */
-  const behind = (counter: { n: number }): IndoorViewContext => ({
-    blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: SHOP, cellAt: () => { counter.n++; return SHOP; }, outsidePortals: [doorway(4)],
-  });
-
-  it('the same render serial and camera pose share one answer; a new serial, or a camera that moved between the asks, recomputes', () => {
-    const k = { n: 0 };
-    const c = cam();
-    const view = behind(k);
-    expect(backdropVisibleMemo(c, view, 1)).toBe(false);
-    const first = k.n;
-    expect(first).toBeGreaterThan(0); // the test really ran (the near-plane lookups are its cost)
-    expect(backdropVisibleMemo(c, view, 1)).toBe(false);
-    expect(k.n).toBe(first); // the second ask is free
-    expect(backdropVisibleMemo(c, view, 2)).toBe(false);
-    expect(k.n).toBe(first * 2); // a new frame recomputes
-    c.position.set(0.3, 0, 0); c.updateMatrixWorld(); // sideways, so the doorway (4 m behind) stays out of every side plane
-    expect(backdropVisibleMemo(c, view, 2)).toBe(false);
-    expect(k.n).toBe(first * 3); // the same frame, but the camera moved between the asks: recomputed
-  });
-
-  it('indoorBackdropOf shares through the scene manager\'s render counter, and without one always computes', () => {
-    const k = { n: 0 };
-    const c = cam();
-    const view = behind(k);
-    indoorBackdropOf({ indoorView: view, camera: c, renderSerial: 7 });
-    const one = k.n;
-    indoorBackdropOf({ indoorView: view, camera: c, renderSerial: 7 });
-    expect(k.n).toBe(one);
-    indoorBackdropOf({ indoorView: view, camera: c });
-    indoorBackdropOf({ indoorView: view, camera: c });
-    expect(k.n).toBe(one * 3); // no serial: no sharing
-  });
-
-  it('renderIndoorView takes the answer the gate left for this frame instead of asking again, and recomputes on any other frame', () => {
-    const scene = new THREE.Scene();
-    const terrain = new THREE.Mesh(); // a landscape (outside-pass) child
-    const room = new THREE.Group(); room.name = 'envcell_7d640105';
-    scene.add(terrain, room);
-    const c = cam();
-    const passes = (serial: number | undefined, memoValue: boolean | null): number => {
-      const k = { n: 0 };
-      const view = behind(k); // the REAL answer is false: no backdrop
-      if (memoValue !== null) view.backdropMemo = { serial: 5, value: memoValue, matrix: Array.from(c.matrixWorld.elements) };
-      let renders = 0;
-      renderIndoorView({ autoClear: true, render: () => { renders++; }, clearDepth: () => {} }, scene, c, view, serial);
-      return renders;
-    };
-    expect(passes(5, null)).toBe(1); // no memo, real answer false: the cells only
-    expect(passes(5, true)).toBe(2); // the memo for this frame says the backdrop draws: it is used (a second pass proves the memo was read)
-    expect(passes(6, true)).toBe(1); // another frame's memo is ignored
-    expect(passes(undefined, true)).toBe(1); // a caller with no serial never reads one
-  });
-});
-
 
 // ---------------------------------------------------------------- gfx-ab rows
 
