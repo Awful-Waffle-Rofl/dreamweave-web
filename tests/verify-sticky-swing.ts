@@ -14,7 +14,7 @@
  * MoveToManager for the charge, and player/LocalSticky.ts for our own character.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { parseMovementData } from '@ac/network';
 import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
@@ -134,10 +134,7 @@ function fakeAnimated() {
 }
 
 function rig(stickySwings = true) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, meshes: 'build', scene: 'noop' });
   som.setPlayerGuid(ME);
   som.stickySwings = stickySwings; // main.ts: isDreamWeave()
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
@@ -209,8 +206,7 @@ describe('a remote creature sticks to the target of its own swing', () => {
     som.registerAnimatedEntity(DRUDGE, fakeAnimated().entity as any);
     som.handleMovementEvent({ guid: DRUDGE, movementData: swingMovement({ sticky: ME }) } as never);
     expect(obj.physics!.sticky.targetId).toBe(0);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any).stickySwings).toBe(false);
+    expect(makeSom({ scene: 'noop' }).som.stickySwings).toBe(false);
   });
 
   it('a swing without the sticky flag does not stick', () => {

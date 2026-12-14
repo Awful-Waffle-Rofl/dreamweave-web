@@ -7,7 +7,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { landblockX, landblockY } from '@ac/shared';
 import { NavStore, type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { NavClearReason, NavStepFlag, parseNavRoute, type NavRouteMsg } from '../packages/renderer/src/dreamweave/nav/navWire.js';

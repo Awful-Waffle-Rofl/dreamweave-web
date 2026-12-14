@@ -22,7 +22,7 @@
  * the parent test, then queue.replayFor).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { PhysicsTimestamp, type CreateObjectData } from '@ac/network';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager, isSequenceNewer } from '../packages/renderer/src/world/ServerObjectManager.js';
@@ -67,8 +67,7 @@ function posMsg(guid: number, landblock: number, seq: number, instance = 5) {
 
 /** A client: the real object table, blob gate and queue, with main.ts's wiring mirrored. */
 function client() {
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ meshes: 'build', scene: 'noop' });
   const queue = new PendingPlayScripts();
   let now = 0;
   const revived: number[] = [];

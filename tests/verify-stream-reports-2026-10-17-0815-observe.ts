@@ -22,9 +22,9 @@
  * Driven through the real modules (world-query's table pass, the spawns parser, AgentApi on the fake host).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType } from '@ac/shared';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { AgentApi, type AgentHostObject } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
@@ -270,7 +270,7 @@ describe('the fake Keep', () => {
 
 describe('4. ServerObjectManager.lineOfFireFrom: the same bolt path, from where a fellow stands', () => {
   const T = 0x80003480, F = 0x500000a4;
-  const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+  const som = makeSom({ setup: null }).som;
   som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 0, radius: 0.68, height: 1.835, physicsRadius: 0.48 });
   som.missileObjectSweep = () => null;
   // A floor at z 0, and a wall across y = 103 for x < 104: the Dread 6 m north is behind it from you, not from x 106.
@@ -283,8 +283,8 @@ describe('4. ServerObjectManager.lineOfFireFrom: the same bolt path, from where 
     return null;
   };
   const objects = (som as unknown as { objects: Map<number, ServerObject> }).objects;
-  objects.set(T, { guid: T, name: 'Dread Mu-miyah', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), setupId: 0, worldX: 105, worldZ: 106, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.5 } as unknown as ServerObject);
-  objects.set(F, { guid: F, name: 'Claude Bulwark', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), setupId: 0, worldX: 106, worldZ: 100, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.8 } as unknown as ServerObject);
+  objects.set(T, { guid: T, name: 'Dread Mu-miyah', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), setupId: 0, worldX: 105, worldZ: 106, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.5 } as unknown as ServerObject);
+  objects.set(F, { guid: F, name: 'Claude Bulwark', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), setupId: 0, worldX: 106, worldZ: 100, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.8 } as unknown as ServerObject);
 
   it('blocked from you, open from Bulwark (his place, your body)', () => {
     expect(som.lineOfFire(T)?.blockedAt).not.toBeNull();

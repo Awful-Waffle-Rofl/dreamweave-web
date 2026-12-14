@@ -3,7 +3,6 @@
  * iterator) and the host adopter's walk of the four overlays (a bound visitor, listeners made outside the per-frame functions). Its own file, away from the behaviour tests (type
  * feedback; allocation probes need a quiet fake GL and a warm function), modelled on verify-acgl2-horizon-ring-alloc.ts.
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { MARKER_BLEND_ADDITIVE, MARKER_BLEND_NORMAL, MARKER_BLEND_OPAQUE, MARKER_QUAD, MARKER_SHADE_SPRITE } from '../packages/acgl2/src/world/Markers.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
