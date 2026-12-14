@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { PNG } from 'pngjs';
 import { enterWorld, sessionArgs } from './lib/game-session.ts';
-import { pinnedSessionUrl } from './lib/doorway-cull-ab-session.ts';
+import { pinnedSessionUrl } from './lib/pinned-session-url.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass } from './lib/perf-scenario.ts';
 
 const SCENARIOS = (process.env.SCENARIOS ?? 'town-noon town-40fps a9b4-census holtburg-town-view holtburg-away').split(/\s+/).filter(Boolean);

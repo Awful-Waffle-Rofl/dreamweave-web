@@ -81,14 +81,8 @@ export function buildConfig(env) {
       ...(worldMapUrl(env.worldMapUrl) ? { worldMapUrl: worldMapUrl(env.worldMapUrl) } : {}),
       // The FPS meter starts shown only where the env file says `"showFramerate": true` (none of the committed ones does).
       ...(env.showFramerate === true ? { showFramerate: true } : {}),
-      // The doorway cull's deployment kill switch: the key exists only when the env file says `"doorwayCull": false` (RuntimeConfig.ts doorwayCull).
-      ...(env.doorwayCull === false ? { doorwayCull: false } : {}),
       // Terrain frustum culling is on by default: the kill switch key exists only when the env file says `"terrainCull": false` (RuntimeConfig.ts terrainCull).
       ...(env.terrainCull === false ? { terrainCull: false } : {}),
-      // The doorway planes stage is on by default: the kill switch key exists only when the env file says `"doorwayPlanes": false` (RuntimeConfig.ts doorwayPlanes).
-      ...(env.doorwayPlanes === false ? { doorwayPlanes: false } : {}),
-      // The indoor backdrop clip is on by default: the kill switch key exists only when the env file says `"backdropClip": false` (RuntimeConfig.ts backdropClip).
-      ...(env.backdropClip === false ? { backdropClip: false } : {}),
       // The indoor sun-shadow skip is on by default: the kill switch key exists only when the env file says `"shadowIndoorSkip": false` (RuntimeConfig.ts shadowIndoorSkip).
       ...(env.shadowIndoorSkip === false ? { shadowIndoorSkip: false } : {}),
       // World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (RuntimeConfig.ts telemetry).

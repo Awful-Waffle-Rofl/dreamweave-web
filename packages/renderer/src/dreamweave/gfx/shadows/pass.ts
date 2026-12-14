@@ -32,7 +32,7 @@ import {
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
-import { acgl2ShadowRecord, callNearCasterHook, casterExclusion, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
+import { acgl2ShadowRecord, callNearCasterHook, casterExclusion, publishNearCaster, shadowPassGate } from './live.js';
 import { indoorShadowSkip, shadowIndoorSkipOn } from './indoorSkip.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
@@ -210,8 +210,6 @@ export class ShadowFrame {
    * render() still pops its render-state and render-list stacks, and rethrown once render() has returned.
    */
   private drawError: { err: unknown } | null = null;
-  /** Scratch for drawMaps: the cull-hidden casters it showed (and so must hide again). */
-  private readonly revealed: { visible: boolean }[] = [];
   /** How many carrier renders ran (tests: once per frame). */
   passes = 0;
 
@@ -419,16 +417,6 @@ export class ShadowFrame {
   private drawMaps(): void {
     const p = this.pending;
     if (!p.active) return;
-    // The doorway cull hides clipped casters for the world draw only (live.ts cullHiddenCasters); three's caster renderer
-    // reads `visible`, so show them for both cascades and hide exactly those again after, whatever throws.
-    const revealed = this.revealed;
-    revealed.length = 0;
-    for (let i = 0; i < cullHiddenCasters.length; i++) {
-      const m = cullHiddenCasters[i];
-      if (m.visible) continue;
-      m.visible = true;
-      revealed.push(m);
-    }
     const exclusion = casterExclusion;
     try {
       exclusion.begin?.();
@@ -441,8 +429,6 @@ export class ShadowFrame {
       this.drawError = { err };
     } finally {
       try { exclusion.end?.(); } catch (err) { this.drawError ??= { err }; }
-      for (let i = 0; i < revealed.length; i++) revealed[i].visible = false;
-      revealed.length = 0;
     }
   }
 

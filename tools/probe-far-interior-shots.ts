@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { enterWorld, sessionArgs } from './lib/game-session.ts';
-import { pinnedSessionUrl } from './lib/doorway-cull-ab-session.ts';
+import { pinnedSessionUrl } from './lib/pinned-session-url.ts';
 import { gotoScenarioTask, loadScenario, telelocFor, type PerfScenario } from './lib/perf-scenario.ts';
 import { diffPixels, regionsOf, topDown, triptych, type Frame } from './probe-doorway-rule1-shots.ts';
 import { PNG } from 'pngjs';

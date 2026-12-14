@@ -49,14 +49,8 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"showFramerate": *true' "$ENV_FILE" && SHOW_FRAMERATE=1 || true
   # World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (stage and prod); no ACJS_* variable, so an ambient setting can never reach a config.json.
   grep -q '^ *"telemetry": *true' "$ENV_FILE" && TELEMETRY_ON=1 || true
-  # The doorway cull's deployment kill switch: only an env file saying `"doorwayCull": false` writes it (no ACJS_* variable, so an ambient setting can never reach a config.json).
-  grep -q '^ *"doorwayCull": *false' "$ENV_FILE" && DOORWAY_CULL_OFF=1 || true
   # Terrain frustum culling (packages/renderer/src/dreamweave/perf/terrainCull.ts) is on by default; its kill switch is written only from an env file saying `"terrainCull": false` (no ACJS_* variable).
   grep -q '^ *"terrainCull": *false' "$ENV_FILE" && TERRAIN_CULL_OFF=1 || true
-  # The doorway cull's second stage (packages/renderer/src/dreamweave/world/portalViews.ts) is on by default; its kill switch is written only from an env file saying `"doorwayPlanes": false` (no ACJS_* variable).
-  grep -q '^ *"doorwayPlanes": *false' "$ENV_FILE" && DOORWAY_PLANES_OFF=1 || true
-  # The indoor backdrop clip (packages/renderer/src/dreamweave/world/backdropClip.ts) is on by default; its kill switch is written only from an env file saying `"backdropClip": false` (no ACJS_* variable).
-  grep -q '^ *"backdropClip": *false' "$ENV_FILE" && BACKDROP_CLIP_OFF=1 || true
   # The indoor sun-shadow skip (packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.ts) is on by default; its kill switch is written only from an env file saying `"shadowIndoorSkip": false` (no ACJS_* variable).
   grep -q '^ *"shadowIndoorSkip": *false' "$ENV_FILE" && SHADOW_INDOOR_SKIP_OFF=1 || true
 fi
@@ -149,14 +143,8 @@ fi
 FRONT_DOOR_JSON=""
 SHOW_FRAMERATE_JSON=""
 [ "${SHOW_FRAMERATE:-}" != "1" ] || SHOW_FRAMERATE_JSON=',"showFramerate":true'
-DOORWAY_CULL_JSON=""
-[ "${DOORWAY_CULL_OFF:-}" != "1" ] || DOORWAY_CULL_JSON=',"doorwayCull":false'
 TERRAIN_CULL_JSON=""
 [ "${TERRAIN_CULL_OFF:-}" != "1" ] || TERRAIN_CULL_JSON=',"terrainCull":false'
-DOORWAY_PLANES_JSON=""
-[ "${DOORWAY_PLANES_OFF:-}" != "1" ] || DOORWAY_PLANES_JSON=',"doorwayPlanes":false'
-BACKDROP_CLIP_JSON=""
-[ "${BACKDROP_CLIP_OFF:-}" != "1" ] || BACKDROP_CLIP_JSON=',"backdropClip":false'
 SHADOW_INDOOR_SKIP_JSON=""
 [ "${SHADOW_INDOOR_SKIP_OFF:-}" != "1" ] || SHADOW_INDOOR_SKIP_JSON=',"shadowIndoorSkip":false'
 TELEMETRY_JSON=""
@@ -165,8 +153,8 @@ TELEMETRY_JSON=""
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s%s%s%s}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$DOORWAY_CULL_JSON" "$TERRAIN_CULL_JSON" "$DOORWAY_PLANES_JSON" "$BACKDROP_CLIP_JSON" "$SHADOW_INDOOR_SKIP_JSON" "$TELEMETRY_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$TERRAIN_CULL_JSON" "$SHADOW_INDOOR_SKIP_JSON" "$TELEMETRY_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json
