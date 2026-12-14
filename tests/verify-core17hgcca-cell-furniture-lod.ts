@@ -275,7 +275,8 @@ describe('DegradeLod.updateParts — the object-distance branch + explicit objec
 const LB = 0x8602; // Training Academy
 
 describe('EnvCellRenderer.updateFurnitureLod - the drawn predicate (no DAT)', () => {
-  it('an undrawn cell (the dungeon record says so) skips its furniture LOD update; a drawn one runs it; no predicate runs both', () => {
+  it('an undrawn cell (the dungeon record says so) skips its furniture LOD update; a drawn one runs it; no predicate runs both', async () => {
+    const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
     const scene = new THREE.Scene();
     const calls: number[] = [];
     const furniture = new Set<{ group: THREE.Group; pool: { updateLod(v: THREE.Vector3): void } }>();
