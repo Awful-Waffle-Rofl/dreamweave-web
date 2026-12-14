@@ -30,7 +30,7 @@ export interface SceneManagerConfig {
 }
 
 /**
- * SceneManager — sets up and manages the scene graph, the world camera and the world canvas.
+ * SceneManager - sets up and manages the scene graph, the world camera and the world canvas.
  *
  * The scene and camera are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
  * draws on) is created only when a canvas is provided (browser context). The scene is a plain graph the object records hang on; three draws nothing from it.
@@ -149,7 +149,7 @@ export class SceneManager {
   /**
    * Create the world canvas's WebGL2 context on `canvas` (stencil: building portal punches, world/PortalPunch.ts, mask the terrain).
    * This must be called in a browser context.
-   * PERF.render-adapt — a software-rendered context has no MSAA (RenderScale.ts).
+   * PERF.render-adapt - a software-rendered context has no MSAA (RenderScale.ts).
    */
   initRenderer(canvas: HTMLCanvasElement): void {
     this.renderer = new WorldCanvas(canvas, contextAntialias());
