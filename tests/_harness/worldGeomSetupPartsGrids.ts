@@ -18,6 +18,7 @@ import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
 import { ClothingTable } from '../../packages/dat-parser/src/file-types/ClothingTable.js';
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 import { elidedPartOf } from '../../packages/renderer/src/models/ElidedParts.js';
+import { getPartPlacements } from '../../packages/renderer/src/models/SetupModelGroup.js';
 import { canon } from './worldGeomGolden.js';
 
 export const PLACEHOLDER = 0x010001ec;
@@ -116,13 +117,14 @@ export function linesViaRenderer(portal: DatDatabase | null, setupId: number, se
       { pos: [child.position.x, child.position.y, child.position.z], quat: [child.quaternion.x, child.quaternion.y, child.quaternion.z, child.quaternion.w], scale: [child.scale.x, child.scale.y, child.scale.z] },
       chainOf(gfx), flagsText(spy.buildingPass, spy.oneProgram, spy.pal !== undefined))]);
   }
-  const partCount = (smr as unknown as { loadSetupModel(id: number): { parts: number[] } | null }).loadSetupModel(setupId)!.parts.length;
-  for (let i = 0; i < partCount; i++) {
+  // A dormant part keeps only its index and GfxObj now (C1b-3c: no node, no pose of its own): the row's pose is the Setup's placement for it, which is what the old record held.
+  const loaded = (smr as unknown as { loadSetupModel(id: number): Parameters<typeof getPartPlacements>[0] | null }).loadSetupModel(setupId)!;
+  const placements = new Map(getPartPlacements(loaded, v.placementKey).map((pl) => [pl.partIndex, pl]));
+  for (let i = 0; i < loaded.parts.length; i++) {
     const rec = elidedPartOf(group, i);
     if (!rec) continue;
-    rows.push([i, partLine(i, rec.gfxObjId, false, undefined,
-      { pos: [rec.position.x, rec.position.y, rec.position.z], quat: [rec.quaternion.x, rec.quaternion.y, rec.quaternion.z, rec.quaternion.w], scale: rec.scale ? [rec.scale.x, rec.scale.y, rec.scale.z] : [1, 1, 1] },
-      chainOf(rec.gfxObjId), '-')]);
+    const pl = placements.get(i)!;
+    rows.push([i, partLine(i, rec.gfxObjId, false, undefined, poseOf(pl.frame, pl.scale), chainOf(rec.gfxObjId), '-')]);
   }
   rows.sort((a, b) => a[0] - b[0]);
   const lines = rows.map((r) => r[1]);

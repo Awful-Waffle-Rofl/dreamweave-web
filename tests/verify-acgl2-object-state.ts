@@ -815,27 +815,6 @@ describe('the feed over a record the real writers filled (C1a-2)', () => {
   });
 });
 
-describe('a dormant part that becomes a node is filed (ElidedParts)', () => {
-  it('materializePart gives the linked record a live slot for the new part, in its default state', () => {
-    const { root, rec } = figure(2);
-    elidePart(root, 5, { gfxObjId: 0x01000005, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), scale: null });
-    expect(rec.partLive[5] ?? 0).toBe(0);
-    const node = materializePart(root, 5);
-    expect(node).not.toBeNull();
-    expect(rec.partLive[5]).toBe(1);
-    expect(rec.translucencyQ[5]).toBe(0);
-    expect(rec.partHidden[5]).toBe(0);
-    // a write to the new part files too
-    setPartTranslucency(node!, 0.5);
-    expect(rec.translucencyQ[5]).toBeGreaterThan(0);
-  });
-  it('an object with no link: the part is built and nothing is filed', () => {
-    const root = new THREE.Group();
-    elidePart(root, 1, { gfxObjId: 0x01000001, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), scale: null });
-    expect(materializePart(root, 1)).not.toBeNull();
-  });
-});
-
 /**
  * The host sites: an object built through the real ServerObjectManager is linked to its record, an appearance change re-files the new parts, and a delete cuts the old root off before
  * the pooled record is handed to the next object. The writers above only see a record the test linked itself; these are the call sites that link it in production.

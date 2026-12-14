@@ -48,17 +48,15 @@ function rig(): ServerObjectManager {
 }
 
 
-type Ent = { e: AnimatedEntity; part: THREE.Object3D; pose: { x: number; steps: number } };
+type Ent = { e: AnimatedEntity; part: { readonly position: { x: number } }; pose: { x: number; steps: number } };
 
 function frame(x: number) { return { origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }; }
 
 /** A real entity over one part. The stubbed player reports the whole keyframe `x` and the blended pose `x + 100`. */
 function entity(): Ent {
-  const group = new THREE.Group();
-  const part = new THREE.Object3D();
-  part.name = 'part_0';
-  group.add(part);
-  const e = new AnimatedEntity(group, {} as DatDatabase);
+  const e = new AnimatedEntity({} as DatDatabase);
+  // What the pose shows for part 0: the frames the object's record is written from (AnimatedEntity owns no node).
+  const part = { get position() { return { x: e.posedFrames()[0].origin.x }; } };
   const pose = { x: 0, steps: 0 };
   // The host reads a few members the real MotionManager exposes as getters, so the whole manager is replaced (a field assignment, not Object.assign).
   Object.defineProperty(e, 'motionManager', { value: {

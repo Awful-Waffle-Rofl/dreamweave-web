@@ -50,7 +50,7 @@ loader code**:
 - the real `GameUI` and `LayoutRenderer` in happy-dom for char-select and chargen;
 - the real `TextureManager`, `MaterialFactory`, `ModelRenderer`, `SetupModelRenderer`, `DegradeLod` and `CharacterModelBuilder`;
 - the real `TerrainManager` and `TerrainRenderer` material builders;
-- the real `LandblockObjectStreamer` with real `EnvCellRenderer`, `SceneryInstancer`, `SceneryInstancePool` and scenery builder at draw distance 8;
+- the real `LandblockObjectStreamer` with real `EnvCellRenderer`, the scenery model gate and scenery builder at draw distance 8;
 - the real `MotionManager` (default stance);
 - the real `DungeonRenderer`.
 
@@ -375,7 +375,7 @@ Effort is in focused agent-days. Every item ships with behavioural tests (fake f
 | Piece | Where | What it does |
 |---|---|---|
 | Set formats (read side) | `packages/dat-parser/src/streaming/DatSetFormat.ts` | Pointer / `ACDM` manifest / `ACPK` pack parsers, `SKELETON_TYPES` (now the one list the publish tool, the sim and the client share), the synthesized Iteration record, DAT header fields (pointer `dats`, else the measured EoL headers only for the EoL set). |
-| Miss epoch | `packages/dat-parser/src/streaming/DatMiss.ts` | A counter the streamed DAT bumps on every miss. Caches that keep what they built (MaterialFactory, SceneryInstancer, TextureManager level lists, LandblockScenery scenes, EmitterSprite, main.ts emitter sprites, GameUI icon caches) skip the write when a miss happened during the build. Whole DATs never miss, so nothing changes for them. |
+| Miss epoch | `packages/dat-parser/src/streaming/DatMiss.ts` | A counter the streamed DAT bumps on every miss. Caches that keep what they built (MaterialFactory, the scenery model gate, TextureManager level lists, LandblockScenery scenes, EmitterSprite, main.ts emitter sprites, GameUI icon caches) skip the write when a miss happened during the build. Whole DATs never miss, so nothing changes for them. |
 | Resident-source DatDatabase | `DatDatabase` (`DatResidentSource`) | The same class every consumer types against, reading a resident map instead of a container. A miss returns null and enqueues a critical fetch. |
 | `DatStore` | `packages/renderer/src/dat/streaming/DatStore.ts` | Pointer → manifest + packs, per-landblock bundles, per-file leaves. Priority limiter (96 network, §6.7 / 32 OPFS), in-flight coalescing by hash and by file, `DecompressionStream`, size + sha256-prefix check on every object (cache hits too), 3 retries with backoff, `cache: 'no-store'` + `readResponseBytes` length check. `MissScope` / `scoped()` tell a builder what it missed. `stats` (incl. `missesByType`) for probes. |
 | OPFS object cache | `dat/streaming/ObjectCache.ts` | `acjs-dat-objects-v1/<hash>`, gzip bytes as fetched; keyed by content hash only, never by DAT iteration. `?nocache` bypasses it. |

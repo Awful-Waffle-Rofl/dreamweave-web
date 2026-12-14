@@ -9,22 +9,17 @@ import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { installAcgl2, type Acgl2HeldStatics, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
 
-/** A looping static as the streamer builds it: a Group at a place with part_N meshes and a DAT light riding it. */
-function staticGroup(setupId: number, x: number, y: number, z: number): { g: THREE.Group; meshes: THREE.Mesh[]; light: THREE.PointLight } {
+/** A looping static's stand-in: a Group at a place with part_N meshes and a DAT light riding it. */
+function staticGroup(_setupId: number, x: number, y: number, z: number): { g: THREE.Group; meshes: THREE.Mesh[]; light: THREE.PointLight } {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   const meshes = [new THREE.Mesh(), new THREE.Mesh()];
   meshes.forEach((m, i) => { m.name = `part_${i}`; g.add(m); });
   const light = new THREE.PointLight(); g.add(light);
-  tagStaticDefaultAnimation(g, setupId, 0x03000001);
   return { g, meshes, light };
 }
-
-/** A driver registry with these nodes "running" (the same call shape as StaticAnimationDriver.forEachRunning). */
-const running = (nodes: THREE.Object3D[]) => ({ forEachRunning: (visit: (n: THREE.Object3D, frozen: boolean) => void) => { for (const n of nodes) visit(n, false); } });
 
 const STATS: FrameStats = { draws: 1, glCalls: 1, programSwitches: 1, textureBinds: 1, triangles: 1, partsTested: 1, partsDrawn: 1, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 2688, blocksRefused: 0, blocksEvicted: 0 };
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;

@@ -19,8 +19,8 @@
  * through the terrain where the doorway / pit opening is.
  *
  * Here: the terrain base meshes draw first among the opaque objects
- * (TERRAIN_RENDER_ORDER), the punch next (PORTAL_PUNCH_RENDER_ORDER; see
- * createPortalPunch for its two passes), then everything else, so the
+ * (TERRAIN_RENDER_ORDER), the punch next (PORTAL_PUNCH_RENDER_ORDER; its two
+ * passes are the mark and erase materials below; the streamer no longer builds the meshes, acgl2 draws the punch), then everything else, so the
  * cells beat the terrain's depth inside the opening while the terrain's
  * colour stays wherever no cell covers it, as in retail. Our terrain blend
  * / road overlays are transparent and draw after every opaque cell, so they
@@ -41,8 +41,6 @@ export const TERRAIN_RENDER_ORDER = -10;
 export const PORTAL_PUNCH_RENDER_ORDER = -5;
 
 const PORTAL_PUNCH_NDC_Z = 2 * PORTAL_PUNCH_D3D_Z - 1;
-
-interface Vec3 { x: number; y: number; z: number }
 
 /**
  * Make a terrain overlay material skip pixels a portal punch marked. three.js only
@@ -114,45 +112,4 @@ export function portalPunchEraseMaterial(): THREE.MeshBasicMaterial {
     eraseMaterial = markSharedMaterial(m);
   }
   return eraseMaterial;
-}
-
-/**
- * A gate's portal punch: its portal polygons (AC world coords, Z up) as
- * triangle fans (DrawPrimitiveUP(D3DPT_TRIANGLEFAN)), drawn by the mark and
- * erase passes; null when no polygon has 3 vertices. Starts hidden: the
- * gate pass shows it while the gate is open.
- *
- * Retail's single pass tests ALWAYS, so it also clears terrain lying in
- * front of the portal; its per-land-cell draw order (DrawBlock: terrain,
- * then that cell's building) lets nearer cells' terrain re-cover it. Here
- * all terrain draws first, so pass 1 depth-tests the real portal depth
- * instead: terrain in front of the opening keeps covering it.
- */
-export function createPortalPunch(polys: readonly (readonly Vec3[])[]): THREE.Group | null {
-  const positions: number[] = [];
-  for (const poly of polys) {
-    if (poly.length < 3) continue;
-    const a = poly[0];
-    for (let i = 1; i + 1 < poly.length; i++) {
-      const b = poly[i], c = poly[i + 1];
-      // AC (x, y, z) → three (x, z, y)
-      positions.push(a.x, a.z, a.y, b.x, b.z, b.y, c.x, c.z, c.y);
-    }
-  }
-  if (positions.length === 0) return null;
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.computeBoundingSphere();
-  const group = new THREE.Group();
-  group.name = 'portal_punch';
-  const mark = new THREE.Mesh(geom, portalPunchMarkMaterial());
-  mark.renderOrder = PORTAL_PUNCH_RENDER_ORDER;
-  const erase = new THREE.Mesh(geom, portalPunchEraseMaterial());
-  erase.renderOrder = PORTAL_PUNCH_RENDER_ORDER + 1;
-  for (const m of [mark, erase]) {
-    m.raycast = () => {}; // never a pick / camera-collision target
-    group.add(m);
-  }
-  group.visible = false;
-  return group;
 }

@@ -804,49 +804,6 @@ const particlesUpdateOff: Ablation = {
 };
 
 /**
- * creature.walk.off: the A/B for perf-lab candidate creature-walk (packages/renderer/src/dreamweave/perf/creatureWalk.ts, `?creaturewalk=`). Like
- * objects.cullcasters-off it ADDS work: with the switch on (the DreamWeave default) every server object's root runs the owned matrix walk; the
- * row puts three's own recursive walk back through `acDebug.setCreatureWalk(false)`, so its delta (render.matrix) is the candidate's saving.
- * Both walks produce the same matrices, so the flip is safe live: no scene graph is rebuilt and nothing drawn changes. Apply remembers the
- * override it found (a no-argument call reports it) and revert puts that override back (null hands the walk back to the page switch).
- * The control counts owned-walk calls per frame (the report's `walks`, reset by each read): above 0 on, 0 off. A page with no server object in
- * view, or opened with ?creaturewalk=0, reads 0 in base and the row is refused as vacuous.
- */
-const CREATURE_WALK_NAME = 'creature.walk.off';
-
-const creatureWalkOff: Ablation = {
-  name: CREATURE_WALK_NAME,
-  addsWork: true,
-  describe: 'puts three\'s own recursive matrix walk back for every server object (acDebug.setCreatureWalk(false)) in place of the owned walk (dreamweave/perf/creatureWalk.ts), which computes the same matrices in one plain function and copies the parent\'s world matrix into identity leaves; nothing drawn changes, so the row\'s delta (render.matrix) is what the creature-walk candidate saves; projectObject and draw submission are not touched',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error(${JSON.stringify(CREATURE_WALK_NAME)} + ': acDebug.setCreatureWalk is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_WALK_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setCreatureWalk();
-    S[${JSON.stringify(CREATURE_WALK_NAME)}] = { was: cur.override };
-    const r = d.setCreatureWalk(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_WALK_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setCreatureWalk === 'function' ? d.setCreatureWalk(rec.was) : null;
-    delete S[${JSON.stringify(CREATURE_WALK_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'owned matrix walks per frame (server-object roots walked by the creature walk; acDebug.setCreatureWalk().walks)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error('observe: acDebug.setCreatureWalk is missing');
-      d.setCreatureWalk();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      return d.setCreatureWalk().walks / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
  * dungeoncells.flood.off: the A/B for perf/dungeon-cell-flood (dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=`). It ADDS work: with the switch on (the DreamWeave
  * default) the dungeon's streamed cell groups draw only when the portal flood from the camera's cell reaches them (plus the player's own cell), so the rooms behind a wall
  * and their baked furniture are not submitted; a cell the player's PVS lacks but the camera sees is drawn. The row turns the rule off through
@@ -1218,7 +1175,6 @@ export const ABLATIONS: readonly Ablation[] = [
   chatAppendOff,
   combatOverlayOff,
   particlesUpdateOff,
-  creatureWalkOff,
   dungeonCellsFloodOff,
   lodFastOff,
   animLodOff,
@@ -1262,9 +1218,8 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
       'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
-      'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.unreachedEmitters': dbg && typeof dbg.setUnreachedEmitters === 'function' ? String(dbg.setUnreachedEmitters().override) : 'none',
       'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',

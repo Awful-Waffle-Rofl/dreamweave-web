@@ -13,7 +13,7 @@
  *              `--spawn-wielder N` creates a creature that wields something (`@create`). Printed: copies on the player and on others; the PARTS verdict requires a copy when a wield was asked for.
  *   HELDEMIT   (C1b-3d-2, C1b-3d-3) with a wield or a spawned wielder: a root emitter and a part-0 emitter are started on every held copy (the copy's record is the script anchor). Each emitter's frame
  *              source is the record's (`parentKind` record), the root emitter sits at the copy record's pose (< 0.1 mm), the part emitter at the copy record's part-0 world frame (< 1 mm), and
- *              the copy record's pose is within 0.6 m of the holder's hand part node (the part `heldCopyOnPart` names for the copy's location). Printed per copy.
+ *              the copy record's pose is within 0.6 m of the holder's posed hand part frame (the part `heldCopyOnPart` names for the copy's location). Printed per copy.
  *   HELDGEAR   (C1b-3d-3) a remote holder's gear change: the holder's own ObjDesc is re-applied through `updateAppearance` (the rebuild a server ObjDescEvent runs) with emitters running on its copies; the
  *              copy records are the same instances with the same epochs, the emitters are still alive on the record pose, and the copy count is unchanged. Printed per holder.
  *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
@@ -34,7 +34,9 @@ import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS, READ_JS } from './lib/acgl2-live-re
 const RECORDS_JS = (max: number): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager, feed = ac && ac.acgl2 && typeof ac.acgl2.objectFeed === 'function' ? ac.acgl2.objectFeed() : null;
   if (!som || !som.records) return null;
-  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ });
+  // parts: a checksum of the record's part slots (C1b-3c: the animation writes them, acgl2 draws from them), so two reads tell whether the creature's pose moved.
+  const sig = (r) => { let t = 0; for (let i = 0, n = r.partCount * 3; i < n; i++) t += r.partPos[i] * (1 + (i % 7)); for (let i = 0, n = r.partCount * 4; i < n; i++) t += r.partQuat[i] * (2 + (i % 5)); return Math.round(t * 1e6) / 1e6; };
+  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ, parts: sig(r) });
   const others = [];
   for (const [guid, o] of som.getAllObjects()) {
     if (others.length >= ${max}) break;
@@ -93,7 +95,7 @@ const PARTS_JS = `(() => {
 
 /**
  * Page task (C1b-3d-2, HELDEMIT; C1b-3d-3, records only): start a root emitter and a part-0 emitter on every held copy (the copy's RECORD is the script anchor), or read them. A copy's emitters
- * follow the pose the host composes from records; the read compares the emitter's frame with the copy's record, with the copy record's part-0 world frame, and with the holder's hand part node (the
+ * follow the pose the host composes from records; the read compares the emitter's frame with the copy's record, with the copy record's part-0 world frame, and with the holder's posed hand part frame (the
  * part \`heldCopyOnPart\` names for the copy's location). Positions in metres. \`stop\` ends the probe's emitters. \`gear\` re-applies each holder's own ObjDesc through updateAppearance (the rebuild
  * a server ObjDescEvent runs) and reports whether the copy records survived (same instance and epoch) with their emitters alive.
  */
@@ -125,8 +127,18 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() =
       const systems = live(r);
       const d = (a, b) => Math.hypot(a.x - b[0], a.y - b[1], a.z - b[2]);
       const frames = systems.map((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; const ok = s.frameSource.getFrame(p, q); return { kind: s.parentKind, ok, p }; });
+      // C1b-3c: the holder's part nodes are not posed, so the hand is the holder's posed part frame (som.partFramesOf, what the host composes the copy from) under the holder RECORD's root pose;
+      // the part is the one \`heldCopyOnPart\` names for the copy's location.
       let hand = null;
-      for (let i = 0; i < 64 && !hand; i++) { const c = som.heldCopyOnPart(rec, i); if (c && c.heldLoc === r.heldLoc) { const n = root.getObjectByName('part_' + i); if (n) hand = n.getWorldPosition(V()); } }
+      for (let i = 0; i < 64 && !hand; i++) {
+        const c = som.heldCopyOnPart(rec, i);
+        if (!c || c.heldLoc !== r.heldLoc) continue;
+        const hf = som.partFramesOf(rec === som.records.self ? som.localPlayerGuid : rec.guid), hfi = hf ? hf[i] : null;
+        if (!hfi) continue;
+        const sc = rec.objScale, x = hfi.origin.x * sc, y = hfi.origin.z * sc, z = hfi.origin.y * sc, qx = rec.quat[0], qy = rec.quat[1], qz = rec.quat[2], qw = rec.quat[3];
+        const ix = qw * x + qy * z - qz * y, iy = qw * y + qz * x - qx * z, iz = qw * z + qx * y - qy * x, iw = -qx * x - qy * y - qz * z;
+        hand = { x: ix * qw + iw * -qx + iy * -qz - iz * -qy + rec.pos[0], y: iy * qw + iw * -qy + iz * -qx - ix * -qz + rec.pos[1], z: iz * qw + iw * -qz + ix * -qy - iy * -qx + rec.pos[2] };
+      }
       const p0 = { x: 0, y: 0, z: 0 }, q0 = { x: 0, y: 0, z: 0, w: 1 };
       const part0 = r.partWorldFrameInto(0, p0, q0);
       out.push({
@@ -156,7 +168,7 @@ const WHEEL_JS = (notches: number): string => `(() => { window.__ac.cameraContro
 /** Page task: the First Person Camera action (CameraManager::OnAction 0x3a); zooming out (WHEEL_JS) leaves the head again. */
 const ENTER_HEAD_JS = `(() => { window.__ac.cameraController.enterHead(); })()`;
 
-interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number }
+interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number; parts: number }
 interface Reading { self: Rec; selfModelVisible: boolean | null; others: Array<Rec & { guid: number; fed: boolean | null }> }
 
 const dist = (a: number[], b: number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
@@ -249,18 +261,19 @@ export async function main(argv: string[]): Promise<number> {
       const b = await read();
       await shot('creatures-1');
       const byGuid = new Map(b.others.map((o) => [o.guid, o]));
-      let moved = 0, spun = 0, both = 0, movedUnfed = 0;
+      let moved = 0, spun = 0, both = 0, movedUnfed = 0, posed = 0;
       for (const o of a.others) {
         const n = byGuid.get(o.guid);
         if (!n) continue;
         const mv = dist(o.pos, n.pos) > 0.05, tn = turned(o.quat, n.quat) > 0.02;
         if (mv) moved++;
+        if (o.parts !== n.parts) posed++; // the animation wrote new part frames into the record between the two reads
         if (tn) spun++;
         if ((mv || tn) && !(o.fed && n.fed)) movedUnfed++;
         if (o.fed && n.fed) both++;
       }
       // Whether any creature walks or turns in these 4 s depends on the scenario; the assertion is that creatures are fed and none that moved is left out of acgl2.
-      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} movedButNotFed=${movedUnfed}` };
+      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} partsAnimated=${posed} movedButNotFed=${movedUnfed}` };
 
       // WALK and TURN: the local player's own record.
       const w0 = await read();
