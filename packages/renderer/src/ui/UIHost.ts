@@ -16,6 +16,8 @@ import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
 import type { Acgl2PortalTunnel } from '../dreamweave/acgl2/portalTunnelHost.js';
 import type { ExamineFigureSource } from './ExamineCreatureView.js';
+import type { FigureBoundsSource } from './ExamineFigureBounds.js';
+import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import type { FeedAppearance, FeedDesc } from '../dreamweave/acgl2/objectFeed.js';
 
 /** The camera-controller fields the Config tab's camera / mouse-look rows write (VISUAL3.69, CORE.17.h.g). */
@@ -62,6 +64,10 @@ export interface UIHost {
   readonly portalTunnel?: Acgl2PortalTunnel | null;
   /** The examine portrait's figure for `guid` (A4.8c.4): its Setup, ObjDesc, dress, translucencyOriginal and part frames; null for an object with no ServerObject (the local player). */
   examineFigureOf?(guid: number): ExamineFigureSource | null;
+  /** The examine portrait's framing box from the figure itself (`figureBoundsAc`): its Setup, part changes, the pose frames and the GfxObj vertex boxes. */
+  figureBoundsOf?: FigureBoundsSource;
+  /** A Setup's parts (the parts acgl2 builds a figure from), or null when it is not readable now. */
+  loadSetup?(setupId: number): SetupPartsSource | null;
   /** The local player's figure for the paperdoll's acgl2 view (the player has no ServerObject: its setup, scale and drawn look come from the model). Null before the model is built. */
   paperdollFigure?(): PaperdollFigureSource | null;
   /** The player's live model, cloned into the paperdoll (CORE.17.m). */

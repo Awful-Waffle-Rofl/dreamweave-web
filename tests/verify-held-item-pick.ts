@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { ObjectDescriptionFlag } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, rescaleHeldCopiesForHolder, stripHeldCopies } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, rescaleHeldCopiesForHolder } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { LIGHT_HIGH, setObjectLighting, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.js';
 import { inheritPartTranslucency, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { selfHitUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
@@ -233,15 +233,6 @@ describe('inheritPartTranslucency — an undrawn held copy does not hide the hol
     const built2 = box(0);
     inheritPartTranslucency(part, built2, [root.getObjectByName('part_0')!]);
     expect(built2.visible).toBe(false);
-  });
-});
-
-describe('stripHeldCopies — the examine figure is a part-array copy (MorphToExistingObject @ 0050fab0)', () => {
-  it('a clone of a holder loses its held copies, keeps its own parts', () => {
-    const clone = holderModel([SWORD]).clone(true);
-    stripHeldCopies(clone);
-    expect(heldCopiesUnder(clone)).toHaveLength(0);
-    expect(clone.getObjectByName('part_0')!.children).toHaveLength(1);
   });
 });
 
