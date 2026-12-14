@@ -3,6 +3,7 @@
  * The cascade math itself is pinned in verify-world-geom-shadow-fit.ts; acgl2's own map and caster draw in verify-acgl2-shadow-*.ts. Functions are called; no source text is read.
  */
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import { feedThreeCamera } from '../packages/renderer/src/scene/WorldCameraBridge.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -563,15 +564,18 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       expect(bare.outdoorSurfacesInView()).toBe(true);
     });
 
-    it('turning the camera from the doorway to the wall turns the fit off in the same frame (the scene manager feeds the three camera\'s matrices from the camera record when the pose is published: no stale view)', () => {
+    it('turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record and the production feed (feedThreeCamera): no stale view', () => {
       const c = cam();
       const m = sm(view(), c);
       const e = sourceEnv(m);
       const { host } = rigOf();
+      const rec = recordOfCamera(c);
+      /** A pose change as the shipped frame makes it: into the record, then fed to the three camera (no updateMatrixWorld here: the feed brings the matrices current). */
+      const turn = (yaw: number): void => { rec.setPose(0, 0, 0, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)); rec.update(); feedThreeCamera(c, rec); };
       expect(runFrame(host, ctxFor(1, { env: e, camera: c })).valid).toBe(true); // looking at the doorway
-      c.rotation.y = Math.PI; c.updateMatrixWorld(); // the doorway is now behind; SceneManager.publishCameraPose feeds the matrices (feedThreeCamera) the same way
+      turn(Math.PI); // the doorway is now behind
       expect([runFrame(host, ctxFor(2, { env: e, camera: c })).valid, host.report().indoorSkipped]).toEqual([false, 1]);
-      c.rotation.y = 0; c.updateMatrixWorld();
+      turn(0);
       expect(runFrame(host, ctxFor(3, { env: e, camera: c })).valid).toBe(true); // back to the doorway: fitted at once
     });
   });

@@ -222,11 +222,24 @@ describe('the camera record (C13a): SceneManager writes it, the three camera is 
       near(cam.projectionMatrix.elements, g.projectionMatrix, 'three projection');
       near(cam.projectionMatrixInverse.elements, g.projectionMatrixInverse, 'three projection inverse');
       expect([cam.position.x, cam.position.y, cam.position.z]).toEqual(g.pos);
-      cam.updateMatrixWorld();
+      // NO updateMatrixWorld here: the matrices on the three camera are the ones publishCameraPose fed (what the three consumers read in production).
       near(cam.matrixWorldInverse.elements, g.matrixWorldInverse, 'three view');
       near(cam.matrixWorld.elements, rec.world, 'three world');
     });
   }
+
+  it('the pose feed alone keeps the three camera\'s matrices current: publish pose A then B and read matrixWorld / matrixWorldInverse with no updateMatrixWorld (a camera the feed leaves stale fails here)', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    const [a, b] = [CAMERA_GOLDEN[0], CAMERA_GOLDEN[2]];
+    for (const g of [a, b]) {
+      sm.publishCameraPose(g.pos[0], g.pos[1], g.pos[2], { x: g.quat[0], y: g.quat[1], z: g.quat[2], w: g.quat[3] });
+      near(sm.camera.matrixWorld.elements, sm.cameraRecord.world, `${g.label} matrixWorld`);
+      near(sm.camera.matrixWorldInverse.elements, sm.cameraRecord.view, `${g.label} matrixWorldInverse`);
+      expect(sm.camera.matrixWorld.elements.some((v) => v !== 0)).toBe(true);
+    }
+    expect(a.matrixWorldInverse).not.toEqual(b.matrixWorldInverse); // the two poses differ, so a feed that did nothing cannot pass twice
+  });
 
   it('a lens change reaches the record: the viewport aspect and the portal zoom\'s near plane (and the three camera follows it)', () => {
     const sm = new SceneManager();

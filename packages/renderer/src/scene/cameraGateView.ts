@@ -12,7 +12,7 @@ import type { SurfaceView } from '../world/buildingCells.js';
  * (CBldPortal) @ 005a59a0 tests Render::FrameCurrent->viewer against the
  * portal plane, so a doorway's stab cells and its punch (PortalPunch.ts)
  * draw only from its open side for the camera.
- * BUG.doorway-pvs-over-terrain — the player was a second viewpoint: while
+ * BUG.doorway-pvs-over-terrain - the player was a second viewpoint: while
  * the camera trailed through a doorway with the player already out (or in),
  * the doorway's punch drew from its closed side. Its mark pass covered the
  * doorway seen from inside, so the road / blend overlays outside the door
