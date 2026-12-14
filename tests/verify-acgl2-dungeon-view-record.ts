@@ -1,7 +1,7 @@
 /**
  * The dungeon's drawn set as a record (records/cellVisibility.ts DungeonViewRecord, C2-dg), computed on the camera arrays (CellCamera) and read by the cell feed. The feed's
  * dungeon source used to get the set from three: DungeonCellFlood.drawnCells(three camera) over UnreachedFlood's flood on the three camera, with the PVS answer on three's cell groups.
- * This file imports no three.
+ * This file has no static three import (the golden rows were captured earlier from the old three path and are embedded as data).
  *
  *   - GOLDEN (real dungeon 0x5950, needs the client dats): GOLDEN_POSES holds what the OLD three path answered for 87 poses (centre headings, 0.35 m from a portal facing it, from the centre
  *     toward a portal so the view runs through the portal chain, and the camera in the neighbour cell with the player behind it), as `count:hash` of the flood's cells, of the rule's drawn

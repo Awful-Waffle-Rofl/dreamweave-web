@@ -359,6 +359,22 @@ describe.skipIf(!datPresent)('EnvCellRenderer — per-cell furniture degrade poo
     void hiddenLevelMeshes;
   });
 
+  it('an undrawn cell (the dungeon record says so) skips its furniture LOD update; a drawn one runs it', () => {
+    const scene = new THREE.Scene();
+    for (const id of cellIds) { const g = renderer.createCellMesh(id); if (g) scene.add(g); }
+    scene.updateMatrixWorld(true);
+    const first = scene.children[0];
+    const at = new THREE.Vector3();
+    first.getWorldPosition(at);
+    renderer.updateFurnitureLod(at); // level 0 everywhere near the first cell
+    const near = renderer.furnitureLodCensus();
+    const far = new THREE.Vector3(1e5, 0, 1e5);
+    renderer.updateFurnitureLod(far, () => false);
+    expect(renderer.furnitureLodCensus().drawn).toBe(near.drawn);
+    renderer.updateFurnitureLod(far, () => true);
+    expect(renderer.furnitureLodCensus().drawn).toBeLessThan(near.drawn);
+  });
+
   it('a cell removed from the scene is pruned from the pool registry on the next update', () => {
     const scene = new THREE.Scene();
     const g = renderer.createCellMesh(cellIds[0])!;
