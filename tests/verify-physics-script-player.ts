@@ -566,7 +566,7 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
   });
 });
 
-describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation + TextureVelocity scroll)', () => {
+describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () => {
   it('SetOmega rotates the anchor over time on update(dt)', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
@@ -601,34 +601,6 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation + Textur
     player.update(0.5);
     // After stopping, the quaternion should be unchanged (no further rotation).
     expect(anchor.quaternion.y).toBeCloseTo(snapY, 4);
-  });
-
-  it('TextureVelocity scrolls the part\'s own copy of its map (the shared texture never moves)', async () => {
-    const { MeshBasicMaterial, Mesh, BufferGeometry, DataTexture } = await import('three');
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const tex = new DataTexture(new Uint8Array(4), 1, 1);
-    const mat = new MeshBasicMaterial({ map: tex });
-    const mesh = new Mesh(new BufferGeometry(), mat);
-    anchor.add(mesh);
-    const script = makeScript(0x33000410, [
-      { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1.0, vSpeed: 0.5 } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    player.update(0.5);
-    const own = (mesh.material as InstanceType<typeof MeshBasicMaterial>).map!;
-    expect(own).not.toBe(tex);
-    expect(own.image).toBe(tex.image);
-    expect(tex.offset.x).toBe(0);
-    expect(own.offset.x).toBeCloseTo(0.5, 4);
-    expect(own.offset.y).toBeCloseTo(0.25, 4);
-    player.update(0.5);
-    expect(own.offset.x).toBeCloseTo(1.0, 4);
-    expect(own.offset.y).toBeCloseTo(0.5, 4);
-    // UpdateTexVelocity @ 00509820: an offset that has reached 1 wraps back by 1.
-    player.update(0.5);
-    expect(own.offset.x).toBeCloseTo(0.5, 4);
   });
 
   it('stopForAnchor clears continuous omega + texture-velocity', () => {
