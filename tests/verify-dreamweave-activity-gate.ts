@@ -293,7 +293,7 @@ describe('an object posed while inactive keeps the pose retail gives it', () => 
       velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
       defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
     } as never)!;
-    const animated = new AnimatedEntity(obj.mesh as THREE.Group, {} as never);
+    const animated = new AnimatedEntity({} as never);
     const steps = { n: 0 };
     animated.motionManager.update = () => { steps.n++; };
     animated.motionManager.getPartTransforms = () => frames as never;
@@ -303,13 +303,13 @@ describe('an object posed while inactive keeps the pose retail gives it', () => 
     const old = obj.mesh!;
     som.updateAppearance(desc(1));
     expect(obj.mesh).not.toBe(old);
-    const parts = () => obj.mesh!.children.filter((c) => /^part_\d$/.test(c.name));
-    expect(parts().map((p) => p.position.y)).toEqual([1, 2]);
+    const shown = () => som.partFramesOf(GUID3)!.map((f) => f.origin.z);
+    expect(shown()).toEqual([1, 2]);
     expect(steps.n).toBe(0);
     for (let i = 0; i < 10; i++) som.updateAnimations(1 / 60);
     expect(som.inactiveLastFrame).toBe(1);
     expect(steps.n).toBe(0); // and it is still not stepped
-    expect(parts().map((p) => p.position.y)).toEqual([1, 2]);
+    expect(shown()).toEqual([1, 2]);
   });
 });
 
@@ -348,17 +348,16 @@ describe('switch off is identical to no gate', () => {
 const hasDat = existsSync(DAT_PATHS.portal);
 describe.skipIf(!hasDat)('real motion table 0x09000001 - an inactive running creature holds its pose', () => {
   const makeEntity = (): AnimatedEntity => {
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    const e = new AnimatedEntity(group, openDat(DAT_PATHS.portal));
+    const e = new AnimatedEntity(openDat(DAT_PATHS.portal));
     expect(e.initFromMotionTable(0x09000001)).toBe(true);
     return e;
   };
   const equalPose = (a: number[][], b: number[][]): boolean => JSON.stringify(a) === JSON.stringify(b);
-  const poseOf = (e: AnimatedEntity) => e.group.children.map((c) => [...c.position.toArray(), ...c.quaternion.toArray()]);
+  // The part frames the object's record is written from (AnimatedEntity owns no part node), copied: the player rewrites its own array on its next step.
+  const poseOf = (e: AnimatedEntity) => e.posedFrames().map((f) => [f.origin.x, f.origin.y, f.origin.z, f.orientation.x, f.orientation.y, f.orientation.z, f.orientation.w]);
   /** A manager owning one running creature built on `e`, and a knob for the player's distance. */
   const world = (e: AnimatedEntity) => {
-    const som = newManager(() => e.group);
+    const som = newManager();
     createAt(som, GUID);
     som.registerAnimatedEntity(GUID, e);
     const obj = som.getObject(GUID)!;
@@ -398,35 +397,28 @@ describe.skipIf(!hasDat)('real motion table 0x09000001 - an inactive running cre
 
   it('poseCurrent poses the parts from the sequence frame without a step, a hook or a frame change', () => {
     const { e, n } = counted();
-    const rest = poseOf(e);
     const frame = e.motionManager.animationPlayer.currentFrameIndex;
     e.poseCurrent();
-    expect(poseOf(e)).not.toEqual(rest); // the idle cycle's first frame is not the identity pose
+    expect(poseOf(e).some((row) => row.some((v, i) => v !== (i === 6 ? 1 : 0)))).toBe(true); // the idle cycle's first frame is not the identity pose
     expect(e.motionManager.animationPlayer.currentFrameIndex).toBe(frame);
     expect(n.hooks).toBe(0);
-    // It is the pose update(0) would give, and a rebuilt group takes the same pose.
-    const g2 = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; g2.add(p); }
+    // It is the pose update(0) would give, and a rebuild (poseCurrent again) shows the same pose.
     const pose = poseOf(e);
-    e.rebind(g2);
     e.poseCurrent();
     expect(poseOf(e)).toEqual(pose);
     expect(n.hooks).toBe(0);
   });
 
   it('an object created beyond 96 m is posed from its default state on creation, with no hook fired and no step', () => {
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    const rest = poseOf({ group } as AnimatedEntity);
-    const som = newManager(() => group);
+    const som = newManager();
     som.setPortalDb(openDat(DAT_PATHS.portal));
     som.activityGate = true;
     som.localPlayerPosition = () => ({ x: 0xA9 * 192 + 100 + 300, z: 0xB4 * 192 + 100, y: 10, radius: 0.45, height: 1.8 });
     createAt(som, GUID, 100, 100, 0x09000001);
     const made = som.getAnimated(GUID);
     expect(made).toBeDefined();
-    // The manager built its own AnimatedEntity on the group `buildMesh` returned: its parts are posed, not at rest.
-    expect(poseOf({ group } as AnimatedEntity)).not.toEqual(rest);
+    // The manager built its own AnimatedEntity: it shows the default state's first frame, not the identity pose.
+    expect(poseOf(made!).some((row) => row.some((v, i) => v !== (i === 6 ? 1 : 0)))).toBe(true);
     const hooks = { n: 0 };
     made!.motionManager.onHook(() => { hooks.n++; });
     for (let i = 0; i < 30; i++) som.updateAnimations(1 / 60);

@@ -209,7 +209,6 @@ import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
 import { SkyVeilAdopter } from './dreamweave/acgl2/skyVeilAdopter.js';
-import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
   BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride,
@@ -2209,9 +2208,12 @@ async function main() {
       : (obj ? (obj.soundTableId || 0) : null);
     const r = resolveServerSound(table, soundType, volume, (id) => soundPlayer.loadSoundTable(id));
     if (r.played) {
-      const at = anchor
-        ? anchor.getWorldPosition(new THREE.Vector3())
-        : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
+      const heldAt = obj && obj.wielderId ? { x: 0, y: 0, z: 0 } : null;
+      // C1b-3c: a held item sounds where its copy's record is (the holder's animated hand), not at the holder's rest-pose part node.
+      const at = heldAt && serverObjectManager!.drawnPosition(obj!, heldAt) ? heldAt
+        : anchor
+          ? anchor.getWorldPosition(new THREE.Vector3())
+          : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
       soundPlayer.playPositionalSound(r.waveId, { x: at.x, y: at.y, z: at.z }, soundListener(),
         'effects', r.volume).catch(() => { /* decode failure */ });
     }
@@ -3666,8 +3668,8 @@ async function main() {
    * player in CObjectMaint and calls UpdateVisualDesc gated on the
    * ObjectInstance timestamp. Mirrored here: same visualDescSequence gate
    * as ServerObjectManager.updateAppearance, then an in-place part
-   * transplant that preserves the live Group (animation bindings via
-   * refreshParts, wielded attachments, scene membership, transform).
+   * transplant that preserves the live Group (wielded attachments,
+   * scene membership, transform; the animation owns no node).
    */
   /**
    * C1b-3e-1 - the own look's residency gate (world/PlayerLookGate.ts, three-free): a new look is built and transplanted only once its files are resident (or the gate's
@@ -3688,7 +3690,6 @@ async function main() {
     refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
     playerAppearanceDrawn = app;
     playerModelRebuilds++;
-    playerAnimated?.refreshParts();
   }
   const applyPlayerAppearance = createOwnLookApplier<ObjDescEventData>({
     setupId: () => (playerModel && playerSetupId ? playerSetupId : null),
@@ -4118,10 +4119,12 @@ async function main() {
     if (!obj || !drawn) return null;
     // In another dungeon (or the landscape seen from one): retail's CObjectMaint has no such object.
     if (!obj.wielderId && inAnotherSpace(obj.position?.landblock, movementSync?.lastSentFrame?.cellId, (c) => !isCellSeenOutside(c))) return null;
-    const at = obj.wielderId ? drawn.getWorldPosition(rangeBodyScratch) : drawn.position;
+    // C1b-3c: a held item is where its copy's RECORD puts it (the holder's animated hand), not the holder's part node, which is at the rest pose.
+    if (!serverObjectManager!.drawnPosition(obj, rangeBodyScratch)) return null;
+    const at = rangeBodyScratch;
     return { x: at.x, y: at.y, z: at.z, radius: obj.collisionRadius, height: obj.collisionHeight };
   }
-  const rangeBodyScratch = new THREE.Vector3();
+  const rangeBodyScratch = { x: 0, y: 0, z: 0 };
   const rangeCheckInRange = (objectId: number, range: number, useRadii: boolean, ignoreZDelta: boolean): boolean =>
     objectsInRange(objectRangeBody(objectId), playerRangeBody(), range, useRadii, ignoreZDelta);
   let arrivalYaw: number | undefined;
@@ -7399,6 +7402,7 @@ async function main() {
   const vtiBlipInputs = { blipColor: 0, objectDescFlags: 0, itemType: 0, isFellow: false, isFellowshipLeader: false };
   /** VividTargetIndicator::OnDraw for this frame's selection (after the render, so matrices are current). */
   const vtiScale = new THREE.Vector3();
+  const vtiPointScratch = { x: 0, y: 0, z: 0 };
   function updateVividTargetIndicator(): void {
     const guid = gameStarted ? selectedObjectId() : 0;
     const obj = guid && gameUI.optionsSettings.vividTargetingIndicator ? serverObjectManager?.getObject(guid) : undefined;
@@ -7436,7 +7440,8 @@ async function main() {
     const sel = setup?.selectionSphere;
     vtiCenter.set(sel?.origin.x ?? 0, sel?.origin.z ?? 0, sel?.origin.y ?? 0);
     drawn.updateWorldMatrix(true, false);
-    drawn.localToWorld(vtiCenter);
+    // C1b-3c: the centre is placed by the object's own frame, or for a held item by its copy's record (the animated hand), not the holder's rest-pose part node.
+    if (serverObjectManager!.drawnPoint(obj, vtiCenter.x, vtiCenter.y, vtiCenter.z, vtiPointScratch)) vtiCenter.set(vtiPointScratch.x, vtiPointScratch.y, vtiPointScratch.z);
     const radius = sel ? sel.radius * drawn.getWorldScale(vtiScale).y : 0.1;
     const frame = vtiFrameInViewport(vtiCenter, radius, vtiCamera, canvasViewport);
     const fellowship = gameUI.fellowship;
@@ -8739,7 +8744,8 @@ async function main() {
     const obj = serverObjectManager?.getObject(guid);
     const drawn = obj ? serverObjectManager!.drawnRoot(obj) : null;
     if (!obj || !drawn || !drawnInScene(drawn)) return false;
-    const at = obj.wielderId ? drawn.getWorldPosition(rangeBodyScratch) : drawn.position;
+    if (!serverObjectManager!.drawnPosition(obj, rangeBodyScratch)) return false;
+    const at = rangeBodyScratch;
     const h = Math.max(obj.collisionHeight, 0.5);
     const r = Math.max(obj.collisionRadius, 0.25);
     return sceneManager.cameraRecord.sphereInView(at.x, at.y + h / 2, at.z, Math.hypot(r, h / 2));
@@ -18308,17 +18314,6 @@ async function main() {
         return { creatures: serverObjectManager?.animLodCensus() ?? [], statics };
       },
       /**
-       * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false
-       * force it, null hands it back to the page switch, no argument reports only. `walks` counts owned-walk calls since the last report (the
-       * perf-lab `creature.walk.off` control reads it per frame).
-       */
-      setCreatureWalk: (on?: boolean | null) => {
-        if (on !== undefined) setCreatureWalkOverride(on === null ? null : !!on);
-        const walks = creatureWalkStats.walks;
-        creatureWalkStats.walks = 0;
-        return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
-      },
-      /**
        * DreamWeave perf - A/B: a particle emitter whose parent object stands in an env cell the frame does not draw (PVS) or the camera's portal flood does not reach is left out of
        * the world draw (dreamweave/perf/unreachedEmitters.ts; `?unreachedemitters=0` is the page switch). true / false force it, null hands it back to the page switch, no argument
        * reports only. `hiddenLast` / `examinedLast` are the last gated frame's emitter nodes hidden and examined; `hidden` runs since the page loaded.
@@ -21087,7 +21082,7 @@ async function main() {
                   }
                   playerMotionTableId = motionTableId;
                   if (motionTableId) {
-                    playerAnimated = new AnimatedEntity(playerModel, worldPortalDb);
+                    playerAnimated = new AnimatedEntity(worldPortalDb);
                     const ok = playerAnimated.initFromMotionTable(motionTableId);
                     // CMotionInterp::jump @ 00528780: the jump release ends a MoveTo (use-walk, door / portal approach, melee
                     // charge) before jump_is_allowed, a refused jump included, so it does not resume on landing. Its own
@@ -21134,7 +21129,7 @@ async function main() {
                     // the animation player emits and that gameplay subsystems
                     // can subscribe to. FAITHFUL.193 explicitly handles every
                     // hook type that lands on the player anim — no allowlist gaps.
-                    const hookedPlayer = playerAnimated;
+                    const hookedModel = playerModel;
                     playerAnimated.motionManager.onHook((hook, _frameIdx) => {
                       // BUG.spellcast-effects / BUG.remote-anim-sound-hooks —
                       // the same CAnimHook::Execute path every object takes:
@@ -21146,7 +21141,7 @@ async function main() {
                       // invented Attack1 whoosh it used to add doubled the
                       // swing animations' own sound hooks (715 of the 716
                       // Attack-hook animations carry one).
-                      physicsScriptPlayer.executeHook(hook, scriptAnchor(hookedPlayer.group));
+                      physicsScriptPlayer.executeHook(hook, scriptAnchor(hookedModel));
                     });
 
                     // Register player's AnimatedEntity with SOM so server movement

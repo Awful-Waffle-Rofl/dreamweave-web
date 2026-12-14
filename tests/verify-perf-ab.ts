@@ -352,25 +352,25 @@ describe('screening', () => {
     expect(pickLatestAblate([mk('old', 9, 's', row(-5, -6, -4))], 's', 'objects.anim', 7 * day, NOW)).toBeNull();
   });
 
-  it('pickLatestAblate: an entry that ADDS work (creature.walk.off) reads its positive delta as a positive cost; ordinary entries are unchanged', () => {
+  it('pickLatestAblate: an entry that ADDS work (dungeoncells.flood.off) reads its positive delta as a positive cost; ordinary entries are unchanged', () => {
     const day = 86_400_000;
     const mk = (name: string, d: number, lo: number, hi: number) => ({ file: name, json: { kind: 'ablate', scenario: 's', at: new Date(NOW.getTime() - day).toISOString(), ablations: { [name]: { refused: false, work: { deltaMs: d, ci95: [lo, hi] } } } } });
-    const adds = pickLatestAblate([mk('creature.walk.off', 1.0, 0.6, 1.4)], 's', 'creature.walk.off', 7 * day, NOW)!;
+    const adds = pickLatestAblate([mk('dungeoncells.flood.off', 1.0, 0.6, 1.4)], 's', 'dungeoncells.flood.off', 7 * day, NOW)!;
     expect(adds.costMs).toBe(1.0);
     expect(adds.costCi95).toEqual([0.6, 1.4]);
     const ordinary = pickLatestAblate([mk('objects.anim', -1.0, -1.4, -0.6)], 's', 'objects.anim', 7 * day, NOW)!;
     expect(ordinary.costMs).toBe(1.0);
     expect(ordinary.costCi95).toEqual([0.6, 1.4]);
-    // The flagged catalog entries: this one, the filler skip (lights.filler.skip.off), and the perf-lab candidate rows (indoor shadow skip, creature walk, off-screen skip, lod fast, cut-out batch, particle cull and freeze), which also put work back.
-    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'creature.walk.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off']);
+    // The flagged catalog entries: this one, the filler skip (lights.filler.skip.off), and the perf-lab candidate rows (indoor shadow skip, off-screen skip, lod fast, cut-out batch, particle cull and freeze), which also put work back.
+    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off']);
   });
 
-  it('--screen creature.walk.off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {
+  it('--screen dungeoncells.flood.off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {
     const day = 86_400_000;
-    const ev = (d: number, lo: number, hi: number) => pickLatestAblate([{ file: 'f', json: { kind: 'ablate', scenario: SC[0].name, at: new Date(NOW.getTime() - day).toISOString(), ablations: { 'creature.walk.off': { refused: false, work: { deltaMs: d, ci95: [lo, hi] } } } } }], SC[0].name, 'creature.walk.off', 7 * day, NOW);
+    const ev = (d: number, lo: number, hi: number) => pickLatestAblate([{ file: 'f', json: { kind: 'ablate', scenario: SC[0].name, at: new Date(NOW.getTime() - day).toISOString(), ablations: { 'dungeoncells.flood.off': { refused: false, work: { deltaMs: d, ci95: [lo, hi] } } } } }], SC[0].name, 'dungeoncells.flood.off', 7 * day, NOW);
     const run = async (e: ReturnType<typeof ev>) => {
       const screen = { latest: () => e, runAblate: async () => ({ exitCode: 0, wallMs: 1000 }) };
-      return (await runAb({ ...CFG, screen: 'creature.walk.off' }, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { screen }))).result.scenarios[SC[0].name];
+      return (await runAb({ ...CFG, screen: 'dungeoncells.flood.off' }, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { screen }))).result.scenarios[SC[0].name];
     };
     expect((await run(ev(1.0, 0.6, 1.4))).verdict).toBe('regressed');
     expect((await run(ev(0.01, -0.1, 0.1))).verdict).toBe('screened-out');

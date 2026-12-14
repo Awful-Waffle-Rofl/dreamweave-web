@@ -351,7 +351,7 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
     som.setTerrainCollision({ getHeightAt: () => 10 } as never);
     som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });
     const obj = som.createObject(data(0x80000200))!;
-    const entity = new AnimatedEntity(obj.mesh as THREE.Group, portal);
+    const entity = new AnimatedEntity(portal);
     entity.initFromMotionTable(HUMAN);
     som.registerAnimatedEntity(obj.guid, entity);
     som.handleMovementEvent({ guid: obj.guid, movementData: motion } as never);

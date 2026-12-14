@@ -41,23 +41,32 @@ export const PARTICLES_JS = `(() => {
     recordEmitters = 0; nodeEmitters = 0; partChecked = 0; partMissing = 0; partMaxDelta = 0; claimedObjects = 0;
     ac.spellEffects.forEachSystem((s) => { const k = s.parentKind; if (k === 'record') recordEmitters++; else if (k === 'node') nodeEmitters++; });
     const som = ac.serverObjectManager, p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 };
-    const check = (rec, mesh) => {
+    // C1b-3c: nothing poses a server object's or the player's part nodes any more, so the record's part frame is compared with what the animation hands it (partFramesOf: the posed
+    // frames the record is written from) composed with the root's pose: pos + quat * (objScale * (x, z, y)), orientation quat * (-x, -z, -y, w).
+    const expectWorld = (rec, f, out) => {
+      const s = rec.objScale, x = f.origin.x * s, y = f.origin.z * s, z = f.origin.y * s, qx = rec.quat[0], qy = rec.quat[1], qz = rec.quat[2], qw = rec.quat[3];
+      const ix = qw * x + qy * z - qz * y, iy = qw * y + qz * x - qx * z, iz = qw * z + qx * y - qy * x, iw = -qx * x - qy * y - qz * z;
+      out.x = ix * qw + iw * -qx + iy * -qz - iz * -qy + rec.pos[0];
+      out.y = iy * qw + iw * -qy + iz * -qx - ix * -qz + rec.pos[1];
+      out.z = iz * qw + iw * -qz + ix * -qy - iy * -qx + rec.pos[2];
+    };
+    const e = { x: 0, y: 0, z: 0 };
+    const check = (rec, mesh, guid) => {
       if (!rec || !(rec.wantPartFrames > 0) || !mesh) return;
       claimedObjects++;
       for (let i = 0; i < rec.partFrameSet.length; i++) {
         if (rec.partFrameSet[i] === 0) continue;
-        const node = mesh.getObjectByName('part_' + i);
-        if (!node) { partMissing++; continue; }
-        node.updateWorldMatrix(true, false);
+        const frames = som.partFramesOf(guid), f = frames && frames[i];
+        if (!f) { partMissing++; continue; }
         rec.partWorldFrameInto(i, p, q);
-        const e = node.matrixWorld.elements;
+        expectWorld(rec, f, e);
         partChecked++;
-        partMaxDelta = Math.max(partMaxDelta, Math.abs(e[12] - p.x), Math.abs(e[13] - p.y), Math.abs(e[14] - p.z));
+        partMaxDelta = Math.max(partMaxDelta, Math.abs(e.x - p.x), Math.abs(e.y - p.y), Math.abs(e.z - p.z));
       }
     };
-    for (const o of som.getAllObjects().values()) check(o.record, o.mesh);
+    for (const o of som.getAllObjects().values()) check(o.record, o.mesh, o.guid);
     const pre = partChecked, preD = partMaxDelta;
-    check(som.records.self, ac.playerModel);
+    check(som.records.self, ac.playerModel, som.localPlayerGuid);
     selfClaim = som.records.self.wantPartFrames ?? 0; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet || []).filter((v) => v === 1).length;
     selfMaxDelta = selfChecked > 0 ? partMaxDelta : 0; void preD;
   }
@@ -91,7 +100,7 @@ export function recordVerdict(r: Reading, minRecord: number, minPartChecks: numb
   const why: string[] = [];
   if (minRecord > 0 && (r.recordEmitters ?? 0) < minRecord) why.push(`record emitters ${r.recordEmitters ?? 'n/a'} < ${minRecord}`);
   if (minPartChecks > 0 && (r.partChecked ?? 0) < minPartChecks) why.push(`part frames checked ${r.partChecked ?? 'n/a'} < ${minPartChecks}`);
-  if ((r.partChecked ?? 0) > 0 && (r.partMaxDelta ?? 0) > 1e-3) why.push(`record part frame differs from the three part node by ${r.partMaxDelta}`);
+  if ((r.partChecked ?? 0) > 0 && (r.partMaxDelta ?? 0) > 1e-3) why.push(`record part frame differs from the posed frames the animation wrote by ${r.partMaxDelta}`);
   return { ok: why.length === 0, why };
 }
 

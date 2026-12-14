@@ -21,12 +21,10 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
 import { elidedPartIndices } from '../packages/renderer/src/models/ElidedParts.js';
-import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
-import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
-import { elidePart, partOrMaterialize } from '../packages/renderer/src/models/ElidedParts.js';
+import { elidePart } from '../packages/renderer/src/models/ElidedParts.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const HUMAN = 0x02000001;
@@ -159,34 +157,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     }
   });
 
-  it('a materialized part stands where the old build\'s part stood after the same animation, and keeps following it', () => {
-    const on = arm(portal), off = arm(portal);
-    const motionTable = 0x09000001; // the human MotionTable (the server's CreateObject names it; the Setup's default is 0)
-    const make = (a: Arm, elide: boolean) => {
-      const g = a.smr.createSetupMeshWithOverrides(HUMAN, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, elide)!;
-      const s = new THREE.Scene();
-      s.add(g);
-      g.position.set(3, 1, -2);
-      g.rotation.y = 0.7;
-      const e = new AnimatedEntity(g, portal);
-      expect(e.initFromMotionTable(motionTable)).toBe(true);
-      return { g, s, e };
-    };
-    const A = make(on, true), B = make(off, false);
-    const step = (n: number, dt: number): void => { for (let i = 0; i < n; i++) { A.e.update(dt); B.e.update(dt); } A.s.updateMatrixWorld(true); B.s.updateMatrixWorld(true); };
-    step(7, 0.05);
-    const world = (g: THREE.Object3D, i: number): number[] => g.children.find((c) => c.name === `part_${i}`)!.matrixWorld.elements.slice();
-    const nodes = new Map<number, THREE.Object3D>();
-    for (const i of HUMAN_PLACEHOLDERS) nodes.set(i, emitterParentNode(A.g, i));
-    A.s.updateMatrixWorld(true);
-    for (const i of HUMAN_PLACEHOLDERS) expect(nodes.get(i)!.name).toBe(`part_${i}`);
-    for (const i of HUMAN_PLACEHOLDERS) expect(world(A.g, i), `part_${i} at materialization`).toEqual(world(B.g, i));
-    step(40, 0.05);
-    for (const i of HUMAN_PLACEHOLDERS) expect(world(A.g, i), `part_${i} 40 frames later`).toEqual(world(B.g, i));
-    expect(elidedPartIndices(A.g)).toEqual([]);
-  });
-
-  it('a server object on the Setup DefaultAnimation loop: a dormant part is posed from the loop\'s current frame and keeps following it', () => {
+  it('a server object on the Setup DefaultAnimation loop: a dormant part\'s pose is the loop\'s current frame and keeps following it', () => {
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
     const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
@@ -195,7 +166,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
       const g = new THREE.Group();
       for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      elidePart(g, last, { gfxObjId: PLACEHOLDER, position: new THREE.Vector3(-9, -9, -9), quaternion: new THREE.Quaternion(), scale: null });
+      elidePart(g, last, { gfxObjId: PLACEHOLDER });
       return g;
     };
     som.setPortalDb(portal);
@@ -211,15 +182,16 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     } as never)!;
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
-    const node = partOrMaterialize(o.mesh!, last)!;
-    expect(node.position.x).toBeCloseTo(frame(10).origin.x, 5);
-    expect(node.position.y).toBeCloseTo(frame(10).origin.z, 5);
+    // a dormant part has no node: its pose is the loop's frame for that part index, which is what the object's record is written from
+    const dormant = () => som.partFramesOf(o.guid)![last];
+    expect(dormant().origin.x).toBeCloseTo(frame(10).origin.x, 5);
+    expect(dormant().origin.z).toBeCloseTo(frame(10).origin.z, 5);
     som.updateAnimations(5 / 30);
-    expect(node.position.x).toBeCloseTo(frame(15).origin.x, 5);
-    expect(node.position.y).toBeCloseTo(frame(15).origin.z, 5);
+    expect(dormant().origin.x).toBeCloseTo(frame(15).origin.x, 5);
+    expect(dormant().origin.z).toBeCloseTo(frame(15).origin.z, 5);
   });
 
-  it('a failed motion-table start does not leave a dead sequence as the part host of an object on a DefaultAnimation loop', () => {
+  it('a failed motion-table start does not leave a dead sequence in place of the DefaultAnimation loop\'s frames', () => {
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
     const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
@@ -228,7 +200,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
       const g = new THREE.Group();
       for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      elidePart(g, last, { gfxObjId: PLACEHOLDER, position: new THREE.Vector3(-9, -9, -9), quaternion: new THREE.Quaternion(), scale: null });
+      elidePart(g, last, { gfxObjId: PLACEHOLDER });
       return g;
     };
     som.setPortalDb(portal);
@@ -242,18 +214,19 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
       velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0, defaultScriptIntensity: 1,
       iconOverlayId: 0, iconUnderlayId: 0, cooldownId: 0, cooldownDuration: 0, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 5],
     } as never)!;
-    // an appearance rebuild's tryInitAnimation: its AnimatedEntity registers as the part host, then the table does not load
+    // an appearance rebuild's tryInitAnimation: the table does not load
     (o as { motionTableId: number }).motionTableId = 0x09ffffff;
     (som as unknown as { tryInitAnimation: (x: unknown) => void }).tryInitAnimation(o);
     expect(som.getAnimated(0x7402)).toBeUndefined();
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
-    const node = partOrMaterialize(o.mesh!, last)!;
-    expect(node.position.x).toBeCloseTo(frame(10).origin.x, 5);
-    expect(node.position.y).toBeCloseTo(frame(10).origin.z, 5);
+    // a dormant part has no node: its pose is the loop's frame for that part index, which is what the object's record is written from
+    const dormant = () => som.partFramesOf(o.guid)![last];
+    expect(dormant().origin.x).toBeCloseTo(frame(10).origin.x, 5);
+    expect(dormant().origin.z).toBeCloseTo(frame(10).origin.z, 5);
     som.updateAnimations(5 / 30);
-    expect(node.position.x).toBeCloseTo(frame(15).origin.x, 5);
-    expect(node.position.y).toBeCloseTo(frame(15).origin.z, 5);
+    expect(dormant().origin.x).toBeCloseTo(frame(15).origin.x, 5);
+    expect(dormant().origin.z).toBeCloseTo(frame(15).origin.z, 5);
   });
   // The examine framing over the dormant parts (retail's CPartArray::GetBoundingBox @ 00518ef0 boxes every part) moved with the clone it served: tests/verify-examine-figure-bounds.ts pins the box of
   // 0x02000d7d, 0x02000be5, 0x02000f2f and 0x020015b3 (dormant parts counted) against goldens frozen from this build's old clone path.
