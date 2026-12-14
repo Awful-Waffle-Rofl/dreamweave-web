@@ -141,8 +141,8 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
         x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasRecord: !!rc, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
         live: !(o.lostCell === true || o.outOfWorld === true), culledByCell: o._culledByCell === true,
         cellDrawn: dungeonDrawn(o),
-        cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (rc && typeof rc.cellId === 'number' && rc.cellId > 0 ? rc.cellId >>> 0 : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
-        cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (rc && typeof rc.cellId === 'number' && rc.cellId > 0 ? (rc.cellId & 0xffff) : undefined), own: own.has(guid) });
+        cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (rc && typeof rc.cellId === 'number' && rc.cellId !== 0 && rc.cellId !== -1 ? rc.cellId >>> 0 : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
+        cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (rc && typeof rc.cellId === 'number' && rc.cellId !== 0 && rc.cellId !== -1 ? (rc.cellId & 0xffff) : undefined), own: own.has(guid) });
     }
     const anyCell = (Array.from(all.values()).map((o) => (typeof o.objCellId === 'number' ? o.objCellId : 0)).find((c) => (c & 0xffff) >= 0x100) || 0) >>> 0;
     out.drawnCells = [];

@@ -233,12 +233,15 @@ describe('the page task reads the drawn stamp from the object records', () => {
       [1, o({ drawnFrame: -1, cellId: 0xa9b40123 | 0 })], // a record, no mesh, no host cell id
       [2, o(undefined, { mesh: { userData: { objCellId: 0x0105 } } })], // a mesh, no record: the root's cell is not read
       [3, o({ drawnFrame: -1, cellId: 0 }, { objCellId: 0xa9b40130 })], // the host's own cell id wins
+      [4, o({ drawnFrame: -1, cellId: -1 })], // the record says indoors in an unknown cell: no cell
     ], LATEST);
     const by = new Map((res.objects as unknown as Row[]).map((x) => [x.guid, x]));
     expect(by.get(1)).toMatchObject({ hasRecord: true, cell: 0x0123 });
     expect(by.get(2)!.hasRecord).toBe(false);
     expect(by.get(2)!.cell).toBeUndefined();
     expect(by.get(3)).toMatchObject({ hasRecord: true, cell: 0x0130 });
+    expect(by.get(4)).toMatchObject({ hasRecord: true });
+    expect(by.get(4)!.cell).toBeUndefined();
   });
   it('the old stamp on the three root is not read: a root carrying the newest stamp under the old symbol does not make a stale record drawn', () => {
     const root: Record<symbol, number> = { [Symbol('acgl2DrawnFrame')]: LATEST };

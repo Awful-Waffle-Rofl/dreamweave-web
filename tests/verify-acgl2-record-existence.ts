@@ -329,5 +329,28 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect(o.mesh).toBeNull();
     expect([o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]]).toEqual([o.worldX, o.worldY, o.worldZ]);
   });
+
+  it('a missile with no mesh is flown from its record: the projectile step keeps it and moves its record', () => {
+    const { made: { som }, ctl } = rig();
+    ctl.build = false;
+    const o = som.createObject(create(M2, { physicsState: PhysicsState.Missile, velocityX: 5, velocityY: 0, velocityZ: 0 }))!;
+    expect(o.mesh).toBeNull();
+    expect(som.liveProjectileObjects().map((x) => x.guid)).toEqual([M2]);
+    const before = o.record!.pos[0];
+    som.updateAnimations(1 / 30);
+    som.updateAnimations(1 / 30);
+    expect(som.liveProjectileObjects().map((x) => x.guid)).toEqual([M2]); // the step did not drop it
+    expect(o.record!.pos[0]).not.toBe(before); // and the flight is written to the record without a root
+  });
+
+  it('part frames are published for a record with no mesh (the emitter-wanted frames do not wait for the root)', () => {
+    const { made: { som }, ctl } = rig();
+    ctl.build = false;
+    const o = som.createObject(create(B))!;
+    o.record!.wantPartFrames = 1;
+    expect(o.record!.partFrameStamp).toBe(0);
+    som.updateAnimations(1 / 30);
+    expect(o.record!.partFrameStamp).toBeGreaterThan(0);
+  });
 });
 
