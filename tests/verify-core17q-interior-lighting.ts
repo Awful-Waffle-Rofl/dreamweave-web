@@ -28,6 +28,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
+import { createSkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import {
   createViewerLight,
   updateViewerLight,
@@ -66,12 +67,16 @@ const NOON = {
 };
 const NIGHT_END = { ...NIGHT, begin: 0.999 };
 
+/** The gradient record of the sky makeSky built last (each sky writes its own, so a test never reads another's). */
+let gradient = createSkyGradientRecord();
+
 function makeSky(): SkyboxRenderer {
+  gradient = createSkyGradientRecord();
   const desc = {
     tickSize: 30, lightTickSize: 30,
     dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [NIGHT, NOON, NIGHT_END] }],
   } as any;
-  return new SkyboxRenderer(desc, null);
+  return new SkyboxRenderer(desc, null, gradient);
 }
 
 const bytes = (c: THREE.Color): [number, number, number] => {
@@ -93,7 +98,7 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.noteLandscapeLoaded(); // an outdoor arrival loaded the landscape (else SetDefaultDeviceStates' fog, verify-initial-sunlight.ts)
     sky.setSealedInterior(true);
     expect(sky.isSealedInterior).toBe(true);
-    expect(sky.skyObject.visible).toBe(false);
+    expect(gradient.on).toBe(false); // the gradient record: acgl2 draws no gradient in a sealed interior
     // VISUAL.sylsfear-tree-foliage — the sun stays active for the clip/alpha
     // batches FlushAlphaList draws after DrawCells restores useSunlightSet(1);
     // the env-cell and cell-object kinds compile its loop out.
@@ -148,7 +153,7 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.updateTimeOfDay(0.5);
     sky.setSealedInterior(true);
     sky.setSealedInterior(false);
-    expect(sky.skyObject.visible).toBe(true);
+    expect(gradient.on).toBe(true);
     expect(sky.directionalLight.visible).toBe(true);
     expect(bytes(bg)).toEqual([0xc3, 0xc8, 0xdc]);
     // a freshly linked backdrop is published immediately, not on the next tick

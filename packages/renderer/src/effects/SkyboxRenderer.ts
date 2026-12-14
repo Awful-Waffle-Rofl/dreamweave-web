@@ -6,6 +6,7 @@ import {
   DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, setRetailLightLevels,
   applyRetailLighting, setSkyDiffuse, lightColourRule,
 } from '../models/RetailLighting.js';
+import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';
@@ -164,13 +165,14 @@ interface SetupSkyEntry {
  * timeOfDay: 0.0 = midnight, ~0.5 = noon, 1.0 = midnight.
  */
 export class SkyboxRenderer {
-  private skyMesh: THREE.Mesh;
   private sunLight: THREE.DirectionalLight;
   private ambientLight: THREE.AmbientLight;
   private fog: THREE.Fog | null = null;
   private sceneBackground: THREE.Color | null = null;
   private timeOfDay = 0.5;
-  private material: THREE.ShaderMaterial;
+  /** The gradient's colours (linear, three's working space): the light tick writes them, `publishGradient` copies them into the record acgl2 draws from. */
+  private readonly gradTop = new THREE.Color(0x87ceeb);
+  private readonly gradBottom = new THREE.Color(0x446688);
 
   /** The active DayGroup selected from SkyDesc. */
   private activeDayGroup: DayGroup | null = null;
@@ -252,43 +254,9 @@ export class SkyboxRenderer {
   private readonly tmpAmbColor = new THREE.Color();
   private readonly tmpFogColor = new THREE.Color();
 
-  constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null) {
-    // Create sky sphere
-    const geometry = new THREE.SphereGeometry(500, 32, 16);
-
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        topColor: { value: new THREE.Color(0x87ceeb) },
-        bottomColor: { value: new THREE.Color(0x446688) },
-        offset: { value: 10 },
-        exponent: { value: 2.5 },
-      },
-      fog: false,
-      vertexShader: `
-        varying vec3 vWorldPosition;
-        void main() {
-          vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-          vWorldPosition = worldPosition.xyz;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 topColor;
-        uniform vec3 bottomColor;
-        uniform float offset;
-        uniform float exponent;
-        varying vec3 vWorldPosition;
-        void main() {
-          float h = normalize(vWorldPosition + offset).y;
-          gl_FragColor = vec4(mix(bottomColor, topColor, max(pow(max(h, 0.0), exponent), 0.0)), 1.0);
-        }
-      `,
-      side: THREE.BackSide,
-      depthWrite: false,
-    });
-
-    this.skyMesh = new THREE.Mesh(geometry, this.material);
-    this.skyMesh.renderOrder = -1;
+  constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient) {
+    // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
+    this.publishGradient();
 
     this.sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
     this.sunLight.position.set(100, 200, 100);
@@ -661,11 +629,6 @@ export class SkyboxRenderer {
       this.skyObjectGroup.add(pivot);
     }
 
-    // Push gradient sphere behind ALL sky objects (before-sky objects use
-    // -50+index). When the day group carries a base sky box it fully covers
-    // the gradient; the sphere remains only as the no-DAT fallback layer.
-    this.skyMesh.renderOrder = -100;
-
     console.log(`[Sky] Initialized ${this.skyObjectEntries.length} sky objects`);
   }
 
@@ -733,16 +696,12 @@ export class SkyboxRenderer {
     }
     if (dw) applyCloudParallax(this.skyObjectEntries, this.cloudUvTime, cameraPosition, SKY_OBJ_SCALE);
     // Also keep gradient sphere centered on camera
-    this.skyMesh.position.copy(cameraPosition);
+    this.gradient.x = cameraPosition.x; this.gradient.y = cameraPosition.y; this.gradient.z = cameraPosition.z;
   }
 
   /** Full day cycle duration in seconds. */
   get DAY_DURATION(): number {
     return this.dayDuration;
-  }
-
-  get skyObject(): THREE.Mesh {
-    return this.skyMesh;
   }
 
   get directionalLight(): THREE.DirectionalLight {
@@ -763,11 +722,11 @@ export class SkyboxRenderer {
   }
 
   get skyColor(): THREE.Color {
-    return this.material.uniforms.topColor.value;
+    return this.gradTop;
   }
 
   get horizonColor(): THREE.Color {
-    return this.material.uniforms.bottomColor.value;
+    return this.gradBottom;
   }
 
   /** Get the name of the active day group (e.g. "Sunny", "Rainy"). */
@@ -897,7 +856,7 @@ export class SkyboxRenderer {
   setSealedInterior(sealed: boolean): void {
     const was = this.sealedInterior;
     this.sealedInterior = sealed;
-    this.skyMesh.visible = !sealed;
+    this.gradient.on = !sealed;
     if (this.skyObjectGroup) this.skyObjectGroup.visible = !sealed;
     if (sealed) {
       // The sealed arm of CellManager::ChangePosition: ambient_color =
@@ -1446,10 +1405,9 @@ export class SkyboxRenderer {
 
     // Fallback gradient sphere (behind the DAT sky box): horizon = fog
     // colour for a seamless terrain-to-sky edge, zenith dimmed by the sun.
-    const topColor = this.material.uniforms.topColor.value as THREE.Color;
-    const bottomColor = this.material.uniforms.bottomColor.value as THREE.Color;
-    bottomColor.copy(this.tmpFogColor);
-    topColor.copy(this.tmpFogColor).multiplyScalar(0.35 + this.litDirBright * 0.5);
+    this.gradBottom.copy(this.tmpFogColor);
+    this.gradTop.copy(this.tmpFogColor).multiplyScalar(0.35 + this.litDirBright * 0.5);
+    this.publishGradient();
   }
 
   /** GameSky::UseTime — per-frame sky object state at present_time_of_day. */
@@ -1580,8 +1538,8 @@ export class SkyboxRenderer {
    */
   private updateFallback(): void {
     const t = this.timeOfDay;
-    const topColor = this.material.uniforms.topColor.value as THREE.Color;
-    const bottomColor = this.material.uniforms.bottomColor.value as THREE.Color;
+    const topColor = this.gradTop;
+    const bottomColor = this.gradBottom;
 
     // Simple brightness curve
     const dist = Math.abs(t - 0.5);
@@ -1614,6 +1572,14 @@ export class SkyboxRenderer {
     if (this.fog) {
       this.fog.color.copy(bottomColor);
     }
+    this.publishGradient();
+  }
+
+  /** Copy the gradient's two colours into the record (in place, no allocation). */
+  private publishGradient(): void {
+    const g = this.gradient;
+    g.top[0] = this.gradTop.r; g.top[1] = this.gradTop.g; g.top[2] = this.gradTop.b;
+    g.bottom[0] = this.gradBottom.r; g.bottom[1] = this.gradBottom.g; g.bottom[2] = this.gradBottom.b;
   }
 
   /** Dispose all loaded sky object meshes/materials and clear the entry list. */
@@ -1640,8 +1606,6 @@ export class SkyboxRenderer {
   }
 
   dispose(): void {
-    this.skyMesh.geometry.dispose();
-    this.material.dispose();
     this.disposeSkyObjectEntries();
   }
 }

@@ -22,6 +22,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
+import { skyGradient } from '@ac/world-geom/records/skyGradient.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 /** Replace-table row (SkyObjectReplace). */
@@ -201,6 +202,30 @@ describe('CORE.9.d — star dome overlay (previously never rendered)', () => {
   });
 });
 
+describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws the gradient from)', () => {
+  it('centres the sphere exactly on the camera (unlike the sky set, which is offset) and carries the light tick\'s two colours, linear', () => {
+    const sky = makeSunnySky();
+    const cam = new THREE.Vector3(1000, 50, 2000);
+    sky.updateSkyObjectPositions(cam);
+    expect([skyGradient.x, skyGradient.y, skyGradient.z]).toEqual([1000, 50, 2000]);
+    sky.updateTimeOfDay(0.5);
+    expect(Array.from(skyGradient.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
+    expect(Array.from(skyGradient.bottom)).toEqual([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]);
+    const noonTop = Array.from(skyGradient.top);
+    sky.updateTimeOfDay(0.0);
+    expect(Array.from(skyGradient.top)).not.toEqual(noonTop); // the colours follow the time of day
+    expect(Array.from(skyGradient.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
+  });
+
+  it('is off in a sealed interior and on again after', () => {
+    const sky = makeSunnySky();
+    sky.setSealedInterior(true);
+    expect(skyGradient.on).toBe(false);
+    sky.setSealedInterior(false);
+    expect(skyGradient.on).toBe(true);
+  });
+});
+
 describe('CORE.9.d — eye-plane epsilon offset (SwiftShader w=0 degeneracy)', () => {
   it('sky object group follows the camera at a small fixed offset, never dead-center', () => {
     // A perfectly camera-centered sky box puts horizon-ring vertices at
@@ -221,13 +246,10 @@ describe('CORE.9.d — eye-plane epsilon offset (SwiftShader w=0 degeneracy)', (
 });
 
 describe('CORE.9.d — before-sky draw order (retail before_sky_cell)', () => {
-  it('draws in DAT index order behind the world, over the fallback gradient', () => {
+  it('draws in DAT index order behind the world', () => {
     const sky = makeSunnySky();
     const [box, stars] = pivots(sky);
     expect(box.renderOrder).toBeLessThan(stars.renderOrder);
     expect(stars.renderOrder).toBeLessThan(0);
-    // the procedural gradient sphere is now only a no-DAT fallback: it
-    // must draw before every sky object so the sky box covers it
-    expect(sky.skyObject.renderOrder).toBeLessThan(box.renderOrder);
   });
 });

@@ -1,11 +1,11 @@
 /**
  * acgl2 sky gradient (M6): `SkyGradient` on the fake GL through a real `Acgl2` (the `skygrad` program links, the sphere draw is validated by the fake driver) and the
- * host's `SkyGradientAdopter` mirroring three's gradient mesh into it. The pixel proof against three's own sphere is tools/acgl2-sky-gradient-gl-smoke.ts (real context).
+ * host's `SkyGradientAdopter` copying the three-free gradient record (records/skyGradient.ts, which `SkyboxRenderer` writes) into it.
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { GRADIENT_IDLE_FREE_FRAMES } from '../packages/acgl2/src/index.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { createSkyGradientRecord, gradientSphere, GRADIENT_EXPONENT, GRADIENT_OFFSET } from '@ac/world-geom/records/skyGradient.js';
 import { SkyGradientAdopter, type SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -96,12 +96,6 @@ describe('SkyGradient draws what the host hands it', () => {
   });
 });
 
-function skyMesh(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(500, 32, 16);
-  const mat = new THREE.ShaderMaterial({ uniforms: { topColor: { value: new THREE.Color(0.1, 0.2, 0.3) }, bottomColor: { value: new THREE.Color(0.4, 0.5, 0.6) }, offset: { value: 10 }, exponent: { value: 2.5 } } });
-  return new THREE.Mesh(geo, mat);
-}
-
 function fakeTarget() {
   const calls = { geometry: 0, state: [] as number[][] };
   const t: SkyGradientTarget = {
@@ -112,48 +106,63 @@ function fakeTarget() {
   return { t, calls };
 }
 
-describe('SkyGradientAdopter mirrors three\'s gradient mesh', () => {
-  it('copies the sphere once (960 triangles of SphereGeometry(500, 32, 16)) and the state every frame, and hands back with the mesh', () => {
-    const mesh = skyMesh();
-    mesh.position.set(11, 22, 33);
-    const ad = new SkyGradientAdopter({ mesh: () => mesh });
+function fnv(bytes: Uint8Array): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 0x01000193) >>> 0;
+  return h.toString(16);
+}
+
+describe('the gradient sphere is THREE.SphereGeometry(500, 32, 16), bit for bit', () => {
+  it('has the tessellation (960 triangles) and the golden hashes of its Float32 positions and indices (taken from three r186)', () => {
+    const s = gradientSphere();
+    expect(s.positions.length).toBe(33 * 17 * 3);
+    expect(s.indices.length / 3).toBe(960);
+    expect(fnv(new Uint8Array(s.positions.buffer, s.positions.byteOffset, s.positions.byteLength))).toBe('67eed9bb');
+    expect(fnv(new Uint8Array(s.indices.buffer, s.indices.byteOffset, s.indices.byteLength))).toBe('fc1c5cea');
+  });
+});
+
+describe('SkyGradientAdopter copies the gradient record', () => {
+  it('copies the sphere once and the state every frame (centre, colours, the two constants), hands back on null', () => {
+    const rec = createSkyGradientRecord();
+    rec.x = 11; rec.y = 22; rec.z = 33;
+    rec.top.set([0.1, 0.2, 0.3]); rec.bottom.set([0.4, 0.5, 0.6]);
+    const ad = new SkyGradientAdopter(rec);
     const { t, calls } = fakeTarget();
-    expect(ad.frame(t)).toBe(mesh);
+    expect(ad.frame(t)).toBe('taken');
     expect(t.active).toBe(true);
     ad.frame(t); ad.frame(t);
     expect(calls.geometry).toBe(1);
     expect(calls.state.length).toBe(3);
-    const c = calls.state[0];
-    expect(c.slice(0, 3)).toEqual([11, 22, 33]);
-    expect(c[6]).toBe(10);
-    expect(c[10]).toBe(2.5);
-    expect(mesh.geometry.getIndex()!.count / 3).toBe(960);
-    expect(ad.frame(null)).toBe(null);
+    expect(calls.state[0]).toEqual([11, 22, 33, 0.1, 0.2, 0.3, GRADIENT_OFFSET, 0.4, 0.5, 0.6, GRADIENT_EXPONENT]);
+    expect([GRADIENT_OFFSET, GRADIENT_EXPONENT]).toEqual([10, 2.5]);
+    rec.x = 12; rec.top[1] = 0.25;
+    ad.frame(t);
+    expect(calls.state[3].slice(0, 5)).toEqual([12, 22, 33, 0.1, 0.25]); // the record is read every frame
+    expect(ad.frame(null)).toBe('off');
     expect(t.active).toBe(false);
     ad.frame(t);
     expect(calls.geometry).toBe(1); // the same target resuming re-copies nothing
-    // A rebuilt sphere (a different geometry object) is copied again.
-    mesh.geometry = new THREE.SphereGeometry(500, 32, 16);
-    ad.frame(t);
-    expect(calls.geometry).toBe(2);
+    const other = fakeTarget();
+    ad.frame(other.t);
+    expect(other.calls.geometry).toBe(1); // a new target gets its own copy
   });
 
-  it('leaves the gradient to three for a hidden mesh, a rotated or scaled one, a material without the uniforms, and a geometry with no index', () => {
+  it('hands back while the record says off (a sealed interior), and when the target refuses the sphere', () => {
+    const rec = createSkyGradientRecord();
+    const ad = new SkyGradientAdopter(rec);
     const { t } = fakeTarget();
-    const cases: Array<(m: THREE.Mesh) => void> = [
-      (m) => { m.visible = false; },
-      (m) => { m.scale.set(2, 2, 2); },
-      (m) => { m.rotation.y = 0.3; m.updateMatrix(); m.quaternion.setFromEuler(m.rotation); },
-      (m) => { m.material = new THREE.MeshBasicMaterial(); },
-      (m) => { m.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)); },
-    ];
-    for (const mutate of cases) {
-      const m = skyMesh();
-      mutate(m);
-      const ad = new SkyGradientAdopter({ mesh: () => m });
-      expect(ad.frame(t)).toBe(null);
-      expect(t.active).toBe(false);
-    }
-    expect(new SkyGradientAdopter({ mesh: () => null }).frame(t)).toBe(null);
+    rec.on = false;
+    expect(ad.frame(t)).toBe('off');
+    expect(t.active).toBe(false);
+    rec.on = true;
+    expect(ad.frame(t)).toBe('taken');
+    rec.on = false;
+    expect(ad.frame(t)).toBe('off');
+    expect(t.active).toBe(false);
+    rec.on = true;
+    const refusing: SkyGradientTarget = { active: false, hasGeometry: false, setGeometry: () => false, setState: () => undefined };
+    expect(new SkyGradientAdopter(rec).frame(refusing)).toBe('refused');
+    expect(refusing.active).toBe(false);
   });
 });

@@ -210,9 +210,8 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
   // SkyboxRenderer tests
   // ============================================================
   describe('SkyboxRenderer', () => {
-    it('should create a sky mesh and lights', () => {
+    it('should create the sun and ambient lights', () => {
       const skybox = new SkyboxRenderer();
-      expect(skybox.skyObject).toBeInstanceOf(THREE.Mesh);
       expect(skybox.directionalLight).toBeInstanceOf(THREE.DirectionalLight);
       expect(skybox.ambient).toBeInstanceOf(THREE.AmbientLight);
       skybox.dispose();

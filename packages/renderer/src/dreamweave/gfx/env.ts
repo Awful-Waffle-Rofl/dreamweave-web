@@ -102,8 +102,6 @@ export interface GfxWorldEnv {
   mapView(): boolean;
   /** The sky's ambient light (SkyboxRenderer.ambient), or null before the sky exists. The retail sky materials are lit by it and the sun. */
   skyAmbient(): THREE.AmbientLight | null;
-  /** The sky's gradient sphere (SkyboxRenderer.skyObject), drawn behind the sky objects, or null before the sky exists. */
-  skyGradient(): THREE.Object3D | null;
   /** The scene background colour (the fog colour SkyboxRenderer publishes), or null when it is not a colour. */
   skyBackground(): THREE.Color | null;
   /** An environs (EnvironChange) fog override is active (SkyboxRenderer.environOverrideState is set). */
@@ -153,7 +151,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   distanceFogEnabled: () => true,
   mapView: () => false,
   skyAmbient: () => null,
-  skyGradient: () => null,
   skyBackground: () => null,
   fogOverrideActive: () => false,
   fogOverrideTransition: () => 0,
@@ -239,7 +236,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     distanceFogEnabled: () => (src.sceneManager ? src.sceneManager.scene.fog != null : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,
     skyAmbient: () => src.skybox.ambient ?? null,
-    skyGradient: () => src.skybox.skyObject ?? null,
     skyBackground: () => {
       const bg = src.sceneManager?.scene.background as { isColor?: boolean } | null | undefined;
       return bg && bg.isColor === true ? bg as THREE.Color : null;
