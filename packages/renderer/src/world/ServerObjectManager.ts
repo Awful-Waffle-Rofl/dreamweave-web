@@ -24,7 +24,7 @@ import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
-import { buildAppearanceOverrides, subPaletteScale } from '../models/AppearanceOverrides.js';
+import { buildAppearanceOverrides, subPaletteScale } from '@ac/world-geom/appearance.js';
 import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
 import {
   createMissileBody, advanceMissile, acQuatToThree, sweepCylinders, sweepSpheres, nearestContact,
@@ -308,7 +308,7 @@ export interface ServerObject {
    * playerState.inventory, not here — so this field is populated by
    * createObject() from CreateObjectData (NPC-wielded items), and the
    * player's own copy lives on InventoryItem.clothingPriority.
-   * ClothingRenderer/CharacterModelBuilder don't yet sort by it
+   * ClothingTables/CharacterModelBuilder don't yet sort by it
    * (gap-audit equipment-paperdoll item). undefined = flag not sent.
    */
   clothingPriority?: number;

@@ -392,7 +392,7 @@ import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
 import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
-import { ClothingRenderer } from './models/ClothingRenderer.js';
+import { ClothingTables } from './models/ClothingTables.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
 import { GameUI } from './ui/GameUI.js';
@@ -539,7 +539,8 @@ import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, Hear
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
-import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
+import { type AppearanceData, buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
+import { transplantPartChildren } from './models/PartTransplant.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
@@ -2666,9 +2667,9 @@ async function main() {
   };
   const ensureDungeonLandblock = (): ((lb: number) => Promise<void>) | undefined =>
     (worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined);
-  const clothingRenderer = new ClothingRenderer(worldPortalDb, setupModelRenderer, modelRenderer, materialFactory);
+  const clothingTables = new ClothingTables(worldPortalDb);
   const appearanceManager = new AppearanceManager(worldPortalDb);
-  const characterModelBuilder = new CharacterModelBuilder(worldPortalDb, setupModelRenderer, clothingRenderer, appearanceManager);
+  const characterModelBuilder = new CharacterModelBuilder(worldPortalDb, setupModelRenderer, clothingTables, appearanceManager);
 
   // Terrain collision
   const terrainCollision = new TerrainCollision();
@@ -23911,7 +23912,7 @@ async function main() {
     sceneManager, cameraController, cameraRig, terrainStreamer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
     audioManager, soundPlayer, musicPlayer, motionManager,
-    envCellRenderer, dungeonRenderer, clothingRenderer, appearanceManager, characterModelBuilder,
+    envCellRenderer, dungeonRenderer, clothingTables, appearanceManager, characterModelBuilder,
     viewerLight, datLightBudget,
     /** CORE.17.h.g.c.c.b — A/B hook for the viewer light's outdoor rule (null = retail). */
     get viewerLightOverride() { return viewerLightOverride; },

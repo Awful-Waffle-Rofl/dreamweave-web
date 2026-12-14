@@ -180,10 +180,10 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-    const { defaultAppearanceFor } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+    const { defaultAppearanceFor, buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
     const { createPreviewEffects } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/effects.js');
     const { SpellEffects } = await import('../packages/renderer/src/effects/SpellEffects.js');
     const { initLocalPlayerObject } = await import('../packages/renderer/src/world/LocalPlayerObject.js');
@@ -192,9 +192,9 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
     const materials = new MaterialFactory(db, textures);
     const models = new ModelRenderer(db, materials);
     const setups = new SetupModelRenderer(db, models);
-    const builder = new CharacterModelBuilder(db, setups, new ClothingRenderer(db, setups, models, materials), new AppearanceManager(db));
+    const builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
     const setupDefaultScript = (id: number) => setups.loadSetupModel(id)?.defaultScript;
-    dat = { db, textures, setups, builder, defaultAppearanceFor, createPreviewEffects, SpellEffects, initLocalPlayerObject, setupDefaultScript };
+    dat = { db, textures, setups, builder, buildCharacterModel, defaultAppearanceFor, createPreviewEffects, SpellEffects, initLocalPlayerObject, setupDefaultScript };
   }, 120_000);
 
   afterEach(() => { vi.restoreAllMocks(); setPartFramePublisher(null); });
@@ -236,7 +236,7 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
       // The reference: the world's arrangement. initLocalPlayerObject scales the model by the ObjScale ACE sends
       // (PlayerFactory: DefaultScale = Scale / 100), then the world's PhysicsScriptPlayer plays the script on it.
       const worldScene = new THREE.Scene();
-      const worldFigure = dat.builder.buildCharacterModel(9, gender, app) as THREE.Group;
+      const worldFigure = dat.buildCharacterModel(dat.builder, dat.setups, 9, gender, app) as THREE.Group;
       dat.initLocalPlayerObject(worldFigure, { name: 'ref', setupId, objScale: scale / 100 }, new ObjectRecord());
       // C5b: the world's emitter reads the player record's part frames, which the host's animation step writes from the pose its part nodes carry. This stands in for that step.
       setPartFramePublisher((root, rec) => {
@@ -252,7 +252,7 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
       const world = headLocalEmitters(worldScene, worldFigure, (s) => dat.createPreviewEffects(s, dat), setupId);
 
       // The preview: the kit shows the figure the controller built, with the scale the controller hands over.
-      const previewFigure = dat.builder.buildCharacterModel(9, gender, app) as THREE.Group;
+      const previewFigure = dat.buildCharacterModel(dat.builder, dat.setups, 9, gender, app) as THREE.Group;
       let kitScene!: THREE.Scene;
       const spawn = vi.spyOn(dat.SpellEffects.prototype, 'spawnParticleEffect');
       const k = makeKit((scene) => { kitScene = scene; return dat.createPreviewEffects(scene, dat); });

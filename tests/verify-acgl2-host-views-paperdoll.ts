@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
-import type { AppearanceData } from '../packages/renderer/src/models/AppearanceOverrides.js';
+import type { AppearanceData } from '../packages/world-geom/src/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';

@@ -73,7 +73,7 @@ anim_parts: [{ part, model }] }`. `heritage` and `gender` are the summary's char
 pack.
 
 - `sub_palettes[].offset/length` are WIRE bytes (0-255). The kit multiplies them by 8 (`SUBPALETTE_WIRE_SCALE`),
-  because webAC's parsed ranges are the bytes x 8 (`models/AppearanceOverrides.ts`).
+  because webAC's parsed ranges are the bytes x 8 (`packages/world-geom/src/appearance.ts`).
 - `motion` is carried but not read: the figure poses with the chargen view's own animations.
 - A `null` look (no snapshot recorded yet) draws that heritage + sex's default figure, as the contract asks.
 - A `setup` the set does not carry (a non-starter form) is replaced by the heritage + sex's base setup and

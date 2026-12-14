@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { TextureManager, hashPaletteColors } from '@ac/renderer/models/TextureManager.js';
 import { SetupModelRenderer } from '@ac/renderer/models/SetupModelRenderer.js';
-import { ClothingRenderer } from '@ac/renderer/models/ClothingRenderer.js';
+import { ClothingTables } from '@ac/renderer/models/ClothingTables.js';
 import { ModelRenderer } from '@ac/renderer/models/ModelRenderer.js';
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
 
@@ -208,7 +208,7 @@ describe('SetupModelRenderer.setupCache — bounded LRU', () => {
   });
 });
 
-// ── ClothingRenderer.clothingCache ─────────────────────────────────────────
+// ── ClothingTables.clothingCache ─────────────────────────────────────────
 
 /** Minimal ClothingTable bytes: both PackedHashTables empty. */
 function clothingTableBytes(id: number): ArrayBuffer {
@@ -219,15 +219,10 @@ function clothingTableBytes(id: number): ArrayBuffer {
     .toArrayBuffer();
 }
 
-describe('ClothingRenderer.clothingCache — bounded LRU', () => {
+describe('ClothingTables.clothingCache — bounded LRU', () => {
   it('caches parsed ClothingTables and is bounded at 1024', () => {
     const { db, calls } = makeStubDb(clothingTableBytes);
-    const cr = new ClothingRenderer(
-      db,
-      {} as unknown as SetupModelRenderer,
-      {} as unknown as ModelRenderer,
-      {} as unknown as MaterialFactory,
-    );
+    const cr = new ClothingTables(db);
 
     const a = cr.loadClothingTable(0x10000001);
     expect(cr.loadClothingTable(0x10000001)).toBe(a);

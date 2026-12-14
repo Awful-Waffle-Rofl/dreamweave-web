@@ -27,10 +27,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import {
-  buildAppearanceOverrides,
-  transplantPartChildren,
-} from '../packages/renderer/src/models/AppearanceOverrides.js';
+import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
+import { transplantPartChildren } from '../packages/renderer/src/models/PartTransplant.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 
 function makePart(name: string, x = 0, y = 0, z = 0): THREE.Mesh {

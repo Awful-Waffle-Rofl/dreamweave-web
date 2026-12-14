@@ -355,7 +355,7 @@ Construction sites of everything that holds "the portal" today:
 | Font 0x40000000 `main.ts:1624`; `GameUI.ts:3016`, `4582-4585` | ui |
 | `LayoutRenderer(langDb, uiTextureLoader, font)` `main.ts:1650` | ui |
 | `SoundPlayer(portalDb)` `main.ts:1660` | world, with a UI sound-table source (0x2000004B, `main.ts:3090`; `GameUI.ts:869`; `playPressSounds`) |
-| `MotionManager`, `EnvCellRenderer`, `ClothingRenderer`, `AppearanceManager`, `CharacterModelBuilder` `main.ts:1704-1709` | world |
+| `MotionManager`, `EnvCellRenderer`, `ClothingTables`, `AppearanceManager`, `CharacterModelBuilder` `main.ts:1704-1709` | world |
 | `serverObjectManager.setPortalDb` `main.ts:8196`; emitters `:8208-8260`; `PaperdollPoser` `GameUI.ts:12307` | world |
 | `createExamineResolvers` `main.ts:1388` | ui mappers + world tables |
 | `loadVtiImageDids` `main.ts:6432` | ui |
