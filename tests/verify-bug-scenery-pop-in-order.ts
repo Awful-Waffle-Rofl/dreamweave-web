@@ -119,7 +119,7 @@ function fakeNetStreamer() {
     collision: new DungeonCollision(),
     objectPhysics: () => null,
     warn: { warn: () => {} },
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: 8,
     budgetMs: 1e9,
     blockData: {

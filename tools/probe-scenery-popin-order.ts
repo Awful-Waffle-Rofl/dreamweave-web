@@ -188,7 +188,7 @@ export async function runPopinWalk(dats: WalkDats, opts: WalkOptions): Promise<W
     objectPhysics: () => null,
     buildScenery: (bx, by) => { builtOrder.push((bx << 8) | by); return sceneryBuilder(bx, by); },
     warn,
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: 8,
     budgetMs: 1e9,
     ...(net ? { blockData: { isReady: (bx: number, by: number) => net.isReady(bx, by), request: (bx: number, by: number, urgent?: boolean) => net.request(bx, by, urgent && !opts.legacy ? CRITICAL : PREFETCH) } } : {}),

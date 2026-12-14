@@ -19,6 +19,8 @@ import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
 import { landblockX, landblockY } from '@ac/shared';
 import { cellStaticSpill, type Box, type SpillSources } from './cellStaticSpill.js';
 import { placementFrameOf } from '../models/SetupModelGroup.js';
+import { CollisionPartBuilder, type CellCollisionParts } from './CollisionPartBuilder.js';
+import type { CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 
 /** One surface batch of a cell's geometry: the merged mesh, its group's material and index range. */
 export interface CellSurfaceBatch {
@@ -243,6 +245,36 @@ export class EnvCellRenderer {
       },
     };
     return this.spillSourcesCache;
+  }
+
+  private collisionBuilderCache: CollisionPartBuilder | null = null;
+  /** The three-free builder of this world's collision parts (camera boom and wall-slide fallbacks, world/CollisionPartBuilder.ts). */
+  get collisionBuilder(): CollisionPartBuilder {
+    return this.collisionBuilderCache ??= new CollisionPartBuilder({
+      geometry: (id) => this.modelRenderer?.getGeometry(id) ?? null,
+      surfaces: (id) => this.modelRenderer?.loadGfxObj(id)?.surfaces ?? null,
+      textured: (surfaceId) => surfaceIsTextured(this.materialFactory.getSurface(surfaceId)),
+      setup: (id) => this.setupModelRenderer?.loadSetupModel(id) ?? null,
+    });
+  }
+
+  /**
+   * One cell's collision parts (its own geometry, and with `statics` the objects standing in it) at the frames createCellMesh places them, or null when the
+   * cell does not load. What DungeonCollision's camera ray reads in place of the cell's render meshes.
+   */
+  createCellCollisionParts(cellId: number, statics: boolean): CellCollisionParts | null {
+    const envCell = this.loadEnvCell(cellId);
+    if (!envCell) return null;
+    const cellStruct = this.getCellStruct(envCell);
+    if (!cellStruct) return null;
+    return this.collisionBuilder.cellParts(cellId, envCell, cellStruct, (surfaceId) => surfaceIsTextured(this.materialFactory.getSurface(surfaceId)), statics);
+  }
+
+  /** A building's shell parts (the camera ray's land meshes) at its LandBlockInfo frame. */
+  createBuildingCollisionParts(
+    modelId: number, worldOffsetX: number, worldOffsetZ: number, origin: Frame['origin'], orientation: Frame['orientation'],
+  ): CollisionPart[] {
+    return this.collisionBuilder.buildingParts(modelId, worldOffsetX, worldOffsetZ, origin, orientation);
   }
 
   /**

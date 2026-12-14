@@ -21,6 +21,9 @@
  */
 import * as THREE from 'three';
 import { makePlane, TerrainCollision, type PhysicsPolygon } from '@ac/shared';
+import { PICK_DOUBLE_SIDE } from '@ac/world-geom/pickGeom.js';
+import type { BoomMeshPart } from '@ac/world-geom/cameraBoom.js';
+import { COLLISION_BUILDING, COLLISION_CELL, collisionGroupKey } from '@ac/world-geom/records/collisionParts.js';
 import { DungeonCollision, collisionKey } from '../../packages/renderer/src/world/DungeonCollision.js';
 import { dungeonViewerDistance, surfaceViewerDistance, type SurfaceViewerWorld } from '../../packages/renderer/src/scene/ViewerBoom.js';
 import { CAMERA_MIN_BOOM } from '../../packages/renderer/src/scene/RetailCamera.js';
@@ -50,12 +53,90 @@ export interface BoomWorld {
   name: string;
   kind: 'surface' | 'dungeon';
   dc: DungeonCollision;
-  /** The meshes the collision was given: setMeshes(roots) ('meshes') or setDungeonGroup(roots[0]) ('group'). */
-  mode: 'meshes' | 'group';
-  roots: THREE.Object3D[];
+  /** The render parts the collision was given (its collisionParts record holds exactly these). */
+  parts: BoomMeshPart[];
   terrain: TerrainCollision | null;
   seenOutside(cellId: number): boolean;
   cases: BoomCase[];
+}
+
+function positionsOf(g: THREE.BufferGeometry): ArrayLike<number> {
+  const a = g.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+  if ((a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute || a.itemSize !== 3 || a.normalized) {
+    const out = new Float32Array(a.count * 3);
+    for (let i = 0; i < a.count; i++) { out[i * 3] = a.getX(i); out[i * 3 + 1] = a.getY(i); out[i * 3 + 2] = a.getZ(i); }
+    return out;
+  }
+  return a.array as ArrayLike<number>;
+}
+
+/** A mesh (or each instance of an InstancedMesh) as boom parts, as Mesh.raycast / InstancedMesh.raycast would test it. */
+function addParts(out: BoomMeshPart[], mesh: THREE.Mesh, landMesh: boolean, envCellId: number): void {
+  const g = mesh.geometry;
+  if (g.drawRange.start !== 0 || g.drawRange.count !== Infinity) throw new Error('draw ranges are not modelled');
+  if (Array.isArray(mesh.material)) {
+    // Every material is made double sided for the cast, so groups matter only if they leave triangles out.
+    const total = g.index ? g.index.count : g.getAttribute('position').count;
+    const covered = g.groups.reduce((n, gr) => n + gr.count, 0);
+    if (covered !== total) throw new Error('material groups that leave triangles out are not modelled');
+  }
+  const base = {
+    id: 0, positions: positionsOf(g), indices: g.index ? (g.index.array as ArrayLike<number>) : null, side: PICK_DOUBLE_SIDE,
+    sphere: g.boundingSphere ? { x: g.boundingSphere.center.x, y: g.boundingSphere.center.y, z: g.boundingSphere.center.z, r: g.boundingSphere.radius } : null,
+    box: g.boundingBox ? { min: { x: g.boundingBox.min.x, y: g.boundingBox.min.y, z: g.boundingBox.min.z }, max: { x: g.boundingBox.max.x, y: g.boundingBox.max.y, z: g.boundingBox.max.z } } : null,
+    landMesh, envCellId,
+  };
+  if ((mesh as THREE.InstancedMesh).isInstancedMesh) {
+    const im = mesh as THREE.InstancedMesh;
+    const local = new THREE.Matrix4();
+    for (let i = 0; i < im.count; i++) {
+      im.getMatrixAt(i, local);
+      out.push({ ...base, id: out.length, world: Array.from(new THREE.Matrix4().multiplyMatrices(im.matrixWorld, local).elements) });
+    }
+  } else {
+    out.push({ ...base, id: out.length, world: Array.from(mesh.matrixWorld.elements) });
+  }
+}
+
+/** The render meshes the old DungeonCollision.setMeshes ('meshes': every mesh under each root) / setDungeonGroup ('group': a cell's `cellGeometry` meshes) collected, as parts. */
+export function partsOfRoots(roots: readonly THREE.Object3D[], mode: 'meshes' | 'group'): BoomMeshPart[] {
+  const out: BoomMeshPart[] = [];
+  if (mode === 'meshes') {
+    for (const obj of roots) {
+      obj.updateMatrixWorld(true);
+      const land = obj.userData.envCellId === undefined;
+      obj.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        addParts(out, child, land, land ? -1 : (obj.userData.envCellId as number) >>> 0);
+      });
+    }
+  } else {
+    roots[0].traverse((child) => {
+      if (!(child instanceof THREE.Mesh && child.userData.cellGeometry)) return;
+      let cell = -1;
+      for (let o: THREE.Object3D | null = child; o; o = o.parent) {
+        if (o.userData.envCellId !== undefined) { cell = (o.userData.envCellId as number) >>> 0; break; }
+      }
+      addParts(out, child, false, cell);
+    });
+  }
+  return out;
+}
+
+/** File plain parts in a collision world's record: the land parts as one building group, each env cell's as a cell group. */
+export function loadCollisionParts(dc: DungeonCollision, parts: readonly BoomMeshPart[]): void {
+  const rec = dc.collisionParts;
+  rec.clear();
+  const land = parts.filter((p) => p.envCellId < 0);
+  rec.setGroup(0, collisionGroupKey(COLLISION_BUILDING, 0), land);
+  const byCell = new Map<number, BoomMeshPart[]>();
+  for (const p of parts) if (p.envCellId >= 0) { let l = byCell.get(p.envCellId); if (!l) byCell.set(p.envCellId, l = []); l.push(p); }
+  for (const [cell, list] of byCell) rec.setGroup(0, collisionGroupKey(COLLISION_CELL, 0, cell & 0xffff), list);
+}
+
+/** What the tests used to hand DungeonCollision.setMeshes / setDungeonGroup: three meshes, read as the parts the camera ray now casts. */
+export function loadCollisionMeshes(dc: DungeonCollision, roots: readonly THREE.Object3D[], mode: 'meshes' | 'group' = 'meshes'): void {
+  loadCollisionParts(dc, partsOfRoots(roots, mode));
 }
 
 // ---------------------------------------------------------------- geometry helpers
@@ -241,7 +322,8 @@ export function buildSyntheticSurface(): BoomWorld {
     g.add(at(planeMesh(THREE.BackSide, 4, 4), x + 1.5, 2, z, Math.PI / 2));
     roots.push(g);
   }
-  dc.setMeshes(roots);
+  const parts = partsOfRoots(roots, 'meshes');
+  loadCollisionParts(dc, parts);
   setApart(dc, [CELL_B]);
   // Cylinders: a land tree, scenery, a building's, height-limited canopies, and cell statics (CELL_B is apart).
   dc.addCylinderObstacle(collisionKey.landblockStatic(0, 100, 'c', 0), 94, 100, 0.6);
@@ -267,7 +349,7 @@ export function buildSyntheticSurface(): BoomWorld {
     { name: 'sIn:cyl', px: 94.2, py: 1.5, pz: 100, bx: 0, by: 0.825, bz: 2.75, max: 2.87, cell: OUTDOOR },
     { name: 'sIn:cylCanopyAbove', px: 96, py: 9, pz: 100, bx: 2.75, by: 0, bz: 0, max: 2.75, cell: OUTDOOR },
   ];
-  return { name: 'synthetic-surface', kind: 'surface', dc, mode: 'meshes', roots, terrain, seenOutside: (id) => id !== 0x101 && id !== CELL_C, cases };
+  return { name: 'synthetic-surface', kind: 'surface', dc, parts, terrain, seenOutside: (id) => id !== 0x101 && id !== CELL_C, cases };
 }
 
 const DUNGEON_AIM: V3[] = [[50, 1.5, 44], [56, 1.5, 50], [44, 1.5, 50], [50, 1.5, 58], [52, 1, 52], [47, 1, 47], [50, 4, 50]];
@@ -293,7 +375,8 @@ export function buildSyntheticDungeon(): BoomWorld {
   // The statics of a cell are not 'cellGeometry' meshes: setDungeonGroup leaves them out.
   a.add(at(boxMesh(THREE.FrontSide, 1, 1, 1), 49, 1, 49));
   group.updateMatrixWorld(true);
-  dc.setDungeonGroup(group);
+  const parts = partsOfRoots([group], 'group');
+  loadCollisionParts(dc, parts);
   setApart(dc, [CELL_B]);
   dc.addCylinderObstacle(collisionKey.cellStatic(CELL_A, 1, 'c', 0), 48, 52, 0.5);
   dc.addCylinderObstacle(collisionKey.cellStatic(CELL_B, 2, 'c', 0), 53, 47, 0.5);
@@ -305,7 +388,7 @@ export function buildSyntheticDungeon(): BoomWorld {
     ...caseGrid('d', { seed: 0xb002, count: 420, centre: [50, 0, 50], spread: 9, ys: [0.4, 1.5, 1.5, 3, 4.6], backs: [0.4, 1.2, 2.75, 2.75, 6, 10], ups: [-1.5, 0.825, 0.825, 2.5], maxes: [null, null, 12, 0.6], aim: DUNGEON_AIM, cells: [CELL_A] }),
     ...edgeCases('de:', [50, 1.5, 50], 56, CELL_A),
   ];
-  return { name: 'synthetic-dungeon', kind: 'dungeon', dc, mode: 'group', roots: [group], terrain: null, seenOutside: () => false, cases };
+  return { name: 'synthetic-dungeon', kind: 'dungeon', dc, parts, terrain: null, seenOutside: () => false, cases };
 }
 
 // ---------------------------------------------------------------- real worlds (dats)
@@ -331,21 +414,15 @@ export async function buildRealHoltburg(portal: string, cell: string): Promise<B
   const env = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
   const prefix = ((BX << 24) | (BY << 16)) >>> 0;
   const info = new LandblockInfo(new DatReader(cellDb.getFileData((prefix | 0xfffe) >>> 0)!));
-  const roots: THREE.Object3D[] = [];
-  // As LandblockObjectStreamer places them (building pass meshes at the DAT frame; cells by createCellMesh).
-  for (const b of info.buildings) {
-    const g = (b.modelId >>> 24) === 2 ? sr.createSetupMesh(b.modelId, undefined, true) : mr.createMesh(b.modelId, undefined, undefined, true);
-    if (!g) continue;
-    const p = b.frame.origin, q = b.frame.orientation;
-    g.position.set(BX * 192 + p.x, p.z, BY * 192 + p.y);
-    g.quaternion.set(-q.x, -q.z, -q.y, q.w);
-    roots.push(g);
-  }
+  // The camera ray's parts from the DATs (EnvCellRenderer.create*CollisionParts), as the streamer files them: building shells, then every interior cell with its statics.
+  const parts: BoomMeshPart[] = [];
+  for (const b of info.buildings) parts.push(...env.createBuildingCollisionParts(b.modelId, BX * 192, BY * 192, b.frame.origin, b.frame.orientation));
   for (let i = 0x100; i < 0x100 + info.numCells; i++) {
-    const m = env.createCellMesh((prefix | i) >>> 0);
-    if (m) roots.push(m);
+    const c = env.createCellCollisionParts((prefix | i) >>> 0, true);
+    if (c?.geometry) parts.push(c.geometry);
+    if (c) parts.push(...c.statics);
   }
-  dc.setMeshes(roots);
+  loadCollisionParts(dc, parts);
   const rng = mulberry32(0xa9b4);
   const cases: BoomCase[] = [];
   const BOOMS: Array<[number, number]> = [[2.75, 0.825], [5, 2.5], [1.2, 0.4], [8, -1]];
@@ -378,7 +455,7 @@ export async function buildRealHoltburg(portal: string, cell: string): Promise<B
     }
   }
   const seenOutside = (id: number): boolean => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0;
-  return { name: 'holtburg-a9b4', kind: 'surface', dc, mode: 'meshes', roots, terrain, seenOutside, cases };
+  return { name: 'holtburg-a9b4', kind: 'surface', dc, parts, terrain, seenOutside, cases };
 }
 
 /** The Facility Hub dungeon (8A02): its cells' collision and render meshes as the camera's dungeon path sees them. */
@@ -414,10 +491,9 @@ export async function buildRealDungeon(portal: string, cell: string): Promise<Bo
     loadGfxObj: (id) => mr.loadGfxObj(id),
     loadLandblockInfo: info,
   });
-  const group = new THREE.Group();
-  for (const id of cellIds) { const g = env.createCellMesh(id); if (g) group.add(g); }
-  group.updateMatrixWorld(true);
-  dc.setDungeonGroup(group);
+  const parts: BoomMeshPart[] = [];
+  for (const id of cellIds) { const g = env.createCellCollisionParts(id, false)?.geometry; if (g) parts.push(g); }
+  loadCollisionParts(dc, parts);
   const rng = mulberry32(0x8a02);
   const BOOMS: Array<[number, number]> = [[2.75, 0.825], [5, 2.5], [1.2, 0.4], [8, -1]];
   const cases: BoomCase[] = [];
@@ -432,7 +508,7 @@ export async function buildRealDungeon(portal: string, cell: string): Promise<Bo
       cases.push({ name: `hub:${(id & 0xffff).toString(16)}.${k}`, px: ax, py: az, pz: ay, bx: bm.x, by: bm.y, bz: bm.z, max: Math.hypot(bm.x, bm.y, bm.z), cell: id });
     }
   }
-  return { name: 'facility-hub', kind: 'dungeon', dc, mode: 'group', roots: [group], terrain: null, seenOutside: () => false, cases };
+  return { name: 'facility-hub', kind: 'dungeon', dc, parts, terrain: null, seenOutside: () => false, cases };
 }
 
 // ---------------------------------------------------------------- the old answers
@@ -477,4 +553,54 @@ export function oldGolden(w: BoomWorld): BoomSceneGolden {
     if (parts.s < parts.d) sphereClips++;
   }
   return { cases: w.cases.length, rayHits, sphereClips, answers };
+}
+
+// ---------------------------------------------------------------- the render-mesh fallbacks (no BSP cells loaded)
+
+/**
+ * A world of render meshes alone, the one DungeonCollision.getAdjustedMovement and getFloorHeight answer from when no BSP cell, cylinder or
+ * sphere is loaded: walls at several headings (one back-facing, one a ramp-like slab), a box, a floor, a ceiling over it and a tilted floor.
+ */
+export function fallbackRoots(): THREE.Object3D[] {
+  const roots: THREE.Object3D[] = [];
+  roots.push(at(planeMesh(THREE.DoubleSide, 10, 3), 100, 43.5, 100));
+  roots.push(at(planeMesh(THREE.FrontSide, 8, 3), 112, 43.5, 100, Math.PI / 2));
+  roots.push(at(planeMesh(THREE.BackSide, 8, 3), 100, 43.5, 112, Math.PI));
+  roots.push(at(planeMesh(THREE.DoubleSide, 8, 3), 90, 43.5, 100, 0.6));
+  roots.push(at(boxMesh(THREE.FrontSide, 2, 2, 2), 104, 43, 106, 0.3));
+  const floor = planeMesh(THREE.DoubleSide, 40, 40);
+  floor.geometry.rotateX(-Math.PI / 2);
+  roots.push(at(floor, 100, 42, 100));
+  const ceiling = planeMesh(THREE.DoubleSide, 20, 20);
+  ceiling.geometry.rotateX(-Math.PI / 2);
+  roots.push(at(ceiling, 100, 45, 100));
+  const ramp = planeMesh(THREE.DoubleSide, 6, 6);
+  ramp.geometry.rotateX(-Math.PI / 2);
+  roots.push(at(ramp, 108, 43.5, 92, 0.2, undefined, 0.35));
+  for (const r of roots) r.updateMatrixWorld(true);
+  return roots;
+}
+
+export interface FallbackQuery { name: string; x: number; y: number; z: number; dx: number; dz: number }
+
+/** The movement and floor queries the fallbacks are pinned on (deterministic: a seeded draw around the fixture). */
+export function fallbackQueries(): FallbackQuery[] {
+  const rng = mulberry32(0xfa11);
+  const out: FallbackQuery[] = [];
+  for (let i = 0; i < 400; i++) {
+    const a = rng() * Math.PI * 2, len = 0.3 + rng() * 3;
+    out.push({
+      name: `f${i}`, x: 93 + rng() * 21, y: 43 + rng() * 1.5 + (i % 7 === 0 ? 0.3 : 0), z: 95 + rng() * 19,
+      dx: Math.sin(a) * len, dz: Math.cos(a) * len,
+    });
+  }
+  return out;
+}
+
+/** The fallbacks' answers as exact text: the adjusted movement and the floor height from the pose and from 3 m above it. */
+export function fallbackAnswer(dc: DungeonCollision, q: FallbackQuery): string {
+  const [mx, mz] = dc.getAdjustedMovement(new THREE.Vector3(q.x, q.y, q.z), q.dx, q.dz);
+  const f0 = dc.getFloorHeight(q.x, q.z, q.y);
+  const f1 = dc.getFloorHeight(q.x, q.z, q.y + 3);
+  return `m:${canon(mx)},${canon(mz)} f:${canon(f0)} g:${canon(f1)}`;
 }
