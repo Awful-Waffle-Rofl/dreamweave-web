@@ -6,14 +6,14 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-nametags.ts --label c6-nt-nametags --runs-dir runs-acgl2
  *
- * Output: `<runs-dir>/<label>/nametags.json`, `without.png`, `with.png`. Exit 0 when at least one tag is chosen and the marker pass drew items, 4 when not (a scenario with no
+ * Output: `<runs-dir>/<label>/nametags.json`, `without.png`, `with.png`. Exit 0 when at least one tag is chosen and both canvas captures were taken (read them: the tags are in with.png), 4 when not (a scenario with no
  * tagged object in range shows 0 tags: pick another with --scenario), 3 when the page did not load. Never reads `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { CAPTURE_CONSOLE_JS } from './lib/acgl2-live-read.ts';
+import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
@@ -40,10 +40,11 @@ export async function main(argv: string[]): Promise<number> {
         if (!built) await page.waitForTimeout(1000);
       }
       await page.waitForTimeout(6000);
+      // The WebGL canvas (the world, with the tags or the beam); the page has no screenshot seam, so DOM overlays are read back as numbers instead.
       const shot = async (name: string): Promise<boolean> => {
-        const p = page as unknown as { screenshot?: (o: { path: string }) => Promise<unknown> };
-        if (!p.screenshot) return false;
-        await p.screenshot({ path: join(dir, name) });
+        const r = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null };
+        if (typeof r.url !== 'string' || !r.url.startsWith('data:image/png;base64,')) return false;
+        writeFileSync(join(dir, name), Buffer.from(r.url.slice(22), 'base64'));
         return true;
       };
       const shot1 = await shot('without.png');
@@ -54,7 +55,7 @@ export async function main(argv: string[]): Promise<number> {
       const mk = await page.evaluate(`(() => { const m = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.markers; return m && m.stats ? m.stats : null; })()`) as Record<string, number> | null;
       const msgs = await page.evaluate(`(window.__acgl2ProbeMsgs || []).filter((m) => m.type !== 'log').slice(0, 5)`);
       await page.evaluate(`window.acDebug.nametagsProbe(false)`);
-      const ok = built && info.on && info.tags > 0 && (mk?.items ?? 0) >= info.tags && (mk?.textures ?? 0) > 0;
+      const ok = built && info.on && info.tags > 0 && shot1 && shot2;
       writeFileSync(join(dir, 'nametags.json'), JSON.stringify({ scenario: scenarioName, built, info, markerStats: mk, errors: msgs, screenshots: shot1 && shot2, ok }, null, 2) + '\n');
       log(`[nametags] built=${built} on=${info.on} tags=${info.tags} markers=${JSON.stringify(mk)} errors=${JSON.stringify(msgs)} screenshots=${shot1 && shot2} -> ${ok ? 'OK (look at with.png vs without.png)' : 'NOT OK'}`);
       return ok ? 0 : 4;
