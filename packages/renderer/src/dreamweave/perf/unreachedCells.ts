@@ -16,8 +16,8 @@
  * cell or the view matrix changed since the last frame, into one reused Set. A cell whose data is not loaded is not retried every frame (RETRY_FRAMES).
  * The first visit of a camera cell parses its whole PVS on the frame thread: `buildMs` / `maxBuildMs` / `portalVerts` count it (acDebug.setUnreachedObjects).
  */
-import * as THREE from 'three';
-import { floodIndoorView, cellPortalGraph, type CellPortalData, type ClipRect, type PortalGraph } from '../../scene/IndoorView.js';
+import { cellPortalGraph, type CellPortalData, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
+import { floodIndoorClips, type CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { pagePerfSwitch } from './perfSwitch.js';
 
 /** DreamWeave default: on (measured at the Drift hub wall pose, perf/indoor-unreached-hide). `?unreachedobjects=0` turns it off on every build. */
@@ -31,9 +31,9 @@ export function unreachedObjectsOverride(): boolean | null { return override; }
 export function unreachedObjectsOn(): boolean { return override ?? unreachedPage(); }
 
 /**
- * Graphs kept per camera cell (a dungeon walk touches a few dozen cells); the oldest is dropped first. A graph holds one THREE.Vector3 per portal vertex of every PVS cell, so it is
+ * Graphs kept per camera cell (a dungeon walk touches a few dozen cells); the oldest is dropped first. A graph holds one plain vertex object per portal vertex of every PVS cell, so it is
  * tens of KB to a few hundred KB, not a few KB: measured live (acDebug.setUnreachedObjects) a first visit to the Drift hub builds a graph of 183 PVS cells and 1760 portal vertices
- * in 0.8 ms, a first visit to a small dungeon one of 44 cells and 712 vertices in 1.0 ms (at an estimated 50-60 B per Vector3 that is about 100 KB and 40 KB).
+ * in 0.8 ms, a first visit to a small dungeon one of 44 cells and 712 vertices in 1.0 ms (at an estimated 50-60 B per vertex object that is about 100 KB and 40 KB).
  */
 export const GRAPH_CACHE_MAX = 64;
 /** Frames a camera cell whose graph could not be built (a PVS cell's data is not loaded) waits before the next attempt. */
@@ -59,18 +59,17 @@ export interface DungeonCameraDeps {
  * whole frame to the old rule and waking every suppressed root (the surface path holds its viewer cell the same way). Leaving the dungeon or changing
  * landblock forgets it.
  */
-export function createDungeonCameraCell(d: DungeonCameraDeps): ((camera: THREE.Camera) => number) & { reset: () => void } {
-  const pos = new THREE.Vector3();
+export function createDungeonCameraCell(d: DungeonCameraDeps): ((camera: CellCamera) => number) & { reset: () => void } {
   let last = 0, lastLb = -1, misses = 0;
-  const cell = (camera: THREE.Camera): number => {
+  const cell = (camera: CellCamera): number => {
     if (!d.inDungeon()) { last = 0; lastLb = -1; misses = 0; return 0; }
     const lb = d.landblockId();
     // `landblockId` is the page's live cell id (it changes on every player cell change), so only its landblock half (high 16 bits) decides when the hold is forgotten;
     // the full id still goes to findCell as the preferred-cell hint. A teleport inside the landblock is not seen by that test: the page calls `reset()` there.
     const block = lb >>> 16;
     if (block !== lastLb) { last = 0; lastLb = block; misses = 0; }
-    camera.getWorldPosition(pos);
-    const found = d.findCell(pos.x, pos.z, pos.y, lb) >>> 0;
+    // The eye in three world coordinates is `cameraPos`; findCell takes (AC x, three z, three y).
+    const found = d.findCell(camera.cameraPos[0], camera.cameraPos[2], camera.cameraPos[1], lb) >>> 0;
     if (found !== 0) { last = found; misses = 0; return found; }
     if (last !== 0 && ++misses <= HOLD_CAMERA_CELL_FRAMES) return last;
     return 0;
@@ -82,7 +81,7 @@ export function createDungeonCameraCell(d: DungeonCameraDeps): ((camera: THREE.C
 
 export interface UnreachedDeps {
   /** The env cell (full id) the camera stands in, or 0 when it is in none (or not in a dungeon). */
-  cameraCell: (camera: THREE.Camera) => number;
+  cameraCell: (camera: CellCamera) => number;
   /** The viewer cell's PVS: the low 16 bits of every other cell it can see; null when the cell is not loaded. */
   visibleCells: (cellId: number) => readonly number[] | null;
   /** A cell's collision / portal data (EnvCellRenderer.getCellCollisionData); null while it is not loaded. */
@@ -100,8 +99,10 @@ export class UnreachedFlood {
   private readonly retryAt = new Map<number, number>();
   private frame = 0;
   private lastPrefix = -1;
-  private readonly proj = new THREE.Matrix4();
   private readonly lastView = new Float64Array(16);
+  private readonly lastProj = new Float32Array(16);
+  /** The flood's input record (the viewer's cell and the graph), reused: `floodIndoorClips` reads these two fields. */
+  private readonly floodRec: { viewerCell: number; portalGraph: PortalGraph | null } = { viewerCell: 0, portalGraph: null };
   private lastCell = -1;
   private lastValid = false;
   /** Flood runs and graph builds since construction (tests, diagnostics). */
@@ -113,10 +114,12 @@ export class UnreachedFlood {
   lastPvsCells = 0;
   portalVerts = 0;
 
+  private readonly addReached = (_r: ClipRect, c: number): void => { this.reached.add(c); };
+
   constructor(private readonly deps: UnreachedDeps) {}
 
   /** The cells (low 16 bits) the flood from the camera's cell reaches, or null (see the file header). */
-  reachedCells(camera: THREE.Camera): ReadonlySet<number> | null {
+  reachedCells(camera: CellCamera): ReadonlySet<number> | null {
     if (!(this.deps.enabled ?? unreachedObjectsOn)()) return null;
     this.frame++;
     const cell = this.deps.cameraCell(camera) >>> 0;
@@ -130,17 +133,17 @@ export class UnreachedFlood {
     if (prefix !== this.lastPrefix) { if (this.lastPrefix !== -1) this.reset(); this.lastPrefix = prefix; }
     const graph = this.graphFor(cell);
     if (!graph) return null;
-    camera.updateMatrixWorld();
-    this.proj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    const e = this.proj.elements;
+    const view = camera.view, proj = camera.proj;
     let same = this.lastValid && cell === this.lastCell;
-    for (let i = 0; same && i < 16; i++) if (this.lastView[i] !== e[i]) same = false;
+    for (let i = 0; same && i < 16; i++) if (this.lastView[i] !== view[i] || this.lastProj[i] !== proj[i]) same = false;
     if (same) return this.reached;
-    floodIndoorView(cell & 0xffff, graph, camera, this.rects);
+    this.floodRec.viewerCell = cell & 0xffff;
+    this.floodRec.portalGraph = graph;
+    if (!floodIndoorClips(this.floodRec, camera, this.rects)) return null;
     this.floods++;
     this.reached.clear();
-    for (const c of this.rects.keys()) this.reached.add(c);
-    for (let i = 0; i < 16; i++) this.lastView[i] = e[i];
+    this.rects.forEach(this.addReached);
+    for (let i = 0; i < 16; i++) { this.lastView[i] = view[i]; this.lastProj[i] = proj[i]; }
     this.lastCell = cell;
     this.lastValid = true;
     return this.reached;

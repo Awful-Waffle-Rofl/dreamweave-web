@@ -248,3 +248,53 @@ export function backdropVisible(rec: Pick<IndoorViewRecord, 'outsidePortals' | '
   if (!rec.outsidePortals) return true;
   return outsideViewVisible(rec.outsidePortals, cam) || !nearPlaneInsideCell(cam, rec.cellAt);
 }
+
+// ---- the dungeon's drawn set (C2-dg) --------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The dungeon view as the cell feed reads it. `cells` is one slot per STREAMED cell (full id): `visible` is the player's-PVS answer (DungeonRenderer.applyPortalVisibility),
+ * the fallback the feed draws by when the flood rule has no answer. `drawn` is the flood rule's answer for the frame: the env cells (low 16 bits) the camera's portal flood reaches,
+ * the player's own cell, and every streamed cell whose statics reach into one of those (retail draws an object in every cell it overlaps); `valid` is false while the rule has no answer.
+ * WRITERS: DungeonRenderer (slots come and go with the streamed cell meshes, `visible` per frame), `computeDrawn` (called by DungeonCellFlood, once per frame on first ask).
+ * READERS: the feed's dungeon source (`cells`, `drawn`), the server objects' cell test (`DungeonRenderer.isCellDrawn`), the debug probes.
+ */
+export class DungeonViewRecord {
+  readonly cells = new Map<number, SurfaceCellSlot>();
+  /** The drawn env cells (low 16 bits), rebuilt in place by `computeDrawn`; read it only while `valid`. */
+  readonly drawn = new Set<number>();
+  valid = false;
+  // Per-compute scratch read by the visitor (a member, so the pass allocates nothing).
+  private curReached: ReadonlySet<number> | null = null;
+  private curKeep = 0;
+  private curSpill: ((cellId: number) => readonly number[] | null) | null = null;
+
+  /** Forget the frame's answer (the next frame computes again). */
+  invalidate(): void { this.valid = false; }
+
+  /** Whether a static of cell `id` (full id) reaches into a cell in `reached` or into `keep` (the player's cell, low 16 bits; 0 = none). */
+  static reachesBySpill(spill: (cellId: number) => readonly number[] | null, id: number, reached: ReadonlySet<number>, keep: number): boolean {
+    const sp = spill(id);
+    if (!sp) return false;
+    for (let i = 0; i < sp.length; i++) if (reached.has(sp[i]) || sp[i] === keep) return true;
+    return false;
+  }
+
+  private readonly addReached = (idx: number): void => { this.drawn.add(idx); };
+  private readonly addSpilled = (_s: SurfaceCellSlot, id: number): void => {
+    const idx = id & 0xffff;
+    if (!this.drawn.has(idx) && DungeonViewRecord.reachesBySpill(this.curSpill!, id, this.curReached!, this.curKeep)) this.drawn.add(idx);
+  };
+
+  /** Sets `drawn` to `reached` plus the player's cell plus the streamed cells whose statics spill into those; `valid` becomes true. */
+  computeDrawn(reached: ReadonlySet<number>, playerCell: number, spill: (cellId: number) => readonly number[] | null): void {
+    this.drawn.clear();
+    reached.forEach(this.addReached);
+    this.curKeep = playerCell & 0xffff;
+    if (this.curKeep !== 0) this.drawn.add(this.curKeep);
+    this.curReached = reached;
+    this.curSpill = spill;
+    this.cells.forEach(this.addSpilled);
+    this.curReached = null; this.curSpill = null;
+    this.valid = true;
+  }
+}

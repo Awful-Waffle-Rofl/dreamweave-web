@@ -25,6 +25,12 @@ import {
   UnreachedEmitters, emitterCellHidden, setUnreachedEmittersOverride, unreachedEmittersOn,
 } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
+import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
+
+/** The camera arrays of a three camera (the conversion the page uses); one shared instance, overwritten by each call. */
+const camArrays = new CellCameraArrays();
+const arr = (c: THREE.Camera): CellCamera => camArrays.write(c);
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
@@ -156,7 +162,7 @@ function gateFor(w: { effects: SpellEffects }, o: GateOpts = {}): UnreachedEmitt
   const f = o.flood === undefined ? flood() : o.flood;
   return new UnreachedEmitters({
     emitters: () => w.effects,
-    floodCells: (cam) => (f ? f.reachedCells(cam) : null),
+    floodCells: (cam) => (f ? f.reachedCells(arr(cam)) : null),
     cellDrawn: o.cellDrawn ?? (() => undefined),
     playerCell: () => o.playerCell ?? 0,
     setVisibleQuiet,
@@ -447,7 +453,7 @@ describe.skipIf(!datPresent)('Drift hub 0x0007 cell 0x0133, real cell data: emit
       const rad = (h * 45 * Math.PI) / 180;
       cam.lookAt(eye.x + Math.sin(rad) * 50, eye.y, eye.z + Math.cos(rad) * 50);
       cam.updateMatrixWorld(true);
-      const reached = f.reachedCells(cam);
+      const reached = f.reachedCells(arr(cam));
       expect(reached, 'the flood must answer inside the hub').not.toBeNull();
       expect(reached!.has(HUB_CELL)).toBe(true);
       setUnreachedEmittersOverride(false);

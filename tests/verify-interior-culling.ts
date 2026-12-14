@@ -127,11 +127,10 @@ describe('cell-drawn queries', () => {
     expect(surfaceCellDrawn(registry, 0x01020100)).toBeUndefined();
   });
 
-  it('DungeonRenderer.isCellDrawn reads the streamed cell mesh; objectCellDrawn ORs the renderers', () => {
+  it('DungeonRenderer.isCellDrawn reads the streamed cell slot; objectCellDrawn ORs the renderers', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const dr = new DungeonRenderer({} as any, {} as any);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const meshes = (dr as any).loadedCellMeshes as Map<number, { visible: boolean }>;
+    const meshes = dr.record.cells;   // C2-dg: the streamed-cell slots hold the player's-PVS answer
     meshes.set(0x01030100, { visible: true });
     meshes.set(0x01030101, { visible: false });
     expect(dr.isCellDrawn(0x01030100)).toBe(true);

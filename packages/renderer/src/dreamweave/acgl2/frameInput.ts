@@ -43,6 +43,30 @@ const SUN_DIR = new THREE.Vector3();
 const RAW = { r: 0, g: 0, b: 0 };
 
 /**
+ * The camera arrays of acgl2's contract (see FrameInputBuilder), written in place from a three camera: `view` = the camera's inverse world matrix with row 0 negated (the AC mirror), `proj` = its
+ * projection with row 0 negated back, `pos` = the eye. Shared by the builder and by `CellCameraArrays`, so every reader of a frame's camera sees the same numbers.
+ */
+export function writeCameraArrays(camera: THREE.Camera, view: Float64Array, proj: Float32Array, pos: Float64Array): void {
+  if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
+  M.copy(camera.matrixWorld).invert();
+  M.toArray(view as unknown as number[]);
+  proj.set(camera.projectionMatrix.elements);
+  // Move the mirror from proj to view (column-major: row 0 is elements 0, 4, 8, 12).
+  for (let c = 0; c < 4; c++) { view[c * 4] = -view[c * 4]; proj[c * 4] = -proj[c * 4]; }
+  const e = camera.matrixWorld.elements;
+  pos[0] = e[12]; pos[1] = e[13]; pos[2] = e[14];
+}
+
+/** The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. One instance, reused; valid until the next `write`. */
+export class CellCameraArrays {
+  private readonly view = new Float64Array(16);
+  private readonly proj = new Float32Array(16);
+  private readonly pos = new Float64Array(3);
+  private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.pos };
+  write(camera: THREE.Camera): CellCamera { writeCameraArrays(camera, this.view, this.proj, this.pos); return this.cam; }
+}
+
+/**
  * The FrameInput for the world camera. Reused buffers: the object is valid until the next call, which is how acgl2 reads it
  * (beginFrame copies what it keeps). Every colour is RETAIL's raw gamma-space value, as acgl2's Frame block wants:
  *   - sun colour = the sun light's colour * intensity (SkyboxRenderer stores dir_color there verbatim and the level as intensity);
@@ -91,18 +115,7 @@ export class FrameInputBuilder {
    */
   cameraArrays(): CellCamera { this.writeCamera(); return this.cam; }
 
-  private writeCamera(): void {
-    const camera = this.src.camera;
-    if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
-    M.copy(camera.matrixWorld).invert();
-    M.toArray(this.view as unknown as number[]);
-    this.proj.set(camera.projectionMatrix.elements);
-    // Move the mirror from proj to view (column-major: row 0 is elements 0, 4, 8, 12).
-    const v = this.view, p = this.proj;
-    for (let c = 0; c < 4; c++) { v[c * 4] = -v[c * 4]; p[c * 4] = -p[c * 4]; }
-    const e = camera.matrixWorld.elements;
-    this.cameraPos[0] = e[12]; this.cameraPos[1] = e[13]; this.cameraPos[2] = e[14];
-  }
+  private writeCamera(): void { writeCameraArrays(this.src.camera, this.view, this.proj, this.cameraPos); }
 
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
