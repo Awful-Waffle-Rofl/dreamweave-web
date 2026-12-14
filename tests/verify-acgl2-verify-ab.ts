@@ -537,6 +537,11 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     await runPixels(wrap(pixelRig(() => false).open), PIXELS);
     expect(seen).toEqual([]); // no probe asked, none applied
   });
+  it('every sky probe script of both renderer families parses as an expression', async () => {
+    const { SKY_PROBES } = await import('../tools/lib/acgl2-verify-run.ts');
+    for (const [name, fam] of Object.entries(SKY_PROBES)) for (const [f, js] of Object.entries(fam)) expect(() => new Function(`return ${js}`), `${name}/${f}`).not.toThrow();
+    expect(Object.keys(SKY_PROBES)).toContain('veildump');
+  });
   it('--views 1: the positive control is the fixed 0.2 rad nudge, not a whole sweep back onto view 0', async () => {
     const rig = pixelRig(() => false);
     const res = await runPixels(rig.open, { ...PIXELS, views: 1 });

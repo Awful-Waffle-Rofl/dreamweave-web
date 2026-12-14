@@ -119,6 +119,11 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
     three: `(() => { const r = window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.scene.getObjectByName('dw_veil'); if (!r) return false; Object.defineProperty(r, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
     acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const v = i && i.sky && i.sky.veil; if (!v) return false; Object.defineProperty(v, 'active', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
   },
+  /** A dump, not a hide: answers a JSON string (the Veil's rot, opacity, state and the per-face mean colours of its cube), which runPixels logs. */
+  veildump: {
+    three: `(() => { const r = window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.scene.getObjectByName('dw_veil'); if (!r) return 'none'; const sp = r.children[0], u = sp.material.uniforms, imgs = u.uVeilCube.value.images, faces = []; for (let f = 0; f < 6; f++) { const d = imgs[f].image.data; let a = 0, b = 0, c = 0, n = d.length / 4; for (let i = 0; i < d.length; i += 4) { a += d[i]; b += d[i + 1]; c += d[i + 2]; } faces.push([a / n, b / n, c / n].map((x) => Math.round(x * 10) / 10)); } return JSON.stringify({ rot: Array.from(u.uVeilRot.value.elements).map((x) => Math.round(x * 1e4) / 1e4), opacity: u.uVeilOpacity.value, visible: r.visible, stars: r.children[1].geometry.attributes.position.count, faces }); })()`,
+    acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const v = i && i.sky && i.sky.veil; if (!v || !v.faces) return 'none'; const faces = []; for (let f = 0; f < 6; f++) { const d = v.faces[f]; let a = 0, b = 0, c = 0, n = d.length / 4; for (let k = 0; k < d.length; k += 4) { a += d[k]; b += d[k + 1]; c += d[k + 2]; } faces.push([a / n, b / n, c / n].map((x) => Math.round(x * 10) / 10)); } return JSON.stringify({ rot: Array.from(v.rot).map((x) => Math.round(x * 1e4) / 1e4), opacity: v.opacity, active: v.active, stars: v.starCount, faces }); })()`,
+  },
   objects: {
     three: `(() => { const g = window.__ac && window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (!g) return false; Object.defineProperty(g, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
     acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const s = i && i.sky; if (!s) return false; for (const k of ['veil', 'cloud', 'detail']) { if (s[k]) Object.defineProperty(s[k], 'active', { get() { return false; }, set() {}, configurable: true }); } return true; })()`,
@@ -222,8 +227,9 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
         if (probe) {
           const spec = SKY_PROBES[probe];
           if (!spec) throw new Error(`unknown sky probe ${probe} (${Object.keys(SKY_PROBES).join(', ')})`);
-          const hid = await page.evaluate(spec[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']) === true;
-          log(`[verify] ${build}: sky probe ${probe} ${hid ? 'applied' : 'found nothing to hide'}`);
+          const got = await page.evaluate(spec[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']);
+          if (typeof got === 'string') log(`[verify] ${build}: sky probe ${probe} reports ${got}`);
+          else log(`[verify] ${build}: sky probe ${probe} ${got === true ? 'applied' : 'found nothing to hide'}`);
         }
         if (o.settleMs) await page.waitForTimeout(o.settleMs);
         if (o.preloadMs) for (let v = 0; v < o.views; v++) { await page.evaluate(`window.acDebug.setPlayerYaw(${step * v})`); await page.waitForTimeout(o.preloadMs); }
@@ -234,6 +240,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           const capture = await captureFrame(page, o.warm, { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           shots[build].push({ scene, view: v, yawRad: yaw, capture });
           log(`[verify] pixels ${build} ${scene} view ${v}: ${capture.w}x${capture.h}${capture.same ? '' : ' (two renders differ)'}`);
+          if (probe === 'veildump') log(`[verify] ${build} ${scene} view ${v}: veildump ${String(await page.evaluate(SKY_PROBES.veildump[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']))}`);
         }
         if (build === PARENT && scene === o.scenes[0] && o.views > 0) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${CONTROL_NUDGE_RAD})`);
