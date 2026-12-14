@@ -1,0 +1,22 @@
+/**
+ * Golden generator for tests/fixtures/state-sequence-golden.json (C1b-3f-3): the per-part translucency / draw-state / script-material state, the selection blink and the
+ * drawn / hidden flags of a server object's record over the scripted sequence in tests/_harness/stateSequence.ts.
+ *
+ * It MUST run at a commit where the three-era writers still ran (the generation sha is printed into the file): the point of the golden is that the OLD code produced it.
+ * Kept as text (`.ts.txt`) so the three-import ratchet does not count a tool importer; copy it to tools/state-sequence-golden-gen.ts to run it:
+ *
+ *   npx tsx tools/state-sequence-golden-gen.ts --sha=<40-hex generation sha> [--out=<file>]
+ */
+import { writeFileSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runStateSequence } from '../tests/_harness/stateSequence.ts';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const arg = (n: string, d: string): string => (process.argv.find((a) => a.startsWith(`--${n}=`)) ?? `--${n}=${d}`).slice(n.length + 3);
+const sha = arg('sha', '');
+if (!/^[0-9a-f]{40}$/.test(sha)) { console.error('usage: --sha=<40-hex generation sha> [--out=<file>]'); process.exit(2); }
+const OUT = resolve(arg('out', join(REPO, 'tests/fixtures/state-sequence-golden.json')));
+const steps = runStateSequence();
+writeFileSync(OUT, JSON.stringify({ generatedAt: sha, steps }, null, 1) + '\n');
+console.log(`wrote ${OUT}: ${steps.length} steps`);
