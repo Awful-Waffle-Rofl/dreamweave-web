@@ -23856,7 +23856,9 @@ async function main() {
     get animController() { return animController; },
     /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
     get combatOverlay() { return combatOverlay; },
-    serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
+    /** A getter, not a captured value: the object census (tools/lib/acgl2-object-census-lib.ts) must walk the manager the host holds now, never the one that existed when this global was built. */
+    get serverObjectManager() { return serverObjectManager; },
+    selectionLighting, movementSync, layoutRenderer, skybox,
     /** C4-fg: the sky fog record (colour, range, on) the frame reads; live probes read the fog here. */
     skyFog,
     get playerModel() { return playerModel; },

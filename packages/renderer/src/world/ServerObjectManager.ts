@@ -1682,6 +1682,12 @@ export class ServerObjectManager {
     obj.mesh!.scale.setScalar(scale);
   }
 
+  /**
+   * A failed appearance rebuild leaves the object without a mesh but keeps its record (a streamed rebuild builds the parts again for the record it holds). The object feed gates on
+   * the record, so the record says "not drawn" until a rebuilt mesh files it again (`buildObjectMesh` sets `drawn`, `applyVisibility` the rest): a Hidden record is drawn frozen, so `hidden` goes too.
+   */
+  private markMeshless(rec: ObjectRecord): void { rec.drawn = false; rec.hidden = false; }
+
   /** A rebuilt mesh starts at the origin: put its three root where the record already says the object is. */
   private mirrorRoot(obj: ServerObject): void {
     const r = obj.record;
@@ -2323,11 +2329,12 @@ export class ServerObjectManager {
         } else if (obj.record !== undefined) {
           dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
           // (the copies' emitters are stopped by the born/epoch sweep in PhysicsScriptPlayer.update: the stop cannot run before this drop, the orphan loop below comes after)
+          this.markMeshless(obj.record);
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
         // The drop runs before the orphan loop's release callback, so the copies' emitters are stopped by the epoch sweep in PhysicsScriptPlayer.update here.
-        if (obj.record !== undefined) dropHeldRecordsOf(obj.record);
+        if (obj.record !== undefined) { dropHeldRecordsOf(obj.record); this.markMeshless(obj.record); }
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).

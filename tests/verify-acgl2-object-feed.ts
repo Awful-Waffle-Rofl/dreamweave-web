@@ -208,7 +208,7 @@ interface Rig {
   parts(): THREE.Object3D[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -217,7 +217,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(), dresser: new FakeDresser(),
     feed: null as unknown as Acgl2ObjectFeed,
     run(n = 1, knobs = KNOBS()) { for (let i = 0; i < n; i++) r.feed.update(++frameNo, knobs); },
-    parts() { return drawnParts<THREE.Object3D>(r.feed, world.values(), [], opts.player?.()?.obj ?? null); },
+    parts() { const p = opts.player?.(); return drawnParts<THREE.Object3D>(r.feed, world.values(), [], p ? { guid: p.guid, mesh: opts.playerModel?.() ?? null } : null); },
   };
   let frameNo = 0;
   const sources: ObjectFeedSources = {
@@ -1207,7 +1207,7 @@ describe('what stays on three on purpose', () => {
     expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
     expect(r.layer.creates).toBe(2);
   });
-  it('a changed appearance, placement or root rebuilds the acgl2 object once (remove, then create)', () => {
+  it('a changed appearance, placement or record rebuilds the acgl2 object once (remove, then create)', () => {
     const a = plain(0x80000060, 0x02000001, ItemType.Creature);
     const r = rig([a]);
     r.run(2);
@@ -1224,6 +1224,7 @@ describe('what stays on three on purpose', () => {
     expect(r.layer.live.get(r.feed.handleOf(a.guid))!.placement).toBe(7);
     const rebuilt = rootOf('rebuilt', 1, 2, 3);
     (a as { mesh: THREE.Group }).mesh = rebuilt;
+    (a as { record: ObjectRecord }).record = recordFromRoot(rebuilt); // the host's rebuilt object: a new record
     r.run(2);
     expect(r.layer.removes.length).toBe(3);
     expect(new Set(r.parts())).toEqual(new Set(rebuilt.children));
@@ -1382,7 +1383,7 @@ describe('acgl2 install with the object feed', () => {
   it('a feed that throws on one object keeps the rest drawing; a throw outside the per-object guard (the source itself) releases everything', async () => {
     const r = installRig();
     expect(await r.enable()).toBe(true);
-    (r.world as Map<number, FeedObject>).set(0x80000009, new Proxy(r.a, { get(t, k) { if (k === 'mesh') throw new Error('feed fault'); return (t as never)[k]; } }) as unknown as FeedObject);
+    (r.world as Map<number, FeedObject>).set(0x80000009, new Proxy(r.a, { get(t, k) { if (k === 'record') throw new Error('feed fault'); return (t as never)[k]; } }) as unknown as FeedObject);
     r.frame();
     expect(r.errors).toEqual(['object: feed fault']);
     expect(r.install.info().objects).toMatchObject({ drawn: 2 });
@@ -1659,7 +1660,7 @@ describe('the local player (A4.7b)', () => {
       guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
     });
-    const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress });
+    const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress, playerModel: () => w.model });
     return { r, w, src };
   }
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
@@ -1696,6 +1697,18 @@ describe('the local player (A4.7b)', () => {
     expect(r.errors).toEqual([]);
   });
 
+  it('stamps its own record with the frame it was posed in (the census reads it), and a logout frees the layer object', () => {
+    const { r, w } = selfRig();
+    expect(w.record.drawnFrame).toBe(-1);
+    r.run(2);
+    expect(w.record.drawnFrame).toBeGreaterThan(0);
+    expect(r.feed.drewRecord(w.record)).toBe(true);
+    w.model = null; r.run(1); // logout: the source answers null
+    expect(r.feed.drewRecord(w.record)).toBe(false);
+    expect(w.record.drawnFrame).toBe(-1); // the record outlives the session: a stale stamp must not win the census' newest-frame test after a relog
+    expect(r.feed.handleOf(GUID)).toBe(-1);
+  });
+
   it('is removed when the source answers null (logout, no guid, no appearance), and made again for the next character', () => {
     const { r, w } = selfRig();
     r.run(3);
@@ -1719,7 +1732,7 @@ describe('the local player (A4.7b)', () => {
     }
   });
 
-  it('is rebuilt when its appearance changes (a new part-change array, a new model after a re-sent CreateObject, a new Setup), and not when nothing did', () => {
+  it('is rebuilt when its appearance changes (a new part-change array), and not when nothing did (a new three model with the same appearance leaves the acgl2 object alone)', () => {
     const { r, w } = selfRig();
     r.run(5);
     expect(r.layer.creates).toBe(1);
@@ -1729,9 +1742,10 @@ describe('the local player (A4.7b)', () => {
     expect(h1).not.toBe(h0);
     expect(r.layer.removes).toEqual([h0]);
     expect(r.layer.creates).toBe(2);
-    w.model = rootOf('player_model_3', 5, 1, 5); r.run(2); // a new CPhysicsObj
-    expect(r.layer.removes).toEqual([h0, h1]);
-    expect(r.layer.creates).toBe(3);
+    w.model = rootOf('player_model_3', 5, 1, 5); r.run(2); // a new three model, the same appearance: the feed does not read the model
+    expect(r.layer.removes).toEqual([h0]);
+    expect(r.layer.creates).toBe(2);
+    expect(r.feed.handleOf(GUID)).toBe(h1);
     expect(r.feed.isDrawn(GUID)).toBe(true);
   });
 
@@ -2075,7 +2089,7 @@ describe('the local player (A4.7b)', () => {
       expect(a).toBe(b);
       expect(a.obj).toBe(b.obj);
       expect(a.guid).toBe(GUID);
-      expect(a.obj.mesh).toBe(w.model);
+      expect((a.obj as unknown as Record<string, unknown>).mesh).toBeUndefined(); // the slice carries no three root: the feed gates on the record
       expect(a.obj.objectDescFlags & ObjectDescriptionFlag.Player).not.toBe(0);
       expect(w.record.cellId).toBe(0);
       expect(a.record).toBe(w.record);
@@ -2096,7 +2110,7 @@ describe('the local player (A4.7b)', () => {
       src.setLevels(LIGHT_LOW); expect(a.obj.lightLevels).toBe(LIGHT_LOW);
       w.model = null; expect(src.read()).toBeNull(); // logout: no call from the host, the source sees it
       expect(a.obj.lightLevels).toBeUndefined();
-      expect(a.obj.mesh).toBeNull();
+      expect(w.record.drawn).toBe(false); // the player's record is not drawn without a model
       w.model = rootOf('player_model_next', 0, 0, 0);
       expect(src.read()).not.toBeNull();
       expect(a.obj.lightLevels).toBeUndefined(); // the next character starts with no blink
@@ -2105,33 +2119,75 @@ describe('the local player (A4.7b)', () => {
   });
 });
 
-describe('acgl2 object feed: the drawn stamp (read by tools/acgl2-object-census)', () => {
+describe('acgl2 object feed: the drawn stamp and the record gate (read by tools/acgl2-object-census)', () => {
   const withMesh = recordedCreateObjects().filter((d) => d.name !== '+TestChar').map(fromCreate).filter((o) => o.mesh && !o.wielderId);
-  const stampOf = (root: THREE.Object3D): number | undefined => {
-    for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return (root as unknown as Record<symbol, number>)[sym];
-    return undefined;
-  };
-  it('a posed root carries the frame number under the symbol the census reads, and drewRoot names last frame\'s drawn roots', () => {
+  it('a posed object\'s record carries the frame number the census reads (drawnFrame), and drewRecord names last frame\'s drawn records', () => {
     const [a, b] = withMesh.filter((o) => !recoloured(o));
     const r = rig([a, b]);
-    expect(r.feed.drewRoot(a.mesh)).toBe(false); // nothing posed yet
-    expect(stampOf(a.mesh)).toBeUndefined();
+    expect(r.feed.drewRecord(a.record)).toBe(false); // nothing posed yet
+    expect(a.record.drawnFrame).toBe(-1);
     r.run(2);
-    expect(r.feed.drewRoot(a.mesh)).toBe(true);
-    expect(r.feed.drewRoot(b.mesh)).toBe(true);
-    expect(stampOf(a.mesh)).toBe(stampOf(b.mesh));
-    expect(stampOf(a.mesh)).toBeGreaterThan(0);
+    expect(r.feed.drewRecord(a.record)).toBe(true);
+    expect(r.feed.drewRecord(b.record)).toBe(true);
+    expect(a.record.drawnFrame).toBe(b.record.drawnFrame);
+    expect(a.record.drawnFrame).toBeGreaterThan(0);
   });
-  it('an object acgl2 stopped drawing (its root hidden by the host) is no longer a drawn root after the next update', () => {
+  it('the stamp is on the record, never on the three root', () => {
     const [a] = withMesh.filter((o) => !recoloured(o));
     const r = rig([a]);
     r.run(2);
-    const before = stampOf(a.mesh)!;
-    expect(r.feed.drewRoot(a.mesh)).toBe(true);
+    expect(a.record.drawnFrame).toBeGreaterThan(0);
+    expect(Object.getOwnPropertySymbols(a.mesh).filter((sym) => String(sym.description).includes('DrawnFrame'))).toEqual([]);
+  });
+  it('an object acgl2 stopped drawing (its record not drawn: the host hid it) is no longer a drawn record after the next update', () => {
+    const [a] = withMesh.filter((o) => !recoloured(o));
+    const r = rig([a]);
+    r.run(2);
+    const before = a.record.drawnFrame;
+    expect(r.feed.drewRecord(a.record)).toBe(true);
     a.record.drawn = false;
     r.run(1);
-    expect(r.feed.drewRoot(a.mesh)).toBe(false);
-    expect(stampOf(a.mesh)).toBe(before); // the stale stamp stays behind the live frame, which is what the census compares against
+    expect(r.feed.drewRecord(a.record)).toBe(false);
+    expect(a.record.drawnFrame).toBe(before); // the stale stamp stays behind the live frame, which is what the census compares against
     a.record.drawn = true;
+  });
+  it('a record handed back to the pool forgets its stamp (a reused record must not read as drawn)', () => {
+    const rec = new ObjectRecord();
+    rec.drawnFrame = 77;
+    rec.reset();
+    expect(rec.drawnFrame).toBe(-1);
+  });
+  it('the gate is the record, not the three root: a record with no mesh is posed, a mesh with no record is not', () => {
+    const [a, b] = withMesh.filter((o) => !recoloured(o));
+    const noMesh = { ...a, mesh: null } as unknown as FeedObject;
+    const noRecord = { ...b, record: undefined } as unknown as FeedObject;
+    a.record.drawnFrame = -1; b.record.drawnFrame = -1; // the fixtures are shared with the tests above
+    const r = rig([noMesh, noRecord]);
+    r.run(2);
+    expect(r.feed.handleOf(a.guid)).toBeGreaterThan(0);
+    expect(a.record.drawnFrame).toBeGreaterThan(0);
+    expect(r.feed.handleOf(b.guid)).toBe(-1);
+    expect(b.record.drawnFrame).toBe(-1);
+  });
+  it('the rebuild identity is the record and its epoch: a new record or a handed-back one rebuilds the acgl2 object, a swapped three root alone does not', () => {
+    const a = { ...withMesh.filter((o) => !recoloured(o))[0] } as Fed; // a copy: this test swaps its mesh and record
+    a.record = withRecord(a.mesh).record;
+    const r = rig([a]);
+    r.run(2);
+    const h0 = r.feed.handleOf(a.guid);
+    expect(h0).toBeGreaterThan(0);
+    (a as { mesh: unknown }).mesh = rootOf('swapped', 0, 1, 0); // a transplanted three root: the feed does not read it
+    r.run(2);
+    expect(r.feed.handleOf(a.guid)).toBe(h0);
+    a.record.epoch++; // the record went back to the pool and came out again for this guid
+    r.run(2);
+    const h1 = r.feed.handleOf(a.guid);
+    expect(h1).toBeGreaterThan(0);
+    expect(h1).not.toBe(h0);
+    (a as { record: ObjectRecord }).record = withRecord(rootOf('next', 0, 1, 0)).record; // a different record
+    r.run(2);
+    const h2 = r.feed.handleOf(a.guid);
+    expect(h2).toBeGreaterThan(0);
+    expect(h2).not.toBe(h1);
   });
 });

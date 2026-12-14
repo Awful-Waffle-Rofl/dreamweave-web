@@ -14,6 +14,8 @@
  *   - `hidden`: the object's PhysicsState Hidden bit as the host last wrote it. `noDegrade`: the object's parts never degrade (the local player's own model).
  *   - `viewerFadeQ`: the camera's viewer fade on the root in millionths (0 = none, 1_000_000 = fully faded), an integer so the feed can compare it unboxed.
  *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet.
+ *   - `drawnFrame`: the frame number the object feed last filed and posed the object in (-1 = never, or since the record was handed back). The feed writes it, `drewRecord` reads it, and the object
+ *     census (tools/acgl2-object-census) judges "drawn by acgl2" from it; it replaces the stamp the feed used to write on the three root.
  *
  * Per part (indexed by Setup part index; `partCount` slots exist, the arrays may be longer; C1a-2):
  *   - `partLive` Uint8Array: 1 when the slot has a part node on the host's object (a Setup part the host dropped or has not built stays 0 and is never read: a reader
@@ -57,6 +59,8 @@ export class ObjectRecord {
   noDegrade = false;
   viewerFadeQ = 0;
   liveTranslucency = RECORD_NONE;
+  /** The frame number the object feed last posed this object in (-1 = never): the feed's drawn-frame stamp, kept on the record instead of on a three root. */
+  drawnFrame = -1;
 
   /** A held copy's record: the item's guid (0 on any other record), the ParentLocation it hangs at (-1 = none) and the Placement it was built with (NaN = none). */
   heldGuid = 0;
@@ -209,7 +213,7 @@ export class ObjectRecord {
     this.quat.fill(0); this.quat[3] = 1;
     this.objScale = 1; this.cellId = 0;
     this.drawn = false; this.hidden = false; this.noDegrade = false;
-    this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE;
+    this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.drawnFrame = -1;
     this.heldGuid = 0; this.heldLoc = -1; this.heldPlacement = NaN; this.held.length = 0;
     this.resetParts(0, this.partCount);
     this.partCount = 0;
