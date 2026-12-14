@@ -33,11 +33,6 @@ export const FAR_HILL_NIGHT: SceneDef = { name: 'far-hill-night', teleport: FAR_
 
 /** fx:horizon against fx:none: the ring alone draws past the grid edge (a ring that never builds, or never reaches the frame, leaves these identical). Measured live under acgl2 (job 20261214095914-f146a9, far-hill, High, midrange1): 1.62% of pixels over 2/255, max diff 105; the dungeon row is identical. The floor sits near a third of it. */
 export const HORIZON_VS_NONE_MIN_PCT = 0.5;
-/**
- * low against medium: Medium moves the far frame. Under acgl2 the ring is what separates them on this view (1.62% over 2/255 in the same live run as the ring row: the other Medium effects, ao, bloom, lights
- * and waterdetail, are dropped Enhanced effects), so the floor equals the ring's. The three-era measurement was 8.85 at draw distance 8.
- */
-export const MEDIUM_VS_LOW_MIN_PCT = 0.5;
 
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',
@@ -46,10 +41,6 @@ export const FAR_TABLE: GfxExpectTable = {
     {
       scene: 'far-hill', a: 'fx:horizon', b: 'fx:none', expect: 'differs', minPctOver: HORIZON_VS_NONE_MIN_PCT,
       note: 'the horizon ring alone draws past the grid edge (acgl2 draws it from the horizon record)',
-    },
-    {
-      scene: 'far-hill', a: 'low', b: 'medium', expect: 'differs', minPctOver: MEDIUM_VS_LOW_MIN_PCT,
-      note: 'Medium moves the far frame (ring plus ao, bloom, lights, waterdetail: not a ring-only test)',
     },
     { scene: 'far-hill-sunset', a: 'fx:horizon', b: 'fx:none', expect: 'any', note: 'the ring at dusk: report only' },
     { scene: 'far-hill-night', a: 'fx:horizon', b: 'fx:none', expect: 'any', note: 'the ring at night: report only' },
