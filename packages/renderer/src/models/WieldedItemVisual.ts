@@ -6,7 +6,7 @@ import { disposeObjectTree } from './MaterialOwnership.js';
 import { refreshRecord, setServerTranslucency } from './ObjectTranslucency.js';
 import { dropHeldRecord, holdCopyRecord } from './HeldRecords.js';
 import { linkedRecord } from './PartRecordLink.js';
-import { WIELDED_PLACEMENT_KEY, WIELDED_SCALE_KEY, WIELDED_SETUP_KEY } from './HeldKeys.js';
+import { WIELDED_PLACEMENT_KEY, WIELDED_SCALE_KEY, WIELDED_SETUP_KEY, WIELDED_TRANSLUCENCY_KEY } from './HeldKeys.js';
 import { PLACEMENT_RESTING, resolvedPlacementFrameId } from './SetupModelGroup.js';
 
 /**
@@ -153,7 +153,7 @@ export interface WieldedMeshBuilder {
  */
 /** userData flag: this wielded mesh was built while a streamed DAT file was missing. */
 export const WIELDED_BUILT_WITH_MISS_KEY = 'acWieldedBuiltWithMiss';
-export { WIELDED_PLACEMENT_KEY, WIELDED_SETUP_KEY, WIELDED_SCALE_KEY } from './HeldKeys.js';
+export { WIELDED_PLACEMENT_KEY, WIELDED_SETUP_KEY, WIELDED_SCALE_KEY, WIELDED_TRANSLUCENCY_KEY } from './HeldKeys.js';
 /**
  * userData: the placement frame id the Setup actually used for that Placement
  * after SetPlacementFrame's fallback (resolvedPlacementFrameId; null = identity):
@@ -191,10 +191,10 @@ export function buildWieldedItemMesh(
   if (mesh && visual.objScale !== 1) mesh.scale.setScalar(visual.objScale);
   // BUG.held-item-own-state — the held item is its own CPhysicsObj
   // (DoParentEvent → set_parent): it draws at its own translucency
-  // (set_description's translucencyOriginal), e.g. a Crystal Caul orb at 0.5.
+  // (set_description's translucencyOriginal), e.g. a Crystal Caul orb at 0.5. The copy has no record yet: the value is stamped on it and the wield step (fileHeldCopy) files it.
   const translucency = visual.translucency ?? 0;
-  if (mesh && translucency > 0) setServerTranslucency(mesh, translucency);
   if (mesh) {
+    if (translucency > 0) mesh.userData[WIELDED_TRANSLUCENCY_KEY] = translucency;
     mesh.userData[WIELDED_PLACEMENT_KEY] = placement;
     mesh.userData[WIELDED_SETUP_KEY] = visual.setupId;
     mesh.userData[WIELDED_SCALE_KEY] = visual.objScale;
@@ -254,6 +254,10 @@ export function fileHeldCopy(part: THREE.Object3D, copy: THREE.Object3D, wielded
   holdCopyRecord(holder, copy, wieldedGuid, parentLocation, typeof placement === 'number' ? placement : NaN,
     typeof setupId === 'number' ? { setupId, objScale: typeof objScale === 'number' ? objScale : 1 } : undefined);
   refreshRecord(copy);
+  // The item's own server translucency (stamped at build, when there was no record to write): filed once, when the copy's record does not hold it yet. A re-hang of a copy whose record
+  // already has it leaves the script fades the record carries alone.
+  const t = copy.userData[WIELDED_TRANSLUCENCY_KEY], rec = linkedRecord(copy);
+  if (typeof t === 'number' && t > 0 && rec !== undefined && rec.translucencyOriginal !== t) setServerTranslucency(copy, t);
 }
 
 /**

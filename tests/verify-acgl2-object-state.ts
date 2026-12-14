@@ -42,7 +42,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
-import { attachHeldChild, destroyDrawnTree, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { attachHeldChild, destroyDrawnTree, WIELDED_PLACEMENT_KEY, WIELDED_TRANSLUCENCY_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
@@ -566,12 +566,12 @@ describe('a linked root: its parts are filed into the record when it is built', 
     const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
     expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 0, 1, 1]);
   });
-  it('state a part already carries when the root is linked is filed too (a player model faded before its record exists)', () => {
+  it('a record that already carries a part\'s state keeps it when a root is linked to it (a rebuilt model: the slot outlives the node)', () => {
     const root = new THREE.Group();
     const p = new THREE.Group(); p.name = 'part_0'; p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
     root.add(p);
-    setPartTranslucency(p, 0.5);
-    const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
+    const rec = new ObjectRecord(); rec.setPart(0, 500000, false, false, NaN, NaN);
+    linkPartRecord(root, rec); refreshRecord(root);
     expect(q(rec, 0)).toBe(500000);
   });
 });
@@ -937,10 +937,11 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     const som = makeSom({ n: 3 });
     const obj = som.createObject(data(0x50000022))!;
     const item = group(2); item.userData[WIELDED_PLACEMENT_KEY] = 0;
-    setServerTranslucency(item, 0.5); // built before the attach, as buildWieldedItemMesh does: the link files it when the copy is hung
+    item.userData[WIELDED_TRANSLUCENCY_KEY] = 0.5; // stamped at the build, as buildWieldedItemMesh does (no record yet): the wield step files it when the copy is hung
     attachHeldChild(obj.mesh!, obj.mesh!.getObjectByName('part_1')!, item, 3, 0x80000032);
     const crec = obj.record!.held[0];
     expect(crec.liveTranslucency).toBeCloseTo(0.5, 6);
+    expect(crec.translucencyOriginal).toBeCloseTo(0.5, 6);
     expect(obj.record!.liveTranslucency).toSatisfy(Number.isNaN);
     expect(crec.translucencyQ[0]).toBeGreaterThan(0);
   });
