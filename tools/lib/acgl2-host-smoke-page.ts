@@ -12,7 +12,7 @@
  *   - the plain three frame after the toggle is byte-identical to the one drawn before acgl2 existed (off restores three exactly);
  *   - threeOff (M6 step 5): the frame is a clear to the fog colour, the stand-in's passes and NOTHING from three (the player and the sky quad are absent, the ported root is not hidden
  *     and not drawn, `renderer.render` is never called), with no GL error; an acgl2-less frame is the clear alone; and the plain three frame afterwards is byte-identical to the first;
- *   - the same into a multisampled RGBA8 render target, read back through three: the alpha pass reaches the resolved texture.
+ *   - the same into a plain RGBA8 render target, read back through three. (No multisampled target: an acgl2-only frame has no MSAA resolve, by design.)
  */
 import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
@@ -204,16 +204,7 @@ try {
     results.push({ name: 'the plain three frame after threeOff frames is byte-identical to the one before acgl2 existed', ok: same(plainBefore, readCanvas(gl)), samples: [] });
   }
 
-  // 3. a multisampled RGBA8 scene target (the Enhanced path), read back through three (the resolved texture).
-  const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: true });
-  renderer.setRenderTarget(rt);
-  renderer.clear(true, true, true);
-  frame();
-  const rtBuf = new Uint8Array(W * H * 4);
-  renderer.readRenderTargetPixels(rt, 0, 0, W, H, rtBuf);
-  renderer.setRenderTarget(null);
-  err('render target');
-  results.push(check('multisampled RGBA8 target: the alpha pass reaches the resolved texture', rtBuf));
+  // 3. a plain RGBA8 render target, read back through three. (A multisampled target is not covered: an acgl2-only frame has no MSAA resolve by design, see frame.ts; the Enhanced pipeline target owns that.)
   const rt2 = new THREE.WebGLRenderTarget(W, H, { samples: 0, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: true });
   renderer.setRenderTarget(rt2);
   renderer.clear(true, true, true);
@@ -223,7 +214,6 @@ try {
   renderer.setRenderTarget(null);
   err('render target 2');
   results.push(check('plain RGBA8 target', rt2Buf));
-  results.push({ name: 'the multisampled target and the plain one agree', ok: same(rtBuf, rt2Buf), samples: [] });
 
   result.results = results;
   result.errors = errors;

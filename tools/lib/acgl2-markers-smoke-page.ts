@@ -174,7 +174,7 @@ try {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
-    const taken = adopt ? adopter.frame(core.markers, hidden) : (adopter.frame(null, hidden), 0);
+    const taken = adopt ? adopter.frame(core.markers) : (adopter.frame(null), 0);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     for (const o of hidden) o.visible = false;

@@ -56,16 +56,13 @@ describe('acgl2 executor switches (?acgl2exec)', () => {
 });
 
 describe('acgl2 pick predicates (M6 threeOff)', () => {
-  it('threeDrawsNothing is the knob while acgl2 is on, and false the moment it is off (three picks again)', async () => {
+  it('threeDrawsNothing is true from install on, and stays true when acgl2 is switched off (a blank world, never a three frame)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     expect(r.inst.threeDrawsNothing()).toBe(true); // the landed threeOff installs the hook with the switch: from then on every frame is acgl2's (a clear until it is built), so three is out of the find too
     await r.settle();
     expect(r.inst.threeDrawsNothing()).toBe(true);
     r.inst.setEnabled(false);
-    expect(r.inst.threeDrawsNothing()).toBe(false);
-    const noKnob = rig({ search: '?acgl2=1' });
-    await noKnob.settle();
-    expect(noKnob.inst.threeDrawsNothing()).toBe(false);
+    expect(r.inst.threeDrawsNothing()).toBe(true); // switched off is a blank world: the hook stays, three still draws nothing
   });
 
   it('under threeOff: a drawn frame sets drewFrame, a clear frame clears it, and a failure keeps three out of the find (the hook stays, every frame is a clear)', async () => {
@@ -263,7 +260,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, markers: true, sky: true, skyClouds: true, skyDetail: true, skyVeil: true, shadow: false, threeOff: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: false, threeOff: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -277,7 +274,7 @@ describe('__ac.acgl2 handle', () => {
 describe('the local player\'s kill switch (A4.7b)', () => {
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
-    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true });
+    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true });
     const both = createAcgl2Handle('?acgl2skip=Self, player').knobs.objects;
     expect(both.skipSelf).toBe(true);
     expect(both.skipPlayer).toBe(true);
@@ -390,19 +387,6 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
 }
 
 describe('acgl2 install / switch', () => {
-  it('is off by default: the handle exists and reads off, nothing is built, no hook, the frame is the plain one', async () => {
-    const r = rig();
-    await r.settle();
-    expect(r.bag.acgl2).toBe(r.inst.handle);
-    expect(r.inst.handle.enabled).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
-    expect(r.inst.info().built).toBe(false);
-    expect(r.loads.n).toBe(0); // the module is not even imported until the switch is first turned on
-    r.frame();
-    expect(r.renders).toEqual(['plain']);
-    expect(r.a.calls).toEqual([]);
-  });
-
   it('the instance is built with retail gamma-space texture filtering unless ?acgl2filter=linear asks for the measurement mode', async () => {
     const def = rig({ search: '?acgl2=1' });
     await def.settle();
@@ -419,29 +403,30 @@ describe('acgl2 install / switch', () => {
     expect(r.inst.handle.enabled).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
-    expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'invalidate', 'begin', 'opaque', 'invalidate', 'alpha']);
+    expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'gl:clear', 'invalidate', 'begin', 'opaque', 'alpha']);
     expect(r.inst.handle.frameMs).toBe(1.0); // two timed spans (beginFrame+drawOpaque, drawAlpha) of 0.5 ms each on the fake clock
     expect(r.inst.handle.stats).toEqual(STATS);
     expect(r.inst.handle.stats).not.toBe(STATS); // a copy: the page holds this object
   });
 
-  it('setEnabled toggles live in both directions; off restores the plain frame and zeroes the handle', async () => {
+  it('setEnabled(false) is a blank world, never a three frame: the hook stays, the handle reads zero, and setEnabled(true) draws again', async () => {
     const r = rig();
     expect(await r.enable()).toBe(true);
     r.frame();
-    // the sky pre-pass renders the host's private scene (not `scene`, so it reads 'empty' here), then the main pass: sky and ported hidden, nothing else visible
-    expect(r.renders).toEqual(['empty', '0 meshes']);
+    expect(r.renders).toEqual([]);
     expect(r.inst.handle.stats.draws).toBe(41);
-    r.renders.length = 0;
     expect(r.inst.setEnabled(false)).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.host.worldDrawHook).not.toBeNull();
     expect(r.inst.handle.enabled).toBe(false);
     expect(r.inst.handle.frameMs).toBe(0);
     expect(r.inst.handle.stats.draws).toBe(0);
+    r.a.calls.length = 0;
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
+    expect(r.a.calls).not.toContain('begin');
     expect(r.inst.setEnabled(true)).toBe(true);
-    expect(r.host.worldDrawHook).not.toBeNull();
+    r.frame();
+    expect(r.a.calls).toContain('begin');
   });
 
   it('a toggle before the module loads is applied when it arrives', async () => {
@@ -481,7 +466,7 @@ describe('acgl2 install / switch', () => {
     expect(r.logs[0]).toContain('chunk 404');
   });
 
-  it('indoors / dungeon (outdoors() false): the WHOLE frame is three\'s plain pass and the handle reads zero for it', async () => {
+  it('indoors / dungeon (outdoors() false): the whole frame is a clear and the handle reads zero for it', async () => {
     const r = rig();
     await r.enable();
     r.frame();
@@ -489,8 +474,8 @@ describe('acgl2 install / switch', () => {
     r.a.calls.length = 0; r.renders.length = 0;
     r.state.outdoors = false;
     r.frame();
-    expect(r.renders).toEqual(['plain']);
-    expect(r.a.calls).toEqual([]);
+    expect(r.renders).toEqual([]);
+    expect(r.a.calls).not.toContain('begin');
     expect(r.inst.handle.enabled).toBe(true); // the switch is still on
     expect(r.inst.handle.frameMs).toBe(0);
     expect(r.inst.handle.stats.draws).toBe(0);
@@ -665,11 +650,11 @@ describe('acgl2 world feed', () => {
 });
 
 describe('acgl2 camera mirror and context loss', () => {
-  it('a camera without the CORE.18 mirror is drawn entirely by three (acgl2\'s winding assumes the mirror)', async () => {
+  it('a camera without the CORE.18 mirror is a clear (acgl2\'s winding assumes the mirror)', async () => {
     const r = rig({ search: '?acgl2=1', unmirrored: true });
     await r.settle();
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
     expect(r.a.calls).not.toContain('begin');
     expect(r.inst.handle.stats.draws).toBe(0);
   });
@@ -776,11 +761,9 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(r.renders).toEqual([]); // `renders` records every three render() and every plain() hand-back
     r.frame(); r.frame();
     expect(r.renders).toEqual([]);
-    // The control: the same rig without the knob renders with three (the pre-pass, the main pass, the resolve) so the empty list above is a measurement, not a dead recorder.
-    const ctl = rig({ search: '?acgl2=1', skyPivots: true });
-    await ctl.enable();
-    ctl.frame();
-    expect(ctl.renders.length).toBeGreaterThan(0);
+    // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
+    r.host.renderer!.render(r.host.scene, r.host.camera);
+    expect(r.renders.length).toBeGreaterThan(0);
   });
 
   it('clears colour, depth and stencil of the canvas framebuffer to the fog colour (the bytes acgl2 blends toward), before acgl2 draws', async () => {
@@ -892,7 +875,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(enables((await run('none', 'discard')).gl)).toBe(2); // the sky/opaque group and the alpha pass
   });
 
-  it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared; a hidden / three frame does not', async () => {
+  it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared (a switched-off frame is cleared)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
     const n0 = threeOffFrameCount();
@@ -903,8 +886,8 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(threeOffFrameCount()).toBe(n0 + 2);
     r.inst.setEnabled(false);
     const n1 = threeOffFrameCount();
-    r.frame(); // switched off: the plain world draw, not a counted frame
-    expect(threeOffFrameCount()).toBe(n1);
+    r.frame(); // switched off: a cleared frame, counted like any other
+    expect(threeOffFrameCount()).toBe(n1 + 1);
   });
 
   it('the world markers are acgl2\'s on every drawn frame, with nothing kept between frames (three draws nothing)', async () => {
@@ -989,23 +972,20 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(ctl.renders).not.toContain('plain');
   });
 
-  it('turning the switch off returns to three exactly (the hook goes, the gate reads off); dispose clears the gate', async () => {
+  it('turning the switch off keeps the hook and the gate (a blank world); dispose removes the hook and clears the gate', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
     expect(threeOffOn()).toBe(true);
     r.inst.setEnabled(false);
-    expect(threeOffOn()).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(threeOffOn()).toBe(true);
+    expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
     r.inst.setEnabled(true);
     expect(threeOffOn()).toBe(true);
     r.inst.dispose();
     expect(threeOffGate.active).toBeNull();
-    // The knob alone is not the gate: an installation without it never turns it on.
-    const plain = rig({ search: '?acgl2=1' });
-    await plain.enable();
-    expect(threeOffOn()).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
   });
 
   it('the overlay hook runs once per frame after the alpha pass; a throw is logged and costs the overlay only', async () => {

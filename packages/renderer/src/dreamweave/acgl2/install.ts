@@ -668,6 +668,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     dispose() {
       setEnabled(false);
       disposed = true;
+      if (host.worldDrawHook === hook) host.worldDrawHook = null; // teardown: the page is going away
       canvas?.removeEventListener('webglcontextlost', onLost);
       canvas?.removeEventListener('webglcontextrestored', onRestored);
       hub.detach();

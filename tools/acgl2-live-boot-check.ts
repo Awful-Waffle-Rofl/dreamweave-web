@@ -11,8 +11,23 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { FINISH_INSTALL_JS, INSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
-import { CAPTURE_CONSOLE_JS, READ_JS, captureTask } from './acgl2-live-probe.ts';
+import { CAPTURE_CONSOLE_JS, READ_JS } from './acgl2-live-probe.ts';
+
+/** Page task: wait for up to `tries` animation frames and return the first canvas capture that is not (nearly) black as a PNG data URL; the last one when none is. The game loop runs on its own, so a frame the capture misses is just tried again. Needs no twin hook. */
+const CAPTURE_JS = (tries: number): string => `(async () => {
+  const gl = window.__ac.sceneManager.renderer.getContext(), c = gl.canvas;
+  const lit = () => { const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(4); let n = 0, t = 0;
+    for (let y = 2; y < h; y += Math.max(1, h >> 4)) for (let x = 2; x < w; x += Math.max(1, w >> 4)) { gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); t++; if (px[0] + px[1] + px[2] > 12) n++; }
+    return n / Math.max(1, t); };
+  let best = null, bestLit = -1;
+  for (let i = 0; i < ${tries}; i++) {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const f = lit(); const url = c.toDataURL('image/png');
+    if (f > bestLit) { bestLit = f; best = url; }
+    if (f > 0.5) break;
+  }
+  return { url: best, lit: bestLit };
+})()`;
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
@@ -33,25 +48,21 @@ export async function main(argv: string[]): Promise<number> {
       await page.evaluate(CAPTURE_CONSOLE_JS);
       const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.acgl2)`);
       if (!has) { log('[boot-check] the page has no acgl2 contract (a player build, or acgl2 did not install)'); return 3; }
-      const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
-      if (!inst.ok) { log(`[boot-check] ${inst.why}`); return 3; }
-      await page.waitForTimeout(1500);
-      const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
-      if (!fin.found) { log('[boot-check] the game loop callback was not found'); return 3; }
       let built = false;
       for (let i = 0; i < 40 && !built; i++) {
         built = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return !!(i && i.built && i.healthOk); })()`) as boolean;
         if (!built) await page.waitForTimeout(1000);
       }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
-      const url = await page.evaluate(captureTask(4)) as string | null;
+      const cap = await page.evaluate(CAPTURE_JS(30)) as { url: string | null; lit: number };
+      const url = cap.url;
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; threeOff: boolean | null; info: { objects?: { drawn?: number } } | null; stats: { draws?: number } | null };
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
       const drawn = reading.info?.objects?.drawn ?? null;
       const draws = reading.stats?.draws ?? 0;
       const ok = built && reading.enabled === true && reading.threeOff === true && draws > 0 && hasPng;
-      const out = { scenario: scenarioName, built, enabled: reading.enabled, threeOff: reading.threeOff, draws, objectsDrawn: drawn, png: hasPng, ok, info: reading.info };
+      const out = { scenario: scenarioName, built, enabled: reading.enabled, threeOff: reading.threeOff, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} threeOff=${reading.threeOff} png=${hasPng} -> ${ok ? 'OK' : 'NOT OK'}`);
       return ok ? 0 : 4;

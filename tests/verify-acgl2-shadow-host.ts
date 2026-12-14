@@ -10,6 +10,7 @@ import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pas
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+import { noopGl } from './_harness/acgl2NoopGl.ts';
 import { acgl2ShadowFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
@@ -156,11 +157,11 @@ function installRig(calls: string[], search = '') {
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
   const sunLight = new THREE.DirectionalLight(); scene.add(sunLight);
-  const gl = {
+  const gl = Object.assign(noopGl(), {
     FRAMEBUFFER_BINDING: 1, FRAMEBUFFER: 2, DEPTH_ATTACHMENT: 3, FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE: 4, FRAMEBUFFER_ATTACHMENT_OBJECT_NAME: 5, TEXTURE: 6,
     getParameter: () => FB,
     getFramebufferAttachmentParameter: (_t: number, _a: number, p: number) => (p === 4 ? 6 : TEX),
-  };
+  });
   const target = { kind: 'near-map' };
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget(t: unknown) { if (t === target) calls.push('bindMap'); }, render() {},
