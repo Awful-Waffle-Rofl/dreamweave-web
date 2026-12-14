@@ -15,7 +15,7 @@
  *   --time frozen|live        frozen (default): the clock, Math.random and camera held inside each chunk. live: the page clock runs (animation steps; the page is spent afterwards)
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
- *   --max-share F             pixels: a trusted view with a larger share than F fails (exit 4); absent: reported only. Calibrate F from an A/A run (docs/acgl2-verify.md)
+ *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4); default the calibrated CALIBRATED_MAX_SHARE of the driver (acgl2 0.003, three 0.006). A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
  *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): it is timed and captured through the existing three frame, with no acgl2 handle and no acgl2-enabled proof
@@ -33,7 +33,7 @@ import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pix
 import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
 import { armMean, formatPerfVerdict, formatPixelPairs, perfExitCode, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
-import { DEFAULT_PIXEL_THRESHOLD, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
+import { CALIBRATED_MAX_SHARE, DEFAULT_PIXEL_THRESHOLD, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
@@ -49,8 +49,10 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   if (mode !== 'perf' && mode !== 'pixels' && mode !== 'both' && mode !== 'noise') throw new Error('--mode is perf, pixels, both or noise');
   const parentDriver = parseDriver(get('parent-driver', 'acgl2'), 'parent-driver'), candidateDriver = parseDriver(get('candidate-driver', 'acgl2'), 'candidate-driver');
   const maxShareRaw = get('max-share', '');
-  const maxShare = maxShareRaw === '' ? null : Number(maxShareRaw);
-  if (maxShare !== null && !(Number.isFinite(maxShare) && maxShare >= 0 && maxShare <= 1)) throw new Error('--max-share is a fraction between 0 and 1');
+  const explicitShare = maxShareRaw === '' ? null : Number(maxShareRaw);
+  if (explicitShare !== null && !(Number.isFinite(explicitShare) && explicitShare >= 0 && explicitShare <= 1)) throw new Error('--max-share is a fraction between 0 and 1');
+  // Same renderer on both sides: the calibrated allowed share (or the explicit one). Different renderers: no share gate, the gallery is for a human at the milestone (an explicit --max-share is ignored).
+  const maxShare = parentDriver !== candidateDriver ? null : (explicitShare ?? CALIBRATED_MAX_SHARE[parentDriver]);
   const time = get('time', 'frozen');
   if (time !== 'frozen' && time !== 'live') throw new Error('--time is frozen or live');
   const rounds = num('rounds', 2, 1);

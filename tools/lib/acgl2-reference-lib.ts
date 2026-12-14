@@ -90,6 +90,12 @@ export function formatReferenceReport(r: ReferenceReport, label: string): string
 
 /** The thresholds the per-view curve reports (a pixel counts when its largest RGBA channel delta exceeds the threshold). */
 export const PIXEL_CURVE: readonly number[] = [0, 4, 8, 16, 32, 64];
+/**
+ * The allowed share of pixels over the threshold for a SAME-renderer pair, calibrated from A/A runs (the same tree on both sides, two logins, eastham-square, six yaws, threshold 16, settle 30 s, yaw preload, clock pinned,
+ * 1568x775, player in the frame): acgl2 views 0.144 to 0.232% (max 0.232%), three 0.042 to 0.430% (max 0.430%). Each is the max rounded up with a margin. A cross-renderer pair has no allowed share: it is gallery only.
+ */
+export const CALIBRATED_MAX_SHARE: Readonly<Record<Driver, number>> = { acgl2: 0.003, three: 0.006 };
+
 /** The default per-pixel channel-delta threshold (of 255) a pixel must exceed to count as different. */
 export const DEFAULT_PIXEL_THRESHOLD = 16;
 

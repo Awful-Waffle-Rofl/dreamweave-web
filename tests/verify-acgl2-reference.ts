@@ -282,8 +282,13 @@ describe('runNoise', () => {
 
 describe('parseVerifyArgs: the reference options', () => {
   it('defaults keep both builds on acgl2; the three reference, the threshold, the allowed share and the noise mode parse; bad values are refused', () => {
-    expect(parseVerifyArgs([])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: null, pinClock: false });
-    expect(parseVerifyArgs(['--parent-driver', 'three', '--pixel-threshold', '24', '--max-share', '0.02', '--pin-clock', '--mode', 'noise'])).toMatchObject({ parentDriver: 'three', pixelThreshold: 24, maxShare: 0.02, pinClock: true, mode: 'noise' });
+    expect(parseVerifyArgs([])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: 0.003, pinClock: false });
+    expect(parseVerifyArgs(['--parent-driver', 'three', '--candidate-driver', 'three']).maxShare).toBe(0.006);
+    expect(parseVerifyArgs(['--max-share', '0.01']).maxShare).toBe(0.01);
+    // a cross-renderer pair is gallery only, with or without the flag
+    expect(parseVerifyArgs(['--parent-driver', 'three']).maxShare).toBeNull();
+    expect(parseVerifyArgs(['--parent-driver', 'three', '--max-share', '0.01']).maxShare).toBeNull();
+    expect(parseVerifyArgs(['--parent-driver', 'three', '--pixel-threshold', '24', '--max-share', '0.02', '--pin-clock', '--mode', 'noise'])).toMatchObject({ parentDriver: 'three', pixelThreshold: 24, maxShare: null, pinClock: true, mode: 'noise' });
     for (const bad of [['--parent-driver', 'x'], ['--candidate-driver', 'x'], ['--max-share', '2'], ['--max-share', 'abc'], ['--pixel-threshold', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
   });
 });
