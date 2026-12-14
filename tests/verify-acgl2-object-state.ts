@@ -16,7 +16,7 @@
  *              plays script 0x76. So a Hidden-only object is drawn, its held items are not; a NoDraw object is not drawn. Three draws a Hidden-only object too since #495.
  *
  * WHAT THE LAYER RECEIVES. A recording layer: the luminosity / diffuse / translucency values the feed hands acgl2 for the host states above, the hidden
- * object never posed and never in `drawables`' drawn set (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
+ * object never posed and never in the drawn set (`isDrawn`) (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
@@ -38,6 +38,7 @@ import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';
 import { addChain, addMesh, blockId, makeRec, matrix, rig as worldRig } from './_harness/acgl2WorldRig.ts';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
+import { drawnParts } from './_harness/drawnParts.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
@@ -100,7 +101,7 @@ function rig(objs: Fed[], layer: Layer = new Layer()): { feed: Acgl2ObjectFeed; 
   return {
     feed, layer,
     run(n = 1) { for (let i = 0; i < n; i++) feed.update(++frame, KNOBS); },
-    drawn() { const out: THREE.Object3D[] = []; feed.drawables(out); return out; },
+    drawn() { return drawnParts<THREE.Object3D>(feed, world.values()); },
   };
 }
 

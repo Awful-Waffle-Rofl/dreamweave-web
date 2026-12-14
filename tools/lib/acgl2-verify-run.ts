@@ -112,8 +112,11 @@ export interface PixelRunOptions {
   preloadMs?: number;
   /** The per-channel delta a pixel must exceed to count in the positive control (default DEFAULT_PIXEL_THRESHOLD). */
   pixelThreshold?: number;
+  /** Which renderer drives each build (default both acgl2). Only an acgl2 page has sky emitters to hide. */
+  drivers?: Drivers;
   clockMs?: number; dateMs?: number; repeatThreshold?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
-export interface PixelRunResult { pairs: ViewPair[]; control: ThresholdDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]> }
+/** `skyParticlesHidden`: per build, whether the hide ran (null: not asked, or a three-driven build). `hideProblem`: why the pair is not comparable because of it, or null. */
+export interface PixelRunResult { pairs: ViewPair[]; control: ThresholdDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]>; skyParticlesHidden: Record<Build, boolean | null>; hideProblem: string | null }
 
 /**
  * Two fresh logins never share a world look: the time of day follows the server clock and the weather and the sky's day group are rolled per session, so an A/A pair of the SAME tree differed
@@ -139,6 +142,28 @@ export async function captureFrame(page: BuildPage, warm: number, extra: Pick<Ch
   return r.variants ? { ...r.capture, variants: r.variants } : r.capture;
 }
 
+/** The note a run with the pinned clock logs and the gallery carries: the sky emitters are not drawn in its captures. */
+export const SKY_PARTICLES_HIDDEN_NOTE = 'sky particles hidden for determinism';
+
+/**
+ * Two logins of one tree differed over the whole sky (1-13% of pixels per view, sim A/A pairs 2026-12-14) because the sky's weather emitters (acgl2 `skyParticles`: the layers before and
+ * after the world) step in real time and roll `Math.random` at birth: the clock and the seed the capture task pins reach neither, so each login freezes them in a different state. With both
+ * layers not drawn the same pair differed on 0.18 to 1.09% of the frame (the rest is the player's pose). The page script replaces each layer's `draw` on the instance, for the page's life
+ * (nothing but the capture reads the page afterwards), and returns whether at least one layer was hidden; false when the page has no acgl2 instance or no `skyParticles`.
+ */
+export const HIDE_SKY_PARTICLES_JS = `(() => { const a = window.__ac && window.__ac.acgl2, i = a && a.debugInstance ? a.debugInstance() : null; if (!i || !i.skyParticles) return false; let n = 0; for (const l of i.skyParticles) { if (l && typeof l.draw === 'function') { l.draw = () => 0; n++; } } return n > 0; })()`;
+
+/**
+ * What a run under the pinned clock says about the hide: `hidden` is what each build's page answered (null: not asked, a build driven by the three reference has no sky emitters to hide). An acgl2
+ * side whose hide returned false has live emitters in its captures (and two acgl2 sides where one hid and one did not differ for that reason alone): the pair is not comparable, so the run is untrusted.
+ */
+export function skyHideProblem(pinned: boolean, hidden: Record<Build, boolean | null>): string | null {
+  if (!pinned) return null;
+  const failed = (BUILD_ARMS as Build[]).filter((b) => hidden[b] === false);
+  if (failed.length > 0) return `the sky particles were not hidden on the ${failed.join(' and ')} page (no acgl2 instance or no skyParticles), so its captures hold live emitters`;
+  return null;
+}
+
 /**
  * Both builds, the same scenes and yaw views. `open(build, scene)` returns a page already in `scene` (a fresh login per build and scene, on one account, so the character and the world are the
  * ones each build saw at login). The positive control is the PARENT's first view captured again one view-step further round: it must differ from the parent's own first view, or the comparison
@@ -146,6 +171,8 @@ export async function captureFrame(page: BuildPage, warm: number, extra: Pick<Ch
  */
 export async function runPixels(open: (build: Build, scene: string) => Promise<BuildPage>, o: PixelRunOptions, log: (s: string) => void = () => undefined): Promise<PixelRunResult> {
   const shots: Record<Build, ViewShot[]> = { parent: [], candidate: [] };
+  const hidden: Record<Build, boolean | null> = { parent: null, candidate: null };
+  const pinned = o.clockMs !== undefined;
   let control: ThresholdDiff | null = null;
   const step = o.views > 0 ? o.sweepRad / o.views : 0;
   for (const build of BUILD_ARMS as Build[]) {
@@ -153,6 +180,11 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
       const page = await open(build, scene);
       try {
         await pinWorldLook(page, o.holdMs);
+        if (pinned && (o.drivers ?? ACGL2_DRIVERS)[build] === 'acgl2') {
+          const ok = await page.evaluate(HIDE_SKY_PARTICLES_JS) === true;
+          hidden[build] = (hidden[build] ?? true) && ok;
+          log(ok ? `[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}` : `[verify] ${build}: the sky particles could NOT be hidden (the pair will be untrusted)`);
+        }
         if (o.settleMs) await page.waitForTimeout(o.settleMs);
         if (o.preloadMs) for (let v = 0; v < o.views; v++) { await page.evaluate(`window.acDebug.setPlayerYaw(${step * v})`); await page.waitForTimeout(o.preloadMs); }
         for (let v = 0; v < o.views; v++) {
@@ -175,7 +207,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
     }
   }
   const pairs = pairViews(shots.parent, shots.candidate);
-  return { pairs, control, verdict: pixelVerdict(pairs, control, o.maxDifferingPixels), shots };
+  return { pairs, control, verdict: pixelVerdict(pairs, control, o.maxDifferingPixels), shots, skyParticlesHidden: hidden, hideProblem: skyHideProblem(pinned, hidden) };
 }
 
 // ---- noise probe --------------------------------------------------------------------------------------------------------------------------------------------

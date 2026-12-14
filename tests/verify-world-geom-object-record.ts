@@ -1,0 +1,190 @@
+/**
+ * @ac/world-geom records/objectRecord.ts: the store's contract (keyed by guid plus one self record, in-place records, pooled reuse, part arrays that resize
+ * without losing or leaking values) and that it allocates nothing once warm.
+ */
+import { describe, it, expect } from 'vitest';
+import { ObjectRecord, ObjectRecordStore, RECORD_NONE, RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+
+describe('ObjectRecord defaults', () => {
+  it('a new record is at the origin, unrotated, scale 1, outdoors, undrawn, with no part state', () => {
+    const r = new ObjectRecord();
+    expect(Array.from(r.pos)).toEqual([0, 0, 0]);
+    expect(Array.from(r.quat)).toEqual([0, 0, 0, 1]);
+    expect(r.objScale).toBe(1);
+    expect(r.cellId).toBe(0);
+    expect(r.drawn).toBe(false);
+    expect(r.hidden).toBe(false);
+    expect(r.noDegrade).toBe(false);
+    expect(r.viewerFadeQ).toBe(0);
+    expect(r.liveTranslucency).toBeNaN();
+    expect(r.partCount).toBe(0);
+    expect(RECORD_NONE).toBeNaN();
+    expect(RECORD_Q_ONE).toBe(1000000);
+  });
+  it('cellId holds int32 bits: an env cell id above 2^31 round-trips as its signed value', () => {
+    const r = new ObjectRecord();
+    r.cellId = 0xa9b40155 | 0;
+    expect(r.cellId).toBeLessThan(0);
+    expect(r.cellId >>> 0).toBe(0xa9b40155);
+  });
+});
+
+describe('ObjectRecord parts', () => {
+  it('growing makes every new slot default: translucency 0, drawn, luminous and diffuse none', () => {
+    const r = new ObjectRecord();
+    r.setPartCount(5);
+    expect(r.partCount).toBe(5);
+    for (let i = 0; i < 5; i++) {
+      expect(r.translucencyQ[i]).toBe(0);
+      expect(r.partHidden[i]).toBe(0);
+      expect(r.undrawnKids[i]).toBe(0);
+      expect(r.luminous[i]).toBeNaN();
+      expect(r.diffuse[i]).toBeNaN();
+    }
+  });
+  it('growing past the capacity keeps the live values', () => {
+    const r = new ObjectRecord();
+    r.setPartCount(3);
+    r.translucencyQ[1] = 500000; r.partHidden[2] = 1; r.undrawnKids[0] = 1; r.luminous[1] = 0.5; r.diffuse[2] = 0.25;
+    r.setPartCount(40);
+    expect(r.translucencyQ.length).toBeGreaterThanOrEqual(40);
+    expect(r.translucencyQ[1]).toBe(500000);
+    expect(r.partHidden[2]).toBe(1);
+    expect(r.undrawnKids[0]).toBe(1);
+    expect(r.luminous[1]).toBeCloseTo(0.5, 6);
+    expect(r.diffuse[2]).toBeCloseTo(0.25, 6);
+    expect(r.luminous[3]).toBeNaN();
+    expect(r.translucencyQ[39]).toBe(0);
+  });
+  it('shrinking then growing again within the capacity gives defaults, not the old values, and keeps the same arrays', () => {
+    const r = new ObjectRecord();
+    r.setPartCount(10);
+    const tq = r.translucencyQ;
+    r.translucencyQ[7] = 123; r.partHidden[8] = 1; r.luminous[9] = 1;
+    r.setPartCount(4);
+    expect(r.partCount).toBe(4);
+    r.setPartCount(10);
+    expect(r.translucencyQ).toBe(tq); // no reallocation
+    expect(r.translucencyQ[7]).toBe(0);
+    expect(r.partHidden[8]).toBe(0);
+    expect(r.luminous[9]).toBeNaN();
+  });
+  it('version moves when the part count changes and when a writer touches the parts, and not on a no-op resize', () => {
+    const r = new ObjectRecord();
+    const v0 = r.version;
+    r.setPartCount(2);
+    const v1 = r.version;
+    expect(v1).toBeGreaterThan(v0);
+    r.setPartCount(2);
+    expect(r.version).toBe(v1);
+    r.touchParts();
+    expect(r.version).toBeGreaterThan(v1);
+  });
+  it('a bad part count throws', () => {
+    const r = new ObjectRecord();
+    expect(() => r.setPartCount(-1)).toThrow(RangeError);
+    expect(() => r.setPartCount(1.5)).toThrow(RangeError);
+  });
+});
+
+describe('ObjectRecordStore', () => {
+  it('acquire answers the same record for a guid until it is removed; get and has agree', () => {
+    const s = new ObjectRecordStore();
+    expect(s.get(0x80000001)).toBeUndefined();
+    const a = s.acquire(0x80000001);
+    expect(a.guid).toBe(0x80000001);
+    expect(s.acquire(0x80000001)).toBe(a);
+    expect(s.get(0x80000001)).toBe(a);
+    expect(s.has(0x80000001)).toBe(true);
+    expect(s.size).toBe(1);
+  });
+  it('records are independent', () => {
+    const s = new ObjectRecordStore();
+    const a = s.acquire(1), b = s.acquire(2);
+    a.pos[0] = 5; a.drawn = true;
+    expect(b.pos[0]).toBe(0);
+    expect(b.drawn).toBe(false);
+  });
+  it('remove hands the record back reset, and the next acquire reuses that very object', () => {
+    const s = new ObjectRecordStore();
+    const a = s.acquire(1);
+    a.pos[1] = 9; a.quat[0] = 0.5; a.objScale = 3; a.cellId = 77; a.drawn = true; a.hidden = true; a.noDegrade = true; a.viewerFadeQ = 400000; a.liveTranslucency = 0.3;
+    a.setPartCount(6); a.translucencyQ[2] = 9; a.partHidden[3] = 1; a.luminous[1] = 2;
+    expect(s.remove(1)).toBe(true);
+    expect(s.has(1)).toBe(false);
+    expect(s.size).toBe(0);
+    expect(s.remove(1)).toBe(false);
+    const b = s.acquire(2);
+    expect(b).toBe(a);
+    expect(b.guid).toBe(2);
+    expect(Array.from(b.pos)).toEqual([0, 0, 0]);
+    expect(Array.from(b.quat)).toEqual([0, 0, 0, 1]);
+    expect(b.objScale).toBe(1); expect(b.cellId).toBe(0);
+    expect(b.drawn).toBe(false); expect(b.hidden).toBe(false); expect(b.noDegrade).toBe(false);
+    expect(b.viewerFadeQ).toBe(0); expect(b.liveTranslucency).toBeNaN();
+    expect(b.partCount).toBe(0);
+    b.setPartCount(6);
+    expect(b.translucencyQ[2]).toBe(0); expect(b.partHidden[3]).toBe(0); expect(b.luminous[1]).toBeNaN();
+  });
+  it('the self record is separate, flagged, and never a guid key', () => {
+    const s = new ObjectRecordStore();
+    expect(s.self.self).toBe(true);
+    expect(s.size).toBe(0);
+    s.self.pos[0] = 4;
+    const a = s.acquire(0);
+    expect(a).not.toBe(s.self);
+    expect(a.self).toBe(false);
+    s.clear();
+    expect(s.self.self).toBe(true);
+    expect(s.self.pos[0]).toBe(0);
+    expect(s.size).toBe(0);
+  });
+  it('forEach walks every guid record once and clear empties them', () => {
+    const s = new ObjectRecordStore();
+    for (let g = 10; g < 15; g++) s.acquire(g);
+    const seen: number[] = [];
+    s.forEach((r, g) => { expect(r.guid).toBe(g); seen.push(g); });
+    expect(seen).toEqual([10, 11, 12, 13, 14]);
+    s.clear();
+    expect(s.size).toBe(0);
+  });
+});
+
+describe('ObjectRecordStore allocation', () => {
+  const opts = { frames: 1000, windows: 8, warmup: 20000 };
+  // The churn uses guids below 2^31: a guid above it is a heap number in V8, so passing it to `remove` / `acquire` boxes it (16 B each), which is the caller's cost
+  // (the object feed's own books note the same), not the store's. The per-frame path (`forEach` and the field writes) takes no guid argument.
+  it('writing every field of 64 warm records, and a remove-then-acquire churn through the pool, allocate nothing', () => {
+    const s = new ObjectRecordStore();
+    const guids: number[] = [];
+    for (let i = 0; i < 64; i++) { const g = 0x40000000 + i; guids.push(g); s.acquire(g).setPartCount(12); }
+    let n = 0;
+    const touch = (r: ObjectRecord): void => {
+      r.pos[0] = n; r.pos[1] = n * 2; r.pos[2] = n * 3;
+      r.quat[0] = 0; r.quat[3] = 1;
+      r.cellId = n | 0; r.drawn = (n & 1) === 0; r.viewerFadeQ = n & 1023; r.liveTranslucency = 0.5;
+      for (let p = 0; p < r.partCount; p++) { r.translucencyQ[p] = n; r.partHidden[p] = n & 1; r.luminous[p] = 0.5; r.diffuse[p] = 1; }
+      r.touchParts();
+    };
+    const step = (): void => {
+      n++;
+      s.forEach(touch);
+      // Churn: one object leaves and one arrives, through the pool, with the same part count (no growth).
+      const k = n & 63;
+      const old = guids[k];
+      s.remove(old);
+      const g = 0x40000100 + (n & 0xffff);
+      guids[k] = g;
+      s.acquire(g).setPartCount(12);
+    };
+    for (let i = 0; i < 200; i++) step();
+    const res = allocPerFrame(step, opts);
+    console.log(`RECORD_ALLOC ${res.bytesPerFrame.toFixed(2)} B/frame, floor ${res.noiseFloor.toFixed(2)}`);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+  });
+  it('positive control: the probe reads a per-frame allocation', () => {
+    const control = positiveControl({ frames: 1000, windows: 8, warmup: 2000 });
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
+  });
+});
