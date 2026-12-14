@@ -6,9 +6,9 @@
  * C2-dg: the answer is a three-free record (`DungeonViewRecord`, @ac/world-geom records/cellVisibility.ts) computed on the camera arrays (`CellCamera`). This module only decides WHEN
  * it is computed and keeps the page's counters; it writes no three group's `visible` any more (the cell feed reads the record).
  *
- * One answer for "which cells draw this frame": `drawnCells(camera)`. The cell feed, the server objects (offscreenObjects' unreached-cell rule) and the particle emitters
- * (unreachedEmitters) all read that same set, so a cell's contents draw exactly when its cell draws. It is computed once per frame on first ask (the objects' decide runs before `settle`, the
- * emitters after it) and no later than the objects' decide: no frame lag. `lastReached` is the separate one-frame-late answer for a cell the PVS hid (objects' `updateInteriorVisibility`,
+ * One answer for "which cells draw this frame": `drawnCells(camera)`. The cell feed, the server objects (ServerObjectManager.applyFloodCull, the unreached-cell rule) and the particle emitters
+ * (unreachedEmitters) all read that same set, so a cell's contents draw exactly when its cell draws. It is computed once per frame on first ask (the objects' cull runs before `settle`, the
+ * emitters after it) and no later than the objects' cull: no frame lag. `lastReached` is the separate one-frame-late answer for a cell the PVS hid (objects' `updateInteriorVisibility`,
  * which runs before the camera is final). One exception to "exactly when its cell draws": when `settle` stands down (the black-frame guard: no streamed cell is in the set), the feed draws
  * every cell the PVS left visible but the consumers keep the same set, so the contents of cells outside it stay hidden as they were before this rule existed.
  */
@@ -102,6 +102,20 @@ export class CellFloodFrame {
     return this.rule ? this.rule.consumerCells(camera, raw) : raw;
   };
   beginFrame(): void { this.once.tick(); this.rule?.beginFrame(); }
+}
+
+/** What `cullObjectsByFlood` calls: the server-object manager's cull (ServerObjectManager.applyFloodCull). */
+export interface FloodCullTarget { applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void }
+
+/**
+ * The per-frame step main.ts runs for the server objects' unreached-cell rule (C2-ob), as one function so its order and arguments are pinned by a test that runs it (a call written
+ * inline in main.ts is not): start the frame (`beginFrame`: the flood and the rule's drawn-cell answer are taken fresh for THIS frame's camera), then judge every object by the
+ * cells the consumers draw, with the player's own cell (`playerCellForFlood`) exempt. Call it once per frame after the camera is final and AFTER `updateInteriorVisibility`
+ * (which resets each object's culled flag and record, so a cull written before it is erased). `objects` is null or undefined before the object manager exists; the frame still starts.
+ */
+export function cullObjectsByFlood(frame: CellFloodFrame, camera: CellCamera, objects: FloodCullTarget | null | undefined, inDungeon: boolean, dungeonCellId: number): void {
+  frame.beginFrame();
+  objects?.applyFloodCull(frame.consumerCells(camera), playerCellForFlood(inDungeon, dungeonCellId));
 }
 
 export class DungeonCellFlood {
