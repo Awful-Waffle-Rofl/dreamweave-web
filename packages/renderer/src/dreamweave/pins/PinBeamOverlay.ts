@@ -279,7 +279,8 @@ export class PinBeamOverlay {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
     const p = beamPlacementInto(s.place, viewer, s.world, camera.far);
     const cp = camera.position;
-    const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
+    const cdx = p.x - cp.x, cdy = p.y - cp.y, cdz = p.z - cp.z;
+    const camDist = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
     // Constant on-screen width where the beam is far: the radius grows with the camera's distance.
     const radius = Math.max(PIN_BEAM_RADIUS, camDist * PIN_BEAM_RADIUS_PER_METRE);
     s.far = p.far;

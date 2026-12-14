@@ -22714,7 +22714,8 @@ async function main() {
     return { x: (rx * d - b * rz) / det, y: (a * rz - c * rx) / det };
   }
   function updatePinProbe(): void {
-    const cell = (currentSurfaceCellId >>> 0), cam = sceneManager.camera;
+    // The landblock with an OUTDOOR cell number: a building cell number would make the Nav step an indoor one (hidden while the viewer is outdoors).
+    const cell = (((currentSurfaceCellId & 0xffff0000) | 0x0001) >>> 0), cam = sceneManager.camera;
     pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ;
     const at = (dx: number, dz: number) => pinLocalOf(cell, playerWorldX + dx, playerWorldZ + dz);
     if (pinProbe === 'pin') {

@@ -106,7 +106,8 @@ export class NavWaypointOverlay {
     }
     const p = beamPlacementInto(this.scratch, viewer, this.world, camera.far);
     const cp = camera.position;
-    const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
+    const cdx = p.x - cp.x, cdy = p.y - cp.y, cdz = p.z - cp.z;
+    const camDist = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
     const beam = this.beam, ring = this.ring;
     beam.x = p.x; beam.y = p.y; beam.z = p.z;
     if (w.indoor) {
