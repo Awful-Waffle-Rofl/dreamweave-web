@@ -137,7 +137,7 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:skydetail-probe, fx:high-shed,
+                            fx:high-shed,
 
                             fx:horizon-probe; any may add +<switch>=0|1
                             (a debug switch, e.g. high+luminousClassicCeiling=0)
@@ -300,7 +300,7 @@ export interface VariantSpec {
  * A numeric default marks a numeric debug value (`+<name>=<number>`); none is left since the water night look was dropped.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, forceDirect: false, skydetailProbe: false, horizonProbe: false,
+  forceRawLight: false, forceDirect: false, horizonProbe: false,
 
   luminousClassicCeiling: true, clearNights: true,
 });
@@ -324,7 +324,6 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
  *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
 
- *   fx:skydetail-probe only skydetail, debug skydetailProbe on (every patched dome and moon-disc fragment draws flat magenta)
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
  *                      Its row against `medium` proves a shed High frame equals Medium
  *   fx:horizon-probe   only horizon, debug horizonProbe on (the horizon ring draws flat magenta, unfogged)
@@ -355,7 +354,6 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
   if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
 
-  if (c === 'fx:skydetail-probe') return { preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } };
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
   if (c === 'fx:horizon-probe') return { preset: 'high', effects: { ...NO_EFFECTS, horizon: true }, debug: { horizonProbe: true } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
@@ -363,7 +361,7 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:skydetail-probe, fx:high-shed, fx:horizon-probe or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:high-shed, fx:horizon-probe or classic@end)`);
 
 }
 

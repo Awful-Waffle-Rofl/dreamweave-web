@@ -1,9 +1,9 @@
 /**
  * Enhanced Graphics sky detail (effect `skydetail`, dreamweave/gfx/skydetail): the moon bake against golden values
  * computed by the owner-approved REFERENCE (dw-web-sky-samples moons.mjs M2 path with lib.mjs, run unchanged on the
- * same input), the moon geometry (1.5x about the disc centroid, exact restore), and the material lifecycle (patched
- * only while on, restored exactly when off, uniforms reused across a program-cache hit). Every assertion calls the
- * shipped functions (no source text is read).
+ * same input), the scan that finds the moons, the sun and the dome in the sky group, and the three-free record the feature
+ * writes for acgl2 (C4-sd: nothing is patched in three any more). Every assertion calls the shipped functions (no source
+ * text is read).
  */
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -16,13 +16,13 @@ import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dre
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
-  createSkyDetailInstaller, discCentroid, installSkyDetail, MOON_SCALE, SKYDETAIL_DEBUG_INFO, SKYDETAIL_DEBUG_PROBE, SKYDETAIL_DISC_KEY,
-  SKYDETAIL_DOME_KEY, SKYDETAIL_HOOK_ID, skyDetailTargets, skyUniformsOf, SUN_GFX_ID, type SkyDetailFeature,
+  createSkyDetailInstaller, installSkyDetail, MOON_SCALE, SKYDETAIL_DEBUG_INFO, SKYDETAIL_HOOK_ID, skyDetailTargets, SUN_GFX_ID, type SkyDetailFeature,
 } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { bakeMoon, fnv1a, MOON_BAKE_PARAMS, type MoonBakeParams } from '../packages/renderer/src/dreamweave/gfx/skydetail/moonBake.js';
 import { bakeSun, SUN_BAKE_SIZE } from '../packages/renderer/src/dreamweave/gfx/skydetail/sunBake.js';
 import { runMoonBake } from '../packages/renderer/src/dreamweave/gfx/skydetail/moonBakeRunner.js';
-import { patchSkyFragment, SKY_PATCH_MARK } from '../packages/renderer/src/dreamweave/gfx/skydetail/shader.js';
+import { createSkyDetailRecord, type SkyDetailRecord } from '@ac/world-geom/records/skyDetail.js';
+import type { GfxExpectTable } from '../tools/lib/gfx-ab-expect/types.ts';
 import { SKYDETAIL_TABLE } from '../tools/lib/gfx-ab-expect/skydetail.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 import { variantSpec } from '../tools/lib/gfx-ab-lib.ts';
@@ -337,56 +337,6 @@ function domePivot(gfxId: number): { pivot: THREE.Group; mats: SkyMat[] } {
   return { pivot, mats };
 }
 
-/** Compile a material's sources the way three.js hands them to onBeforeCompile. */
-function compile(m: THREE.Material) {
-  const shader = {
-    uniforms: {} as Record<string, THREE.IUniform>,
-    vertexShader: THREE.ShaderLib.lambert.vertexShader,
-    fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-  };
-  m.onBeforeCompile(shader as never, null as never);
-  return shader;
-}
-
-/**
- * three.js's per-material program cache (WebGLRenderer getProgram, three.module.js ~18260-18290): one program per
- * cache key; onBeforeCompile runs and the uniform set is installed only on a MISS, so the set in use is the last
- * miss's; the material's `dispose` event forgets all of it. Returns a draw(m) giving the uniform set in use.
- */
-function programSim(): (m: THREE.Material) => Record<string, THREE.IUniform> {
-  const state = new WeakMap<THREE.Material, { programs: Set<string>; active: Record<string, THREE.IUniform> | null }>();
-  return (m) => {
-    let st = state.get(m);
-    if (!st) {
-      st = { programs: new Set(), active: null };
-      state.set(m, st);
-      const onDispose = (): void => { m.removeEventListener('dispose', onDispose); state.delete(m); };
-      m.addEventListener('dispose', onDispose);
-    }
-    const key = m.customProgramCacheKey();
-    if (!st.programs.has(key)) { st.active = compile(m).uniforms; st.programs.add(key); }
-    return st.active!;
-  };
-}
-
-function snapshot(m: SkyMat) {
-  return {
-    onBeforeCompile: m.onBeforeCompile,
-    ownCompile: Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile'),
-    customProgramCacheKey: m.customProgramCacheKey,
-    ownKey: Object.prototype.hasOwnProperty.call(m, 'customProgramCacheKey'),
-    key: m.customProgramCacheKey(),
-    map: m.map,
-    dithering: m.dithering,
-    transparent: m.transparent,
-    alphaTest: m.alphaTest,
-    blending: m.blending,
-    blendSrc: m.blendSrc,
-    blendDst: m.blendDst,
-    fragment: compile(m).fragmentShader,
-  };
-}
-
 interface Rig {
   ctrl: GfxController;
   inst: ReturnType<typeof installEnhancedGraphics>;
@@ -399,6 +349,7 @@ interface Rig {
   env: GfxWorldEnv & { sealed: boolean };
   debug: GfxDebugTools;
   feature: () => SkyDetailFeature;
+  record: SkyDetailRecord;
   frame(): void;
 }
 
@@ -427,7 +378,8 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const env = { ...NULL_ENV, sealed: false, skyObjects: () => group, sealedInterior: () => env.sealed } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: SkyDetailFeature | null = null;
-  const installer = createSkyDetailInstaller({ onCreated: (f) => { feature = f; }, bakeDeps: { makeWorker: () => null } });
+  const record = createSkyDetailRecord();
+  const installer = createSkyDetailInstaller({ onCreated: (f) => { feature = f; }, bakeDeps: { makeWorker: () => null }, record });
   const capture: GfxFeatureInstaller = (rt) => installer({
     ...rt,
     pipeline: {
@@ -438,7 +390,7 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
   return {
-    ctrl, inst, group, moon, dome, other, sun, env,
+    ctrl, inst, group, moon, dome, other, sun, env, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
@@ -448,46 +400,11 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   };
 }
 
-/** World positions of the vertices a mesh's index references, in index order of first use. */
-function worldVerts(mesh: THREE.Mesh): THREE.Vector3[] {
-  mesh.updateWorldMatrix(true, false);
-  const pos = mesh.geometry.getAttribute('position');
-  const ids = [...new Set(Array.from(mesh.geometry.getIndex()!.array))];
-  return ids.map((i) => new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld));
-}
-const centroid = (vs: THREE.Vector3[]): THREE.Vector3 => vs.reduce((a, v) => a.add(v), new THREE.Vector3()).divideScalar(vs.length);
+const hex = (id: number): string => id.toString(16);
+const discsOf = (r: SkyDetailRecord) => r.discs.slice(0, r.discCount);
+const moonsOf = (r: SkyDetailRecord) => r.moons.slice(0, r.moonCount);
 
-// ---------------------------------------------------------------- the fragment patch
-
-describe('skydetail: the fragment patch', () => {
-  const retail = (): string => compile(skyMaterial(dataTex(64, 128), { base: true })).fragmentShader;
-
-  it('dome: B-spline sampling behind dwSkyOn (the retail sample line kept for 0), the probe after opaque_fragment, the dither chunk kept', () => {
-    const p = patchSkyFragment(retail(), 'dome');
-    expect(p).toContain(SKY_PATCH_MARK);
-    expect(p).toContain('dwSkyBicubic( map, vMapUv )');
-    expect(p).toContain('sampledDiffuseColor = texture2D( map, vMapUv, acMipBias );');
-    expect(p).toContain('exp2( acMipBias )');
-    expect(p).toContain('gl_FragColor.rgb = vec3( 1.0, 0.0, 1.0 )');
-    // material.dithering only defines DITHERING; the chunk that applies it must survive both patches.
-    expect(p).toContain('#include <dithering_fragment>');
-    expect(p.indexOf(SKY_PATCH_MARK)).toBeLessThan(p.indexOf('void main() {'));
-    expect(patchSkyFragment(p, 'dome')).toBe(p);
-  });
-
-  it('disc: the probe only, no sampling change', () => {
-    const p = patchSkyFragment(retail(), 'disc');
-    expect(p).toContain(SKY_PATCH_MARK);
-    expect(p).not.toContain('dwSkyBicubic');
-    expect(p).toContain('vec4 sampledDiffuseColor = texture2D( map, vMapUv, acMipBias );');
-  });
-
-  it('throws when an anchor is missing (a three.js upgrade must not silently draw retail)', () => {
-    expect(() => patchSkyFragment('void main() { gl_FragColor = vec4(1.0); }', 'dome')).toThrow(/anchor/);
-  });
-});
-
-// ---------------------------------------------------------------- the feature
+// ---------------------------------------------------------------- the feature and its record
 
 describe('skydetail: wiring', () => {
   it('skydetail is an effect flag, off in Classic, on from Low', () => {
@@ -496,14 +413,13 @@ describe('skydetail: wiring', () => {
     for (const pp of ['low', 'medium', 'high'] as const) expect(presetEffects(pp).skydetail).toBe(true);
   });
 
-  it('is a default feature and registers one hook, the probe switch and the skydetail report', () => {
+  it('is a default feature and registers one hook and the skydetail report (no probe switch: acgl2 draws it)', () => {
     expect(GFX_FEATURES).toContain(installSkyDetail);
     const r = rig('low');
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKYDETAIL_HOOK_ID]);
       expect(Object.keys(r.debug.info())).toContain(SKYDETAIL_DEBUG_INFO);
-      expect(r.debug.set(SKYDETAIL_DEBUG_PROBE, true)).toBe(true);
-      expect(r.debug.set(SKYDETAIL_DEBUG_PROBE, false)).toBe(true);
+      expect(r.debug.set('skydetailProbe', true)).toBe(false);
     } finally { r.inst.uninstall(); }
   });
 
@@ -511,183 +427,89 @@ describe('skydetail: wiring', () => {
     const r = rig();
     const t = skyDetailTargets(r.group);
     expect(t.domes).toEqual(r.dome.mats);
-    expect(t.moons.map((m) => [m.gfxId, m.disc, m.others])).toEqual([[MOON_B, r.moon.disc, [r.moon.halo]]]);
+    expect(t.moons.map((m) => [m.gfxId, m.disc])).toEqual([[MOON_B, r.moon.disc]]);
     expect(t.suns).toEqual([]); // the rig's other pivot is the star dome
     expect(skyDetailTargets(null)).toEqual({ domes: [], moons: [], suns: [] });
   });
 });
 
-describe('skydetail: moon geometry', () => {
-  it('scales the disc 1.5x about its own centroid and the halo about the disc centroid; Classic puts every position back byte for byte', async () => {
-    const r = rig('classic');
-    const bytes = Buffer.from(r.moon.positions.buffer.slice(0));
-    const disc0 = worldVerts(r.moon.disc), halo0 = worldVerts(r.moon.halo);
-    const c0 = centroid(disc0);
-    const tr0 = [r.moon.disc, r.moon.halo].map((m) => [m.position.toArray(), m.scale.toArray()]);
-    r.ctrl.setPreset('low');
+describe('skydetail: the record', () => {
+  it('writes nothing in Classic, and moves nothing in three', () => {
+    const r = rig('classic', { sun: true });
+    const before = [r.moon.disc.scale.toArray(), r.moon.disc.position.toArray(), (r.moon.disc.material as SkyMat).map, (r.dome.mats[0] as SkyMat).dithering];
     r.frame();
-    const disc1 = worldVerts(r.moon.disc), halo1 = worldVerts(r.moon.halo);
-    const c1 = centroid(disc1);
-    expect(c1.distanceTo(c0)).toBeLessThan(1e-3);
-    for (let i = 0; i < disc0.length; i++) {
-      const want = disc0[i].clone().sub(c0).multiplyScalar(MOON_SCALE).add(c0);
-      expect(disc1[i].distanceTo(want)).toBeLessThan(1e-3);
-    }
-    for (let i = 0; i < halo0.length; i++) {
-      const want = halo0[i].clone().sub(c0).multiplyScalar(MOON_SCALE).add(c0);
-      expect(halo1[i].distanceTo(want)).toBeLessThan(1e-3);
-    }
-    // Extents: the disc quad's diagonal and the halo's are 1.5x.
-    expect(disc1[0].distanceTo(disc1[2]) / disc0[0].distanceTo(disc0[2])).toBeCloseTo(MOON_SCALE, 5);
-    expect(halo1[0].distanceTo(halo1[2]) / halo0[0].distanceTo(halo0[2])).toBeCloseTo(MOON_SCALE, 5);
-    // The shared geometry array is never written.
-    expect(Buffer.from(r.moon.positions.buffer).equals(bytes)).toBe(true);
-    // A second frame does not scale again.
+    expect([r.record.on, r.record.domeOn, r.record.moonCount, r.record.discCount]).toEqual([false, false, 0, 0]);
+    r.inst.uninstall();
+    const lo = rig('low', { sun: true });
+    const after = [lo.moon.disc.scale.toArray(), lo.moon.disc.position.toArray(), (lo.moon.disc.material as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering];
+    lo.frame();
+    // Low: the record is on, and three's meshes, maps and materials are exactly what they were (no patch, no scale, no map swap, no dithering)
+    expect([lo.moon.disc.scale.toArray(), lo.moon.disc.position.toArray(), (lo.moon.disc.material as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering]).toEqual(after);
+    expect(before[0]).toEqual([1, 1, 1]);
+    expect(lo.record.on).toBe(true);
+    lo.inst.uninstall();
+  });
+
+  it('on from Low: the dome sampling on, the moon found at 1.5x, and a disc entry only once its bake is ready (retail meanwhile)', async () => {
+    const r = rig('low');
     r.frame();
-    expect(worldVerts(r.moon.disc)[0].distanceTo(disc1[0])).toBeLessThan(1e-6);
+    expect([r.record.on, r.record.domeOn, r.record.moonScale, moonsOf(r.record), r.record.discCount]).toEqual([true, true, MOON_SCALE, [MOON_B], 0]);
+    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { pending: boolean }).pending).toBe(true);
     await r.feature().idle();
-    r.ctrl.setPreset('classic');
-    expect([r.moon.disc, r.moon.halo].map((m) => [m.position.toArray(), m.scale.toArray()])).toEqual(tr0);
-    const back = worldVerts(r.moon.disc);
-    for (let i = 0; i < back.length; i++) expect(back[i].toArray()).toEqual(disc0[i].toArray());
-    expect(Buffer.from(r.moon.positions.buffer).equals(bytes)).toBe(true);
+    r.frame();
+    const d = discsOf(r.record);
+    expect(d).toHaveLength(1);
+    const want = bakeMoon({ width: 32, height: 32, data: synthDisc(32, 16, 16, 12) }, MOON_BAKE_PARAMS[MOON_B]);
+    expect([d[0].gfxId, d[0].kind, d[0].width, d[0].height, d[0].data.length]).toEqual([MOON_B, 'moon', want.width, want.height, want.width * want.height * 4]);
+    expect(d[0].bakeId).toMatch(new RegExp(`^dw-sky-${hex(MOON_B)}#\\d+$`));
+    expect(Buffer.from(d[0].data).equals(Buffer.from(want.data))).toBe(true); // the bytes are the shipped bake of the source map
     r.inst.uninstall();
   });
 
-  it('discCentroid averages only the vertices the index uses', () => {
-    const r = rig();
-    const c = discCentroid(r.moon.disc);
-    expect(c.toArray().map((v) => +v.toFixed(2))).toEqual([2066.1, 0, 536.45]);
-  });
-});
-
-describe('skydetail: material lifecycle', () => {
-  it('patches the dome (B-spline + dither) and the disc (baked map once ready); Classic restores every material exactly', async () => {
-    const r = rig('classic');
-    const domeBefore = r.dome.mats.map(snapshot);
-    const disc = r.moon.disc.material as SkyMat;
-    const discBefore = snapshot(disc);
-    const halo = r.moon.halo.material as SkyMat;
-    const haloBefore = snapshot(halo);
-    const otherBefore = snapshot(r.other);
-    r.ctrl.setPreset('low');
+  it('the dome sampling is off in a sealed interior (the discs and the scale stay), and Classic clears the record', async () => {
+    const r = rig('low');
     r.frame();
-    for (let i = 0; i < r.dome.mats.length; i++) {
-      const m = r.dome.mats[i];
-      expect(m.customProgramCacheKey()).toBe(domeBefore[i].key + SKYDETAIL_DOME_KEY);
-      expect(m.dithering).toBe(true);
-      const c = compile(m);
-      expect(c.fragmentShader).toContain('dwSkyBicubic( map, vMapUv )');
-      expect(c.uniforms.dwSkyOn.value).toBe(1);
-      expect(c.uniforms.acMipBias).toBeDefined(); // the retail patch still ran first
-    }
-    expect(r.dome.mats[0] && compile(r.dome.mats[0]).uniforms.dwSkyTexel.value.toArray()).toEqual([1 / 64, 1 / 128, 64, 128]);
-    expect(disc.customProgramCacheKey()).toBe(discBefore.key + SKYDETAIL_DISC_KEY);
-    expect(disc.dithering).toBe(false);
-    expect(disc.map).toBe(discBefore.map); // the bake is not ready yet: retail draws meanwhile
     await r.feature().idle();
+    r.env.sealed = true;
     r.frame();
-    expect(disc.map).not.toBe(discBefore.map);
-    expect([disc.map.image.width, disc.map.colorSpace, disc.map.generateMipmaps]).toEqual([64, THREE.SRGBColorSpace, true]);
-    expect(Buffer.from(disc.map.image.data as Uint8Array).equals(Buffer.from(bakeMoon(discBefore.map.image as never, MOON_BAKE_PARAMS[MOON_B]).data))).toBe(true);
-    // The blend is untouched: the disc already blends by the texel alpha.
-    expect([disc.transparent, disc.alphaTest, disc.blending, disc.blendSrc, disc.blendDst]).toEqual([discBefore.transparent, discBefore.alphaTest, discBefore.blending, discBefore.blendSrc, discBefore.blendDst]);
-    expect(snapshot(halo)).toEqual(haloBefore); // the halo's material and texture are unchanged
-    expect(snapshot(r.other)).toEqual(otherBefore); // the sun is untouched
-    const baked = disc.map;
-    let disposed = false;
-    baked.addEventListener('dispose', () => { disposed = true; });
+    expect([r.record.on, r.record.domeOn, r.record.discCount]).toEqual([true, false, 1]);
+    r.env.sealed = false;
     r.ctrl.setPreset('classic');
-    expect(r.dome.mats.map(snapshot)).toEqual(domeBefore);
-    expect(snapshot(disc)).toEqual(discBefore);
-    expect(disposed).toBe(true);
-    expect(r.feature().patched).toEqual([]);
-    expect(r.feature().scaled).toEqual([]);
+    expect([r.record.on, r.record.domeOn, r.record.moonCount, r.record.discCount]).toEqual([false, false, 0, 0]); // cleared at once, not on the next frame
+    r.frame();
+    expect(r.record.on).toBe(false);
     r.inst.uninstall();
   });
 
-  it('the bake is made once per source image: re-enabling, and a rebuilt material on the same texture, reuse the bytes', async () => {
-    let bakes = 0;
+  it('the bake is made once per source image: re-enabling reuses the same record entry, a re-decoded disc (same bytes) reuses the bake', async () => {
     const r = rig('low');
     r.frame();
     await r.feature().idle();
     r.frame();
-    const disc = r.moon.disc.material as SkyMat;
-    const first = disc.map.image.data;
+    const first = discsOf(r.record)[0];
     r.ctrl.setPreset('classic');
     r.ctrl.setPreset('low');
     r.frame();
-    expect(disc.map.image.data).toBe(first); // ready at once: no second bake
-    bakes = (r.debug.info()[SKYDETAIL_DEBUG_INFO] as { bakes: unknown[] }).bakes.length;
-    expect(bakes).toBe(1);
+    expect(discsOf(r.record)[0]).toBe(first); // the same entry object: the adopter copies it once
+    const disc = r.moon.disc.material as SkyMat;
+    const img = disc.map.image as { width: number; height: number; data: Uint8Array };
+    disc.map = dataTex(img.width, img.height, new Uint8Array(img.data)); // TextureManager decoded it again
+    r.frame();
+    expect(discsOf(r.record)[0]).toBe(first);
+    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { bakes: unknown[] }).bakes).toHaveLength(1); // no second 1 MB
     r.inst.uninstall();
   });
 
-  it('survives a day-group rebuild: new materials are patched, the old ones restored and forgotten', async () => {
+  it('survives a day-group rebuild: the new dome is found, the moon of the new sky is found, nothing is left of the old', async () => {
     const r = rig('low');
     r.frame();
-    const oldDome = r.dome.mats[0];
-    const oldKey = oldDome.customProgramCacheKey();
-    r.group.remove(r.dome.pivot);
+    r.group.remove(r.moon.pivot, r.dome.pivot);
+    r.frame();
+    expect([r.record.on, r.record.domeOn, r.record.moonCount]).toEqual([false, false, 0]); // only the star dome is left: nothing to act on
     const fresh = domePivot(0x010015f0);
     r.group.add(fresh.pivot);
     r.frame();
-    expect(oldDome.customProgramCacheKey()).toBe(oldKey.slice(0, -SKYDETAIL_DOME_KEY.length));
-    expect(oldDome.dithering).toBe(false);
-    expect(r.feature().patched).toContain(fresh.mats[0]);
-    expect(r.feature().patched).not.toContain(oldDome);
-    await r.feature().idle();
-    r.inst.uninstall();
-  });
-
-  it('first compile patched -> Classic -> on again: the program in use carries the patch uniforms (the program-cache trap)', async () => {
-    // The day-group case: before() patches fresh materials before their first draw, so their FIRST program is the patched one.
-    const draw = programSim();
-    const r = rig('low');
-    r.frame();
-    const dome = r.dome.mats[0];
-    const disc = r.moon.disc.material as SkyMat;
-    expect(draw(dome).dwSkyOn).toBe(skyUniformsOf(dome).dwSkyOn); // miss 1: patched
-    draw(disc);
-    r.ctrl.setPreset('classic');
-    expect(draw(dome).dwSkyOn).toBeUndefined(); // miss 2: retail
-    draw(disc);
-    r.ctrl.setPreset('low');
-    r.frame();
-    // Without the restore dropping the programs this is a HIT on the first patched program, and three keeps miss 2's
-    // (retail) uniform set: dwSkyOn would never reach the GPU.
-    for (const m of [dome, disc]) {
-      const active = draw(m);
-      expect(active.dwSkyOn).toBe(skyUniformsOf(m).dwSkyOn);
-      expect(active.dwSkyProbe).toBe(skyUniformsOf(m).dwSkyProbe);
-    }
-    expect(draw(dome).dwSkyTexel).toBe(skyUniformsOf(dome).dwSkyTexel);
-    await r.feature().idle();
-    r.inst.uninstall();
-  });
-
-  it('the stand-down and the probe drive the uniforms of the program in use, across off -> on', async () => {
-    const draw = programSim();
-    const r = rig('low');
-    r.frame();
-    const dome = r.dome.mats[0];
-    const disc = r.moon.disc.material as SkyMat;
-    draw(dome); draw(disc);
-    r.ctrl.setPreset('classic');
-    draw(dome); draw(disc);
-    r.ctrl.setPreset('low');
-    r.frame();
-    const d = draw(dome), c = draw(disc);
-    r.env.sealed = true;
-    r.frame();
-    expect([d.dwSkyOn.value, c.dwSkyOn.value]).toEqual([0, 0]);
-    r.env.sealed = false;
-    r.frame();
-    expect([d.dwSkyOn.value, c.dwSkyOn.value]).toEqual([1, 1]);
-    r.debug.set(SKYDETAIL_DEBUG_PROBE, true);
-    expect([d.dwSkyProbe.value, c.dwSkyProbe.value]).toEqual([1, 1]);
-    r.debug.set(SKYDETAIL_DEBUG_PROBE, false);
-    expect([d.dwSkyProbe.value, c.dwSkyProbe.value]).toEqual([0, 0]);
+    expect([r.record.on, r.record.domeOn]).toEqual([true, true]);
     await r.feature().idle();
     r.inst.uninstall();
   });
@@ -704,101 +526,50 @@ describe('skydetail: material lifecycle', () => {
     expect(info.bakes).toEqual([expect.objectContaining({ state: 'failed', error: info.error })]);
     expect(info.pending).toBe(false);
     expect(disc.map).toBe(bad);
-    expect(r.feature().scaled).toContain(r.moon.disc);
+    expect([moonsOf(r.record), r.record.moonScale, r.record.discCount]).toEqual([[MOON_B], MOON_SCALE, 0]);
     r.inst.uninstall();
   });
 
-  it('a re-decoded disc (a new image object, same bytes) reuses the bake: one entry, no second 1 MB', async () => {
+  it('an override turning skydetail off clears the record; other effects keep running', async () => {
     const r = rig('low');
     r.frame();
     await r.feature().idle();
     r.frame();
-    const disc = r.moon.disc.material as SkyMat;
-    const baked = disc.map;
-    r.ctrl.setPreset('classic');
-    const orig = disc.map;
-    const img = orig.image as { width: number; height: number; data: Uint8Array };
-    disc.map = dataTex(img.width, img.height, new Uint8Array(img.data)); // TextureManager decoded it again
-    r.ctrl.setPreset('low');
-    r.frame();
-    expect(disc.map.image.data).toBe(baked.image.data);
-    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { bakes: unknown[] }).bakes).toHaveLength(1);
-    r.inst.uninstall();
-  });
-
-  it('an override turning skydetail off restores too; other effects keep running', async () => {
-    const r = rig('low');
-    const before = snapshot(r.dome.mats[0]);
-    r.frame();
+    expect(r.record.on).toBe(true);
     r.ctrl.setEffects({ skydetail: false });
-    expect(snapshot(r.dome.mats[0])).toEqual(before);
-    r.frame(); // wanted is false: nothing is patched again
-    expect(r.feature().patched).toEqual([]);
-    await r.feature().idle();
+    expect([r.record.on, r.record.discCount]).toEqual([false, 0]);
+    r.frame();
+    expect(r.record.on).toBe(false);
+    expect(r.feature().wanted).toBe(false);
     r.inst.uninstall();
   });
 });
 
 describe('skydetail: the sun', () => {
-  it('swaps the sun map for the rebuilt bake (same size, same additive material) and Classic restores it exactly', async () => {
-    const r = rig('classic', { sun: true });
-    const m = r.sun!.material as SkyMat;
-    const before = snapshot(m);
-    const tr = [r.sun!.position.toArray(), r.sun!.scale.toArray()];
-    r.ctrl.setPreset('low');
+  it('bakes the sun (same size, no scale) into a record entry once ready; a sun map without an RGBA8 image is reported and drawn retail', async () => {
+    const r = rig('low', { sun: true });
     r.frame();
-    expect(r.feature().patched).toContain(m);
-    expect(m.customProgramCacheKey()).toBe(before.key + SKYDETAIL_DISC_KEY);
     await r.feature().idle();
     r.frame();
-    expect(m.map).not.toBe(before.map);
-    expect([m.map.image.width, m.map.image.height, m.map.colorSpace]).toEqual([SUN_BAKE_SIZE, SUN_BAKE_SIZE, THREE.SRGBColorSpace]);
-    expect(Buffer.from(m.map.image.data as Uint8Array).equals(Buffer.from(bakeSun(before.map.image as never).data))).toBe(true);
-    expect([m.blending, m.blendSrc, m.blendDst, m.transparent, m.alphaTest]).toEqual([before.blending, before.blendSrc, before.blendDst, before.transparent, before.alphaTest]);
-    expect([r.sun!.position.toArray(), r.sun!.scale.toArray()]).toEqual(tr); // no scale
-    expect(r.feature().scaled).not.toContain(r.sun);
-    r.ctrl.setPreset('classic');
-    expect(snapshot(m)).toEqual(before);
+    const d = discsOf(r.record);
+    expect(d.map((x) => [x.gfxId, x.kind, x.width]).sort()).toEqual([[MOON_B, 'moon', bakeMoon({ width: 32, height: 32, data: synthDisc(32, 16, 16, 12) }, MOON_BAKE_PARAMS[MOON_B]).width], [SUN_GFX_ID, 'sun', bakeSun({ width: 32, height: 32, data: synthSun(32, 15.6, 16.4) }).width]].sort());
+    expect(moonsOf(r.record)).toEqual([MOON_B]); // the sun is not scaled
     r.inst.uninstall();
-  });
-
-  it('first compile patched -> Classic -> on again: the sun program in use carries the patch uniforms', async () => {
-    const draw = programSim();
-    const r = rig('low', { sun: true });
-    const m = r.sun!.material as SkyMat;
-    r.frame();
-    expect(draw(m).dwSkyOn).toBe(skyUniformsOf(m).dwSkyOn);
-    r.ctrl.setPreset('classic');
-    expect(draw(m).dwSkyOn).toBeUndefined();
-    r.ctrl.setPreset('low');
-    r.frame();
-    const active = draw(m);
-    expect(active.dwSkyOn).toBe(skyUniformsOf(m).dwSkyOn);
-    r.debug.set(SKYDETAIL_DEBUG_PROBE, true);
-    expect(active.dwSkyProbe.value).toBe(1);
-    r.debug.set(SKYDETAIL_DEBUG_PROBE, false);
-    await r.feature().idle();
-    r.inst.uninstall();
-  });
-
-  it('a sun map without an RGBA8 image is reported and drawn retail', () => {
-    const r = rig('low', { sun: true });
-    const m = r.sun!.material as SkyMat;
-    const bad = new THREE.DataTexture(new Float32Array(8 * 8 * 4) as never, 8, 8);
-    m.map = bad;
-    r.frame();
-    const info = r.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null };
+    const bad = rig('low', { sun: true });
+    (bad.sun!.material as SkyMat).map = new THREE.DataTexture(new Float32Array(32 * 32 * 4) as never, 32, 32);
+    bad.frame();
+    const info = bad.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null };
     expect(info.error).toMatch(/sun 0x01001348 map has no RGBA8 image/);
-    expect(m.map).toBe(bad);
-    r.inst.uninstall();
+    bad.inst.uninstall();
   });
 });
 
 describe('skydetail: gfx-ab rows', () => {
-  it('the skydetail table is the base rows plus the sky-detail rows, with probe rows that must differ', () => {
-    expect(EXPECT_TABLES.skydetail.map((t) => t.id)).toEqual(['base', 'skydetail']);
-    const probes = SKYDETAIL_TABLE.rows.filter((row) => row.b === 'fx:skydetail-probe' && row.expect === 'differs');
-    expect(probes.length).toBeGreaterThanOrEqual(2);
-    expect(variantSpec('fx:skydetail-probe')).toEqual({ preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } });
+  it('the skydetail table is the base rows plus the sky-detail rows, with no probe row and no probe variant', () => {
+    const tables = EXPECT_TABLES.skydetail as readonly GfxExpectTable[];
+    expect(tables).toContain(SKYDETAIL_TABLE);
+    for (const t of tables) for (const row of t.rows) expect([row.a, row.b]).not.toContain('fx:skydetail-probe');
+    expect(() => variantSpec('fx:skydetail-probe')).toThrow(/unknown capture/);
+    expect(variantSpec('fx:skydetail').debug).toEqual({});
   });
 });

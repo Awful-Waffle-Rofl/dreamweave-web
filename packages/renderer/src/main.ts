@@ -24498,7 +24498,7 @@ async function main() {
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
-      skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyDetail: new SkyDetailAdopter(),
       skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },
