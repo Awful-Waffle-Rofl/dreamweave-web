@@ -161,6 +161,18 @@ export function cellGeometryGroup(env: EnvCellRenderer, cellId: number): THREE.G
   group.position.set(landblockX(cellId) * 192 + pos.origin.x, pos.origin.z, landblockY(cellId) * 192 + pos.origin.y);
   group.quaternion.set(-pos.orientation.x, -pos.orientation.z, -pos.orientation.y, pos.orientation.w);
   group.updateMatrixWorld(true);
+  // The objects standing in the cell (the old cell mesh carried them as per-object meshes under the cell group): the plain parts the camera ray reads, as meshes at their world frames.
+  const inverse = group.matrixWorld.clone().invert();
+  for (const part of env.createCellCollisionParts(cellId, true)?.statics ?? []) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(part.positions as ArrayLike<number>), 3));
+    if (part.indices) geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(part.indices as ArrayLike<number>), 1));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(inverse).multiply(new THREE.Matrix4().fromArray(Array.from(part.world)));
+    group.add(mesh);
+  }
+  group.updateMatrixWorld(true);
   return group;
 }
 
