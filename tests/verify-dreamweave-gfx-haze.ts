@@ -285,8 +285,10 @@ describe('installHaze', () => {
       setFogExtension: (e: Ext) => { ext = e; },
       restoreRetailFog: () => { restores++; if (lastTickExtended) { cad.last = retail.far; lastTickExtended = false; } },
     };
+    // The three camera the record is fed onto (a plain object with the fields feedThreeLens writes: no three import).
+    const fed = { fov: 0, aspect: 0, near: 0, far: 0, projectionMatrix: { fromArray: (a: ArrayLike<number>) => { fed.proj = a[10]; } }, projectionMatrixInverse: { fromArray: (_a: ArrayLike<number>) => {} }, proj: 0 };
     const env = {
-      ...NULL_ENV, cameraRecord: () => camera, effectiveDrawDistance: () => opts.dd ?? 15, loadedDrawDistance: () => flags.loaded,
+      ...NULL_ENV, cameraRecord: () => camera, camera: () => fed as never, effectiveDrawDistance: () => opts.dd ?? 15, loadedDrawDistance: () => flags.loaded,
       fogHost: () => host,
       distanceFogEnabled: () => flags.fog, mapView: () => flags.map, sealedInterior: () => flags.sealed,
     };
@@ -316,13 +318,27 @@ describe('installHaze', () => {
       }
     };
     return {
-      camera, flags, infos, frames, retail, cad, ext: () => ext, proj: () => camera.serial, restores: () => restores,
+      camera, fed, flags, infos, frames, retail, cad, ext: () => ext, proj: () => camera.serial, restores: () => restores,
       enable: () => listener!(on, env), disable: () => listener!({ ...on, haze: false }, env), classic: () => listener!(NO_EFFECTS, env),
       prime: () => { t += 0.1; hook!.before!({}); },
     };
   }
 
   beforeEach(() => { farState.ringOuterM = null; farState.fogEndM = 2400; });
+
+  it('F5 (#677 review): the far plane haze writes to the record reaches the fed three camera in the SAME frame, and the drop back to retail does too', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    expect(r.camera.far).toBe(6192);
+    expect(r.fed.far).toBe(6192); // the camera overlays read this frame, not last frame's
+    expect(r.fed.proj).toBeCloseTo(r.camera.projection[10], 12); // the projection came along with it
+    r.classic();
+    r.frames(0.2);
+    expect(r.camera.far).toBe(4000);
+    expect(r.fed.far).toBe(4000);
+  });
 
   it('(a) NO_EFFECTS from a fresh install leaves no extension and far 4000', async () => {
     const r = await rig();

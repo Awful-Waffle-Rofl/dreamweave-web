@@ -649,7 +649,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
         shadow: () => shadowStep(a), fog: deps.sources.fog,
       });
-      noteAcgl2Frame();
+      noteAcgl2Frame(a.stats.draws, a.stats.triangles);
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);
       drewLastFrame = true;
@@ -735,7 +735,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       settle: () => {
         const a = instance;
         if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
-        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); } 
+        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); }
       },
     },
     setEnabled,

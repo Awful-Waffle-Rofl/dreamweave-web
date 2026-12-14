@@ -76,10 +76,7 @@ export const FF = {
   worldHiddenByPortal: 1 << 8,
   tunnelRevealPending: 1 << 9,
   teleportBusy: 1 << 10,
-  /** renderer.render() ran this frame but the world draw did not (a clear or a warm pass drew into the canvas). */
-  nonWorldRender: 1 << 11,
-  /** The frame ended with a render target still bound: whatever drew, drew off screen. */
-  targetLeftBound: 1 << 12,
+  // Bits 11 and 12 were nonWorldRender and targetLeftBound (C13b deleted both: three draws nothing on the world canvas and the canvas is never a render target). Not reused, so an old export still decodes.
   /** The canvas was on screen for the player (not under the opaque portal tunnel, not hidden). */
   canvasVisible: 1 << 13,
   /** The sampler had no free pixel-pack slot or the context was lost: no luminance will arrive for this frame. */
@@ -93,7 +90,7 @@ export const FF_NAMES: ReadonlyArray<[number, string]> = [
   [FF.indoor, 'indoor'], [FF.resizedBeforeDraw, 'resizedBeforeDraw'], [FF.resizedAfterDraw, 'RESIZED_AFTER_DRAW'], [FF.targetAlloc, 'targetAlloc'],
   [FF.gfxChanged, 'gfxChanged'], [FF.contextLost, 'CONTEXT_LOST'], [FF.docHidden, 'docHidden'], [FF.portalCovering, 'portalCovering'],
   [FF.worldHiddenByPortal, 'worldHiddenByPortal'], [FF.tunnelRevealPending, 'tunnelRevealPending'], [FF.teleportBusy, 'teleportBusy'],
-  [FF.nonWorldRender, 'NON_WORLD_RENDER'], [FF.targetLeftBound, 'TARGET_LEFT_BOUND'], [FF.canvasVisible, 'canvasVisible'],
+  [FF.canvasVisible, 'canvasVisible'],
   [FF.sampleSkipped, 'sampleSkipped'], [FF.drApplied, 'drApplied'], [FF.pixelRatioAfterDraw, 'PIXEL_RATIO_AFTER_DRAW'],
 ];
 
@@ -163,7 +160,7 @@ export interface FrameRow {
 
 export interface WatcherEvent { t: number; frame: number; kind: string; detail?: unknown }
 
-export type IncidentKind = 'black-frame' | 'skipped-draw-clear' | 'draw-threw' | 'target-left-bound';
+export type IncidentKind = 'black-frame' | 'draw-threw';
 
 export interface Incident {
   id: number;
@@ -345,11 +342,7 @@ export class BlackFrameWatcher {
     if (f.skip >= 0 && f.skip < this.skipCounts.length) this.skipCounts[f.skip]++;
     this.finalizeDue(frame);
     const visible = (f.flags & FF.canvasVisible) !== 0;
-    if (visible) {
-      if (f.flags & FF.targetLeftBound) this.raise('target-left-bound', frame, 'the frame ended with a render target still bound, so what drew went off screen', null, null);
-      else if (!f.drew && f.skip === SKIP.threw) this.raise('draw-threw', frame, 'the world draw threw this frame', null, null);
-      else if (!f.drew && (f.flags & FF.nonWorldRender)) this.raise('skipped-draw-clear', frame, `the world draw did not run (${SKIP_NAMES[f.skip] ?? f.skip}) but renderer.render() drew into the canvas`, null, null);
-    }
+    if (visible && !f.drew && f.skip === SKIP.threw) this.raise('draw-threw', frame, 'the world draw threw this frame', null, null);
     return frame;
   }
 

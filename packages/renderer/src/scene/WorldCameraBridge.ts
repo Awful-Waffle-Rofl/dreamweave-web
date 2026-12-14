@@ -9,7 +9,8 @@ import type { CameraRecord } from '@ac/world-geom/records/camera.js';
  * writes it: `feedThreeCamera` copies the record's pose, lens fields and matrices over, `feedThreeLens` the lens and the two projection matrices alone.
  *
  * There is no reverse path (C13b): the haze effect writes the far plane to the record itself, and every other lens writer (SceneManager) goes through the record too. The
- * record's lens reaches this camera at the next `feedThreeLens` / `feedThreeCamera` (SceneManager: a viewport or field-of-view change, and the frame's pose publish).
+ * record's lens reaches this camera at the next `feedThreeLens` / `feedThreeCamera` (SceneManager: a viewport or field-of-view change, and the frame's pose publish), and the haze
+ * effect calls `feedThreeLens` itself right after its far-plane write, so a reader later in the same frame (the pin beam and nav waypoint overlays, the indoor view) is not a frame behind.
  */
 
 /** Copy the record's lens and projection matrices onto the three camera (fov, aspect, near, far, projectionMatrix, projectionMatrixInverse). */

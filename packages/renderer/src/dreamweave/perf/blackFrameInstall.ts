@@ -8,7 +8,7 @@
  * full-screen overlays. Nothing is patched in SceneManager, GfxPipeline or main.ts's frame loop, so with the switch off there is no
  * hook, no branch and no allocation: the code is not even running.
  *
- * Per frame (when on): the render wrapper notes whether the world draw ran (three's `info.render.frame` moved) and which skip
+ * Per frame (when on): the render wrapper notes whether the world draw ran (acgl2's frame count moved) and which skip
  * path was taken, then schedules ONE microtask. That microtask runs when the rAF callback has returned, after everything
  * else in the frame (dynamic resolution's pixel-ratio step included) and before the browser composites, so the canvas holds the
  * frame exactly as it would be presented. It records the facts and queues this frame's read (blackFrameSampler.ts). The finished
@@ -25,7 +25,7 @@
  */
 import { BlackFrameWatcher, FF, SKIP, newFrameFacts, incidentLines, type FrameFacts, type Incident, type FrameRow, type WatcherEvent, type WatcherOptions } from './blackFrameWatcher.js';
 import { PboRowSampler, type SamplerGL } from './blackFrameSampler.js';
-import { acgl2FrameCount } from '../acgl2/frameCount.js';
+import { acgl2FrameCount, acgl2LastFrameCalls, acgl2LastFrameTriangles } from '../acgl2/frameCount.js';
 import { OverlayWatcher, describeElement, type OverlayEnv } from './blackFrameOverlays.js';
 
 /** The world canvas parts the wiring reads (structural: scene/WorldCanvas.ts satisfies it). */
@@ -34,11 +34,9 @@ export interface BlackFrameRenderer {
   getPixelRatio(): number;
   /** Observed (wrapped) while the watcher is on; always called straight through. */
   setPixelRatio(value: number): void;
-  /** Absent on the world canvas (it is always the canvas, never a render target). */
-  getRenderTarget?(): unknown;
   getContext(): SamplerGL;
-  /** Absent on the world canvas: three draws nothing there, so there are no counters; the facts read zeros. */
-  readonly info?: { readonly render: { readonly calls: number; readonly triangles: number; readonly frame: number }; readonly memory: { readonly textures: number } };
+  /** The world canvas's GL object counters (scene/WorldCanvas.ts `stats`); the texture count feeds `texDelta`. Absent in a fake that has none (reads 0). */
+  readonly stats?: { readonly textures: number };
 }
 
 /** The SceneManager parts the wiring shadows and reads. */
@@ -157,13 +155,11 @@ export function createBlackFrameControl(host: BlackFrameSceneHost, page: BlackFr
   return control;
 }
 
-const NO_INFO = { render: { calls: 0, triangles: 0, frame: 0 }, memory: { textures: 0 } } as const;
-
 function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: BlackFramePage, env: BlackFrameEnv, watcher: BlackFrameWatcher, selfDisable: () => void): Session {
   const undo: Array<() => void> = [];
   const canvas = renderer.domElement;
   const gl = renderer.getContext();
-  const info = renderer.info ?? NO_INFO;
+  const textures = (): number => renderer.stats?.textures ?? 0;
   const facts: FrameFacts = newFrameFacts();
 
   const warn = env.warn ?? ((line: string) => { console.warn(line); });
@@ -215,8 +211,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   let wBegin = 0, hBegin = 0;
   let wAfterDraw = -1, hAfterDraw = -1;
   let lastEndW = -1, lastEndH = -1;
-  let lastRenderFrame = info.render.frame;
-  let lastTextures = info.memory.textures;
+  let lastTextures = textures();
   let lastEpoch = page.gfxAllocEpoch();
   let lastDrChanges = host.dynamicResolution ? host.dynamicResolution.changes : 0;
   let prAfterDraw = false;
@@ -324,22 +319,17 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
       lastPortalBits = pb;
       lastPortalState = ps;
     }
-    const renderFrame = info.render.frame;
-    if (!drew && renderFrame !== lastRenderFrame) flags |= FF.nonWorldRender;
-    lastRenderFrame = renderFrame;
-    const bound = drew && (renderer.getRenderTarget?.() ?? null) !== null;
-    if (bound) flags |= FF.targetLeftBound;
     // On screen for the player: not hidden, and not under the opaque portal tunnel (the reveal-pending tunnel is not yet up).
     const covered = (pb & 1) !== 0 && (pb & 4) === 0;
     const shown = !hidden && !covered && canvas.style?.visibility !== 'hidden';
     if (shown) flags |= FF.canvasVisible;
-    const tex = info.memory.textures;
+    const tex = textures();
     facts.t = clock[0];
     facts.drew = drew;
     facts.skip = drew ? SKIP.none : (threw ? SKIP.threw : (lost ? SKIP.contextLost : skip));
     facts.flags = flags;
-    facts.calls = info.render.calls;
-    facts.triangles = info.render.triangles;
+    facts.calls = drew ? acgl2LastFrameCalls() : 0;
+    facts.triangles = drew ? acgl2LastFrameTriangles() : 0;
     facts.canvasW = w;
     facts.canvasH = h;
     facts.dpr = renderer.getPixelRatio();
@@ -355,7 +345,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     lastEndH = h;
     const frame = watcher.record(facts);
     // The read covers the real drawing buffer, which the browser may have clamped below the canvas attribute size.
-    if (drew && !bound && !lost) sampler.issue(frame, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    if (drew && !lost) sampler.issue(frame, gl.drawingBufferWidth, gl.drawingBufferHeight);
     watcher.setCost(frame, clock[2] + (env.now() - clock[1]) * 1000);
   };
 
@@ -367,7 +357,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   const hadSkip = Object.prototype.hasOwnProperty.call(h, 'skipDraw');
   const wrappedRender = (): void => {
     beginFrame();
-    const f0 = info.render.frame, g0 = acgl2FrameCount();
+    const g0 = acgl2FrameCount();
     inRender = true;
     skippedInRender = false;
     try {
@@ -378,7 +368,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     } finally {
       inRender = false;
     }
-    if (info.render.frame !== f0 || acgl2FrameCount() !== g0) { // an acgl2 world frame never bumps three's counter: acgl2's own frame count is the sign of a draw
+    if (acgl2FrameCount() !== g0) { // acgl2's own frame count is the sign of a draw (three draws nothing on the world canvas)
       drew = true;
       skip = SKIP.none;
       wAfterDraw = canvas.width;

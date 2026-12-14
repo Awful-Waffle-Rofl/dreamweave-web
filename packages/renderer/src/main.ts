@@ -60,7 +60,6 @@ import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type S
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
-import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade, VIEWER_FADE_FULL_Q } from './scene/ViewerFade.js';
 import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
@@ -2447,8 +2446,8 @@ async function main() {
   const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
   if (diagOn && compileTrace) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
   // C13b: three draws nothing on the world canvas, so there is no draw to wrap (CompileTrace.wrapRenderer) and no program list to count (ProgramCreationCounter.sample).
-  // PERF.p1-warm-timeline - debug pages only: textures / geometries the world's own draw uploaded first (__ac.firstDrawUploads).
-  const firstDrawUploads = debugGlobalsEnabled() ? new FirstDrawUploads() : null;
+  // C13b: `__ac.firstDrawUploads` is gone (it counted three's renderer.info.memory around the world render; three draws nothing there now). The tools read it as null, so the `firstDraw.*` measures
+  // are null (not 0) in a candidate JSON and perf-compare skips them against a pre-C13b one.
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
   // (2026-10-20): the renderer string goes too (printable, 96 chars), to tell a slow first minute's hardware apart.
   {
@@ -23804,8 +23803,6 @@ async function main() {
     get hudPrewarm() { return hudPrewarm.readings; },
     /** DreamWeave debug (black-frame watcher, dreamweave/perf/blackFrameInstall.ts): the control (on, enable, disable, incidents, exportJson, stats, recent, events, clear); null outside a diagnostics build. */
     get blackFrame() { return blackFrameControl; },
-    /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
-    firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
     get contentSize() {
       let sceneObjects = 0;

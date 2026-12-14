@@ -14,8 +14,6 @@
  *    on arrival), the two main-thread paths that run outside frameStep.
  *    Promise continuations a handler schedules run after it returns and are
  *    not in its time (they show in the long tasks).
- *  - ProgramCreationCounter: WebGL programs three.js created, to catch
- *    programs thrown away and rebuilt (each one is a shader compile + link).
  */
 
 /** frameStep's phases, in the order they run (main.ts). A phase may be marked more than once a frame. */
@@ -211,33 +209,6 @@ export function connectionEventOp(e: { type: string; data?: unknown }): string {
   if (e.type === 'gameEvent' && d && typeof d.eventType === 'number') return `ge:${(d.eventType >>> 0).toString(16)}`;
   if (e.type === 'message' && d && typeof d.opcode === 'number') return `m:${(d.opcode >>> 0).toString(16)}`;
   return e.type;
-}
-
-/**
- * WebGL programs three.js created: its WebGLPrograms list (renderer.info.programs, the
- * array acquireProgram pushes a NEW program onto; a cached one is only re-counted) gets a
- * counting push. sample() re-hooks after a context restore replaced the list.
- */
-export class ProgramCreationCounter {
-  created = 0;
-  private hooked: unknown[] | null = null;
-
-  /** `onCreate`: each new program (CompileTrace.noteProgram). */
-  constructor(private readonly onCreate?: (program: unknown, existing: readonly unknown[]) => void) {}
-
-  sample(info: { programs?: unknown[] | null } | null | undefined): number {
-    const list = info?.programs;
-    if (Array.isArray(list) && list !== this.hooked) {
-      this.hooked = list;
-      const push = list.push;
-      list.push = (...items: unknown[]): number => {
-        this.created += items.length;
-        if (this.onCreate) for (const p of items) { try { this.onCreate(p, list); } catch { /* diagnostics never break a draw */ } }
-        return push.apply(list, items);
-      };
-    }
-    return this.created;
-  }
 }
 
 /**

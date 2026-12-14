@@ -73,7 +73,8 @@ async function main() {
     await page.waitForTimeout(3_000);
     const stats = await page.evaluate(`(() => {
       const sm = window.__ac.sceneManager;
-      const info = sm.renderer.info;
+      // The world canvas's own counters (C13b), else three's renderer.info (a pre-C13b build): live programs and textures are comparable; draw calls, triangles and geometries are three-only (null here).
+      const r = sm.renderer, st = r.stats, info = r.info;
       let blendMeshes = 0, roadMeshes = 0, overlayVerts = 0;
       sm.scene.traverse((o) => {
         if (!o.isMesh) return;
@@ -83,11 +84,11 @@ async function main() {
       const cs = window.acDebug.collisionState();
       return {
         loc: { x: cs.x, y: cs.y },
-        drawCalls: info.render.calls,
-        triangles: info.render.triangles,
-        geometries: info.memory.geometries,
-        textures: info.memory.textures,
-        programs: info.programs.length,
+        drawCalls: info ? info.render.calls : null,
+        triangles: info ? info.render.triangles : null,
+        geometries: info ? info.memory.geometries : null,
+        textures: st ? st.textures : info ? info.memory.textures : null,
+        programs: st ? st.programs : info ? info.programs.length : null,
         blendMeshes,
         roadMeshes,
         overlayVerts,

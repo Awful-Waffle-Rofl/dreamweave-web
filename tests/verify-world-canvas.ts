@@ -141,3 +141,72 @@ describe('WorldCanvas: size, pixel ratio and anisotropy (golden arithmetic from 
     expect(noExt.getMaxAnisotropy()).toBe(0);
   });
 });
+
+describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of the #677 review: the replacement for three\'s renderer.info.programs / info.memory.textures)', () => {
+  /** A canvas whose context object has the create / delete / link calls the counters wrap (plain objects stand for GL handles). */
+  function glCanvas() {
+    const f = fakeCanvas();
+    const gl = (f.canvas.getContext('webgl2', {}) as unknown) as Record<string, unknown>;
+    const sources = new Map<object, string>();
+    const attached = new Map<object, object[]>();
+    Object.assign(gl, {
+      VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30,
+      createProgram: () => ({ p: true }), deleteProgram: () => {}, linkProgram: () => {},
+      createTexture: () => ({ t: true }), deleteTexture: () => {}, createBuffer: () => ({ b: true }), deleteBuffer: () => {},
+      getAttachedShaders: (p: object) => attached.get(p) ?? [], getShaderSource: (s: object) => sources.get(s) ?? '',
+      getShaderParameter: (s: { type: number }) => s.type,
+    });
+    const wc = new WorldCanvas(f.canvas, true);
+    const g = gl as unknown as { createProgram(): object; linkProgram(p: object): void; deleteProgram(p: object): void; createTexture(): object; deleteTexture(t: object): void; createBuffer(): object; deleteBuffer(b: object): void };
+    const program = (vs: string, fs: string) => {
+      const p = g.createProgram();
+      const v = { type: 0x8b31 }, fr = { type: 0x8b30 };
+      sources.set(v, vs); sources.set(fr, fs); attached.set(p, [v, fr]);
+      return p;
+    };
+    return { wc, g, f, program };
+  }
+
+  it('counts live and created programs, textures and buffers across create and delete (a delete of something never created counts nothing)', () => {
+    const { wc, g, program } = glCanvas();
+    const p1 = program('#version 300 es\nvoid main(){}', 'f1'), p2 = program('void main(){/*2*/}', 'f2');
+    g.linkProgram(p1); g.linkProgram(p2);
+    const t = g.createTexture(), b1 = g.createBuffer(), b2 = g.createBuffer();
+    expect([wc.stats.programs, wc.stats.programsCreated, wc.stats.textures, wc.stats.buffers]).toEqual([2, 2, 1, 2]);
+    g.deleteProgram(p1); g.deleteTexture(t); g.deleteBuffer(b1);
+    g.deleteBuffer({ stranger: true }); g.deleteTexture({ stranger: true });
+    expect([wc.stats.programs, wc.stats.programsCreated, wc.stats.textures, wc.stats.texturesCreated, wc.stats.buffers, wc.stats.buffersCreated]).toEqual([1, 2, 0, 1, 1, 2]);
+    g.deleteBuffer(b1); // a double delete counts once
+    expect(wc.stats.buffers).toBe(1);
+    expect(b2).toBeTruthy();
+  });
+
+  it('programList() has the shape of three\'s info.programs (id, name, key); the log carries each link and delete in order, with a name taken from the vertex source', () => {
+    const { wc, g, program } = glCanvas();
+    const p1 = program('#version 300 es\nprecision highp float;\nvoid main(){ gl_Position = vec4(0); }', 'aaaa');
+    g.linkProgram(p1);
+    const list = wc.stats.programList();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: 1, name: 'void main(){ gl_Position = vec4(0); }', key: expect.stringMatching(/^shaders:\d+\/\d+$/) });
+    g.deleteProgram(p1);
+    expect(wc.stats.programList()).toEqual([]);
+    expect(wc.stats.programEvents.map((e) => `${e.op}${e.id}`)).toEqual(['+1', '-1']);
+  });
+
+  it('a context loss zeroes the live counts (the objects are gone) and keeps the created totals', () => {
+    const f = glCanvas();
+    const p = f.program('v', 'f'); f.g.linkProgram(p); const tex = f.g.createTexture(), buf = f.g.createBuffer();
+    for (const fn of f.f.listeners.get('webglcontextlost') ?? []) fn({ preventDefault() {} });
+    expect([f.wc.stats.programs, f.wc.stats.textures, f.wc.stats.buffers]).toEqual([0, 0, 0]);
+    expect([f.wc.stats.programsCreated, f.wc.stats.texturesCreated, f.wc.stats.buffersCreated]).toEqual([1, 1, 1]);
+    expect(f.wc.stats.programList()).toEqual([]);
+    f.g.deleteTexture(tex); f.g.deleteBuffer(buf); f.g.deleteProgram(p); // handles from before the loss: already gone, counted as nothing
+    expect([f.wc.stats.programs, f.wc.stats.textures, f.wc.stats.buffers]).toEqual([0, 0, 0]);
+  });
+
+  it('a context object without the create / delete calls (a smoke fake) still constructs and simply counts nothing', () => {
+    const f = fakeCanvas();
+    const wc = new WorldCanvas(f.canvas, true);
+    expect([wc.stats.programs, wc.stats.textures, wc.stats.buffers]).toEqual([0, 0, 0]);
+  });
+});

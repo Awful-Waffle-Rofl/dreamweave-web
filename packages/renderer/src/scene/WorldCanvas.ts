@@ -58,7 +58,108 @@ export interface WorldCanvasElement {
   removeEventListener(type: string, fn: (e: { preventDefault(): void }) => void, opts?: boolean): void;
 }
 
+/** One entry of the program log: a program that finished linking (`+`) or was deleted (`-`). `name` and `key` are hints taken from the vertex source (a program has no name in GL). */
+export interface WorldGlProgramEvent { readonly op: '+' | '-'; readonly id: number; readonly name: string; readonly key: string; readonly t: number }
+
+/** The most program events kept (programs are a few hundred at most; this only bounds a runaway). */
+const MAX_PROGRAM_EVENTS = 4000;
+
+/**
+ * The diagnostic counters of the world context (C13b): what three's `renderer.info.programs` and `renderer.info.memory.textures` gave the perf tools while three owned the
+ * context, counted at the GL object level now (the context is acgl2's). Read through `sceneManager.renderer.stats`.
+ *
+ * Mapping to three r186 `renderer.info` (the fdf0e334 baseline reads that; tools take whichever the page has):
+ *   `programs`  = `info.programs.length`   (live WebGLPrograms; `programList()` = `info.programs` with `id`, `name`, and `key` for three's `cacheKey`)
+ *   `textures`  = `info.memory.textures`   (live textures)
+ *   `buffers`   - no three equivalent (three counts geometries, a different unit)
+ * The `*Created` totals only ever rise (compile churn); the live counts drop on a delete and are zeroed by a context loss. Counting wraps createX / deleteX / linkProgram on the
+ * context object: nothing on the draw path.
+ */
+export class WorldGlStats {
+  programs = 0;
+  textures = 0;
+  buffers = 0;
+  programsCreated = 0;
+  texturesCreated = 0;
+  buffersCreated = 0;
+  /** Every program link and delete, oldest first (bounded). */
+  readonly programEvents: WorldGlProgramEvent[] = [];
+  private readonly live = new Map<number, { name: string; key: string }>();
+  /** The live programs, shaped like three's `info.programs` entries (`key` where three has `cacheKey`). */
+  programList(): Array<{ id: number; name: string; key: string }> {
+    return Array.from(this.live, ([id, v]) => ({ id, name: v.name, key: v.key }));
+  }
+  /** @internal */ addProgram(id: number): void { this.programs++; this.programsCreated++; this.live.set(id, { name: '(unlinked)', key: '' }); }
+  /** @internal */ linkProgram(id: number, name: string, key: string): void {
+    const v = this.live.get(id);
+    if (!v || v.key !== '') return;
+    v.name = name; v.key = key;
+    this.log({ op: '+', id, name, key, t: nowMs() });
+  }
+  /** @internal */ removeProgram(id: number): void {
+    const v = this.live.get(id);
+    if (!v) return;
+    this.live.delete(id); this.programs--;
+    this.log({ op: '-', id, name: v.name, key: v.key, t: nowMs() });
+  }
+  /** @internal The context was lost: every GL object is gone, the live counts restart from zero. */
+  reset(): void { this.programs = 0; this.textures = 0; this.buffers = 0; this.live.clear(); for (const fn of this.onReset) fn(); }
+  /** @internal Called by reset(): the GL wrappers forget the handles they were tracking (a delete of a pre-loss handle must not drive a count negative). */
+  readonly onReset: Array<() => void> = [];
+  private log(e: WorldGlProgramEvent): void {
+    this.programEvents.push(e);
+    if (this.programEvents.length > MAX_PROGRAM_EVENTS) this.programEvents.splice(0, this.programEvents.length - MAX_PROGRAM_EVENTS);
+  }
+}
+
+const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/** A short hint for a program from its vertex shader: the first line that is not a `#version` / precision / blank line, and the source lengths. */
+function programHint(gl: WebGL2RenderingContext, program: WebGLProgram): { name: string; key: string } {
+  try {
+    const shaders = gl.getAttachedShaders(program) ?? [];
+    let name = '(no source)';
+    const lens: number[] = [];
+    for (const sh of shaders) {
+      const src = gl.getShaderSource(sh) ?? '';
+      lens.push(src.length);
+      if (gl.getShaderParameter(sh, gl.SHADER_TYPE) === gl.VERTEX_SHADER) {
+        const line = src.split('\n').map((l) => l.trim()).find((l) => l !== '' && !l.startsWith('#version') && !l.startsWith('precision'));
+        if (line) name = line.length > 60 ? line.slice(0, 60) : line;
+      }
+    }
+    return { name, key: `shaders:${lens.join('/')}` };
+  } catch { return { name: '(unreadable)', key: 'shaders:?' }; }
+}
+
+/** Wrap the context's create / delete / link calls with the counters. A context missing a method (a test fake) simply counts less. */
+function installGlCounters(gl: WebGL2RenderingContext, stats: WorldGlStats): void {
+  const g = gl as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
+  const ids = new WeakMap<object, number>();
+  let nextId = 1;
+  const wrap = (name: string, after: (result: unknown, args: unknown[]) => void): void => {
+    const orig = g[name];
+    if (typeof orig !== 'function') return;
+    g[name] = function (this: unknown, ...args: unknown[]): unknown {
+      const r = orig.apply(gl, args);
+      after(r, args);
+      return r;
+    };
+  };
+  wrap('createProgram', (r) => { if (r) { const id = nextId++; ids.set(r as object, id); stats.addProgram(id); } });
+  wrap('linkProgram', (_r, a) => { const p = a[0] as object | null; const id = p ? ids.get(p) : undefined; if (id !== undefined) { const h = programHint(gl, p as WebGLProgram); stats.linkProgram(id, h.name, h.key); } });
+  wrap('deleteProgram', (_r, a) => { const p = a[0] as object | null; const id = p ? ids.get(p) : undefined; if (id !== undefined) { ids.delete(p as object); stats.removeProgram(id); } }); // after a reset removeProgram finds no live entry and counts nothing
+  let tex = new WeakSet<object>(), buf = new WeakSet<object>();
+  stats.onReset.push(() => { tex = new WeakSet<object>(); buf = new WeakSet<object>(); });
+  wrap('createTexture', (r) => { if (r) { tex.add(r as object); stats.textures++; stats.texturesCreated++; } });
+  wrap('deleteTexture', (_r, a) => { const t = a[0] as object | null; if (t && tex.delete(t)) stats.textures--; });
+  wrap('createBuffer', (r) => { if (r) { buf.add(r as object); stats.buffers++; stats.buffersCreated++; } });
+  wrap('deleteBuffer', (_r, a) => { const b = a[0] as object | null; if (b && buf.delete(b)) stats.buffers--; });
+}
+
 export class WorldCanvas {
+  /** Diagnostic GL object counts (see WorldGlStats): the perf tools' replacement for three's `renderer.info.programs` / `info.memory.textures`. */
+  readonly stats = new WorldGlStats();
   readonly domElement: HTMLCanvasElement;
   private readonly canvas: WorldCanvasElement;
   private readonly gl: WebGL2RenderingContext;
@@ -66,7 +167,7 @@ export class WorldCanvas {
   private width: number;
   private height: number;
   private anisotropy: number | undefined;
-  private readonly onLost = (e: { preventDefault(): void }): void => { e.preventDefault(); };
+  private readonly onLost = (e: { preventDefault(): void }): void => { e.preventDefault(); this.stats.reset(); };
   private readonly onCreationError = (e: unknown): void => {
     const msg = (e as { statusMessage?: string } | null)?.statusMessage;
     console.error('[world] WebGL context creation error' + (msg ? `: ${msg}` : ''));
@@ -89,6 +190,7 @@ export class WorldCanvas {
       throw new Error(el.getContext('webgl2') ? 'WorldCanvas: error creating a WebGL2 context with the world attributes.' : 'WorldCanvas: error creating a WebGL2 context.');
     }
     this.gl = gl;
+    installGlCounters(gl, this.stats);
     for (const name of WORLD_CONTEXT_EXTENSIONS) gl.getExtension(name);
   }
 

@@ -6,7 +6,7 @@
  * and whether their objects were in the world when the cover lifted.
  *
  * Drives three.js's own WebGLPrograms (getParameters + getProgramCacheKey) for real keys, the real CompileTrace /
- * ProgramCreationCounter / ProgramKindLog wiring, the real WorldReporter and the real bridge sanitizer. Every era
+ * ProgramKindLog wiring, the real WorldReporter and the real bridge sanitizer. Every era
  * runs this reporter and the same three.js programs; nothing here is era-specific.
  */
 import { describe, it, expect } from 'vitest';
@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { WebGLPrograms } from 'three/src/renderers/webgl/WebGLPrograms.js';
 import { WorldReporter, PROGRAM_KINDS_MAX, type WorldEvent, type FirstMinuteEvent } from '../packages/renderer/src/telemetry/WorldReporter';
 import {
-  FRAME_PHASES, PHASE, ROUTINE_PHASES, CompileTrace, ProgramCreationCounter, ProgramKindLog, programKindLabel,
+  FRAME_PHASES, PHASE, ROUTINE_PHASES, CompileTrace, ProgramKindLog, programKindLabel,
   PROGRAM_KEY_OFFSET, PROGRAM_KIND_LABEL_MAX,
 } from '../packages/renderer/src/telemetry/MainThreadCost';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting';
@@ -128,22 +128,25 @@ describe('programKindLabel — a program\'s kind from its real cache key', () =>
   });
 });
 
-/** CompileTrace + ProgramCreationCounter + ProgramKindLog as main.ts wires them, on a fake renderer whose draw creates a program. */
+/**
+ * CompileTrace + ProgramKindLog on a fake renderer whose draw creates a program. C13b deleted ProgramCreationCounter (the only production feeder of CompileTrace.noteProgram: three draws
+ * nothing on the world canvas, so no program list exists to count), so the creation count and the noteProgram call are made here, the way the counter's push hook did.
+ */
 function wired(worldScene: THREE.Scene) {
   const info = { programs: [] as unknown[] };
+  const counter = { created: 0 };
   const trace = new CompileTrace();
   const log = new ProgramKindLog((visit) => worldScene.traverse(visit));
   trace.kinds = log;
   const warmed = new WeakSet<object>();
   trace.warmedMaterial = (m) => warmed.has(m as object);
-  const counter = new ProgramCreationCounter((p, existing) => trace.noteProgram(p, existing));
+  const create = (p: unknown): void => { counter.created++; trace.noteProgram(p, info.programs); info.programs.push(p); };
   // WebGLRenderer.renderBufferDirect(camera, scene, geometry, material, object, group): setProgram creates the program inside it.
-  const renderer = { renderBufferDirect: (..._args: unknown[]): void => { info.programs.push(programFor(_args[4] as THREE.Mesh, worldScene, 2)); } };
+  const renderer = { renderBufferDirect: (..._args: unknown[]): void => { create(programFor(_args[4] as THREE.Mesh, worldScene, 2)); } };
   trace.wrapRenderer(renderer as unknown as { renderBufferDirect: (...args: never[]) => unknown });
-  counter.sample(info);
   const draw = (o: THREE.Mesh) => { renderer.renderBufferDirect(null, null, null, o.material, o, null); };
   /** A program made outside any draw (RendererWarmup's compileAsync). */
-  const compileAsync = (o: THREE.Mesh) => { info.programs.push(programFor(o, worldScene, 2)); };
+  const compileAsync = (o: THREE.Mesh) => { create(programFor(o, worldScene, 2)); };
   return { log, warmed, counter, draw, compileAsync };
 }
 
