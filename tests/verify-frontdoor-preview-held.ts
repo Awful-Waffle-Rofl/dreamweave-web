@@ -183,7 +183,7 @@ describe('held items on the select doll', () => {
     // Every item throwing: the body alone.
     const r2 = rig(fakeLocal().local);
     r2.figures.throwOnPalette = new Set([SWORD_PAL]);
-    await r2.c.setLook({ ...LOOK, held: [SWORD, { ...SHIELD, palette: SWORD_PAL }] }, OWNER, { useLocal: true });
+    await r2.c.setLook({ ...LOOK, held: [SWORD, { ...SHIELD, palette: SWORD_PAL, sub_palettes: SWORD.sub_palettes }] }, OWNER, { useLocal: true });
     expect(r2.final()).toEqual({ state: 'ready' });
     expect(r2.shown).toHaveLength(1);
     expect(r2.held()).toEqual([]);
