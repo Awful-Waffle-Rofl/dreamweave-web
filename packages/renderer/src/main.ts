@@ -161,7 +161,6 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
-import { veilRootIn } from './dreamweave/gfx/sky/index.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
@@ -24495,7 +24494,7 @@ async function main() {
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
-      skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
+      skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.

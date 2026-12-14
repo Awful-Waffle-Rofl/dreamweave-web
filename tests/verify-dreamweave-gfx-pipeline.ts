@@ -6,6 +6,7 @@
  * texel copy, retail materials are tracked only when DreamWeave turns tracking on, the renderer's state survives a throwing pass, and renderer.info keeps
  * the world draw's counts.
  */
+import { createSkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
 import { GfxPipeline, REALLOC_DEBOUNCE_MS, type GfxPass } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -507,6 +508,7 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     const skyInstaller = createSkyInstaller({
       bake: async () => ({ faces: Array.from({ length: 6 }, () => new Uint8Array(2 * 2 * 4).fill(40)), stars: { count: 1, dir: new Float32Array([0, 1, 0]), color: new Float32Array([1, 1, 1]), sigma: new Float32Array([0.6]), halo: new Float32Array([0]) } }),
       size: 2,
+      record: createSkyVeilRecord(),
     }, (f) => { veil = f; });
     const features = GFX_FEATURES.map((f) => (f === installSky ? skyInstaller : f));
     expect(features).toContain(skyInstaller);
@@ -527,8 +529,8 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
       drawAcgl2FrameThreeOff({ renderer: frameRenderer as never, scene: h.scene, camera: h.camera, acgl2: acgl2 as never, sky: false, input: () => ({ env: { fog: null } }) as never, readFramebuffer: () => null, now: () => 0 });
     });
     expect(passes).toEqual(['begin', 'opaque', 'alpha']);
-    // The Veil's build started in the sky hook's `before` of that frame (state baking); let it finish. Its compile step is skipped in a threeOff frame.
-    expect(veil!.state === 'baking' || veil!.state === 'compiling').toBe(true);
+    // The Veil's build started in the sky hook's `before` of that frame (state baking); let it finish. (There is no compile step any more: three draws no Veil.)
+    expect(veil!.state).toBe('baking');
     await veil!.building;
     expect(veil!.state).toBe('ready');
     expect(leaks).toEqual([]);

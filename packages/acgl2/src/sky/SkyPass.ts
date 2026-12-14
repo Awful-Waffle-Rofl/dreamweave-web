@@ -357,7 +357,9 @@ export class SkyPass {
       if (wantDome !== this.curDome) { gl.uniform1f(this.uDome, wantDome); this.curDome = wantDome; }
       const wantCloud = detail && fl.isCloud && !fl.isWeather ? 1 : 0; // the layers three tags `skyCloud` (a scrolling object that is not weather)
       if (wantCloud === 1) { gl.uniform4fv(this.uCloud, cd.state); this.curCloud = 1; } else if (this.curCloud !== 0) { gl.uniform4fv(this.uCloud, ZERO4); this.curCloud = 0; } // -1 (unknown) and 1 both write the zero once
-      gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
+      // Clear nights: a cloud layer's opacity is thinned by the host's factor at night (the three effect scaled the layers' material opacity); a fogged layer, and every other object, stays retail.
+      const thin = fl.isCloud && !fl.isWeather && this.fogOn === 0 ? this.veil.cloudScale : 1;
+      gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i] * thin, this.fogOn);
       const uvx = fr.uvX[i], uvy = fr.uvY[i], baseF = fl.isBaseSky ? 1 : 0;
       gl.uniform4f(this.uUv, uvx, uvy, baseF, 0);
       let curFade = 0; // u_skyUv.w as last set: the edge fade, per batch (a disc batch and a halo batch of one object differ)
