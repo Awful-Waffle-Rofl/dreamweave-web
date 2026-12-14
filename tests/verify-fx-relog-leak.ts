@@ -205,6 +205,21 @@ describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts a
     dropHeldRecordsOf(holder, stop);
   });
 
+  it('telemetry: a copy on its holder\'s list is attached (detached 0) while its script runs; a copy dropped WITHOUT stopping its script is the leak shape (detached 1)', () => {
+    const { scene, player: psp } = rig();
+    const creature = model('drudge', 3);
+    scene.add(creature.root);
+    const holder = scriptAnchor(creature.root);
+    const club = fileHeldCopy(holder, 0x800000dd, 1, NaN, undefined);
+    psp.play(GLOW, club);
+    psp.update(0.5);
+    expect(psp.detachedAnchorCount()).toBe(0); // a held copy has no node: it is attached while it is on its holder's list
+    dropHeldCopy(club); // no release callback: the script is left running on a record that is no copy
+    expect(psp.detachedAnchorCount()).toBe(1);
+    psp.stopForAnchor(club);
+    expect(psp.detachedAnchorCount()).toBe(0);
+  });
+
   it('a kill\'s Wielder = 0 drop (detach by guid) stops the weapon copy; the creature keeps its parts and its own script', () => {
     const { scene, effects, player: psp } = rig();
     const creature = model('drudge', 3);
