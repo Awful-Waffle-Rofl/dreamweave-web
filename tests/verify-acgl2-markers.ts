@@ -264,7 +264,7 @@ describe('acgl2 world markers: the host contract', () => {
     expect(w.target.active).toBe(false);
     // a different instance starts empty: everything is defined again for it
     const other = new FakeTarget();
-    frame(w);
+    w.pins.emit();
     w.adopter.frame(other);
     expect(w.target.active).toBe(false);
     expect(other.active).toBe(true);

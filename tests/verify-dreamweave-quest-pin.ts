@@ -170,7 +170,8 @@ describe('the quest pin beam pool entry', () => {
     overlay.updateQuest(p, at(300), false, OUTDOOR, camera);
     const farBeam = items().find((i) => i.sy === 1 && i.g === gold[1]);
     expect(farBeam).toBeDefined();
-    overlay.update([player(1)], at(10), false, camera);
+    const pw = pinWorld(player(1));
+    overlay.update([player(1)], { x: pw.x - 10, y: pw.y, z: pw.z }, false, camera);
     const pp = items()[1];
     expect(pp.sx).toBe(PIN_POOL_RADIUS);
     expect(pp.g).toBeCloseTo(linearOfHex(PIN_COLORS[0])[1] * PLAYER_POOL_INTENSITY, 5);
