@@ -2,7 +2,7 @@
  * perf-lab PR1: the scenario library (tools/lib/perf-scenario.ts, tools/perf-scenario.ts, perf-lab/). No browser:
  * the page tasks run against a fake page, and applyPinsJs runs in a vm with a fake window (acDebug + __ac) that records its calls.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, waitForRealmArrival, REALM_ARRIVE_TIMEOUT_MS, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
@@ -366,6 +366,7 @@ function fakeWindow(over: FakeOpts = {}) {
     degradeLod: { prefs, controller: { pinned: 1 } },
     cameraController,
     skybox: { isTimeOfDayFrozen: false, currentTimeOfDay: 0.1 },
+    gameUI: { addSystemMessage: (_t: string) => undefined },
     physicsScriptPlayer: over.sky === false ? null : { skyEmitters: new Set(emitters) },
   };
   let pinnedGroup = false;
@@ -374,7 +375,8 @@ function fakeWindow(over: FakeOpts = {}) {
     dayGroup: () => ({ name: 'Sunny', index: 0, pinned: pinnedGroup }),
     freezeTimeOfDay: (t: number) => { calls.push(`freezeTimeOfDay ${t}`); ac.skybox.isTimeOfDayFrozen = true; ac.skybox.currentTimeOfDay = t; return {}; },
     setPlayerYaw: (y: number) => { calls.push(`setPlayerYaw ${y.toFixed(6)}`); cameraController.playerYaw = y; return y; },
-    sendChat: (t: string) => { calls.push(`sendChat ${t}`); },
+    // A character in retail realm 0: `@realm` is answered (goto asks it of a scenario without a realm); realmWorld replaces both with a stateful server.
+    sendChat: (t: string) => { calls.push(`sendChat ${t}`); if (t === '@realm') (ac.gameUI as any).addSystemMessage('[REALM] id=0 inst=0 eph=0 name=Retail'); },
     collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { cellId: over.cell ?? 0xA8B5000B, x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
   };
   const win = { __ac: ac, acDebug, ...(over.bridge === null ? {} : { __aceConnection: { bridgeUrl: over.bridge ?? 'ws://localhost:9090' } }), location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
@@ -781,7 +783,7 @@ describe('gotoScenarioTask', () => {
   it('spawn:false skips the step (perf-world-reset removes the crowd instead of making it), and a spawn that throws propagates', async () => {
     const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
     await gotoScenarioTask(pageFor(w), crowdSeed(), { spawn: false });
-    expect(w.calls.filter((c) => c.startsWith('sendChat'))).toEqual([`sendChat ${crowdSeed().teleport}`]); // the teleport only: no @teleloc to a stand point, no @createliveops
+    expect(w.calls.filter((c) => c.startsWith('sendChat') && c !== 'sendChat @realm')).toEqual([`sendChat ${crowdSeed().teleport}`]); // the teleport only: no @teleloc to a stand point, no @createliveops
     await expect(gotoScenarioTask(pageFor(fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 })), crowdSeed(), { spawn: async () => { throw new Error('crowd short'); } })).rejects.toThrow('crowd short');
   });
   it('sends the teleport, waits for the cell and position, then judges a pure read taken after frames', async () => {
@@ -792,7 +794,7 @@ describe('gotoScenarioTask', () => {
     const r = await gotoScenarioTask(page, s);
     expect(r.arrived).toBe(true);
     expect(r.report?.held, JSON.stringify(r.report?.checks.filter((c) => !c.ok))).toBe(true);
-    expect(w.calls[0]).toBe(`sendChat ${s.teleport}`);
+    expect(w.calls.filter((c) => c !== 'sendChat @realm')[0]).toBe(`sendChat ${s.teleport}`);
     expect(w.calls.filter((c) => c.startsWith('setPreset'))).toHaveLength(1);
     expect(waits).toContain(s.measure.settleMs);
     expect(waits[waits.length - 1]).toBe(500);
@@ -934,13 +936,39 @@ describe('gotoScenarioTask: realm and prep', () => {
     expect(sends(r.calls)).toContain('@telerealm 0');
     expect(g.report!.checks.find((c) => c.pin === 'realm')).toEqual({ pin: 'realm', want: 0, got: 0, ok: true });
   });
-  it('a scenario with no realm and no prep sends neither, reads no @realm and leaves no tap (the pre-realm behaviour)', async () => {
-    const r = realmWorld({ start: 1 });
-    const g = await gotoScenarioTask(r.page, realmScenario());
+  it('a scenario with no realm and no prep, with the account already in realm 0, reads @realm once, sends no @telerealm and leaves no tap', async () => {
+    const r = realmWorld({ start: 0 });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
     expect(g.arrived).toBe(true);
-    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+    expect(sends(r.calls)).toEqual(['@realm', realmScenario().teleport]);
     expect(g.report!.checks.some((c) => c.pin === 'realm')).toBe(false);
     expect((r.w.win as any).__perfChatTap).toBeUndefined();
+  });
+  it('a scenario with no realm and the account left in a scene realm (121) returns it to realm 0, verified, BEFORE the teleport', async () => {
+    const r = realmWorld({ start: 121 });
+    const logs: string[] = [];
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: (m) => logs.push(m) });
+    expect(g.arrived).toBe(true);
+    const out = sends(r.calls);
+    expect(out.filter((c) => c.startsWith('@telerealm'))).toEqual(['@telerealm 0']);
+    expect(out.indexOf(realmScenario().teleport)).toBeGreaterThan(out.indexOf('@telerealm 0'));
+    expect(r.state.realm).toBe(0);
+    expect(logs.join('\n')).toMatch(/realm 121/);
+    expect((r.w.win as any).__perfChatTap).toBeUndefined();
+  });
+  it('a scenario with no realm and a restore the server never confirms stops BEFORE the teleport', async () => {
+    const r = realmWorld({ start: 121, ignoreTelerealm: true });
+    let t = 0;
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined, realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } });
+    expect(g.arrived).toBe(false);
+    expect(g.realmError).toMatch(/realm 0 never confirmed/);
+    expect(sends(r.calls).some((c) => c.startsWith('@teleloc'))).toBe(false);
+  });
+  it('a scenario with no realm on a server that never answers @realm is left alone: no @telerealm, the teleport still goes', async () => {
+    const r = realmWorld({ start: 121, silentRealm: true });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls).some((c) => c.startsWith('@telerealm'))).toBe(false);
   });
   it('a realm switch the server never makes stops goto BEFORE the teleport, with the server\'s last answer in realmError', async () => {
     const r = realmWorld({ start: 0, ignoreTelerealm: true });
@@ -972,6 +1000,56 @@ describe('gotoScenarioTask: realm and prep', () => {
     const r = realmWorld({ start: 1 });
     await gotoScenarioTask(r.page, realmScenario({ realm: 1 }));
     expect(r.saw.filter((l) => l.startsWith('[REALM]')).length).toBeGreaterThanOrEqual(2); // the real sink saw both replies, so the tap swallows nothing
+  });
+  it('waitForRealmArrival polls the server position until it is back at the spot (same cell, within the arrival tolerance), and gives up at the deadline', async () => {
+    const spot = { cellId: 0xA8B5000B, x: 36.5, y: 60.5 };
+    const seq: any[] = [null, { cellId: 0x00010001, x: 1, y: 1 }, { cellId: 0xA8B5000B, x: 36.5, y: 60.5 }];
+    let reads = 0, waits = 0;
+    const page = { evaluate: async () => ({ position: seq[Math.min(reads++, seq.length - 1)] }), waitForTimeout: async () => { waits++; } };
+    expect(await waitForRealmArrival(page as any, spot, 60_000)).toBe(true);
+    expect(reads).toBe(3); expect(waits).toBe(3);
+    let t = 0;
+    const never = { evaluate: async () => ({ position: null }), waitForTimeout: async () => undefined };
+    expect(await waitForRealmArrival(never as any, spot, 5000, () => (t += 2000))).toBe(false);
+  });
+  it('a no-realm scenario returning from realm 121 waits for the server to report the character back at its spot before the teleport', async () => {
+    const r = realmWorld({ start: 121 });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    const out = sends(r.calls);
+    expect(out.indexOf(realmScenario().teleport)).toBeGreaterThan(out.indexOf('@telerealm 0'));
+  });
+  it('a no-realm scenario on a page without gameUI (the chat tap cannot install) is left alone: no answer, no @telerealm, the teleport still goes', async () => {
+    const r = realmWorld({ start: 121 });
+    delete (r.w.win.__ac as any).gameUI;
+    const logs: string[] = [];
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: (m) => logs.push(m) });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+    expect(logs.join('\n')).toMatch(/cannot read @realm/);
+  });
+  it('a no-realm scenario on a non-local page sends no @realm and no @telerealm (never a command to a stage or prod page)', async () => {
+    const r = realmWorld({ start: 121, bridge: 'wss://stage.example.com/ws' });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+  });
+  it('a realm return whose position never reads back logs the miss and teleports anyway; the wait is capped at REALM_ARRIVE_TIMEOUT_MS', async () => {
+    expect(REALM_ARRIVE_TIMEOUT_MS).toBe(15_000);
+    const r = realmWorld({ start: 121 });
+    const logs: string[] = [];
+    let reads = 0;
+    // the 15 s wait runs on a fake Date that each waitForTimeout advances (no real time passes)
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const page = { evaluate: r.page.evaluate, waitForTimeout: async (ms: number) => { await r.page.waitForTimeout(ms); vi.setSystemTime(Date.now() + ms); } };
+    // the first position read (before the switch) is real; every later one reads null (loginComplete false)
+    const inner = page.evaluate;
+    page.evaluate = async (js: string) => { const out = await inner(js); if (js.includes('collisionState') && reads++ > 0 && out && typeof out === 'object') return { ...(out as object), position: null }; return out; };
+    let g;
+    try { g = await gotoScenarioTask(page, realmScenario(), { log: (m) => logs.push(m) }); } finally { vi.useRealTimers(); }
+    expect(logs.join('\n')).toMatch(/back in realm 0 but position did not read back; teleporting anyway/);
+    expect(sends(r.calls)).toContain(realmScenario().teleport);
+    expect(g.arrived).toBe(false); // the arrival check reads the same dead position, so the run is refused after the teleport
   });
   it('parseRealmLine reads ACE\'s RealmLine.Format and nothing else', () => {
     expect(parseRealmLine('[REALM] id=1 inst=0 eph=0 name=Weave')).toEqual({ id: 1, inst: 0, eph: false, name: 'Weave', line: '[REALM] id=1 inst=0 eph=0 name=Weave' });
@@ -1143,13 +1221,13 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
       expect(existsSync(marker)).toBe(false);
     });
   });
-  it('R1 control: without a marker goto sends nothing extra', async () => {
+  it('R1 control: without a marker goto sends no @attackable on (the realm return of a scenario without a realm is only @telerealm 0)', async () => {
     await withMarker(async () => {
       const r = realmWorld({ start: 1, lagWaits: 1 });
       const s = realmScenario();
       expect((await gotoScenarioTask(r.page, s)).arrived).toBe(true);
-      expect(sends(r.calls)).toEqual([s.teleport]);
-      expect(r.state.realm).toBe(1);
+      expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@telerealm 0', s.teleport]);
+      expect(r.state.realm).toBe(0);
     }, false);
   });
   it('R1: a repair whose realm 0 never reads back keeps the marker, returns arrived:false with a RESTORE-OWED error and sends no teleport', async () => {
