@@ -13,7 +13,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { CAPTURE_CONSOLE_JS } from './lib/acgl2-live-read.ts';
+import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
@@ -41,10 +41,11 @@ export async function main(argv: string[]): Promise<number> {
         if (!built) await page.waitForTimeout(1000);
       }
       await page.waitForTimeout(6000);
+      // The WebGL canvas (the world, with the tags or the beam); the page has no screenshot seam, so DOM overlays are read back as numbers instead.
       const shot = async (name: string): Promise<boolean> => {
-        const p = page as unknown as { screenshot?: (o: { path: string }) => Promise<unknown> };
-        if (!p.screenshot) return false;
-        await p.screenshot({ path: join(dir, name) });
+        const r = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null };
+        if (typeof r.url !== 'string' || !r.url.startsWith('data:image/png;base64,')) return false;
+        writeFileSync(join(dir, name), Buffer.from(r.url.slice(22), 'base64'));
         return true;
       };
       const shot1 = await shot('without.png');
