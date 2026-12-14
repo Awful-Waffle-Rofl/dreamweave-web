@@ -33,6 +33,7 @@ import {
 } from '@ac/world-geom';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { ParticleEmitterSim } from '@ac/world-geom';
+import { readStruct, structuralMisses } from '../world/MissGate.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
@@ -413,11 +414,12 @@ export class Particles {
   infoOf(id: number): ParticleEmitterInfo | null {
     let info = this.infos.get(id);
     if (info !== undefined) return info;
+    const missed = structuralMisses();
     try {
-      const d = this.portal.getFileData(id);
+      const d = readStruct(this.portal, id);
       info = d ? new ParticleEmitterInfo(new DatReader(d)) : null;
     } catch { info = null; }
-    this.infos.set(id, info);
+    if (structuralMisses() === missed) this.infos.set(id, info); // an emitter still on its way (streaming) is not cached as absent
     return info;
   }
 

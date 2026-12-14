@@ -155,10 +155,11 @@ describe('local stream decision', () => {
     expect(localStreamApplies(plan({ search: '', flags: agent }))).toBe(true);
   });
 
-  it('acgl2 on forces streaming off, all other inputs equal', () => {
+  it('acgl2 on leaves the streaming decision alone, all other inputs equal', () => {
     expect(localStreamApplies(plan({ acgl2Enabled: false }))).toBe(true);
-    expect(localStreamApplies(plan({ acgl2Enabled: true }))).toBe(false);
-    expect(localStreamApplies(plan({ search: '', flags: player, acgl2Enabled: true }))).toBe(false);
+    // acgl2 follows the miss rule (packages/acgl2/src/world/MissGate.ts), so it no longer switches streaming off.
+    expect(localStreamApplies(plan({ acgl2Enabled: true }))).toBe(true);
+    expect(localStreamApplies(plan({ search: '', flags: player, acgl2Enabled: true }))).toBe(true);
   });
 
   it('the plan applies only to a DreamWeave boot from the player\'s own files with no hosted set or separate world', () => {
