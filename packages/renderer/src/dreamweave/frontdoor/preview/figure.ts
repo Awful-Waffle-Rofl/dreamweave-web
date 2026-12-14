@@ -1,45 +1,38 @@
 /**
  * DreamWeave front door preview: the figure path with no WebGL in it. The
  * fetcher fills a resident store; this module owns the DatDatabase over it
- * and the renderer stack (TextureManager / MaterialFactory / ModelRenderer /
- * SetupModelRenderer / ClothingTables / AppearanceManager /
+ * and the look derivation (SetupModels / ClothingTables / AppearanceManager /
  * CharacterModelBuilder), computes what a build reads with the SAME id
  * functions the set tool uses (models/ChargenPrefetch.ts chargenAppearanceIds
  * / chargenBaseIds, over the same sources: palette sets, clothing tables,
  * setup parts and the chargen view's animations), makes those files resident,
- * and builds.
+ * and builds: a build is the figure's DATA (the Setup, its part changes and its
+ * dressing: a `CreatureFigure`), which the kit's acgl2 view draws.
  *
  * Two inputs: a creator appearance (heritage, gender, AppearanceInfo) and a
  * server look snapshot (setup, palette, sub_palettes, texture_changes,
  * anim_parts). A look may name worn gear the chargen set does not carry: those
  * pieces are dropped (the base figure shows through) and reported.
  */
-import type * as THREE from 'three';
-import { Vector3 } from 'three';
 import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.js';
 import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
-import type { LocationType } from '@ac/dat-parser/file-types/SetupModel.js';
+import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
+import { DatReader } from '@ac/dat-parser/DatReader.js';
 import type { AppearanceInfo, Gender, Heritage } from '@ac/shared';
-import { TextureManager } from '../../../models/TextureManager.js';
-import { MaterialFactory } from '../../../models/MaterialFactory.js';
-import { ModelRenderer } from '../../../models/ModelRenderer.js';
-import { SetupModelRenderer } from '../../../models/SetupModelRenderer.js';
-import { DegradeLod } from '../../../models/DegradeLod.js';
+import { TextureDecoder } from '@ac/world-geom/TextureDecoder.js';
 import { ClothingTables } from '../../../models/ClothingTables.js';
 import { AppearanceManager } from '../../../models/AppearanceManager.js';
 import { CharacterModelBuilder } from '../../../models/CharacterModelBuilder.js';
 import { buildAppearanceOverrides, type AppearanceData } from '@ac/world-geom/appearance.js';
-import { PLACEMENT_RESTING } from '../../../models/SetupModelGroup.js';
-import { collectLiveResources } from '../../../models/ResourceSweep.js';
 import { chargenAppearanceIds, chargenBaseIds, type ChargenPrefetchSources } from '../../../models/ChargenPrefetch.js';
 import { loadChargenDidMapper, resolveChargenAnimationDids } from '../../../ui/ChargenViewAnimation.js';
 import { chargenSetupId } from '../../../ui/BarberModel.js';
 import type { ChargenPack } from '../../chargenSet/format.js';
 import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
 import type { LocalPortalLike } from './localPortal.js';
-import { buildWieldedItemMesh } from '../../../models/WieldedItemVisual.js';
-import { disposeObjectTree } from '../../../models/MaterialOwnership.js';
-import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook, type HeldOutcome } from './held.js';
+import { lookToFigure } from '../../../ui/CharacterLookFigure.js';
+import type { CreatureFigure } from '../../acgl2/creatureViews.js';
+import { heldFigureOf, heldRoots, type HeldFigure, type HeldItemLook } from './held.js';
 
 /**
  * A character's `look`, exactly as the server's character summaries carry it
@@ -68,43 +61,47 @@ export const SUBPALETTE_WIRE_SCALE = 8;
 
 /** A built figure, and every null read the build made. */
 export interface BuiltFigure {
-  group: THREE.Group | null;
+  /** The figure's data for the acgl2 view (null with no such sex or setup). */
+  figure: CreatureFigure | null;
   /** Reads of files an index names but that were not resident (a coverage hole). */
   misses: ResidentMiss[];
   /** Null reads of ids no loaded index names (absent from the set, or not in the DAT at all). */
   unknownReads: number[];
 }
 
-const ORIGIN = new Vector3();
-
 /**
- * A fully-dressed character model: the builder's look drawn by the setup mesh build, a three Group at the origin (null with no such sex).
- * Moved here from CharacterModelBuilder (C1b-2a): this kit is its only caller, and C11b deletes the helper with the kit.
+ * A fully-dressed character: the builder's look as the figure an acgl2 creature view takes (the setup, the ObjDesc's part changes and its texture and palette
+ * changes), null with no such sex. `setupIdOverride`: gmCG3DView::m_alternateSetupID / CharGenState::GetSetupID - a setup other than the sex's (0 = the sex's).
  */
-export function buildCharacterModel(
+export function buildCharacterFigure(
   builder: CharacterModelBuilder,
-  setups: SetupModelRenderer,
   heritage: Heritage,
   gender: Gender,
   appearance: AppearanceInfo,
-  /** gmCG3DView::m_alternateSetupID / CharGenState::GetSetupID - a setup other than the sex's (0 = the sex's). */
   setupIdOverride = 0,
-): THREE.Group | null {
+): CreatureFigure | null {
   const look = builder.buildCharacterLook(heritage, gender, appearance);
-  if (!look) return null;
-  const group = setups.createSetupMeshWithOverrides(
-    setupIdOverride || look.setupId,
-    PLACEMENT_RESTING,
-    look.partChanges.size > 0 ? look.partChanges : undefined,
-    look.perPartTextureOverrides.size > 0 ? look.perPartTextureOverrides : undefined,
-    look.paletteColors ?? undefined,
-  );
-  if (group) group.name = 'player_character';
-  return group;
+  return look ? lookToFigure(look, setupIdOverride) : null;
 }
 
-function settle(group: THREE.Group | null, reads: ResidentMiss[]): BuiltFigure {
-  return { group, misses: reads.filter((m) => m.known), unknownReads: reads.filter((m) => !m.known).map((m) => m.id) };
+/** The SetupModel reads of the figure path (the builder's prefetch part list, a held item's holding locations, the swatches' body parts), over the resident DAT. */
+export class DatSetupModels {
+  private readonly cache = new Map<number, SetupModel>();
+  constructor(private readonly db: Pick<DatDatabase, 'getFileData'>) {}
+  loadSetupModel(setupId: number): SetupModel | null {
+    const hit = this.cache.get(setupId);
+    if (hit) return hit;
+    const data = this.db.getFileData(setupId);
+    if (!data) return null;
+    const setup = new SetupModel(new DatReader(data));
+    this.cache.set(setupId, setup);
+    return setup;
+  }
+  clear(): void { this.cache.clear(); }
+}
+
+function settle(figure: CreatureFigure | null, reads: ResidentMiss[]): BuiltFigure {
+  return { figure, misses: reads.filter((m) => m.known), unknownReads: reads.filter((m) => !m.known).map((m) => m.id) };
 }
 
 /**
@@ -253,15 +250,12 @@ export function layeredSource(hosted: DatResidentSource, isHostedResident: (id: 
   };
 }
 
-/** The renderer stack over one resident DAT, and the fetch-then-build steps. */
+/** The look derivation over one resident DAT, and the fetch-then-build steps. */
 export class PreviewFigures {
   readonly db: DatDatabase;
-  readonly textures: TextureManager;
-  readonly materials: MaterialFactory;
-  readonly models: ModelRenderer;
-  readonly setups: SetupModelRenderer;
-  /** The degrade system the doll's parts register with (pinned at level 0). */
-  readonly lod: DegradeLod;
+  /** Resolves a surface texture to its level (the swatches' body weights); nothing is decoded for drawing here. */
+  readonly textures: TextureDecoder;
+  readonly setups: DatSetupModels;
   readonly clothing: ClothingTables;
   readonly appearance: AppearanceManager;
   readonly builder: CharacterModelBuilder;
@@ -290,17 +284,9 @@ export class PreviewFigures {
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const hosted = fetcher.resident.source();
     this.db = new DatDatabase(this.local ? layeredSource(hosted, (id) => fetcher.resident.has(id), this.local, () => this.buildLocal || this.shownLocal) : hosted);
-    this.textures = new TextureManager(this.db);
-    this.materials = new MaterialFactory(this.db, this.textures);
-    this.models = new ModelRenderer(this.db, this.materials);
-    this.setups = new SetupModelRenderer(this.db, this.models);
-    // Every part draws its degrades[0] GfxObj, as retail's character creator and paperdoll do (the player's own
-    // parts are never degraded: DegradeLod.ts). Without it the doll drew each part's base GfxObj, the low-detail
-    // mesh retail swaps out up close: boxy bodies, no waist, flared hems. Pinned at level 0, so the doll never
-    // needs a per-frame distance update; releaseExcept prunes the figures that left the screen.
-    this.lod = new DegradeLod(this.db);
-    this.lod.forceLevel = 0;
-    this.setups.setDegradeLod(this.lod);
+    // The decoder only resolves a surface texture to its level (the swatches' body weights); acgl2 decodes and uploads what it draws itself.
+    this.textures = new TextureDecoder(this.db);
+    this.setups = new DatSetupModels(this.db);
     this.clothing = new ClothingTables(this.db);
     this.appearance = new AppearanceManager(this.db);
     this.builder = new CharacterModelBuilder(this.db, this.setups, this.clothing, this.appearance);
@@ -348,9 +334,8 @@ export class PreviewFigures {
   buildAppearance(heritage: number, gender: number, appearance: AppearanceInfo): BuiltFigure {
     this.fetcher.resident.takeMisses();
     const sex = this.sex(heritage, gender);
-    const group = buildCharacterModel(this.builder, this.setups, heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
-    this.ownFigure(group);
-    return settle(group, this.fetcher.resident.takeMisses());
+    const figure = buildCharacterFigure(this.builder, heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
+    return settle(figure, this.fetcher.resident.takeMisses());
   }
 
   /**
@@ -386,47 +371,27 @@ export class PreviewFigures {
   }
 
   /**
-   * Hang the prepared held items on a built look figure (held.ts attachHeldItems), reading the player's own files.
-   * Each item stands alone: one that does not resolve, has no holding location on this figure, reads a missing file
-   * or throws is skipped and freed. Never throws; the figure's misses are untouched (taken before and after).
+   * The prepared held items as the figures the view hangs on the body (held.ts), derived from the player's own files. An item
+   * whose palette does not read is left out; never throws.
    */
-  attachHeld(group: THREE.Group, figureSetup: number, items: readonly HeldItemLook[], objScale = 1): HeldOutcome[] {
+  heldFigures(items: readonly HeldItemLook[]): HeldFigure[] {
     if (!items.length) return [];
     const resident = this.fetcher.resident;
+    const out: HeldFigure[] = [];
     try {
       resident.takeMisses();
-      return this.withLocalReads(true, () => attachHeldItems(group, figureSetup, items, {
-        holdingLocation: (setup, loc) => this.heldHoldingLocation(setup, loc),
-        build: (item) => { resident.takeMisses(); return this.buildHeldMesh(item); },
-        buildMissed: () => resident.takeMisses().length > 0,
-        discard: (mesh) => disposeObjectTree(mesh),
-      }, objScale));
-    } catch {
-      return items.map(() => 'threw' as const);
+      this.withLocalReads(true, () => {
+        for (const item of items) {
+          try {
+            const f = heldFigureOf(item, (id) => this.appearance.loadPaletteColors(id));
+            if (f && resident.takeMisses().length === 0) out.push({ figure: f, location: item.loc, placement: item.placement });
+          } catch { /* this item alone is skipped */ }
+        }
+      });
     } finally {
       resident.takeMisses();
     }
-  }
-
-  /** The figure Setup's holding location for a ParentLocation (tests override it). */
-  protected heldHoldingLocation(figureSetup: number, loc: number): LocationType | null {
-    return this.setups.loadSetupModel(figureSetup)?.holdingLocations?.get(loc) ?? null;
-  }
-
-  /** One held item's mesh (tests override it): the world's wielded-item builder over this stack. */
-  protected buildHeldMesh(item: HeldItemLook): THREE.Object3D | null {
-    const mesh = buildWieldedItemMesh(this.setups, heldVisual(item), item.placement, (id) => this.appearance.loadPaletteColors(id));
-    this.lod.fallBackToBase();
-    return mesh;
-  }
-
-  /**
-   * A doll figure is the player's own: its parts are never degraded (retail's player_iid rule, DegradeLod), so no
-   * distance pass ever re-picks or re-orients them. A part whose level-0 GfxObj missed draws its base instead of nothing.
-   */
-  private ownFigure(group: THREE.Object3D | null): void {
-    if (group) group.userData[DegradeLod.NO_DEGRADE_KEY] = true;
-    this.lod.fallBackToBase();
+    return out;
   }
 
   /** prepareLook's second half: drop what neither source has, fetch the rest from the set. */
@@ -483,10 +448,8 @@ export class PreviewFigures {
     // `local`: this look took pieces from the player's portal.dat, so this build (and only it) reads the overlay.
     return this.withLocalReads(opts.local === true, () => {
       const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
-      const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
-      if (group) group.name = 'player_character';
-      this.ownFigure(group);
-      return settle(group, this.fetcher.resident.takeMisses());
+      const figure = this.setups.loadSetupModel(look.setup) ? lookToFigure({ setupId: look.setup, partChanges: o.partChanges, perPartTextureOverrides: o.perPartTextureOverrides, paletteColors: o.paletteColors ?? null }) : null;
+      return settle(figure, this.fetcher.resident.takeMisses());
     });
   }
 
@@ -496,30 +459,11 @@ export class PreviewFigures {
     try { return step(); } finally { this.buildLocal = false; }
   }
 
-  /**
-   * Release every material and texture this stack created that `live` (the
-   * figure on screen) does not draw: MaterialFactory.sweep, then
-   * TextureManager.sweep, which also unregisters each released texture from
-   * the global textureSamplerPrefs registry (it would otherwise keep every
-   * figure ever built: ~0.65 MB per build). Returns the textures released.
-   */
-  releaseExcept(live: Iterable<THREE.Object3D>): number {
-    // Retire the degrade entries of every figure that is no longer in a scene (the one on screen stays registered).
-    this.lod.updateParts(ORIGIN);
-    const res = collectLiveResources(live);
-    this.materials.sweep(res.materials);
-    return this.textures.sweep(res.textures);
-  }
-
-  /** Free the GPU-side caches this stack created (materials, textures; textures leave the sampler registry) and the local files held. */
+  /** Free the caches this stack created and the local files held. */
   dispose(): void {
     try { this.local?.clear(); } catch { /* already gone */ }
-    this.materials.clear();
-    this.textures.clear();
-    this.models.clear();
     this.setups.clear();
     this.clothing.clear();
     this.appearance.clear();
-    this.lod.dispose();
   }
 }

@@ -391,7 +391,7 @@ for (const era of ERA_CASES) {
       const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
       const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
       const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
-      const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+      const { buildCharacterModel } = await import('./_harness/characterModelBuild.js');
       const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
       const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
       const { closureLeaves } = await import('../tools/lib/chargen-prefetch-plan.js');

@@ -31,6 +31,8 @@ export interface Acgl2ViewportLike {
     setTranslucency(h: number, part: number, t: number): boolean;
     setLuminosity(h: number, part: number, v: number): boolean;
     setDiffuse(h: number, part: number, d: number): boolean;
+    /** Hang item `itemH` on holder `holderH` at the holder Setup's HoldingLocations entry `location` (the front door's held items). Absent: no held item. */
+    attach?(holderH: number, itemH: number, location: number, placement?: number): boolean;
   };
   /** `CreatureMode::SetCameraPosition` + `SetCameraDirection((0, roll, 0))`, AC axes. */
   setCamera(position: readonly [number, number, number], rollDeg?: number): void;
@@ -50,12 +52,24 @@ export interface Acgl2ViewportSetLike {
   create(init: { rect: { x: number; y: number; width: number; height: number }; clearColor?: readonly [number, number, number, number] | null; outputSrgb?: boolean }): Acgl2ViewportLike;
 }
 
+/** The slice of `Acgl2.particles` a view's emitters use. */
+export interface ViewParticlesLike {
+  start(emitterInfoId: number, parent: number, partIndex: number, offset: { x: number; y: number; z: number } | null, opts: { inLandCell: boolean }): number;
+  stop(h: number): boolean;
+  destroy(h: number): boolean;
+  update(dt: number): void;
+  /** The emitter behind a handle (finished ones are removed: undefined). */
+  emitterOf(h: number): { readonly isDone: boolean } | undefined;
+}
+
 /** The slice of the host's installation the views use. Each member is read when it is needed (the instance comes and goes). */
 export interface CreatureViewHostDeps {
   /** The acgl2 instance's viewport set, its appearance layer and its GL-state call, or null while there is no built instance (or the switch is off). */
   instance(): {
     readonly viewports?: Acgl2ViewportSetLike | null;
     readonly appearance?: { set(h: number, input: FeedAppearance | null): boolean; complete?(h: number): boolean } | null;
+    /** The particle manager (a viewport object's emitter belongs to that viewport's layer): the front door's DefaultScript emitters. */
+    readonly particles?: ViewParticlesLike | null;
     invalidateGlState(): void;
   } | null;
   /** The switch is wanted (`setEnabled(true)` was called and nothing failed). */
@@ -90,6 +104,24 @@ export interface CreatureView {
    * `levels` null restores the figure's own lighting (luminosity 0, diffuse 1: `CPhysicsObj::RestoreLighting`).
    */
   setPartLighting(parts: readonly number[] | null, levels: { luminosity: number; diffuse: number } | null): boolean;
+  /**
+   * Hang `item` (its own object: setup, scale, part changes and dressing as `setFigure`) on the figure at the figure Setup's HoldingLocations entry `location`
+   * (`placement`: the item's own Setup placement). False (nothing is left behind): no figure, no such location, a refused or partly dressed item. Items go with the figure.
+   */
+  attachItem(item: CreatureFigure, location: number, placement?: number): boolean;
+  /**
+   * Start a particle emitter (a PhysicsScript CreateParticle hook) on the figure: `emitterInfoId` is a ParticleEmitterInfo, `partIndex` the Setup part (-1 = the figure
+   * itself), `offset` in the part's frame. Returns the emitter's handle, or 0 when it was not started (no figure, no particle manager, no hardware model for it).
+   * Emitters go with the figure.
+   */
+  startEmitter(emitterInfoId: number, partIndex: number, offset: { x: number; y: number; z: number } | null): number;
+  /** Stop an emitter (no new particles; the live ones play out) / destroy it with its particles. False for a handle that is gone. */
+  stopEmitter(h: number): boolean;
+  destroyEmitter(h: number): boolean;
+  /** Whether the emitter is still running (not finished, not destroyed). */
+  emitterLive(h: number): boolean;
+  /** Advance every emitter by `dt` seconds (call before `draw`). Cheap with none. */
+  stepParticles(dt: number): void;
   /** Draw into `canvas` at the canvas's own size. False: nothing was drawn and the canvas is untouched; the caller blanks its panel area (`blankViewCanvas`). */
   draw(canvas: HTMLCanvasElement): boolean;
   /**
@@ -164,6 +196,8 @@ export class CreatureViewsHost implements Acgl2CreatureViews {
 
 class ViewImpl implements CreatureView {
   private figure = -1;
+  private readonly items: number[] = [];
+  private readonly emitters: number[] = [];
   private isClosed = false;
   private off: { readonly target: object; read(into: Uint8Array | Uint8ClampedArray): boolean } | null = null;
   private offW = 0;
@@ -181,23 +215,77 @@ class ViewImpl implements CreatureView {
     if (!this.usable()) return false;
     try {
       this.dropFigure();
-      const h = this.vp.objects.create({ setupId: f.setupId, objScale: f.objScale, desc: f.desc ?? null, physicsState: PHYSICS_STATE_NONE });
+      const h = this.build(f);
       if (h < 0) return false;
       this.figure = h;
-      const a = this.host.env.instance();
-      const wantsDress = !!f.appearance && ((f.appearance.perPartTextureOverrides?.size ?? 0) > 0 || (f.appearance.paletteColors?.length ?? 0) > 0);
-      if (wantsDress) {
-        const dresser = a?.appearance ?? null;
-        // No appearance layer, a dead handle, or a partial dress: the figure is refused, never drawn undressed.
-        if (!dresser || !dresser.set(h, f.appearance!) || dresser.complete?.(h) === false) { this.dropFigure(); return false; }
-      }
-      if (f.translucency !== undefined && f.translucency !== 0) this.vp.objects.setTranslucency(h, -1, f.translucency);
       return true;
     } catch (err) {
       this.host.fault('setFigure', err);
       this.shut(true);
       return false;
     }
+  }
+
+  /** One object on the viewport, dressed: its handle, or -1 with nothing left behind (refused, or only partly dressed: never drawn undressed). */
+  private build(f: CreatureFigure): number {
+    const h = this.vp.objects.create({ setupId: f.setupId, objScale: f.objScale, desc: f.desc ?? null, physicsState: PHYSICS_STATE_NONE });
+    if (h < 0) return -1;
+    const a = this.host.env.instance();
+    const wantsDress = !!f.appearance && ((f.appearance.perPartTextureOverrides?.size ?? 0) > 0 || (f.appearance.paletteColors?.length ?? 0) > 0);
+    if (wantsDress) {
+      const dresser = a?.appearance ?? null;
+      // No appearance layer, a dead handle, or a partial dress: the figure is refused, never drawn undressed.
+      if (!dresser || !dresser.set(h, f.appearance!) || dresser.complete?.(h) === false) { this.vp.objects.remove(h); return -1; }
+    }
+    if (f.translucency !== undefined && f.translucency !== 0) this.vp.objects.setTranslucency(h, -1, f.translucency);
+    return h;
+  }
+
+  attachItem(item: CreatureFigure, location: number, placement?: number): boolean {
+    if (this.figure < 0 || !this.usable() || !this.vp.objects.attach) return false;
+    try {
+      const h = this.build(item);
+      if (h < 0) return false;
+      if (!this.vp.objects.attach(this.figure, h, location, placement)) { this.vp.objects.remove(h); return false; }
+      this.items.push(h);
+      return true;
+    } catch (err) { this.host.fault('attachItem', err); this.shut(true); return false; }
+  }
+
+  startEmitter(emitterInfoId: number, partIndex: number, offset: { x: number; y: number; z: number } | null): number {
+    if (this.figure < 0 || !this.usable()) return 0;
+    const ps = this.host.env.instance()?.particles ?? null;
+    if (!ps) return 0;
+    try {
+      const h = ps.start(emitterInfoId, this.figure, partIndex, offset, { inLandCell: false });
+      if (h > 0) this.emitters.push(h);
+      return h > 0 ? h : 0;
+    } catch (err) { this.host.fault('startEmitter', err); this.shut(true); return 0; }
+  }
+
+  stopEmitter(h: number): boolean {
+    if (!this.usable()) return false;
+    try { return this.host.env.instance()?.particles?.stop(h) ?? false; } catch (err) { this.host.fault('stopEmitter', err); this.shut(true); return false; }
+  }
+
+  destroyEmitter(h: number): boolean {
+    if (!this.usable()) return false;
+    try {
+      const i = this.emitters.indexOf(h);
+      if (i >= 0) this.emitters.splice(i, 1);
+      return this.host.env.instance()?.particles?.destroy(h) ?? false;
+    } catch (err) { this.host.fault('destroyEmitter', err); this.shut(true); return false; }
+  }
+
+  emitterLive(h: number): boolean {
+    if (!this.usable()) return false;
+    const e = this.host.env.instance()?.particles?.emitterOf(h);
+    return e !== undefined && !e.isDone;
+  }
+
+  stepParticles(dt: number): void {
+    if (this.emitters.length === 0 || !this.usable()) return;
+    try { this.host.env.instance()?.particles?.update(dt); } catch (err) { this.host.fault('stepParticles', err); this.shut(true); }
   }
 
   setPose(frames: ArrayLike<FeedFrame | null | undefined> | null, headingDeg: number): boolean {
@@ -268,6 +356,9 @@ class ViewImpl implements CreatureView {
   }
 
   private dropFigure(): void {
+    const ps = this.host.env.instance()?.particles ?? null;
+    for (const e of this.emitters.splice(0)) { try { ps?.destroy(e); } catch { /* the instance is going away */ } }
+    for (const it of this.items.splice(0)) { try { this.vp.objects.remove(it); } catch { /* the instance is going away */ } }
     if (this.figure >= 0) { const h = this.figure; this.figure = -1; this.vp.objects.remove(h); }
   }
 }

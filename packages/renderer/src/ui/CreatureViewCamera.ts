@@ -4,14 +4,9 @@
  * the chargen appearance / summary views (gmCG3DView) and the examine
  * portrait (BasicCreatureExamineUI).
  *
- * Every model is built exactly as the world builds it — AC (x, y, z) →
- * three (x, z, y), a reflection (SetupModelRenderer / GfxObjMesh). CORE.18
- * gave the WORLD camera the one compensating clip-space x mirror
- * (WorldMirror.mirrorCameraX); these views used plain cameras, so a figure's
- * right hand drew on the wrong side. Rather than hand-tuned per-view
- * arrangements, each view now places its retail CreatureMode scene through
- * the SAME reflection and draws it through a mirrored camera — which is
- * exactly retail's image:
+ * The views are drawn by acgl2's creature views (dreamweave/acgl2/creatureViews.ts), whose
+ * camera takes the retail AC position directly; what stays here is the shared constants
+ * and the AC-to-GameUI mapping:
  *
  *  - the retail camera position (AC metres, z up) maps with `acToThree`;
  *  - every retail view sets direction (0, 0, 0) (CreatureMode::
@@ -25,14 +20,7 @@
  *  - CreatureMode's FOV is m_fFOVRadians = π/4, vertical (CreatureMode ctor
  *    @ 00454390, Render::SetFOVInternal @ 0054b340 derives vdst from the
  *    viewport height).
- *
- * The shared renderer's culling hook (installMirrorAwareCulling) already
- * inverts the front face for any camera flagged by mirrorCameraX, render
- * targets included.
  */
-
-import * as THREE from 'three';
-import { mirrorCameraX } from '../scene/WorldMirror.js';
 
 /** An AC-frame vector (x east/right, y north/forward, z up). */
 export type AcVec3 = readonly [number, number, number];
@@ -56,46 +44,6 @@ export function acToThree(v: AcVec3): [number, number, number] {
  */
 export function headingToModelYaw(headingDegrees: number): number {
   return (headingDegrees * Math.PI) / 180;
-}
-
-/**
- * Point a camera at retail's CreatureMode frame: at AC `position`, looking
- * along AC +y (direction (0, 0, 0)), level, through the CORE.18 mirror.
- * Works on a fresh or a cached camera (idempotent mirror).
- */
-export function placeCreatureModeCamera(
-  camera: THREE.PerspectiveCamera, position: AcVec3, fovDegrees: number, aspect: number,
-): THREE.PerspectiveCamera {
-  mirrorCameraX(camera);
-  const [x, y, z] = acToThree(position);
-  camera.fov = fovDegrees;
-  camera.aspect = aspect;
-  camera.up.set(0, 1, 0);
-  camera.position.set(x, y, z);
-  camera.lookAt(x, y, z + 1);
-  camera.updateMatrixWorld(true);
-  camera.updateProjectionMatrix();
-  return camera;
-}
-
-/** A new mirrored CreatureMode camera at AC `position` for a `width`x`height` viewport. */
-export function buildCreatureModeCamera(
-  position: AcVec3, width: number, height: number,
-  fovDegrees = CREATURE_MODE_FOV_DEGREES, far = 100,
-): THREE.PerspectiveCamera {
-  const camera = new THREE.PerspectiveCamera(fovDegrees, width / height, CREATURE_MODE_NEAR, far);
-  return placeCreatureModeCamera(camera, position, fovDegrees, width / height);
-}
-
-/**
- * Where a three.js DirectionalLight (which shines from its position toward
- * its target at the origin) must sit to travel along the AC direction:
- * the negated, normalised three.js vector.
- */
-export function distantLightPosition(direction: AcVec3): [number, number, number] {
-  const [x, y, z] = acToThree(direction);
-  const inv = 1 / Math.sqrt(x * x + y * y + z * z);
-  return [-x * inv, -y * inv, -z * inv];
 }
 
 /** BasicCreatureExamineUI::Init @ 004ab9c0 — CPhysicsObj::set_heading(191.3679). */
@@ -126,45 +74,4 @@ export function examineCameraPosition(
   const cy = (min[1] + max[1]) / 2;
   const cz = (min[2] + max[2]) / 2;
   return [cx, cy - (fit + sy * 0.5), cz];
-}
-
-/**
- * VISUAL.paperdoll-doll-dark — linear byte → sRGB byte, for reading a UI
- * viewport's offscreen render back into a 2D canvas. The world draws to the
- * canvas with renderer.outputColorSpace = sRGB, but three (r160 through r186)
- * never applies that encode to a (non-XR) WebGLRenderTarget: WebGLPrograms
- * takes the working colour space (LinearSRGBColorSpace) as the output
- * whenever a render target is bound (tests/verify-paperdoll-srgb-readback.ts
- * drives the real getParameters to pin it).
- * So readRenderTargetPixels returns LINEAR values. Copied straight into a
- * canvas, they drew the paperdoll ~4× too dark (dark-green clothing read
- * near-black: live RGB ≈ (5, 5, 3) vs the world's ≈ 37).
- */
-const LINEAR_TO_SRGB_BYTE: Uint8Array = (() => {
-  const lut = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) {
-    const c = i / 255;
-    const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-    lut[i] = Math.round(Math.min(1, Math.max(0, s)) * 255);
-  }
-  return lut;
-})();
-
-/**
- * Copy a `readRenderTargetPixels` buffer (bottom-up rows, linear RGB) into
- * top-down canvas ImageData, encoding RGB to sRGB as the on-screen
- * framebuffer would. Alpha is coverage and passes through unchanged.
- */
-export function copyRenderTargetToImageData(pixels: Uint8Array, width: number, height: number, out: Uint8ClampedArray): void {
-  const row = width * 4;
-  for (let y = 0; y < height; y++) {
-    const src = (height - 1 - y) * row;
-    const dst = y * row;
-    for (let i = 0; i < row; i += 4) {
-      out[dst + i] = LINEAR_TO_SRGB_BYTE[pixels[src + i]];
-      out[dst + i + 1] = LINEAR_TO_SRGB_BYTE[pixels[src + i + 1]];
-      out[dst + i + 2] = LINEAR_TO_SRGB_BYTE[pixels[src + i + 2]];
-      out[dst + i + 3] = pixels[src + i + 3];
-    }
-  }
 }

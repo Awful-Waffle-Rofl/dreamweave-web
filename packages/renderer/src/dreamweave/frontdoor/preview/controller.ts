@@ -1,6 +1,6 @@
 /**
  * DreamWeave front door preview: what the paper doll shows, and when. No
- * WebGL here (the kit hands `show` a built group); tests drive it directly.
+ * WebGL here (the kit hands `show` a built figure's data); tests drive it directly.
  *
  *  - Every setAppearance / setLook is a request: its files are fetched first,
  *    then the figure is built synchronously over the resident DAT and handed
@@ -14,12 +14,15 @@
  *    figure stays).
  *  - A build that still read a non-resident file the index names (a set
  *    coverage hole) fetches those files and builds once more; a second miss
- *    is 'unavailable' for an appearance.
+ *    is 'unavailable' for an appearance. The view's own reads when it takes the
+ *    figure are held to the same rule (`show` answers its misses).
  */
-import type * as THREE from 'three';
 import type { AppearanceInfo } from '@ac/shared';
 import { IntentRest, intentPrefetchAllowed, type IntentTimers } from './intent.js';
 import { appearanceSetupId, defaultAppearanceFor, sexObjScale, type BuiltFigure, type CharacterLook, type LookOwner, type PreviewFigures } from './figure.js';
+import type { CreatureFigure } from '../../acgl2/creatureViews.js';
+import type { HeldFigure } from './held.js';
+import type { ResidentMiss } from './fetcher.js';
 
 export const SPINNER_DELAY_MS = 150;
 
@@ -36,12 +39,25 @@ export type AppearanceDelta = Partial<AppearanceInfo> & { heritage?: number; gen
 
 /** A built figure for the view; `setupId` = the Setup it was built on (its DefaultScript plays: effects.ts). */
 export interface ShownFigure {
-  group: THREE.Group;
+  /** The figure's data (its `objScale` is the world's, below). */
+  figure: CreatureFigure;
+  /** The items in its hands (the select doll, from the player's own files). */
+  held: readonly HeldFigure[];
   heritage: number;
+  gender: number;
   kind: 'appearance' | 'look';
   setupId?: number;
   /** The world's ObjScale for this heritage + sex (figure.ts sexObjScale); absent = 1. */
   objScale?: number;
+}
+
+/**
+ * What the view made of a figure it was handed: `ok` (it is drawn), else the reads that missed (a coverage hole: the controller fetches those files and shows
+ * once more) or none (refused for another reason: 'unavailable').
+ */
+export interface ShowResult {
+  ok: boolean;
+  misses: readonly ResidentMiss[];
 }
 
 /** How one look is drawn. */
@@ -75,14 +91,12 @@ export class PreviewController {
   /** The figure on screen (null before the first complete one). */
   shown: ShownFigure | null = null;
   /** Probe counters. */
-  readonly stats = { requests: 0, shown: 0, superseded: 0, rebuilds: 0, intents: 0, released: 0 };
+  readonly stats = { requests: 0, shown: 0, superseded: 0, rebuilds: 0, intents: 0 };
 
   constructor(
     readonly figures: PreviewFigures,
-    private readonly show: (f: ShownFigure) => void,
+    private readonly show: (f: ShownFigure) => ShowResult | void,
     private readonly env: ControllerEnv = defaultEnv,
-    /** What else the view draws besides the figure (its DefaultScript's emitters: effects.ts liveRoots). */
-    private readonly liveExtras: () => Iterable<THREE.Object3D> = () => [],
   ) {
     this.intent = new IntentRest(() => env.intentAllowed(), env);
   }
@@ -115,11 +129,12 @@ export class PreviewController {
     if (!this.live(gen)) return;
     const built = await this.buildWithRepair(gen, () => this.figures.buildAppearance(heritage, gender, app), heritage, gender);
     if (!this.live(gen) || !built) return;
-    if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
+    if (!built.figure) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
     if (built.misses.length) { this.end(gen, { state: 'unavailable', reason: `missing ${built.misses.length} file(s)` }); return; }
     const sex = this.figures.sex(heritage, gender);
+    const objScale = sexObjScale(sex);
     // The setup the figure was built on (an Undead hair style's alternate): its DefaultScript is the one the world plays.
-    this.present(gen, { group: built.group, heritage, kind, setupId: sex ? appearanceSetupId(sex, app) : undefined, objScale: sexObjScale(sex) }, { state: 'ready' });
+    await this.present(gen, { figure: { ...built.figure, objScale }, held: [], heritage, gender, kind, setupId: sex ? appearanceSetupId(sex, app) : undefined, objScale }, { state: 'ready' });
   }
 
   /**
@@ -163,7 +178,7 @@ export class PreviewController {
       try {
         const local = !!prepared.local?.length;
         built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look, { local }), owner.heritage, owner.gender);
-        if (built && !built.group && local) throw new Error('the look has no buildable setup');
+        if (built && !built.figure && local) throw new Error('the look has no buildable setup');
       } catch (e) {
         // A local piece that decodes but does not build (a damaged or other-version file): the hosted figure.
         if (!prepared.local?.length) throw e;
@@ -174,14 +189,14 @@ export class PreviewController {
         built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
       }
       if (!this.live(gen) || !built) return;
-      if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
+      if (!built.figure) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
       const objScale = sexObjScale(this.figures.sex(owner.heritage, owner.gender));
       // Best effort, item by item, never a throw and never in `dropped`: an item that does not hang is simply not drawn.
-      const attached = held.length && this.figures.attachHeld ? this.figures.attachHeld(built.group, prepared.look.setup, held, objScale).filter((o) => o === 'attached').length : 0;
-      // Live (checked above, nothing awaited since): the shown figure's later reads (its DefaultScript) follow its source.
-      this.figures.setShownLocal?.(!!prepared.local?.length || attached > 0);
-      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup, objScale }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
+      const heldFigures = held.length && this.figures.heldFigures ? this.figures.heldFigures(held) : [];
+      // The shown figure's later reads (its DefaultScript, the view's own file reads) follow its source: set before the view takes it.
+      this.figures.setShownLocal?.(!!prepared.local?.length || heldFigures.length > 0);
+      await this.present(gen, { figure: { ...built.figure, objScale }, held: heldFigures, heritage: owner.heritage, gender: owner.gender, kind: 'look', setupId: prepared.look.setup, objScale }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
     }
@@ -262,15 +277,19 @@ export class PreviewController {
     return built;
   }
 
-  private present(gen: number, f: ShownFigure, status: PreviewStatus): void {
+  /** Hand the figure to the view; a coverage hole it reports is fetched and the figure shown once more. */
+  private async present(gen: number, f: ShownFigure, status: PreviewStatus): Promise<void> {
     if (!this.live(gen)) { this.stats.superseded++; return; }
+    let r = this.show(f);
+    if (r && !r.ok && r.misses.some((m) => m.known)) {
+      this.stats.rebuilds++;
+      await this.figures.fetcher.ensure(f.heritage, f.gender, r.misses.map((m) => m.id));
+      if (!this.live(gen)) { this.stats.superseded++; return; }
+      r = this.show(f);
+    }
+    if (r && !r.ok) { this.end(gen, { state: 'unavailable', reason: r.misses.length ? `missing ${r.misses.length} file(s)` : 'the figure could not be drawn' }); return; }
     this.shown = f;
     this.stats.shown++;
-    this.show(f);
-    // The replaced figure (and any superseded build) is not drawn any more: free its materials and
-    // textures, and take the textures out of the global sampler registry, or a long-lived page grows
-    // by every figure it ever built. The figure's emitters are live too (show just started them).
-    this.stats.released += this.figures.releaseExcept([f.group, ...this.liveExtras()]);
     this.end(gen, status);
   }
 

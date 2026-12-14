@@ -47,10 +47,9 @@
  *    `CreatureMode::AddObject` puts it on placement frame 0: a still model
  *    for the rest of the session. {@link SummaryViewObject} is that state.
  *
- * Nothing here touches the DOM; GameUI binds the animator to the built
- * model and drives it from its UI ticks.
+ * Nothing here touches the DOM; GameUI and the front door's preview bind the animator to the heritage and
+ * pose the acgl2 view with its `frames()` every tick.
  */
-import type * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -58,7 +57,6 @@ import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { readDidMapper, type DidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
-import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 
 /** The chargen DidMapper (`DBObj::GetDIDByEnum`'s table for the 0x1000000x enums below). */
 export const CHARGEN_DID_MAPPER = 0x25000010;
@@ -197,21 +195,19 @@ export function loadChargenDidMapper(portalDb: DatDatabase): DidMapper | null {
 export type ChargenAnimationMode = 'idle' | 'rest';
 
 /**
- * The gmCG3DView sequence over a CharacterModelBuilder group: `start`
+ * The gmCG3DView sequence over a CharacterModelBuilder figure: `start`
  * (StartAnimation — the idle loop at 30 fps from frame 0) and `stop`
  * (StopAnimation — the rest animation held at frame 0), `update(dt)`
- * advancing the loop and posing the parts, `bind` re-targeting the parts
- * after the model is rebuilt without touching the clock (gmCG3DView::Update
- * keeps the same CPhysicsObj — and its running sequence — through an
- * appearance change).
+ * advancing the loop, `frames()` the part frames to pose the figure with, `bindHeritage`
+ * re-targeting the heritage after the model is rebuilt without touching the clock
+ * (gmCG3DView::Update keeps the same CPhysicsObj — and its running sequence — through
+ * an appearance change).
  */
 export class ChargenViewAnimator {
   private readonly player = new AnimationPlayer();
   private readonly animationCache = new Map<number, Animation>();
   private mapper: DidMapper | null = null;
   private mapperLoaded = false;
-  private partObjects: (THREE.Object3D | null)[] = [];
-  private group: THREE.Object3D | null = null;
   private heritage = -1;
   private dids: ChargenAnimationDids | null = null;
   private mode: ChargenAnimationMode | null = null;
@@ -235,31 +231,17 @@ export class ChargenViewAnimator {
   /** The fractional frame on the sequence. */
   get frame(): number { return this.player.currentFrame; }
   /**
-   * The player's current part transforms exactly as `pose()` reads them. With pose blend on this is a buffer the
+   * The player's current part transforms (AC axes). With pose blend on this is a buffer the
    * player reuses (no allocation): read it before the next `update`/`start`/`stop` and copy anything kept longer.
    * With blend off, or with nothing playing, each call returns a fresh array.
    */
   frames(): ReturnType<AnimationPlayer['getPartTransforms']> { return this.player.getPartTransforms(); }
-  /** The bound group's parts (nulls for holes). */
-  get partCount(): number { return this.partObjects.length; }
-
   /**
    * Point the animator at a (re)built model for `heritage`. The clock and
    * the mode survive a rebind while the heritage's DIDs are the ones on
    * the sequence (the four human heritages share them); a heritage with
    * other DIDs drops the sequence — never pose one heritage's model with
    * another's keyframes — so the page must `start` / `stop` again.
-   */
-  bind(group: THREE.Object3D, heritage: number): void {
-    this.group = group;
-    this.partObjects = collectPartObjects(group);
-    this.bindHeritage(heritage);
-    this.pose();
-  }
-
-  /**
-   * The heritage half of `bind`, with no three.js parts: what the acgl2 chargen views use (their pose is `frames()`). The front-door preview's three.js figure
-   * still binds through `bind(group, heritage)` (dreamweave/frontdoor/preview/kit.ts; C11 deletes it with that preview).
    */
   bindHeritage(heritage: number): void {
     if (heritage !== this.heritage || !this.dids || !this.mapperLoaded) {
@@ -288,27 +270,16 @@ export class ChargenViewAnimator {
     return this.play('rest');
   }
 
-  /** Advance the loop by `dt` seconds and pose the parts; true when the pose changed. */
+  /** Advance the loop by `dt` seconds; true when the pose changed (read `frames()`). */
   update(dt: number): boolean {
     if (!this.playing || !(dt > 0)) return false;
     this.player.update(dt);
-    this.pose();
     return true;
   }
 
-  /** Write the current sequence frame onto the bound parts (a no-op with nothing on the sequence). */
-  pose(): void {
-    if (!this.currentId || this.partObjects.length === 0) return;
-    const transforms = this.player.getPartTransforms();
-    if (transforms.length === 0) return;
-    applyPartTransforms(this.partObjects, transforms);
-  }
-
-  /** Drop the sequence and the bound model (leaving chargen). */
+  /** Drop the sequence (leaving chargen). */
   dispose(): void {
     this.player.stop();
-    this.partObjects = [];
-    this.group = null;
     this.heritage = -1;
     this.dids = null;
     this.mode = null;
@@ -320,15 +291,11 @@ export class ChargenViewAnimator {
     const id = mode === 'idle' ? this.dids.animation : this.dids.rest;
     const anim = this.loadAnimation(id);
     if (!anim || anim.numFrames === 0) return false;
-    if (this.partObjects.length > 0 && anim.numParts !== this.partObjects.length) {
-      console.warn(`[ChargenViewAnimator] animation 0x${id.toString(16)} has ${anim.numParts} parts, the model ${this.partObjects.length}`);
-    }
     const framerate = mode === 'idle' ? CHARGEN_ANIMATION_FRAMERATE : CHARGEN_REST_FRAMERATE;
     // At framerate 0 the sequence never advances: the low frame is held.
     this.player.play(anim, CHARGEN_ANIMATION_LOW_FRAME, -1, framerate, 1.0, true);
     this.mode = mode;
     this.currentId = id;
-    this.pose();
     return true;
   }
 
