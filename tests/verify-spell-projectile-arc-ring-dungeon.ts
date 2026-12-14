@@ -39,6 +39,7 @@ import { ServerObjectManager, type ServerObject } from '../packages/renderer/src
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { createServerObjectMissileSweep, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import { openDat } from './_harness/dat.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 
 const REPO = resolve(__dirname, '..');
 const PORTAL = resolve(REPO, 'dat/client_portal.dat');
@@ -104,6 +105,7 @@ function place(som: ServerObjectManager, over: Partial<ServerObject> & { guid: n
     lerpT: 1, velX: 0, velY: 0, velZ: 0, ...over,
   } as unknown as ServerObject;
   o.mesh!.position.set(o.worldX, o.worldY, o.worldZ);
+  o.record = recordFromRoot(o.mesh!, o.cellId);
   (som as unknown as { objects: Map<number, ServerObject> }).objects.set(o.guid, o);
   return o;
 }
