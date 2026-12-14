@@ -687,7 +687,6 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     hub.update(src, CAMERA, 1);
     expect(hub.counts.refused).toBe(3);
     const perFrame = heapGrowthPerCall((i) => hub.update(src, CAMERA, i + 2), 4000);
-    console.log('DBG perFrame', perFrame);
     expect(perFrame).toBeLessThan(512);
     expect(hub.counts.refused).toBe(3);
     expect(feed.asks).toBeGreaterThan(100);                                // the retries really ran (every 30 frames each)
