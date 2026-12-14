@@ -550,8 +550,8 @@ describe('page tasks and the wrapper', () => {
     expect(a).toMatchObject({ mode: 'perf', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 96, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, toleranceMs: { cpu: 0.3, total: 0.3, gpu: 0.3 } });
     expect(parseVerifyArgs(['--mode', 'pixels']).mode).toBe('pixels');
     expect(parseVerifyArgs(['--tolerance-ms', '0.5', '--tolerance-gpu-ms', '0.1']).toleranceMs).toEqual({ cpu: 0.5, total: 0.5, gpu: 0.1 });
-    expect(parseVerifyArgs(['--rounds', '4']).rounds).toBe(4); expect(parseVerifyArgs(['--rounds', '1']).rounds).toBe(1); expect(parseVerifyArgs([]).rounds).toBe(2);
-    for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--rounds', '5'], ['--rounds', '14'], ['--rounds', '2.5'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
+    expect(parseVerifyArgs(['--rounds', '8']).rounds).toBe(8); expect(parseVerifyArgs(['--rounds', '2']).rounds).toBe(2); expect(parseVerifyArgs(['--rounds', '1']).rounds).toBe(1); expect(parseVerifyArgs([]).rounds).toBe(2);
+    for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--rounds', '4'], ['--rounds', '6'], ['--rounds', '5'], ['--rounds', '9'], ['--rounds', '14'], ['--rounds', '2.5'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
   });
   const SH = resolve(__dirname, '..', 'tools', 'acgl2-verify-ab.sh');
   it('the wrapper scripts are valid bash and refuse a run with no parent tree, and an unknown wrapper argument, with exit 2 before starting anything', () => {

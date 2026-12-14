@@ -104,6 +104,13 @@ export const PIXEL_CURVE: readonly number[] = [0, 4, 8, 16, 32, 64];
  * A cross-renderer pair has no allowed share: it is gallery only.
  */
 export const CALIBRATED_MAX_SHARE: Readonly<Record<Driver, number>> = { acgl2: 0.005, three: 0.006 };
+/**
+ * Whether a same-renderer pixel pair is judged against the calibrated share by default. OFF (owner ruling 2026-12-14): on current acgl2 the sky differs between two logins of one tree, so an A/A pair
+ * measured 1.3 to 12.7% over the threshold against a calibrated 0.5%; the share gate returns once the sky is pinned (C4, the sky record, owns that). Until then the pixel step writes the gallery and the
+ * shares as report-only, and `--max-share F` is the only way to a verdict. The constants below stay in code, unused by default.
+ */
+export const DEFAULT_SHARE_GATE = false;
+
 /** How many A/A login pairs (six yaw views each) back each constant, and the largest view share seen in them (a fraction). */
 export const CALIBRATION_RUNS: Readonly<Record<Driver, { pairs: number; maxSeen: number }>> = { acgl2: { pairs: 4, maxSeen: 0.00364 }, three: { pairs: 1, maxSeen: 0.0043 } };
 

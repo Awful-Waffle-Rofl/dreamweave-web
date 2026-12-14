@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -368,12 +368,27 @@ describe('pixelDecision: a real finding is not hidden behind an untrusted view',
   });
 });
 
+/** The calibrated default is switched off (DEFAULT_SHARE_GATE); these tests run the rule it keeps for the day it returns. */
+const parseGate = (argv: readonly string[]): ReturnType<typeof parseVerifyArgs> => parseVerifyArgs(argv, { defaultShareGate: true });
+
+describe('the share gate is off by default (the sky differs between logins; C4 owns the fix)', () => {
+  it('no maxShare unless --max-share is given, in scope or not, with a note; an explicit share still works; the constants stay in code', () => {
+    expect(DEFAULT_SHARE_GATE).toBe(false);
+    for (const argv of [['--pin-clock'], [], ['--pin-clock', '--parent-driver', 'three', '--candidate-driver', 'three']]) {
+      const a = parseVerifyArgs(argv);
+      expect(a.maxShare).toBeNull(); expect(a.maxShareSource).toBe('none'); expect(a.maxShareNote).toMatch(/default share gate is off/);
+    }
+    expect(parseVerifyArgs(['--pin-clock', '--max-share', '0.005'])).toMatchObject({ maxShare: 0.005, maxShareSource: 'explicit' });
+    expect(CALIBRATED_MAX_SHARE.acgl2).toBe(0.005);
+  });
+});
+
 describe('the calibrated share applies only inside the conditions it was measured under', () => {
   const inScope = ['--pin-clock'];
   it('in scope (default scene, threshold 16, settle 30 s, clock pinned) the constant applies; settle above 30 s is still in scope', () => {
-    expect(parseVerifyArgs(inScope)).toMatchObject({ maxShare: CALIBRATED_MAX_SHARE.acgl2, maxShareSource: 'calibrated', maxShareNote: null });
-    expect(parseVerifyArgs([...inScope, '--settle-s', '45']).maxShare).toBe(CALIBRATED_MAX_SHARE.acgl2);
-    expect(parseVerifyArgs([...inScope, '--scenarios', 'eastham-square']).maxShare).toBe(CALIBRATED_MAX_SHARE.acgl2);
+    expect(parseGate(inScope)).toMatchObject({ maxShare: CALIBRATED_MAX_SHARE.acgl2, maxShareSource: 'calibrated', maxShareNote: null });
+    expect(parseGate([...inScope, '--settle-s', '45']).maxShare).toBe(CALIBRATED_MAX_SHARE.acgl2);
+    expect(parseGate([...inScope, '--scenarios', 'eastham-square']).maxShare).toBe(CALIBRATED_MAX_SHARE.acgl2);
   });
   it.each([
     ['another scene', ['--pin-clock', '--scenarios', 'other'], /scenes other/],
@@ -384,14 +399,14 @@ describe('the calibrated share applies only inside the conditions it was measure
     ['settle 0', ['--pin-clock', '--settle-s', '0'], /settle 0 s/],
     ['no --pin-clock', [], /--pin-clock is off/],
   ])('outside it (%s) there is no share gate and the note says why', (_n, argv, why) => {
-    const a = parseVerifyArgs(argv);
+    const a = parseGate(argv);
     expect(a.maxShare).toBeNull();
     expect(a.maxShareSource).toBe('none');
     expect(a.maxShareNote).toMatch(why);
   });
   it('an explicit --max-share is used even outside the scope; a cross-renderer pair stays gallery only', () => {
-    expect(parseVerifyArgs(['--scenarios', 'other', '--max-share', '0.01'])).toMatchObject({ maxShare: 0.01, maxShareSource: 'explicit' });
-    expect(parseVerifyArgs(['--pin-clock', '--parent-driver', 'three'])).toMatchObject({ maxShare: null, maxShareSource: 'none' });
+    expect(parseGate(['--scenarios', 'other', '--max-share', '0.01'])).toMatchObject({ maxShare: 0.01, maxShareSource: 'explicit' });
+    expect(parseGate(['--pin-clock', '--parent-driver', 'three'])).toMatchObject({ maxShare: null, maxShareSource: 'none' });
   });
   it('the frame size is part of the scope, checked once it is known', () => {
     const base = { scenarios: ['eastham-square'], pixelThreshold: 16, settleS: 30, pinClock: true };
@@ -413,8 +428,8 @@ describe('the reference table carries the caveat about what the candidate does n
 
 describe('parseVerifyArgs: the reference options', () => {
   it('defaults keep both builds on acgl2; the three reference, the threshold, the allowed share and the noise mode parse; bad values are refused', () => {
-    expect(parseVerifyArgs(['--pin-clock'])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: CALIBRATED_MAX_SHARE.acgl2, maxShareSource: 'calibrated', pinClock: true });
-    expect(parseVerifyArgs(['--pin-clock', '--parent-driver', 'three', '--candidate-driver', 'three']).maxShare).toBe(0.006);
+    expect(parseGate(['--pin-clock'])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: CALIBRATED_MAX_SHARE.acgl2, maxShareSource: 'calibrated', pinClock: true });
+    expect(parseGate(['--pin-clock', '--parent-driver', 'three', '--candidate-driver', 'three']).maxShare).toBe(0.006);
     expect(parseVerifyArgs(['--max-share', '0.01']).maxShare).toBe(0.01);
     // a cross-renderer pair is gallery only, with or without the flag
     expect(parseVerifyArgs(['--parent-driver', 'three']).maxShare).toBeNull();

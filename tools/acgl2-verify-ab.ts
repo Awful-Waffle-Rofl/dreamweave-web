@@ -10,14 +10,14 @@
  *   --mode perf|pixels|both   (default perf; pixels is a GALLERY, not a verdict)
  *   --scenario <name>         the perf scene (default eastham-square); --scenarios a,b the pixel scenes (default: the perf scene)
  *   --reps 96 --chunk 100 --warm 20   perf: reps are paired chunks (rounded up to a whole number per round); every chunk is `chunk` frames after `warm` unmeasured ones
- *   --rounds 2                2 (default) swaps which page hosts which build after the first half, so the page offset cancels IF it is the same in both logins. Use more rounds when the printed round means differ
- *                             from each other by more than the offset you expect, or in any doubt (two rounds cannot separate the delta from the offset): 4, 6 ... (even) log in afresh each round and swap each
- *                             round, and widen the bound with the between-round variance of the offset. 4 and 6 false-FAIL identical builds far more than 5% (docs/acgl2-verify.md): read the round means with them; 8 is the first near 5%. 1 keeps the pages
+ *   --rounds 2                1, 2 (default) or an even number from 8 to 12; 4 and 6 are refused (they false-FAIL identical builds far above 5%, docs/acgl2-verify.md section 1). 2 swaps which page hosts which
+ *                             build after the first half, so the page offset cancels IF it is the same in both logins. Use 8 or more when the printed round means differ from each other by more than the offset you
+ *                             expect, or in any doubt (two rounds cannot separate the delta from the offset): each round is a fresh login with the builds swapped, and the bound widens with the between-round variance. 1 keeps the pages
  *   --tolerance-ms 0.3        per column; --tolerance-cpu-ms / --tolerance-total-ms / --tolerance-gpu-ms override one
  *   --time frozen|live        frozen (default): the clock, Math.random and camera held inside each chunk. live: the page clock runs (animation steps; the page is spent afterwards)
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
- *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3); default the PROVISIONAL calibrated CALIBRATED_MAX_SHARE of the driver (acgl2 0.005, three 0.006), used ONLY inside CALIBRATION_SCOPE (scene eastham-square, --pixel-threshold 16, --settle-s >= 30, --pin-clock, a 1568x775 frame): outside it the run is gallery only (a log line says why) unless --max-share is explicit. A cross-renderer pair is gallery only and ignores it
+ *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3). No default: the default share gate is OFF until the sky is pinned (C4 owns that), so without this flag the pixel step is report-only (gallery and shares). A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
  *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): it is timed and captured through the existing three frame, with no acgl2 handle and no acgl2-enabled proof
@@ -37,7 +37,7 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { armMean, foldExit, formatPerfVerdict, perfExitCode, DEFAULT_REPS, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
-import { CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
+import { CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, DEFAULT_SHARE_GATE, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
@@ -46,7 +46,7 @@ export interface VerifyArgs {
 }
 
 /** Parses this tool's argv (pure, so a test pins the defaults and the refusals). Throws a one-line message on bad input. */
-export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
+export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGate?: boolean } = {}): VerifyArgs {
   const get = (name: string, dflt: string): string => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt; };
   const num = (name: string, dflt: number, min: number): number => { const v = Number(get(name, String(dflt))); if (!Number.isFinite(v) || v < min) throw new Error(`--${name} must be a number >= ${min}`); return v; };
   const mode = get('mode', 'perf');
@@ -58,7 +58,7 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const time = get('time', 'frozen');
   if (time !== 'frozen' && time !== 'live') throw new Error('--time is frozen or live');
   const rounds = num('rounds', 2, 1);
-  if (!Number.isInteger(rounds) || (rounds !== 1 && (rounds % 2 !== 0 || rounds > 12))) throw new Error('--rounds is 1 or an even number up to 12 (a fresh login per round, the builds swap pages each round)');
+  if (!Number.isInteger(rounds) || (rounds !== 1 && rounds !== 2 && (rounds % 2 !== 0 || rounds < 8 || rounds > 12))) throw new Error('--rounds is 1, 2, or an even number from 8 to 12: 4 and 6 rounds false-FAIL identical builds far above 5% (the false-FAIL table in docs/acgl2-verify.md, section 1)');
   const scenario = get('scenario', 'eastham-square');
   const tol = num('tolerance-ms', DEFAULT_TOLERANCE_MS, 0);
   const toleranceMs: Partial<Record<Column, number>> = { cpu: tol, total: tol, gpu: tol };
@@ -72,6 +72,7 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   let maxShare: number | null = null, maxShareSource: VerifyArgs['maxShareSource'] = 'none', maxShareNote: string | null = null;
   if (parentDriver !== candidateDriver) maxShareNote = 'different renderers on the two sides: gallery only, no share gate';
   else if (explicitShare !== null) { maxShare = explicitShare; maxShareSource = 'explicit'; }
+  else if (!(opts.defaultShareGate ?? DEFAULT_SHARE_GATE)) maxShareNote = 'the default share gate is off (the sky differs between logins of one tree): gallery and shares are report-only unless --max-share is given';
   else {
     const out = calibrationMismatch({ scenarios, pixelThreshold, settleS, pinClock });
     if (out.length === 0) { maxShare = CALIBRATED_MAX_SHARE[parentDriver]; maxShareSource = 'calibrated'; }
