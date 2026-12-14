@@ -17,6 +17,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
@@ -123,6 +124,49 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     expect(obj.record!.wantPartFrames).toBe(1);
     swirl.dispose();
     expect(obj.record!.wantPartFrames).toBe(0); // the claim goes with the emitter: an object with no part emitter costs nothing
+  });
+
+  it('a held copy has a record (C1b-1) but nobody writes its pose or part frames: its emitter stays on the node path, at the copy\'s own place, and claims no part frames', () => {
+    const scene = new THREE.Scene();
+    const som = new ServerObjectManager(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { loadPaletteColors: () => null } as any, scene);
+    const systems: ParticleSystem[] = [];
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+          const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
+          systems.push(sys);
+          return sys;
+        },
+        removeParticleSystem: (s: ParticleSystem) => s.dispose(),
+      },
+      soundPlayer: { playPositionalSound: () => Promise.resolve() },
+      loadEmitterInfo: () => PORTAL_SWIRL,
+      getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    const holder = som.createObject(portalData())!;
+    holder.mesh!.position.set(10, 0, 0); holder.mesh!.updateMatrixWorld(true);
+    const copy = portalMesh(0); copy.position.set(0, 0, 5);
+    attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, 0x80000044);
+    scene.updateMatrixWorld(true);
+    expect(holder.record!.held).toHaveLength(1); // the copy has a record: this is what an emitter must not mistake for an object's
+    player.play(CREATION_SCRIPT as never, copy);
+    expect(systems).toHaveLength(1);
+    const sys = systems[0];
+    sys.update(0.5);
+    expect(sys.parentKind).toBe('node');
+    expect(holder.record!.held[0].wantPartFrames).toBe(0);
+    expect(holder.record!.wantPartFrames).toBe(0);
+    const zs = [...Array(sys.activeCount)].map((_, i) => sys.positionAt(i).z);
+    expect(sys.activeCount).toBeGreaterThan(0);
+    const xs = [...Array(sys.activeCount)].map((_, i) => sys.positionAt(i).x);
+    expect(Math.max(...zs)).toBeGreaterThan(4); // the copy's own place (holder at x = 10, the copy 5 m along z), not the origin an unwritten record would give
+    expect(Math.min(...xs)).toBeGreaterThan(9);
+    sys.dispose();
   });
 
   it('a record emitter ends with its object: the record goes back to the pool, so no emitter keeps a dangling parent', () => {
