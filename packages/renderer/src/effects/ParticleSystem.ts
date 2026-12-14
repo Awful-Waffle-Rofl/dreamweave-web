@@ -325,7 +325,7 @@ export class ParticleSystem {
   /**
    * BUG.bunker-terrain-over-stairs - a world-space system's parent frame origin in world
    * coordinates (three.js axes), or null before its first frame: the node itself stays at the
-   * scene origin, so the indoor view sorts the system by where its parent is (scene/IndoorView.ts).
+   * scene origin, so the indoor view sorted the system by where its parent is (three's old indoor-view draw, deleted in C3-z).
    */
   anchorWorldPosition(out: THREE.Vector3): THREE.Vector3 | null {
     if (!this.frameSource || !this.sim.frameValid) return null;

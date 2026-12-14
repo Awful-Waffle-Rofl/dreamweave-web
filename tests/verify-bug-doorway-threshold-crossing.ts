@@ -46,9 +46,14 @@ import { buildBuildingGates, gateOpen, type BuildingGate, type SurfaceView } fro
 import { resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { surfaceViewerCell } from '../packages/renderer/src/scene/ViewerBoom.js';
-import { cameraGateView, cellPortalGraph, floodIndoorView, type CellPortalView } from '../packages/renderer/src/scene/IndoorView.js';
+import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView } from '@ac/world-geom/portalFlood.js';
+import { floodFromCamera as floodIndoorView, gateViewOf } from './_harness/indoorFlood.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { dataPath } from './_harness/dat.js';
+
+/** The portals with three vectors for the polygon vertices, as this file's centre / side tests use them. */
+type CellPortalView = WgCellPortalView<THREE.Vector3>;
+const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
 
 interface World {
   block: number;
@@ -102,9 +107,9 @@ async function loadWorld(portal: string, cell: string, ac1999: boolean, block: n
 
 const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new THREE.Vector3()).multiplyScalar(1 / p.verts.length);
 
-/** The gate's view: main.ts's (cameraGateView, the camera alone), or the old one with the player added. */
+/** The gate's view: main.ts's (writeGateView, the camera alone), or the old one with the player added. */
 function gateView(cam: THREE.PerspectiveCamera, player?: THREE.Vector3): SurfaceView {
-  const v = cameraGateView(cam, { viewpoints: [], frustum: [] });
+  const v = gateViewOf(cam);
   if (player) v.viewpoints.push({ x: player.x, y: player.z, z: player.y });
   return v;
 }
@@ -121,7 +126,7 @@ interface Frame {
   playerCell: number; viewerCell: number; cameraInside: boolean;
   /** The opening's punch / stab cells drawn by the gate rule (now: camera alone; before: camera or player). */
   punch: boolean; punchBefore: boolean; closed: boolean;
-  /** The frame draws from a building cell (renderIndoorView); before the fix only with the player in one. */
+  /** The frame draws from a building cell (the indoor view, retired three path: acgl2 draws it); before the fix only with the player in one. */
   indoor: boolean; indoorBefore: boolean;
   reached: number[];
 }

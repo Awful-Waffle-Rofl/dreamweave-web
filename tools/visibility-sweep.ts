@@ -212,7 +212,7 @@ export function installTask(opts: { naive: boolean; pixel: boolean; doorway: 'ke
     requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
   });
   const install = (${SWEEP_PAGE_SRC});
-  window.__visSweep = await install(sm.renderer, sm.scene, next, ${JSON.stringify(SUBSYSTEM_SRC)}, ${JSON.stringify(REASON_SRC)}, ${JSON.stringify({ naive: opts.naive, pixel: opts.pixel, shadowFrames: 4 })}, { indoorView: () => !!(window.__ac.sceneManager && window.__ac.sceneManager.indoorView), frameHost: window.__ac.sceneManager });
+  window.__visSweep = await install(sm.renderer, sm.scene, next, ${JSON.stringify(SUBSYSTEM_SRC)}, ${JSON.stringify(REASON_SRC)}, ${JSON.stringify({ naive: opts.naive, pixel: opts.pixel, shadowFrames: 4 })}, { indoorView: () => false, frameHost: window.__ac.sceneManager });
   return { doorway: dw, hasDoorwayRules: typeof d.setDoorwayQuery === 'function' };
 })()`;
 }

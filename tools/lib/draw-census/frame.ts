@@ -9,10 +9,14 @@ import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainMa
 import { TerrainCollision } from '../../../packages/shared/src/physics/TerrainCollision.js';
 import { RetailCameraRig } from '../../../packages/renderer/src/scene/RetailCameraRig.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_VIEWER_UP } from '../../../packages/renderer/src/scene/RetailCamera.js';
-import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
+import { writeGateView } from '@ac/world-geom/records/cellVisibility.js';
+import { CellCameraArrays } from '../../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { FAR_INTERIOR_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
 import type { CensusWorld } from './world.js';
+
+/** The census camera as plain arrays for the gate rule (writeGateView). */
+const gateCam = new CellCameraArrays();
 
 /** A camera pose: the default retail rig behind a player at (x, z) facing `yaw`, or a recorded live camera. */
 export type CensusPose =
@@ -148,7 +152,7 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
       applied.set(world, lbo.surfaceCellGeneration);
       lbo.retireSurfaceCells(((Math.floor(st.playerX / 192) & 0xff) << 8) | (Math.floor(st.playerZ / 192) & 0xff));
     }
-    cameraGateView(cam, surfaceView);
+    writeGateView(gateCam.write(cam), surfaceView);
     // main.ts updateSurfaceCellVisibility: the far-interior rule's level pick is every part's (DegradeLod.levelFor).
     surfaceView.interiorLevel = (st.farInterior ?? FAR_INTERIOR_DREAMWEAVE_DEFAULT) ? (chain, distance) => world.degradeLod.levelFor(chain, distance) : undefined;
     applySurfaceCellVisibility(lbo.surfaceCellRecord.blocks, -1, emptyPvs, surfaceView);

@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import {
   GRAPH_CACHE_MAX, HOLD_CAMERA_CELL_FRAMES, RETRY_FRAMES, UnreachedFlood, createDungeonCameraCell,
 } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
-import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
+import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 

@@ -58,7 +58,8 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
+import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade, VIEWER_FADE_FULL_Q } from './scene/ViewerFade.js';
@@ -161,6 +162,7 @@ import { buildLightWorldReporter, framePhaseTimerFor, reusableDrawStats } from '
 import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
+import { createIndoorBackdropSource } from './dreamweave/gfx/indoorBackdropSource.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
@@ -191,7 +193,7 @@ import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
-import { IndoorViewRecord, floodIndoorClips, backdropVisible as recordBackdropVisible } from '@ac/world-geom/records/cellVisibility.js';
+import { IndoorViewRecord, floodIndoorClips, writeGateView, backdropVisible as recordBackdropVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -3076,11 +3078,16 @@ async function main() {
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
   const surfaceCamPos = new THREE.Vector3();
+  /** The camera as plain arrays for the gate rule (writeGateView), written once per call of the surface rule. */
+  const surfaceGateCam = new CellCameraArrays();
+  /** The camera as plain arrays for the shadow gate's backdrop test and the on-demand flood probe (each its own, so neither aliases the cell feed's or the dungeon flood's). */
+  const indoorBackdropCam = new CellCameraArrays();
+  const probeFloodCam = new CellCameraArrays();
   /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
   const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
-    // BUG.doorway-pvs-over-terrain — the camera alone (scene/IndoorView.ts cameraGateView).
+    // BUG.doorway-pvs-over-terrain - the camera alone (records/cellVisibility.ts writeGateView).
     viewpoints: [{ x: 0, y: 0, z: 0 }],
     frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 0 })),
   };
@@ -3153,7 +3160,7 @@ async function main() {
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
     const cam = sceneManager.camera;
     cam.updateMatrixWorld();
-    cameraGateView(cam, surfaceView);
+    writeGateView(surfaceGateCam.write(cam), surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
     landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
@@ -3163,7 +3170,7 @@ async function main() {
   // a surface cell that sees outside, the frame draws the landscape as a
   // backdrop, clears depth and draws over it the cells of its PVS that the
   // portal flood reaches, each held to its portal's screen rectangle
-  // (scene/IndoorView.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
+  // (world-geom portalFlood.ts / records/cellVisibility.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
   // The cell lookup both indoor-view records use: one closure for the session (it reads indoorViewCellId when called), not one per frame.
@@ -3173,8 +3180,8 @@ async function main() {
   let indoorViewPvs = new Set<number>();
   // PERF.indoor-two-pass-cost — the PVS cells' outside portals (PView::DrawCells
   // draws the landscape only while one is in view); null until every cell's data is loaded.
-  let indoorViewPortals: PortalPolygon[] | null = null;
-  // BUG.doorway-pvs-over-terrain — the PVS cells' portals: renderIndoorView floods from the
+  let indoorViewPortals: (readonly Vec3Like[])[] | null = null;
+  // BUG.doorway-pvs-over-terrain - the PVS cells' portals: the indoor view's flood (floodIndoorClips) runs from the
   // camera's cell through the ones on screen (PView::ConstructView); null until loaded.
   let indoorViewGraph: PortalGraph | null = null;
   /** Frames until the next try while a PVS cell's data is still streaming in. */
@@ -3220,17 +3227,7 @@ async function main() {
       indoorViewGraph = cellPortalGraph(ids, data);
       indoorViewPortalRetry = 30;
     }
-    sceneManager.indoorView = indoorViewPvs.size > 0 ? {
-      blockKey: indoorViewCellId >>> 16,
-      cells: indoorViewPvs,
-      playerCellId: currentSurfaceCellId,
-      cellAt: indoorViewCellAt,
-      outsidePortals: indoorViewPortals ?? undefined,
-      viewerCell: indoorViewCellId & 0xffff,
-      portalGraph: indoorViewGraph ?? undefined,
-    } : null;
-    // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
-    // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
+    // The indoor view as a record (records/cellVisibility.ts): the one state of it. The cell feed, the shadow gate (`indoorBackdrop`), the emitter gate and the draw-state flags read it.
     if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
       indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
       indoorViewCellAt,
@@ -3522,7 +3519,7 @@ async function main() {
   /** The world draw, made once (the emitter gate runs it between its hide and its show). */
   const renderWorld = (): void => { sceneManager.render(); };
   /** The world draw with the emitters of undrawn cells hidden for it. */
-  const renderWorldGated = (): void => { unreachedEmitters.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorld); };
+  const renderWorldGated = (): void => { unreachedEmitters.draw(sceneManager.camera, acgl2IndoorViewRecord.active, renderWorld); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -23895,7 +23892,7 @@ async function main() {
      *  last-appraised admin commands (@modifyattr etc.). */
     get charGuid() { return aceCharGuid; },
     /**
-     * PERF probe (perf/indoor-waste): the retail portal flood from the CAMERA's dungeon cell (scene/IndoorView.ts floodIndoorView, the same walk the surface indoor view runs),
+     * PERF probe (perf/indoor-waste): the retail portal flood from the CAMERA's dungeon cell (world-geom floodIndoorView through floodIndoorClips, the same walk the surface indoor view runs),
      * as the cells it reaches and the viewer's PVS. The game itself draws a dungeon by the PVS alone (DungeonRenderer.applyPortalVisibility); this says what a flood would keep.
      * Null outside a dungeon or before the cell's data is loaded. Read on demand, never per frame.
      */
@@ -23911,8 +23908,8 @@ async function main() {
       const pvs = [camCell & 0xffff, ...env.visibleCells.filter((c: number) => c !== (camCell & 0xffff))];
       const graph = cellPortalGraph(pvs.map((c) => (prefix | c) >>> 0), (id) => envCellRenderer.getCellCollisionData(id));
       if (!graph) return { camCell, pvs, flood: null, graphCells: 0 };
-      const out = new Map<number, { x0: number; y0: number; x1: number; y1: number }>();
-      floodIndoorView(camCell & 0xffff, graph, cam, out);
+      const out = new Map<number, ClipRect>();
+      floodIndoorClips({ viewerCell: camCell & 0xffff, portalGraph: graph }, probeFloodCam.write(cam), out);
       return { camCell, pvs, flood: [...out.keys()], graphCells: graph.size };
     },
     teleportPlayer: (x: number, z: number) => { playerWorldX = x; playerWorldZ = z; },
@@ -23988,7 +23985,10 @@ async function main() {
     const env = createGfxWorldEnv({
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
-      indoorView: () => sceneManager.indoorView, terrain: () => terrainManager,
+      indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
+      // The shadow gate's question: does the indoor view's landscape backdrop draw this frame (records/cellVisibility.ts backdropVisible, the test the cell feed's `landscape` source applies)? null outdoors.
+      indoorBackdrop: createIndoorBackdropSource(acgl2IndoorViewRecord, () => sceneManager.camera, indoorBackdropCam),
+      terrain: () => terrainManager,
       sceneManager, effectiveDrawDistance: () => lastAppliedDrawDistance,
       loadedDrawDistance: () => terrainManager.getLoadedRadius(),
       landHeights: () => horizonLand,
@@ -24111,7 +24111,7 @@ async function main() {
       statics: true,
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
       // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.
-      outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible,
+      outdoors: () => !acgl2IndoorViewRecord.active && landblockObjects.landscapeVisible,
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;

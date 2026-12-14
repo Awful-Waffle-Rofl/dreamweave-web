@@ -1,4 +1,4 @@
-import { surfaceCellDrawn, type SurfaceCellBlock } from '../buildingGates.js';
+import { surfaceCellDrawn, type SurfaceCellBlock, type SurfaceView } from '../buildingGates.js';
 import type { Vec3Like } from '../gatePortalPoly.js';
 import { floodIndoorView, type ClipRect, type FloodView, type PortalGraph } from '../portalFlood.js';
 
@@ -11,8 +11,9 @@ import { floodIndoorView, type ClipRect, type FloodView, type PortalGraph } from
  * Three-free: this file imports only world-geom's portalFlood (itself three-free).
  *
  * C2-in adds the INDOOR VIEW: `IndoorViewRecord` (the viewer's block, its PVS cells, its cell and the portals of those cells) and `floodIndoorClips`, which runs the retail
- * portal flood on the camera arrays instead of a three camera. WRITER of the record: main.ts `updateIndoorView` (beside the SceneManager.indoorView context three's own
- * indoor draw still reads until C13). READERS: the feed's `indoorView` / `indoorClip` sources (main.ts, the acgl2 cell sources block).
+ * portal flood on the camera arrays instead of a three camera. WRITER of the record: main.ts `updateIndoorView`. READERS: the feed's `indoorView` / `indoorClip` / `landscape` sources (main.ts, the acgl2 cell sources block), the shadow gate's `indoorBackdrop`
+ * (env.ts), the emitter gate and the draw-state flags. C3-z removed the three-side copy of the same state (SceneManager.indoorView): this record is the only one.
+ * `writeGateView` writes the building-portal gates' camera view (viewpoint and frustum) from the same arrays.
  */
 
 /** The camera of a cell-feed frame as plain arrays, the ones `FrameInput` carries: `view` is the f64 view matrix (column-major, the AC -> Y-up mirror in its row 0), `proj` the plain perspective, `cameraPos` the f64 eye. Reused by its writer; valid for the call. */
@@ -22,7 +23,7 @@ export interface CellCamera {
   readonly cameraPos: Float64Array;
 }
 
-/** A clip rectangle in NDC (x right, y up), the cell's portal-flood view (scene/IndoorView.ts ClipRect). */
+/** A clip rectangle in NDC (x right, y up), the cell's portal-flood view (portalFlood.ts ClipRect). */
 export interface CellViewRect { x0: number; y0: number; x1: number; y1: number }
 
 /**
@@ -153,6 +154,40 @@ export function floodIndoorClips(rec: Pick<IndoorViewRecord, 'viewerCell' | 'por
   writeViewProj(cam, floodViewProj);
   floodEye.x = cam.cameraPos[0]; floodEye.y = cam.cameraPos[2]; floodEye.z = cam.cameraPos[1];
   return floodIndoorView(rec.viewerCell, rec.portalGraph, floodView, out);
+}
+
+const gateVp = new Float64Array(16);
+
+/**
+ * The building-portal gates' view for this frame (applySurfaceCellVisibility) from the camera arrays: the camera's position and its six frustum planes, in AC world coordinates
+ * (three (X, Y, Z) = AC (x, z, y)). The CAMERA alone, as retail: PView::ConstructView (CBldPortal) @ 005a59a0 tests Render::FrameCurrent->viewer against the portal plane,
+ * so a doorway's stab cells and its punch draw only from its open side for the camera. The planes are three's Frustum.setFromProjectionMatrix of `proj * view` in its order
+ * (right, left, bottom, top, far, near), normalised, inward normals, each normal's y and z swapped to AC. `out` keeps its viewpoint and plane objects; its first viewpoint is set
+ * and the list cut to one. (C3-z: this replaced the renderer's cameraGateView, which read a three camera and wrote the same numbers; tests/verify-acgl2-gate-view.ts pins its output.)
+ */
+export function writeGateView(cam: CellCamera, out: Pick<SurfaceView, 'viewpoints' | 'frustum'>): void {
+  const vpt = out.viewpoints[0] ?? { x: 0, y: 0, z: 0 };
+  vpt.x = cam.cameraPos[0]; vpt.y = cam.cameraPos[2]; vpt.z = cam.cameraPos[1];
+  out.viewpoints.length = 0;
+  out.viewpoints.push(vpt);
+  writeViewProj(cam, gateVp);
+  const m = gateVp;
+  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+  const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11], m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
+  for (let i = 0; i < 6; i++) {
+    let x: number, y: number, z: number, d: number;
+    switch (i) {
+      case 0: x = m3 - m0; y = m7 - m4; z = m11 - m8; d = m15 - m12; break; // right
+      case 1: x = m3 + m0; y = m7 + m4; z = m11 + m8; d = m15 + m12; break; // left
+      case 2: x = m3 + m1; y = m7 + m5; z = m11 + m9; d = m15 + m13; break; // bottom
+      case 3: x = m3 - m1; y = m7 - m5; z = m11 - m9; d = m15 - m13; break; // top
+      case 4: x = m3 - m2; y = m7 - m6; z = m11 - m10; d = m15 - m14; break; // far
+      default: x = m3 + m2; y = m7 + m6; z = m11 + m10; d = m15 + m14; break; // near
+    }
+    const inv = 1 / Math.sqrt(x * x + y * y + z * z);
+    const fp = out.frustum[i] ?? (out.frustum[i] = { nx: 0, ny: 0, nz: 0, d: 0 });
+    fp.nx = x * inv; fp.ny = z * inv; fp.nz = y * inv; fp.d = d * inv;
+  }
 }
 
 /** One surface interior cell's drawn flag: written by the surface rule (applySurfaceCellVisibility) and the streamer, read by the feed and by the objects' cell test. */

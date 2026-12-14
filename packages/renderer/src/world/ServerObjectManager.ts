@@ -2952,7 +2952,7 @@ export class ServerObjectManager {
       // The object's own cell (CPhysicsObj::cell): its physics follows it between the server's positions
       // (RemotePhysicsObject.update re-finds it as the body moves), else the server's newest position's.
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
-      // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
+      // BUG.bunker-terrain-over-stairs - the cell the indoor view's passes sorted this object by (three's old indoor-view draw, deleted in C3-z).
       obj.mesh.userData.objCellId = objCellId;
       if (obj.record !== undefined) obj.record.cellId = objCellId | 0;
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh

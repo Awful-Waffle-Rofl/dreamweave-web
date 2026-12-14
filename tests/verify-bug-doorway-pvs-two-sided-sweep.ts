@@ -29,13 +29,19 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
-import { cellPortalGraph, floodIndoorView, type CellPortalView, type PortalGraph } from '../packages/renderer/src/scene/IndoorView.js';
+import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView, type PortalGraph as WgPortalGraph } from '@ac/world-geom/portalFlood.js';
+import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
 import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
+
+/** The graph and its portals with three vectors for the polygon vertices, as this file's ray tests use them. */
+type CellPortalView = WgCellPortalView<THREE.Vector3>;
+type PortalGraph = WgPortalGraph<THREE.Vector3>;
+const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
 
 const REPO = resolve(__dirname, '..');
 const FULL = process.env.ACJS_SWEEP_FULL === '1';
