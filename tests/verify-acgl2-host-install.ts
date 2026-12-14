@@ -794,7 +794,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     r.frame(); r.frame();
     expect(r.renders).toEqual([]);
     // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
-    r.host.renderer!.render(r.host.scene, r.host.camera);
+    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(r.host.scene, r.host.camera);
     expect(r.renders.length).toBeGreaterThan(0);
   });
 
