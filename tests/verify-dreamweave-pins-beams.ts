@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
-import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
+import { PIN_COLORS, beamPlacement, beamPlacementInto, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import { PIN_BEAM_HEIGHT, PIN_LABEL_RANGE, PinBeamOverlay, type CameraLike } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { pinBeamsActive, pinViewerIndoors, type PinBeamGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
@@ -266,6 +266,20 @@ describe('PinBeamOverlay', () => {
     expect(s.labelOn).toBe(true);
   });
 
+});
+
+describe('beamPlacementInto', () => {
+  it('writes the same placement as beamPlacement into the caller scratch, near and far, and returns that scratch', () => {
+    const out = { x: 0, y: 0, z: 0, distance: 0, far: false };
+    const viewer = { x: 10, y: 5, z: -20 };
+    for (const pin of [{ x: 40, y: 9, z: 0 }, { x: 4000, y: 9, z: -3000 }]) {
+      const want = beamPlacement(viewer, pin, 4000);
+      expect(beamPlacementInto(out, viewer, pin, 4000)).toBe(out);
+      expect(out).toEqual(want);
+    }
+    expect(out.far).toBe(true);
+    expect(out.distance).toBeCloseTo(Math.hypot(4000 - 10, 9 - 5, -3000 + 20), 6);
+  });
 });
 
 describe('pinViewer', () => {

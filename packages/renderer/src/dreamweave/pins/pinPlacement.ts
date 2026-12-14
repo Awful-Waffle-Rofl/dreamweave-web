@@ -36,8 +36,10 @@ export interface BeamPlace { x: number; y: number; z: number; distance: number; 
 export function beamPlacementInto(out: BeamPlace, viewer: Vec3, pin: Vec3, cameraFar: number): BeamPlace {
   const dx = pin.x - viewer.x;
   const dz = pin.z - viewer.z;
-  const horiz = Math.hypot(dx, dz);
-  out.distance = Math.hypot(dx, pin.y - viewer.y, dz);
+  const dy = pin.y - viewer.y;
+  // Math.sqrt of the sum, not Math.hypot: the variadic builtin allocates its argument list on every call.
+  const horiz = Math.sqrt(dx * dx + dz * dz);
+  out.distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
   const limit = Math.min(PIN_FAR_DISTANCE, 0.8 * cameraFar);
   if (horiz <= limit) { out.x = pin.x; out.y = pin.y; out.z = pin.z; out.far = false; return out; }
   const k = limit / horiz;
