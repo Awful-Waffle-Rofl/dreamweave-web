@@ -69,14 +69,14 @@ export interface EffectiveState {
  * undrawn part is translucency 1. Millionths and float32 as the record stores them. `floor` is the item's own translucency (what a record nobody wrote draws at).
  */
 export function effectiveOf(rec: {
-  partCount: number; liveTranslucency: number; partLive: ArrayLike<number>; partHidden: ArrayLike<number>; undrawnKids: ArrayLike<number>;
+  partCount: number; liveTranslucency: number; partLive: ArrayLike<number>; partHidden: ArrayLike<number>;
   translucencyQ: ArrayLike<number>; luminous: ArrayLike<number>; diffuse: ArrayLike<number>;
 }, floor: number, parts: number): EffectiveState {
   const live = rec.liveTranslucency === rec.liveTranslucency ? rec.liveTranslucency : floor;
   const out: EffectiveState = { live: Math.round(live * 1e6) / 1e6, parts: [] };
   for (let i = 0; i < parts; i++) {
     if (i < rec.partCount && rec.partLive[i] !== 0) {
-      const t = rec.partHidden[i] !== 0 || rec.undrawnKids[i] !== 0 ? 1 : rec.translucencyQ[i] / 1e6;
+      const t = rec.partHidden[i] !== 0 ? 1 : rec.translucencyQ[i] / 1e6;
       const l = rec.luminous[i], d = rec.diffuse[i];
       out.parts.push({ t, lum: l === l ? l : null, dif: d === d ? d : null });
     } else {
