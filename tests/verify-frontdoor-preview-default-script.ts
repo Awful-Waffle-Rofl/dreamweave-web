@@ -291,7 +291,7 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     expect(fx.attach(f, 0x02000ba6)).toBe(true);
     // Its emitter (surface type 0x10011: solid colour, additive, no Base1Image) is a short burst, live from
     // attach for ~0.3 s.
-    expect(fx.liveRoots()).toHaveLength(1);
+    expect(fx.emitterCount!()).toBe(1);
     expect(fx.update(1 / 30)).toBe(true);
     fx.dispose();
   });

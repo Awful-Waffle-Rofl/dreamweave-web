@@ -267,7 +267,7 @@ describe('held copy records (C1b-1; no scene root needed: a root is any object)'
     expect(holder.held).toEqual([a]);
     expect([a.heldGuid, a.heldLoc, a.objScale]).toEqual([0x80000001, 3, 1.5]);
     expect(a.heldPlacement).toBeNaN();
-    expect(heldCopyInfo(a)).toEqual({ setupId: 0x02000005, objScale: 1.5 });
+    expect(heldCopyInfo(a)).toEqual({ setupId: 0x02000005, objScale: 1.5, translucency: 0 }); // C5c: the item's own translucency (0 when the caller gives none)
     expect(findHeldCopy(holder, 0x80000001)).toBe(a);
     // The same item again replaces its copy: a NEW record, so the feed sees a new copy; the old one is released first and its record is pooled.
     const seen: number[] = [];

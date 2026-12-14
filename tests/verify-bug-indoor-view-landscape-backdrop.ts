@@ -142,7 +142,6 @@ describe('a world-space particle system spawned by SpellEffects carries its pare
     // The portal's frame in three axes (x, up, AC y): on the bunker room's floor.
     const frameSource = {
       getFrame: (pos: { x: number; y: number; z: number }, quat: { x: number; y: number; z: number; w: number }) => { pos.x = 32556; pos.y = 73.6; pos.z = 34624.4; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
-      cellOrigin: () => {},
       offset: { x: 0, y: 0, z: 0 },
     };
     const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: frameSource as never });

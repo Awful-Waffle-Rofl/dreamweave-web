@@ -110,6 +110,43 @@ describe('the record a copy keeps for the feed', () => {
     dropHeldRecordsOf(holder);
   });
 
+  it('a part faded to 1 sets the part\'s no-draw bit and keeps its stored translucency; fading it back clears the bit (CPhysicsPart::SetTranslucency; the node path\'s PART_HIDDEN_KEY)', () => {
+    const { holder, copy, player } = rig();
+    player.play(scriptOf([
+      { startTime: 0, hook: { type: 'TransparentPart', part: 1, start: 0.25, end: 0.25, time: 0 } },
+      { startTime: 0.1, hook: { type: 'TransparentPart', part: 1, start: 1, end: 1, time: 0 } },
+      { startTime: 0.2, hook: { type: 'TransparentPart', part: 1, start: 0.4, end: 0.4, time: 0 } },
+    ]), copy);
+    player.update(0.05);
+    expect([copy.partHidden[1], copy.translucencyQ[1]]).toEqual([0, 250000]);
+    player.update(0.1);
+    expect([copy.partHidden[1], copy.translucencyQ[1]]).toEqual([1, 250000]); // hidden, the stored value kept
+    player.update(0.1);
+    expect([copy.partHidden[1], copy.translucencyQ[1]]).toEqual([0, 400000]);
+    dropHeldRecordsOf(holder);
+  });
+
+  it('parts that become known after the object value was written start at that value, not at the item\'s own translucency', () => {
+    const holder = new ObjectRecord();
+    const copy = fileHeldCopy(holder, 0x80000001, 1, 0, { setupId: ITEM_SETUP, objScale: 1, translucency: ITEM_FLOOR });
+    let known = 0;
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      heldPartCount: () => known,
+    });
+    player.play(scriptOf([
+      { startTime: 0, hook: { type: 'Transparent', start: 0.75, end: 0.75, time: 0 } },
+      { startTime: 0.1, hook: { type: 'LuminousPart', part: 0, start: 0.5, end: 0.5, time: 0 } },
+    ]), copy);
+    player.update(0.05);
+    expect(copy.partCount).toBe(0); // the Setup was not resident: only the object value is kept
+    known = ITEM_PART_COUNT;
+    player.update(0.1);
+    expect(copy.partCount).toBe(ITEM_PART_COUNT);
+    for (let i = 0; i < ITEM_PART_COUNT; i++) expect(copy.translucencyQ[i], `part ${i}`).toBe(750000);
+    dropHeldRecordsOf(holder);
+  });
+
   it('an item that is not held keeps the node path: the same hook on a bare record writes no part slots', () => {
     const rec = new ObjectRecord();
     const player = new PhysicsScriptPlayer({ spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }), heldPartCount: () => ITEM_PART_COUNT });
