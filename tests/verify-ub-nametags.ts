@@ -284,5 +284,3 @@ describe('live fixes (2026-10-12, the training hall)', () => {
     expect(nametagObjectHeight(undefined, 0)).toBe(0);
   });
 });
-});
-
