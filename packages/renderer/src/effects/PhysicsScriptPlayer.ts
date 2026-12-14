@@ -26,7 +26,7 @@ import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
 import { partOrMaterialize } from '../models/ElidedParts.js';
-import { linkedRoot } from '../models/PartRecordLink.js';
+import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
@@ -1138,7 +1138,7 @@ export class PhysicsScriptPlayer {
         if (slot.cancelled || anchor.epoch !== born) return;
         const cur = this.nodeOf(anchor);
         if (!cur || !cur.parent) return;
-        this.createParticleEmitter(data, anchor, cur.getWorldPosition(new THREE.Vector3()), true);
+        this.createParticleEmitter(data, anchor, this.placeOf(anchor, cur), true);
         // A StopParticle that came first: created, then stopped, as retail ran them.
         if (slot.stopped && emitterId !== 0) this.emittersById.get(anchor)?.get(emitterId)?.stop();
       }, () => { settle(); /* fetch failed: the effect is skipped */ });
@@ -1189,11 +1189,10 @@ export class PhysicsScriptPlayer {
     } else {
       // Every other emitter follows its parent frame — the object or the
       // named part (a casting hand) — at the hook offset, rotated with it.
-      // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step
-      // wrote); anything without a record (statics, scenery) still follows its three node. A HELD COPY has a record too (C1b-1: its part state), but nobody writes its pose or
-      // its part frames (the copy hangs under the holder's part in three; acgl2 poses it from the holder), so its emitters stay on the node path until C1b-3d. A LOOSE record
-      // (a bare node: the front door's figure, a probe) has no pose either: its emitters follow the node as well.
-      const rec = anchor.heldGuid === 0 && linkedRoot(anchor) !== undefined ? anchor : undefined;
+      // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step wrote); anything
+      // without a record (a loose anchor: the front door's figure, a probe) still follows its three node. C1b-3d-2: a HELD COPY's record is composed by the host from the
+      // holder's records (`world/HeldCopyPose`), so it takes the record path like any object.
+      const rec = linkedRoot(anchor) !== undefined ? anchor : undefined;
       let frameSource: ParticleFrameSource;
       const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
       const start = new THREE.Vector3();
@@ -1242,12 +1241,22 @@ export class PhysicsScriptPlayer {
     if (script) this.play(script, target);
   }
 
+  /**
+   * The anchor's place now. A held copy's is composed from records (`world/HeldCopyPose`, asked for here: the host's per-frame step composes only the copies something wants);
+   * any other anchor's is its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
+   */
+  private placeOf(anchor: ObjectRecord, node: THREE.Object3D | undefined): THREE.Vector3 {
+    if (anchor.heldGuid !== 0) requestPartFrames(anchor, anchor);
+    else if (node) return node.getWorldPosition(new THREE.Vector3());
+    return new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]);
+  }
+
   /** CAnimHook::Execute for one hook on `anchor`. */
   private dispatchHook(hook: AnimationHook | null, anchor: ObjectRecord): void {
     if (!hook) return;
     const node = this.nodeOf(anchor);
     // The object's place: its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
-    const worldPos = node ? node.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]);
+    const worldPos = this.placeOf(anchor, node);
     switch (hook.hookType) {
       case AnimationHookType.Sound: {
         const data = hook as SoundHookData;

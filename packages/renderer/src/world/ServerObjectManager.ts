@@ -64,6 +64,7 @@ import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCEN
 import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
 import { dropHeldRecord, dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
+import { HeldCopyPoses, type HeldBase } from './HeldCopyPose.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
@@ -3581,24 +3582,53 @@ export class ServerObjectManager {
     writePartFrames(rec, this.partFramesOf(guid), this.restFramesOf(setupId, placement), this.animationFrame);
   }
 
-  /** Every object that has a live part emitter (`wantPartFrames`) gets its part frames written; run once per frame, after the animation step and before the particles. */
+  /**
+   * C1b-3d-2: the held copies' poses, composed from records. The holder's frames are asked of the host (`partFramesOf`: what the holder was drawn with this step, a frozen or
+   * 30 Hz-held pose included), never read back from the holder's record.
+   */
+  private readonly heldPoses = new HeldCopyPoses({
+    baseOf: (holder): HeldBase | null => {
+      if (holder === this.records.self) {
+        const host = this.selfPartHost;
+        return host !== null && this.localPlayerGuid !== 0 ? { setupId: host.setupId(), placement: host.placement(), frames: this.partFramesOf(this.localPlayerGuid) } : null;
+      }
+      const obj = this.objects.get(holder.guid);
+      return obj !== undefined && obj.record === holder ? { setupId: obj.setupId, placement: obj.placement ?? PLACEMENT_RESTING, frames: this.partFramesOf(obj.guid) } : null;
+    },
+    setupOf: (setupId) => { try { return this.setupModelRenderer.loadSetupModel(setupId); } catch { return null; } },
+  });
+
+  /** The animation step's counter as a stamp that is never 0 (a copy composed before the first step is still composed). */
+  private heldStamp(): number { return this.animationFrame > 0 ? this.animationFrame : 1; }
+
+  /**
+   * Every object that has a live part emitter (`wantPartFrames`) gets its part frames written, and every held copy something wants (an emitter on it) gets its pose composed from its
+   * holder's; run once per frame, after the animation step and before the particles.
+   */
   private publishWantedPartFrames(): void {
+    const stamp = this.heldStamp();
     for (const obj of this.objects.values()) {
       const rec = obj.record;
-      if (rec !== undefined && rec.wantPartFrames > 0 && obj.mesh) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+      if (rec === undefined || !obj.mesh) continue;
+      if (rec.wantPartFrames > 0) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+      if (rec.held.length > 0) this.heldPoses.publish(rec, stamp);
     }
     const self = this.records.self, host = this.selfPartHost;
-    if (self.wantPartFrames > 0 && host !== null && this.localPlayerGuid !== 0) this.publishFrames(self, this.localPlayerGuid, host.setupId(), host.placement());
+    if (host !== null && this.localPlayerGuid !== 0) {
+      if (self.wantPartFrames > 0) this.publishFrames(self, this.localPlayerGuid, host.setupId(), host.placement());
+      if (self.held.length > 0) this.heldPoses.publish(self, stamp);
+    }
   }
 
-  /** An emitter just started riding a part of `root`'s object: write its part frames for this frame now (the animation step has already run). */
+  /** An emitter just started riding a part of `root`'s object (or a held copy, any part or its root): write its part frames (its pose) for this frame now (the animation step has already run). */
   private readonly publishFor = (_root: object, rec: ObjectRecord): void => {
+    if (rec.heldGuid !== 0) { this.heldPoses.publishCopy(rec, this.heldStamp()); return; }
     if (rec === this.records.self) {
       const host = this.selfPartHost;
       if (host !== null && this.localPlayerGuid !== 0) this.publishFrames(rec, this.localPlayerGuid, host.setupId(), host.placement());
       return;
     }
-    const obj = rec.heldGuid === 0 ? this.objects.get(rec.guid) : undefined;
+    const obj = this.objects.get(rec.guid);
     if (obj !== undefined && obj.record === rec) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
   };
 
