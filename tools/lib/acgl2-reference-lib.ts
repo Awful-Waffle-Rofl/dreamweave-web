@@ -26,6 +26,17 @@ export function driverReadiness(driver: Driver, built: PrebuildState): void {
   if (driver === 'three' && built !== 'skipped') throw new Error('labelled three but the page has acgl2');
 }
 
+/** `--time-of-day` / `--day-group` text ('' when the flag is absent) to the look to pin, or null for the default noon Sunny look. Throws on a time outside 0..1 or a day group that is neither a name nor a whole number. */
+export function parseWorldLook(timeRaw: string, groupRaw: string, dayRaw = ''): { timeOfDay: number; dayGroup: string | number; absoluteDay?: number } | null {
+  if (timeRaw === '' && groupRaw === '' && dayRaw === '') return null;
+  if (dayRaw !== '' && !/^\d+$/.test(dayRaw)) throw new Error('--absolute-day is a whole number');
+  const timeOfDay = timeRaw === '' ? 0.5 : Number(timeRaw);
+  if (!Number.isFinite(timeOfDay) || timeOfDay < 0 || timeOfDay > 1) throw new Error('--time-of-day is a number from 0 to 1');
+  if (groupRaw !== '' && !/^[A-Za-z0-9_ -]+$/.test(groupRaw)) throw new Error('--day-group is a day group name or a whole number');
+  const dayGroup = groupRaw === '' ? 'Sunny' : /^\d+$/.test(groupRaw) ? Number(groupRaw) : groupRaw;
+  return dayRaw === '' ? { timeOfDay, dayGroup } : { timeOfDay, dayGroup, absoluteDay: Number(dayRaw) };
+}
+
 export function parseDriver(raw: string, flag: string): Driver {
   if (raw !== 'acgl2' && raw !== 'three') throw new Error(`--${flag} is acgl2 or three`);
   return raw;
@@ -123,8 +134,9 @@ export const CALIBRATION_RUNS: Readonly<Record<Driver, { pairs: number; maxSeen:
 export const CALIBRATION_SCOPE = { scenarios: ['eastham-square'] as readonly string[], pixelThreshold: 16, minSettleS: 30, pinClock: true, frame: { w: 1568, h: 775 } } as const;
 
 /** Why the calibrated share does not apply to a run (empty: it applies). `frame` is checked only when known (after the captures). */
-export function calibrationMismatch(run: { scenarios: readonly string[]; pixelThreshold: number; settleS: number; pinClock: boolean; frame?: { w: number; h: number } }): string[] {
+export function calibrationMismatch(run: { scenarios: readonly string[]; pixelThreshold: number; settleS: number; pinClock: boolean; frame?: { w: number; h: number }; lookPinned?: boolean }): string[] {
   const out: string[] = [];
+  if (run.lookPinned) out.push('a world look other than the default noon Sunny is pinned (--time-of-day / --day-group; calibrated at noon)');
   const stray = run.scenarios.filter((x) => !CALIBRATION_SCOPE.scenarios.includes(x));
   if (stray.length > 0) out.push(`scenes ${stray.join(',')} were not calibrated (calibrated: ${CALIBRATION_SCOPE.scenarios.join(',')})`);
   if (run.pixelThreshold !== CALIBRATION_SCOPE.pixelThreshold) out.push(`pixel threshold ${run.pixelThreshold} (calibrated at ${CALIBRATION_SCOPE.pixelThreshold})`);

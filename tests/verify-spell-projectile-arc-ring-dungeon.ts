@@ -39,6 +39,7 @@ import { ServerObjectManager, type ServerObject } from '../packages/renderer/src
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { createServerObjectMissileSweep, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import { openDat } from './_harness/dat.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 
 const REPO = resolve(__dirname, '..');
 const PORTAL = resolve(REPO, 'dat/client_portal.dat');
@@ -104,6 +105,7 @@ function place(som: ServerObjectManager, over: Partial<ServerObject> & { guid: n
     lerpT: 1, velX: 0, velY: 0, velZ: 0, ...over,
   } as unknown as ServerObject;
   o.mesh!.position.set(o.worldX, o.worldY, o.worldZ);
+  o.record = recordFromRoot(o.mesh!, o.cellId);
   (som as unknown as { objects: Map<number, ServerObject> }).objects.set(o.guid, o);
   return o;
 }
@@ -288,6 +290,7 @@ describe('Flame Arc VI — the server\'s ballistic solution, flown with gravity,
       worldX: 32624.46, worldY: 35.77, worldZ: 34778.06, collisionRadius: 0.62, collisionHeight: 1.53,
     });
     drudge.mesh!.scale.setScalar(0.95);
+    drudge.record!.objScale = 0.95;
     const played: number[] = [];
     som.onMissileDefaultScript = (o) => played.push(o.guid);
     fly(som, 1.5);
@@ -438,6 +441,7 @@ describe('a missile against a creature\'s own Setup shapes', () => {
       const bolt = som.createObject(missileData(0x80000901, BOLT_STATE, 32624.46, 36.8, 34770, v(0, 15, 0)))!;
       const d = place(som, { guid: 0x800009cc, itemType: ItemType.Creature, setupId: DRUDGE_SETUP, worldX: 32624.46, worldY: 35.77, worldZ: 34778.06, collisionRadius: 0.62, collisionHeight: 1.53 });
       d.mesh!.scale.setScalar(scale);
+      d.record!.objScale = scale;
       fly(som, 1);
       return d.worldZ - bolt.worldZ;
     };

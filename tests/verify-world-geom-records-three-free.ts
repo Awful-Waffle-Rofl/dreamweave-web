@@ -7,6 +7,7 @@ import { repoRoot, threeImporters } from '../tools/three-import-count.ts';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom/records must not import three'); });
 
+import { createSkyVeilRecord, skyVeil, veilSphere } from '@ac/world-geom/records/skyVeil.js';
 import { COLLISION_BUILDING, collisionGroupKey, CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
@@ -27,6 +28,8 @@ describe('world-geom records: three-free', () => {
     expect([ring.sectors.size, ring.triangles, ring.version]).toEqual([1, 1, 1]);
     clearHorizonRing(ring);
     expect([ring.sectors.size, ring.triangles, ring.shown, horizonRing.shown]).toEqual([0, 0, false, false]);
+    expect(createSkyVeilRecord().faces).toBeNull();
+    expect([skyVeil.on, skyVeil.cloudScale, veilSphere().indices.length]).toEqual([false, 1, 27072]);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {
     // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).

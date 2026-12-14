@@ -26,6 +26,8 @@ sim submit --class batch --no-page --account simb01 --account simb02 --mem 5 --b
 rm ab-parent.tgz ab-parent.sha                         # after the job ended (the sync happens when the job is granted)
 ```
 
+`ab-parent.tgz` and `ab-parent.sha` are gitignored, and a `--source worktree:` sync did not carry them (sim job 20261214065132-10a2d2 exited 2, "need --parent"). Submit instead with `--source commit:<sha>` of a scratch commit that force-adds both files (`GIT_INDEX_FILE=<tmp> git read-tree HEAD`, `git add -f ab-parent.tgz ab-parent.sha`, `git write-tree`, `git commit-tree <tree> -p HEAD`), never pushed.
+
 `ab-parent.tgz` and `ab-parent.sha` are in `.gitignore`. When both are present and `--parent` is given, the wrapper checks that `--parent` resolves to the sha in `ab-parent.sha` and exits 2 when it does not (with no `.git` on the job's PC, pass `--parent` as the full sha: a name cannot be resolved there). `--mode` defaults to `perf`; `--mode both` or `pixels` adds the gallery.
 
 `--machine midrange1` is allowed for this perf A/B and for nothing else. The job's `--budget` is the hard ceiling; the tool's own `--budget-min` (default 50) is checked between chunks and the run ends exit 3 when it passes.

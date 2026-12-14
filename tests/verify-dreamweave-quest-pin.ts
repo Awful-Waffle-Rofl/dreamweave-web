@@ -557,7 +557,7 @@ describe('pinWorldGate and the marker gate', () => {
     expect(questMarkersActive({ ...g, hintWcid: 30991, isDreamWeave: false })).toBe(false);
   });
   it('hintCandidates keeps only the hinted wcid that is drawn and not wielded', () => {
-    const o = (guid: number, weenieClassId: number, visible = true, wielderId = 0) => ({ guid, weenieClassId, wielderId, mesh: { visible } });
+    const o = (guid: number, weenieClassId: number, visible = true, wielderId = 0) => ({ guid, weenieClassId, wielderId, mesh: {}, record: { drawn: visible } });
     const out = hintCandidates([o(1, 30991), o(2, 5), o(3, 30991, false), o(4, 30991, true, 77), { guid: 5, weenieClassId: 30991, mesh: null }, o(6, 30991)], 30991);
     expect(out.map((x) => x.guid)).toEqual([1, 6]);
   });

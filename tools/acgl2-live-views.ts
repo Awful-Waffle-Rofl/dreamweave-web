@@ -1,0 +1,215 @@
+/**
+ * acgl2-live-views: the live "records move what acgl2 draws" check (debug build). It boots a scenario, then reads the host's object records (`__ac.serverObjectManager.records`)
+ * and captures acgl2's frame at four moments, printing one verdict line per stage:
+ *
+ *   CREATURES  creatures' and players' records are read twice a few seconds apart; they are fed, and none that moved or turned is missing from the feed (the moved and turned counts are printed)
+ *   WALK       the local player's record moves while a forward key is held
+ *   TURN       the local player's record turns while a turn key is held
+ *   PARTS      (C1a-2) every object's record part slots equal the part flags on its three nodes (the mirror the part writers keep): a live slot per `part_N` child, and its hidden bit,
+ *              translucency, undrawn mesh and script luminosity / diffuse agree; read before and after the walk / turn / head stages. The count of parts in a non-default state is printed
+ *              (a scene with none proves only that the slots exist and are default)
+ *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
+ *              gives the boom are sampled and printed, not asserted: the scenario need not stand beside a wall)
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-views.ts --scenario eastham-square --label c1a1-views --runs-dir runs-acgl2
+ *
+ * Output: `<runs-dir>/<label>/views.json` and `views-*.png`. Exit 0 when every asserted stage passed, 4 when one failed, 3 when the page did not load or has no acgl2.
+ * Keys and zoom go through `__ac.cameraController` (the PerfPage seam has only `evaluate`; the controller's own listeners are on document.body and a DOM event sent to the window never reaches them). Never reads `location.search`.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS, READ_JS } from './lib/acgl2-live-read.ts';
+
+/** Page task: the records of up to `max` other objects and the local player's, as plain numbers. */
+const RECORDS_JS = (max: number): string => `(() => {
+  const ac = window.__ac, som = ac && ac.serverObjectManager, feed = ac && ac.acgl2 && typeof ac.acgl2.objectFeed === 'function' ? ac.acgl2.objectFeed() : null;
+  if (!som || !som.records) return null;
+  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ });
+  const others = [];
+  for (const [guid, o] of som.getAllObjects()) {
+    if (others.length >= ${max}) break;
+    if (!o.record || o.wielderId || (o.itemType & 16) === 0) continue; // creatures and players only
+    others.push(Object.assign({ guid, fed: feed && typeof feed.isDrawn === 'function' ? !!feed.isDrawn(guid) : null }, fix(o.record)));
+  }
+  const pm = ac.playerModel;
+  return { self: fix(som.records.self), selfModelVisible: pm ? pm.visible : null, others };
+})()`;
+
+/** Page task: for every object with a mesh and a record, and the local player, compare the record's part slots with the part flags on the three nodes. */
+const PARTS_JS = `(() => {
+  const ac = window.__ac, som = ac && ac.serverObjectManager;
+  if (!som || !som.records) return null;
+  const out = { objects: 0, parts: 0, nonDefault: 0, mismatches: 0, first: null };
+  const bad = (what, guid, i, rec, node) => { out.mismatches++; if (!out.first) out.first = { what, guid, part: i, rec, node }; };
+  const check = (guid, root, rec) => {
+    if (!root || !rec) return;
+    out.objects++;
+    const seen = new Set();
+    for (const part of root.children) {
+      const m = /^part_(\\d+)$/.exec(part.name);
+      if (!m) continue;
+      const i = +m[1]; seen.add(i);
+      const ud = part.userData;
+      const hidden = ud.acPartHidden === true, q = typeof ud.acPartTranslucencyQ === 'number' ? ud.acPartTranslucencyQ : 0;
+      const sm = ud.acScriptPartMaterial;
+      const lum = sm && typeof sm.luminous === 'number' ? Math.fround(sm.luminous) : NaN, dif = sm && typeof sm.diffuse === 'number' ? Math.fround(sm.diffuse) : NaN;
+      let undrawn = false; for (const k of part.children) if (k.userData.acPartUndrawn === true) { undrawn = true; break; }
+      out.parts++;
+      if (hidden || q !== 0 || undrawn || !Number.isNaN(lum) || !Number.isNaN(dif)) out.nonDefault++;
+      if (i >= rec.partCount || rec.partLive[i] !== 1) { bad('slot-not-live', guid, i, rec.partCount, null); continue; }
+      if ((rec.partHidden[i] === 1) !== hidden) bad('hidden', guid, i, rec.partHidden[i], hidden);
+      if (rec.translucencyQ[i] !== q) bad('translucency', guid, i, rec.translucencyQ[i], q);
+      if ((rec.undrawnKids[i] === 1) !== undrawn) bad('undrawn', guid, i, rec.undrawnKids[i], undrawn);
+      const same = (a, b) => (Number.isNaN(a) && Number.isNaN(b)) || a === b;
+      if (!same(rec.luminous[i], lum)) bad('luminous', guid, i, rec.luminous[i], lum);
+      if (!same(rec.diffuse[i], dif)) bad('diffuse', guid, i, rec.diffuse[i], dif);
+    }
+    for (let i = 0; i < rec.partCount; i++) if (rec.partLive[i] === 1 && !seen.has(i)) bad('slot-without-node', guid, i, 1, null);
+  };
+  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) check(guid, o.mesh, o.record);
+  if (ac.playerModel) check('self', ac.playerModel, som.records.self);
+  return out;
+})()`;
+
+/** Page task: a key's down or up through the camera controller (`__ac.cameraController`, the debug seam the agent API uses too), which owns the movement keys. */
+const KEY_JS = (code: string, _key: string, down: boolean): string => `(() => {
+  const c = window.__ac.cameraController;
+  if (${down}) c.simulateKeyDown('${code}'); else c.simulateKeyUp('${code}');
+})()`;
+
+/** Page task: `n` zoom notches on the camera controller (negative zooms in, until the head view). */
+const WHEEL_JS = (notches: number): string => `(() => { window.__ac.cameraController.zoomBy(${notches}); })()`;
+
+/** Page task: the First Person Camera action (CameraManager::OnAction 0x3a); zooming out (WHEEL_JS) leaves the head again. */
+const ENTER_HEAD_JS = `(() => { window.__ac.cameraController.enterHead(); })()`;
+
+interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number }
+interface Reading { self: Rec; selfModelVisible: boolean | null; others: Array<Rec & { guid: number; fed: boolean | null }> }
+
+const dist = (a: number[], b: number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+const turned = (a: number[], b: number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!, a[3]! - b[3]!);
+
+export async function main(argv: string[]): Promise<number> {
+  const log = (s: string): void => { console.error(s); };
+  const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
+  const scenarioName = flag('scenario', 'eastham-square'), label = flag('label', 'acgl2-views');
+  const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '8000'));
+  const deps = defaultDeps(log, { argv });
+  const scenario = deps.loadScenario(scenarioName);
+  const dir = join(resolve(runsDir), label);
+  mkdirSync(dir, { recursive: true });
+  return deps.runLive(async () => {
+    const session = await deps.openSession(scenario);
+    const page = session.page;
+    const verdicts: Record<string, { ok: boolean; note: string }> = {};
+    const shot = async (name: string): Promise<boolean> => {
+      const cap = await page.evaluate(CAPTURE_LIT_JS(20)) as { url: string | null; lit: number };
+      const ok = typeof cap.url === 'string' && cap.url.startsWith('data:image/png;base64,');
+      if (ok) writeFileSync(join(dir, `views-${name}.png`), Buffer.from((cap.url as string).slice(22), 'base64'));
+      return ok;
+    };
+    const read = async (): Promise<Reading> => {
+      const r = await page.evaluate(RECORDS_JS(40)) as Reading | null;
+      if (!r) throw new Error('the page has no object records (an old build?)');
+      return r;
+    };
+    const hold = async (code: string, key: string, ms: number): Promise<void> => {
+      await page.evaluate(KEY_JS(code, key, true));
+      await page.waitForTimeout(ms);
+      await page.evaluate(KEY_JS(code, key, false));
+    };
+    try {
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived) { log(`[views] ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(settleMs);
+      await page.evaluate(CAPTURE_CONSOLE_JS);
+      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.acgl2)`);
+      if (!has) { log('[views] the page has no acgl2 contract (a player build, or acgl2 did not install)'); return 3; }
+      let built = false;
+      for (let i = 0; i < 40 && !built; i++) {
+        built = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return !!(i && i.built && i.healthOk); })()`) as boolean;
+        if (!built) await page.waitForTimeout(1000);
+      }
+      await page.waitForTimeout(8000);
+
+      const partsRead = async (): Promise<{ objects: number; parts: number; nonDefault: number; mismatches: number; first: unknown } | null> => await page.evaluate(PARTS_JS) as never;
+      const p0 = await partsRead();
+
+      // CREATURES: two reads 4 s apart, with a frame captured at each.
+      const a = await read();
+      await shot('creatures-0');
+      await page.waitForTimeout(4000);
+      const b = await read();
+      await shot('creatures-1');
+      const byGuid = new Map(b.others.map((o) => [o.guid, o]));
+      let moved = 0, spun = 0, both = 0, movedUnfed = 0;
+      for (const o of a.others) {
+        const n = byGuid.get(o.guid);
+        if (!n) continue;
+        const mv = dist(o.pos, n.pos) > 0.05, tn = turned(o.quat, n.quat) > 0.02;
+        if (mv) moved++;
+        if (tn) spun++;
+        if ((mv || tn) && !(o.fed && n.fed)) movedUnfed++;
+        if (o.fed && n.fed) both++;
+      }
+      // Whether any creature walks or turns in these 4 s depends on the scenario; the assertion is that creatures are fed and none that moved is left out of acgl2.
+      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} movedButNotFed=${movedUnfed}` };
+
+      // WALK and TURN: the local player's own record.
+      const w0 = await read();
+      await hold('KeyW', 'w', 1500);
+      const w1 = await read();
+      await shot('walk');
+      const walked = dist(w0.self.pos, w1.self.pos);
+      verdicts.WALK = { ok: walked > 0.5, note: `selfMoved=${walked.toFixed(2)}m` };
+      const t0 = await read();
+      await hold('KeyA', 'a', 1200);
+      const t1 = await read();
+      const spin = turned(t0.self.quat, t1.self.quat);
+      verdicts.TURN = { ok: spin > 0.02, note: `selfQuatDelta=${spin.toFixed(3)}` };
+
+      // FADE: into the head, then back out, then backing up (the boom shortens against a wall).
+      const f0 = await read();
+      await page.evaluate(ENTER_HEAD_JS);
+      await page.waitForTimeout(1500);
+      const fp = await read();
+      await shot('firstperson');
+      await page.evaluate(WHEEL_JS(60));
+      await page.waitForTimeout(1500);
+      const out = await read();
+      await shot('thirdperson');
+      const samples: number[] = [];
+      await page.evaluate(KEY_JS('KeyS', 's', true));
+      for (let i = 0; i < 12; i++) { await page.waitForTimeout(250); samples.push((await read()).self.fadeQ); }
+      await page.evaluate(KEY_JS('KeyS', 's', false));
+      await shot('backing');
+      verdicts.FADE = {
+        ok: f0.self.fadeQ === 0 && fp.self.fadeQ === 1000000 && fp.selfModelVisible === false && out.self.fadeQ === 0,
+        note: `start=${f0.self.fadeQ} head=${fp.self.fadeQ} headModelVisible=${String(fp.selfModelVisible)} out=${out.self.fadeQ} backingSamples=[${samples.join(',')}]`,
+      };
+
+      // PARTS: the record's part slots against the nodes' flags, before the walk / turn / head stages and after them.
+      const p1 = await partsRead();
+      verdicts.PARTS = {
+        ok: p0 !== null && p1 !== null && p0.objects > 0 && p0.parts > 0 && p0.mismatches === 0 && p1.mismatches === 0,
+        note: p0 === null || p1 === null ? 'no records' : `objects=${p1.objects} parts=${p1.parts} nonDefaultParts=${p1.nonDefault} mismatchesBefore=${p0.mismatches} mismatchesAfter=${p1.mismatches}${p1.mismatches > 0 ? ` first=${JSON.stringify(p1.first)}` : p0.mismatches > 0 ? ` first=${JSON.stringify(p0.first)}` : ''}`,
+      };
+
+      const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; stats: { draws?: number } | null };
+      const all = Object.values(verdicts).every((v) => v.ok);
+      for (const [k, v] of Object.entries(verdicts)) console.log(`VIEWS_${k}=${v.ok ? 'PASS' : 'FAIL'} ${v.note}`);
+      writeFileSync(join(dir, 'views.json'), JSON.stringify({ scenario: scenarioName, enabled: reading.enabled, draws: reading.stats?.draws ?? 0, verdicts }, null, 2) + '\n');
+      return all ? 0 : 4;
+    } finally {
+      try { await session.close(); } finally { await deps.closeOwnPages(); }
+    }
+  });
+}
+
+if (process.argv[1] && /acgl2-live-views\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).catch((e: unknown) => { console.error(`[views] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+    process.exit(code);
+  });
+}

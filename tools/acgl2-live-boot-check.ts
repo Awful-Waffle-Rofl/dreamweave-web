@@ -39,6 +39,28 @@ export async function main(argv: string[]): Promise<number> {
         built = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return !!(i && i.built && i.healthOk); })()`) as boolean;
         if (!built) await page.waitForTimeout(1000);
       }
+      // --gfx-switch name=0|1: a gfx debug switch set before the capture (e.g. clearNights=0 for the retail-cover night A/B of C4-vl); reported in boot-check.json.
+      const switches = argv.flatMap((x, i) => (x === '--gfx-switch' && argv[i + 1] ? [argv[i + 1]!] : []));
+      const switchResults: Record<string, boolean> = {};
+      for (const sw of switches) {
+        const m = /^([A-Za-z0-9_]+)=([01])$/.exec(sw);
+        if (!m) { log(`[boot-check] --gfx-switch wants name=0|1, got ${sw}`); return 2; }
+        switchResults[sw] = await page.evaluate(`!!(window.__ac.gfxDebug && window.__ac.gfxDebug.set(${JSON.stringify(m[1])}, ${m[2] === '1'}))`) as boolean;
+      }
+      // --absolute-day N: pin skybox.currentAbsoluteDay (the night number clear nights hash; 1000 is a clear night, 1002 partly, 1008 dense), as pinWorldLook does for the milestone comparison.
+      const dayIx = argv.indexOf('--absolute-day');
+      if (dayIx >= 0) {
+        const day = Number(argv[dayIx + 1]);
+        if (!Number.isInteger(day) || day < 0) { log('[boot-check] --absolute-day wants a whole number'); return 2; }
+        await page.evaluate(`(() => { const k = window.__ac && window.__ac.skybox; if (k) Object.defineProperty(k, 'currentAbsoluteDay', { get() { return ${day}; }, configurable: true }); })()`);
+      }
+      // --day-group <name|index>: pin the sky's day group (the night scenario's own group carries weather, which clear nights leaves retail; a clear-night look wants a weather-free group such as Sunny).
+      const groupIx = argv.indexOf('--day-group');
+      if (groupIx >= 0) {
+        const g = argv[groupIx + 1] ?? '';
+        if (!/^[A-Za-z0-9_ -]+$/.test(g)) { log('[boot-check] --day-group wants a day group name or index'); return 2; }
+        await page.evaluate(`window.acDebug.pinDayGroup(${/^\d+$/.test(g) ? g : `'${g}'`})`);
+      }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
       const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
@@ -47,6 +69,8 @@ export async function main(argv: string[]): Promise<number> {
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
       // The cloud detail the sky pass drew with this frame: `active` is what SkyCloudAdopter.frame set on `taken` (C4-cl: the skyClouds record it mirrors).
       const clouds = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const c = i && i.sky && i.sky.cloud; return c ? { taken: c.active === true, hasNoise: c.hasNoise === true, uploads: c.uploads, strength: c.state[1], drift: [c.state[2], c.state[3]] } : null; })()`) as { taken: boolean } | null;
+      // The sky layer state of this frame (C4-vl): the Veil acgl2 draws at the dome's place, clear nights' cloud factor, and what the gfx `sky` and `clearnights` features reported.
+      const sky = await page.evaluate(`(() => { const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; return g && g.sky ? { veilOn: g.sky.on === true, skyReason: g.sky.lastReason, stars: g.sky.stars, dataVersion: g.sky.dataVersion, clearNights: g.clearNights ? { switch: g.clearNights.switch, reason: g.clearNights.lastReason, night: g.clearNights.night, cover: g.clearNights.cover, scale: g.clearNights.scale } : null } : null; })()`) as { veilOn: boolean; skyReason: string; clearNights: { scale: number; reason: string } | null } | null;
       // The horizon ring acgl2 drew with this frame (C4-hz): `active` is what HorizonAdopter.frame set (the horizon record it mirrors), the stats are acgl2's own, and `gfx` is what the gfx `horizon` feature reported.
       const horizon = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const h = i && i.horizon; const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; const r = g && g.horizon ? { reason: g.horizon.reason, sectors: g.horizon.sectors, tris: g.horizon.tris, ringOuterM: g.horizon.ringOuterM } : null; return h ? { active: h.active === true, stats: h.stats, gfx: r } : null; })()`) as { active: boolean; stats: { sectors: number; triangles: number; drawnTriangles: number; culledSectors: number }; gfx: { reason: string; sectors: number } | null } | null;
       const drawn = reading.info?.objects?.drawn ?? null;
@@ -54,9 +78,9 @@ export async function main(argv: string[]): Promise<number> {
       const cloudsOk = !presetEffects(scenario.preset).clouds || clouds?.taken === true; // a preset that turns the clouds effect on (High, and Medium and Low) must have its skyClouds record taken by the sky pass
       const horizonOk = !presetEffects(scenario.preset).horizon || (horizon?.active === true && horizon.stats.sectors > 0); // a preset that turns the horizon effect on (Medium and High) must have its ring taken and drawn by acgl2
       const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk && horizonOk;
-      const out = { scenario: scenarioName, clouds, horizon, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
+      const out = { scenario: scenarioName, switches: switchResults, clouds, sky, horizon, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
-      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
+      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} veil=${sky ? (sky.veilOn ? 'on' : 'off') + '(' + sky.skyReason + ')' : 'n/a'} clearNights=${sky?.clearNights ? sky.clearNights.reason + ' scale=' + sky.clearNights.scale : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

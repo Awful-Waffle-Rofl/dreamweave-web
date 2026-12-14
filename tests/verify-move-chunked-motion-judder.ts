@@ -341,7 +341,7 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
   let portal: ReturnType<typeof openDat>;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); });
 
-  async function drivePeer(hz: number, motion: Uint8Array): Promise<{ sim: number[]; draw: number[]; yawDraw: number[]; dts: number[] }> {
+  async function drivePeer(hz: number, motion: Uint8Array): Promise<{ sim: number[]; draw: number[]; yawDraw: number[]; dts: number[]; recordMiss: number; recordFrames: number }> {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
@@ -359,10 +359,15 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
     let p0 = { x: obj.worldX, z: obj.worldZ };
     let d0 = obj.mesh!.position.clone();
     let q0 = obj.mesh!.quaternion.clone();
-    let t = 0;
+    let t = 0, recordMiss = 0, recordFrames = 0;
     for (const dt of frameTimes(hz, 3, 0.25)) {
       som.updateAnimations(dt);
       t += dt;
+      // The record acgl2 draws from must carry exactly the pose the three root was given, every frame (position and rotation).
+      recordFrames++;
+      const rec = obj.record!, m = obj.mesh!;
+      if (rec.pos[0] !== m.position.x || rec.pos[1] !== m.position.y || rec.pos[2] !== m.position.z
+        || rec.quat[0] !== m.quaternion.x || rec.quat[1] !== m.quaternion.y || rec.quat[2] !== m.quaternion.z || rec.quat[3] !== m.quaternion.w) recordMiss++;
       if (t > 1.5) {
         sim.push(Math.hypot(obj.worldX - p0.x, obj.worldZ - p0.z) / dt);
         draw.push(obj.mesh!.position.distanceTo(d0) / dt);
@@ -373,7 +378,7 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
       d0 = obj.mesh!.position.clone();
       q0 = obj.mesh!.quaternion.clone();
     }
-    return { sim, draw, yawDraw, dts };
+    return { sim, draw, yawDraw, dts, recordMiss, recordFrames };
   }
 
   for (const hz of [60, 144]) {
@@ -385,6 +390,8 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
       expect(sim.zeroFrames + Math.round(sim.ripple)).toBeGreaterThan(0); // the steps it smooths
       expect(draw.zeroFrames).toBe(0);
       expect(draw.ripple).toBeLessThan(0.05);
+      expect(r.recordFrames).toBeGreaterThan(100);
+      expect(r.recordMiss, 'record pose differs from the root pose').toBe(0);
     });
     it(`a peer running and turning at ${hz} Hz: the mesh turns every frame, evenly`, async () => {
       const r = await drivePeer(hz, interpreted(MotionCommand.RunForward, 2.9, MotionCommand.TurnRight, 1.5));
@@ -393,6 +400,8 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
       expect(turn.zeroFrames).toBe(0);
       expect(turn.ripple).toBeLessThan(0.05);
       expect(judder(r.draw).zeroFrames).toBe(0);
+      expect(r.recordFrames).toBeGreaterThan(100);
+      expect(r.recordMiss, 'record pose differs from the root pose').toBe(0);
     });
   }
 });

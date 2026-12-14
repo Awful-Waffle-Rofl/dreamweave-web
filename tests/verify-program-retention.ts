@@ -112,6 +112,7 @@ describe('SceneManager.render retains the programs its frame compiled', () => {
     const sm = new SceneManager();
     let frames = 0;
     sm.renderer = { render: () => { frames++; cache.acquire('lambert|cellobject'); }, info: { programs: cache.programs } } as unknown as THREE.WebGLRenderer;
+    sm.worldDrawHook = (rr, sc, c) => { rr.render(sc, c); }; // stands in for acgl2's hook
     sm.render();
     expect(frames).toBe(1);
     const p = cache.programs[0];

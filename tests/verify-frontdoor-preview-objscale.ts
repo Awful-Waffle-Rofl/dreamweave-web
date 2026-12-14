@@ -22,6 +22,8 @@
 import { describe, expect, it, beforeAll, afterEach, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { setPartFramePublisher } from '../packages/renderer/src/models/PartRecordLink.js';
 import {
   createCharacterPreview, type FrameScheduler, type PreviewAnimator, type PreviewRenderer,
 } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
@@ -195,7 +197,7 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
     dat = { db, textures, setups, builder, defaultAppearanceFor, createPreviewEffects, SpellEffects, initLocalPlayerObject, setupDefaultScript };
   }, 120_000);
 
-  afterEach(() => { vi.restoreAllMocks(); });
+  afterEach(() => { vi.restoreAllMocks(); setPartFramePublisher(null); });
 
   /**
    * Play `setupId`'s DefaultScript on `figure` (already in `scene` and placed), advance it, and return each
@@ -235,7 +237,17 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
       // (PlayerFactory: DefaultScale = Scale / 100), then the world's PhysicsScriptPlayer plays the script on it.
       const worldScene = new THREE.Scene();
       const worldFigure = dat.builder.buildCharacterModel(9, gender, app) as THREE.Group;
-      dat.initLocalPlayerObject(worldFigure, { name: 'ref', setupId, objScale: scale / 100 });
+      dat.initLocalPlayerObject(worldFigure, { name: 'ref', setupId, objScale: scale / 100 }, new ObjectRecord());
+      // C5b: the world's emitter reads the player record's part frames, which the host's animation step writes from the pose its part nodes carry. This stands in for that step.
+      setPartFramePublisher((root, rec) => {
+        for (const c of (root as THREE.Group).children) {
+          const m = /^part_(\d+)$/.exec(c.name);
+          if (!m) continue;
+          const i = Number(m[1]);
+          rec.ensurePartFrames(i + 1);
+          rec.setPartFrame(i, c.position.x, c.position.y, c.position.z, c.quaternion.x, c.quaternion.y, c.quaternion.z, c.quaternion.w);
+        }
+      });
       worldScene.add(worldFigure);
       const world = headLocalEmitters(worldScene, worldFigure, (s) => dat.createPreviewEffects(s, dat), setupId);
 

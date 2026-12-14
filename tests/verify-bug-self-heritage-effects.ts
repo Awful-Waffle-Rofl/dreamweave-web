@@ -23,6 +23,7 @@ import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { LocalPlayerDefaults, initSetupDefaults, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
 import { SOUND_TABLE_KEY } from '../packages/renderer/src/audio/RetailSound.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
@@ -94,7 +95,7 @@ function rig(load: Loaders) {
     const data = playerCreate(SELF, setupId, over);
     expect(som.createObject(data as never)).toBeNull();
     const model = smr.createSetupMeshWithOverrides();
-    selfDefaults.built(model, data as never);
+    selfDefaults.built(model, data as never, new ObjectRecord());
     scene.add(model);
     model.position.set(10, 0, 10);
     selfDefaults.placed(model);
@@ -135,18 +136,18 @@ describe('BUG.self-heritage-effects — our own character plays its Setup Defaul
   it('our script starts once the frame loop has placed the model, once per built model', () => {
     const r = rig(fake);
     const model = new THREE.Group();
-    expect(r.emittersOf(() => r.selfDefaults.built(model, playerCreate(SELF, SCRIPTED) as never))).toBe(0);
+    expect(r.emittersOf(() => r.selfDefaults.built(model, playerCreate(SELF, SCRIPTED) as never, new ObjectRecord()))).toBe(0);
     expect(r.emittersOf(() => r.selfDefaults.placed(null))).toBe(0);
     expect(r.emittersOf(() => r.selfDefaults.placed(new THREE.Group()))).toBe(0); // not the built model
     expect(r.emittersOf(() => r.selfDefaults.placed(model))).toBe(5);
     expect(r.emittersOf(() => r.selfDefaults.placed(model))).toBe(0); // every later frame
     // A re-sent own CreateObject builds a new model: it plays again.
     const rebuilt = new THREE.Group();
-    r.selfDefaults.built(rebuilt, playerCreate(SELF, SCRIPTED) as never);
+    r.selfDefaults.built(rebuilt, playerCreate(SELF, SCRIPTED) as never, new ObjectRecord());
     expect(r.emittersOf(() => r.selfDefaults.placed(rebuilt))).toBe(5);
     // A session that ends before the model is placed plays nothing.
     const dropped = new THREE.Group();
-    r.selfDefaults.built(dropped, playerCreate(SELF, SCRIPTED) as never);
+    r.selfDefaults.built(dropped, playerCreate(SELF, SCRIPTED) as never, new ObjectRecord());
     r.selfDefaults.reset();
     expect(r.emittersOf(() => r.selfDefaults.placed(dropped))).toBe(0);
   });

@@ -1,6 +1,9 @@
 import type * as THREE from 'three';
 
 /**
+ * C1a-2: an object's OWN part state (its root, and the local player's model) is the `ObjectRecord`'s part slots now (models/PartRecordLink.ts, `recordPart`); the feed reads no part node
+ * of an object for it. This watch remains for the held copies (`wielded_<n>` nodes, three's until C1b-1) and for the root's held-copy node list, and goes with them.
+ *
  * Whether the part state of one object (a root, or the `wielded_<n>` node of a held copy: the node whose `part_N` children carry the per-part flags
  * `acPartHidden`, `acPartTranslucencyQ`, `acPartUndrawn` and `acScriptPartMaterial`) has changed since its reader last looked.
  *

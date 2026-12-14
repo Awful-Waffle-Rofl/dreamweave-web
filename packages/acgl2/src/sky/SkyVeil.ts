@@ -27,6 +27,11 @@ interface Prog { handle: WebGLProgram; rot: WebGLUniformLocation | null; opacity
 export class SkyVeil {
   /** The host's word for this frame: true = `SkyPass` draws the Veil in place of the star dome object. */
   active = false;
+  /**
+   * Clear nights (C4-vl): the factor `SkyPass.draw` multiplies each cloud layer's opacity by (1 = retail). The host writes it every frame, whether or not the Veil is `active`: it rides on this
+   * object because the Veil and the thinning are the one `sky` effect. Skipped while the server fog override fogs the layers.
+   */
+  cloudScale = 1;
   /** The GfxObj ids of the retail star dome the Veil replaces (the host's REPLACED_GFX_IDS). */
   readonly domeGfx: number[] = [];
   private faces: Uint8Array[] | null = null;

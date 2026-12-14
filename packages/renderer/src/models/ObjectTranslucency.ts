@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
 import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
-import { hasElidedParts } from './ElidedParts.js';
+import { hasElidedParts, setPartMaterializedHook } from './ElidedParts.js';
 import { notePartState } from './PartStateWatch.js';
+import { linkedRecord } from './PartRecordLink.js';
 
 /**
  * DECOMP.transparent-tween-clobbers — an object's translucency, the way
@@ -159,7 +160,12 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
   // object's parts keep whatever they show (the object's own translucency
   // value is still recorded by setObjectTranslucency).
   if (ownerCloaked(part)) return;
-  notePartState(part); // the acgl2 object feed re-reads the part flags below only when told
+  notePartState(part); // a held copy's part: the acgl2 object feed re-reads the copy's flags only when told
+  writePartTranslucency(part, value);
+  recordPart(part); // an object's part: the record the feed reads
+}
+
+function writePartTranslucency(part: THREE.Object3D, value: number): void {
   const t = Math.max(0, Math.min(1, value));
   const meshes = partMeshes(part);
   if (t === 1) {
@@ -289,6 +295,7 @@ export function inheritPartTranslucency(part: THREE.Object3D, built: THREE.Objec
   }
   const t = part.userData[PART_TRANSLUCENCY_KEY] as number | undefined;
   if (t !== undefined && t !== DEFAULT_TRANSLUCENCY) applyFadeToMeshes(meshes, t);
+  recordPart(part); // the new mesh may carry the part's undrawn mark
 }
 
 /** A part's own mesh is undrawn (a held copy on it is its own object, partMeshes). */
@@ -310,6 +317,8 @@ export function setObjectTranslucency(root: THREE.Object3D, value: number): numb
   const floor = (root.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
   const t = Math.max(0, Math.min(1, value < floor ? floor : value));
   root.userData[TRANSLUCENCY_KEY] = t;
+  const rec = linkedRecord(root);
+  if (rec !== undefined) rec.liveTranslucency = t; // a root with no part_N child is drawn at this value (the feed's bare fade)
   for (const part of objectParts(root)) setPartTranslucency(part, t);
   return t;
 }
@@ -348,6 +357,7 @@ export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Materia
   });
   const original = (root.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
   root.userData[TRANSLUCENCY_KEY] = original;
+  refreshRecord(root); // a linked root (a clone has no link): the deletes above dropped its parts' state
   if (original !== DEFAULT_TRANSLUCENCY) setObjectTranslucency(root, original);
   return copies;
 }
@@ -365,4 +375,60 @@ export function drawAllParts(root: THREE.Object3D): void {
     o.visible = true;
     delete o.userData[PART_UNDRAWN_KEY];
   });
+  refreshRecord(root);
 }
+
+/** The index of a `part_<digits>` node name, or -1 for any other name. A charCodeAt scan: no regex match array per call (this runs on every part write). */
+function partIndexOf(name: string): number {
+  const n = name.length;
+  if (n < 6 || n > 15 || name.charCodeAt(0) !== 112 || name.charCodeAt(1) !== 97 || name.charCodeAt(2) !== 114 || name.charCodeAt(3) !== 116 || name.charCodeAt(4) !== 95) return -1;
+  let v = 0;
+  for (let i = 5; i < n; i++) {
+    const d = name.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    v = v * 10 + d;
+  }
+  return v;
+}
+
+/**
+ * Mirror one part's flags into its object's record (C1a-2): the part's translucency (millionths), its draw-state bit, whether one of its direct children is a mesh marked
+ * not drawn (the feed's own test), and the luminosity / diffuse a script wrote on it. Reads what the writers above just left on the part, so it is the single place the
+ * three flags and the record agree. A part of an unlinked root (a clone, a held copy's part, a preview figure) writes nothing; a part that is itself a root (a bare mesh:
+ * no `part_N` child, so no slots) neither. Allocates nothing.
+ */
+export function recordPart(part: THREE.Object3D): void {
+  const parent = part.parent;
+  if (parent === null) return;
+  const rec = linkedRecord(parent);
+  if (rec === undefined) return;
+  const index = partIndexOf(part.name);
+  if (index < 0) return;
+  const ud = part.userData;
+  const q = ud[PART_TRANSLUCENCY_Q_KEY];
+  const sm = ud[PART_SCRIPT_MATERIAL_KEY] as { luminous?: number; diffuse?: number } | undefined;
+  let undrawn = false;
+  const kids = part.children;
+  for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true) { undrawn = true; break; }
+  const lum = sm !== undefined && typeof sm.luminous === 'number' ? sm.luminous : NaN;
+  const dif = sm !== undefined && typeof sm.diffuse === 'number' ? sm.diffuse : NaN;
+  rec.setPart(index, typeof q === 'number' ? q : 0, ud[PART_HIDDEN_KEY] === true, undrawn, lum, dif);
+}
+
+/**
+ * The object's whole part state into its record: every `part_N` child of `root` (the slots are cleared first, so a part that is gone leaves none) and the root's own
+ * live translucency. For the host to call once a root is built and linked, and by the writers that change many parts' flags without `recordPart` (a drawAll, a morph).
+ * A root with no link does nothing.
+ */
+export function refreshRecord(root: THREE.Object3D): void {
+  const rec = linkedRecord(root);
+  if (rec === undefined) return;
+  rec.clearParts();
+  const live = root.userData[TRANSLUCENCY_KEY];
+  rec.liveTranslucency = typeof live === 'number' ? live : NaN;
+  const kids = root.children;
+  for (let i = 0; i < kids.length; i++) recordPart(kids[i]);
+}
+
+// A part that becomes a node after the build (a dormant part an emitter asked for) is filed like any other.
+setPartMaterializedHook(recordPart);

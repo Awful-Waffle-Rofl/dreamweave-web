@@ -24,6 +24,12 @@ import {
 import { objectFloodCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
+import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
+
+/** The camera arrays of a three camera (the conversion the page uses); one shared instance, overwritten by each call. */
+const camArrays = new CellCameraArrays();
+const arr = (c: THREE.Camera): CellCamera => camArrays.write(c);
 
 const HOOKS = { setVisibleQuiet, refreshSubtree };
 
@@ -82,20 +88,20 @@ describe('UnreachedFlood', () => {
 
   it('facing the doorways the flood reaches every cell in line, facing away only the camera cell', () => {
     const f = flood();
-    expect([...f.reachedCells(cameraIn('toward'))!].sort()).toEqual([A, B, C]);
-    expect([...f.reachedCells(cameraIn('away'))!].sort()).toEqual([A]);
+    expect([...f.reachedCells(arr(cameraIn('toward')))!].sort()).toEqual([A, B, C]);
+    expect([...f.reachedCells(arr(cameraIn('away')))!].sort()).toEqual([A]);
   });
 
   it('builds the portal graph once per camera cell and re-runs the flood only when the view changed', () => {
     const f = flood();
     const cam = cameraIn('toward');
-    for (let i = 0; i < 6; i++) f.reachedCells(cam);
+    for (let i = 0; i < 6; i++) f.reachedCells(arr(cam));
     expect(f.graphBuilds).toBe(1);
     expect(f.floods).toBe(1);
-    f.reachedCells(cameraIn('away'));
+    f.reachedCells(arr(cameraIn('away')));
     expect(f.floods).toBe(2);
     expect(f.graphBuilds).toBe(1);
-    f.reachedCells(cam);
+    f.reachedCells(arr(cam));
     expect(f.floods).toBe(3);
   });
 
@@ -103,36 +109,36 @@ describe('UnreachedFlood', () => {
     let loaded = false;
     const f = flood({ loaded: () => loaded });
     const cam = cameraIn('toward');
-    expect(f.reachedCells(cam)).toBeNull(); // data not loaded
+    expect(f.reachedCells(arr(cam))).toBeNull(); // data not loaded
     expect(f.graphBuilds).toBe(0);
     loaded = true;
-    for (let i = 1; i < RETRY_FRAMES; i++) expect(f.reachedCells(cam)).toBeNull(); // not retried before its turn (see the throttle test)
-    expect(f.reachedCells(cam)).not.toBeNull(); // loaded now and its turn came: answers
-    expect(flood({ cell: 0 }).reachedCells(cam)).toBeNull(); // the camera is in no cell
+    for (let i = 1; i < RETRY_FRAMES; i++) expect(f.reachedCells(arr(cam))).toBeNull(); // not retried before its turn (see the throttle test)
+    expect(f.reachedCells(arr(cam))).not.toBeNull(); // loaded now and its turn came: answers
+    expect(flood({ cell: 0 }).reachedCells(arr(cam))).toBeNull(); // the camera is in no cell
     // an outdoor land cell (index < 0x100): even with portal data on hand for every id it is never flooded from
     const everyId = new UnreachedFlood({ cameraCell: () => 0x3f, visibleCells: () => [B, C], cellData: (id) => cellData()((id & 0xffff0000) | A) });
-    expect(everyId.reachedCells(cam)).toBeNull();
+    expect(everyId.reachedCells(arr(cam))).toBeNull();
     expect(everyId.graphBuilds).toBe(0);
     setUnreachedObjectsOverride(false);
     expect(unreachedObjectsOn()).toBe(false);
-    expect(f.reachedCells(cam)).toBeNull(); // the switch
+    expect(f.reachedCells(arr(cam))).toBeNull(); // the switch
     setUnreachedObjectsOverride(true);
-    expect(f.reachedCells(cam)).not.toBeNull();
+    expect(f.reachedCells(arr(cam))).not.toBeNull();
   });
 
   it('a cell whose data never loads is not rebuilt every frame: one attempt per RETRY_FRAMES', () => {
     let dataCalls = 0;
     const f = new UnreachedFlood({ cameraCell: () => A, visibleCells: () => [B, C], cellData: () => { dataCalls++; return null; } });
     const cam = cameraIn('toward');
-    for (let i = 0; i < RETRY_FRAMES * 2; i++) expect(f.reachedCells(cam)).toBeNull();
+    for (let i = 0; i < RETRY_FRAMES * 2; i++) expect(f.reachedCells(arr(cam))).toBeNull();
     expect(dataCalls).toBe(2); // the first cell's data is asked for once per attempt (the build stops at the first missing cell): 2 attempts in 2 x RETRY_FRAMES frames
     expect(f.graphBuilds).toBe(0);
   });
 
   it('the flood fills one reused Set; a graph build is timed', () => {
     const f = flood();
-    const first = f.reachedCells(cameraIn('toward'))!;
-    const second = f.reachedCells(cameraIn('away'))!;
+    const first = f.reachedCells(arr(cameraIn('toward')))!;
+    const second = f.reachedCells(arr(cameraIn('away')))!;
     expect(second).toBe(first); // no per-run allocation
     expect([...second]).toEqual([A]);
     expect(f.graphBuilds).toBe(1);
@@ -146,12 +152,12 @@ describe('UnreachedFlood', () => {
     let cell = 0x00070100;
     const f = new UnreachedFlood({ cameraCell: () => cell, visibleCells: () => [], cellData: (id) => cellData()((id & 0xffff0000) | A) });
     const cam = cameraIn('toward');
-    for (let i = 0; i < GRAPH_CACHE_MAX + 1; i++) { cell = 0x00070100 + i; f.reachedCells(cam); }
+    for (let i = 0; i < GRAPH_CACHE_MAX + 1; i++) { cell = 0x00070100 + i; f.reachedCells(arr(cam)); }
     expect(f.graphBuilds).toBe(GRAPH_CACHE_MAX + 1);
-    cell = 0x00070100 + GRAPH_CACHE_MAX; f.reachedCells(cameraIn('away')); // the newest is still cached
-    cell = 0x00070101; f.reachedCells(cameraIn('away')); // the second oldest too
+    cell = 0x00070100 + GRAPH_CACHE_MAX; f.reachedCells(arr(cameraIn('away'))); // the newest is still cached
+    cell = 0x00070101; f.reachedCells(arr(cameraIn('away'))); // the second oldest too
     expect(f.graphBuilds).toBe(GRAPH_CACHE_MAX + 1);
-    cell = 0x00070100; f.reachedCells(cameraIn('toward')); // the oldest was dropped: rebuilt
+    cell = 0x00070100; f.reachedCells(arr(cameraIn('toward'))); // the oldest was dropped: rebuilt
     expect(f.graphBuilds).toBe(GRAPH_CACHE_MAX + 2);
   });
 
@@ -159,13 +165,13 @@ describe('UnreachedFlood', () => {
     let cell = 0x00070100;
     const f = new UnreachedFlood({ cameraCell: () => cell, visibleCells: () => [], cellData: (id) => cellData()((id & 0xffff0000) | A) });
     const cam = cameraIn('toward');
-    f.reachedCells(cam); f.reachedCells(cam);
+    f.reachedCells(arr(cam)); f.reachedCells(arr(cam));
     expect(f.graphBuilds).toBe(1);
-    cell = 0; expect(f.reachedCells(cam)).toBeNull(); // outside: freed
-    cell = 0x00070100; f.reachedCells(cam);
+    cell = 0; expect(f.reachedCells(arr(cam))).toBeNull(); // outside: freed
+    cell = 0x00070100; f.reachedCells(arr(cam));
     expect(f.graphBuilds).toBe(2);
-    cell = 0x00080100; f.reachedCells(cam); // another landblock
-    cell = 0x00070100; f.reachedCells(cam);
+    cell = 0x00080100; f.reachedCells(arr(cam)); // another landblock
+    cell = 0x00070100; f.reachedCells(arr(cam));
     expect(f.graphBuilds).toBe(4);
   });
 });
@@ -175,7 +181,7 @@ describe('the camera cell and the object cell the page hands the flood', () => {
   cam.position.set(3, 5, 7); // three (x, y, z) = AC (x = 3, y = 7, z = 5)
   cam.updateMatrixWorld();
 
-  function rig(over: { inDungeon?: boolean; landblock?: number } = {}): { calls: number[][]; answer: { cell: number }; inDungeon: { on: boolean }; lb: { id: number }; at: (c: THREE.Camera) => number } {
+  function rig(over: { inDungeon?: boolean; landblock?: number } = {}): { calls: number[][]; answer: { cell: number }; inDungeon: { on: boolean }; lb: { id: number }; at: (c: CellCamera) => number } {
     const calls: number[][] = [];
     const answer = { cell: 0x00070133 };
     const inDungeon = { on: over.inDungeon ?? true };
@@ -190,48 +196,48 @@ describe('the camera cell and the object cell the page hands the flood', () => {
 
   it('looks the camera up (not the player), with the lookup\'s axis order: AC x, three z, three y', () => {
     const r = rig();
-    expect(r.at(cam)).toBe(0x00070133);
+    expect(r.at(arr(cam))).toBe(0x00070133);
     expect(r.calls).toEqual([[3, 7, 5, 0x00070000]]);
   });
 
   it('is 0 outside a dungeon, and never asks the collision then', () => {
     const r = rig({ inDungeon: false });
-    expect(r.at(cam)).toBe(0);
+    expect(r.at(arr(cam))).toBe(0);
     expect(r.calls).toEqual([]);
   });
 
   it('holds the last resolved cell for HOLD_CAMERA_CELL_FRAMES while the camera stands in no cell, then answers 0', () => {
     const r = rig();
-    r.at(cam);
+    r.at(arr(cam));
     r.answer.cell = 0;
-    for (let i = 0; i < HOLD_CAMERA_CELL_FRAMES; i++) expect(r.at(cam)).toBe(0x00070133);
-    expect(r.at(cam)).toBe(0);
+    for (let i = 0; i < HOLD_CAMERA_CELL_FRAMES; i++) expect(r.at(arr(cam))).toBe(0x00070133);
+    expect(r.at(arr(cam))).toBe(0);
     r.answer.cell = 0x00070134; // resolves again: the hold budget is back
-    expect(r.at(cam)).toBe(0x00070134);
+    expect(r.at(arr(cam))).toBe(0x00070134);
     r.answer.cell = 0;
-    expect(r.at(cam)).toBe(0x00070134);
+    expect(r.at(arr(cam))).toBe(0x00070134);
   });
 
   it('keeps the hold across a player cell change inside the landblock (landblockId is the live cell id), and still hands findCell the full id', () => {
     const r = rig({ landblock: 0x00070133 });
-    r.at(cam);
+    r.at(arr(cam));
     r.answer.cell = 0;
     r.lb.id = 0x00070134; // the player stepped into the next cell: same landblock
-    expect(r.at(cam)).toBe(0x00070133);
+    expect(r.at(arr(cam))).toBe(0x00070133);
     expect(r.calls[r.calls.length - 1][3]).toBe(0x00070134);
     r.lb.id = 0x00080100; // another landblock
-    expect(r.at(cam)).toBe(0);
+    expect(r.at(arr(cam))).toBe(0);
   });
 
   it('forgets the held cell on leaving the dungeon and on another landblock', () => {
     const r = rig();
-    r.at(cam);
+    r.at(arr(cam));
     r.answer.cell = 0;
     r.lb.id = 0x00080000;
-    expect(r.at(cam)).toBe(0); // another landblock: nothing to hold
-    r.answer.cell = 0x00080100; r.at(cam); r.answer.cell = 0;
-    r.inDungeon.on = false; expect(r.at(cam)).toBe(0);
-    r.inDungeon.on = true; expect(r.at(cam)).toBe(0); // the hold did not survive the exit
+    expect(r.at(arr(cam))).toBe(0); // another landblock: nothing to hold
+    r.answer.cell = 0x00080100; r.at(arr(cam)); r.answer.cell = 0;
+    r.inDungeon.on = false; expect(r.at(arr(cam))).toBe(0);
+    r.inDungeon.on = true; expect(r.at(arr(cam))).toBe(0); // the hold did not survive the exit
   });
 
   it('envCellOf is the object\'s own cell index (low 16 bits of the stamped objCellId), 0 when unstamped', () => {
@@ -402,7 +408,7 @@ describe('offscreen objects with a dungeon flood', () => {
       scene.updateMatrixWorld();
       const f = flood();
       const off = new OffscreenObjects({
-        scene, objects: () => list, hooks: HOOKS, floodCells: (c) => f.reachedCells(c),
+        scene, objects: () => list, hooks: HOOKS, floodCells: (c) => f.reachedCells(arr(c)),
         cellOf: envCellOf,
       });
       const toward = cameraIn('toward');
