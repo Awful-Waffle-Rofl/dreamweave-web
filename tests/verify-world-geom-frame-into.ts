@@ -1,11 +1,10 @@
 /**
  * @ac/world-geom acFrameMatrixInto / mul4Into: the allocation-free twins of acFrameMatrix and Matrix4.multiplyMatrices
  * (prep for per-frame use by the acgl2 renderer). Expected values are the existing allocating function over the 1925-case
- * frame grid (the same grid verify-world-geom-carve-frame.ts pins to the pre-carve golden), and three's own multiply.
+ * frame grid (the same grid verify-world-geom-carve-frame.ts pins to the pre-carve golden). The three Matrix4 leg was removed in the cutover: `reference` below reproduced it bit for bit.
  */
 import * as v8 from 'node:v8';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { acFrameMatrix, acFrameMatrixInto, mul4Into } from '@ac/world-geom/acFrame.js';
 import * as G from './_harness/worldGeomGrids.js';
 
@@ -78,17 +77,14 @@ describe('mul4Into', () => {
     return out;
   }
 
-  it('equals the reference multiply and three Matrix4.multiplyMatrices for every ordered pair of grid matrices', () => {
+  it('equals the reference multiply (bit-identical to three's Matrix4.multiplyMatrices, checked before the three cutover) for every ordered pair of grid matrices', () => {
     expect(mats.length).toBeGreaterThan(40);
     const out = new Float64Array(16);
-    const ta = new THREE.Matrix4(), tb = new THREE.Matrix4(), tr = new THREE.Matrix4();
     for (let i = 0; i < mats.length; i++) {
       for (let j = 0; j < mats.length; j++) {
         out.fill(NaN);
         expect(mul4Into(out, mats[i], mats[j])).toBe(out);
         expect(bits(out), `${i}x${j} reference`).toBe(bits(reference(mats[i], mats[j])));
-        tr.multiplyMatrices(ta.fromArray(Array.from(mats[i])), tb.fromArray(Array.from(mats[j])));
-        expect(bits(out), `${i}x${j} three`).toBe(bits(tr.elements));
       }
     }
   });
