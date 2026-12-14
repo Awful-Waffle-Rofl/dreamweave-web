@@ -19,16 +19,17 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { PhysicsScriptPlayer, PART_GFXOBJ_KEY } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { transplantPartChildren } from '../packages/renderer/src/models/PartTransplant.js';
 import { setCellLighting, cellObjectBaseOf } from '../packages/renderer/src/models/RetailLighting.js';
-import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
-import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { setObjectTranslucency, setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
+import { refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 /** An endless emitter: one particle per 1/6 s, 2 s lifespan (0x320002CD's shape). */
@@ -46,11 +47,10 @@ function createParticle(partIndex: number): AnimationHook {
 }
 
 /** A setup group whose `part_N` children each draw one lit, textured mesh. */
-function setupGroup(indices: number[], x = 0, gfxObjId?: number): THREE.Group {
+function setupGroup(indices: number[], x = 0): THREE.Group {
   const g = new THREE.Group();
   for (const i of indices) {
     const part = new THREE.Group(); part.name = `part_${i}`; part.position.set(x, 0, 0);
-    if (gfxObjId !== undefined) part.userData[PART_GFXOBJ_KEY] = gfxObjId;
     part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: new THREE.Texture() })));
     g.add(part);
   }
@@ -154,22 +154,6 @@ describe('FX.player-transplant-kills-part-emitters', () => {
     sys.dispose();
   });
 
-  it("the part's texture scroll writes to the new part, and the old one is let go", () => {
-    const scene = new THREE.Scene();
-    const { player } = makePlayer();
-    const group = setupGroup([0, 3], 0, 0x0100abcd); scene.add(group);
-    player.executeHook({ hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 3, uSpeed: 0.25, vSpeed: 0 } as unknown as AnimationHook, scriptAnchor(group));
-    const oldPart = group.children.find(c => c.name === 'part_3')!;
-    player.transferParts(scriptAnchor(group), transplantPartChildren(group, setupGroup([0, 3], 0, 0x0100abcd)));
-    const newPart = group.children.find(c => c.name === 'part_3')!;
-    expect(newPart).not.toBe(oldPart);
-    player.update(1);
-    expect(partMat(group, 3).map!.offset.x).toBeCloseTo(0.25, 5);
-    const oldMat = (oldPart.children[0] as THREE.Mesh).material as THREE.MeshLambertMaterial;
-    expect(oldMat.map!.offset.x).toBe(0);
-    expect(player.gfxVelocityOf(newPart)).toMatchObject({ u: 0.25 });
-  });
-
   it('new parts of a player inside a cell draw with the cell-pass materials', () => {
     const group = setupGroup([0, 1]);
     setCellLighting(group, true);
@@ -186,6 +170,7 @@ describe('FX.player-transplant-kills-part-emitters', () => {
 });
 
 describe('FX.part-script-state-lost-on-rebuild', () => {
+  // C1b-3f-3: a part's translucency, no-draw, luminosity and diffusion are its slot in the object's record, not the node's: a rebuild swaps the nodes and the slot stays.
   const partHook = (hookType: AnimationHookType, part: number, end: number) =>
     ({ hookType, direction: 0, part, start: end, end, time: 0 }) as unknown as AnimationHook;
 
@@ -193,102 +178,68 @@ describe('FX.part-script-state-lost-on-rebuild', () => {
     const scene = new THREE.Scene();
     const { player } = makePlayer();
     const oldMesh = setupGroup([0, 1, 2]); scene.add(oldMesh);
+    const rec = recordFromRoot(oldMesh);
     player.executeHook(partHook(AnimationHookType.TransparentPart, 0, 0.5), scriptAnchor(oldMesh));
     player.executeHook(partHook(AnimationHookType.TransparentPart, 2, 1), scriptAnchor(oldMesh));
     player.executeHook(partHook(AnimationHookType.LuminousPart, 1, 0.8), scriptAnchor(oldMesh));
     player.executeHook(partHook(AnimationHookType.DiffusePart, 1, 0.3), scriptAnchor(oldMesh));
     const newMesh = setupGroup([0, 1, 2]); scene.add(newMesh);
     scene.remove(oldMesh);
+    linkPartRecord(newMesh, rec); refreshRecord(newMesh); // what the host does for the rebuilt mesh: the same record, the new nodes filed
     transferAnchorNodes(player, oldMesh, newMesh);
-    expect(partMat(newMesh, 0).opacity).toBeCloseTo(0.5, 5);
-    expect(partMat(newMesh, 0).transparent).toBe(true);
-    expect(newMesh.children[2].children[0].visible).toBe(false);
-    expect(partMat(newMesh, 1).emissive.r).toBeCloseTo(0.8, 5);
-    expect(partMat(newMesh, 1).color.r).toBeCloseTo(0.3, 5);
+    expect(rec.translucencyQ[0]).toBe(500000);
+    expect(rec.partHidden[2]).toBe(1);
+    expect(rec.luminous[1]).toBeCloseTo(0.8, 6);
+    expect(rec.diffuse[1]).toBeCloseTo(0.3, 6);
     // Untouched part stays as authored.
-    expect(partMat(newMesh, 2).opacity).toBe(1);
+    expect([rec.translucencyQ[1], rec.partHidden[1], rec.luminous[2], rec.diffuse[2]]).toEqual([0, 0, NaN, NaN]);
+    expect(partMat(newMesh, 0).opacity).toBe(1); // no material was written
   });
 
   it('a part hidden before its streamed GfxObj arrived (no meshes yet) stays hidden on the rebuild', () => {
     const scene = new THREE.Scene();
     const { player } = makePlayer();
     const oldMesh = new THREE.Group(); const empty = new THREE.Group(); empty.name = 'part_0'; oldMesh.add(empty); scene.add(oldMesh);
+    const rec = recordFromRoot(oldMesh);
     player.executeHook(partHook(AnimationHookType.TransparentPart, 0, 1), scriptAnchor(oldMesh));
     const newMesh = setupGroup([0]); scene.add(newMesh);
     scene.remove(oldMesh);
+    linkPartRecord(newMesh, rec); refreshRecord(newMesh);
     transferAnchorNodes(player, oldMesh, newMesh);
-    expect(newMesh.children[0].children[0].visible).toBe(false);
+    expect(rec.partHidden[0]).toBe(1);
   });
 
   it('the player part transplant keeps the script values too', () => {
     const scene = new THREE.Scene();
     const { player } = makePlayer();
     const group = setupGroup([0, 1]); scene.add(group);
+    const rec = recordFromRoot(group);
     player.executeHook(partHook(AnimationHookType.TransparentPart, 0, 0.25), scriptAnchor(group));
     player.executeHook({ hookType: AnimationHookType.Luminous, direction: 0, start: 0.6, end: 0.6, time: 0 } as unknown as AnimationHook, scriptAnchor(group));
     player.transferParts(scriptAnchor(group), transplantPartChildren(group, setupGroup([0, 1])));
-    expect(partMat(group, 0).opacity).toBeCloseTo(0.75, 5);
-    expect(partMat(group, 0).emissive.r).toBeCloseTo(0.6, 5);
-    expect(partMat(group, 1).emissive.r).toBeCloseTo(0.6, 5);
-    expect(partMat(group, 1).opacity).toBe(1);
+    refreshRecord(group); // the host files the transplanted parts (main.ts transplantOwnLook)
+    expect(rec.translucencyQ[0]).toBe(250000);
+    expect(rec.luminous[0]).toBeCloseTo(0.6, 6);
+    expect(rec.luminous[1]).toBeCloseTo(0.6, 6);
+    expect(rec.translucencyQ[1]).toBe(0);
   });
 
-  // FX.player-transplant-drops-translucency — CPhysicsObj::DoObjDescChanges
+  // FX.player-transplant-drops-translucency - CPhysicsObj::DoObjDescChanges
   // @ 0050fa30 sets max(translucency, translucencyOriginal) on every part again.
   it("the player part transplant re-applies the object's translucency to the new parts", () => {
     const scene = new THREE.Scene();
     const { player } = makePlayer();
     const group = setupGroup([0, 1]); scene.add(group);
+    const rec = recordFromRoot(group);
     setObjectTranslucency(group, 0.4); // a portal / login fade in progress
     player.transferParts(scriptAnchor(group), transplantPartChildren(group, setupGroup([0, 1])));
-    for (const i of [0, 1]) {
-      expect(partMat(group, i).opacity).toBeCloseTo(0.6, 5);
-      expect(partMat(group, i).transparent).toBe(true);
-    }
+    for (const i of [0, 1]) expect(rec.translucencyQ[i]).toBe(400000);
     // The server floor (translucencyOriginal) holds too.
     const g2 = setupGroup([0]); scene.add(g2);
+    const rec2 = recordFromRoot(g2);
     setServerTranslucency(g2, 0.7);
     player.transferParts(scriptAnchor(g2), transplantPartChildren(g2, setupGroup([0])));
-    expect(partMat(g2, 0).opacity).toBeCloseTo(0.3, 5);
-  });
-});
-
-describe('FX.cell-swap-loses-script-material — script luminosity / diffusion survive the cell <-> landscape pass swap', () => {
-  const lum = (v: number) => ({ hookType: AnimationHookType.LuminousPart, direction: 0, part: 0, start: v, end: v, time: 0 }) as unknown as AnimationHook;
-  const dif = (v: number) => ({ hookType: AnimationHookType.DiffusePart, direction: 0, part: 0, start: v, end: v, time: 0 }) as unknown as AnimationHook;
-
-  it('a value set indoors is still there after walking out (owned material)', () => {
-    const { player } = makePlayer();
-    const group = setupGroup([0]);
-    setCellLighting(group, false);
-    player.executeHook(lum(0.7), scriptAnchor(group));
-    setCellLighting(group, true);
-    expect(partMat(group, 0).emissive.r).toBeCloseTo(0.7, 5);
-    player.executeHook(lum(0.2), scriptAnchor(group));
-    player.executeHook(dif(0.4), scriptAnchor(group));
-    setCellLighting(group, false);
-    const out = partMat(group, 0);
-    expect(cellObjectBaseOf(out)).toBe(out); // the landscape-pass material
-    expect(out.emissive.r).toBeCloseTo(0.2, 5);
-    expect(out.color.r).toBeCloseTo(0.4, 5);
-    setCellLighting(group, true);
-    expect(partMat(group, 0).emissive.r).toBeCloseTo(0.2, 5);
-  });
-
-  it('a shared material first written indoors leaves the cell pass on the way out and keeps the value', () => {
-    const { player } = makePlayer();
-    const group = setupGroup([0]);
-    const shared = markSharedMaterial(partMat(group, 0));
-    setCellLighting(group, true);
-    player.executeHook(lum(0.5), scriptAnchor(group));
-    const inside = partMat(group, 0);
-    expect(retailLightingKindOf(inside)).toBe('cellobject');
-    expect(shared.emissive.r).toBe(0); // never written through
-    setCellLighting(group, false);
-    const out = partMat(group, 0);
-    expect(out).not.toBe(shared);
-    expect(retailLightingKindOf(out)).not.toBe('cellobject');
-    expect(out.emissive.r).toBeCloseTo(0.5, 5);
-    expect(shared.emissive.r).toBe(0);
+    expect(rec2.translucencyQ[0]).toBe(700000);
+    expect(rec2.translucencyOriginal).toBeCloseTo(0.7, 6);
   });
 });

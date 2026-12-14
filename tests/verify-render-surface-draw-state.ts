@@ -19,7 +19,6 @@ import {
 } from '../packages/renderer/src/models/MaterialFactory.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { Surface, SurfaceType as T } from '../packages/dat-parser/src/file-types/Surface.js';
-import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import {
   surfaceDelayList, surfaceMaterialState, prepareSurfaceMesh, CLIP_LIST_RENDER_ORDER,
 } from '../packages/renderer/src/models/MaterialFactory.js';
@@ -154,7 +153,7 @@ describe('SetSurface depth state, delayed lists and the bound-texture ref', () =
     const m = material(T.Base1ClipMap, 0, true) as THREE.MeshLambertMaterial;
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), m);
     const copy = mesh.clone();
-    copy.material = m.clone(); // authoredMaterialCopy / copyForMutation shape
+    copy.material = m.clone(); // copyForMutation shape
     const cm = copy.material as THREE.MeshLambertMaterial;
     expect(cm.alphaTest).toBeCloseTo(REF_256, 6);
     m.map!.userData.acPaletted = false;
@@ -179,27 +178,6 @@ describe('SetSurface depth state, delayed lists and the bound-texture ref', () =
     expect(tex.userData.acPaletted).toBe(false);
     prefs.setHighResMounted(false);
     expect(tex.userData.acPaletted).toBe(true);
-  });
-});
-
-describe('a part fade (CMaterial has_alpha) stops depth writes and the alpha test', () => {
-  it('fades a clip-map part with blend on, depth write and alpha test off, and restores it', () => {
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material(T.Base1ClipMap));
-    const part = new THREE.Group(); part.name = 'part_0'; part.add(mesh);
-    const root = new THREE.Group(); root.add(part);
-    setObjectTranslucency(root, 0.5);
-    const faded = mesh.material as THREE.Material;
-    expect(faded.transparent).toBe(true);
-    expect(faded.depthWrite).toBe(false);
-    expect(faded.alphaTest).toBe(0);
-    expect(faded.opacity).toBeCloseTo(0.5, 6);
-    setObjectTranslucency(root, 0);
-    const back = mesh.material as THREE.Material;
-    expect(back.transparent).toBe(true); // the clip list's own blend
-    expect(back.blending).toBe(THREE.CustomBlending);
-    expect(back.depthWrite).toBe(true);
-    expect(back.alphaTest).toBeCloseTo(REF_256, 6);
-    expect(back.opacity).toBe(1);
   });
 });
 

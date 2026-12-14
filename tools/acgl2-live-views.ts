@@ -61,20 +61,10 @@ const PARTS_JS = `(() => {
       const m = /^part_(\\d+)$/.exec(part.name);
       if (!m) continue;
       const i = +m[1]; seen.add(i);
-      const ud = part.userData;
-      const hidden = ud.acPartHidden === true, q = typeof ud.acPartTranslucencyQ === 'number' ? ud.acPartTranslucencyQ : 0;
-      const sm = ud.acScriptPartMaterial;
-      const lum = sm && typeof sm.luminous === 'number' ? Math.fround(sm.luminous) : NaN, dif = sm && typeof sm.diffuse === 'number' ? Math.fround(sm.diffuse) : NaN;
-      let undrawn = false; for (const k of part.children) if (k.userData.acPartUndrawn === true) { undrawn = true; break; }
       out.parts++;
-      if (hidden || q !== 0 || undrawn || !Number.isNaN(lum) || !Number.isNaN(dif)) out.nonDefault++;
+      // The part values live in the record only (C1b-3f-3: no node carries them), so the check is that every part node has a live slot, and the count of slots away from the defaults.
       if (i >= rec.partCount || rec.partLive[i] !== 1) { bad('slot-not-live', guid, i, rec.partCount, null); continue; }
-      if ((rec.partHidden[i] === 1) !== hidden) bad('hidden', guid, i, rec.partHidden[i], hidden);
-      if (rec.translucencyQ[i] !== q) bad('translucency', guid, i, rec.translucencyQ[i], q);
-      if ((rec.undrawnKids[i] === 1) !== undrawn) bad('undrawn', guid, i, rec.undrawnKids[i], undrawn);
-      const same = (a, b) => (Number.isNaN(a) && Number.isNaN(b)) || a === b;
-      if (!same(rec.luminous[i], lum)) bad('luminous', guid, i, rec.luminous[i], lum);
-      if (!same(rec.diffuse[i], dif)) bad('diffuse', guid, i, rec.diffuse[i], dif);
+      if (rec.partHidden[i] !== 0 || rec.translucencyQ[i] !== 0 || !Number.isNaN(rec.luminous[i]) || !Number.isNaN(rec.diffuse[i])) out.nonDefault++;
     }
     for (let i = 0; i < rec.partCount; i++) if (rec.partLive[i] === 1 && !seen.has(i)) bad('slot-without-node', guid, i, 1, null);
   };
