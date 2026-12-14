@@ -13,7 +13,7 @@ describe('acgl2 sky input', () => {
     const camera = new THREE.PerspectiveCamera();
     const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 9 };
     const builder = new FrameInputBuilder({
-      camera, sun: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
+      camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
       sky: skyFrameSource(clock, () => true),
     });
     expect(builder.build(true, true).sky).toEqual({ dayGroup: 3, timeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: true });
@@ -25,7 +25,7 @@ describe('acgl2 sky input', () => {
     const camera = new THREE.PerspectiveCamera();
     const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: true, cloudTime: 9 };
     const builder = new FrameInputBuilder({
-      camera, sun: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
+      camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
       sky: skyFrameSource(clock, () => true),
     });
     expect(builder.build(true, true).sky?.fogOverrideActive).toBe(true);

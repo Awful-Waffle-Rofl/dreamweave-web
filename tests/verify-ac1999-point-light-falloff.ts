@@ -25,11 +25,12 @@ import {
   AC1999_POINT_WRAP_BIAS, AC1999_POINT_WRAP_SCALE,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import {
-  createViewerLight, setViewerLightLevel, viewerLightLevel, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY,
+  setViewerLightLevel, viewerLightLevel, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY,
 } from '../packages/renderer/src/effects/ViewerLight.js';
-import {
-  AC1999_MAX_LIGHT_CAPS, AC1999_STARTUP_LIGHT_CAPS, ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner,
-} from '../packages/renderer/src/effects/DatLightBudget.js';
+import { ac1999LightCapsOf as ac1999LightCaps } from '../packages/world-geom/src/degrade.js';
+import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.js';
+const AC1999_STARTUP_LIGHT_CAPS = { maxStaticLights: 20, maxDynamicLights: 7 }; // 1999 .data 0x61c4ec / 0x61c4f0: the caps before the first degrade update (L = 0)
+const AC1999_MAX_LIGHT_CAPS = { maxStaticLights: 30, maxDynamicLights: 10 }; // 1999 0x43ffd0 at L = 1
 import { degradeLevelDerived } from '../packages/renderer/src/models/DegradeLod.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
@@ -154,28 +155,17 @@ describe('the viewer light', () => {
     expect(viewerLightLevel(R1999.world.viewerLightPerBrightness, sliderBrightness(1))).toEqual({ intensity: 9, falloff: 9 });
     // the same b as the landscape floor (min_ambient = b·0.3 + 0.2)
     expect(landscapeMinAmbient(R1999.world, 0)).toBeCloseTo(0.35, 6);
-    const light = createViewerLight();
-    setViewerLightLevel(light, viewerLightLevel(9, 0.5));
-    expect(light.intensity).toBe(4.5);
-    expect(light.distance).toBeCloseTo(retailLightRange(4.5), 6);
-    // under the 1999 rule the shader's range is distance / 1.5 = the falloff, 4.5 m
-    expect(light.distance / 1.5).toBeCloseTo(4.5, 6);
+    // the record starts at the end-of-retail defaults, then the level is written in place (intensity, DAT-style falloff: acgl2 applies the 1.5 range adjust itself)
+    const rec = createSkyLightsRecord();
+    expect([rec.viewer[6], rec.viewer[7]]).toEqual([VIEWER_LIGHT_INTENSITY, VIEWER_LIGHT_FALLOFF]);
+    setViewerLightLevel(rec, viewerLightLevel(9, 0.5));
+    expect(rec.viewer[6]).toBe(4.5);
+    expect(rec.viewer[7]).toBe(4.5);
+    expect(retailLightRange(rec.viewer[7])).toBeCloseTo(4.5 * 1.5, 6);
   });
 });
 
 describe('the 1999 light pool (0x43f7b0 / 0x43ffd0), EraWorldRules.lightPool', () => {
-  function heldLight(root: THREE.Object3D, holderX: number, lightX: number): THREE.PointLight {
-    const holder = new THREE.Object3D();
-    holder.position.set(holderX, 0, 0);
-    const l = new THREE.PointLight(0xffffff, 1, 10, 1);
-    l.position.set(lightX, 0, 0); // the LightInfo offset, relative to its owner
-    l.userData.datLight = true;
-    l.visible = false;
-    holder.add(l);
-    root.add(holder);
-    return l;
-  }
-
   it('the era rules: 1999 its own pool, end of retail and Dark Majesty unchanged', () => {
     expect(R1999.world.lightPool).toBe('ac1999');
     expect(EOR.world.lightPool).toBe('eor');
@@ -194,80 +184,6 @@ describe('the 1999 light pool (0x43f7b0 / 0x43ffd0), EraWorldRules.lightPool', (
     // end of retail's derivation is untouched
     expect(degradeLevelDerived(0)).toMatchObject({ maxStaticLights: 40, maxDynamicLights: 7 });
     expect(degradeLevelDerived(1)).toMatchObject({ maxStaticLights: 60, maxDynamicLights: 10 });
-  });
-
-  it('every era ranks a light by its owner origin (0054d1b0 / 0x43f7b0 measure from the frame they are handed)', () => {
-    // A: owner 10 m away, light offset back to 1 m. B: owner 5 m away, light out at 9 m.
-    const caps = { maxStaticLights: 1, maxDynamicLights: 7 };
-    for (const rules of [EOR, DM, R1999]) {
-      const root = new THREE.Group();
-      const a = heldLight(root, 10, -9);
-      const b = heldLight(root, 5, 4);
-      root.updateMatrixWorld(true);
-      const budget = new DatLightBudget(root);
-      budget.rankFromHolder = lightPoolRanksFromOwner(rules.world.lightPool); // as main.ts does
-      budget.update(new THREE.Vector3(0, 0, 0), 0, caps);
-      expect([a.visible, b.visible]).toEqual([false, true]); // owners 10 m vs 5 m (not lights 1 m vs 9 m)
-    }
-    // the flag off (probes) ranks by the light's own position
-    const root = new THREE.Group();
-    const a = heldLight(root, 10, -9);
-    const b = heldLight(root, 5, 4);
-    root.updateMatrixWorld(true);
-    const byLight = new DatLightBudget(root);
-    byLight.update(new THREE.Vector3(0, 0, 0), 0, caps);
-    expect([a.visible, b.visible]).toEqual([true, false]);
-  });
-
-  it('a light hung straight off the root (no owner) keeps its own position', () => {
-    const root = new THREE.Group();
-    const near = new THREE.PointLight(0xffffff, 1, 10, 1);
-    near.position.set(1, 0, 0);
-    near.userData.datLight = true;
-    root.add(near);
-    const owned = heldLight(root, 3, 0);
-    root.updateMatrixWorld(true);
-    const budget = new DatLightBudget(root);
-    budget.rankFromHolder = true;
-    budget.update(new THREE.Vector3(0, 0, 0), 0, { maxStaticLights: 1, maxDynamicLights: 7 });
-    expect([near.visible, owned.visible]).toEqual([true, false]);
-  });
-
-  it('a full list keeps the nearest, a tie keeps the one already in the list, and the farthest drops', () => {
-    const root = new THREE.Group();
-    const first = heldLight(root, 3, 0);
-    const tie = heldLight(root, -3, 0); // same distance, inserted after: behind `first`
-    const near = heldLight(root, 1, 0);
-    const far = heldLight(root, 7, 0);
-    root.updateMatrixWorld(true);
-    const budget = new DatLightBudget(root);
-    budget.rankFromHolder = true;
-    budget.update(new THREE.Vector3(0, 0, 0), 0, { maxStaticLights: 2, maxDynamicLights: 7 });
-    expect([near.visible, first.visible, tie.visible, far.visible]).toEqual([true, true, false, false]);
-    budget.update(new THREE.Vector3(0, 0, 0), 1, { maxStaticLights: 3, maxDynamicLights: 7 });
-    expect([near.visible, first.visible, tie.visible, far.visible]).toEqual([true, true, true, false]);
-  });
-
-  it('a tracked static object light is ranked where its object is now, not where it was built', () => {
-    const root = new THREE.Group();
-    const obj = new THREE.Object3D();
-    root.add(obj);
-    const l = new THREE.PointLight(0xffffff, 1, 10, 1);
-    l.userData.datLight = true;
-    l.userData.datLightTracked = true; // a static object light (no datLightDynamic)
-    obj.add(l);
-    const other = heldLight(root, 5, 0);
-    root.updateMatrixWorld(true);
-    const budget = new DatLightBudget(root);
-    budget.rankFromHolder = true;
-    budget.track(l);
-    obj.position.set(2, 0, 0);
-    root.updateMatrixWorld(true);
-    budget.update(new THREE.Vector3(0, 0, 0), 0, { maxStaticLights: 1, maxDynamicLights: 7 });
-    expect([l.visible, other.visible]).toEqual([true, false]);
-    obj.position.set(8, 0, 0);
-    root.updateMatrixWorld(true);
-    budget.update(new THREE.Vector3(0, 0, 0), 1, { maxStaticLights: 1, maxDynamicLights: 7 });
-    expect([l.visible, other.visible]).toEqual([false, true]);
+    expect(degradeLevelDerived(-1)).toMatchObject({ maxStaticLights: 20, maxDynamicLights: 5 }); // the DatLightBudget test's third point (deg_mul -1)
   });
 });

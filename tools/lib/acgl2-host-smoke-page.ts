@@ -18,7 +18,7 @@ import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
-import { skyFog } from '../../packages/world-geom/src/records/skyLight.js';
+import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 
 const W = 64;
 const H = 64;
@@ -72,9 +72,8 @@ function build() {
   const ported = quad('terrain', 0xffffff, -1, -1, 1, 1, -10, -10);
   // The player: NDC x 0.25..0.75, y 0.25..0.75 = pixels 40..55 on both axes.
   const player = quad('player', 0xffff00, 0.25, 0.25, 0.75, 0.75, -5, 0);
-  const sun = new THREE.DirectionalLight(0xffffff, 1); sun.position.set(0, 200, 0); scene.add(sun);
-  const ambient = new THREE.AmbientLight(0xffffff, 1); scene.add(ambient);
-  return { renderer, scene, camera, sky, ported, player, sun, ambient };
+  const lights = createSkyLightsRecord(); setSunDir(lights, 0, 200, 0); lights.sunColor.set([1, 1, 1]); lights.sunIntensity = 1; lights.ambientColor.set([1, 1, 1]); lights.ambientIntensity = 1;
+  return { renderer, scene, camera, sky, ported, player, lights };
 }
 
 function readCanvas(gl: WebGL2RenderingContext): Uint8Array {
@@ -138,7 +137,7 @@ try {
     drawOpaque: (t) => stampRect(gl, t, [0, 16, 32, 48], RED),
     drawAlpha: (t) => stampRect(gl, t, [0, 0, 64, 16], GREEN),
   };
-  const builder = new FrameInputBuilder({ camera, sun: w.sun, ambient: w.ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const builder = new FrameInputBuilder({ camera, lights: w.lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const emptyScene = new THREE.Scene();
   const frame = (): void => {
     drawAcgl2FrameThreeOff({

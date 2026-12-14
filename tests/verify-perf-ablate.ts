@@ -27,7 +27,6 @@ import { COMBAT_CHAT_EXEMPT_ARM, COMBAT_MIN_ENGAGED, COMBAT_TAIL_MIN_BASE, COMBA
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
-import { setFillerSkipEnabled } from '../packages/renderer/src/effects/DatLightBudget.ts';
 import { SOFTWARE_RENDERER_RE, formatRenderer, isSoftwareRenderer, readRenderer } from '../tools/lib/perf-renderer.ts';
 
 const fp = async (w: ReturnType<typeof createFakeWorld>): Promise<SceneFingerprint> => (await w.page.evaluate(fingerprintTask())) as SceneFingerprint;

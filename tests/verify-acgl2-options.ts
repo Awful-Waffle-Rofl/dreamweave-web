@@ -20,7 +20,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { acgl2FrameSources } from '../packages/renderer/src/dreamweave/acgl2/optionSources.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
-import { ac1999LightCaps } from '../packages/renderer/src/effects/DatLightBudget.js';
+import { ac1999LightCapsOf as ac1999LightCaps } from '../packages/world-geom/src/degrade.js';
 import { DetailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { TextureSamplerPrefs, SHARP_MIP_LOD_BIAS } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
@@ -58,7 +58,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   const builder = new FrameInputBuilder({
     camera,
     ...acgl2FrameSources({
-      sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
+      degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
       farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
     }),
   });

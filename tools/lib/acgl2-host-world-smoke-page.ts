@@ -25,7 +25,7 @@ import { installAcgl2 } from '../../packages/renderer/src/dreamweave/acgl2/insta
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub } from '../../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
-import { skyFog } from '../../packages/world-geom/src/records/skyLight.js';
+import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
 interface WorldData {
@@ -120,8 +120,7 @@ async function main(): Promise<unknown> {
   skyFog.on = true; skyFog.color[0] = SKY[0]; skyFog.color[1] = SKY[1]; skyFog.color[2] = SKY[2]; skyFog.near = 300; skyFog.far = 1800;
   // The live Enhanced scene has a Colour background (the fog grey): three clears colour AND depth for it even with autoClear off, which erased the sky and acgl2's pass in the first live run.
   scene.background = new THREE.Color().setRGB(SKY[0], SKY[1], SKY[2], THREE.SRGBColorSpace);
-  const sun = new THREE.DirectionalLight(); sun.position.set(35, 82, 45); sun.color.setRGB(1, 0.97, 0.9); sun.intensity = 1; scene.add(sun);
-  const ambient = new THREE.AmbientLight(); ambient.color.setRGB(0.35, 0.35, 0.4); ambient.intensity = 1; scene.add(ambient);
+  const lights = createSkyLightsRecord(); setSunDir(lights, 35, 82, 45); lights.sunColor.set([1, 0.97, 0.9]); lights.sunIntensity = 1; lights.ambientColor.set([0.35, 0.35, 0.4]); lights.ambientIntensity = 1;
   const dir = new THREE.Vector3(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]).normalize();
   const basic = (rgb: Rgb, extra: THREE.MeshBasicMaterialParameters = {}): THREE.MeshBasicMaterial =>
     new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255), fog: false, toneMapped: false, ...extra });
@@ -177,7 +176,7 @@ async function main(): Promise<unknown> {
   const installation = installAcgl2({
     host: host as never, search: '', debugBag: () => bag, hub,
     roots: { skyPivots: () => [skyRoot] },
-    sources: { sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 },
+    sources: { lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 },
     dats: () => ({ cell: src, portal: src, region } as never),
     outdoors: () => true,
     load: () => Promise.resolve((init) => { core = new Acgl2(init); return core as never; }),
@@ -215,7 +214,7 @@ async function main(): Promise<unknown> {
   out.world = { liveParts: a.world!.liveParts, nodes: a.world!.nodeCount, meshes: a.lib!.meshes.length, blocks: data.blocks.length };
 
   // ---- matrices: the host's conversion against the world model's documented convention ----------------------------------------
-  const probe = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 }).build(true);
+  const probe = new FrameInputBuilder({ camera, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 }).build(true);
   const handView = viewMatrix(eye, target), handProj = perspective(Math.PI / 3, W / H, 0.5, 2500);
   let dv = 0, dp = 0;
   for (let i = 0; i < 16; i++) { dv = Math.max(dv, Math.abs(probe.view[i] - handView[i])); dp = Math.max(dp, Math.abs(probe.proj[i] - handProj[i])); }

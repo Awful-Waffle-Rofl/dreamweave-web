@@ -33,7 +33,6 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
   const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
-  const sun = new THREE.DirectionalLight(); scene.add(sun);
   const s = staticGroup(0x02000001, 10, 2, 30), other = staticGroup(0x02000002, 90, 2, 90);
   scene.add(s.g); scene.add(other.g);
   const hiddenAtRender: THREE.Object3D[] = [];
@@ -59,7 +58,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
   const inst = installAcgl2({
     host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     ...(opts.statics === false ? {} : { statics: true }),
     load: () => Promise.resolve((init) => { inits.push(init as unknown as Record<string, unknown>); return a; }),
