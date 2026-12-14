@@ -60,6 +60,8 @@ export interface CensusCapture {
   player: { present: boolean; drawn: boolean } | null;
   camera: CensusCamera | null;
   acgl2Enabled: boolean | null;
+  /** The dungeon cells (low 16 bits, 0x100..0x1ff) the dungeon drawn set holds this frame; absent / empty outside a dungeon. Diagnostic: what a culled object's cell is judged against. */
+  drawnCells?: number[];
   feed: { tracked: number; held: number; drawn: number; faults: number; declined: Record<string, number> } | null;
 }
 
@@ -140,6 +142,9 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
         cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (root && root.userData && typeof root.userData.objCellId === 'number' ? root.userData.objCellId : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
         cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (root && root.userData && typeof root.userData.objCellId === 'number' && root.userData.objCellId !== 0 ? (root.userData.objCellId & 0xffff) : undefined), own: own.has(guid) });
     }
+    const anyCell = (Array.from(all.values()).map((o) => (typeof o.objCellId === 'number' ? o.objCellId : 0)).find((c) => (c & 0xffff) >= 0x100) || 0) >>> 0;
+    out.drawnCells = [];
+    if (anyCell && window.acDebug && typeof window.acDebug.dungeonCellDrawn === 'function') { const lb = (anyCell >>> 16) * 65536; for (let i = 0x100; i < 0x200; i++) { if (window.acDebug.dungeonCellDrawn((lb + i) >>> 0) === true) out.drawnCells.push(i); } }
     const pm = ac.playerModel;
     if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0 }; }
     const cam = sm.camera;
@@ -185,7 +190,7 @@ export function zoneOf(cam: CensusCamera, p: { x: number | null; y: number | nul
 }
 
 export type Status = 'drawn' | 'expected' | 'MISSING';
-export interface ObjectRow { id: string; name: string; wcid: number | null; setupId: number | null; kind: CensusObject['kind']; zone: Zone; status: Status; reason: string; /** The env cell (low 16 bits) the census read, null when the record gave none; the feed's decline name. */ cell: number | null; why: string | null }
+export interface ObjectRow { id: string; name: string; wcid: number | null; setupId: number | null; kind: CensusObject['kind']; zone: Zone; status: Status; reason: string; /** The env cell (low 16 bits) the census read, null when the record gave none; the feed's decline name. */ cell: number | null; why: string | null; /** Diagnostics: the render-axes position, the dungeon drawn set's answer for the object's cell, the host's cell cull flag. */ pos: [number, number, number] | null; cellDrawn: boolean | null; culledByCell: boolean }
 
 export interface CensusOptions { edgeMargin?: number; rangeM?: number; minJudged?: number }
 
@@ -197,15 +202,16 @@ export function judgeObject(o: CensusObject, zone: Zone): { status: Status; reas
   if ((o.physicsState & PHYSICS_NO_DRAW) !== 0) return { status: 'expected', reason: 'NoDraw: the host hides the object (physics state bit 0x20)' };
   if (o.setupId === null || o.setupId === 0) return { status: 'expected', reason: 'no setup model: nothing to draw' };
   if (!o.live) return { status: 'expected', reason: 'not live: the record says lostCell or outOfWorld' };
-  if (zone === 'no-position') return { status: 'expected', reason: 'the record has no position' };
-  if (zone === 'outside' || zone === 'behind' || zone === 'beyond-far') return { status: 'expected', reason: `outside the frustum (${zone}): centre not on screen` };
-  if (zone === 'edge') return { status: 'expected', reason: 'on the frustum edge: its box may straddle the screen side (not judged)' };
-  // In the frustum, live, drawable: a decline is a missing draw unless the cell explains it.
+  // A cell cull is reported as one wherever the object stands against the frustum (C2-ob): the flood culls objects behind the view too, and "outside the frustum" would hide that the host culled them.
+  // A decline of a live, drawable object is a missing draw unless the cell explains it.
   const interior = o.cell !== undefined && o.cell >= INTERIOR_CELL;
   // A cell decline excuses only an INTERIOR object (env cell 0x100 and above): an exterior object (a land cell, or a cell the record does not give) is never behind a cell wall, so a decline there is a missing draw.
   if (interior && (o.why === 'cell-not-held' || o.why === 'cell-unknown')) return { status: 'expected', reason: `culled by cell: the feed declines it (${o.why}) because its interior env cell is not held` };
   if (o.why === 'not-live' && o.cellDrawn === false && interior) return { status: 'expected', reason: 'culled by cell: the dungeon drawn set does not hold its interior env cell' };
   if (o.why === 'not-live' && o.culledByCell === true && o.cellSlotVisible === false && interior) return { status: 'expected', reason: 'culled by cell: the host cell rule culls it and the surface cell record shows the cell undrawn at census time (a far building past its degrade level, or a doorway seen from its closed side)' };
+  if (zone === 'no-position') return { status: 'expected', reason: 'the record has no position' };
+  if (zone === 'outside' || zone === 'behind' || zone === 'beyond-far') return { status: 'expected', reason: `outside the frustum (${zone}): centre not on screen` };
+  if (zone === 'edge') return { status: 'expected', reason: 'on the frustum edge: its box may straddle the screen side (not judged)' };
   const why = o.why !== null && KNOWN_FEED_WHY.has(o.why) ? o.why : (o.hasMesh ? 'no feed verdict' : 'no mesh');
   return { status: 'MISSING', reason: `in the frustum and live, but not drawn: ${why}` };
 }
@@ -267,7 +273,7 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
       else if (holder.own) v = cap.player?.drawn ? heldVerdict(o, { status: 'drawn', reason: 'the own character root is drawn', zone: 'in-frustum' }) : { status: 'MISSING', reason: 'held by the own character, whose root is not drawn', zone: 'in-frustum' };
       else v = h ? heldVerdict(o, h) : { status: 'expected', reason: 'held: holder not judged', zone: 'no-position' };
     } else v = verdicts.get(o.guid)!;
-    rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason, cell: o.cell ?? null, why: o.why });
+    rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason, cell: o.cell ?? null, why: o.why, pos: o.x === null || o.y === null || o.z === null ? null : [Math.round(o.x * 100) / 100, Math.round(o.y * 100) / 100, Math.round(o.z * 100) / 100], cellDrawn: o.cellDrawn ?? null, culledByCell: o.culledByCell === true });
   }
   const counts: Record<Status, number> = { drawn: 0, expected: 0, MISSING: 0 };
   const byZone: Record<string, number> = {};
@@ -290,7 +296,7 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
 
 /** The saved form of a census: placeholders only (the rows already carry them), plus the counts. No account name, no player guid, no URL. */
 export function savedCensus(scenario: string, preset: string, cap: CensusCapture, report: CensusReport): Record<string, unknown> {
-  return { scenario, preset, objectsTotal: cap.objectsTotal, feed: cap.feed, judged: report.judged, cellCulled: report.cellCulled, counts: report.counts, byZone: report.byZone, controls: report.controls, rows: report.rows };
+  return { scenario, preset, objectsTotal: cap.objectsTotal, feed: cap.feed, judged: report.judged, cellCulled: report.cellCulled, counts: report.counts, byZone: report.byZone, controls: report.controls, drawnCells: cap.drawnCells ?? [], rows: report.rows };
 }
 
 export function formatCensus(scenario: string, report: CensusReport): string {
