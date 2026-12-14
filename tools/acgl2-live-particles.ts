@@ -133,15 +133,15 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(`(() => { const c = window.acDebug.sendChat; c('@god'); c('@addspell ${castId}'); })()`);
         await page.waitForTimeout(2500);
         await page.evaluate(`window.__castSpell(${castId}, null)`);
-        let worst = 0, best: Reading | null = null, shot: { url: string | null; lit: number } | null = null;
-        for (const wait of [500, 500, 500]) {
-          await page.waitForTimeout(wait);
+        let worst = 0, maxClaim = 0, maxChecked = 0, best: Reading | null = null, shot: { url: string | null; lit: number } | null = null;
+        for (let k = 0; k < 14; k++) {
+          await page.waitForTimeout(150);
           const r = await page.evaluate(PARTICLES_JS) as Reading;
           worst = Math.max(worst, r.selfMaxDelta ?? 0);
-          if (best === null || (r.selfSet ?? 0) >= (best.selfSet ?? 0)) { best = r; }
-          if (shot === null) shot = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
+          maxChecked = Math.max(maxChecked, r.selfChecked ?? 0);
+          if ((r.selfClaim ?? 0) > maxClaim || best === null) { maxClaim = Math.max(maxClaim, r.selfClaim ?? 0); best = r; shot = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number }; }
         }
-        reading = { ...best!, selfMaxDelta: worst };
+        reading = { ...best!, selfMaxDelta: worst, selfClaim: maxClaim, selfChecked: maxChecked };
         cap = shot!;
         log(`[live-particles] cast ${castId}: self part-emitter claim ${reading.selfClaim}, self part frames written ${reading.selfSet}, compared with a three node ${reading.selfChecked}, worst delta over the cast ${worst}`);
       } else {
