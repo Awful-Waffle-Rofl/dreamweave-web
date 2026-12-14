@@ -3,7 +3,7 @@
  * side-effect import, re-export, dynamic `import()`), in four buckets: packages/, tools/, tests/ and root (everything else:
  * services/, perf-lab/, verification/, top-level files).
  * Only import-statement lines are matched (never behaviour), so a mention in a comment or a string does not count.
- * tests/verify-three-import-ratchet.ts fails when a bucket rises above tools/three-import-baseline.json.
+ * tests/verify-three-import-ratchet.ts fails when a bucket rises above tools/three-import-baseline.json (below is fine; the lander lowers it with --write).
  *
  * Usage: npx tsx tools/three-import-count.ts            print the counts
  *        npx tsx tools/three-import-count.ts --list     also list the importing files
@@ -102,7 +102,7 @@ function main(): number {
   const files = threeImporters(repoRoot);
   const counts = countByBucket(files);
   if (process.argv.includes('--write')) {
-    const body = { comment: 'Files importing three, per bucket. A ratchet: tests/verify-three-import-ratchet.ts fails when a count rises; lower it with `npx tsx tools/three-import-count.ts --write` when files stop importing three.', counts };
+    const body = { comment: 'Files importing three, per bucket. A ratchet: tests/verify-three-import-ratchet.ts fails only when a count rises; the lander lowers it with `npx tsx tools/three-import-count.ts --write`.', counts };
     writeFileSync(BASELINE_FILE, JSON.stringify(body, null, 2) + '\n');
   }
   if (process.argv.includes('--list')) for (const f of files) console.log(f);
