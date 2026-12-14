@@ -5,6 +5,7 @@
  *  - retail's in-view freeze (CPhysicsObj::ShouldDrawParticles @ 0050fe60 + CLandCell::IsInView @ 00532cb0): an OUTDOOR emitter whose parent's land
  *    cell is outside the camera frustum takes the degraded-out path (`isDegradedOut`, the `drawn` flag acgl2's adopter reads); an indoor (non-land-cell) one never does.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { ParticleSystem, type ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
@@ -13,10 +14,9 @@ import { makeEmitterFrameSource } from '../packages/renderer/src/effects/Physics
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import {
   boxOutsideFrustum, landCellInView, particleCullStats, setParticleViewFreezeOverride,
-  updateViewFrustum, LAND_CELL_M, IN_VIEW_SLACK_M, CELL_BELOW_M, CELL_ABOVE_M, MAX_BLOCK_Z_RANGE_M,
+  LAND_CELL_M, IN_VIEW_SLACK_M, CELL_BELOW_M, CELL_ABOVE_M, MAX_BLOCK_Z_RANGE_M,
   BlockZRanges, PENDING_RETRY_FRAMES, BLOCK_M,
 } from '../packages/renderer/src/dreamweave/perf/particleCull.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 
 function emitterInfo(over: Partial<ParticleEmitterInfo> = {}): ParticleEmitterInfo {
@@ -39,7 +39,18 @@ function camera(): THREE.PerspectiveCamera {
   c.updateMatrixWorld(true);
   return c;
 }
-function frustumOf(c: THREE.Camera): THREE.Frustum { return updateViewFrustum(new THREE.Frustum(), c as THREE.PerspectiveCamera); }
+/** The view frustum the world camera record builds from this camera's pose and lens (the six planes the owner hands the emitters each frame). */
+function frustumOf(c: THREE.Camera): Float64Array {
+  const p = c as THREE.PerspectiveCamera;
+  return new Float64Array(recordOfCamera(p).frustum);
+}
+/** Three's own frustum of an UNMIRRORED camera, as the same six planes: the reference the mirrored record must agree with on every box. */
+function threeFrustumOf(c: THREE.PerspectiveCamera): Float64Array {
+  const f = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(c.projectionMatrix, new THREE.Matrix4().copy(c.matrixWorld).invert()));
+  const out = new Float64Array(24);
+  f.planes.forEach((pl, i) => { out[i * 4] = pl.normal.x; out[i * 4 + 1] = pl.normal.y; out[i * 4 + 2] = pl.normal.z; out[i * 4 + 3] = pl.constant; });
+  return out;
+}
 
 /** One outdoor (land-cell tagged) or indoor emitter at a three.js world position, with a view whose frustum is the camera's. */
 function rig(at: THREE.Vector3, opts: { outdoor?: boolean; info?: Partial<ParticleEmitterInfo>; frustum?: boolean; hook?: { x: number; y: number; z: number }; blockZ?: ParticleView['blockZRange'] } = {}) {
@@ -149,12 +160,10 @@ describe('boxOutsideFrustum / landCellInView', () => {
     expect(landCellInView(frustumOf(pit), 12, -420, 12, range)).toBe(true);
     expect(landCellInView(frustumOf(pit), 12, 3, 12, range)).toBe(false);
   });
-  it('a mirrored world camera (CORE.18 mirrorCameraX) gives the same answers as the plain one for boxes and cells in all directions', () => {
+  it('the mirrored world camera record gives the same answers as three\'s plain camera for boxes and cells in all directions', () => {
     const plain = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
     plain.position.set(10, 5, 20); plain.lookAt(-30, 5, -60); plain.updateMatrixWorld(true);
-    const mirrored = mirrorCameraX(new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000));
-    mirrored.position.copy(plain.position); mirrored.quaternion.copy(plain.quaternion); mirrored.updateMatrixWorld(true);
-    const a = frustumOf(plain), b = frustumOf(mirrored);
+    const a = threeFrustumOf(plain), b = frustumOf(plain);
     let inView = 0, outView = 0;
     for (let x = -300; x <= 300; x += 48) for (let z = -300; z <= 300; z += 48) for (const y of [-80, 0, 80]) {
       const want = landCellInView(a, x, y, z);

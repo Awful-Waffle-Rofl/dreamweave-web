@@ -12,6 +12,7 @@
  *
  * The last block walks the real dungeon 0x5950 through the real cell flood (dats; skipped without them).
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as v8 from 'node:v8';
@@ -796,7 +797,7 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
         cam.lookAt(ax + Math.cos(yaw) * 20, az, ay + Math.sin(yaw) * 20);
         cam.updateMatrixWorld();
         const flood = new UnreachedFlood({ cameraCell: () => id, visibleCells: (c) => ecr.loadEnvCell(c)?.visibleCells ?? null, cellData: (c) => ecr.getCellCollisionData(c), enabled: () => true });
-        const camA = camArrays.write(cam);
+        const camA = camArrays.write(recordOfCamera(cam));
         w.floodCells = flood.reachedCells(camA);
         for (const g of w.groups.values()) g.visible = true;
         rule.beginFrame();

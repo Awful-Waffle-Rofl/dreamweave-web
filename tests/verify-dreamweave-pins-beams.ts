@@ -21,7 +21,7 @@ function setup() {
     drawn.push(text);
     return { width: 100, height: 50 };
   });
-  const camera: CameraLike & { far: number; position: { x: number; y: number; z: number } } = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+  const camera: CameraLike & { far: number; pos: number[] } = { far: 4000, pos: [0, 0, 0] };
   /** The items the overlay writes for the current state. */
   const items = () => { record.begin(); overlay.emit(); return record.items.slice(0, record.itemCount); };
   return { record, overlay, camera, drawn, items };
@@ -165,7 +165,7 @@ describe('PinBeamOverlay', () => {
     const { overlay, camera } = setup();
     const a = pin();
     const v = near(a, 3000);
-    camera.position.x = v.x; camera.position.y = v.y; camera.position.z = v.z;
+    camera.pos[0] = v.x; camera.pos[1] = v.y; camera.pos[2] = v.z;
     overlay.update([a], v, false, camera);
     const beam = overlay.slotOf(1)!;
     expect(beam.beamOn).toBe(true);
@@ -180,7 +180,7 @@ describe('PinBeamOverlay', () => {
     expect(beam.radius).toBeGreaterThan(0.5);
     // A near beam keeps its true width.
     const n = near(a, 20);
-    camera.position.x = n.x; camera.position.y = n.y; camera.position.z = n.z;
+    camera.pos[0] = n.x; camera.pos[1] = n.y; camera.pos[2] = n.z;
     overlay.update([a], n, false, camera);
     expect(beam.radius).toBe(0.5);
   });
@@ -190,12 +190,12 @@ describe('PinBeamOverlay', () => {
     const { overlay, camera, items } = setup();
     const a = pin();
     const farViewer = near(a, 3000);
-    camera.position.x = farViewer.x; camera.position.y = farViewer.y; camera.position.z = farViewer.z;
+    camera.pos[0] = farViewer.x; camera.pos[1] = farViewer.y; camera.pos[2] = farViewer.z;
     overlay.update([a], farViewer, false, camera);
     expect(items()[0].far).toBe(true);
     // Back in range: the beam stands at its true position with ordinary depth.
     const n = near(a, 20);
-    camera.position.x = n.x; camera.position.y = n.y; camera.position.z = n.z;
+    camera.pos[0] = n.x; camera.pos[1] = n.y; camera.pos[2] = n.z;
     overlay.update([a], n, false, camera);
     expect(items().find((i) => i.sy === 1 && i.blend === BLEND_ADDITIVE && i.sx === 0.5)!.far).toBe(false);
     // Out again.
@@ -209,7 +209,7 @@ describe('PinBeamOverlay', () => {
     const a = pin({ slot: 1 });
     const b = pin({ slot: 2, x: a.x + 4000 });
     const v = near(a, 10);
-    camera.position.x = v.x; camera.position.y = v.y; camera.position.z = v.z;
+    camera.pos[0] = v.x; camera.pos[1] = v.y; camera.pos[2] = v.z;
     overlay.update([a, b], v, false, camera);
     expect(overlay.slotOf(2)!.beamOn).toBe(true);
     expect(overlay.slotOf(1)!.far).toBe(false);
@@ -245,7 +245,7 @@ describe('PinBeamOverlay', () => {
       calls++;
       return fail ? null : { width: 100, height: 50 };
     });
-    const camera: CameraLike = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+    const camera: CameraLike = { far: 4000, pos: [0, 0, 0] };
     const a = pin();
     overlay.update([a], near(a, 41), false, camera);
     const s = overlay.slotOf(1)!;

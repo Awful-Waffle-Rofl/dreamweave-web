@@ -8,6 +8,7 @@
  *   - the flood runs for this consumer with the objects switch off (the shared `enabled` input).
  * The two consumers further down (the server objects' cull, ServerObjectManager.applyFloodCull, and UnreachedEmitters) read the same drawn-cell answer; their cameras are converted to the arrays by the shared CellCameraArrays.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
@@ -23,9 +24,9 @@ import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell } from
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { OVERLAP_EPSILON, boxesOverlap, cellStaticSpill, worldBoxOfPart, type Box, type SpillSources } from '../packages/renderer/src/world/cellStaticSpill.js';
 
-/** The camera arrays of a three camera (the same conversion the page uses); the one instance is overwritten by each call, so use the result at once. */
+/** The camera arrays of a three camera, through its camera record (the conversion the page uses); the one instance is overwritten by each call, so use the result at once. */
 const camArrays = new CellCameraArrays();
-const arr = (c: THREE.Camera): CellCamera => camArrays.write(c);
+const arr = (c: THREE.Camera): CellCamera => camArrays.write(recordOfCamera(c as THREE.PerspectiveCamera));
 
 /** The landblock prefix is 0 here: cellPortalGraph offsets portal positions by the cell id's landblock bytes, and the fixture's positions are plain. */
 const LB = 0;

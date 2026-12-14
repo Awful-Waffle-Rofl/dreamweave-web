@@ -11,6 +11,7 @@
  * `DrawEnvCell` @ 0059f170, `D3DPolyRender::RenderMeshSubset` @ 0059ca10, `ACRender::SetDetailSurfaceInternal` @ 006b6280, `Render::UpdateFromPreferences`
  * @ 0054d850 (landscape detail forced off).
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
@@ -315,9 +316,7 @@ describe('acgl2 detail textures: the option and the part marks through the real 
 describe('acgl2 detail textures: the host builder carries the option', () => {
   function builder(on: (() => boolean) | undefined): FrameInputBuilder {
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    mirrorCameraX(camera);
-    return new FrameInputBuilder({ camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, detailTexturing: on });
+    return new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, detailTexturing: on });
   }
   it('FrameInput.detailTexturing is the option, re-read on every build; a source without it reads false', () => {
     let opt = true;
