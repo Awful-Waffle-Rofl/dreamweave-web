@@ -2328,7 +2328,6 @@ export class ServerObjectManager {
           }
         } else if (obj.record !== undefined) {
           dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
-          this.markMeshless(obj.record);
           // (the copies' emitters are stopped by the born/epoch sweep in PhysicsScriptPlayer.update: the stop cannot run before this drop, the orphan loop below comes after)
           this.markMeshless(obj.record);
         }
