@@ -30,6 +30,7 @@ import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { PhysicsScript, SetupModel, CharacterGenerator, type DatDatabase } from '../packages/dat-parser/src/index.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const SELF = 0x50000001;
 const OTHER = 0x50000002;
@@ -80,7 +81,7 @@ function rig(load: Loaders) {
   const deps: SetupDefaultsDeps = {
     setupDefaultScript: (id) => load.setup(id)?.defaultScript,
     loadScript: (id) => load.script(id),
-    play: (script, anchor) => player.play(script, anchor),
+    play: (script, anchor) => player.play(script, scriptAnchor(anchor)),
   };
   som.onObjectCreated = (obj) => { if (obj.mesh) initSetupDefaults(obj.mesh, obj.setupId, deps); };
   /** Emitters created by building `build`'s object. */

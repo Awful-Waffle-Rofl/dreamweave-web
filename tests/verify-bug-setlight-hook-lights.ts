@@ -26,6 +26,7 @@ import { PhysicsScript, PhysicsScriptTable } from '../packages/dat-parser/src/fi
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 afterEach(() => setObjectLightSink(null));
 
@@ -66,8 +67,8 @@ function rig(physicsState: number) {
     loadEmitterInfo: () => null,
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     // main.ts's wiring: the hook's anchor → its server object → set_lights.
-    setLights: (anchor, on) => { const o = som.objectForMesh(anchor); if (o) som.setLights(o.guid, on); },
-    setNoDraw: (anchor, on) => { const o = som.objectForMesh(anchor); return o ? som.setNoDraw(o.guid, on) : false; },
+    setLights: (anchor, on) => { const o = som.objectForRecord(anchor); if (o) som.setLights(o.guid, on); },
+    setNoDraw: (anchor, on) => { const o = som.objectForRecord(anchor); return o ? som.setNoDraw(o.guid, on) : false; },
   });
   return { scene, budget, som, obj, player, mat };
 }
@@ -82,7 +83,7 @@ describe('SetLight hook → CPhysicsObj::set_lights on the server object', () =>
     budget.update(new THREE.Vector3(), 0);
     const [pl] = objectLightsOf(obj.mesh!);
     expect(pl.visible).toBe(true);
-    player.play(hookScript(0), obj.mesh!);
+    player.play(hookScript(0), scriptAnchor(obj.mesh!));
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(0);
     expect(obj.physicsState & PhysicsState.Missile).toBe(PhysicsState.Missile);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
@@ -93,7 +94,7 @@ describe('SetLight hook → CPhysicsObj::set_lights on the server object', () =>
   it('lights on: LightingOn set and the lights built (InitLights)', () => {
     const { budget, obj, player } = rig(0);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
-    player.play(hookScript(1), obj.mesh!);
+    player.play(hookScript(1), scriptAnchor(obj.mesh!));
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(PhysicsState.LightingOn);
     const [pl] = objectLightsOf(obj.mesh!);
     budget.update(new THREE.Vector3(), 0);
@@ -102,14 +103,14 @@ describe('SetLight hook → CPhysicsObj::set_lights on the server object', () =>
 
   it('a later server SetState still decides (the hook is a local state change)', () => {
     const { som, obj, player } = rig(PhysicsState.LightingOn);
-    player.play(hookScript(0), obj.mesh!);
+    player.play(hookScript(0), scriptAnchor(obj.mesh!));
     som.setPhysicsState(obj.guid, PhysicsState.LightingOn);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(1);
   });
 
   it('an anchor that is not a server object is left alone', () => {
     const { som } = rig(PhysicsState.LightingOn);
-    expect(som.objectForMesh(new THREE.Group())).toBeUndefined();
+    expect(som.objectForRecord(scriptAnchor(new THREE.Group()))).toBeUndefined();
     expect(som.setLights(0x12345678, false)).toBe(false);
   });
 });
@@ -137,7 +138,7 @@ describe.skipIf(!fs.existsSync(PORTAL_DAT))('DAT: ProjectileCollision → 0x3300
     const script = PhysicsScript.read(new DatReader(portal.getFileData(0x33000109)!));
     const { obj, player } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(1);
-    player.play(script, obj.mesh!);
+    player.play(script, scriptAnchor(obj.mesh!));
     expect(obj.mesh!.visible).toBe(false);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
   });
@@ -153,7 +154,7 @@ const noDrawScript = (on: number) => ({
 describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
   it('sets the NoDraw state bit, so the next per-frame visibility pass keeps the object hidden', () => {
     const { som, obj, player } = rig(PhysicsState.Missile);
-    player.play(noDrawScript(1), obj.mesh!);
+    player.play(noDrawScript(1), scriptAnchor(obj.mesh!));
     expect(obj.physicsState & PhysicsState.NoDraw).toBe(PhysicsState.NoDraw);
     expect(obj.mesh!.visible).toBe(false);
     som.updateInteriorVisibility(() => true); // main.ts runs this every frame (the rig's env cell 0x0108 is drawn, so only the state decides)
@@ -164,7 +165,7 @@ describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
     const { som, obj, player } = rig(PhysicsState.NoDraw);
     som.updateInteriorVisibility(() => true);
     expect(obj.mesh!.visible).toBe(false);
-    player.play(noDrawScript(0), obj.mesh!);
+    player.play(noDrawScript(0), scriptAnchor(obj.mesh!));
     expect(obj.physicsState & PhysicsState.NoDraw).toBe(0);
     som.updateInteriorVisibility(() => true);
     expect(obj.mesh!.visible).toBe(true);
@@ -173,7 +174,7 @@ describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
   it('an anchor that is not a server object is hidden directly', () => {
     const { player } = rig(0);
     const g = new THREE.Group();
-    player.play(noDrawScript(1), g);
+    player.play(noDrawScript(1), scriptAnchor(g));
     expect(g.visible).toBe(false);
   });
 });

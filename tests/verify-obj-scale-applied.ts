@@ -46,6 +46,8 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { parseCreateObject } from '@ac/network';
 import type { CreateObjectData } from '@ac/network';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
 
 
 /* ================================================================ */
@@ -277,11 +279,13 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
 
   // A ScaleHook ramp (PhysicsScriptPlayer 'scale') writes the root; the host maps it to the record (main.ts `setScale` -> recordScriptScale), the one acgl2 draws and setObjectScale compares with.
   async function scaleRampPlayer(som: Awaited<ReturnType<typeof makeSOM>>, selfRoot: THREE.Object3D | null) {
+    // The local player's model is linked to the store's self record (initLocalPlayerObject), which is what scriptAnchor(model) then answers.
+    if (selfRoot) linkPartRecord(selfRoot, som.records.self);
     const { PhysicsScriptPlayer } = await import('../packages/renderer/src/effects/PhysicsScriptPlayer.js');
     const { AnimationHookType } = await import('@ac/dat-parser');
     const player = new PhysicsScriptPlayer({
       spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-      setScale: (anchor, value) => som.recordScriptScale(anchor, value, selfRoot),
+      setScale: (anchor, value) => som.recordScriptScale(anchor, value),
     });
     const script = { id: 0x33000070, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 3, time: 1 } }] } as never;
     return { player, script };
@@ -291,7 +295,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     const som = await makeSOM();
     const obj = som.createObject(create(0x80008105))!;
     const { player, script } = await scaleRampPlayer(som, null);
-    player.play(script, obj.mesh!);
+    player.play(script, scriptAnchor(obj.mesh!));
     player.update(0.5);
     expect(obj.mesh!.scale.x).toBeCloseTo(2, 1);
     expect(obj.record!.objScale).toBeCloseTo(obj.mesh!.scale.x, 12);
@@ -309,11 +313,11 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     const som = await makeSOM();
     const model = new THREE.Group();
     const { player, script } = await scaleRampPlayer(som, model);
-    player.play(script, model);
+    player.play(script, scriptAnchor(model));
     player.update(1);
     expect(som.records.self.objScale).toBeCloseTo(3, 4);
     const stray = new THREE.Group();
-    player.play(script, stray);
+    player.play(script, scriptAnchor(stray));
     player.update(1);
     expect(som.records.self.objScale).toBeCloseTo(3, 4);
     expect(som.records.size).toBe(0);

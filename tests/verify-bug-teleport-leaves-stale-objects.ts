@@ -36,6 +36,7 @@ import { playCreationDefaultScript } from '../packages/renderer/src/effects/Play
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/index.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 afterEach(() => setObjectLightSink(null));
 
@@ -135,14 +136,14 @@ function rig() {
     soundPlayer: { playPositionalSound: vi.fn(async (id: number) => { sounds.push(id); }) } as never,
     loadEmitterInfo: (id: number) => ({ id, hwGfxObjId: 0x01000001, lifespan: 1, lifespanRand: 0, totalSeconds: 0, totalParticles: 0 } as never),
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-    setLights: (anchor, on) => { const o = som.objectForMesh(anchor); if (o) som.setLights(o.guid, on); },
+    setLights: (anchor, on) => { const o = som.objectForRecord(anchor); if (o) som.setLights(o.guid, on); },
   });
   som.onObjectCreated = (obj) => {
-    playCreationDefaultScript(obj.mesh!, 0x3300067A, () => humScript(), (script, anchor) => player.play(script, anchor));
+    playCreationDefaultScript(obj.mesh!, 0x3300067A, () => humScript(), (script, anchor) => player.play(script, scriptAnchor(anchor)));
   };
-  som.onObjectLeftWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(obj.mesh, true); };
-  som.onObjectReenteredWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(obj.mesh, false); };
-  som.onObjectDeleted = (obj) => { if (obj.mesh) player.stopForAnchor(obj.mesh); };
+  som.onObjectLeftWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(scriptAnchor(obj.mesh), true); };
+  som.onObjectReenteredWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(scriptAnchor(obj.mesh), false); };
+  som.onObjectDeleted = (obj) => { if (obj.mesh) player.stopForAnchor(scriptAnchor(obj.mesh)); };
   return { scene, budget, som, player, systems, sounds };
 }
 
@@ -172,7 +173,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     // Frozen: 10 s pass, the 2.7 s hum never fires.
     player.update(10);
     expect(sounds.length).toBe(1);
-    expect(player.isAnchorSuspended(mesh)).toBe(true);
+    expect(player.isAnchorSuspended(scriptAnchor(mesh))).toBe(true);
 
     // 24.9 s after leaving it is still known…
     som.updateObjectMaint(loaded, 101 + 24.9);

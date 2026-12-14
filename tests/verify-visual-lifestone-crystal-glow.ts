@@ -21,6 +21,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { EnvCellRenderer, cellSurfaceBatches } from '../packages/renderer/src/world/EnvCellRenderer.js';
 import { AnimationHookType } from '@ac/dat-parser/file-types/AnimationHook.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function factoryFor(surface: Surface): MaterialFactory {
   const tex = { image: { width: 1, height: 1 }, needsUpdate: true } as unknown as THREE.DataTexture;
@@ -101,7 +102,7 @@ describe('VISUAL.lifestone-crystal-glow — surface luminosity is the lit materi
     const crystal = factoryFor(CRYSTAL()).getMaterial(0x080011de) as THREE.MeshLambertMaterial;
     const anchor = new THREE.Group();
     anchor.add(new THREE.Mesh(new THREE.BufferGeometry(), plain), new THREE.Mesh(new THREE.BufferGeometry(), crystal));
-    player.executeHook({ hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 0.6, time: 0 } as never, anchor);
+    player.executeHook({ hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 0.6, time: 0 } as never, scriptAnchor(anchor));
     const [a, b] = anchor.children.map((c) => (c as THREE.Mesh).material as THREE.MeshLambertMaterial);
     expect(a.emissive.r).toBeCloseTo(0.6, 6);
     expect(b.emissive.r).toBe(0.75);

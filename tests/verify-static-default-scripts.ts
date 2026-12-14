@@ -25,6 +25,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function makeDriver() {
   const play = vi.fn();
@@ -405,7 +406,7 @@ describe('PhysicsScriptPlayer — emitter offsets live in the object frame', () 
     // AC 90° yaw about z (w = z = √½) → three (-x, -z, -y, w).
     anchor.quaternion.set(0, -Math.SQRT1_2, 0, Math.SQRT1_2);
     anchor.updateMatrixWorld(true);
-    player.play(makeScript(0x3300000b, [flame(0, 0, -0.11, 0.4)]), anchor);
+    player.play(makeScript(0x3300000b, [flame(0, 0, -0.11, 0.4)]), scriptAnchor(anchor));
     expect(systems).toHaveLength(1);
     const p = systems[0].pos;
     // AC offset (0, -0.11) yawed 90° CCW → (+0.11, 0); three x = AC x, three z = AC y.
@@ -418,7 +419,7 @@ describe('PhysicsScriptPlayer — emitter offsets live in the object frame', () 
     const { player, systems } = makePlayer();
     const anchor = new THREE.Object3D();
     anchor.position.set(1, 2, 3);
-    player.play(makeScript(1, [flame(0, 0.5, -0.25, 0.4)]), anchor);
+    player.play(makeScript(1, [flame(0, 0.5, -0.25, 0.4)]), scriptAnchor(anchor));
     expect(systems[0].pos.x).toBeCloseTo(1.5, 5);
     expect(systems[0].pos.y).toBeCloseTo(2.4, 5);
     expect(systems[0].pos.z).toBeCloseTo(2.75, 5);
@@ -429,14 +430,14 @@ describe('PhysicsScriptPlayer — hidden anchors draw no particles', () => {
   it('toggles the endless emitters and hides ones born while hidden', () => {
     const { player, systems } = makePlayer();
     const anchor = new THREE.Object3D();
-    player.play(makeScript(0x3300000b, [flame(0, 0, 0, 0.4), flame(1, 0, 0, 0.45)]), anchor);
+    player.play(makeScript(0x3300000b, [flame(0, 0, 0, 0.4), flame(1, 0, 0, 0.45)]), scriptAnchor(anchor));
     expect(systems).toHaveLength(1);
-    player.setAnchorParticlesVisible(anchor, false);
+    player.setAnchorParticlesVisible(scriptAnchor(anchor), false);
     expect(systems[0].object3D.visible).toBe(false);
     player.update(1.1); // the glow emitter (t=1) is born while hidden
     expect(systems).toHaveLength(2);
     expect(systems[1].object3D.visible).toBe(false);
-    player.setAnchorParticlesVisible(anchor, true);
+    player.setAnchorParticlesVisible(scriptAnchor(anchor), true);
     expect(systems.every(s => s.object3D.visible)).toBe(true);
   });
 
@@ -444,8 +445,8 @@ describe('PhysicsScriptPlayer — hidden anchors draw no particles', () => {
     const { player } = makePlayer();
     const a = new THREE.Object3D();
     const b = new THREE.Object3D();
-    player.play(makeScript(1, [flame(0, 0, 0, 0), flame(5, 0, 0, 0)]), a);
-    player.play(makeScript(2, [flame(0, 0, 0, 0), flame(5, 0, 0, 0)]), b);
+    player.play(makeScript(1, [flame(0, 0, 0, 0), flame(5, 0, 0, 0)]), scriptAnchor(a));
+    player.play(makeScript(2, [flame(0, 0, 0, 0), flame(5, 0, 0, 0)]), scriptAnchor(b));
     expect(player.activeCount).toBe(2);
     expect(player.countActive(x => x !== a)).toBe(1);
   });

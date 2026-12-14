@@ -12,6 +12,8 @@ import * as THREE from 'three';
 import { ServerObjectManager, TRANSLUCENCY_KEY } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 function baseData(overrides: Record<string, unknown> = {}) {
   return {
@@ -121,19 +123,19 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
         { startTime: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x33000001, pause: 1 } },
         { startTime: 2, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
       ],
-    } as never, oldMesh);
+    } as never, scriptAnchor(oldMesh));
 
-    player.transferAnchor(oldMesh, newMesh);
+    transferAnchorNodes(player, oldMesh, newMesh);
 
     expect(newMesh.userData.setupId).toBe(0x02000abc);
-    expect(player.queuedScripts(newMesh)).toHaveLength(1);
-    expect(player.queuedScripts(oldMesh)).toHaveLength(0);
-    expect(player.emittersFor(newMesh).get(3)).toBe(system);
+    expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(1);
+    expect(player.queuedScripts(scriptAnchor(oldMesh))).toHaveLength(0);
+    expect(player.emittersFor(scriptAnchor(newMesh)).get(3)).toBe(system);
     expect(player.gfxVelocityOf(newPart)).toMatchObject({ u: 1 });
     player.update(1.0);
     // The CallPES fired at 1 s and queued its script behind the running one
     // (ScriptManager FIFO); the spin carried over.
-    expect(player.queuedScripts(newMesh)).toHaveLength(2);
+    expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(2);
     expect(sounds).toHaveLength(0);
     expect(Math.abs(newMesh.quaternion.y)).toBeGreaterThan(0.1);
     expect(oldMesh.quaternion.y).toBe(0);
@@ -142,7 +144,7 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
     expect(sounds).toHaveLength(2);
     expect(sounds.every((p) => p.x === 50)).toBe(true);
     // The object despawning later stops the transferred emitter.
-    player.stopForAnchor(newMesh);
+    player.stopForAnchor(scriptAnchor(newMesh));
     expect(removed).toContain(system);
   });
 });

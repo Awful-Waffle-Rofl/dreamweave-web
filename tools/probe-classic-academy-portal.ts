@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { createRunProfile } from './lib/temp-profile.js';
 import { shot, waitFor, chatLine, AT_CHAR_SELECT_JS, IN_CHARGEN_JS, IN_WORLD_JS, SWIFTSHADER_ARGS } from './lib/game-session.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 const out = process.argv[2]; const base = process.env.BASE ?? 'http://localhost:3021/'; const bridge = process.env.BRIDGE ?? 'ws://localhost:9192';
 // PROFILE=<dir> reuses (and keeps) a warm profile; otherwise a fresh one, deleted at exit / signal / crash.
 const profile = createRunProfile('acjs-infil-', { persistDir: process.env.PROFILE, tool: 'probe-classic-academy-portal', clean: true }); // cold profile unless PROFILE is given (the components check needs a cold one)
@@ -58,7 +59,7 @@ for (const [n, off] of [['a', 0], ['b', 0.5], ['c', -0.5]] as const) {
 console.log(JSON.stringify(await ev(`(() => { const p = window.__ac.playerModel.position; return [p.x, p.y, p.z]; })()`)));
 const pst = await ev(`(() => { const ac = window.__ac; const psp = ac.physicsScriptPlayer; const som = ac.serverObjectManager; let o; som.getAllObjects().forEach(x => { if (/Training Academy Portal/.test(x.name)) o = x; });
   if (!o) return 'no portal'; const sys = psp.objectSystems.get(o.mesh); const st = psp.states.get(o.mesh);
-  return { systems: sys ? [...sys].map(s => ({ done: s.isDone, disp: s.isDisposed, n: s.sim && s.sim.particles.length, id: s.sim && s.sim.info.id.toString(16) })) : null, suspended: psp.isAnchorSuspended(o.mesh), hidden: psp.hiddenAnchors && psp.hiddenAnchors.has(o.mesh), queued: st ? st.scripts.map(x => x.script.id && x.script.id.toString(16)) : null, clock: st && st.clock, parent: !!o.mesh.parent }; })()`);
+  return { systems: sys ? [...sys].map(s => ({ done: s.isDone, disp: s.isDisposed, n: s.sim && s.sim.particles.length, id: s.sim && s.sim.info.id.toString(16) })) : null, suspended: psp.isAnchorSuspended(scriptAnchor(o.mesh)), hidden: psp.hiddenAnchors && psp.hiddenAnchors.has(o.mesh), queued: st ? st.scripts.map(x => x.script.id && x.script.id.toString(16)) : null, clock: st && st.clock, parent: !!o.mesh.parent }; })()`);
 console.log('PORTALSTATE', JSON.stringify(pst));
 const door = await ev(`(() => { const som = window.__ac.serverObjectManager; const r = []; som.getAllObjects().forEach((o, g) => { if (!/Door/.test(o.name)) return; const m = o.mesh; let vis = true; let p = m; while (p) { if (!p.visible) vis = false; p = p.parent; }
   r.push({ g: g.toString(16), name: o.name, wcid: o.weenieClassId, setup: o.setupId.toString(16), ps: (o.physicsState||0).toString(16), mvis: m && m.visible, vis, pos: m && [m.position.x.toFixed(1), m.position.y.toFixed(1), m.position.z.toFixed(1)], cell: (o.cellId||0).toString(16), objCell: (o.objCellId||0).toString(16), ud: m && JSON.stringify(m.userData).slice(0,300), motion: o.motionState && JSON.stringify(o.motionState).slice(0,200) }); }); return r; })()`);

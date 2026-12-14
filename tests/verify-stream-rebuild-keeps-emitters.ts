@@ -22,6 +22,8 @@ import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/rendere
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 /** 0x320002CD's shape: endless (no total time / count), 1 particle per 1/6 s, 2 s lifespan. */
 const PORTAL_SWIRL = {
@@ -95,13 +97,13 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     som.onMeshReplaced = (obj, oldMesh) => {
-      if (obj.mesh) player.transferAnchor(oldMesh, obj.mesh);
-      else player.stopForAnchor(oldMesh);
+      if (obj.mesh) transferAnchorNodes(player, oldMesh, obj.mesh);
+      else player.stopForAnchor(scriptAnchor(oldMesh));
     };
 
     const obj = som.createObject(portalData())!;
     expect(obj.mesh!.parent).toBe(scene);
-    player.play(CREATION_SCRIPT as never, obj.mesh!);
+    player.play(CREATION_SCRIPT as never, scriptAnchor(obj.mesh!));
     expect(systems).toHaveLength(1);
     const swirl = systems[0];
     swirl.update(0.5);
@@ -154,7 +156,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, 0x80000044);
     scene.updateMatrixWorld(true);
     expect(holder.record!.held).toHaveLength(1); // the copy has a record: this is what an emitter must not mistake for an object's
-    player.play(CREATION_SCRIPT as never, copy);
+    player.play(CREATION_SCRIPT as never, scriptAnchor(copy));
     expect(systems).toHaveLength(1);
     const sys = systems[0];
     sys.update(0.5);
@@ -192,7 +194,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     const obj = som.createObject(portalData())!;
-    player.play(CREATION_SCRIPT as never, obj.mesh!);
+    player.play(CREATION_SCRIPT as never, scriptAnchor(obj.mesh!));
     const swirl = systems[0];
     swirl.update(0.5);
     expect(swirl.isStopped).toBe(false);
