@@ -369,7 +369,8 @@ export class ServerObjects {
     o.lastN = nc;
     const ok = this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc);
     o.posed = ok; o.lightsAt = ok;
-    if (ok) for (let k = 0; k < o.held.length; k++) this.poseItem(o.held[k]);
+    // `lightsAt` is written by the callers, not in `poseItem`: a bigger poseItem is no longer inlined and its double argument (the item's scale) boxes, 16 B per held item per frame (tests/verify-acgl2-server-objects.ts, the allocation probe).
+    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; this.poseItem(it); it.lightsAt = it.posed; }
     return ok;
   }
 
@@ -377,7 +378,7 @@ export class ServerObjects {
   private poseItem(it: ServerObj): void {
     const holder = it.holder!, hold = it.hold!;
     const part = holder.resolved[hold.partId];
-    if (part === undefined) { this.dyn.hideObject(it.h); it.posed = false; it.lightsAt = false; return; }
+    if (part === undefined) { this.dyn.hideObject(it.h); it.posed = false; return; }
     const f = holder.lastFrames ? holder.lastFrames[hold.partId] : null;
     const frame = f ? f : part.frame;
     acFrameMatrixInto(this.partLocal, frame.origin, frame.orientation, part.scale);
@@ -386,7 +387,6 @@ export class ServerObjects {
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
     heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
     it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
-    it.lightsAt = it.posed;
   }
 
   // ================================================================================================================ attachments
@@ -400,7 +400,8 @@ export class ServerObjects {
     item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
     holder.held.push(item);
     this.nAttached++;
-    if (holder.posed) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; item.lightsAt = false; }
+    if (holder.posed) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; }
+    item.lightsAt = item.posed;
     return true;
   }
 

@@ -239,6 +239,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
     roots.forEach((root, ri) => {
       let i = 0;
       root.traverse((o) => {
+        if ((o as { isLight?: boolean }).isLight) return; // C1b-3f-4: the golden was re-recorded from the base code without the three Setup light nodes (deleted)
         const lvl = (o.userData.acDegrade as { level?: number } | undefined)?.level;
         const q = o.quaternion;
         const isPart = /^part_\d+$/.test(o.name);

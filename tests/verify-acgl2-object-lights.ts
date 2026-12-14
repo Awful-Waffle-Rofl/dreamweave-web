@@ -345,11 +345,13 @@ describe('a held lamp (the torch in a hand)', () => {
     const d = collect().d;
     expect([d.data[0], d.data[1], d.data[2]].map((v) => +v.toFixed(9))).toEqual([22.1, 5, 7]);
   });
-  it('holder hide takes the light out, the next pose brings it back; detach takes it out for good; removing the holder removes the item and its light', () => {
+  it('holder hide keeps the light (the holder\'s cells), leaving the world takes it out and the next pose brings it back; detach takes it out for good; removing the holder removes the item and its light', () => {
     const { so, collect, holder, item } = held(1, 1);
     so.attach(holder, item, 1);
     expect(collect().d.count).toBe(2);
     so.hide(holder);
+    expect(collect().d.count).toBe(2);
+    so.hide(holder, true);
     expect(collect().d.count).toBe(0);
     so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
