@@ -388,7 +388,7 @@ export class SceneManager {
   /**
    * The world canvas holds a frame the player has seen or can see: set by a draw, cleared when the
    * canvas is hidden again. False while the canvas has never been drawn into (hidden pre-play, or
-   * shown at login but not yet drawn), and the portal-space tunnel does not freeze a world there is nothing of (PortalTunnelReveal).
+   * shown at login but not yet drawn), and GameUI mounts the portal-space tunnel ahead of the loop's pass there (showPortalSpace).
    */
   get worldFramePresented(): boolean { return this.framePresented; }
 

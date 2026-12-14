@@ -14,6 +14,7 @@ import type * as THREE from 'three';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
+import type { Acgl2PortalTunnel } from '../dreamweave/acgl2/portalTunnelHost.js';
 import type { ExamineFigureSource } from './ExamineCreatureView.js';
 import type { FeedAppearance, FeedDesc } from '../dreamweave/acgl2/objectFeed.js';
 
@@ -57,6 +58,8 @@ export interface UIHost {
    * caller should draw with three.js as it always did. The paperdoll draws through it (A4.8c.3); examine, chargen and barber do not yet (A4.8c.4 and 5).
    */
   readonly creatureViews?: Acgl2CreatureViews | null;
+  /** The portal tunnel acgl2 draws on its canvas (C9): GameUI opens it and feeds its view; null while acgl2 is not installed (no tunnel). */
+  readonly portalTunnel?: Acgl2PortalTunnel | null;
   /** The examine portrait's figure for `guid` (A4.8c.4): its Setup, ObjDesc, dress, translucencyOriginal and part frames; null for an object with no ServerObject (the local player). */
   examineFigureOf?(guid: number): ExamineFigureSource | null;
   /** The local player's figure for the paperdoll's acgl2 view (the player has no ServerObject: its setup, scale and drawn look come from the model). Null before the model is built. */

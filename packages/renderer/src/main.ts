@@ -9,7 +9,6 @@ import { outdoorGroundY, floorSearchFromY, dungeonBodyGroundY, outdoorBodyGround
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
-import { primePortalTunnelWorker } from './dreamweave/perf/portalTunnelFactory.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
@@ -201,6 +200,7 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
+import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
@@ -7736,13 +7736,6 @@ async function main() {
 
   // VISUAL.2 — portal space renders the real 0x526A EnvCells from cell.dat
   gameUI.setEnvCellRenderer(envCellRenderer);
-  // Portal space's teleport object comes from the interface's DidMapper, so
-  // it is built from the interface portal (the world's own renderer when one
-  // portal serves both).
-  gameUI.setSetupModelRenderer(sharedPortal ? setupModelRenderer
-    : new SetupModelRenderer(uiPortalDb, new ModelRenderer(uiPortalDb, new MaterialFactory(uiPortalDb, uiTextureManager))));
-  // DreamWeave perf: start the worker-drawn tunnel now (on by default, ?portalworker=0 turns it off), so the first login's is its.
-  primePortalTunnelWorker({ portalDb: uiPortalDb, highResDb: () => uiTextureManager.highRes });
 
   // CORE.10.d — the amount an inventory drag gesture carries: the selected
   // stack drags GenItemHolder::splitSize (set via the toolbar entry box /
@@ -24126,6 +24119,7 @@ async function main() {
           { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
       }
     }
+    acgl2PortalTunnel?.draw(); // C9: the portal tunnel is acgl2's second viewport on the page canvas, drawn after the world's pass (or its skip) while the teleport animation shows it
     });
     framePhases.mark(PHASE.render);
     compileTrace?.frameEnd({
@@ -24204,6 +24198,7 @@ async function main() {
   // instead of read back from window.__ac. Installed at the same point the
   // __ac bridge below is, so GameUI sees them exactly when it used to.
   let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (any build)
+  let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // ... and the portal tunnel it draws on its canvas (C9)
   let examineFigurePoser: ExamineFigurePoser | null = null;
   // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
   const paperdollFigure = createPaperdollFigureSource({
@@ -24216,6 +24211,7 @@ async function main() {
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
+    get portalTunnel() { return acgl2PortalTunnel; },
     paperdollFigure,
     // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look (the local player has none: it stays on three.js).
     examineFigureOf: (guid) => {
@@ -24578,6 +24574,7 @@ async function main() {
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;
+    acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
