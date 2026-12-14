@@ -70,7 +70,7 @@ function installRig(calls: string[], search = '') {
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: (...a: unknown[]) => { logs.push(a.map(String).join(' ')); }, now: () => 0,
   });
-  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene, host.camera, () => undefined); };
+  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene, host.camera); };
   const enable = async (): Promise<void> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); };
   return { inst, calls, frame, enable, host, scene, camera, leaks, logs, sunLight };
 }
@@ -105,15 +105,14 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       const rend = r.host.renderer!;
       // The one host object is both the acgl2 scene host and the gfx scene host (SceneManager is both).
       const h = r.host as Acgl2SceneHost & GfxSceneHost;
-      const world = (): void => h.worldDrawHook!(rend, h.scene, h.camera, () => undefined);
+      const world = (): void => h.worldDrawHook!(rend, h.scene, h.camera);
       if (h.frameHook) h.frameHook(rend, world); else world(); // Classic installs no Enhanced frame hook at all: the world draw runs bare
     };
     return { ...r, gfx, frame };
   }
 
-  it('the hook is not a three render: the pipeline lists it nowhere in threeRenderingHookIds, and it runs in a threeOff frame', async () => {
+  it('the hook runs in a threeOff frame', async () => {
     const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=1');
-    expect(r.gfx.pipeline.threeRenderingHookIds).toEqual([]);
     expect(r.gfx.pipeline.frameHookIds).toContain('shadows');
     expect(threeOffOn()).toBe(true);
   });

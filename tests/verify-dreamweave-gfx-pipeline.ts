@@ -8,7 +8,6 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
-import { GfxPipeline, REALLOC_DEBOUNCE_MS, type GfxPass } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { GFX_FEATURES, installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { createSkyInstaller, installSky, type SkyFeature } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -100,11 +99,6 @@ function frame(h: GfxSceneHost, r: FakeRenderer): void {
   else draw();
 }
 
-function countDisposes(): { rt: () => number } {
-  const spy = vi.spyOn(THREE.WebGLRenderTarget.prototype, 'dispose');
-  return { rt: () => spy.mock.calls.length };
-}
-
 describe('Enhanced Graphics P0: Classic attaches nothing', () => {
   // First in the file: module state starts with tracking off, as in the upstream edition.
   it('retail materials are not tracked until enableRetailExtensionTracking() (upstream pays nothing)', () => {
@@ -129,7 +123,6 @@ describe('Enhanced Graphics P0: Classic attaches nothing', () => {
     const r = fakeRenderer();
     frame(h, r);
     expect(r.log).toEqual(['world:canvas']);
-    expect(inst.pipeline.allocated).toBe(false);
     expect(inst.attached).toBe(false);
     expect(bag[GFX_DEBUG_HANDLE]).toBe(ctrl);
     // The shed is wired but changes nothing at classic.
@@ -165,36 +158,22 @@ describe('Enhanced Graphics P0: Classic attaches nothing', () => {
 });
 
 describe('Enhanced Graphics P0: classic -> low -> classic installs, then removes and frees everything', () => {
-  it('attaches on low, renders off-screen then composites, detaches and disposes every target on classic', () => {
-    const disposes = countDisposes();
+  it('attaches on low (the frame hook and the shader extension), detaches on classic; the hooks run around the world draw and nothing is rendered by the pipeline', () => {
     const h = host();
     const ext = vi.fn();
     const ctrl = fakeController('classic');
     const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: ext });
-    const pass: GfxPass = {
-      id: 'probe', order: 10, enabled: () => true, dispose: vi.fn(),
-      render: (ctx, _input, out) => { ctx.renderer.setRenderTarget(out); ctx.renderer.render(new THREE.Mesh(), ctx.camera); },
-    };
-    inst.pipeline.addPass(pass);
-
     ctrl.setPreset('low', { persist: false });
     expect(inst.attached).toBe(true);
     expect(h.frameHook).not.toBeNull();
     expect(ext).toHaveBeenLastCalledWith(expect.any(Function), expect.any(String));
     const r = fakeRenderer();
     frame(h, r); // takes effect on the very next frame
-    // World draw, the one depth resolve (an empty render: a pass is active), the pass, the composite.
-    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:rt', 'quad:rt', 'quad:canvas']);
-    expect(inst.pipeline.allocated).toBe(true);
-    expect(disposes.rt()).toBe(0);
+    expect(r.log).toEqual(['world:canvas']); // the test's own draw callback: the pipeline added nothing around it
 
     ctrl.setPreset('classic', { persist: false });
     expect(h.frameHook).toBeNull();
     expect(ext).toHaveBeenLastCalledWith(null);
-    expect(inst.pipeline.allocated).toBe(false);
-    // The scene target and both pass targets.
-    expect(disposes.rt()).toBe(3);
-    expect(pass.dispose).toHaveBeenCalledTimes(1);
     r.log.length = 0;
     frame(h, r);
     expect(r.log).toEqual(['world:canvas']);
@@ -216,199 +195,17 @@ describe('Enhanced Graphics P0: classic -> low -> classic installs, then removes
   });
 });
 
-describe('Enhanced Graphics P0: the scene target always matches the drawing buffer', () => {
-  it('a resize reallocates at once; the previous size is a spare for REALLOC_DEBOUNCE_MS and comes back without a reallocation', () => {
-    const disposes = countDisposes();
-    let t = 0;
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }), now: () => t });
-    const r = fakeRenderer();
-    const draw = () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera());
-    const targets = new Set<unknown>();
-    const frameAt = (w: number, h: number) => {
-      r.w = w; r.h = h;
-      p.renderFrame(asRenderer(r), () => { targets.add(r.target); draw(); });
-      // Every frame draws into a target of exactly the drawing-buffer size (the composite copies texel for texel).
-      expect(p.targetSize).toEqual({ width: w, height: h });
-    };
-    frameAt(800, 600);
-    t += 100; frameAt(720, 540); // dynamic resolution steps: a new target at once
-    expect(targets.size).toBe(2);
-    expect(disposes.rt()).toBe(0);
-    t += 100; frameAt(800, 600); // back within the window: the spare, no new target
-    expect(targets.size).toBe(2);
-    expect(disposes.rt()).toBe(0);
-    t += 100; frameAt(640, 480); // a third size: the oldest spare (720x540) is freed
-    expect(targets.size).toBe(3);
-    expect(disposes.rt()).toBe(1);
-    t += REALLOC_DEBOUNCE_MS; frameAt(640, 480); // the window passed: the 800x600 spare is freed too
-    expect(disposes.rt()).toBe(2);
-    t += 50; frameAt(640, 480);
-    expect(disposes.rt()).toBe(2);
-    p.dispose();
-    expect(disposes.rt()).toBe(3);
-  });
-});
-
-describe('Enhanced Graphics P0: scene target storage reproduces the canvas', () => {
-  const targetOf = (p: GfxPipeline, r: FakeRenderer) => {
-    let t: THREE.WebGLRenderTarget | null = null;
-    p.renderFrame(asRenderer(r), () => { t = r.target; r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); });
-    return t! as THREE.WebGLRenderTarget;
-  };
-  const pipeline = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
-
-  it('with no HDR pass the target is display-encoded RGBA8 with the canvas MSAA (Classic-exact on the GPU)', () => {
-    const t = targetOf(pipeline(), fakeRenderer());
-    expect(t.texture.type).toBe(THREE.UnsignedByteType);
-    expect(t.texture.internalFormat).toBe('RGBA8');
-    expect(t.texture.colorSpace).toBe(THREE.SRGBColorSpace);
-    expect((t as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget).toBe(true);
-    expect(t.samples).toBe(4);
-    expect(t.depthTexture?.format).toBe(THREE.DepthStencilFormat);
-  });
-
-  it('an enabled HDR pass switches the target to HalfFloat; disabling it switches back', () => {
-    let on = true;
-    const p = pipeline();
-    p.addPass({ id: 'hdr', order: 0, hdr: true, enabled: () => on, render: () => {} });
-    const r = fakeRenderer();
-    const a = targetOf(p, r);
-    expect(a.texture.type).toBe(THREE.HalfFloatType);
-    expect(a.texture.internalFormat).toBeNull();
-    on = false;
-    const b = targetOf(p, r);
-    expect(b.texture.type).toBe(THREE.UnsignedByteType);
-  });
-
-  it('a canvas without antialias gets a target without MSAA', () => {
-    const r = fakeRenderer();
-    (r as unknown as { getContext: () => unknown }).getContext = () => ({ getContextAttributes: () => ({ antialias: false }) });
-    expect(targetOf(pipeline(), r).samples).toBe(0);
-  });
-});
-
-describe('Enhanced Graphics P0: the frame restores renderer state whatever throws', () => {
-  for (const where of ['pass', 'draw'] as const) {
-    it(`a throwing ${where} leaves target, autoClear, toneMapping and info.autoReset as they were`, () => {
-      const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
-      p.addPass({
-        id: 'boom', order: 0, enabled: () => true,
-        render: (ctx) => { ctx.renderer.autoClear = false; ctx.renderer.toneMapping = THREE.NoToneMapping; throw new Error('boom'); },
-      });
-      const r = fakeRenderer();
-      const outer = new THREE.WebGLRenderTarget(4, 4);
-      r.target = outer;
-      r.autoClear = false;
-      const draw = () => {
-        r.render(new THREE.Scene(), new THREE.PerspectiveCamera());
-        if (where === 'draw') { r.autoClear = true; throw new Error('draw'); }
-      };
-      expect(() => p.renderFrame(asRenderer(r), draw)).toThrow();
-      expect(r.target).toBe(outer);
-      expect(r.autoClear).toBe(false);
-      expect(r.toneMapping).toBe(THREE.ACESFilmicToneMapping);
-      expect(r.info.autoReset).toBe(true);
-    });
-  }
-});
-
-describe('Enhanced Graphics Wave B: one MSAA depth resolve per frame', () => {
-  const pipe = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
-  /** Each render's target and its resolve flags at that moment, and whether autoClear was on. */
-  function record(r: FakeRenderer) {
-    const seen: Array<{ what: string; depth: boolean; stencil: boolean; autoClear: boolean }> = [];
-    const render = r.render.bind(r);
-    r.render = (o, c) => {
-      const t = r.target;
-      seen.push({ what: (o as THREE.Scene).isScene ? 'world' : t ? 'empty-or-pass' : 'composite', depth: !!t?.resolveDepthBuffer, stencil: !!t?.resolveStencilBuffer, autoClear: r.autoClear });
-      render(o, c);
-    };
-    return seen;
-  }
-
-  it('the world draw (several render() calls, as the indoor view makes) resolves colour only; no pass, no depth resolve', () => {
-    const p = pipe();
-    const r = fakeRenderer();
-    const seen = record(r);
-    p.renderFrame(asRenderer(r), () => { for (let i = 0; i < 4; i++) r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); });
-    expect(seen.filter((x) => x.what === 'world')).toEqual(Array(4).fill({ what: 'world', depth: false, stencil: false, autoClear: true }));
-    expect(seen.map((x) => x.what)).toEqual(['world', 'world', 'world', 'world', 'composite']);
-  });
-
-  it('with an active pass, depth (never stencil) is resolved once after the world draw, by an empty render that does not clear', () => {
-    const p = pipe();
-    const depthSeen: boolean[] = [];
-    p.addPass({ id: 'ao', order: 1, enabled: () => true, render: (ctx) => { depthSeen.push(ctx.sceneTarget.resolveDepthBuffer); } });
-    const r = fakeRenderer();
-    const seen = record(r);
-    p.renderFrame(asRenderer(r), () => { r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); });
-    expect(seen).toEqual([
-      { what: 'world', depth: false, stencil: false, autoClear: true },
-      { what: 'world', depth: false, stencil: false, autoClear: true },
-      { what: 'empty-or-pass', depth: true, stencil: false, autoClear: false },
-      { what: 'composite', depth: false, stencil: false, autoClear: true },
-    ]);
-    expect(depthSeen).toEqual([true]);
-    // The world counts are still the world draw's alone (the fake resets per render() like three: the last world call's 120);
-    // the resolve render is counted with the post draws.
-    expect(r.info.render.calls).toBe(120);
-    expect(p.postStats.calls).toBe(2);
-  });
-
-  it('a target without MSAA needs no resolve render', () => {
-    const p = pipe();
-    p.addPass({ id: 'ao', order: 1, enabled: () => true, render: () => {} });
-    const r = fakeRenderer();
-    (r as unknown as { getContext: () => unknown }).getContext = () => ({ getContextAttributes: () => ({ antialias: false }) });
-    const seen = record(r);
-    p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
-    expect(seen.map((x) => x.what)).toEqual(['world', 'composite']);
-  });
-});
-
-describe('Enhanced Graphics P0: telemetry keeps the world draw', () => {
-  it('renderer.info.render reports the world draw, not the composite; the post draws are counted apart', () => {
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
-    const r = fakeRenderer();
-    p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
-    expect(r.info.render.calls).toBe(120);
-    expect(r.info.render.triangles).toBe(50_000);
-    expect(r.info.render.frame).toBe(1);
-    expect(p.postStats).toEqual({ calls: 1, triangles: 1 });
-  });
-
-  it('the composite is an exact texel copy at the fragment\'s own pixel (GLSL3 texelFetch), never a filtered sample', () => {
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
-    const r = fakeRenderer();
-    const drawn: THREE.Object3D[] = [];
-    const render = r.render.bind(r);
-    r.render = (o, c) => { drawn.push(o); render(o, c); };
-    p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
-    const quad = drawn.at(-1) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
-    expect(quad.material.glslVersion).toBe(THREE.GLSL3);
-    expect(quad.material.fragmentShader).toContain('texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 )');
-    expect(quad.material.fragmentShader).not.toMatch(/texture2?D?\s*\(/);
-    expect(quad.material.toneMapped).toBe(false);
-    // Wave B seam: the composite also reads the scene target (tScene) for the light-source restore, which
-    // stays off on an 8-bit target, so with no stage the copied colour reaches the canvas unchanged.
-    expect(quad.material.uniforms.tScene.value).toBe(quad.material.uniforms.tColor.value);
-    expect(quad.material.uniforms.dwSourceRestore.value).toBe(0);
-    expect(quad.material.fragmentShader).toContain('if ( dwSourceRestore > 0.5 )');
-    expect(quad.material.fragmentShader).toContain('if ( wSrc > 0.0 ) c = mix(');
-  });
-});
-
 describe('Enhanced Graphics P0: SceneManager hook points', () => {
-  it('render() hands the world draw to frameHook when set, and draws plainly when not', () => {
+  it('render() hands the world draw to frameHook when set; with no world draw hook the draw is nothing (three never draws the world)', () => {
     const sm = new SceneManager();
     const calls: string[] = [];
     sm.renderer = { domElement: { style: {} }, render: () => calls.push('render'), info: {} } as never;
     sm.render();
-    expect(calls).toEqual(['render']);
-    calls.length = 0;
+    expect(calls).toEqual([]);
     sm.frameHook = (_r, draw) => { calls.push('hook:before'); draw(); calls.push('hook:after'); };
+    sm.worldDrawHook = () => { calls.push('acgl2'); };
     sm.render();
-    expect(calls).toEqual(['hook:before', 'render', 'hook:after']);
+    expect(calls).toEqual(['hook:before', 'acgl2', 'hook:after']);
   });
 
   it('frameShed reaches the dynamic-resolution controller: a slow fill-bound frame sheds instead of lowering the ratio', () => {
@@ -439,12 +236,10 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     return { h, ctrl, inst };
   }
 
-  it('with the gate on: no scene target, no pass, no composite, no render call; the world draw runs once and the non-rendering hooks run around it', () => {
+  it('no scene target, no pass, no composite, no render call; the world draw runs once and the hooks run around it', () => {
     const { h, inst } = lowHost();
     const order: string[] = [];
     inst.pipeline.addFrameHook({ id: 'sky-uniforms', before: (c) => { order.push(`before threeOff=${c.threeOff}`); }, after: () => { order.push('after'); } });
-    inst.pipeline.addFrameHook({ id: 'maps', rendersWithThree: true, before: () => { order.push('maps before'); }, after: () => { order.push('maps after'); } });
-    inst.pipeline.addPass({ id: 'bloomish', order: 1, enabled: () => true, render: () => { order.push('pass'); } });
     const r = fakeRenderer();
     threeOffGate.active = () => true;
     const draw = () => { order.push('draw'); };
@@ -452,7 +247,6 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(r.log).toEqual([]);
     expect(r.info.render.frame).toBe(0); // three's own render counter never moved
     expect(order).toEqual(['before threeOff=true', 'draw', 'after']);
-    expect(inst.pipeline.allocated).toBe(false);
     expect(r.target).toBeNull();
   });
 
@@ -467,21 +261,17 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(order).toEqual(['a', 'draw', 'a after']);
   });
 
-  it('the gate off (the default) is the Enhanced frame exactly as before, and a gate that flips off returns to it', () => {
+  it('the gate off (before the acgl2 install, after its dispose) is the same frame: hooks around the draw, no three render by the pipeline', () => {
     const { h } = lowHost();
     const r = fakeRenderer();
     expect(threeOffOn()).toBe(false);
     frame(h, r);
-    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
+    expect(r.log).toEqual(['world:canvas']); // the test's own draw callback: the pipeline added nothing around it
     threeOffGate.active = () => true;
     expect(threeOffOn()).toBe(true);
     r.log.length = 0;
     frame(h, r);
-    expect(r.log).toEqual(['world:canvas']); // the test's own draw callback: the pipeline added nothing around it
-    threeOffGate.active = () => false;
-    r.log.length = 0;
-    frame(h, r);
-    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
+    expect(r.log).toEqual(['world:canvas']);
   });
 
   it('F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included; the Veil build it starts goes straight to ready without compileAsync', async () => {
@@ -524,10 +314,9 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(leaks).toEqual([]);
   });
 
-  it('the real feature set flags no hook as a three render (the water mirror is gone) and no data hook; the sun shadow hook is not one', () => {
+  it('the real feature set registers the scaffold, shadows, sun aim, horizon and haze hooks', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic'), setShaderExtension: vi.fn() });
-    expect(inst.pipeline.threeRenderingHookIds).toEqual([]); // the shadows hook is split (its cascade fit runs in a threeOff frame)
     expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze']));
   });
 

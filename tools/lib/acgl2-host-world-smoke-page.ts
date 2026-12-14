@@ -165,7 +165,7 @@ async function main(): Promise<unknown> {
 
   // ---- the real host install ----------------------------------------------------------------------------------------------
   let core: Acgl2 | null = null;
-  const host = { scene, camera, renderer, worldDrawHook: null as null | ((r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera, plain: () => void) => void) };
+  const host = { scene, camera, renderer, worldDrawHook: null as null | ((r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) => void) };
   const bag: Record<string, unknown> = {};
   const landblocks = new LandblockEvents();
   const hub = new Acgl2FeedHub((where, e) => errors.push(`feed ${where}: ${e instanceof Error ? e.message : String(e)}`), landblocks);
@@ -184,7 +184,7 @@ async function main(): Promise<unknown> {
     log: (m, e) => { logs.push(`${m}${e ? ` ${String(e)}` : ''}`); },
   });
   const plain = (): void => { renderer.render(scene, camera); };
-  const draw = (): void => { if (host.worldDrawHook) host.worldDrawHook(renderer, scene, camera, plain); else plain(); };
+  const draw = (): void => { if (host.worldDrawHook) host.worldDrawHook(renderer, scene, camera); else plain(); };
   const read = (rt: THREE.WebGLRenderTarget | null): Uint8Array => {
     const buf = new Uint8Array(W * H * 4);
     if (rt) renderer.readRenderTargetPixels(rt, 0, 0, W, H, buf);

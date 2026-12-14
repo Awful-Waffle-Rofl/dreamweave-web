@@ -112,8 +112,6 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
     ...rt,
     onEffects: rt.onEffects, debugSwitch: rt.debugSwitch, debugInfo: rt.debugInfo, env: rt.env, shader: rt.shader,
     pipeline: {
-      addPass: (p) => rt.pipeline.addPass(p),
-      addCompositeStage: (s) => rt.pipeline.addCompositeStage(s),
       addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); },
     },
   });
