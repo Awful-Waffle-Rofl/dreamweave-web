@@ -19,9 +19,9 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import {
   applySurfaceCellVisibility, buildBuildingGates, gateOpen, makeGatePortalPoly,
-  type BuildingGate, type SurfaceCellBlock, type SurfaceCellClip, type SurfaceView,
+  type BuildingGate, type SurfaceCellBlock, type SurfaceView,
 } from '../packages/renderer/src/world/buildingCells.js';
-import { PORTAL_PUNCH_STENCIL_BIT, cellStencilClipped, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
+import { PORTAL_PUNCH_STENCIL_BIT } from '../packages/renderer/src/world/PortalPunch.js';
 import { renderIndoorView, type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
 import { buildingDoorGates, resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
@@ -62,8 +62,6 @@ function cellGroup(name: string): { group: THREE.Group; material: THREE.MeshLamb
   return { group, material };
 }
 
-const clip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
-
 describe('BUG.cell-floor-terrain-fight - which doors may clip their cells', () => {
   const punch = () => ({ visible: false });
   const polys = new Map([[0, [DOOR]]]);
@@ -81,89 +79,6 @@ describe('BUG.cell-floor-terrain-fight - which doors may clip their cells', () =
   });
 });
 
-describe('BUG.cell-floor-terrain-fight - outdoor-seen cells are held to the punched doorway (real renderer)', () => {
-  function block(gates: BuildingGate[]) {
-    const a = cellGroup('envcell_a9b40100');
-    const b = cellGroup('envcell_a9b40101');
-    const reg = new Map<number, SurfaceCellBlock<THREE.Object3D>>([[0xa9b4, {
-      meshes: new Map<number, THREE.Object3D>([[0x100, a.group], [0x101, b.group]]),
-      stabSet: new Set([0x100, 0x101]),
-      gates,
-    }]]);
-    return { reg, a, b };
-  }
-  const completeGate = (): BuildingGate => buildBuildingGates([PORTAL], new Map([[0, [DOOR]]]), NUM_CELLS, () => ({ visible: false }), () => 1)[0];
-  const incompleteGate = (): BuildingGate => buildBuildingGates([PORTAL], new Map([[0, [DOOR]]]), NUM_CELLS, () => ({ visible: false }), () => 0)[0];
-
-  /** Draw a terrain plane and the given cell groups once; the stencil state each draw ran with, by name. */
-  function drawStencil(groups: THREE.Group[]) {
-    const { renderer, stub } = createStubRenderer();
-    const scene = new THREE.Scene();
-    const terrain = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshLambertMaterial());
-    terrain.name = 'terrain';
-    scene.add(terrain, ...groups);
-    for (const o of scene.children) o.position.set(0, 0, -5);
-    const order: string[] = [];
-    scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.onBeforeRender = () => { order.push(o.name || o.parent!.name); }; });
-    const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
-    renderer.render(scene, cam);
-    const byName = new Map(order.map((n, i) => [n, stub.log.drawStencil[i]]));
-    return { byName };
-  }
-
-  it('a cell seen only through a complete punched door draws with an Equal test on the punch bit; the terrain does not', () => {
-    const { reg, a, b } = block([completeGate()]);
-    applySurfaceCellVisibility(reg, -1, new Set(), openView(), clip);
-    expect(a.group.visible && b.group.visible).toBe(true);
-    expect(cellStencilClipped(a.group)).toBe(true);
-    const { byName } = drawStencil([a.group, b.group]);
-    for (const name of ['envcell_a9b40100', 'envcell_a9b40101']) {
-      const s = byName.get(name)!;
-      expect(s.test).toBe(true);
-      expect(s.func).toBe(THREE.EqualStencilFunc); // three passes its own constant (GL EQUAL, 0x0202)
-      expect(s.ref).toBe(PORTAL_PUNCH_STENCIL_BIT);
-      expect(s.mask).toBe(PORTAL_PUNCH_STENCIL_BIT);
-    }
-    expect(byName.get('terrain')!.test).toBe(false);
-    // The cell's furniture draws with no stencil test: only the structure is held to the doorway.
-    expect(byName.get('envcell_a9b40100_furniture')!.test).toBe(false);
-  });
-
-  it('a cell of the player\'s own building (in its PVS) seen through its open complete doorway is clipped, as retail draws it for an outdoor viewer', () => {
-    const { reg, a } = block([completeGate()]);
-    applySurfaceCellVisibility(reg, 0xa9b4, new Set([0x100]), openView(), clip);
-    expect(a.group.visible).toBe(true);
-    expect(cellStencilClipped(a.group)).toBe(true);
-  });
-
-  it('the same cell also opened by a door with no complete punch draws unclipped (it must not vanish)', () => {
-    const { reg, a } = block([completeGate(), incompleteGate()]);
-    applySurfaceCellVisibility(reg, -1, new Set(), openView(), clip);
-    expect(a.group.visible).toBe(true);
-    expect(cellStencilClipped(a.group)).toBe(false);
-    expect(drawStencil([a.group]).byName.get('envcell_a9b40100')!.test).toBe(false);
-  });
-
-  it('a cell shown only by the viewer\'s own PVS (its gate closed) draws unclipped', () => {
-    const { reg, a } = block([completeGate()]);
-    applySurfaceCellVisibility(reg, 0xa9b4, new Set([0x100]), closedView(), clip);
-    expect(a.group.visible).toBe(true);
-    expect(cellStencilClipped(a.group)).toBe(false);
-  });
-
-  it('clip disabled (no landscape, so no punch) and the ungated rule clip nothing; a clip is released when it no longer holds', () => {
-    const { reg, a } = block([completeGate()]);
-    applySurfaceCellVisibility(reg, -1, new Set(), openView(), clip);
-    expect(cellStencilClipped(a.group)).toBe(true);
-    applySurfaceCellVisibility(reg, -1, new Set(), openView(), { ...clip, enabled: false });
-    expect(cellStencilClipped(a.group)).toBe(false);
-    expect(drawStencil([a.group]).byName.get('envcell_a9b40100')!.test).toBe(false);
-    applySurfaceCellVisibility(reg, -1, new Set(), openView(), clip);
-    applySurfaceCellVisibility(reg, -1, new Set(), undefined, clip);
-    expect(cellStencilClipped(a.group)).toBe(false);
-  });
-});
-
 describe('BUG.cell-floor-terrain-fight - the indoor view\'s cell pass is never clipped (real renderer)', () => {
   const doorway = (z: number): PortalPolygon => [
     new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z),
@@ -174,7 +89,6 @@ describe('BUG.cell-floor-terrain-fight - the indoor view\'s cell pass is never c
     const terrain = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshLambertMaterial());
     const { group: cell } = cellGroup('envcell_7d640105');
     cell.userData.envCellId = 0x7d640105;
-    setCellStencilClip(cell, true); // as if a gate had clipped it the frame before
     s.add(terrain, cell);
     for (const o of s.children) o.position.set(0, 0, -5);
     return { s, cell };

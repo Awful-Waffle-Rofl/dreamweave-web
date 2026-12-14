@@ -118,11 +118,6 @@ export function handleLeaks(baseline: Record<string, string>, now: Record<string
  * by reading the handles again, so a wrong guess here costs a session reopen, never a wrong measurement.
  */
 export const OVERRIDE_SETTERS: Readonly<Record<string, { setter: string; dry: boolean }>> = {
-  'acDebug.doorwayFlood': { setter: 'setDoorwayFlood', dry: false },
-  'acDebug.doorClose': { setter: 'setDoorClose', dry: true },
-  'acDebug.doorwayQuery': { setter: 'setDoorwayQuery', dry: true },
-  'acDebug.backdropClip': { setter: 'setBackdropClip', dry: true },
-  'acDebug.doorwayPlanes': { setter: 'setDoorwayPlanes', dry: true },
   'acDebug.creatureWalk': { setter: 'setCreatureWalk', dry: false },
   'acDebug.offscreenObjects': { setter: 'setOffscreenObjects', dry: false },
   'acDebug.unreachedObjects': { setter: 'setUnreachedObjects', dry: false },
