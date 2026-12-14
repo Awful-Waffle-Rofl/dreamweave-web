@@ -180,14 +180,14 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     expect(lin('cell')).toContain('texel.rgb = acLinearToSRGB( texel.rgb );');
   });
 
-  it('fog is LINEAR in view depth, computed PER VERTEX, and travels as vec2(f * w, w) for screen-space interpolation', () => {
-    expect(norm(GLSL_VERTEX_FOG)).toContain('clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0)');
+  it('fog is LINEAR in the eye distance (range fog), computed PER VERTEX, and travels as vec2(f * w, w) for screen-space interpolation', () => {
+    expect(norm(GLSL_VERTEX_FOG)).toContain('clamp((range - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0)');
     expect(norm(GLSL_VERTEX_FOG)).toContain('u_fogColor.w > 0.5 ?');
-    expect(norm(GLSL_VERTEX_FOG)).toContain('return vec2(f * depth, depth);');
+    expect(norm(GLSL_VERTEX_FOG)).toContain('return vec2(f * w, w);');
     for (const n of ['mesh', 'land']) {
       const p = byName(programSources({ partsPerRow: 256, surfacesPerRow: 512 }), n);
       expect(p.vertex, n).toContain('out vec2 v_fog;');
-      expect(p.vertex, n).toContain('v_fog = vertexFog(gl_Position.w);');
+      expect(p.vertex, n).toContain('v_fog = vertexFog(length(rel), gl_Position.w);');
       expect(p.fragment, n).toContain('in vec2 v_fog;');
       expect(p.fragment, n).not.toContain('v_fogDepth');
       expect(p.vertex, n).not.toContain('smoothstep');

@@ -919,8 +919,10 @@ export class SkyboxRenderer {
       this.sceneBackground.setRGB(0, 0, 0);
     } else if (this.activeDayGroup && this.activeDayGroup.skyTime.length >= 2) {
       setSrgbFromRaw(this.sceneBackground, this.tmpFogColor);
-    } else {
-      setSrgbFromRaw(this.sceneBackground, { r: this.fogRec.color[0], g: this.fogRec.color[1], b: this.fogRec.color[2] });
+    } else if (this.fogRec.far > 0) {
+      // No DAT sky: the backdrop is the fallback fog colour. A record nobody has written (far still 0) paints nothing, as a renderer with no linked fog never did.
+      const c = this.fogRec.color;
+      this.sceneBackground.setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
     }
   }
 

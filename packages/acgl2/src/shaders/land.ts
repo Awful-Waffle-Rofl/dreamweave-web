@@ -43,7 +43,7 @@ void main() {
   vec4 bo = blockOffset(blk);
   vec3 rel = a_pos + bo.xyz;
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(gl_Position.w);
+  v_fog = vertexFog(length(rel), gl_Position.w);
   v_sh = shadowCoord(rel, normalize(a_normal));
   v_sunShare = sunShareD(normalize(a_normal), 1.0);
   v_light = vertexLight(normalize(a_normal));

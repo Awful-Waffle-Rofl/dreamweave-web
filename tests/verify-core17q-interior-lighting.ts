@@ -53,6 +53,7 @@ import {
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 
 // The real Dereth "Sunny" keyframes (tools/dump-region-lighting.ts, portal.dat
 // 0x13000000): midnight vs noon — same fixture as verify-core17e.
@@ -270,5 +271,19 @@ describe('C4-gd — the gradient record at one known fog tick (noon of the Sunny
     sky.updateTimeOfDay(0.0);
     expect(Array.from(gradient.bottom)).toEqual([0x17 / 255, 0x17 / 255, 0x28 / 255]);
     expect(Array.from(gradient.top)).toEqual([0x17, 0x17, 0x28].map((c) => (c / 255) * (0.35 + 0.5 * NIGHT.dirBright)));
+  });
+});
+
+describe('C4-fg - the fallback backdrop (no DAT sky) follows the fog record only once something has written it', () => {
+  it('a record nobody wrote (far 0) leaves the backdrop alone; a written one is painted as its raw display bytes', () => {
+    const sky = new SkyboxRenderer();
+    const rec = createSkyFogRecord();
+    sky.setFog(rec);
+    const bg = new THREE.Color(0x123456);
+    sky.setSceneBackground(bg);
+    expect(bytes(bg)).toEqual([0x12, 0x34, 0x56]);
+    rec.color[0] = 0x80 / 255; rec.color[1] = 0x40 / 255; rec.color[2] = 0x20 / 255; rec.far = 500;
+    sky.setSceneBackground(bg);
+    expect(bytes(bg)).toEqual([0x80, 0x40, 0x20]);
   });
 });
