@@ -74,7 +74,7 @@ import { textureSamplerPrefs, type TexturePrefValues } from './models/TextureSam
 import { detailTexturing } from './models/DetailTexturing.js';
 import { DegradeLod } from './models/DegradeLod.js';
 import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrainAmbience.js';
-import { TerrainRenderer, terrainMaterialHooks } from './terrain/TerrainRenderer.js';
+import { TerrainRenderer } from './terrain/TerrainRenderer.js';
 import { SceneryInstancer } from './terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from './terrain/SceneryInstancePool.js';
 import { collectLiveResources } from './models/ResourceSweep.js';

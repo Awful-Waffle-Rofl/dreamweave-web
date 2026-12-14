@@ -301,8 +301,8 @@ function host(): GfxSceneHost {
 }
 
 describe('cut-out edges: the feature', () => {
-  it('is a default feature; it sets the hook, follows the effects in force, and Classic turns it off', () => {
-    expect(GFX_FEATURES).toContain(installFoliage);
+  it('it sets the hook, follows the effects in force, and Classic turns it off', () => {
+    expect(GFX_FEATURES).not.toContain(installFoliage); // unwired under acgl2: the installer is only kept for the cut-out batch and shadow casters
     surfaceMaterialHooks.sync = null;
     const c = fakeController('low');
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: c, setShaderExtension: () => {}, features: [installFoliage] });
