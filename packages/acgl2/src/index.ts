@@ -22,6 +22,7 @@ import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
+import type { WorldReadiness } from './world/Readiness.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
 import type { SurfaceRemap } from './world/DynamicParts.js';
@@ -73,6 +74,7 @@ export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
+export { isWorldReady, type WorldReadiness } from './world/Readiness.js';
 export { AppearanceLib, type RemapSink, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
@@ -497,6 +499,36 @@ export class Acgl2 {
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
+  /** What is left that would land on the first frame (see `world/Readiness.ts`). Cheap: a few counters and one pass over the data-texture row flags. */
+  readiness(): WorldReadiness {
+    return {
+      programsReady: this.programsReady(),
+      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
+        + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0),
+      waitingBlocks: this.loader?.waitingBlocks ?? 0,
+    };
+  }
+
+  /**
+   * Issue every pending upload (mesh arena, texture layers, part and surface rows, detail textures, and the landscape's terrain / alpha arrays and cell-layer rows) WITHOUT drawing: the prelude `runWorldList` runs, on its own. For a host
+   * whose world is covered (a portal-space tunnel) and so draws no frame, which would leave all of it for the first uncovered one. Call `invalidateGlState()` first and
+   * reset the host's own GL state cache after (the host contract of any raw GL call). A no-op when unhealthy or before `attachDats`. Returns `readiness().uploadDebt` after.
+   */
+  settleUploads(): number {
+    if (!this.healthState.ok || !this.arena || !this.textures || !this.parts || !this.surfaces) return 0;
+    this.arena.upload(this.cache);
+    this.textures.flush();
+    this.parts.flush();
+    this.surfaces.flush();
+    this.detail?.flush();
+    if (this.world?.cellTex && this.terrainArrays) { // the landscape textures, the same guard and flushes as `runWorldList`'s prelude
+      this.terrainArrays.terr.flush();
+      this.terrainArrays.alpha.flush();
+      this.world.cellTex.flush();
+    }
+    return this.readiness().uploadDebt;
+  }
+
   /** Resolve the program links (blocks if one is still running). Returns the failure reason or null; the same answer on every call. */
   finishPrograms(): string | null {
     if (!this.programs) return this.programFailure;
@@ -530,6 +562,7 @@ export class Acgl2 {
     const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     const n = sp.build(w, map, this.frameCamera);
+    w.stats.shadowCasters = n;
     // The map is cleared here, every frame: on a frame acgl2 owns the near cascade the host's own shadow pass does not run, so nothing else clears it.
     this.cache.bindDrawFramebuffer(framebuffer);
     this.cache.viewport(0, 0, size, size);
@@ -1227,7 +1260,7 @@ export class Acgl2 {
     let drawn = 0;
     // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
     const grad = pass === 0 ? this.skyGradient : null;
-    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) drawn++; } // an inactive gradient only runs its idle bookkeeping
+    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
     if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
     // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.

@@ -22,7 +22,7 @@ import { perfSwitchOn } from './perfSwitch.js';
 export const TERRAIN_CULL_DREAMWEAVE_DEFAULT = true;
 
 /**
- * What the URL switch is called: all lowercase like its siblings (`?doorwaycull`, `?drainslice`, `?warmslice`). The config.json key stays `terrainCull`.
+ * What the URL switch is called: all lowercase like its siblings (`?doorwaycull`, `?drainslice`). The config.json key stays `terrainCull`.
  *
  * Culling also reaches the water mirror: its reflected pass draws proxies that share the pool geometries and copy `frustumCulled` from the pool
  * meshes (dreamweave/gfx/water/mirror.ts), so with the flag on the mirror pass culls terrain against the reflected camera too.
@@ -46,19 +46,14 @@ export interface TerrainCullTarget {
 }
 
 /**
- * main.ts's whole terrain-cull step: resolve the switch and hand it to the renderer. With culling on, every pool mesh whose geometry is built or
- * swapped afterwards is reported to the renderer warm-up (`noteAdded`), which uploads its geometry at arrival: three uploads a geometry on the
- * first frame it is drawn, and a culled mesh is not drawn, so without this the upload would land on the frame the camera turns to it.
- * `warm` is read per call, because main.ts builds the warm-up after the terrain renderer. Returns whether culling is on.
+ * main.ts's whole terrain-cull step: resolve the switch and hand it to the renderer. Returns whether culling is on.
  */
 export function applyTerrainCull(
   terrain: TerrainCullTarget,
-  warm: () => { noteAdded(object: THREE.Object3D): void } | null | undefined,
   search?: string,
   urlOverrides?: boolean,
 ): boolean {
   const on = terrainCullOn(search, urlOverrides);
-  // The hook is installed whatever the flag says; the pools call it only while culling is on, and later toggles (setTerrainFrustumCull(x) alone) keep it.
-  terrain.setTerrainFrustumCull(on, (mesh) => warm()?.noteAdded(mesh));
+  terrain.setTerrainFrustumCull(on);
   return on;
 }

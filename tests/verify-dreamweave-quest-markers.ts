@@ -339,23 +339,6 @@ describe('QuestMarkerOverlay', () => {
     expect(freed.has(body2.geometry) || freed.has(body2.material)).toBe(false);
   });
 
-  it('warmupObject: one far-away marker built from the shared geometry and materials, removed by dispose', () => {
-    const scene = new THREE.Scene();
-    const o = new QuestMarkerOverlay(scene, mk);
-    const warm = o.warmupObject();
-    expect(o.warmupObject()).toBe(warm);
-    scene.add(warm);
-    o.setMarkers([choice(1, 1)]);
-    const [wOut, wBody] = meshesOf(warm);
-    const [out, body] = meshesOf(o.markerOf(1)!);
-    expect(wBody.material).toBe(body.material);
-    expect(wBody.geometry).toBe(body.geometry);
-    expect(wOut.material).toBe(out.material);
-    expect(warm.position.y).toBeLessThan(-1000);
-    o.dispose();
-    expect(warm.parent).toBeNull();
-  });
-
   it('a matcap that cannot be drawn still shows: a flat material in the status colour', () => {
     let calls = 0;
     const o = new QuestMarkerOverlay(new THREE.Scene(), () => { calls++; return null; });

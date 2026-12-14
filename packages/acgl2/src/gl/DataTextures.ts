@@ -210,6 +210,14 @@ export class RowTexture {
 
   resetFrameStats(): void { this.frameBytes = 0; this.frameRuns = 0; this.frameFullUploads = 0; }
 
+  /** Upload work the next `flush()` would do: dirty rows, or 1 when the GL texture is missing or must be rebuilt. 0 = what the GPU holds is current. */
+  get pendingRows(): number {
+    if (!this.tex || this.fullUpload || this.glRows !== this.rows) return 1;
+    let n = 0;
+    for (let r = 0; r < this.rows; r++) if (this.dirty[r]) n++;
+    return n;
+  }
+
   /** Upload what changed: one texSubImage2D per run of dirty rows (or a whole re-upload after the texture grew). */
   flush(): void {
     const gl = this.gl;

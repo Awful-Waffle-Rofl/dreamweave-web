@@ -10,6 +10,7 @@ import { createAcgl2StaticDrawables } from '../packages/renderer/src/dreamweave/
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { installAcgl2, type Acgl2HeldStatics, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
+import { legacyInstall } from './_harness/acgl2LegacyInstall.ts';
 
 /** A looping static as the streamer builds it: a Group at a place with part_N meshes and a DAT light riding it. */
 function staticGroup(setupId: number, x: number, y: number, z: number): { g: THREE.Group; meshes: THREE.Mesh[]; light: THREE.PointLight } {
@@ -95,7 +96,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
   const inits: Array<Record<string, unknown>> = [];
   const logs: string[] = [];
   const inst = installAcgl2({
-    host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
+    host, search: '', ...legacyInstall(''), debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { sky: () => [sky], ported: () => [land] },
     sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,

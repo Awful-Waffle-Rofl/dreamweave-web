@@ -33,11 +33,12 @@ function booksOf(info: unknown): unknown {
   return i ? { degradedBindings: i.models?.degradedBindings ?? null, bindings: i.models?.bindings ?? null, pressure: i.models?.pressure ?? null, degraded: i.models?.degraded ?? null, heldBytes: i.textureArrays?.heldBytes ?? null, budgetBytes: i.textureArrays?.budgetBytes ?? null, buckets: i.textureArrays?.buckets?.length ?? null } : null;
 }
 
-interface Reading { enabled: boolean | null; info: unknown; stats: unknown; threeLights?: unknown }
+interface Reading { enabled: boolean | null; threeOff: boolean | null; info: unknown; stats: unknown; threeLights?: unknown }
 
 const READ_JS = `(() => {
   const d = window.acDebug, ac = window.__ac;
   return { enabled: ac && ac.acgl2 ? !!ac.acgl2.enabled : null,
+    threeOff: ac && ac.acgl2 && ac.acgl2.knobs ? !!ac.acgl2.knobs.threeOff : null,
     info: d && typeof d.acgl2Info === 'function' ? d.acgl2Info() : null,
     stats: ac && ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null,
     threeLights: d && typeof d.lodCensus === 'function' ? JSON.parse(JSON.stringify(d.lodCensus().lights)) : null };
@@ -80,7 +81,7 @@ const CAPTURE_CONSOLE_JS = `(() => {
 })()`;
 
 /** Page task: run `warm` frames of the game loop and return the last one as a PNG data URL (flipped to screen orientation). */
-const captureTask = (warm: number): string => `(() => {
+export const captureTask = (warm: number): string => `(() => {
   const T = window.__twin, sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
   if (!T || typeof T.loop !== 'function') return null;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, realRaf = window.requestAnimationFrame;

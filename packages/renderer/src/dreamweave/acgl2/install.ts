@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
+import type { WorldReadySource } from './worldReady.js';
 import { acgl2ShadowRecord, casterExclusion, noteThreeOffFrame, shadowPassGate, threeOffGate, threeOffOn } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -16,16 +17,22 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type RendererChoice } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
+
+/** What the player reads when acgl2 cannot draw the world (it cannot install, the device was lost, the context did not come back). The world is blank behind it: there is no three.js fallback. */
+export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the page to restore it.';
 
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
   programsReady(): boolean;
   finishPrograms(): string | null;
+  /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
+  readiness?(): WorldReadiness;
+  settleUploads?(): number;
   readonly stats: FrameStats;
   /** Time the cull and the submission into `stats.cullMs` / `stats.submitMs`. */
   profile: boolean;
@@ -126,8 +133,20 @@ export interface Acgl2Roots {
 
 export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
-  /** `location.search`. */
+  /** `location.search` (what `acgl2SearchFor` left of it): the knobs are read from here. Whether acgl2 is on is `choice`'s answer, never a URL read of its own. */
   search: string;
+  /**
+   * The page's renderer decision (`rendererChoice`, main.ts): acgl2 turns itself on at install and the handle's `knobs.threeOff` starts from it. `null`: the caller turns acgl2
+   * on itself (`setEnabled`) and the handle starts from the selector's answer on `search` (tests and tools that build an install and drive it by hand). Never read from the URL here.
+   */
+  choice?: RendererChoice | null;
+  /** Turn acgl2 on at install. Default: whenever a `choice` of acgl2 is handed (the page always hands one). A test seam: false builds the install and handle from `choice` but leaves the switch for `setEnabled`. */
+  startEnabled?: boolean;
+  /**
+   * The player's notice (main.ts: the boot notice plate with its Reload button). There is no three.js fallback: when acgl2 cannot install, loses the device or cannot restore the
+   * context, the world is a clear and this is told the text to show. Called with `null` when the device came back and the world draws again (a lost context that restored).
+   */
+  notice?: (text: string | null) => void;
   /**
    * Where `acgl2` is set (main.ts: `debugBag`, i.e. `window.__ac`). A function, read at every use: `__ac` is REPLACED by a later
    * `exposeDebugGlobal('__ac', {...})`, so the handle is exposed again on the current bag whenever the switch is toggled.
@@ -247,6 +266,8 @@ export interface Acgl2Installation {
   threeDrawsNothing(): boolean;
   /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a frame three drew alone, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
   drewFrame(): boolean;
+  /** C0w: the portal tunnel's world-ready source (worldReady.ts): readiness is null whenever acgl2 is not drawing. */
+  readonly worldReady: WorldReadySource;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -304,18 +325,18 @@ export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
 }
 
 /**
- * Wire acgl2 into the page as a runtime switch (default off): `?acgl2=1` or `acDebug.setAcgl2(bool)`. Main.ts installs it in every build (M6: the `?acgl2=1`
- * switch is open to release pages, the knobs and `acDebug` stay diagnostics-only), and nothing is built until the switch is first turned on.
+ * Wire acgl2 into the page: the only drawer of the world frame. Main.ts installs it in every build and the install turns it on at once (`choice`, the page's renderer decision;
+ * `startEnabled` is a test seam). The knobs and `acDebug` stay diagnostics-only.
  *
- * Failure policy: an unhealthy Acgl2 (self-check, device limits, link failure) is logged once and the page stays on three. An
- * acgl2 call that throws mid-frame is logged once, the switch turns itself off, and that frame is redrawn by three if three's main
- * pass had not yet run. The handle never lies: `enabled` is true only while acgl2 is actually drawing outdoor frames.
+ * Failure policy: there is no three.js fallback. An unhealthy Acgl2 (self-check, device limits, link failure), a module that does not load, missing dats, a throw while drawing
+ * (a phase of the frame or anything else in the hook) and a context that does not restore are each logged once, the install fails (sticky), the world draw hook stays so every frame
+ * after is a clear, and the player gets the notice (`notice`). The failed frame is not redrawn by three. The handle never lies: `enabled` is true only while acgl2 is actually drawing.
  */
 export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const { host, hub } = deps;
   const now = deps.now ?? (() => performance.now());
   const log = deps.log ?? ((msg: string, err?: unknown) => { console.warn(msg, err ?? ''); });
-  const handle = createAcgl2Handle(deps.search);
+  const handle = createAcgl2Handle(deps.search, deps.choice ?? undefined);
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 
@@ -384,13 +405,16 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyClouds?.release(); // and the cloud detail
     deps.skyDetail?.release(); // and the sky detail
     deps.skyVeil?.release(); // and the Veil
-    if (failure === null) log(handle.knobs.threeOff ? `[acgl2] threeOff: every frame is now a clear (three.js draws nothing): ${reason}` : `[acgl2] staying on three.js: ${reason}`, err);
+    if (failure === null) log(`[acgl2] failed, every frame is now a clear (three.js draws nothing): ${reason}`, err);
     failure ??= reason;
+    // No three.js fallback: a failure leaves a blank world and a notice. The knob goes true so everything that asks "does three draw the world" (the hook, the shadows, the pick) answers no.
+    handle.knobs.threeOff = true;
+    deps.notice?.(ACGL2_FAILURE_NOTICE);
     wanted = false;
     handle.enabled = false;
     handle.frameMs = 0;
     copyStats(handle.stats, ZERO_STATS);
-    if (host.worldDrawHook === hook && !handle.knobs.threeOff) host.worldDrawHook = null; // threeOff keeps the hook: every frame after a failure is a clear, never a three draw
+    if (!disposed) host.worldDrawHook = hook; // the hook stays: every frame after a failure is a clear, never a three draw
     releaseExclusion();
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
@@ -471,7 +495,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.enabled && instance !== null && !contextLost && feedState === 'attached' && !handle.knobs.noPorted && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
   // The sun shadow pass (gfx/shadows/pass.ts, run before the world draw) leaves the ported roots out of its maps while acgl2 draws them:
-  // acgl2 draws no shadows, so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
+  // acgl2 draws no shadows outside the threeOff shadow takeover (on by default; `?acgl2shadow=0` turns it off), so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
   const excluded: THREE.Object3D[] = [];
   const exclusionBegin = (): void => {
     excluded.length = 0;
@@ -489,7 +513,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   };
   const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; acgl2ShadowRecord.takeover = takeoverNow; };
   // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass does not run (live.ts acgl2ShadowRecord.takeover).
-  const takeoverNow = (): boolean => handle.knobs.shadow && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
+  const takeoverNow = (): boolean => shadowWanted(handle.knobs) && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
   const releaseExclusion = (): void => {
     if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
     if (casterExclusion.begin !== exclusionBegin) return;
@@ -507,7 +531,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const shRecv = { texture: null as unknown as WebGLTexture, map: acgl2ShadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
   const shadowStep = (a: Acgl2Instance): void => {
     const rec = acgl2ShadowRecord;
-    if (!handle.knobs.shadow || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
+    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
     const r = host.renderer!;
     if (rec.target !== shTarget) {
       shTarget = rec.target; shFb = null; shTex = null;
@@ -552,10 +576,23 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const threeOffActive = (): boolean => handle.knobs.threeOff === true && host.worldDrawHook === hook;
   threeOffGate.active = threeOffActive;
 
+  /**
+   * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
+   * is not an `Acgl2FrameError` (a throw from a cell hub update, the viewer light, a root list, `invalidateGlState`, a clear) fails the install like one, once: blank world and the notice.
+   */
   function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
+    try {
+      hookBody(renderer, scene, camera, plain);
+    } catch (err) {
+      // After the first failure every frame is a clear: a clear that keeps throwing must not rebuild the notice plate each frame, so only the first failure is reported.
+      if (failure === null) fail(`hook threw: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
+  }
+
+  function hookBody(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
-    const threeOff = handle.knobs.threeOff === true;
+    const threeOff = handle.knobs.threeOff === true || contextLost; // a lost device is a clear as well: three does not draw the world in its place
     acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
     // (acgl2's winding assumes it; every real camera has it, CORE.18). Under `knobs.threeOff` nothing is handed to three: the frame is a clear.
@@ -575,10 +612,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try {
           drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now });
           noteThreeOffFrame();
-        } catch (err) { log('[acgl2] threeOff clear threw', err); }
+        } catch (err) {
+          // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
+          if (contextLost) log('[acgl2] threeOff clear threw', err);
+          else if (failure === null) fail(`clear threw: ${err instanceof Error ? err.message : String(err)}`, err);
+        }
         return;
       }
-      plain();
+      plain(); // reached only with acgl2 switched off by hand (`acDebug.setAcgl2(false)`) on a handle that started three-in-the-frame, which only a test rig builds: the page's handle starts three off
       return;
     }
     // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).
@@ -773,7 +814,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     } catch (err) {
       if (!(err instanceof Acgl2FrameError)) throw err;
       fail(err.message, err.cause);
-      if (!err.mainPassDone) { revealBatch(never); plain(); } // three's own frame, so this frame is not blank
+      // no three.js frame in its place: the failed frame stays as it is and every frame after is a clear
     }
   }
 
@@ -821,30 +862,31 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }, (err) => fail(`could not load the module: ${err instanceof Error ? err.message : String(err)}`, err));
   };
 
-  // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then three draws.
+  // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then every frame is a clear behind the notice.
   const canvas = host.renderer?.domElement;
-  const onLost = (): void => { contextLost = true; drewLastFrame = false; }; // the feed's last-frame pick data is gone with the context
+  const onLost = (): void => { contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); }; // the feed's last-frame pick data is gone with the context
   const onRestored = (): void => {
     // The shadow map's framebuffer and depth texture were looked up in the old context: forget them, the next shadow step looks them up again.
     shTarget = null; shFb = null; shTex = null;
     const a = instance;
-    if (!a) { contextLost = false; return; }
+    if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); return; }
     try {
       a.restoreContext();
       const linkFail = a.finishPrograms();
       if (linkFail) throw new Error(`program link failed after restore: ${linkFail}`);
       host.renderer?.resetState();
       contextLost = false;
+      if (failure === null) deps.notice?.(null); // the device is back and acgl2 draws again
     } catch (err) {
       fail(`context restore failed: ${err instanceof Error ? err.message : String(err)}`, err);
-      contextLost = false; // the switch is off now; three draws
+      contextLost = false; // the instance is dead: every frame is a clear behind the notice
     }
   };
   canvas?.addEventListener('webglcontextlost', onLost);
   canvas?.addEventListener('webglcontextrestored', onRestored);
 
   // The module is imported on the FIRST enable, never at install: a debug page with the switch off pays nothing (no chunk fetch, no parse).
-  if (acgl2Requested(deps.search)) setEnabled(true);
+  if (deps.startEnabled ?? deps.choice?.renderer === 'acgl2') setEnabled(true);
 
   return {
     handle,
@@ -855,6 +897,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
     skipsBatchRoot,
+    worldReady: {
+      readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
+      settle: () => {
+        const a = instance;
+        if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
+        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); } finally { host.renderer?.resetState(); } // the uploads issued raw GL
+      },
+    },
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
