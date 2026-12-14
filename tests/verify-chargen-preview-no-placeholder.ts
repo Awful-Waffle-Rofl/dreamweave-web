@@ -22,7 +22,6 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { PreviewBuildHold, PREVIEW_HOLD_CAP_MS, type PreviewHoldEnv } from '../packages/renderer/src/ui/PreviewBuildHold.js';
 import {
@@ -217,21 +216,6 @@ describe('PreviewBuildHold', () => {
     expect(f.listenerCount()).toBe(0);
   });
 });
-
-/** A WebGLRenderer double that records which figure each draw showed. */
-function figureRenderer(drawn: string[]) {
-  return {
-    domElement: null,
-    getContext: () => ({ isContextLost: () => false }),
-    getRenderTarget: () => null, getClearAlpha: () => 1, setClearAlpha() {}, setRenderTarget() {}, clear() {},
-    readRenderTargetPixels() {},
-    render(scene: THREE.Object3D) {
-      let name = '';
-      scene.traverse((o) => { if (o.name.startsWith('fig:')) name = o.name; });
-      drawn.push(name);
-    },
-  };
-}
 
 const settle = () => new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 40));
 

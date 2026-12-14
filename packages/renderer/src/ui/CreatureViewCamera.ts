@@ -75,3 +75,36 @@ export function examineCameraPosition(
   const cz = (min[2] + max[2]) / 2;
   return [cx, cy - (fit + sy * 0.5), cz];
 }
+
+/**
+ * Kept ONLY for the GL smoke page (tools/lib/acgl2-smoke-page.ts compares acgl2's offscreen readback with this encode of the retired three.js path; that page is
+ * C13b's, delete both together). No front door or in-game view calls it any more: acgl2's readback is already display-encoded.
+ */
+const LINEAR_TO_SRGB_BYTE: Uint8Array = (() => {
+  const lut = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255;
+    const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    lut[i] = Math.round(Math.min(1, Math.max(0, s)) * 255);
+  }
+  return lut;
+})();
+
+/**
+ * Copy a `readRenderTargetPixels` buffer (bottom-up rows, linear RGB) into
+ * top-down canvas ImageData, encoding RGB to sRGB as the on-screen
+ * framebuffer would. Alpha is coverage and passes through unchanged.
+ */
+export function copyRenderTargetToImageData(pixels: Uint8Array, width: number, height: number, out: Uint8ClampedArray): void {
+  const row = width * 4;
+  for (let y = 0; y < height; y++) {
+    const src = (height - 1 - y) * row;
+    const dst = y * row;
+    for (let i = 0; i < row; i += 4) {
+      out[dst + i] = LINEAR_TO_SRGB_BYTE[pixels[src + i]];
+      out[dst + i + 1] = LINEAR_TO_SRGB_BYTE[pixels[src + i + 1]];
+      out[dst + i + 2] = LINEAR_TO_SRGB_BYTE[pixels[src + i + 2]];
+      out[dst + i + 3] = pixels[src + i + 3];
+    }
+  }
+}

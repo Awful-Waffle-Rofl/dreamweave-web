@@ -6,11 +6,9 @@
  * fallback: whenever acgl2 draws nothing (no view, a failed draw, no animation), the portrait area is left empty.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import * as THREE from 'three';
 import type { AppearanceData } from '../packages/world-geom/src/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import type { PaperdollFigureSource } from '../packages/renderer/src/ui/UIHost.js';
 import { PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from '../packages/renderer/src/ui/PaperdollFraming.js';
@@ -28,16 +26,9 @@ const FRAMES = [
   { origin: { x: 0.1, y: 0.2, z: 0.3 }, orientation: { x: 0, y: 0, z: 0.7071, w: 0.7071 } },
 ];
 
-/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them; GameUI still holds it for the portrait canvas). */
-function playerModel(nParts = 17): THREE.Group {
-  const g = new THREE.Group();
-  g.scale.setScalar(1.1);
-  for (let i = 0; i < nParts; i++) {
-    const part = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), applyRetailLighting(new THREE.MeshLambertMaterial(), 'object'));
-    part.name = `part_${i}`;
-    g.add(part);
-  }
-  return g;
+/** The player's model: the paperdoll code only compares it by identity (the figure it draws comes from `paperdollFigure`), so a plain token stands in. */
+function playerModel(_nParts = 17): never {
+  return { name: 'player_model' } as never;
 }
 
 /** The player's drawn ObjDesc, and its appearance as `ServerObjectManager.appearanceOf` would build it (a fixed stand-in: the test compares references). */

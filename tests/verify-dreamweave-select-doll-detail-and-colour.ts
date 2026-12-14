@@ -6,13 +6,14 @@
  *    the class. A stage character's stored look (WebLookSnapshot 9035, read 2026-11-30) carries 0x5C4, 0x472, 0x1094...
  *    beside full 0x04001FC7 ids. Read raw they named no palette, so the doll drew worn clothing untinted.
  * 2. Detail (REAL portal.dat, LOCAL ONLY: ACJS_DAT_DIR=<dir holding client_portal.dat>): every doll part draws its
- *    degrades[0] GfxObj, as retail's chargen and paperdoll do. Before, the doll drew the base GfxObj (Aluvian female
- *    chest in a Smock: 0x010004b9, 41 polygons, instead of 0x01001797, 83): boxy, no waist.
+ *    degrades[0] GfxObj, as retail's chargen and paperdoll do (a viewport object never degrades: `CreatureMode::Render`
+ *    sets `degrades_disabled`; acgl2 Viewports.ts). Before, the doll drew the base GfxObj (Aluvian female
+ *    chest in a Smock: 0x010004b9, 41 polygons, instead of 0x01001797, 83): boxy, no waist. Pinned here through
+ *    the doll's own acgl2 path: the files acgl2 reads to draw the figure include the level-0 chest.
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { ClothingTable } from '../packages/dat-parser/src/file-types/ClothingTable.js';
@@ -24,8 +25,7 @@ import { PreviewFigures, type CharacterLook } from '../packages/renderer/src/dre
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { buildChargenSet, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
-import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
-import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import { standaloneDoll } from './_harness/standaloneDoll.js';
 
 const GOLDEN = readFileSync(resolve(__dirname, 'fixtures/dreamweave-character-summaries-v1-golden.json'), 'utf8');
 
@@ -61,85 +61,6 @@ describe('look ids are read the way the ObjDesc wire reads them', () => {
   });
 });
 
-describe('the doll registers its parts with a level-0 degrade system (no DAT)', () => {
-  const BASE = 0x010004b9;
-  const DETAIL = 0x01001797;
-  const chain: DegradeChain = {
-    infoId: 0x110007a0,
-    degrades: [
-      { gfxObjId: DETAIL, degradeMode: 1, minDist: 0, idealDist: 8, maxDist: 8 },
-      { gfxObjId: BASE, degradeMode: 1, minDist: 2, idealDist: 10, maxDist: 10 },
-    ],
-    levelIds: [DETAIL, BASE],
-    sortCenter: new THREE.Vector3(),
-  };
-  const noFetch: FetchFn = async () => new Response('', { status: 404 });
-  const basePart = () => {
-    const part = new THREE.Group();
-    const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
-    m.name = 'base';
-    part.add(m);
-    return part;
-  };
-  const detail = () => {
-    const g = new THREE.Group();
-    g.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
-    return g;
-  };
-
-  it('pinned at level 0, and wired into the doll\'s setup builds', () => {
-    const figures = new PreviewFigures(new ChargenSetFetcher({ fetch: noFetch }));
-    expect(figures.lod.forceLevel).toBe(0);
-    expect((figures.setups as unknown as { degradeLod: unknown }).degradeLod).toBe(figures.lod);
-    const built = new THREE.Group();
-    vi.spyOn(figures.setups, 'createSetupMeshWithOverrides').mockReturnValue(built);
-    const look: CharacterLook = { setup: 0x0200004e, motion: 0, palette: 0, sub_palettes: [], texture_changes: [], anim_parts: [] };
-    const b = figures.buildLook(look);
-    // The player's own figure: never degraded, never re-oriented by a distance pass.
-    expect(b.group?.userData[DegradeLod.NO_DEGRADE_KEY]).toBe(true);
-    figures.dispose();
-  });
-
-  it('releaseExcept retires the degrade entries of figures that left the screen', () => {
-    const figures = new PreviewFigures(new ChargenSetFetcher({ fetch: noFetch }));
-    figures.lod.setChain(BASE, chain);
-    const scene = new THREE.Scene();
-    const shown = new THREE.Group();
-    const gone = new THREE.Group();
-    const a = basePart(); shown.add(a); scene.add(shown);
-    const b = basePart(); gone.add(b);
-    figures.lod.attachPart(a, BASE, detail, shown);
-    figures.lod.attachPart(b, BASE, detail, gone);
-    expect(figures.lod.partCount).toBe(2);
-    figures.releaseExcept([shown]);
-    expect(figures.lod.partCount).toBe(1);
-    figures.dispose();
-    expect(figures.lod.partCount).toBe(0);
-  });
-
-  it('a part whose level-0 GfxObj missed falls back to its own base instead of drawing nothing', () => {
-    const lod = new DegradeLod(null);
-    lod.setChain(BASE, chain);
-    const part = basePart();
-    lod.attachPart(part, BASE, () => { noteDatMiss(); return null; });
-    expect(part.getObjectByName('base')!.visible).toBe(false);
-    lod.fallBackToBase();
-    expect(part.getObjectByName('base')!.visible).toBe(true);
-    expect(lod.partCount).toBe(0);
-    lod.dispose();
-  });
-
-  it('a disposed degrade system no longer hears DAT arrivals', async () => {
-    const lod = new DegradeLod(null);
-    lod.setChain(BASE, chain);
-    lod.attachPart(basePart(), BASE, () => { noteDatMiss(); return null; });
-    lod.dispose();
-    noteDatMissResolved();
-    await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS * 3));
-    expect((lod as unknown as { retryUnresolved: boolean }).retryUnresolved).toBe(false);
-  });
-});
-
 const present = existsSync(DAT_PATHS.portal);
 
 type Tree = Map<string, Uint8Array>;
@@ -153,21 +74,6 @@ const serve = (tree: Tree): FetchFn => async (url) => {
   const b = tree.get(url.replace(/^\//, ''));
   return b ? new Response(b.slice() as BlobPart) : new Response('', { status: 404 });
 };
-
-/** The GfxObj ids whose meshes draw under `part` (every ancestor visible), read from the meshes' userData. */
-function drawnGfx(part: THREE.Object3D, levelIds: Map<string, number>, baseId: number): number[] {
-  const out = new Set<number>();
-  part.traverse((o) => {
-    if (!(o as THREE.Mesh).isMesh) return;
-    let holder: string | null = null;
-    for (let n: THREE.Object3D | null = o; n && n !== part; n = n.parent) {
-      if (!n.visible) return;
-      if (n.name.startsWith('lod_')) holder = n.name;
-    }
-    out.add(holder ? levelIds.get(holder)! : baseId);
-  });
-  return [...out];
-}
 
 describe.skipIf(!present)('select doll draws the close-range meshes (real portal.dat)', () => {
   let real: DatDatabase;
@@ -199,9 +105,15 @@ describe.skipIf(!present)('select doll draws the close-range meshes (real portal
     expect(prepared.look.anim_parts.some((a) => a.part === 9 && a.model === 0x010004b9), 'the Smock chest is in the hosted set').toBe(true);
     const b = figures.buildLook(prepared.look);
     expect(b.misses).toEqual([]);
-    const chest = b.group!.getObjectByName('part_9')!;
-    expect(chest.userData.acDegrade?.level).toBe(0);
-    expect(drawnGfx(chest, new Map([['lod_0', 0x01001797]]), 0x010004b9)).toEqual([0x01001797]);
+    // The figure's part 9 is the Smock chest base; the viewport object draws its level 0, which acgl2 reads through the chain.
+    expect(b.figure?.desc?.animPartChanges.find((a) => a.partIndex === 9)?.partId).toBe(0x010004b9);
+    const reads = new Set<number>();
+    const real0 = figures.db.getFileData.bind(figures.db);
+    figures.db.getFileData = (id: number) => { reads.add(id >>> 0); return real0(id); };
+    const doll = standaloneDoll(figures.db);
+    doll.show(b.figure, () => fetcher.resident.takeMisses());
+    doll.dispose();
+    expect(reads.has(0x01001797), 'acgl2 read the level-0 chest').toBe(true);
     figures.dispose();
     vi.restoreAllMocks();
   });

@@ -448,7 +448,7 @@ export class PreviewFigures {
     // `local`: this look took pieces from the player's portal.dat, so this build (and only it) reads the overlay.
     return this.withLocalReads(opts.local === true, () => {
       const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
-      const figure = this.setups.loadSetupModel(look.setup) ? lookToFigure({ setupId: look.setup, partChanges: o.partChanges, perPartTextureOverrides: o.perPartTextureOverrides, paletteColors: o.paletteColors ?? null }) : null;
+      const figure = this.setups.loadSetupModel(look.setup) ? lookToFigure({ setupId: look.setup, partChanges: o.partChanges ?? new Map(), perPartTextureOverrides: o.perPartTextureOverrides ?? new Map(), paletteColors: o.paletteColors ?? null }) : null;
       return settle(figure, this.fetcher.resident.takeMisses());
     });
   }

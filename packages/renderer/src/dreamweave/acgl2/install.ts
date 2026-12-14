@@ -16,7 +16,7 @@ import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
-import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
+import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
@@ -332,7 +332,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let contextLost = false;
   let lastFocus = -1;
   const views = new CreatureViewsHost({
-    instance: () => instance,
+    instance: () => instance as unknown as ReturnType<CreatureViewHostDeps['instance']>, // the real `Acgl2.particles` is both the world's adoption slice and the views' emitter slice
     wanted: () => wanted,
     contextLost: () => contextLost,
     resetState: () => { host.renderer?.resetState(); },

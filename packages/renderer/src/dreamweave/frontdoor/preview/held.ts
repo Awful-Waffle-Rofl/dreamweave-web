@@ -59,11 +59,11 @@ export function heldFigureOf(item: HeldItemLook, loadPaletteColors: (id: number)
     animPartChanges: item.anim_parts.map((a) => ({ partIndex: a.part, partId: a.model })),
   }, loadPaletteColors);
   const animPartChanges: Array<{ partIndex: number; partId: number }> = [];
-  o.partChanges.forEach((partId, partIndex) => { animPartChanges.push({ partIndex, partId }); });
+  (o.partChanges ?? new Map<number, number>()).forEach((partId, partIndex) => { animPartChanges.push({ partIndex, partId }); });
   return {
     setupId: item.setup >>> 0,
     objScale: Number.isFinite(item.scale) && item.scale > 0 ? item.scale : 1,
     desc: { animPartChanges },
-    appearance: { perPartTextureOverrides: o.perPartTextureOverrides, paletteColors: o.paletteColors ?? undefined },
+    appearance: { perPartTextureOverrides: o.perPartTextureOverrides ?? new Map(), paletteColors: o.paletteColors ?? undefined },
   };
 }

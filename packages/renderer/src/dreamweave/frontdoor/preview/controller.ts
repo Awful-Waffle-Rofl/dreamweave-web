@@ -172,7 +172,7 @@ export class PreviewController {
     try {
       let prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true, abort?.signal);
       if (!this.live(gen)) return;
-      // The held items stand apart from the body (figure.ts attachHeld).
+      // The held items stand apart from the body (figure.ts heldFigures).
       let held = prepared.held ?? [];
       let built: BuiltFigure | null;
       try {
