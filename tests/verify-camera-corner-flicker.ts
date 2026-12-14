@@ -7,20 +7,23 @@
  * last frame's clip) crept out and snapped back 0.3 m every few frames.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { PICK_DOUBLE_SIDE } from '@ac/world-geom/pickGeom.js';
+import type { BoomMeshPart } from '@ac/world-geom/cameraBoom.js';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
-import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionParts } from './_harness/worldGeomBoomScene.js';
 
-/** A wall plane facing the player, `w` m behind it (along +z from the pivot at the origin). */
+/** A 20 x 20 wall plane (two triangles, both faces) at y = 1, `w` m behind the pivot (along +z from the origin), as the plain part the camera ray casts. */
 function withWall(w: number): DungeonCollision {
   const c = new DungeonCollision();
-  const wall = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial());
-  wall.position.set(0, 1, w);
-  loadCollisionMeshes(c, [wall]);
+  const wall: BoomMeshPart = {
+    id: 0, world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, w, 1], side: PICK_DOUBLE_SIDE, indices: new Uint16Array([0, 2, 1, 2, 3, 1]),
+    positions: new Float32Array([-10, 10, 0, 10, 10, 0, -10, -10, 0, 10, -10, 0]), sphere: null, box: null, landMesh: true, envCellId: -1,
+  };
+  loadCollisionParts(c, [wall]);
   return c;
 }
 
-const pivot = new THREE.Vector3(0, 1, 0);
+const pivot = { x: 0, y: 1, z: 0 };
 
 describe('BUG.camera-corner-zoom-flicker — DungeonCollision.getCameraDistance', () => {
   it('caps every request past the contact at wall − 0.3, including requests just short of the wall', () => {

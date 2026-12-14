@@ -3,7 +3,6 @@
  * meshes as `BoomMeshPart`s (in the order DungeonCollision's renderMeshes holds them), the world's cylinders, and a pure
  * collision that answers getCameraDistance with boomRayDistance and everything else through the real DungeonCollision.
  */
-import * as THREE from 'three';
 import { boomRayDistance, type BoomApart, type BoomCollision, type BoomCylinder, type BoomMeshPart, type BoomVec3 } from '@ac/world-geom/cameraBoom.js';
 import type { DungeonCollision } from '../../packages/renderer/src/world/DungeonCollision.js';
 import { oldAnswer, type BoomCase, type BoomWorld } from './worldGeomBoomScene.js';
@@ -51,7 +50,7 @@ export function pureCollision(w: BoomWorld, parts: BoomMeshPart[], cylinders: Bo
     },
     findCellContaining: (x, y, z, pref) => dc.findCellContaining(x, y, z, pref),
     viewerReachesLand: (x, y, z, r) => dc.viewerReachesLand(x, y, z, r),
-    viewerSphereContact: (pivot, dx, dy, dz, limit, surface) => dc.viewerSphereContact(pivot as THREE.Vector3, dx, dy, dz, limit, surface),
+    viewerSphereContact: (pivot, dx, dy, dz, limit, surface) => dc.viewerSphereContact(pivot, dx, dy, dz, limit, surface),
   };
 }
 
