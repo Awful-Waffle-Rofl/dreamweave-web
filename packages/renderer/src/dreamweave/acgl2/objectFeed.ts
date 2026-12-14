@@ -1,4 +1,3 @@
-import type * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
@@ -128,7 +127,7 @@ export interface Acgl2PickRay {
 
 /** The slice of the host's `ServerObject` the feed reads. */
 export type FeedObject = Pick<ServerObject,
-  'guid' | 'setupId' | 'itemType' | 'objectDescFlags' | 'mesh' | 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges' |
+  'guid' | 'setupId' | 'itemType' | 'objectDescFlags' | 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges' |
   'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | '_culledByCell' | 'lightLevels' | 'physics' | 'physicsState' | 'record'>;
 
 /** What the feed gives `appearance.set`: the converted ObjDesc (renderer `buildAppearanceOverrides`, minus the part changes, which `create` takes). */
@@ -160,7 +159,7 @@ export interface ObjectFeedSources {
 export interface FeedPlayer {
   /** The player's guid. It is never a key of `objects()`. */
   readonly guid: number;
-  /** The player as a world object: `mesh` is its model root (null = nothing to draw), `subPalettes` / `textureChanges` / `animPartChanges` / `placement` its look (a new array rebuilds it), `physicsState` its own. */
+  /** The player as a world object (a model the host has not built is no player: `player()` answers null): `subPalettes` / `textureChanges` / `animPartChanges` / `placement` its look (a new array rebuilds it), `physicsState` its own. */
   readonly obj: FeedObject;
   /** The player's own animation part frames now (indexed by Setup part index), null = rest pose. Read when posing, never kept. */
   readonly frames: ArrayLike<FeedFrame | null | undefined> | null;
@@ -270,8 +269,9 @@ class ObjRec extends PartCache {
   kind: ObjectKind = 'item';
   /** Whether the layer object (and its held copies) was last marked a character. */
   character = false;
-  /** What the acgl2 object was created from; a change rebuilds it. */
-  mesh: THREE.Object3D | null = null;
+  /** The object record the acgl2 object was created from, and the epoch the record had then; a record handed back (and maybe reused for another object) is a new object and rebuilds it. */
+  record: ObjectRecord | null = null;
+  epoch = -1;
   /** The ObjScale the layer holds for the object (`create`, then `setScale` when the mesh's scale changes). */
   scale = 1;
   placement: number | undefined = undefined;
@@ -309,10 +309,6 @@ const DRESS_FAILED = 0, DRESS_PARTIAL = 1, DRESS_FULL = 2;
 
 /** The wait after a refusal that waited `delay`: it doubles, up to the cap for the kind (a character's is the shorter one). */
 function nextRetryDelay(delay: number, character: boolean, refusals = 0): number { return Math.min(character && refusals < RETRY_STORM_AFTER ? CHARACTER_REFUSED_RETRY_MAX : OBJECT_REFUSED_RETRY_MAX, delay * 2); }
-
-/** The frame number the feed last posed a root in (written on the root; `drewRoot` compares it with the feed's own frame). tools/acgl2-object-census reads it by the symbol's description. */
-const DRAWN_FRAME: unique symbol = Symbol('acgl2DrawnFrame');
-type DrawnStamped = THREE.Object3D & { [DRAWN_FRAME]?: number };
 
 /** A `lit` no real `lightLevels` object can be: leaving per-part state makes the next `syncMaterial` rewrite every part's luminosity and diffuse. */
 const STALE_LIT: LightingLevels = { luminosity: NaN, diffuse: NaN } as LightingLevels;
@@ -507,23 +503,25 @@ export class Acgl2ObjectFeed {
   }
 
   /**
-   * Whether the last `update` filed and posed the object whose root is `root` (not the local player). Reads the stamp the pose wrote on the root, so it costs no map lookup; the object
-   * census (tools/acgl2-object-census) reads the same stamp from the page to judge "drawn by acgl2".
+   * Whether the last `update` filed and posed the object whose record is `rec` (or the local player's). Reads the stamp the pose wrote on the record (`drawnFrame`), so it costs no map lookup; the object
+   * census (tools/acgl2-object-census) reads the same field from the page to judge "drawn by acgl2".
    */
-  drewRoot(root: THREE.Object3D): boolean {
-    return this.target !== null && (root as DrawnStamped)[DRAWN_FRAME] === this.frame;
+  drewRecord(rec: ObjectRecord): boolean {
+    return this.target !== null && rec.drawnFrame === this.frame;
   }
 
   // ---- the walk ------------------------------------------------------------------------------------------------------------------
 
   private readonly visit = (obj: FeedObject, guid: number): void => {
     try {
-      const mesh = obj.mesh;
-      // A carried or wielded item is drawn as its holder's copy; an object with no parts has nothing to draw. Neither is stamped: a record it had goes.
-      if (!mesh || obj.wielderId) return;
+      const rc = obj.record;
+      // A record with no mesh (a failed appearance rebuild, `ServerObjectManager.markMeshless`) passes this gate and is declined by `rc.drawn` (NotLive), not here.
+      // A carried or wielded item is drawn as its holder's copy; an object with no parts has no record (the host files one exactly when it builds the parts), so nothing to draw.
+      // Neither is stamped: a feed record it had goes.
+      if (rc === undefined || obj.wielderId) return;
       const rec = this.recs.get(guid);
       if (rec) rec.gen = this.gen;
-      this.visitOne(obj, guid, mesh, rec);
+      this.visitOne(obj, guid, rc, rec);
     } catch (err) {
       this.faults++;
       this.onError('object', err);
@@ -538,14 +536,13 @@ export class Acgl2ObjectFeed {
     const src = this.sources.player;
     const p = src !== undefined && !knobs.skipSelf ? src() : null;
     this.player = p;
-    const mesh = p !== null ? p.obj.mesh : null;
     const rec = this.selfRec;
-    if (p === null || !mesh) {
+    if (p === null) {
       if (rec) { this.teardown(rec); this.selfRec = null; }
       return;
     }
     try {
-      this.visitOne(p.obj, p.guid, mesh, rec ?? undefined, true);
+      this.visitOne(p.obj, p.guid, p.record, rec ?? undefined, true);
     } catch (err) {
       this.faults++;
       this.onError('self', err);
@@ -561,12 +558,11 @@ export class Acgl2ObjectFeed {
     if (m !== null) m.set(guid, why);
   }
 
-  private visitOne(obj: FeedObject, guid: number, mesh: THREE.Object3D, rec0: ObjRec | undefined, self = false): void {
+  private visitOne(obj: FeedObject, guid: number, rc: ObjectRecord, rec0: ObjRec | undefined, self = false): void {
     let rec = rec0;
     const t = this.target!;
-    if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
+    if (rec && rec.h >= 0 && this.changed(rec, obj, rc)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
-    const rc = (self ? this.player!.record : obj.record)!;
     const take = this.wants(kind, obj, self, rec, rc);
     const mixed = this.wantMixed;
     const ps0 = stateOf(obj);
@@ -588,7 +584,7 @@ export class Acgl2ObjectFeed {
     if (rec.h < 0) {
       if (this.frame < rec.retryAt) { this.refusedNow++; this.decline(FeedWhy.Backoff, guid); return; }
       if (this.dressesNow >= this.dressCap() && recoloured(obj) && !(self || kind !== 'item')) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // an item: later frames (the cap is per frame, not a backoff); a character is created undressed instead
-      if (!this.build(t, rec, obj, mesh, kind, rc)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
+      if (!this.build(t, rec, obj, kind, rc)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
     }
     if (rec.partial && this.frame >= rec.redressAt && this.dressesNow < this.dressCap()) {
       if (this.dress(t, rec.h, obj) === DRESS_FULL) rec.partial = false;
@@ -619,7 +615,7 @@ export class Acgl2ObjectFeed {
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, rc);
     rec.posed = true;
-    (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
+    rc.drawnFrame = this.frame;
     this.drawnN++;
     if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
   }
@@ -727,15 +723,15 @@ export class Acgl2ObjectFeed {
     if (fade !== mat.t) { mat.t = fade; t.setTranslucency(h, -1, fade); }
   }
 
-  private changed(rec: ObjRec, obj: FeedObject, mesh: THREE.Object3D): boolean {
-    return rec.mesh !== mesh || rec.setupId !== obj.setupId || rec.placement !== obj.placement
+  private changed(rec: ObjRec, obj: FeedObject, rc: ObjectRecord): boolean {
+    return rec.record !== rc || rec.epoch !== rc.epoch || rec.setupId !== obj.setupId || rec.placement !== obj.placement
       || rec.basePalette !== obj.basePalette || rec.subPalettes !== obj.subPalettes
       || rec.textureChanges !== obj.textureChanges || rec.animPartChanges !== obj.animPartChanges;
   }
 
   // ---- create / remove -----------------------------------------------------------------------------------------------------------
 
-  private build(t: Acgl2ObjectTarget, rec: ObjRec, obj: FeedObject, mesh: THREE.Object3D, kind: ObjectKind, rc: ObjectRecord): boolean {
+  private build(t: Acgl2ObjectTarget, rec: ObjRec, obj: FeedObject, kind: ObjectKind, rc: ObjectRecord): boolean {
     let h = -1;
     this.creates++;
     try {
@@ -754,7 +750,7 @@ export class Acgl2ObjectFeed {
     this.guidOfHandle.set(h, obj.guid);
     rec.character = rec.self || kind !== 'item';
     this.markCharacter(t, h, rec.character);
-    rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(rc.objScale); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
+    rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.record = rc; rec.epoch = rc.epoch; rec.scale = scaleOf(rc.objScale); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
     rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; rec.mat.pm = null; // a new layer object starts from the defaults

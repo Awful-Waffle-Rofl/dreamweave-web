@@ -61,7 +61,6 @@ describe('the player source reads what the host holds', () => {
     st.placement = 3; st.ps = 0x400c08; st.surfaceCell = 0xa9b40155; st.dungeonCell = 0x7d640105;
     let p = src.read()!;
     expect(p.guid).toBe(0x50000001);
-    expect(p.obj.mesh).toBe(st.model);
     expect(p.obj.setupId).toBe(0x02000001);
     expect(p.obj.placement).toBe(3);
     expect(p.obj.physicsState).toBe(0x400c08);
