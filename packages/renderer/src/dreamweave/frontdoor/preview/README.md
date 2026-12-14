@@ -153,7 +153,7 @@ CreatureMode does:
 - held items: each is a figure of its own, hung on the holder's part the holder Setup's HoldingLocations names
   (`view.attachItem(item, location, placement)`); an item whose figure has no such location is simply not hung.
 
-There is no MSAA on the offscreen path, and acgl2's lighting is its own (the retail CreatureMode lights), not three's.
+The offscreen target is multisampled (4x, `ViewportOffscreen`: a multisample renderbuffer pair resolved by a blit before the read; the canvas's own `antialias` attribute only reaches the default framebuffer, so the stage does not set it), with the old single-sample path where the context has no MSAA. acgl2's lighting is its own (the retail CreatureMode lights), not three's.
 
 The kit also handles the rest of its own lifecycle:
 - It requests an animation frame only while something moves (the idle loop, a zoom easing in, live

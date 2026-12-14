@@ -33,16 +33,16 @@ function rig(gfx = OPAQUE_GFX, init: { outputSrgb?: boolean; clearColor?: [numbe
 }
 
 describe('Viewport.offscreen: the GL objects', () => {
-  it('builds one framebuffer with an RGBA8 colour and a DEPTH_COMPONENT24 renderbuffer of the asked size, checks it, and leaves no framebuffer bound', () => {
+  it('builds the render framebuffer (RGBA8 colour + DEPTH_COMPONENT24) and the read framebuffer (RGBA8 colour) of the asked size, checks both, and leaves no framebuffer bound', () => {
     const { vp, fake, gl, made, freed } = rig();
     const from = fake.log.length;
     const off = vp.offscreen(48, 32);
     const log = fake.since(from);
-    expect(made('framebuffer')).toHaveLength(1);
-    expect(made('renderbuffer')).toHaveLength(2);
-    expect(callsOf(log, 'renderbufferStorage').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, gl.RGBA8, 48, 32], [gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 48, 32]]);
-    expect(callsOf(log, 'framebufferRenderbuffer').map((c) => [c.args[1], c.args[2]])).toEqual([[gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER], [gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER]]);
-    expect(callsOf(log, 'checkFramebufferStatus')).toHaveLength(1);
+    expect(made('framebuffer')).toHaveLength(2);
+    expect(made('renderbuffer')).toHaveLength(3);
+    expect(callsOf(log, 'renderbufferStorage').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, gl.RGBA8, 48, 32], [gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 48, 32], [gl.RENDERBUFFER, gl.RGBA8, 48, 32]]);
+    expect(callsOf(log, 'framebufferRenderbuffer').map((c) => [c.args[1], c.args[2]])).toEqual([[gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER], [gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER], [gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER]]);
+    expect(callsOf(log, 'checkFramebufferStatus')).toHaveLength(2);
     const binds = callsOf(log, 'bindFramebuffer');
     expect(binds[binds.length - 1].args[1]).toBeNull(); // the build put the default framebuffer back
     expect(off.width).toBe(48); expect(off.height).toBe(32);
@@ -58,9 +58,9 @@ describe('Viewport.offscreen: the GL objects', () => {
     expect(fake.since(from)).toHaveLength(0);
     const b = vp.offscreen(64, 64);
     expect(b).not.toBe(a);
-    expect(freed('framebuffer')).toHaveLength(1);
-    expect(freed('renderbuffer')).toHaveLength(2);
-    expect(made('framebuffer')).toHaveLength(2);
+    expect(freed('framebuffer')).toHaveLength(2);
+    expect(freed('renderbuffer')).toHaveLength(3);
+    expect(made('framebuffer')).toHaveLength(4);
     // a stale target never falls through to the canvas (framebuffer null): it throws
     expect(() => a.target.framebuffer).toThrow(/replaced|disposed/);
     expect(() => a.read(new Uint8Array(48 * 32 * 4))).toThrow(/replaced|disposed/);
@@ -90,7 +90,7 @@ describe('Viewport.offscreen: the GL objects', () => {
     expect(into.every((x) => x === 7)).toBe(true); // untouched
     const again = off.target.framebuffer;         // what `render` reads first
     expect(again).not.toBe(first);
-    expect(made('framebuffer')).toHaveLength(2);
+    expect(made('framebuffer')).toHaveLength(4);
     expect(vp.offscreen(16, 16)).toBe(off);
     expect(off.read(into)).toBe(true);
   });
@@ -99,8 +99,8 @@ describe('Viewport.offscreen: the GL objects', () => {
     const { vp, fake, made, freed } = rig();
     const off = vp.offscreen(8, 8);
     vp.dispose();
-    expect(freed('framebuffer')).toHaveLength(1);
-    expect(freed('renderbuffer')).toHaveLength(2);
+    expect(freed('framebuffer')).toHaveLength(2);
+    expect(freed('renderbuffer')).toHaveLength(3);
     expect(() => off.target.framebuffer).toThrow();
     expect(() => vp.offscreen(8, 8)).toThrow(/disposed/);
   });
@@ -169,44 +169,53 @@ describe('Viewport.render into an offscreen target', () => {
 });
 
 describe('OffscreenView.read', () => {
-  it('reads the whole target from the target\'s framebuffer as RGBA bytes, then puts the read framebuffer back to the default', () => {
-    const { vp, fake, gl, made, freed } = rig();
+  it('flips on the GPU, then reads the whole picture from the read framebuffer as RGBA bytes and puts the read framebuffer back to the default', () => {
+    const { vp, fake, gl, made } = rig();
     const off = vp.offscreen(4, 3);
     vp.render(off.target);
     const from = fake.log.length;
     expect(off.read(new Uint8Array(4 * 3 * 4))).toBe(true);
     const log = fake.since(from);
-    expect(callsOf(log, 'bindFramebuffer').map((c) => c.args)).toEqual([[gl.READ_FRAMEBUFFER, made('framebuffer')[0]], [gl.READ_FRAMEBUFFER, null]]);
+    const [renderFb, readFb] = made('framebuffer');
+    expect(callsOf(log, 'bindFramebuffer').map((c) => c.args)).toEqual([
+      [gl.READ_FRAMEBUFFER, renderFb], [gl.DRAW_FRAMEBUFFER, readFb], [gl.DRAW_FRAMEBUFFER, null], [gl.READ_FRAMEBUFFER, readFb], [gl.READ_FRAMEBUFFER, null]]);
+    expect(callsOf(log, 'blitFramebuffer').map((c) => c.args)).toEqual([[0, 0, 4, 3, 0, 3, 4, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST]]); // dst rows turned over: top row first
+    const names = log.map((c) => c.name);
+    expect(names.indexOf('readPixels')).toBeGreaterThan(names.indexOf('blitFramebuffer'));
     const rp = callsOf(log, 'readPixels')[0];
     expect(rp.args.slice(0, 6)).toEqual([0, 0, 4, 3, gl.RGBA, gl.UNSIGNED_BYTE]);
   });
 
-  it('gives the TOP row first: GL\'s bottom-up rows are reversed in the caller\'s buffer (rows of 3 pixels, 4 rows, each byte carries its row; alpha is 255 so the un-premultiply leaves the colour alone)', () => {
-    const { vp, fake, made, freed } = rig();
+  it('the rows arrive top first from the GPU: the bytes are delivered exactly as readPixels wrote them (no CPU row swap), an odd row count and a buffer larger than the picture included', () => {
+    const { vp, fake } = rig();
     const off = vp.offscreen(3, 4);
     vp.render(off.target);
-    const gl = new Uint8Array(3 * 4 * 4);
-    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) gl[y * 12 + i] = i % 4 === 3 ? 255 : y * 16 + i; // GL row y (0 = bottom)
-    fake.setOptions({ readPixelsBytes: Array.from(gl) });
+    const px = new Uint8Array(3 * 4 * 4);
+    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) px[y * 12 + i] = i % 4 === 3 ? 255 : y * 16 + i;
+    fake.setOptions({ readPixelsBytes: Array.from(px) });
     const into = new Uint8Array(3 * 4 * 4);
     expect(off.read(into)).toBe(true);
-    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) expect(into[y * 12 + i]).toBe(i % 4 === 3 ? 255 : (3 - y) * 16 + i); // the first row of `into` is GL's last
+    expect(Array.from(into)).toEqual(Array.from(px));
+    const odd = vp.offscreen(1, 3);
+    vp.render(odd.target);
+    fake.setOptions({ readPixelsBytes: [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255] });
+    const big = new Uint8Array(16).fill(9);
+    expect(odd.read(big)).toBe(true);
+    expect(Array.from(big)).toEqual([1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 9, 9, 9, 9]);
   });
 
-  it('an odd row count keeps its middle row, a one-row target is untouched, and a buffer larger than the picture keeps its tail', () => {
-    const { vp, fake, made, freed } = rig();
-    const off = vp.offscreen(1, 3);
+  it('a buffer at an odd byte offset (no 32-bit view) un-premultiplies the same way as an aligned one', () => {
+    const { vp, fake } = rig();
+    const off = vp.offscreen(2, 1);
     vp.render(off.target);
-    fake.setOptions({ readPixelsBytes: [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255] });
-    const into = new Uint8Array(16).fill(9);
-    expect(off.read(into)).toBe(true);
-    expect(Array.from(into)).toEqual([3, 3, 3, 255, 2, 2, 2, 255, 1, 1, 1, 255, 9, 9, 9, 9]);
-    const one = vp.offscreen(2, 1);
-    vp.render(one.target);
-    fake.setOptions({ readPixelsBytes: [5, 6, 7, 255, 9, 10, 11, 255] });
-    const two = new Uint8Array(8);
-    one.read(two);
-    expect(Array.from(two)).toEqual([5, 6, 7, 255, 9, 10, 11, 255]);
+    fake.setOptions({ readPixelsBytes: [64, 32, 16, 128, 1, 2, 3, 255] });
+    const backing = new Uint8Array(8 + 1);
+    const odd = backing.subarray(1, 9);
+    expect(off.read(odd)).toBe(true);
+    expect(Array.from(odd)).toEqual([128, 64, 32, 128, 1, 2, 3, 255]);
+    const aligned = new Uint8Array(8);
+    expect(off.read(aligned)).toBe(true);
+    expect(Array.from(aligned)).toEqual(Array.from(odd));
   });
 
   it('refuses a buffer smaller than the picture', () => {
@@ -345,10 +354,10 @@ describe('OffscreenView multisampling (the retail client\'s antialiased edges; t
     const log = r.fake.since(from);
     const gl = r.gl;
     expect(callsOf(log, 'renderbufferStorageMultisample').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, 4, gl.RGBA8, 48, 32], [gl.RENDERBUFFER, 4, gl.DEPTH_COMPONENT24, 48, 32]]);
-    expect(callsOf(log, 'renderbufferStorage').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, gl.RGBA8, 48, 32]]); // the resolve colour
-    expect(r.made('framebuffer')).toHaveLength(2);
-    expect(r.made('renderbuffer')).toHaveLength(3);
-    expect(callsOf(log, 'checkFramebufferStatus')).toHaveLength(2);
+    expect(callsOf(log, 'renderbufferStorage').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, gl.RGBA8, 48, 32], [gl.RENDERBUFFER, gl.RGBA8, 48, 32]]); // the resolve colour, the read colour
+    expect(r.made('framebuffer')).toHaveLength(3);
+    expect(r.made('renderbuffer')).toHaveLength(4);
+    expect(callsOf(log, 'checkFramebufferStatus')).toHaveLength(3);
     expect(off.target.framebuffer).toBe(r.made('framebuffer')[0]); // a render draws into the multisample framebuffer
   });
 
@@ -359,25 +368,29 @@ describe('OffscreenView multisampling (the retail client\'s antialiased edges; t
     expect(callsOf(r.fake.since(from), 'renderbufferStorageMultisample').map((c) => c.args[1])).toEqual([2, 2]);
   });
 
-  it('read resolves BEFORE it reads: a COLOR blit of the whole target from the multisample framebuffer into the resolve framebuffer, then readPixels from the resolve one', () => {
+  it('read resolves BEFORE it reads: a COLOR blit of the whole target from the multisample framebuffer into the resolve framebuffer, the flipping blit into the read framebuffer, then readPixels from that one', () => {
     const r = msRig(4);
     const off = r.vp.offscreen(48, 32);
-    const [msFb, resolveFb] = r.made('framebuffer');
+    const [msFb, resolveFb, readFb] = r.made('framebuffer');
     const from = r.fake.log.length;
     expect(off.read(new Uint8Array(48 * 32 * 4))).toBe(true);
     const log = r.fake.since(from);
     const gl = r.gl;
     const names = log.map((c) => c.name);
-    const blit = names.indexOf('blitFramebuffer'), read = names.indexOf('readPixels');
+    const blit = names.indexOf('blitFramebuffer'), flip = names.lastIndexOf('blitFramebuffer'), read = names.indexOf('readPixels');
     expect(blit).toBeGreaterThanOrEqual(0);
-    expect(read).toBeGreaterThan(blit);
-    expect(log[blit].args).toEqual([0, 0, 48, 32, 0, 0, 48, 32, gl.COLOR_BUFFER_BIT, gl.NEAREST]);
+    expect(flip).toBeGreaterThan(blit);
+    expect(read).toBeGreaterThan(flip);
+    expect(log[blit].args).toEqual([0, 0, 48, 32, 0, 0, 48, 32, gl.COLOR_BUFFER_BIT, gl.NEAREST]); // a multisample blit may neither scale nor flip
+    expect(log[flip].args).toEqual([0, 0, 48, 32, 0, 32, 48, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST]);
     // what was bound when the blit and the read ran
     const binds = (upTo: number) => log.slice(0, upTo).filter((c) => c.name === 'bindFramebuffer');
     const lastBind = (upTo: number, target: number) => binds(upTo).filter((c) => c.args[0] === target).pop()!.args[1];
     expect(lastBind(blit, gl.READ_FRAMEBUFFER)).toBe(msFb);
     expect(lastBind(blit, gl.DRAW_FRAMEBUFFER)).toBe(resolveFb);
-    expect(lastBind(read, gl.READ_FRAMEBUFFER)).toBe(resolveFb);
+    expect(lastBind(flip, gl.READ_FRAMEBUFFER)).toBe(resolveFb);
+    expect(lastBind(flip, gl.DRAW_FRAMEBUFFER)).toBe(readFb);
+    expect(lastBind(read, gl.READ_FRAMEBUFFER)).toBe(readFb);
     // and the draw framebuffer is the default again afterwards
     expect(lastBind(names.length, gl.DRAW_FRAMEBUFFER)).toBeNull();
   });
@@ -391,42 +404,42 @@ describe('OffscreenView multisampling (the retail client\'s antialiased edges; t
     gl.isEnabled = () => true;
     off.read(into);
     const on = r.fake.since(from).filter((c) => c.name === 'disable' || c.name === 'enable' || c.name === 'blitFramebuffer').map((c) => `${c.name}${c.name === 'blitFramebuffer' ? '' : ' ' + c.args[0]}`);
-    expect(on).toEqual([`disable ${r.gl.SCISSOR_TEST}`, 'blitFramebuffer', `enable ${r.gl.SCISSOR_TEST}`]);
+    expect(on).toEqual([`disable ${r.gl.SCISSOR_TEST}`, 'blitFramebuffer', 'blitFramebuffer', `enable ${r.gl.SCISSOR_TEST}`]);
     from = r.fake.log.length;
     gl.isEnabled = () => false;
     off.read(into);
     expect(r.fake.since(from).filter((c) => c.name === 'disable' || c.name === 'enable')).toHaveLength(0);
   });
 
-  it('MAX_SAMPLES 0: single sample as before: no multisample storage, no blit, the read comes straight from the render framebuffer', () => {
+  it('MAX_SAMPLES 0: single sample as before: no multisample storage, no resolve blit (only the flipping one), the read comes from the read framebuffer', () => {
     const r = msRig(0);
     const from = r.fake.log.length;
     const off = r.vp.offscreen(48, 32);
     off.read(new Uint8Array(48 * 32 * 4));
     const log = r.fake.since(from);
     expect(callsOf(log, 'renderbufferStorageMultisample')).toHaveLength(0);
-    expect(callsOf(log, 'blitFramebuffer')).toHaveLength(0);
-    expect(r.made('framebuffer')).toHaveLength(1);
+    expect(callsOf(log, 'blitFramebuffer').map((c) => c.args)).toEqual([[0, 0, 48, 32, 0, 32, 48, 0, r.gl.COLOR_BUFFER_BIT, r.gl.NEAREST]]);
+    expect(r.made('framebuffer')).toHaveLength(2);
     const readBind = callsOf(log, 'bindFramebuffer').filter((c) => c.args[0] === r.gl.READ_FRAMEBUFFER)[0];
-    expect(readBind.args[1]).toBe(r.made('framebuffer')[0]);
+    expect(readBind.args[1]).toBe(r.made('framebuffer')[0]); // the flip reads the render framebuffer
   });
 
   it('every object of the pair is given back on a size change and on dispose, and built again after a lost context', () => {
     const r = msRig(4);
     const a = r.vp.offscreen(16, 16);
     r.vp.offscreen(32, 32);
-    expect(r.freed('framebuffer')).toHaveLength(2);
-    expect(r.freed('renderbuffer')).toHaveLength(3);
+    expect(r.freed('framebuffer')).toHaveLength(3);
+    expect(r.freed('renderbuffer')).toHaveLength(4);
     expect(() => a.read(new Uint8Array(16 * 16 * 4))).toThrow(/replaced|disposed/);
     const b = r.vp.offscreen(32, 32);
     r.vp.contextLost();
     expect(b.read(new Uint8Array(32 * 32 * 4))).toBe(false);
     b.target.framebuffer; // what `render` reads first: builds the pair again
-    expect(r.made('framebuffer')).toHaveLength(6); // two per build: 16, 32, and the 32 again after the loss
+    expect(r.made('framebuffer')).toHaveLength(9); // three per build: 16, 32, and the 32 again after the loss
     expect(b.read(new Uint8Array(32 * 32 * 4))).toBe(true);
     r.vp.dispose();
-    expect(r.freed('framebuffer')).toHaveLength(4);
-    expect(r.freed('renderbuffer')).toHaveLength(6);
+    expect(r.freed('framebuffer')).toHaveLength(6);
+    expect(r.freed('renderbuffer')).toHaveLength(8);
   });
 
   it('an incomplete multisample framebuffer leaks nothing', () => {

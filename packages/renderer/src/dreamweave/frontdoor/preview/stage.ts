@@ -59,7 +59,7 @@ export const createStandaloneStage: StageFactory = async (dats, hooks) => {
   if (typeof document === 'undefined') throw new Error('no document');
   const canvas = document.createElement('canvas');
   canvas.width = 1; canvas.height = 1;
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: true, premultipliedAlpha: true }) as WebGL2RenderingContext | null;
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false /* the doll draws into an offscreen target, which multisamples itself (ViewportOffscreen) */, depth: true, premultipliedAlpha: true }) as WebGL2RenderingContext | null;
   if (!gl) throw new Error('WebGL2 is not available');
   const m = await import('@ac/acgl2');
   let a: Acgl2Like;
