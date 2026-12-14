@@ -810,7 +810,7 @@ export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): 
   const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOpaqueSort?: boolean; pageFarInterior?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on;; else if (k === 'opaquesort') out.pageOpaqueSort = on; else if (k === 'farinterior') out.pageFarInterior = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'opaquesort') out.pageOpaqueSort = on; else if (k === 'farinterior') out.pageFarInterior = on;
   }
   return out;
 }
