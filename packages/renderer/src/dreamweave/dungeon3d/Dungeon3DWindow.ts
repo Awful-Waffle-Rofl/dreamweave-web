@@ -1,6 +1,7 @@
 /**
  * Dungeon 3D View, the floaty DOM window: frame, title-bar drag, CSS corner resize, buttons, sub-header, and the orbit
- * input on the canvas. Owns a Dungeon3DView only while open (open = one renderer, close = context released).
+ * input on the canvas. Owns a Dungeon3DView only while open (open = one acgl2 scene view, close = it is given back).
+ * When acgl2 cannot draw the view (no scene view at open, or it closed since) the area stays blank and says so.
  * Local-only: geometry, dist, pitch and floor mode persist in localStorage under dw.dungeon3d.window:<scope>; there is
  * no server WindowID and no snap registration. frame() is the host's per-tick call: it marks dirty on change and
  * renders when dirty and at least 33 ms since the last render.
@@ -63,6 +64,7 @@ export class Dungeon3DWindow {
   private area!: HTMLDivElement;
   private subEl!: HTMLElement;
   private noteEl!: HTMLElement;
+  private blankEl!: HTMLElement;
   private followBtn!: HTMLButtonElement;
   private mineBtn!: HTMLButtonElement;
   private observer: ResizeObserver | null = null;
@@ -105,16 +107,12 @@ export class Dungeon3DWindow {
     this.mesh = null; this.px = this.py = this.pz = this.heading = NaN; this.floorIdx = this.floorCnt = this.pinN = -1;
     this.questOut = false; this.questLbl = ''; this.questFl = 0; this.lastFollow = true; this.modeDirty = true; this.lastRender = -Infinity; this.dirty = true;
     this.build();
-    try {
-      this.view = new Dungeon3DView(this.canvas, this.d);
-    } catch (err) {
-      // No renderer (WebGL off, context cap): leave nothing behind, and let the host see why.
-      this.close(false);
-      throw err;
-    }
+    // No scene view (acgl2 is off or failed): the window still opens, blank, with a notice (there is no other draw).
+    this.view = new Dungeon3DView(this.canvas, this.d);
     this.area.appendChild(this.view.labels);
     this.applyMode();
     this.fit();
+    this.syncBlank();
   }
 
   close(save = true): void {
@@ -122,7 +120,6 @@ export class Dungeon3DWindow {
     if (!root) return;
     this.dragCleanup?.();
     this.disarmContextGuard();
-    // A failed open() tears down without saving: it must not overwrite the player's saved layout with defaults.
     if (save) this.save();
     this.observer?.disconnect();
     this.observer = null;
@@ -167,6 +164,14 @@ export class Dungeon3DWindow {
     this.lastRender = now;
     this.dirty = false;
     view.render(this.o);
+    this.syncBlank();
+  }
+
+  /** The notice over the blank area while acgl2 has no view for it. */
+  private syncBlank(): void {
+    const bad = !!this.view && !this.view.available;
+    this.blankEl.style.display = bad ? 'flex' : 'none';
+    if (this.view) this.view.labels.style.display = bad ? 'none' : '';
   }
 
   // ---- change detection ----
@@ -244,6 +249,9 @@ export class Dungeon3DWindow {
     this.canvas.addEventListener('pointerdown', (e) => this.onCanvasDown(e));
     this.canvas.addEventListener('dblclick', () => this.follow());
     this.area.appendChild(this.canvas);
+    this.blankEl = this.el('div', 'position:absolute;left:0;top:0;right:0;bottom:0;display:none;align-items:center;justify-content:center;padding:12px;text-align:center;color:#cdbb8a;font-size:13px;pointer-events:none;', 'The dungeon view is unavailable: the graphics could not start.');
+    this.blankEl.dataset.d3Blank = '';
+    this.area.appendChild(this.blankEl);
     root.appendChild(this.area);
 
     const bar = this.el('div', `height:${BAR_H}px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;background:#1a140a;border-top:1px solid #8a6a2e;`);

@@ -64,6 +64,24 @@ describe('FrameInputBuilder', () => {
     }
   });
 
+  it('cameraArrays (the cell feed\'s camera, read before build) carries the very view / proj / cameraPos that build fills, equal to three\'s inverse world matrix with the mirror moved', () => {
+    const { camera, b } = world();
+    mirrorCameraX(camera);
+    camera.updateProjectionMatrix();
+    const c = b.cameraArrays();
+    expect(c.cameraPos[0]).toBe(123456.789);
+    expect(c.cameraPos[1]).toBe(12.5);
+    expect(c.cameraPos[2]).toBe(-98765.4321);
+    const inv = new THREE.Matrix4().copy(camera.matrixWorld).invert().toArray();
+    for (let i = 0; i < 16; i++) expect(c.view[i]).toBe(i % 4 === 0 ? -inv[i] : inv[i]);
+    const f = b.build(true);
+    expect(c.view).toBe(f.view);
+    expect(c.proj).toBe(f.proj);
+    expect(c.cameraPos).toBe(f.cameraPos);
+    camera.position.set(1, 2, 3); camera.updateMatrixWorld();
+    expect(b.cameraArrays().cameraPos[0]).toBe(1); // a later call re-reads the camera
+  });
+
   it('an unmirrored camera reports mirrored = false (the host keeps such a frame on three)', () => {
     const { b } = world();
     expect(b.mirrored).toBe(false);

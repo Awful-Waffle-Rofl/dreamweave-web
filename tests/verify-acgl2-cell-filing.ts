@@ -14,7 +14,8 @@ import {
 import { acFrameMatrix } from '../packages/world-geom/src/index.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
-import { CellIdSet, CellRects, type Acgl2CellFeed, type CellFrame } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
+import { CellIdSet, CellRects } from '@ac/world-geom/records/cellVisibility.js';
+import type { Acgl2CellFeed, CellFrame } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
