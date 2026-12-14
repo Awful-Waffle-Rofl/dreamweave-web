@@ -37,6 +37,7 @@
  * drawing-BSP portal polygons, resolveBuildingGatePolys), and the indoor flood.
  */
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import { cameraGateView } from '../packages/renderer/src/scene/cameraGateView.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
