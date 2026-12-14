@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
-import { makeFog } from './_harness/skyFogRecord.js';
+import { makeFog, fogHex } from './_harness/skyFogRecord.js';
 
 describe('fog reach math', () => {
   it('pins the tier targets and margin', () => {
@@ -211,7 +211,7 @@ describe('SkyboxRenderer.restoreRetailFog', () => {
     sky.setFogExtension(null);
     sky.restoreRetailFog();
     for (let i = 0; i < 50; i++) sky.update(0.1);
-    return { near: fog.near, far: fog.far, colour: fog.color.getHex(), shownOutdoors };
+    return { near: fog.near, far: fog.far, colour: fogHex(fog), shownOutdoors };
   };
 
   it('sealed after an extended tick: the fog is what a sky that never had an extension shows, for the whole stay', () => {

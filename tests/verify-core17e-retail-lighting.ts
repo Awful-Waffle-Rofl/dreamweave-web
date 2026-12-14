@@ -255,8 +255,8 @@ describe('CORE.17.e — SkyboxRenderer publishes the RegionDesc curve verbatim',
     expect(bytes(bg)).toEqual([0x17, 0x17, 0x28]);
     expect(fog.near).toBe(0);
     expect(fog.far).toBe(400);
-    // stored linear — copying the raw bytes in as linear displayed as ~#545470
-    expect(fog.color.r).toBeLessThan(0.02);
+    // stored raw (display bytes, no colour-space conversion): night fog #171728
+    expect(fog.color[0]).toBeCloseTo(0x17 / 255, 9);
 
     sky.updateTimeOfDay(0.5);
     expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
