@@ -83,7 +83,7 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
     return { r, draws: r.a.cache.stats.draws - before };
   }
 
-  it('drawShadowCasters issues the caster draw into acgl2's own depth-only framebuffer at the map size, colour off, and does not touch the sampler binding', () => {
+  it('drawShadowCasters issues the caster draw into its own depth-only framebuffer at the map size, colour off, and does not touch the sampler binding', () => {
     const { r, draws } = drawn();
     expect(draws).toBe(1);
     const names = r.fake.names();
