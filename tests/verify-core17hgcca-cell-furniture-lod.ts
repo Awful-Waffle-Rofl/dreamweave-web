@@ -274,6 +274,32 @@ describe('DegradeLod.updateParts — the object-distance branch + explicit objec
 
 const LB = 0x8602; // Training Academy
 
+describe('EnvCellRenderer.updateFurnitureLod - the drawn predicate (no DAT)', () => {
+  it('an undrawn cell (the dungeon record says so) skips its furniture LOD update; a drawn one runs it; no predicate runs both', async () => {
+    const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
+    const scene = new THREE.Scene();
+    const calls: number[] = [];
+    const furniture = new Set<{ group: THREE.Group; pool: { updateLod(v: THREE.Vector3): void } }>();
+    for (const id of [0x59500101, 0x59500102]) {
+      const group = new THREE.Group();
+      group.userData.envCellId = id;
+      scene.add(group);
+      furniture.add({ group, pool: { updateLod: () => { calls.push(id); } } });
+    }
+    // The renderer's constructor needs the DATs; the method reads only these two fields.
+    const r = Object.create(EnvCellRenderer.prototype) as { degradeLod: unknown; furniture: unknown; updateFurnitureLod(v: THREE.Vector3, d?: (id: number) => boolean): void };
+    r.degradeLod = {};
+    r.furniture = furniture;
+    r.updateFurnitureLod(new THREE.Vector3(), (id) => id === 0x59500102);
+    expect(calls).toEqual([0x59500102]);
+    calls.length = 0;
+    r.updateFurnitureLod(new THREE.Vector3(), () => false);
+    expect(calls).toEqual([]);
+    r.updateFurnitureLod(new THREE.Vector3());
+    expect(calls).toEqual([0x59500101, 0x59500102]);
+  });
+});
+
 describe.skipIf(!datPresent)('EnvCellRenderer — per-cell furniture degrade pools (needs DAT files)', () => {
   let renderer: import('../packages/renderer/src/world/EnvCellRenderer.js').EnvCellRenderer;
   let plain: import('../packages/renderer/src/world/EnvCellRenderer.js').EnvCellRenderer;

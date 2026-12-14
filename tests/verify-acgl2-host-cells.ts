@@ -24,6 +24,8 @@ import {
 import type { CellCamera, CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
 import { cellPortalGraph, floodIndoorClips, floodIndoorView, type CellPortalData, type ClipRect } from '../packages/renderer/src/scene/IndoorView.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
+import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
+import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { DungeonCellFlood, setDungeonCellFloodOverride } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedFlood } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -34,7 +36,7 @@ function gcFn(): () => void {
   return vm.runInNewContext('gc') as () => void;
 }
 
-const CAMERA3 = new THREE.PerspectiveCamera();
+const camArrays = new CellCameraArrays();
 const CAMERA: CellCamera = { view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array(3) };
 const BLOCK_A = 0x5a40;   // blockKey (bx << 8) | by
 const BLOCK_B = 0x5a41;
@@ -102,7 +104,9 @@ class World {
   readonly registry = new Map<number, { meshes: Map<number, Mesh>; stabSet: Set<number> }>();
   indoor: IndoorViewLike | null = null;
   clip: ReadonlyMap<number, CellViewRect> | null = null;
-  groups = new Map<number, THREE.Group>();
+  /** The dungeon view record (C2-dg): `groups` are its streamed-cell slots (`visible` = the player's-PVS answer). */
+  readonly record = new DungeonViewRecord();
+  readonly groups = this.record.cells;
   inDungeon = false;
   landscape = true;
   rule: DungeonCellFlood | null = null;
@@ -113,9 +117,8 @@ class World {
     this.registry.set(key, { meshes: new Map(cells.map((c) => [c, { visible: false }])), stabSet: new Set(stab) });
   }
   setGroups(ids: number[]): void {
-    const next = new Map<number, THREE.Group>();
-    for (const id of ids) next.set(id, this.groups.get(id) ?? new THREE.Group());
-    this.groups = next;
+    for (const id of [...this.groups.keys()]) if (!ids.includes(id)) this.groups.delete(id);
+    for (const id of ids) if (!this.groups.has(id)) this.groups.set(id, { visible: true });
   }
   sources(): CellFrameSources {
     return {
@@ -126,13 +129,13 @@ class World {
       dungeon: {
         active: () => this.inDungeon,
         cells: () => this.groups,
-        drawnCells: () => this.rule?.drawnCells(CAMERA3) ?? null,
+        drawnCells: (cam) => this.rule?.drawnCells(cam) ?? null,
       },
     };
   }
   makeRule(): DungeonCellFlood {
     this.rule = new DungeonCellFlood({
-      cells: () => this.groups as unknown as ReadonlyMap<number, THREE.Object3D>,
+      record: this.record,
       reached: () => this.floodCells,
       active: () => this.inDungeon,
       playerCell: () => this.player,
@@ -146,7 +149,12 @@ class World {
 function threeVisible(w: World): number[] {
   const out: number[] = [];
   for (const [bk, b] of w.registry) for (const [idx, m] of b.meshes) if (m.visible) out.push(full(bk, idx));
-  if (w.inDungeon) for (const [id, g] of w.groups) if (g.visible) out.push(id >>> 0);
+  if (w.inDungeon) {
+    // The rule's outcome restated: the cells whose index is in the drawn set when any streamed cell is (else it stands down), otherwise the PVS slots.
+    const r = w.record;
+    const byRule = r.valid && r.drawn.size > 0 && [...w.groups.keys()].some((id) => r.drawn.has(id & 0xffff));
+    for (const [id, g] of w.groups) if (byRule ? r.drawn.has(id & 0xffff) : g.visible) out.push(id >>> 0);
+  }
   return out.sort((a, b) => a - b);
 }
 
@@ -500,19 +508,18 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
       w.floodCells = fr.reached ? new Set(fr.reached) : null;
       w.player = fr.player;
       rule.beginFrame();
-      rule.apply(CAMERA3);                  // the page's order: apply, then the feed reads, then restore
+      rule.settle(CAMERA);                  // the page's order: settle, then the feed reads
       hub.update(w.sources(), CAMERA, i + 1);
       expect(fake.last.mode).toBe(CELL_MODE_DUNGEON);
       expect(fake.last.landscape).toBe(false);
       expect(fake.last.drawn).toEqual(threeVisible(w));
-      rule.restore();
     });
     expect(fake.frames.map((f) => f.drawn.map((id) => id & 0xffff))).toEqual([
       [0x100, 0x101], [0x100, 0x103], [0x100, 0x101, 0x102], [0x100, 0x101, 0x102], [0x100, 0x101, 0x102, 0x103],
     ]);
   });
 
-  it('dungeon: a lit cell the rule hides keeps its GROUP visible (its lamps still light the frame) but its drawables are hidden, and acgl2 is told not to draw it', () => {
+  it('dungeon: a cell the rule leaves out is not drawn but its lamps still count: the pool is every streamed cell, not the flood\'s drawn set', () => {
     const w = new World();
     w.inDungeon = true;
     const rule = w.makeRule();
@@ -521,20 +528,14 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     hub.attach(fake);
     const A = full(DUNGEON_LB, 0x100), B = full(DUNGEON_LB, 0x101), C = full(DUNGEON_LB, 0x102);
     w.setGroups([A, B, C]);
-    const litMesh = new THREE.Mesh();
-    w.groups.get(B)!.add(new THREE.PointLight(), litMesh);       // B carries a lamp
     w.floodCells = new Set([0x100]);
     w.player = A;
     rule.beginFrame();
-    rule.apply(CAMERA3);
-    rule.hideLitDrawables();
+    rule.settle(CAMERA);
     hub.update(w.sources(), CAMERA, 1);
-    // Three: B's group is visible (lamp kept) but its mesh is hidden; C's whole group is hidden. So three draws only A's geometry.
-    expect([w.groups.get(A)!.visible, w.groups.get(B)!.visible, litMesh.visible, w.groups.get(C)!.visible]).toEqual([true, true, false, false]);
     expect(fake.last.drawn).toEqual([A]);
-    // F4: the lit hidden cell B is NOT drawn but its lamp still counts: the pool is every streamed cell, not the flood's drawn set.
+    // F4: B is NOT drawn but its lamp still counts: the pool is every streamed cell, not the flood's drawn set.
     expect(fake.last.pool).toEqual([A, B, C]);
-    rule.restore();
   });
 
   it('F4: a pool() source narrows the dungeon pool to its cells (low 16 bits)', () => {
@@ -714,8 +715,8 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     const hub = new Acgl2CellFeedHub();
     hub.attach(new NullFeed());
     const src = w.sources();
-    const one = (i: number): void => { rule.beginFrame(); rule.apply(CAMERA3); hub.update(src, CAMERA, i + 1); rule.restore(); };
-    const baseline = heapGrowthPerCall((i) => { rule.beginFrame(); rule.apply(CAMERA3); rule.restore(); }, 2000);   // the three-side rule's own cost, not ours
+    const one = (i: number): void => { rule.beginFrame(); rule.settle(CAMERA); hub.update(src, CAMERA, i + 1); };
+    const baseline = heapGrowthPerCall((i) => { rule.beginFrame(); rule.settle(CAMERA); }, 2000);   // the rule's own cost, not the feed's
     const withFeed = heapGrowthPerCall(one, 4000);
     expect(withFeed - baseline).toBeLessThan(512);
     expect(hub.lastFrame.drawn.count).toBe(25);
@@ -797,17 +798,17 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
         cam.lookAt(ax + Math.cos(yaw) * 20, az, ay + Math.sin(yaw) * 20);
         cam.updateMatrixWorld();
         const flood = new UnreachedFlood({ cameraCell: () => id, visibleCells: (c) => ecr.loadEnvCell(c)?.visibleCells ?? null, cellData: (c) => ecr.getCellCollisionData(c), enabled: () => true });
-        w.floodCells = flood.reachedCells(cam);
+        const camA = camArrays.write(cam);
+        w.floodCells = flood.reachedCells(camA);
         for (const g of w.groups.values()) g.visible = true;
         rule.beginFrame();
-        rule.apply(cam);
-        hub.update(w.sources(), CAMERA, ++frameNo);
+        rule.settle(camA);
+        hub.update(w.sources(), camA, ++frameNo);
         const want = threeVisible(w);
         if (JSON.stringify(fake.last.drawn) !== JSON.stringify(want)) bad.push(`${id.toString(16)} yaw ${yaw}: feed ${fake.last.drawn.length} cells vs three ${want.length}`);
         if (!fake.last.drawn.includes(id)) bad.push(`${id.toString(16)} yaw ${yaw}: camera cell not drawn`);
         if (fake.last.drawn.length < pvs.size) culled++;
         if (fake.last.drawn.length > 1) nonTrivial++;
-        rule.restore();
       }
     }
     // Out of the dungeon: everything unloads.

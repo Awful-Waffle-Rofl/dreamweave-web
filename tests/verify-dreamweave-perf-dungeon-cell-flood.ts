@@ -1,28 +1,31 @@
 /**
- * DreamWeave perf (perf/dungeon-cell-flood, `?dungeoncellflood=`, dreamweave/perf/dungeonCellFlood.ts): in a dungeon the streamed cell groups draw only when
- * the portal flood from the CAMERA's cell reaches them (retail PView::DrawCells), plus the player's own cell. Pinned on what the draw receives: the set of
- * cell groups visible at render time, between apply() and restore(), with the flood from dreamweave/perf/unreachedCells.ts (synthetic portal data, no dats).
+ * DreamWeave perf (perf/dungeon-cell-flood, `?dungeoncellflood=`, dreamweave/perf/dungeonCellFlood.ts; C2-dg): in a dungeon the cell feed draws only the streamed cells the portal flood from
+ * the CAMERA's cell reaches (retail PView::DrawCells), plus the player's own cell and the cells whose statics spill into those. The rule writes a three-free record (DungeonViewRecord) on the camera
+ * arrays; these tests pin what the feed's frame (the consumer: Acgl2CellFeedHub.lastFrame.drawn) receives, with the flood from dreamweave/perf/unreachedCells.ts (synthetic portal data, no dats).
  *
- *   - the PVS-visible cells the flood does not reach are hidden for the draw only and visible again after; the player's own cell stays;
- *   - a cell the PVS hid but the flood reaches (the camera in a neighbouring cell) is shown for the draw;
- *   - every missing input leaves the PVS rule alone: switch off, not in a dungeon, no flood answer, an empty answer, and a rule that would leave nothing drawn;
+ *   - the PVS-visible cells the flood does not reach are left out; a cell the PVS hid but the flood reaches is drawn; the player's own cell stays;
+ *   - every missing input leaves the PVS slots alone: switch off, not in a dungeon, no flood answer, an empty answer, and a rule that would leave nothing drawn;
  *   - the flood runs for this consumer with the objects switch off (the shared `enabled` input).
+ * The three consumers further down (OffscreenObjects, UnreachedEmitters) are still three-side until C2-ob; their cameras are converted to the arrays by the shared CellCameraArrays.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { DungeonViewRecord, type CellCamera } from '@ac/world-geom/records/cellVisibility.js';
+import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
+import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
+import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
 import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { CellFloodFrame, DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
-import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { OVERLAP_EPSILON, boxesOverlap, cellStaticSpill, worldBoxOfPart, type Box, type SpillSources } from '../packages/renderer/src/world/cellStaticSpill.js';
-import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
-import type { GfxObjLOD } from '@ac/dat-parser';
+
+/** The camera arrays of a three camera (the same conversion the page uses); the one instance is overwritten by each call, so use the result at once. */
+const camArrays = new CellCameraArrays();
+const arr = (c: THREE.Camera): CellCamera => camArrays.write(c);
 
 /** The landblock prefix is 0 here: cellPortalGraph offsets portal positions by the cell id's landblock bytes, and the fixture's positions are plain. */
 const LB = 0;
@@ -60,64 +63,73 @@ function cameraIn(look: 'toward' | 'away', x = 5): THREE.PerspectiveCamera {
   return cam;
 }
 
-/** The streamed cell groups, all visible as applyPortalVisibility leaves them unless `pvsHidden` lists some. */
-function cellGroups(pvsHidden: number[] = [], ids: number[] = [A, B, C, D]): Map<number, THREE.Group> {
-  const m = new Map<number, THREE.Group>();
-  for (const c of ids) { const g = new THREE.Group(); g.name = `cell_${c.toString(16)}`; g.visible = !pvsHidden.includes(c); m.set(LB | c, g); }
-  return m;
-}
-const visibleIds = (m: Map<number, THREE.Group>): number[] => [...m].filter(([, g]) => g.visible).map(([id]) => id & 0xffff).sort();
 
-interface Rig { rule: DungeonCellFlood; cells: Map<number, THREE.Group>; flood: UnreachedFlood; state: { camCell: number; player: number; active: boolean }; drawn: number[][] }
-function rig(over: { pvsHidden?: number[]; ids?: number[]; reached?: (cam: THREE.Camera) => ReadonlySet<number> | null; spill?: Record<number, readonly number[]> } = {}): Rig {
-  const cells = cellGroups(over.pvsHidden, over.ids);
+interface Rig { rule: DungeonCellFlood; record: DungeonViewRecord; hub: Acgl2CellFeedHub; flood: UnreachedFlood; state: { camCell: number; player: number; active: boolean }; drawn: number[][]; n: number }
+function rig(over: { pvsHidden?: number[]; ids?: number[]; reached?: (cam: CellCamera) => ReadonlySet<number> | null; spill?: Record<number, readonly number[]> } = {}): Rig {
+  const record = new DungeonViewRecord();
+  for (const c of over.ids ?? [A, B, C, D]) record.cells.set(LB | c, { visible: !(over.pvsHidden ?? []).includes(c) });
   const state = { camCell: A, player: LB | A, active: true };
   const flood = new UnreachedFlood({ cameraCell: () => LB | state.camCell, visibleCells: () => [A, B, C], cellData, enabled: () => true });
   const rule = new DungeonCellFlood({
-    cells: () => cells,
+    record,
     reached: over.reached ? over.reached : (cam) => flood.reachedCells(cam),
     active: () => state.active,
     playerCell: () => state.player,
     spill: (c) => over.spill?.[c & 0xffff] ?? null,
   });
-  return { rule, cells, flood, state, drawn: [] };
+  const hub = new Acgl2CellFeedHub();
+  hub.attach({ loadCell: () => true, unloadCell: () => undefined, setCellFrame: () => undefined });
+  return { rule, record, hub, flood, state, drawn: [], n: 0 };
 }
-/** One frame as the page runs it: apply, the world draw (records what is visible), restore. */
-function frame(r: Rig, cam: THREE.Camera, draw: () => void = () => undefined): void {
-  r.rule.apply(cam);
-  r.drawn.push(visibleIds(r.cells));
-  try { draw(); } finally { r.rule.restore(); }
+/** What the cell feed draws (low 16 bits, sorted) from the frame it last built. */
+function feedDrawn(r: Rig): number[] {
+  const d = r.hub.lastFrame.drawn, out: number[] = [];
+  for (let i = 0; i < d.count; i++) out.push(d.ids[i] & 0xffff);
+  return out.sort((x, y) => x - y);
+}
+/** One frame as the page runs it: beginFrame, the rule settles, the feed builds its frame from the record (what acgl2 would draw). */
+function buildFeed(r: Rig, a: CellCamera): void {
+  r.hub.update({
+    surface: () => new Map(), indoorView: () => null, indoorClip: () => null, landscape: () => false,
+    dungeon: { active: () => r.state.active, cells: () => r.record.cells, drawnCells: (c) => r.rule.drawnCells(c) },
+  } satisfies CellFrameSources, a, ++r.n);
+}
+function frame(r: Rig, cam: THREE.Camera): number[] {
+  const a = arr(cam);
+  r.rule.beginFrame();
+  r.rule.settle(a);
+  buildFeed(r, a);
+  const ids = feedDrawn(r);
+  r.drawn.push(ids);
+  return ids;
 }
 
 beforeEach(() => { setDungeonCellFloodOverride(true); });
 afterEach(() => { setDungeonCellFloodOverride(null); setUnreachedObjectsOverride(null); });
 
-describe('DungeonCellFlood: what the world draw sees', () => {
-  it('facing the doorways draws the cells in line and not the unconnected one; facing away only the camera cell; all restored after each draw', () => {
+describe('DungeonCellFlood: what the cell feed draws', () => {
+  it('facing the doorways draws the cells in line and not the unconnected one; facing away only the camera cell', () => {
     const r = rig();
     frame(r, cameraIn('toward'));
     expect(r.drawn[0]).toEqual([A, B, C]);
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
     frame(r, cameraIn('away'));
     expect(r.drawn[1]).toEqual([A]);
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
     expect([r.rule.hiddenLast, r.rule.shownLast]).toEqual([3, 0]);
   });
 
   it('the player\'s own cell always draws, even when the camera\'s flood does not reach it (the boom ended behind a wall)', () => {
     const r = rig();
-    r.state.player = 0x00070000 | D; // the page's cell id carries the landblock; only the cell index (low 16 bits) names the group
+    r.state.player = 0x00070000 | D; // the page's cell id carries the landblock; only the cell index (low 16 bits) names the cell
     frame(r, cameraIn('away'));
     expect(r.drawn[0]).toEqual([A, D]);
   });
 
-  it('a cell the PVS hid but the camera\'s flood reaches is drawn for the frame (the camera in a neighbouring cell), and hidden again after', () => {
+  it('a cell the PVS hid but the camera\'s flood reaches is drawn (the camera in a neighbouring cell)', () => {
     const r = rig({ pvsHidden: [B, C] });
     r.state.player = LB | A; // the player's PVS lacks B and C
     frame(r, cameraIn('toward'));
     expect(r.drawn[0]).toEqual([A, B, C]);
-    expect(visibleIds(r.cells)).toEqual([A, D]);
-    expect([r.rule.hiddenLast, r.rule.shownLast]).toEqual([1, 2]); // D hidden, B and C shown
+    expect([r.rule.hiddenLast, r.rule.shownLast]).toEqual([1, 2]); // D left out, B and C added
   });
 
   it('draws what the camera cell\'s flood reaches, not what the player\'s cell would: the camera in B facing +x draws B and C only', () => {
@@ -130,7 +142,7 @@ describe('DungeonCellFlood: what the world draw sees', () => {
     expect(r.drawn[1]).toEqual([B, C]);
   });
 
-  it('leaves the PVS rule alone: switch off, not in a dungeon, no flood answer, an empty answer', () => {
+  it('leaves the PVS slots alone: switch off, no flood answer, an empty answer; not in a dungeon there is no answer at all', () => {
     const off = rig();
     setDungeonCellFloodOverride(false);
     frame(off, cameraIn('away'));
@@ -138,7 +150,8 @@ describe('DungeonCellFlood: what the world draw sees', () => {
     setDungeonCellFloodOverride(true);
     const out = rig(); out.state.active = false;
     frame(out, cameraIn('away'));
-    expect(out.drawn[0]).toEqual([A, B, C, D]);
+    expect(out.drawn[0]).toEqual([]);                                    // the feed is in outdoor mode: no dungeon cell draws from this source
+    expect(out.rule.drawnCells(arr(cameraIn('away')))).toBeNull();
     const none = rig({ reached: () => null });
     frame(none, cameraIn('away'));
     expect(none.drawn[0]).toEqual([A, B, C, D]);
@@ -157,26 +170,13 @@ describe('DungeonCellFlood: what the world draw sees', () => {
     expect(r.rule.applied).toBe(0);
   });
 
-  it('restores what it changed when the draw throws, and a second apply restores the first', () => {
-    const r = rig();
-    expect(() => frame(r, cameraIn('away'), () => { throw new Error('draw'); })).toThrow('draw');
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
-    r.rule.apply(cameraIn('away'));
-    r.rule.apply(cameraIn('toward')); // no restore between: the first apply is undone before the second
-    expect(visibleIds(r.cells)).toEqual([A, B, C]);
-    expect([r.rule.hiddenLast, r.rule.shownLast]).toEqual([1, 0]); // D hidden by this apply, counted from the restored state
-    r.rule.restore();
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
-  });
-
-  it('a group the PVS hid and the flood does not reach stays hidden and is not put back as visible by restore', () => {
+  it('a cell the PVS hid and the flood does not reach stays out', () => {
     const r = rig({ pvsHidden: [D] });
     frame(r, cameraIn('away'));
     expect(r.drawn[0]).toEqual([A]);
-    expect(visibleIds(r.cells)).toEqual([A, B, C]);
   });
 
-  it('lastReached follows the last applied frame (server objects use it for cells the PVS hid) and clears when none applied', () => {
+  it('lastReached follows the last settled frame (server objects use it for cells the PVS hid) and clears when none settled', () => {
     const r = rig({ pvsHidden: [B, C] });
     expect(r.rule.lastReached(LB | B)).toBe(false);
     frame(r, cameraIn('toward'));
@@ -184,305 +184,6 @@ describe('DungeonCellFlood: what the world draw sees', () => {
     setDungeonCellFloodOverride(false);
     frame(r, cameraIn('toward'));
     expect(r.rule.lastReached(LB | B)).toBe(false);
-  });
-});
-
-/** What three.js would collect from a root: every drawable (mesh, instanced mesh, line, points, sprite) and the lights under visible ancestors (Object3D.traverseVisible). */
-function collect(root: THREE.Object3D): { meshes: THREE.Object3D[]; lights: THREE.Object3D[] } {
-  const meshes: THREE.Object3D[] = [], lights: THREE.Object3D[] = [];
-  root.traverseVisible((o) => {
-    const f = o as THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isLight?: boolean };
-    if (f.isMesh || f.isLine || f.isPoints || f.isSprite) meshes.push(o); else if (f.isLight) lights.push(o);
-  });
-  return { meshes, lights };
-}
-/** A stab object: a mesh and, for a lamp, a point light, as EnvCellRenderer builds them. */
-function stab(g: THREE.Object3D, name: string, lamp: boolean): { obj: THREE.Group; mesh: THREE.Mesh; light: THREE.PointLight | null } {
-  const obj = new THREE.Group(); obj.name = name;
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); mesh.name = `${name}-mesh`; obj.add(mesh);
-  let light: THREE.PointLight | null = null;
-  if (lamp) { light = new THREE.PointLight(0xffffff, 1, 10); light.userData.datLight = true; obj.add(light); }
-  g.add(obj);
-  return { obj, mesh, light };
-}
-
-/** The two phases as the page runs them: the group pass, then (after the LODs) the lit cells' drawables. */
-function bothPhases(r: Rig, cam: THREE.Camera): void { r.rule.apply(cam); r.rule.hideLitDrawables(); }
-
-describe('DungeonCellFlood: lights in hidden cells', () => {
-  it('a hidden cell that carries a lamp keeps its lights and loses its drawables; a hidden cell without lights is hidden as a group; both come back', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);        // D: not reached from A facing away, has a lamp
-    const plain = stab(r.cells.get(LB | C)!, 'crate', false);     // C: not reached facing away, no light
-    const here = stab(r.cells.get(LB | A)!, 'hall', true);        // A: the camera cell, drawn
-    bothPhases(r, cameraIn('away'));
-    const dDraw = collect(r.cells.get(LB | D)!), cDraw = collect(r.cells.get(LB | C)!), aDraw = collect(r.cells.get(LB | A)!);
-    expect(dDraw.lights).toEqual([lamp.light]);   // the lamp still lights what is drawn
-    expect(dDraw.meshes).toEqual([]);              // its furniture is not drawn
-    expect(r.cells.get(LB | C)!.visible).toBe(false);
-    expect(cDraw.meshes).toEqual([]);
-    expect(aDraw.meshes).toEqual([here.mesh]);
-    expect(aDraw.lights).toEqual([here.light]);
-    expect(r.rule.litKeptLast).toBe(1);
-    expect(r.rule.hiddenLast).toBe(3); // B (empty), C and D
-    r.rule.restore();
-    expect(lamp.mesh.visible && plain.mesh.visible && r.cells.get(LB | C)!.visible && r.cells.get(LB | D)!.visible).toBe(true);
-    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([lamp.mesh]);
-  });
-
-  it('phase 2 reports what it cost: hideFrames and hideMs* count only frames with lit hidden cells, hideMsLast is 0 on a frame without any', () => {
-    const cells = cellGroups();
-    stab(cells.get(LB | D)!, 'lamp', true);
-    const ticks: number[] = [];
-    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: () => null, now: () => ticks.shift()! });
-    expect([rule.hideFrames, rule.hideMsLast, rule.hideMsTotal, rule.hideMsMax]).toEqual([0, 0, 0, 0]);
-    ticks.push(10, 12.5);                                    // phase 2 of frame 1 takes 2.5 ms
-    rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
-    ticks.push(20, 21);                                      // frame 2: 1 ms
-    rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
-    expect([rule.hideFrames, rule.hideMsLast, rule.hideMsMax, rule.hideMsTotal]).toEqual([2, 1, 2.5, 3.5]);
-    rule.apply(cameraIn('away')); rule.restore(); rule.hideLitDrawables();   // restore emptied the list: no walk, no clock read, last = 0
-    expect([rule.hideFrames, rule.hideMsLast, rule.hideMsTotal]).toEqual([2, 0, 3.5]);
-    const calm = rig();                                      // no lamp cells: nothing to walk, nothing counted (default clock)
-    bothPhases(calm, cameraIn('away')); calm.rule.restore();
-    expect([calm.rule.hideFrames, calm.rule.hideMsLast]).toEqual([0, 0]);
-  });
-
-  it('apply alone leaves a lamp cell\'s drawables alone (the LODs run before phase 2); hideLitDrawables hides them; without apply it does nothing', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    r.rule.hideLitDrawables();                        // no apply yet: nothing is lit-hidden
-    expect(lamp.mesh.visible).toBe(true);
-    r.rule.apply(cameraIn('away'));
-    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([lamp.mesh]);
-    r.rule.hideLitDrawables();
-    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
-    r.rule.restore();
-    r.rule.hideLitDrawables();                        // after restore: the list is empty again
-    expect(lamp.mesh.visible).toBe(true);
-  });
-
-  it('a lamp cell the PVS already hid stays hidden whole (nothing of it is drawn or lit) and restore leaves it so', () => {
-    const r = rig({ pvsHidden: [D] });
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    bothPhases(r, cameraIn('away'));
-    expect(r.cells.get(LB | D)!.visible).toBe(false);
-    expect(collect(r.cells.get(LB | D)!)).toEqual({ meshes: [], lights: [] });
-    r.rule.restore();
-    expect(r.cells.get(LB | D)!.visible).toBe(false);
-    expect(lamp.mesh.visible).toBe(true);
-  });
-
-  it('a lamp cell the flood reaches draws everything (mesh and light)', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | B)!, 'lamp', true);
-    bothPhases(r, cameraIn('toward'));
-    const d = collect(r.cells.get(LB | B)!);
-    expect([d.meshes, d.lights]).toEqual([[lamp.mesh], [lamp.light]]);
-    r.rule.restore();
-  });
-
-  it('restores the drawables of a lamp cell when the draw throws, and a drawable the page had hidden stays hidden', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    const other = stab(r.cells.get(LB | D)!, 'ghost', false); other.mesh.visible = false; // hidden by something else
-    expect(() => r.rule.run(cameraIn('away'), () => { r.rule.hideLitDrawables(); throw new Error('draw'); })).toThrow('draw');
-    expect(lamp.mesh.visible).toBe(true);
-    expect(other.mesh.visible).toBe(false);
-  });
-
-  /** One of each drawable kind under a stab object of a lamp cell, as an emitter / debug line / batch would be. */
-  function allKinds(g: THREE.Object3D): { kinds: THREE.Object3D[]; light: THREE.PointLight } {
-    const obj = new THREE.Group(); g.add(obj);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
-    const line = new THREE.Line(new THREE.BufferGeometry());
-    const points = new THREE.Points(new THREE.BufferGeometry());
-    const sprite = new THREE.Sprite();
-    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 4);
-    const light = new THREE.PointLight(0xffffff, 1, 10); light.userData.datLight = true;
-    obj.add(mesh, line, points, sprite, light); g.add(batch);
-    return { kinds: [mesh, line, points, sprite, batch], light };
-  }
-
-  it('a hidden lamp cell hides a mesh, a line, points, a sprite and an instanced batch, keeps its light, and restore puts all five back', () => {
-    const r = rig();
-    const { kinds, light } = allKinds(r.cells.get(LB | D)!);
-    bothPhases(r, cameraIn('away'));
-    const d = collect(r.cells.get(LB | D)!);
-    expect([d.meshes.length, d.lights]).toEqual([0, [light]]);
-    for (const k of kinds) expect(k.visible, k.type).toBe(false);
-    r.rule.restore();
-    for (const k of kinds) expect(k.visible, k.type).toBe(true);
-    expect(collect(r.cells.get(LB | D)!).meshes.length).toBe(5);
-  });
-
-  it('a drawable added to a lamp cell, directly or below a stab object, after the first frame is hidden by the next phase 2 (no cache holds it)', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    bothPhases(r, cameraIn('away')); r.rule.restore();
-    const batch = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); r.cells.get(LB | D)!.add(batch);   // direct child
-    const deep = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); lamp.obj.add(deep);                 // below the stab object: no child count of the group changes
-    bothPhases(r, cameraIn('away'));
-    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
-    expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
-    r.rule.restore();
-    expect(batch.visible && deep.visible && lamp.mesh.visible).toBe(true);
-  });
-
-  it('a light added as a direct child of a cell cached as unlit is noticed on the very next frame (the child count changed): the group is kept, not hidden whole', () => {
-    const r = rig();
-    const crate = stab(r.cells.get(LB | D)!, 'crate', false);
-    bothPhases(r, cameraIn('away'));
-    expect(r.cells.get(LB | D)!.visible).toBe(false);          // unlit: hidden whole
-    r.rule.restore();
-    const lamp = new THREE.PointLight(0xffffff, 1, 10); r.cells.get(LB | D)!.add(lamp);
-    bothPhases(r, cameraIn('away'));
-    expect(r.cells.get(LB | D)!.visible).toBe(true);            // now lit: the group stays, so the lamp stays collected
-    expect(collect(r.cells.get(LB | D)!)).toEqual({ meshes: [], lights: [lamp] });
-    r.rule.restore();
-    expect(crate.mesh.visible).toBe(true);
-  });
-
-  it('a lamp added UNDER an existing stab object of a cell cached as unlit is noticed within refreshFrames: the group is then kept visible, not hidden whole', () => {
-    const cells = cellGroups();
-    const hallStab = stab(cells.get(LB | D)!, 'crate', false);
-    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: () => null, refreshFrames: 3 });
-    rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
-    expect(cells.get(LB | D)!.visible).toBe(true);
-    const deep = new THREE.PointLight(0xffffff, 1, 10); hallStab.obj.add(deep);   // deeper than the group's direct children: its child count is unchanged
-    let kept = -1;
-    for (let i = 0; i < 40 && kept < 0; i++) {
-      rule.apply(cameraIn('away')); rule.hideLitDrawables();
-      if (cells.get(LB | D)!.visible) kept = i;      // group stays visible = the lamp cell path
-      expect(collect(cells.get(LB | D)!).meshes).toEqual([]);
-      rule.restore();
-    }
-    expect(kept).toBeGreaterThanOrEqual(0);
-    expect(kept).toBeLessThanOrEqual(3 + 32);       // refreshFrames plus the stagger
-  });
-});
-
-describe('DungeonCellFlood: writes by the furniture LODs between the phases', () => {
-  it('a mesh the LOD hid keeps its flag after restore; a holder created inside the window and an unrecorded batch published visible are hidden for the draw and visible again after', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    const oldLevel = lamp.mesh;
-    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8); batch.count = 0; batch.visible = false;   // an empty pool batch
-    r.cells.get(LB | D)!.add(batch);
-    r.rule.apply(cameraIn('away'));
-    // the LODs run: level change (DegradeLod.applyLevel / SceneryInstancePool.commit)
-    oldLevel.visible = false;
-    const holder = new THREE.Group(); const lvl1 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); holder.add(lvl1); lamp.obj.add(holder);
-    batch.count = 2; batch.visible = true;
-    r.rule.hideLitDrawables();
-    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);             // nothing of the lamp cell is drawn, whatever the LODs wrote
-    expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
-    r.rule.restore();
-    expect(oldLevel.visible).toBe(false);                                 // the LOD's decision stands (P1)
-    expect(holder.visible && lvl1.visible).toBe(true);                    // the new level is drawn from the next frame on (P2)
-    expect(batch.visible && batch.count === 2).toBe(true);                // P3
-  });
-
-  it('an empty batch the pool hid (count 0, visible false) stays hidden after restore', () => {
-    const r = rig();
-    stab(r.cells.get(LB | D)!, 'lamp', true);
-    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8); batch.count = 0; batch.visible = false;
-    r.cells.get(LB | D)!.add(batch);
-    bothPhases(r, cameraIn('away'));
-    r.rule.restore();
-    expect(batch.visible).toBe(false);
-  });
-
-  // A real DegradeLod and a real SceneryInstancePool write the flags, in the order the page runs them.
-  const lodEntry = (gfxObjId: number, min: number, ideal: number, max: number): GfxObjLOD => ({ gfxObjId, degradeMode: 1, minDist: min, idealDist: ideal, maxDist: max });
-  const PLANT = 0x01000aaa, PLANT_L1 = 0x01000aab;
-  const PLANT_CHAIN: DegradeChain = {
-    infoId: 0x11000aaa,
-    degrades: [lodEntry(PLANT, 0, 10, 20), lodEntry(PLANT_L1, 10, 20, 40), lodEntry(INVALID_DID, 3.4e38, 3.4e38, 3.4e38)],
-    levelIds: [PLANT, PLANT_L1, INVALID_DID],
-    sortCenter: new THREE.Vector3(),
-  };
-  const box = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1))); return g; };
-  const newLod = (): DegradeLod => {
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    return lod;
-  };
-
-  it('a real DegradeLod level change inside a lamp cell: the level-0 mesh the LOD hid stays hidden, the new level\'s holder (built inside the window) is not drawn and shows afterwards', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    const scene = new THREE.Scene();
-    const part = new THREE.Group(); const base = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); part.add(base);
-    lamp.obj.add(part);
-    scene.add(r.cells.get(LB | D)!);
-    scene.updateMatrixWorld(true);
-    const lod = newLod();
-    expect(lod.attachPart(part, PLANT, () => box(), lamp.obj)).toBe(true);
-    const frame = (viewerX: number): { drawn: THREE.Object3D[]; lights: THREE.Object3D[] } => {
-      let seen = { drawn: [] as THREE.Object3D[], lights: [] as THREE.Object3D[] };
-      r.rule.run(cameraIn('away'), () => {
-        lod.updateParts(new THREE.Vector3(viewerX, 0, 0), scene);
-        r.rule.hideLitDrawables();
-        const c = collect(r.cells.get(LB | D)!); seen = { drawn: c.meshes, lights: c.lights };
-      });
-      return seen;
-    };
-    lamp.obj.position.set(0, 0, 0);
-    expect(frame(-5)).toEqual({ drawn: [], lights: [lamp.light] });     // level 0 (5 m)
-    expect(base.visible).toBe(true);
-    expect(frame(-15)).toEqual({ drawn: [], lights: [lamp.light] });    // level 1 (15 m): the holder is built inside this window
-    const holder = part.children.find((c) => c.name === 'lod_1');
-    expect(holder, 'the level-1 holder exists below the stab object').toBeTruthy();
-    expect(base.visible, 'the LOD hid the level-0 mesh; restore must not bring it back').toBe(false);
-    expect(holder!.visible, 'the new level shows after the frame').toBe(true);
-    // the next frame, still level 1: nothing of the cell is drawn, the flags are the LOD's
-    expect(frame(-15)).toEqual({ drawn: [], lights: [lamp.light] });
-    expect([base.visible, holder!.visible]).toEqual([false, true]);
-    // outside the window the cell shows the LOD's state: the lamp's own mesh and the level-1 holder's mesh, not the level-0 base
-    const shown = collect(r.cells.get(LB | D)!).meshes;
-    expect(shown).toContain(holder!.children[0]);
-    expect(shown).not.toContain(base);
-  });
-
-  it('a real SceneryInstancePool level change inside a lamp cell: the new level\'s batch is not drawn in the frame and is visible afterwards, the old one stays empty and hidden', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    const group = r.cells.get(LB | D)!;
-    const lod = newLod();
-    const inst = new SceneryInstancer({ createMesh: () => box() }, { loadSetupModel: () => null });
-    const pool = new SceneryInstancePool(inst, 'scn', (m) => group.add(m), (m) => group.remove(m), { lod, landCells: false });
-    pool.updateLod(new THREE.Vector3(10, 0, 0));
-    pool.addBlock(1, [{ objId: PLANT, matrix: new THREE.Matrix4().makeTranslation(15, 0, 0) }]);
-    const frame = (viewerX: number): THREE.Object3D[] => {
-      let drawn: THREE.Object3D[] = [];
-      r.rule.run(cameraIn('away'), () => { pool.updateLod(new THREE.Vector3(viewerX, 0, 0)); r.rule.hideLitDrawables(); drawn = collect(group).meshes; });
-      return drawn;
-    };
-    expect(frame(10)).toEqual([]);                       // 5 m: level 0
-    const levelOf = (): Record<string, number> => Object.fromEntries([...group.children].filter((c) => (c as THREE.InstancedMesh).isInstancedMesh).map((c) => [c.name, (c as THREE.InstancedMesh).visible ? (c as THREE.InstancedMesh).count : -1]));
-    const before = levelOf();
-    expect(Object.values(before).some((n) => n > 0)).toBe(true);
-    expect(frame(0)).toEqual([]);                        // 15 m: level 1 publishes inside the window
-    const after = Object.values(levelOf());
-    expect(after.filter((n) => n > 0).length).toBe(1);   // exactly one batch drawn afterwards: the new level
-    expect(lamp.light!.visible).toBe(true);
-  });
-});
-
-describe('DungeonCellFlood.run', () => {
-  it('run applies, calls the draw, and restores even when the draw throws or the flood throws; the error propagates', () => {
-    const r = rig();
-    const seen: number[][] = [];
-    r.rule.run(cameraIn('away'), () => { seen.push(visibleIds(r.cells)); });
-    expect(seen).toEqual([[A]]);
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
-    expect(() => r.rule.run(cameraIn('away'), () => { throw new Error('draw'); })).toThrow('draw');
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
-    const boom = rig({ reached: () => { throw new Error('flood'); } });
-    expect(() => boom.rule.run(cameraIn('away'), () => undefined)).toThrow('flood');
-    expect(visibleIds(boom.cells)).toEqual([A, B, C, D]);
   });
 });
 
@@ -528,7 +229,7 @@ describe('the page wiring helpers', () => {
 describe('createDungeonCameraCell: the held camera cell across a teleport', () => {
   const mk = () => {
     const st = { lb: 0x59500000 | A, found: A, inDungeon: true };
-    const cam = new THREE.PerspectiveCamera();
+    const cam = arr(new THREE.PerspectiveCamera());
     const cell = createDungeonCameraCell({ inDungeon: () => st.inDungeon, findCell: () => st.found, landblockId: () => st.lb });
     return { st, cam, cell };
   };
@@ -559,11 +260,11 @@ describe('the shared flood input', () => {
   it('UnreachedFlood answers with the objects switch off when the page says the flood is enabled (the dungeon cells consume it)', () => {
     setUnreachedObjectsOverride(false);
     const objectsOnly = new UnreachedFlood({ cameraCell: () => LB | A, visibleCells: () => [B, C], cellData });
-    expect(objectsOnly.reachedCells(cameraIn('toward'))).toBeNull();
+    expect(objectsOnly.reachedCells(arr(cameraIn('toward')))).toBeNull();
     const shared = new UnreachedFlood({ cameraCell: () => LB | A, visibleCells: () => [B, C], cellData, enabled: () => true });
-    expect([...shared.reachedCells(cameraIn('toward'))!].sort()).toEqual([A, B, C]);
+    expect([...shared.reachedCells(arr(cameraIn('toward')))!].sort()).toEqual([A, B, C]);
     const neither = new UnreachedFlood({ cameraCell: () => LB | A, visibleCells: () => [B, C], cellData, enabled: () => false });
-    expect(neither.reachedCells(cameraIn('toward'))).toBeNull();
+    expect(neither.reachedCells(arr(cameraIn('toward')))).toBeNull();
   });
 });
 
@@ -627,19 +328,18 @@ describe.skipIf(!haveDat)('DungeonCellFlood on the real dungeon 0x5950', () => {
         cam.lookAt(ax + Math.cos(yaw) * 20, az, ay + Math.sin(yaw) * 20);
         cam.updateMatrixWorld();
         const flood = new UnreachedFlood({ cameraCell: () => id, visibleCells: (c) => ecr.loadEnvCell(c)?.visibleCells ?? null, cellData: (c) => ecr.getCellCollisionData(c), enabled: () => true });
-        const reached = flood.reachedCells(cam);
+        const reached = flood.reachedCells(arr(cam));
         if (!reached) { bad.push(`${id.toString(16)} yaw ${yaw}: no answer`); continue; }
         if (!reached.has(id & 0xffff)) bad.push(`${id.toString(16)} yaw ${yaw}: camera cell not reached`);
         for (const c of reached) if (!pvs.has(c)) bad.push(`${id.toString(16)} yaw ${yaw}: reached ${c.toString(16)} outside the PVS`);
-        // The rule over the PVS cells as streamed groups: the camera cell draws, nothing outside the flood and the player cell does.
-        const groups = new Map<number, THREE.Group>();
-        for (const c of pvs) { const g = new THREE.Group(); g.visible = true; groups.set(((id & 0xffff0000) | c) >>> 0, g); }
-        const rule = new DungeonCellFlood({ cells: () => groups, reached: () => reached, active: () => true, playerCell: () => id, spill: () => null });
-        rule.apply(cam);
-        const drawn = [...groups].filter(([, g]) => g.visible).map(([k]) => k & 0xffff);
+        // The rule over the PVS cells as streamed slots: the camera cell draws, nothing outside the flood and the player cell does.
+        const record = new DungeonViewRecord();
+        for (const c of pvs) record.cells.set(((id & 0xffff0000) | c) >>> 0, { visible: true });
+        const rule = new DungeonCellFlood({ record, reached: () => reached, active: () => true, playerCell: () => id, spill: () => null });
+        rule.settle(arr(cam));
+        const drawn = [...record.cells].filter(([k]) => record.drawn.has(k & 0xffff)).map(([k]) => k & 0xffff);
         if (!drawn.includes(id & 0xffff)) bad.push(`${id.toString(16)} yaw ${yaw}: camera cell not drawn`);
         for (const c of drawn) if (!reached.has(c)) bad.push(`${id.toString(16)} yaw ${yaw}: drew ${c.toString(16)} the flood did not reach`);
-        rule.restore();
         pvsTotal += pvs.size; drawnTotal += drawn.length; runs++;
       }
     }
@@ -660,7 +360,6 @@ describe('DungeonCellFlood: a cell whose statics reach into a reached cell draws
     const r = rig({ spill: { [B]: [A] } });
     frame(r, cameraIn('away'));
     expect(r.drawn[0]).toEqual([A, B]);
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);                 // restored
     expect([r.rule.lastReached(LB | A), r.rule.lastReached(LB | B), r.rule.lastReached(LB | C)]).toEqual([true, true, false]);
   });
 
@@ -694,23 +393,22 @@ describe('DungeonCellFlood: a cell whose statics reach into a reached cell draws
 
   it('lastReached never asks for a spill of a cell index below 0x100 (outdoor and land cells), and asks lazily: not when the flood already reached the cell', () => {
     const asked: number[] = [];
-    const cells = cellGroups();
-    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: (id) => { asked.push(id & 0xffff); return null; } });
-    rule.apply(cameraIn('away'));
+    const record = new DungeonViewRecord();
+    for (const c of [A, B, C, D]) record.cells.set(LB | c, { visible: true });
+    const rule = new DungeonCellFlood({ record, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: (id) => { asked.push(id & 0xffff); return null; } });
+    rule.settle(arr(cameraIn('away')));
     asked.length = 0;
     expect(rule.lastReached(LB | 0x5)).toBe(false);
     expect(rule.lastReached(LB | A)).toBe(true);                         // reached: answered without a spill lookup
     expect(asked).toEqual([]);
     expect(rule.lastReached(LB | B)).toBe(false);                        // unreached cell with an index: asks
     expect(asked).toEqual([B]);
-    rule.restore();
   });
 
-  it('a spill into a cell the PVS hid shows the owner, and restore puts the PVS answer back', () => {
+  it('a spill into a cell the PVS hid shows the owner', () => {
     const r = rig({ pvsHidden: [B], spill: { [B]: [A] } });
     frame(r, cameraIn('away'));
     expect(r.drawn[0]).toEqual([A, B]);
-    expect(visibleIds(r.cells)).toEqual([A, C, D]);
   });
 });
 
@@ -772,10 +470,12 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     let floods = 0;
     let rr: Rig | undefined;
     const wiring = new CellFloodFrame((cam) => { floods++; return rr!.flood.reachedCells(cam); });
+    const consumer = (c: THREE.Camera): ReadonlySet<number> | null => wiring.consumerCells(arr(c));
+    const rawFor = (c: THREE.Camera): ReadonlySet<number> | null => wiring.raw(arr(c));
     const r = rig({ spill: over.spill, reached: wiring.raw });
     rr = r;
     wiring.bind(r.rule);
-    const floodFor = over.wireDrawn === false ? wiring.raw : wiring.consumerCells;
+    const floodFor = over.wireDrawn === false ? rawFor : consumer;
     // One server object and one emitter per cell, all 5 m or so in front of the camera (cameraIn('away') looks along -x from x = 5), each stamped with its cell.
     const scene = new THREE.Scene();
     installHiddenSubtreeMatrixSkip(scene);
@@ -810,10 +510,13 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
       wiring.beginFrame();
       scene.updateMatrixWorld();
       off.decide(cam);
-      r.rule.run(cam, () => off.draw(cam, false, () => emit.draw(cam, false, () => {
+      const a = arr(cam);
+      r.rule.settle(a);
+      buildFeed(r, a);
+      off.draw(cam, false, () => emit.draw(cam, false, () => {
         const idsOf = (m: Map<number, THREE.Object3D>): number[] => [...m].filter(([, o]) => o.visible).map(([c]) => c).sort();
-        seen = { groups: visibleIds(r.cells), objects: idsOf(roots), emitters: idsOf(nodes) };
-      })));
+        seen = { groups: feedDrawn(r), objects: idsOf(roots), emitters: idsOf(nodes) };
+      }));
       return seen;
     };
     return { r, frameAt, roots, nodes, wiring, floods: () => floods };
@@ -825,7 +528,6 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     expect(seen).toEqual({ groups: [A, B], objects: [A, B], emitters: [A, B] });
     expect(p.floods()).toBe(1);                                          // the one flood answer serves the groups, the objects and the emitters
     // Everything is back after the draw.
-    expect(visibleIds(p.r.cells)).toEqual([A, B, C, D]);
     expect([...p.roots.values()].every((o) => o.visible) && [...p.nodes.values()].every((o) => o.visible)).toBe(true);
     expect([A, B, C, D].map((c) => isOffscreenSuppressed(p.roots.get(c)!))).toEqual([false, false, true, true]);
   });
@@ -853,10 +555,10 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     expect(p.frameAt(cameraIn('away'))).toEqual({ groups: [A, C], objects: [A, C], emitters: [A, C] });
   });
 
-  it('drawnCells: the flood\'s cells, the player\'s cell and the spilled cells; one reused Set; recomputed after beginFrame and after restore, not within a frame', () => {
+  it('drawnCells: the flood\'s cells, the player\'s cell and the spilled cells; one reused Set; recomputed after beginFrame, not within a frame', () => {
     let reached = new Set([A]);
     const r = rig({ reached: () => reached, spill: { [B]: [A] } });
-    const cam = cameraIn('away');
+    const cam = arr(cameraIn('away'));
     const first = r.rule.drawnCells(cam)!;
     expect([...first].sort()).toEqual([A, B]);
     reached = new Set([A, C]);
@@ -865,38 +567,29 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     const second = r.rule.drawnCells(cam)!;
     expect(second).toBe(first);                                          // no allocation: the same Set refilled
     expect([...second].sort()).toEqual([A, B, C]);
+    expect(second).toBe(r.record.drawn);                                 // the record's own set: the feed reads the same object
     reached = new Set([A]);
     r.rule.beginFrame();
-    r.rule.apply(cam); r.rule.restore();                                 // restore ends the frame
-    reached = new Set([A, C]);
-    expect([...r.rule.drawnCells(cam)!].sort()).toEqual([A, B, C]);     // computed again, not the earlier frame's answer
-    r.rule.restore();
-    reached = new Set([A]);
-    r.rule.apply(cam);
-    expect(visibleIds(r.cells)).toEqual([A, B]);
-    reached = new Set([A, C]);
-    r.rule.apply(cam);                                                   // an unrestored apply: the next apply is a new frame
-    expect(visibleIds(r.cells)).toEqual([A, B, C]);
-    r.rule.restore();
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
+    r.rule.settle(cam);                                                  // settle takes the frame's answer (computed now), and publishes it in the record
+    expect([...r.record.drawn].sort()).toEqual([A, B]);
   });
 
-  it('beginFrame after an abandoned frame (decide asked, run never came): the next frame computes again and apply shows the new answer', () => {
+  it('beginFrame after an abandoned frame (decide asked, settle never came): the next frame computes again and settle publishes the new answer', () => {
     let reached = new Set([A]);
     const r = rig({ reached: () => reached, spill: { [B]: [A] } });
-    const cam = cameraIn('away');
+    const cam = arr(cameraIn('away'));
     r.rule.beginFrame();
-    expect([...r.rule.drawnCells(cam)!].sort()).toEqual([A, B]);         // decide's ask; the frame then throws before run, so no restore
+    expect([...r.rule.drawnCells(cam)!].sort()).toEqual([A, B]);         // decide's ask; the frame then throws before settle
     reached = new Set([A, C]);
     r.rule.beginFrame();                                                  // the next frame's start
-    r.rule.run(cam, () => { expect(visibleIds(r.cells)).toEqual([A, B, C]); });
-    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
+    r.rule.settle(cam);
+    expect([...r.record.drawn].sort()).toEqual([A, B, C]);
   });
 
   it('CellFloodFrame.beginFrame starts both answers: an abandoned frame (a consumer asked, run never came) does not leak its flood or its drawn set into the next frame', () => {
     const p = pageRig({ spill: { [B]: [A] } });
     p.wiring.beginFrame();
-    expect([...p.wiring.consumerCells(cameraIn('away'))!].sort()).toEqual([A, B]);   // decide's ask, then the frame is abandoned
+    expect([...p.wiring.consumerCells(arr(cameraIn('away')))!].sort()).toEqual([A, B]);   // decide's ask, then the frame is abandoned
     expect(p.floods()).toBe(1);
     expect(p.frameAt(cameraIn('toward', -10)).groups).toEqual([A, B, C]);              // a new frame from another view: flood and drawn set both recomputed
     expect(p.floods()).toBe(2);
@@ -905,7 +598,7 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
   it('CellFloodFrame: unbound it hands the consumers the plain flood; the flood is computed once per frame however often it is asked', () => {
     let n = 0;
     const w = new CellFloodFrame(() => { n++; return new Set([A]); });
-    const cam = cameraIn('away');
+    const cam = arr(cameraIn('away'));
     w.beginFrame();
     expect([...w.consumerCells(cam)!]).toEqual([A]);
     w.raw(cam); w.consumerCells(cam);
@@ -915,19 +608,18 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     expect(n).toBe(2);
   });
 
-  it('apply shows exactly the cells drawnCells published, whoever asked first', () => {
+  it('settle publishes exactly the cells drawnCells handed out, whoever asked first', () => {
     const r = rig({ spill: { [B]: [A] } });
-    const cam = cameraIn('away');
+    const cam = arr(cameraIn('away'));
     r.rule.beginFrame();
     const published = [...r.rule.drawnCells(cam)!].sort();
-    r.rule.apply(cam);
-    expect(visibleIds(r.cells).filter((c) => published.includes(c))).toEqual(published);
-    expect(r.cells.get(LB | C)!.visible).toBe(false);
-    r.rule.restore();
+    r.rule.settle(cam);
+    expect([...r.record.drawn].sort()).toEqual(published);
+    expect(r.record.drawn.has(C)).toBe(false);
   });
 
   it('every missing input hands the consumers the plain flood: switch off, not in a dungeon, no flood answer, an empty one', () => {
-    const cam = cameraIn('away');
+    const cam = arr(cameraIn('away'));
     const raw = new Set([A]);
     const r = rig({ spill: { [B]: [A] } });
     expect(r.rule.consumerCells(cam, raw)).not.toBe(raw);                // control: with every input present the drawn set is handed out
@@ -947,7 +639,7 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
   });
 
   it('never fewer cells than the plain flood, for any flood and any spill', () => {
-    const cam = cameraIn('toward');
+    const cam = arr(cameraIn('toward'));
     for (const reached of [[A], [A, B], [B, C], [D]]) {
       for (const spill of [{}, { [B]: [A] }, { [D]: [C], [C]: [B] }] as Record<number, readonly number[]>[]) {
         const r = rig({ reached: () => new Set(reached), spill });
@@ -1036,26 +728,26 @@ describe.skipIf(!haveDat)('DungeonCellFlood on the real grand staircase of 0x8A0
     // Cells as the page tracks them: the player's from a probe at its body, the camera's from findCellContaining at the camera (the player's cell as the preferred one).
     const playerCell = dc.findCellContaining(wx, wz, feet + 0.5, STAIR_ROOM) >>> 0;
     const cameraCellOf = createDungeonCameraCell({ inDungeon: () => true, findCell: (a, b, c, lb) => dc.findCellContaining(a, b, c, lb), landblockId: () => playerCell || STAIR_ROOM });
-    const cameraCell = cameraCellOf(cam) >>> 0;
+    const cameraCell = cameraCellOf(arr(cam)) >>> 0;
     const flood = new UnreachedFlood({ cameraCell: () => cameraCell, visibleCells: (c) => ecr.loadEnvCell(c)?.visibleCells ?? null, cellData: (c) => ecr.getCellCollisionData(c), enabled: () => true });
-    const reached = flood.reachedCells(cam);
+    const reached = flood.reachedCells(arr(cam));
     const stairBox = new THREE.Box3(new THREE.Vector3(OX + STAIR_BOX.x0, STAIR_BOX.z0, OY + STAIR_BOX.y0), new THREE.Vector3(OX + STAIR_BOX.x1, STAIR_BOX.z1, OY + STAIR_BOX.y1));
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     const pvs = new Set<number>([playerCell & 0xffff, ...(ecr.loadEnvCell(playerCell)?.visibleCells ?? [])]);
+    const slots = (): DungeonViewRecord => {
+      const record = new DungeonViewRecord();
+      for (const c of pvs) record.cells.set((LB8A | c) >>> 0, { visible: true });
+      return record;
+    };
     const drawsOwner = (spill: boolean): boolean => {
-      const groups = new Map<number, THREE.Group>();
-      for (const c of pvs) { const g = new THREE.Group(); g.visible = true; groups.set((LB8A | c) >>> 0, g); }
-      const rule = new DungeonCellFlood({ cells: () => groups, reached: () => reached, active: () => true, playerCell: () => playerCell, spill: spill ? (c) => ecr.staticSpillCells(c) : () => null });
-      rule.apply(cam);
-      const on = groups.get(STAIR_OWNER)!.visible;
-      rule.restore();
-      return on;
+      const record = slots();
+      const rule = new DungeonCellFlood({ record, reached: () => reached, active: () => true, playerCell: () => playerCell, spill: spill ? (c) => ecr.staticSpillCells(c) : () => null });
+      rule.settle(arr(cam));
+      return record.valid && record.drawn.has(STAIR_OWNER & 0xffff);
     };
     // What the objects and emitters are handed: the page's drawn-cell answer (a copy: the rule's set is reused), next to the plain flood they read before.
-    const groups = new Map<number, THREE.Group>();
-    for (const c of pvs) groups.set((LB8A | c) >>> 0, new THREE.Group());
-    const consumerRule = new DungeonCellFlood({ cells: () => groups, reached: () => reached, active: () => true, playerCell: () => playerCell, spill: (c) => ecr.staticSpillCells(c) });
-    const drawn = consumerRule.drawnCells(cam);
+    const consumerRule = new DungeonCellFlood({ record: slots(), reached: () => reached, active: () => true, playerCell: () => playerCell, spill: (c) => ecr.staticSpillCells(c) });
+    const drawn = consumerRule.drawnCells(arr(cam));
     return {
       y, back, cameraCell, playerCell, stairInView: frustum.intersectsBox(stairBox), owner: { without: drawsOwner(false), with: drawsOwner(true) },
       flood: reached ? new Set(reached) : null, drawn: drawn ? new Set(drawn) : null, cam,

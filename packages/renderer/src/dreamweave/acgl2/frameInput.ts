@@ -42,6 +42,15 @@ export interface FrameInputSources extends Partial<OptionSources> {
 const SUN_DIR = new THREE.Vector3();
 const RAW = { r: 0, g: 0, b: 0 };
 
+/** The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. One instance, reused; valid until the next `write`. */
+export class CellCameraArrays {
+  private readonly view = new Float64Array(16);
+  private readonly proj = new Float32Array(16);
+  private readonly pos = new Float64Array(3);
+  private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.pos };
+  write(camera: THREE.Camera): CellCamera { readCameraFrame(camera, this.view, this.proj, this.pos); return this.cam; }
+}
+
 /**
  * The FrameInput for the world camera. Reused buffers: the object is valid until the next call, which is how acgl2 reads it
  * (beginFrame copies what it keeps). Every colour is RETAIL's raw gamma-space value, as acgl2's Frame block wants:
