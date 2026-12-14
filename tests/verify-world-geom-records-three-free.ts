@@ -14,6 +14,7 @@ import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRe
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { skyDetail, createSkyDetailRecord, pushSkyDetailMoon, clearSkyDetailRecord } from '@ac/world-geom/records/skyDetail.js';
 import { skyClouds, createSkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
+import { skyDiscs, createSkyDiscRecord, setSkyDiscs, skyDiscKind } from '@ac/world-geom/records/skyDisc.js';
 import { horizonRing, createHorizonRingRecord, setHorizonSector, clearHorizonRing } from '@ac/world-geom/records/horizonRing.js';
 
 describe('world-geom records: three-free', () => {
@@ -38,6 +39,9 @@ describe('world-geom records: three-free', () => {
     expect([detail.moonCount, skyDetail.on, skyDetail.moonScale]).toEqual([1, false, 1]);
     clearSkyDetailRecord(detail);
     expect([detail.moonCount, detail.discCount]).toEqual([0, 0]);
+    const discs = createSkyDiscRecord();
+    setSkyDiscs(discs, []);
+    expect([discs.epoch, discs.discs.length, skyDiscs.discs.length, skyDiscKind(0x01001348), skyDiscKind(0x01001f6a), skyDiscKind(0x010015ee)]).toEqual([1, 0, 0, 'sun', 'moon', null]);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {
     // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).

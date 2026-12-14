@@ -13,7 +13,7 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.ts';
 import { viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
-import { retailLightRange } from '../packages/renderer/src/models/RetailLighting.ts';
+import { retailLightRange } from '@ac/world-geom/lightingMath.js';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
 
 const STATS: FrameStats = { draws: 7, glCalls: 9, programSwitches: 1, textureBinds: 1, triangles: 10, partsTested: 3, partsDrawn: 3, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 10, blocksRefused: 0, blocksEvicted: 0 };

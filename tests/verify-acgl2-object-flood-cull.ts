@@ -83,16 +83,6 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
     r.som.applyFloodCull(new Set([A, B]), 0);
     expect(drawn(r.inB)).toEqual([true]);
   });
-
-  it('a culled object is not under a screen ray (the pick skips it like a root the PVS hid)', () => {
-    const r = rig();
-    r.som.applyFloodCull(new Set([A]), 0);
-    // pickNearest skips an object whose root is not visible or that the cell rule culled; with no ray tests possible on plain roots, the skip is the whole assertion
-    const skipped: number[] = [];
-    const raycaster = { intersectObject: () => { skipped.push(-1); return []; }, ray: {} } as never;
-    r.som.pickNearest(raycaster, (guid) => { skipped.push(guid); return true; });
-    expect(skipped.sort()).toEqual([1, 4, 5].sort());
-  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------- the feed's verdict

@@ -9,18 +9,17 @@
  * physobj id — a ray on the sword finds the sword (and the player's own
  * sword, in third person, finds that sword rather than the player).
  *
- * Real THREE meshes and raycaster; the real ServerObjectManager pick.
+ * The find over three's raycast of a holder's meshes (ServerObjectManager.pickAtScreenPos) is deleted (P5): acgl2 answers the find, and its feed gives a held copy's
+ * handle the ITEM's guid and a hit on the holder's own part the holder's (tests/verify-acgl2-pick.ts "a held item answers with the ITEM's handle", the
+ * object feed's pick tests). What stays here is the held-copy tree itself (heldCopyGuidAt, lighting, scale, translucency) on real THREE meshes.
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { ObjectDescriptionFlag } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, rescaleHeldCopiesForHolder } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { LIGHT_HIGH, setObjectLighting, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.js';
 import { inheritPartTranslucency, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { selfHitUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
-import { ownBodyParts, pickRayOf } from '../packages/renderer/src/world/OwnBodyPick.js';
 
 const HOLDER = 0x50000001;
 const SWORD = 0x80000010;
@@ -85,44 +84,6 @@ function world(items: number[], known: number[], flags: Record<number, number> =
 }
 
 const ray = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
-const rayBodyOnly = new THREE.Raycaster(new THREE.Vector3(0, 0, -10), new THREE.Vector3(0, 0, 1));
-
-describe('BUG.held-item-unpickable — a ray on a held copy finds the held item', () => {
-  it("another player's wielded sword is found, not the player", () => {
-    const som = world([SWORD], [SWORD]);
-    const pick = som.pickAtScreenPos(ray);
-    expect(pick?.obj.guid).toBe(SWORD);
-    expect(pick?.distance).toBeCloseTo(7.5);
-    expect(som.getObjectAtScreenPos(ray)?.guid).toBe(SWORD);
-  });
-
-  it('a ray on the body still finds the holder', () => {
-    const som = world([SWORD], [SWORD]);
-    // From behind: the body box (z=0) is the first part hit.
-    expect(som.getObjectAtScreenPos(rayBodyOnly)?.guid).toBe(HOLDER);
-  });
-
-  it('the innermost held item wins (the dart on the atlatl)', () => {
-    const som = world([SWORD, DART], [SWORD, DART]);
-    // The dart's box sits inside the sword copy at the same spot: the ray
-    // hits the sword's box first (it is listed first in traversal); a hit
-    // on the dart's own geometry resolves to the dart.
-    const root = som.getObject(HOLDER)!.mesh!;
-    const dartBox = root.getObjectByProperty('name', 'wielded_1')!.children
-      .find(c => c.name === 'wielded_1')!.children[0];
-    expect(heldCopyGuidAt(dartBox, root)).toBe(DART);
-  });
-
-  it('an unknown held item falls back to its holder', () => {
-    const som = world([SWORD], []);
-    expect(som.getObjectAtScreenPos(ray)?.guid).toBe(HOLDER);
-  });
-
-  it('a UI-hidden held item is nothing found (004e5ad0), not its holder', () => {
-    const som = world([SWORD], [SWORD], { [SWORD]: ObjectDescriptionFlag.UiHidden });
-    expect(som.pickAtScreenPos(ray)).toBeNull();
-  });
-});
 
 describe('heldCopyGuidAt', () => {
   it("is 0 for the holder's own parts and stops at the root", () => {
@@ -134,28 +95,8 @@ describe('heldCopyGuidAt', () => {
   });
 });
 
-describe("the player's own held copy", () => {
-  /** What the host's own-body find casts: the model's parts, a held copy's hit naming its item (0: the body). */
-  const find = (model: THREE.Group, target: number | undefined) =>
-    selfHitUnderRay(pickRayOf(ray), model.visible ? ownBodyParts(model, (n) => heldCopyGuidAt(n as THREE.Object3D, model)) : null, target);
-
-  it('selfHitUnderRay returns the hit on the held copy, which resolves to the item', () => {
-    const model = holderModel([SWORD]);
-    model.updateMatrixWorld(true);
-    const hit = find(model, undefined);
-    expect(hit).not.toBeNull();
-    expect(hit!.id).toBe(SWORD);
-  });
-
-  it('a nearer object beats the player; the pick distance is the comparison', () => {
-    const model = holderModel([SWORD]);
-    model.updateMatrixWorld(true);
-    expect(find(model, 5)).toBeNull();
-    expect(find(model, 9)).not.toBeNull();
-    model.visible = false;
-    expect(find(model, undefined)).toBeNull();
-  });
-});
+// The player's own held copy (a ray on the sword in our hand finds the sword, a nearer object beats the player, a faded-out player is not found) moved with the own-body find
+// to acgl2's layer pick: tests/verify-own-find-under-ray.ts, and the old path's goldens in tests/verify-world-geom-pick.ts ("alone:.../<sword>").
 
 // ── The same bug class, swept: what reads a held item reads its drawn copy,
 // and what acts on a holder leaves its held items alone. ──

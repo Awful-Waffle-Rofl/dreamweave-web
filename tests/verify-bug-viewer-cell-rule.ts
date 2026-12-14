@@ -36,7 +36,8 @@ import { MAX_VIEWER_PATH, surfaceViewerCell, surfaceViewerDistance, type Surface
 import { viewerLightActive, viewerLightForFrame, viewerLightOn, writeViewerLight } from '../packages/renderer/src/effects/ViewerLight.js';
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.js';
 import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
-import { GLSL_POINT_GUARD, patchLambertVertex, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
+import { GLSL_POINT_GUARD, patchLambertVertex } from '../packages/renderer/src/models/RetailLighting.js';
+import { type RetailLightingKind } from '@ac/world-geom/lightingMath.js';
 import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
 import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 

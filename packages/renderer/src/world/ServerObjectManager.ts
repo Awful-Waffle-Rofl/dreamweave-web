@@ -25,7 +25,7 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { buildAppearanceOverrides, subPaletteScale } from '@ac/world-geom/appearance.js';
-import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
+import { createObjectAnimFrame, heldCopiesUnder, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
 import {
   createMissileBody, advanceMissile, acQuatToThree, sweepCylinders, sweepSpheres, nearestContact,
   classifyMissileObstacle, applyObstacleKind,
@@ -36,7 +36,6 @@ import type { CreateObjectData, ACPosition, ParsedMovementData, ParsedMoveTo, Pa
 import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
-import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S } from '../dreamweave/perf/animLod.js';
@@ -54,7 +53,7 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenS
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
 import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, objectLightCarrierOf, type ObjectLightTint } from '../effects/ObjectLights.js';
-import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from './HiddenDraw.js';
+import { syncHeldCopiesForHidden } from './HiddenDraw.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
@@ -3023,59 +3022,6 @@ export class ServerObjectManager {
     obj: Pick<ServerObject, 'radarBehavior' | 'uiHidden'>,
   ): boolean {
     return showableOnRadar(obj.radarBehavior, !!obj.uiHidden);
-  }
-
-  /** Get the nearest object to a screen ray for click targeting. */
-  getObjectAtScreenPos(raycaster: THREE.Raycaster): ServerObject | null {
-    return this.pickAtScreenPos(raycaster)?.obj ?? null;
-  }
-
-  /**
-   * The nearest object under the ray and its hit distance. A hit on a held
-   * copy (a `wielded_*` mesh hung on its holder's part) finds the held item,
-   * not the holder (heldCopyGuidAt): clicking another player's sword
-   * selects the sword.
-   */
-  pickAtScreenPos(raycaster: THREE.Raycaster): { obj: ServerObject; distance: number } | null {
-    // BUG.uihidden-never-read — retail UIElement_SmartBoxWrapper::
-    // RecvNotice_SmartBoxObjectFound @ 004e5ad0 opens with: if the found
-    // object's PublicWeenieDesc bitfield has 0x80 (BF_UI_HIDDEN) set, call
-    // SmartBox::set_found_object(0, -1) and return — the mouse-over pipeline
-    // treats a UI-hidden object as NOTHING found (no hover label, no cursor
-    // change, no select, no use/examine), it does NOT fall through to the
-    // object behind it. This is the equivalent chokepoint: all five pick
-    // call sites (click, dblclick, hover, armed target mode, context menu)
-    // route through here.
-    const nearest = this.pickNearest(raycaster);
-    return nearest !== null && !nearest.obj.uiHidden ? nearest : null;
-  }
-
-  /**
-   * The nearest object under the ray over the three.js meshes alone, UI-hidden or not (the caller applies the retail UI-hidden rule, see `pickAtScreenPos`).
-   * `skip` leaves out the objects another renderer answers for (acgl2, A5.3): it is asked once per root, before any ray test.
-   */
-  pickNearest(raycaster: THREE.Raycaster, skip?: (guid: number) => boolean): { obj: ServerObject; distance: number } | null {
-    let closestObj: ServerObject | null = null;
-    let closestDist = Infinity;
-    const prefilter = pickPrefilterEnabled();
-    for (const obj of this.objects.values()) {
-      // An object the dungeon flood culls (applyFloodCull) is behind a wall: not under a screen ray, as an object the PVS culls (its root is not visible).
-      if (!obj.mesh || !obj.mesh.visible || obj._culledByCell === true) continue;
-      if (skip !== undefined && skip(obj.guid)) continue;
-      // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
-      if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
-      const intersections = raycaster.intersectObject(obj.mesh, true);
-      // A part the object's PhysicsState no-drew (a Hidden holder's held items, a NoDraw holder's own parts) is not drawn,
-      // so retail's select pass (CPhysicsPart::Draw @ 0050d7a0) cannot find it: three's raycast ignores `visible`, so skip it here.
-      const hit = obj.mesh.userData[HIDDEN_DRAW_ACTIVE_KEY] === true ? firstDrawnHit(intersections, obj.mesh) : intersections[0];
-      if (hit && hit.distance < closestDist) {
-        closestDist = hit.distance;
-        const held = heldCopyGuidAt(hit.object, obj.mesh);
-        closestObj = (held && this.objects.get(held)) || obj;
-      }
-    }
-
-    return closestObj === null ? null : { obj: closestObj, distance: closestDist };
   }
 
   /**

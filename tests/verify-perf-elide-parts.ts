@@ -15,7 +15,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { chainNeverDraws, DegradeLod, DegradeMode, selectDegradeLevel, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { chainNeverDraws, DegradeMode, selectDegradeLevel } from '@ac/world-geom/degrade.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import { elidePart, elidedPartIndices, elidedPartOf, hasElidedParts } from '../packages/renderer/src/models/ElidedParts.js';
 import { objectParts, setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';

@@ -33,6 +33,11 @@
  * (the position is unchanged) and re-poses the parts. Three.js's `PhysicsScriptPlayer` spins a looping static the same way since #491;
  * `tests/verify-acgl2-static-anim-dat.ts` pins the agreement.
  *
+ * Cell stabs (C3-an): an EnvCell static object is the same retail STATIC `CPhysicsObj` (`CEnvCell::init_static_objects @ 0052c350` -> `makeObject @ 00513970`), so it
+ * loops the same way through the same stepper. `tryAddCell` holds one filed in its env cells' part lists (the owner and the cells its parts reach into, as a stab's static
+ * parts are: the band's `cells` argument, handed with every pose); `removeCell` gives them back when the cell unloads. A cell stab belongs to its cell, never to a block slot
+ * (`removeSlot` skips it), because a block that holds open cells keeps its slot while its objects come and go.
+ *
  * What stays on three.js (not held; `tryAdd` returns false and the loader files nothing): an animation with a hook that restyles the
  * object (TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), whose effect lives on three's
  * object (`PhysicsScriptPlayer`); an animation that is missing, empty or unreadable; a full band. Sounds, particles and lights of a held
@@ -107,6 +112,8 @@ function spinEntry(m: Float64Array, sp: Float64Array): void {
 export interface StaticAnimationStats {
   /** Held objects now. */
   held: number;
+  /** Held objects now that are cell stabs (filed in env-cell lists): a live count, unlike the cumulative `CellLoader` `animatedHeld`. */
+  heldCells: number;
   /** Cumulative: steps that also applied a SetOmega spin (a subset of `stepped`). */
   spun: number;
   /** Cumulative: steps taken (a pose written), paced-out updates (less than a quantum), clock resets (dt <= epsilon or > HUGE_QUANTUM). */
@@ -120,7 +127,8 @@ export interface StaticAnimationStats {
 }
 
 export class StaticAnimations {
-  readonly stats: StaticAnimationStats = { held: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
+  private readonly clockBuf = new Float64Array(1);
+  readonly stats: StaticAnimationStats = { held: 0, heldCells: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
   /** Bumped whenever the held set changes: a host that caches "is this object held" re-asks when it moves. */
   version = 0;
   private n = 0;
@@ -128,6 +136,10 @@ export class StaticAnimations {
   private handle = new Int32Array(this.cap);
   private slot = new Int32Array(this.cap);
   private setup = new Int32Array(this.cap);
+  /** The env cell that owns the object (a cell stab, `tryAddCell`; the full id), 0 for a landscape static (owned by `slot`). */
+  private cellOf = new Uint32Array(this.cap);
+  /** A cell stab's filing: the env cell ids (`id | 0`, the owner first, then the cells its parts reach into) handed to the band with every pose; null for a landscape static. */
+  private cellsOf: Array<Int32Array | null> = [];
   /** Each object's world matrix (its own array, so a pose call allocates nothing). */
   private entries: Float64Array[] = [];
   /** Each object's `update_time` (NaN = not started: the first update records the clock). */
@@ -161,14 +173,33 @@ export class StaticAnimations {
    * `blockSlot` ties it to its landblock (`removeSlot`). False = not held (the caller leaves it to three.js); see the header.
    */
   tryAdd(blockSlot: number, setupId: number, animId: number, rec: ObjectRec, entry: ArrayLike<number>): boolean {
+    return this.hold(blockSlot, 0, null, setupId, animId, rec, entry);
+  }
+
+  /**
+   * Hold a CELL STAB (an EnvCell static object, `CEnvCell::init_static_objects @ 0052c350`: the same STATIC `CPhysicsObj` as a landblock static, so the same loop). The object is
+   * filed in the env cells' part lists, as a stab's static parts are: `cells` = the owner cell first, then every cell its parts reach into (full ids; `CellLoader`'s spill). It lives
+   * as long as its cell does (`removeCell`), not as long as the block's terrain or objects. Same refusals as `tryAdd`.
+   */
+  tryAddCell(cellId: number, cells: ArrayLike<number>, setupId: number, animId: number, rec: ObjectRec, entry: ArrayLike<number>): boolean {
+    const filing = new Int32Array(cells.length);
+    for (let c = 0; c < cells.length; c++) filing[c] = cells[c] | 0;
+    return this.hold(-1, cellId >>> 0, filing, setupId, animId, rec, entry);
+  }
+
+  private hold(blockSlot: number, cellId: number, filing: Int32Array | null, setupId: number, animId: number, rec: ObjectRec, entry: ArrayLike<number>): boolean {
     const anim = this.animationOf(animId);
     if (!anim || anim.numFrames === 0) { this.stats.noAnimation++; return false; }
     if (animationNeedsHost(anim)) { this.stats.needsHost++; return false; }
     const h = this.dyn.addObject(rec);
     if (h < 0) { this.stats.refused++; return false; }
+    // An env-cell part has no land cell: `CObjCell::GetViewerDistance` is 0 in a cell, so a cell stab is always at its finest level (a static stab gets that from PART_CELL).
+    // ...and it casts no shadow: a static cell part's caster bits are 0 (`World.addPart` with PART_CELL), so the band row's are zeroed too (`setObjectCharacter` is never called on these handles).
+    if (filing) { this.dyn.setObjectNoDegrade(h, true); this.dyn.setObjectNoCast(h); }
     if (this.n === this.cap) this.grow();
     const k = this.n++;
-    this.handle[k] = h; this.slot[k] = blockSlot; this.setup[k] = setupId | 0; this.upd[k] = NaN;
+    this.handle[k] = h; this.slot[k] = blockSlot; this.setup[k] = setupId | 0; this.upd[k] = NaN; this.cellOf[k] = cellId;
+    this.cellsOf[k] = filing;
     const own = new Float64Array(16);
     for (let c = 0; c < 16; c++) own[c] = entry[c];
     this.entries[k] = own;
@@ -178,8 +209,8 @@ export class StaticAnimations {
       if (hook.hookType === AnimationHookType.SetOmega) { const ax = (hook as { axis: { x: number; y: number; z: number } }).axis; setSpin(sp, ax.x, ax.y, ax.z); }
     });
     this.anim[k] = sda;
-    this.dyn.setObjectPose(h, own, sda.pose());
-    this.stats.held = this.n; this.version++;
+    this.dyn.setObjectPose(h, own, sda.pose(), filing, filing ? filing.length : 0);
+    this.stats.held = this.n; this.stats.heldCells = this.countCells(); this.version++;
     return true;
   }
 
@@ -188,25 +219,45 @@ export class StaticAnimations {
     const h = new Int32Array(cap); h.set(this.handle); this.handle = h;
     const s = new Int32Array(cap); s.set(this.slot); this.slot = s;
     const u = new Int32Array(cap); u.set(this.setup); this.setup = u;
+    const c = new Uint32Array(cap); c.set(this.cellOf); this.cellOf = c;
     const t = new Float64Array(cap).fill(NaN); t.set(this.upd); this.upd = t;
     this.cap = cap;
   }
 
-  /** A landblock's objects went away: drop every static held for `blockSlot` (frees their band rows). */
+  /** A landblock's objects went away: drop every LANDSCAPE static held for `blockSlot` (frees their band rows). A cell stab is not the block's: its cell owns it (`removeCell`). */
   removeSlot(blockSlot: number): void {
     let k = 0;
     while (k < this.n) {
-      if (this.slot[k] !== blockSlot) { k++; continue; }
-      this.dyn.removeObject(this.handle[k]);
-      const last = --this.n;
-      if (k !== last) {
-        this.handle[k] = this.handle[last]; this.slot[k] = this.slot[last]; this.setup[k] = this.setup[last]; this.upd[k] = this.upd[last];
-        this.entries[k] = this.entries[last];
-        this.anim[k] = this.anim[last]; this.spin[k] = this.spin[last];
-      }
-      this.anim.length = last; this.entries.length = last; this.spin.length = last;
-      this.stats.held = this.n; this.version++;
+      if (this.slot[k] !== blockSlot || this.cellOf[k] !== 0) { k++; continue; }
+      this.drop(k);
     }
+  }
+
+  /** Env cell `cellId` was unloaded (or undone): drop every stab held for it. */
+  removeCell(cellId: number): void {
+    const id = cellId >>> 0;
+    if (id === 0) return;
+    let k = 0;
+    while (k < this.n) {
+      if (this.cellOf[k] !== id) { k++; continue; }
+      this.drop(k);
+    }
+  }
+
+  /** Free held object `k` (swap-remove). */
+  private countCells(): number { let c = 0; for (let k = 0; k < this.n; k++) if (this.cellOf[k] !== 0) c++; return c; }
+
+  private drop(k: number): void {
+    this.dyn.removeObject(this.handle[k]);
+    const last = --this.n;
+    if (k !== last) {
+      this.handle[k] = this.handle[last]; this.slot[k] = this.slot[last]; this.setup[k] = this.setup[last]; this.upd[k] = this.upd[last]; this.cellOf[k] = this.cellOf[last];
+      this.cellsOf[k] = this.cellsOf[last];
+      this.entries[k] = this.entries[last];
+      this.anim[k] = this.anim[last]; this.spin[k] = this.spin[last];
+    }
+    this.anim.length = last; this.entries.length = last; this.spin.length = last; this.cellsOf.length = last;
+    this.stats.held = this.n; this.stats.heldCells = this.countCells(); this.version++;
   }
 
   /**
@@ -214,6 +265,17 @@ export class StaticAnimations {
    * `now` is a clock in seconds that only has to be monotonic (retail's `Timer::cur_time`). Allocates nothing once warm.
    */
   update(now: number): void {
+    this.clockBuf[0] = now;
+    this.updateFrom(this.clockBuf, 0);
+  }
+
+  /**
+   * `update` with the clock read from a typed-array slot (`buf[i]`): a per-frame caller passes the clock this way because a double argument to a call V8 did not
+   * inline is boxed (16 B a frame, measured by `tests/verify-acgl2-cell-stab-anim.ts`: 16.02 B a frame through `Acgl2.updateStatics(nowSec)`, 0 B through this), the same
+   * rule as `dtBuf`. Allocates nothing once warm.
+   */
+  updateFrom(buf: Float64Array, i: number): void {
+    const now = buf[i];
     const dyn = this.dyn, st = this.stats, floor = this.minQuantum > 0 ? STATIC_EPSILON : 0, quantum = this.minQuantum;
     for (let k = 0, n = this.n; k < n; k++) {
       const last = this.upd[k];
@@ -228,7 +290,8 @@ export class StaticAnimations {
       const sp = this.spin[k];
       if (sp[12] > 0) { spinEntry(this.entries[k], sp); st.spun++; }
       this.dtBuf[0] = dt;
-      dyn.setObjectPose(this.handle[k], this.entries[k], this.anim[k].stepFrom(this.dtBuf, 0));
+      const filing = this.cellsOf[k];
+      dyn.setObjectPose(this.handle[k], this.entries[k], this.anim[k].stepFrom(this.dtBuf, 0), filing, filing ? filing.length : 0);
       st.stepped++;
     }
   }

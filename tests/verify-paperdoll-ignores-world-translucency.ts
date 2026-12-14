@@ -8,7 +8,8 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { authoredMaterialCopy, setPartTranslucency, setServerTranslucency, setObjectTranslucency, morphTranslucencyToOriginal, TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { applyRetailLighting, retailLightingKindOf } from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 describe('authoredMaterialCopy', () => {
   it('a part hidden at translucency 1 copies back to its drawn, authored look', () => {

@@ -20,7 +20,6 @@
  * DungeonCollision movement on the real DATs.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Scene } from '@ac/dat-parser';
@@ -97,7 +96,7 @@ describe.skipIf(!existsSync(CELL) || !existsSync(PORTAL))('Holtburg-area scenery
 
   /** Walk north through the placement's centre in 0.25 m steps; returns how far short of the centre the body stopped (0 = passed through). */
   function walkThrough(dc: DungeonCollision, cx: number, cz: number, feetY: number): number {
-    const pos = new THREE.Vector3(cx, feetY, cz - 4);
+    const pos = { x: cx, y: feetY, z: cz - 4 };
     for (let i = 0; i < 32; i++) {
       const [, dz] = dc.getAdjustedMovement(pos, 0, 0.25);
       if (dz === 0) return cz - pos.z;

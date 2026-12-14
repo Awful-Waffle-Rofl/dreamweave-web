@@ -828,7 +828,6 @@
   "tests/verify-dreamweave-perf-particle-cull.ts": 0.1,
   "tests/verify-dreamweave-perf-unreached-emitters.ts": 0.1,
   "tests/verify-dreamweave-perf-unreached-flood.ts": 0,
-  "tests/verify-dreamweave-pick-root-prefilter.ts": 1,
   "tests/verify-dreamweave-pin-indicator-motion.ts": 0,
   "tests/verify-dreamweave-pin-visuals.ts": 0,
   "tests/verify-dreamweave-pins-aug.ts": 1.7,

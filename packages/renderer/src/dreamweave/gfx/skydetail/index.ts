@@ -4,7 +4,7 @@
  * (dreamweave/acgl2/skyDetailAdopter.ts) mirrors into acgl2's sky pass; acgl2 does the drawing.
  *
  * The owner-approved look (2026-12-02), nothing more:
- * - Moons (GfxObj 0x01001f67 Moon A, 0x01001f6a Moon B; found by SkyboxRenderer's `skyGfxId` pivot tag, targets.ts): 1.5x apparent size (the record's `moonScale`, drawn by acgl2 about the
+ * - Moons (GfxObj 0x01001f67 Moon A, 0x01001f6a Moon B; found in the sky disc record `records/skyDisc.ts`, which SkyboxRenderer writes: no three mesh, C4-sk): 1.5x apparent size (the record's `moonScale`, drawn by acgl2 about the
  *   disc's centroid, Moon B's additive halo too), and the "M2 Clean + detail" disc (moonBake.ts: anti-aliased round rim, a mild local-contrast sharpen, a 2x texture with synthesized fine
  *   grain and, on Moon A, small craters; the retail speckles and crosshatch are kept). The disc is baked once per source image (in a worker, moonBakeRunner.ts), cached, and handed
  *   to acgl2 as a record entry.
@@ -13,7 +13,7 @@
  * - Day dome (the base sky box, SkyboxRenderer's `skyBase` pivot tag): cubic B-spline sampling of the same retail textures plus an output dither, which remove the 8-bit banding of the
  *   magnified gradients. No colour change. This is `domeOn` in the record (off in a sealed interior); acgl2's sky shader does the sampling.
  *
- * - before: reads the sky group's dome materials and moons and sun (scanned once per sky build, targets.ts), starts a bake for a disc it has not seen, and writes the record: the
+ * - before: reads the sky group's dome materials (scanned once per sky build, targets.ts) and the moons and sun of the sky disc record, starts a bake for a disc it has not seen, and writes the record: the
  *   finished bakes only (a pending bake draws retail, as before).
  * - Effects without `skydetail` (NO_EFFECTS on the way back to Classic, an override turning it off): the record is cleared, so acgl2 draws the retail objects. The baked bytes stay cached.
  * Classic never attaches the pipeline, so none of this runs there (install.ts).
@@ -22,13 +22,14 @@ import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
 import { skyDetail as sharedRecord, clearSkyDetailRecord, pushSkyDetailDisc, pushSkyDetailMoon, type SkyDetailDisc, type SkyDetailRecord } from '@ac/world-geom/records/skyDetail.js';
-import { fnv1a } from './moonBake.js';
+import { MOON_BAKE_PARAMS, fnv1a } from './moonBake.js';
 import type { SkyBakeSpec } from './skyBake.js';
 import { defaultMoonBakeDeps, runMoonBake, type MoonBakeDeps } from './moonBakeRunner.js';
-import { MOON_SCALE, SUN_GFX_ID, materialOf, skyDetailTargets, type SkyMoon } from './targets.js';
+import { findSkyDisc, type SkyDisc } from '@ac/world-geom/records/skyDisc.js';
+import { MOON_SCALE, SUN_GFX_ID, skyDetailTargets } from './targets.js';
 
 export { MOON_SCALE, SUN_GFX_ID, skyDetailTargets } from './targets.js';
-export type { SkyMoon, SkySun, SkyTargets } from './targets.js';
+export type { SkyTargets } from './targets.js';
 
 export const SKYDETAIL_HOOK_ID = 'skydetail';
 export const SKYDETAIL_DEBUG_INFO = 'skydetail';
@@ -78,14 +79,16 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     let lastError: string | null = null;
     let lastReason = 'off';
     const found = { domes: 0, moons: 0, suns: 0 }; // written in place every frame
-    /** One bake spec per found moon (the scan's moon objects are stable until the sky is rebuilt), so a frame builds none. */
-    const moonSpecs = new WeakMap<SkyMoon, SkyBakeSpec>();
+    /** One bake spec per moon disc (the record's discs are stable until the sky is rebuilt), so a frame builds none. */
+    const moonSpecs = new WeakMap<SkyDisc, SkyBakeSpec>();
     /**
      * Bakes by CONTENT (gfxId, size, source-byte hash), so a TextureManager re-decode of the same disc (a new image object with the same bytes) reuses the bake instead of adding another
      * 1 MB; `byImage` is the per-frame fast path from an image (or, for a map without a usable image, the texture) to its entry.
      */
     const bakesByContent = new Map<string, BakeEntry>();
     const byImage = new WeakMap<object, BakeEntry>();
+    /** The one report per disc whose record entry has no image (keyed by the record's disc object: the sun's bake spec is one shared constant, a disc is per sky build). */
+    const noImage = new WeakMap<object, BakeEntry>();
     const liveBakes = new Set<BakeEntry>();
     const pending = new Set<Promise<void>>();
 
@@ -116,10 +119,22 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     };
 
     /** A disc's bake (moon or sun), starting it on first sight; the finished entry's record disc, or null until it is ready (the retail map draws meanwhile). */
-    const discFor = (gfxId: number, kind: 'moon' | 'sun', what: 'moon disc' | 'sun', spec: SkyBakeSpec, map: { image?: unknown } | null | undefined): SkyDetailDisc | null => {
-      if (!map) return null;
-      const img = map.image as { width?: number; height?: number; data?: unknown } | null | undefined;
-      const hit = byImage.get(img ?? map);
+    const discFor = (disc: SkyDisc, kind: 'moon' | 'sun', what: 'moon disc' | 'sun', spec: SkyBakeSpec, img: { width?: number; height?: number; data?: unknown } | null | undefined): SkyDetailDisc | null => {
+      const gfxId = disc.gfxId;
+      if (!img) { // the disc's surface has no texture, or it did not decode: reported once per sky build, drawn retail
+        const none = noImage.get(disc);
+        if (!none) {
+          const e: BakeEntry = {
+            gfxId, kind, state: 'failed', width: 0, height: 0, bytes: null, disc: null, ms: 0, fnv: 0,
+            error: `skydetail: ${what} 0x${gfxId.toString(16).padStart(8, '0')} has no decoded image; drawn retail`,
+          };
+          noImage.set(disc, e);
+          liveBakes.add(e);
+          lastError = e.error;
+        }
+        return null;
+      }
+      const hit = byImage.get(img);
       if (hit) return hit.state === 'ready' ? hit.disc : null;
       const usable = !!img && (img.data instanceof Uint8Array || img.data instanceof Uint8ClampedArray) && !!img.width && !!img.height
         && (img.data as Uint8Array).length >= img.width * img.height * 4;
@@ -129,7 +144,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
           gfxId, kind, state: 'failed', width: 0, height: 0, bytes: null, disc: null, ms: 0, fnv: 0,
           error: `skydetail: ${what} 0x${gfxId.toString(16).padStart(8, '0')} map has no RGBA8 image; drawn retail`,
         };
-        byImage.set(img ?? map, e);
+        byImage.set(img, e);
         liveBakes.add(e);
         lastError = e.error;
         return null;
@@ -142,24 +157,33 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       clearSkyDetailRecord(record);
       if (!wanted || !ctx.effects.skydetail) { lastReason = 'off'; return; }
       const group = ctx.env.skyObjects();
-      const { domes, moons, suns } = skyDetailTargets(group);
-      found.domes = domes.length; found.moons = moons.length; found.suns = suns.length;
-      if (domes.length + moons.length + suns.length === 0) { lastReason = group ? 'no-targets' : 'no-sky'; return; }
+      const { domes } = skyDetailTargets(group);
+      const discs = ctx.env.skyDiscs().discs;
+      let nMoons = 0, nSuns = 0;
+      for (let i = 0; i < discs.length; i++) {
+        if (discs[i].kind === 'sun') nSuns++;
+        else if (MOON_BAKE_PARAMS[discs[i].gfxId]) nMoons++;
+      }
+      found.domes = domes.length; found.moons = nMoons; found.suns = nSuns;
+      if (domes.length + nMoons + nSuns === 0) { lastReason = group || discs.length > 0 ? 'no-targets' : 'no-sky'; return; }
       const sealed = ctx.env.sealedInterior();
       record.on = true;
       record.domeOn = !sealed && domes.length > 0;
       record.moonScale = MOON_SCALE;
-      for (let i = 0; i < moons.length; i++) {
-        const moon = moons[i];
+      for (let i = 0; i < discs.length; i++) {
+        const moon = discs[i];
+        if (moon.kind !== 'moon') continue;
+        const params = MOON_BAKE_PARAMS[moon.gfxId];
+        if (!params) continue;
         pushSkyDetailMoon(record, moon.gfxId);
         let spec = moonSpecs.get(moon);
-        if (!spec) { spec = { kind: 'moon', params: moon.params }; moonSpecs.set(moon, spec); }
-        const d = discFor(moon.gfxId, 'moon', 'moon disc', spec, materialOf(moon.disc)?.map);
+        if (!spec) { spec = { kind: 'moon', params }; moonSpecs.set(moon, spec); }
+        const d = discFor(moon, 'moon', 'moon disc', spec, moon.image);
         if (d) pushSkyDetailDisc(record, d);
       }
-      for (let i = 0; i < suns.length; i++) {
-        const sun = suns[i];
-        const d = discFor(sun.gfxId, 'sun', 'sun', SUN_SPEC, materialOf(sun.mesh)?.map);
+      const sun = findSkyDisc(ctx.env.skyDiscs(), 'sun');
+      if (sun) {
+        const d = discFor(sun, 'sun', 'sun', SUN_SPEC, sun.image);
         if (d) pushSkyDetailDisc(record, d);
       }
       lastReason = sealed ? 'sealed' : 'drawn';

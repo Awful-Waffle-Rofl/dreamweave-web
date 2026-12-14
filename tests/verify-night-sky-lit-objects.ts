@@ -28,10 +28,8 @@ import * as THREE from 'three';
 import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import {
-  applyRetailLighting, retailLightingKindOf, setSkyDiffuse, skyDiffuseOf,
-  patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, setSkyDiffuse, skyDiffuseOf, patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 type Replace = { objectIndex: number; gfxObjId: number; rotate: number; transparent: number; luminosity: number; maxBright: number };
 const rep = (objectIndex: number, transparent: number, luminosity: number, maxBright = luminosity): Replace =>
@@ -73,7 +71,7 @@ function sunnySkyDesc() {
         skyObject({ defaultGFXObjectId: 0x010015ee }),
         skyObject({ defaultGFXObjectId: 0x010015ef }),
         skyObject({ defaultGFXObjectId: 0x01001f67, beginTime: 0.04, endTime: 0.21, beginAngle: -20, endAngle: 190 }),
-        skyObject({ defaultGFXObjectId: 0x01001f6a, beginTime: 0, endTime: 0.23, beginAngle: -20, endAngle: 190 }),
+        skyObject({ defaultGFXObjectId: 0x01001f70, beginTime: 0, endTime: 0.23, beginAngle: -20, endAngle: 190 }),
         skyObject({ defaultGFXObjectId: 0x01004c36, texVelocityX: -0.013, texVelocityY: 0.013, properties: 2 }),
       ],
       skyTime: SUNNY_NIGHT,
@@ -86,7 +84,7 @@ const SURFACES: Record<number, { luminosity: number; additive: boolean; doubleSi
   0x010015ee: { luminosity: 1, additive: false },
   0x010015ef: { luminosity: 0, additive: false },
   0x01001f67: { luminosity: 1, additive: false },
-  0x01001f6a: { luminosity: 1, additive: true },
+  0x01001f70: { luminosity: 1, additive: true }, // a non-disc additive arc (the moons are the sky disc record's since C4-sk layer 1, not three meshes)
   0x01004c36: { luminosity: 0, additive: false },
   // The Rainy rain dome 0x1004c42: surface 0x80000c5, type 0x10112
   // (Additive | Alpha | Translucent | Base1Image), luminosity 0.148438.

@@ -13,7 +13,6 @@
  * Reference: ACE.Server/Physics/Animation/Sphere.cs collision tests.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
 
 describe('DungeonCollision.addCylinderObstacle', () => {
@@ -24,7 +23,7 @@ describe('DungeonCollision.addCylinderObstacle', () => {
     // current distance is sqrt(8)=2.83, so any movement closer overlaps.
     c.addCylinderObstacle(1, 5, 5, 2);
     expect(c.cylinderCount).toBe(1);
-    const pos = new THREE.Vector3(3, 1, 3);
+    const pos = { x: 3, y: 1, z: 3 };
     // Move toward the cylinder by 5m — should be fully blocked.
     const [adjX, adjZ] = c.getAdjustedMovement(pos, 2, 2);
     // Direct radial movement → slide tangent is zero, so result is [0, 0].
@@ -37,7 +36,7 @@ describe('DungeonCollision.addCylinderObstacle', () => {
     c.addCylinderObstacle(1, 10, 0, 2);
     // Player just outside cylinder; movement perpendicular to the
     // player→cylinder vector (no overlap) should pass.
-    const pos = new THREE.Vector3(7.5, 1, 0);
+    const pos = { x: 7.5, y: 1, z: 0 };
     const [adjX, adjZ] = c.getAdjustedMovement(pos, 0, 1);
     // Perpendicular movement on Z axis — no XZ overlap at z=1.
     expect(adjZ).toBeCloseTo(1, 2);
@@ -48,7 +47,7 @@ describe('DungeonCollision.addCylinderObstacle', () => {
     const c = new DungeonCollision();
     // Cylinder only blocks Y in [10, 20] — anything outside should pass.
     c.addCylinderObstacle(1, 5, 5, 3, 10, 20);
-    const posBelow = new THREE.Vector3(0, 5, 0);
+    const posBelow = { x: 0, y: 5, z: 0 };
     const [adjX, adjZ] = c.getAdjustedMovement(posBelow, 5, 5);
     // At Y=5 (below the cylinder), movement should be unblocked.
     expect(adjX).toBeCloseTo(5, 2);
@@ -62,7 +61,7 @@ describe('DungeonCollision.addCylinderObstacle', () => {
     c.removeCylinderObstacle(1);
     expect(c.cylinderCount).toBe(0);
     // Movement should now be unblocked.
-    const pos = new THREE.Vector3(0, 1, 0);
+    const pos = { x: 0, y: 1, z: 0 };
     const [adjX, adjZ] = c.getAdjustedMovement(pos, 5, 5);
     expect(adjX).toBeCloseTo(5, 2);
     expect(adjZ).toBeCloseTo(5, 2);

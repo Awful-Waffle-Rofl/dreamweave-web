@@ -19,10 +19,8 @@
  */
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import {
-  landscapeMergedSize, landscapeRepeatsPerCell, landscapeTerrainImageSize, cropRGBA, pointSubsampleRGBA,
-  textureSamplerPrefs, EOL_REGION_BASE_TEX_SIZE, RETAIL_DEFAULT_LANDSCAPE_TEXTURE_DETAIL, TEXTURE_DETAIL_VALUES,
-} from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { landscapeMergedSize, landscapeRepeatsPerCell, landscapeTerrainImageSize, textureSamplerPrefs, EOL_REGION_BASE_TEX_SIZE, RETAIL_DEFAULT_LANDSCAPE_TEXTURE_DETAIL, TEXTURE_DETAIL_VALUES } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { cropRGBA, pointSubsampleRGBA } from '@ac/world-geom/TextureDecoder.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { DatDatabase, DatReader, SurfaceTexture, Texture } from '../packages/dat-parser/src/index.js';
 import { openDat } from './_harness/dat.js';

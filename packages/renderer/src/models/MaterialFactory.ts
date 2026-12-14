@@ -539,6 +539,22 @@ export class MaterialFactory {
   }
 
   /**
+   * A Surface's texture and blend as plain data (three-free, nothing is cached or uploaded): the decoded RGBA8 of the texture it asks for (`surfaceTextureSource`, the choice
+   * `createMaterialFromSurface` makes; the portal level, what `getTexture` builds its first image from), or null for a Surface with no texture or one that does not decode, and
+   * whether it blends additively (`surfaceBlendsAdditive`, what marks a DAT additive surface). Null for an unreadable Surface. The sky disc record reads it (ModelRenderer.skyDisc).
+   */
+  surfaceImage(surfaceId: number): { image: { width: number; height: number; data: Uint8Array } | null; additive: boolean } | null {
+    const surface = this.getSurface(surfaceId);
+    if (!surface) return null;
+    const source = surfaceTextureSource(surface, undefined, undefined, undefined);
+    let image: { width: number; height: number; data: Uint8Array } | null = null;
+    if (source) {
+      try { image = this.textureManager.getRGBA(source.textureId, source.paletteId, source.isClip); } catch { image = null; }
+    }
+    return { image, additive: surfaceBlendsAdditive(surface.type) };
+  }
+
+  /**
    * Load and parse a Surface from portal.dat.
    */
   private loadSurface(surfaceId: number): Surface | null {

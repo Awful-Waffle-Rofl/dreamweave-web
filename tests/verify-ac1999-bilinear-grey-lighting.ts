@@ -24,7 +24,7 @@ import {
   TextureSamplerPrefs, TEXTURE_FILTERING, SHARP_MIP_LOD_BIAS, fixedSamplerFilters, samplerFilters,
   type TextureFilteringMode,
 } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
-import { eraLightColor, lightColourRule } from '../packages/renderer/src/models/RetailLighting.js';
+import { eraLightColor, lightColourRule } from '@ac/world-geom/lightingMath.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
@@ -158,8 +158,8 @@ describe('light colour: white at its own level on 1999, the DAT colour elsewhere
   afterEach(() => { lightColourRule.value = 'rgb'; });
 
   it('eraLightColor: the raw bytes under rgb, white under intensityOnly', () => {
-    expect(eraLightColor(0xffc89664, 'rgb').toArray()).toEqual([0xc8 / 255, 0x96 / 255, 0x64 / 255]);
-    expect(eraLightColor(0xffc89664, 'intensityOnly').toArray()).toEqual([1, 1, 1]);
+    expect(eraLightColor(0xffc89664, 'rgb')).toEqual([0xc8 / 255, 0x96 / 255, 0x64 / 255]);
+    expect(eraLightColor(0xffc89664, 'intensityOnly')).toEqual([1, 1, 1]);
   });
 
   it('the sun and ambient: the 1999 region\'s 0xDCDCDC (and a tinted day) draw white at the DAT level on 1999 only', () => {
@@ -173,8 +173,8 @@ describe('light colour: white at its own level on 1999, the DAT colour elsewhere
       for (const r of [EOR, DM]) {
         lightColourRule.value = r.world.lightColour;
         const b = lights(sky(dir, amb));
-        expect(b.sunLight.color.toArray()).toEqual(eraLightColor(dir, 'rgb').toArray());
-        expect(b.ambientLight.color.toArray()).toEqual(eraLightColor(amb, 'rgb').toArray());
+        expect(b.sunLight.color.toArray()).toEqual(eraLightColor(dir, 'rgb'));
+        expect(b.ambientLight.color.toArray()).toEqual(eraLightColor(amb, 'rgb'));
         expect(b.sunLight.intensity).toBeCloseTo(0.8, 6);
         expect(b.ambientLight.intensity).toBeCloseTo(0.4, 6);
       }

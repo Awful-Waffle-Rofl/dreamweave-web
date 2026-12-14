@@ -6,7 +6,8 @@
  *  - CPhysicsObj::UpdatePositionInternal @ 00512c30 skips CPartArray::Update (the sequence step) while 0x4000 is set.
  *  - CPhysicsPart::Draw @ 0050d7a0 skips a no-draw part, so the select pass cannot find it.
  * Everything here goes through the real ServerObjectManager and real THREE objects: what the runtime receives is the
- * mesh visibility, the held copies' visibility, the AnimatedEntity.update calls and the pick result.
+ * mesh visibility, the held copies' visibility and the AnimatedEntity.update calls. (The pick result of a Hidden or NoDraw object was three's raycast, deleted with it
+ * (P5): acgl2's find answers from the parts it drew, and the object feed's draw verdict for Hidden and NoDraw is pinned in tests/verify-acgl2-object-feed.ts.)
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
@@ -146,39 +147,6 @@ describe('a Hidden holder no-draws only its direct held copies (set_hidden @ 005
     expect(sword.visible).toBe(false);
     som.setPhysicsState(HOLDER, 0, 2);
     expect(sword.visible).toBe(true);
-  });
-});
-
-describe('picking a Hidden object', () => {
-  const rayDown = (): THREE.Raycaster => new THREE.Raycaster(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1));
-
-  it('a Hidden-only object can be picked (retail draws it, so the select pass finds it)', () => {
-    const { som } = rig(PhysicsState.Hidden);
-    expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(HOLDER);
-  });
-
-  it('the held item of a drawn holder is picked as the item; under a Hidden holder the ray goes to the holder', () => {
-    const { som, holder, hold } = rig();
-    // The item's own record (a held item is its own object); its own mesh stays out of the ray.
-    const item = som.createObject(createData(SWORD, 0))!;
-    item.mesh!.visible = false;
-    const sword = hold(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, SWORD, 5);
-    holder.mesh!.updateMatrixWorld(true);
-    expect(sword.parent).toBeTruthy();
-    expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(SWORD);
-
-    som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
-    holder.mesh!.updateMatrixWorld(true);
-    expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(HOLDER);
-
-    som.setPhysicsState(HOLDER, 0, 2);
-    holder.mesh!.updateMatrixWorld(true);
-    expect(som.pickAtScreenPos(rayDown())?.obj.guid).toBe(SWORD);
-  });
-
-  it('a NoDraw object is still not pickable', () => {
-    const { som } = rig(PhysicsState.NoDraw);
-    expect(som.pickAtScreenPos(rayDown())).toBeNull();
   });
 });
 

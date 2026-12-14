@@ -1,8 +1,7 @@
 /**
  * Plain part records from a three.js scene for the @ac/world-geom pick (tests/verify-world-geom-pick.ts): what an acgl2
- * renderer would hand `pickParts`, read off the SAME meshes the three.js pick raycasts. The traversal, layer test and held-copy
- * resolution mirror ServerObjectManager.pickAtScreenPos; the answer line mirrors worldGeomPickScene.oldAnswerLine, so one
- * golden covers the three path and the pure path.
+ * renderer would hand `pickParts`, read off the scene's meshes. The traversal, layer test and held-copy resolution are those of
+ * the deleted ServerObjectManager.pickAtScreenPos; the answer line is the line the pinned goldens were recorded in.
  */
 import * as THREE from 'three';
 import { occluderNearer, nearestPartHit, pickParts, selfWinsPick, type PickPart, type PickRay } from '@ac/world-geom/pickGeom.js';
@@ -80,7 +79,7 @@ export const pickRayOf = (c: RayCase): PickRay => {
   return { origin: { x: rc.ray.origin.x, y: rc.ray.origin.y, z: rc.ray.origin.z }, direction: { x: rc.ray.direction.x, y: rc.ray.direction.y, z: rc.ray.direction.z }, near: rc.near, far: rc.far };
 };
 
-/** worldGeomPickScene.oldAnswerLine, answered by the pure functions. */
+/** The answer line of the pinned goldens (recorded from the deleted three.js pick), answered by the pure functions. */
 export function pureAnswerLine(parts: SceneParts, c: RayCase, selfVisible: boolean): string {
   const ray = pickRayOf(c);
   const drawn = parts.objects.filter((p) => p.rootVisible);
@@ -102,4 +101,30 @@ export function pureAnswerLine(parts: SceneParts, c: RayCase, selfVisible: boole
     `alone:${selfAlone ? `${canon(selfAlone.distance)}/${heldOnSelf}` : 'none'}`,
     `occ:${occ ? 1 : 0}${finds ? 1 : 0}`,
   ].join(' ');
+}
+
+/**
+ * C1b-3e-2: the own find the way the host makes it now, "self:<distance>|none" (the same field as oldAnswerLine's). acgl2's layer holds the player's parts among every
+ * drawn object's and answers the nearest part overall (`Acgl2ObjectFeed.pick`: a guid and a distance; the player's body answers with the player's guid, a held item
+ * with the item's); when that is the player or an item in its hand it is the `own` hit of `acgl2FindUnderRay`, and `ownFindUnderRay` applies the rule. The server object
+ * answer the rule compares with is acgl2's ServerObject hit: none when the player is the nearest part (so the player wins).
+ * `nearestObject` is the nearest drawn object part regardless of what the layer answered, for the divergence check in the test.
+ */
+export function ownAnswerLine(parts: SceneParts, c: RayCase, selfVisible: boolean, selfGuid: number, ownFind: (own: { guid: number; distance: number }, visible: boolean, target: number | undefined) => { id: number; distance: number } | null): { line: string; nearestObject: { id: number; distance: number; uiHidden: boolean } | null } {
+  const ray = pickRayOf(c);
+  const drawn = parts.objects.filter((p) => p.rootVisible);
+  const own = selfVisible ? parts.self.map((p) => ({ ...p, id: p.id || selfGuid })) : [];
+  const layer = [...drawn, ...own];
+  const best = nearestPartHit(ray, layer);
+  const nearest = nearestPartHit(ray, drawn);
+  const o = { guid: 0, distance: 0 };
+  let serverObjectHit: number | undefined;
+  if (best) {
+    if (best.part >= drawn.length) { o.guid = best.id; o.distance = best.distance; } else serverObjectHit = best.distance;
+  }
+  const f = ownFind(o, selfVisible, serverObjectHit);
+  return {
+    line: `self:${f ? canon(f.distance) : 'none'}`,
+    nearestObject: nearest ? { id: nearest.id, distance: nearest.distance, uiHidden: !!drawn[nearest.part].uiHidden } : null,
+  };
 }

@@ -677,7 +677,7 @@ export class Acgl2 {
     // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
     this.cellLib!.bake = this.cellBake;
-    mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
+    mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore, this.loader!.statics);
     mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib, this.world.dyn) : null;
     this.portalDat = dats.portal;
     this.viewportHostObj = null;
@@ -822,6 +822,8 @@ export class Acgl2 {
    * (retail's `Timer::cur_time`). Each static is stepped by retail's per-object gate whether or not it was drawn. A no-op without the dynamic band.
    */
   updateStatics(nowSec: number): void { this.loader?.statics?.update(nowSec); }
+  /** `updateStatics` with the clock in a typed-array slot (`buf[i]`, seconds): what the host calls every frame, so no double crosses the call boxed (see `StaticAnimations.updateFrom`). */
+  updateStaticsFrom(buf: Float64Array, i: number): void { this.loader?.statics?.updateFrom(buf, i); }
 
   /** The default-animation statics layer (null without a band, or with `animatedStatics: false`): `stats`, `holds`. */
   get statics(): StaticAnimations | null { return this.loader?.statics ?? null; }
@@ -861,7 +863,7 @@ export class Acgl2 {
 
   /** Cell filing counters. */
   get cellStats(): Readonly<CellLoaderStats> {
-    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
+    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, animatedHeld: 0, animatedRest: 0, animatedSeen: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
   }
 
   /** The last `setCellFrame` snapshot, as scalars. */

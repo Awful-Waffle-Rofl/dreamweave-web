@@ -16,10 +16,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import {
-  applyD3DPointAttenuation, d3dLightsParsBegin, retailD3DAttenuation,
-  retailHardwarePointLight, retailLightRange,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyD3DPointAttenuation, d3dLightsParsBegin } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailD3DAttenuation, retailHardwarePointLight, retailLightRange } from '@ac/world-geom/lightingMath.js';
 import { VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.js';
 
 /** Run a material's onBeforeCompile over the stock shader of its type, as WebGLPrograms does. */
