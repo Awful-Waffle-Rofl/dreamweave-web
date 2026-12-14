@@ -48,12 +48,13 @@ export async function main(argv: string[]): Promise<number> {
       const withLines = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; stats: { draws?: number } | null };
       const mk = await page.evaluate(`(() => { const m = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.markers; return m && m.stats ? m.stats : null; })()`) as Record<string, number> | null;
+      const probe = kind === 'nav' ? await page.evaluate(`(() => { const f = window.acDebug && window.acDebug.navProbeStats; return f ? f() : null; })()`) as Record<string, unknown> | null : null;
       const ok1 = typeof without.url === 'string' && without.url.startsWith('data:image/png;base64,');
       const ok2 = typeof withLines.url === 'string' && withLines.url.startsWith('data:image/png;base64,');
       if (ok1) writeFileSync(join(dir, 'without.png'), decode(without.url as string));
       if (ok2) writeFileSync(join(dir, 'with.png'), decode(withLines.url as string));
       const ok = built && reading.enabled === true && ok1 && ok2;
-      const out = { scenario: scenarioName, kind, built, enabled: reading.enabled, draws: reading.stats?.draws ?? 0, markerStats: mk, litWithout: without.lit, litWith: withLines.lit, pngs: ok1 && ok2, ok };
+      const out = { scenario: scenarioName, kind, built, enabled: reading.enabled, draws: reading.stats?.draws ?? 0, markerStats: mk, navProbe: probe, litWithout: without.lit, litWith: withLines.lit, pngs: ok1 && ok2, ok };
       writeFileSync(join(dir, 'markers.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[markers] built=${built} enabled=${reading.enabled} markers=${JSON.stringify(mk)} pngs=${ok1 && ok2} -> ${ok ? 'OK (look at with.png vs without.png)' : 'NOT OK'}`);
       return ok ? 0 : 4;

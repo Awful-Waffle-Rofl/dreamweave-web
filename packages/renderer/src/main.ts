@@ -22731,9 +22731,12 @@ async function main() {
     }
   }
   /** Each drawn frame: place the pin and Nav beams, then write their items into the marker record. */
+  /** Diagnostics only: what the Nav overlay did with the probe state (frames it saw it, frames it decided to show a marker, items its emit wrote last frame, and its mode). */
+  const navProbeStats = { saw: 0, visible: 0, items: 0, mode: 'none' as string };
   function updatePinBeams(): void {
-    if (DW_DIAG_BUILD && pinProbe) updatePinProbe(); else updatePinBeamsTick();
+    if (DW_DIAG_BUILD && pinProbe) { updatePinProbe(); if (pinProbe === 'nav') { navProbeStats.saw++; navProbeStats.mode = navBeam.mode; if (navBeam.mode !== 'none') navProbeStats.visible++; } } else updatePinBeamsTick();
     pinBeams.emit();
+    if (DW_DIAG_BUILD && pinProbe === 'nav') { const before = markerRecord.itemCount; navBeam.emit(); navProbeStats.items = markerRecord.itemCount - before; return; }
     navBeam.emit();
   }
   function updatePinBeamsTick(): void {
@@ -24621,6 +24624,8 @@ async function main() {
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
       /** `acDebug.markerProbe('quest' | 'patrol' | 'pin' | 'nav')` draws six quest glyphs, Patrol's rings and ribbon, two pin beams or a Nav beam, round the player (null clears them). */
+      /** Diagnostics only: the Nav probe counters (`navProbeStats`). */
+      dbg.navProbeStats = () => ({ ...navProbeStats });
       dbg.markerProbe = (kind: string | null) => {
         const wasQuest = questProbe, wasPatrol = patrolProbe, wasPin = pinProbe;
         questProbe = kind === 'quest'; patrolProbe = kind === 'patrol'; pinProbe = kind === 'pin' || kind === 'nav' ? kind : null;
