@@ -62,7 +62,7 @@ export async function main(argv: string[]): Promise<number> {
       for (let n = 0; n < shots; n++) {
         const c = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
         urls.push(typeof c.url === 'string' && c.url.startsWith('data:image/png;base64,') ? c.url : null);
-        reads.push(((await page.evaluate(INFO_JS)) as Info).statics);
+        reads.push(((await page.evaluate(INFO_JS)) as Info).statics ?? null);
         if (urls[n]) writeFileSync(join(dir, `shot-${n}.png`), decode(urls[n] as string));
         if (n < shots - 1) await page.waitForTimeout(gapMs);
       }
