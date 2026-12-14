@@ -3,8 +3,6 @@ import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './Material
 import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts, setPartMaterializedHook } from './ElidedParts.js';
 import { linkedRecord } from './PartRecordLink.js';
-import { holdCopyRecord, pruneHeldRecords } from './HeldRecords.js';
-import { WIELDED_PLACEMENT_KEY, WIELDED_PREFIX } from './HeldKeys.js';
 
 /**
  * DECOMP.transparent-tween-clobbers — an object's translucency, the way
@@ -426,47 +424,6 @@ export function refreshRecord(root: THREE.Object3D): void {
   rec.liveTranslucency = typeof live === 'number' ? live : NaN;
   const kids = root.children;
   for (let i = 0; i < kids.length; i++) recordPart(kids[i]);
-  refreshHeld(root);
-}
-
-/** The ParentLocation of a `wielded_<n>` node name, or -1. */
-function wieldedLocOf(name: string): number {
-  let n = 0;
-  for (let i = WIELDED_PREFIX.length; i < name.length; i++) {
-    const d = name.charCodeAt(i) - 48;
-    if (d < 0 || d > 9) return -1;
-    n = n * 10 + d;
-  }
-  return name.length > WIELDED_PREFIX.length ? n : -1;
-}
-
-/**
- * The held copies hung on `root`'s parts into the root's record (C1b-1): each `wielded_<n>` node (stamped with the item's guid) gets a record of its own, linked to it and
- * listed on the root's record, with the copy's own parts filed (recursively: a dart on its atlatl); a record whose copy is no longer there is handed back. Makes the record's
- * `held` list equal what hangs on the tree, whoever changed it, so the host calls it wherever a root is (re)built or a copy is attached, restored or dropped. Not per frame.
- * A root with no link does nothing.
- */
-export function refreshHeld(root: THREE.Object3D): void {
-  const rec = linkedRecord(root);
-  if (rec === undefined) return;
-  const found: THREE.Object3D[] = [];
-  const kids = root.children;
-  for (let p = 0; p < kids.length; p++) {
-    const sub = kids[p].children;
-    if (!kids[p].name.startsWith('part_')) continue;
-    for (let k = 0; k < sub.length; k++) {
-      const node = sub[k];
-      if (node.name.startsWith(WIELDED_PREFIX) && typeof node.userData.wieldedGuid === 'number' && wieldedLocOf(node.name) >= 0) found.push(node);
-    }
-  }
-  pruneHeldRecords(rec, found);
-  for (let i = 0; i < found.length; i++) {
-    const node = found[i];
-    const placement = node.userData[WIELDED_PLACEMENT_KEY];
-    const copy = holdCopyRecord(rec, node, node.userData.wieldedGuid as number, wieldedLocOf(node.name), typeof placement === 'number' ? placement : NaN);
-    void copy;
-    refreshRecord(node);
-  }
 }
 
 // A part that becomes a node after the build (a dormant part an emitter asked for) is filed like any other.
