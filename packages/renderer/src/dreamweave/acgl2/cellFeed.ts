@@ -57,7 +57,7 @@ export interface SurfaceBlockLike {
   readonly stabSet: ReadonlySet<number>;
 }
 
-/** The slice of `sceneManager.indoorView` the feed reads (IndoorViewContext). The flood's rectangles are NOT on it: they come from `CellFrameSources.indoorClip`. */
+/** The slice of the indoor-view record the feed reads. The flood's rectangles are NOT on it: they come from `CellFrameSources.indoorClip`. */
 export interface IndoorViewLike {
   readonly blockKey: number;
   readonly cells: ReadonlySet<number>;
@@ -81,8 +81,8 @@ export interface CellFrameSources {
   indoorView(): IndoorViewLike | null;
   /**
    * The CURRENT frame's portal-flood rectangles of the indoor view, keyed by cell index (low 16 bits), or null (no view, no portal data). three computes
-   * them inside `renderIndoorView`, after the feed would run, so the host's source runs the same flood now, on the camera arrays and the indoor-view record:
-   * `floodIndoorClips(record, camera, ownMap)` (records/cellVisibility.ts, the same portal flood `renderIndoorView` makes).
+   * them inside three's old indoor-view draw (deleted), after the feed would run, so the host's source runs the flood now, on the camera arrays and the indoor-view record:
+   * `floodIndoorClips(record, camera, ownMap)` (records/cellVisibility.ts, retail's PView::ConstructView as rectangles).
    */
   indoorClip(camera: CellCamera): ReadonlyMap<number, CellViewRect> | null;
   dungeon: DungeonFeedSource;

@@ -6,7 +6,6 @@ import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { ProgramRetention, type RetainableProgram } from './ProgramRetention.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
-import type { IndoorViewContext } from './IndoorView.js';
 import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
@@ -153,8 +152,8 @@ export class SceneManager {
    * This must be called in a browser context.
    */
   initRenderer(canvas: HTMLCanvasElement): void {
-    // stencil: building portal punches (world/PortalPunch.ts) mask the terrain.
-    // PERF.render-adapt — a software-rendered context has no MSAA (RenderScale.ts).
+    // PERF.render-adapt - a software-rendered context has no MSAA (RenderScale.ts). `stencil: true` is the context's long-standing attribute (the building portal punch used it
+    // before acgl2 drew the punch); it stays so the canvas context is unchanged.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: contextAntialias(), stencil: true });
     installMirrorAwareCulling(this.renderer as unknown as MirrorCullingRenderer);
     this.renderer.setClearColor(this.clearColor);
@@ -343,17 +342,6 @@ export class SceneManager {
     for (const w of waiting) w(jpeg);
   }
 
-  /**
-   * BUG.bunker-terrain-over-stairs — set each frame while the camera is in a
-   * surface building cell that sees outside: render() then draws the
-   * landscape backdrop, clears depth and draws the viewer's cells over it
-   * (PView::DrawCells; scene/IndoorView.ts). Null: one ordinary pass.
-   */
-  indoorView: IndoorViewContext | null = null;
-
-  /** Counts drawn frames (render() past its hidden check): the key under which the indoor view's backdrop test is shared between the sun-shadow gate and renderIndoorView (backdropVisibleMemo). */
-  renderSerial = 0;
-
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
@@ -381,7 +369,6 @@ export class SceneManager {
       this.skipDraw();
       return;
     }
-    this.renderSerial++;
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;

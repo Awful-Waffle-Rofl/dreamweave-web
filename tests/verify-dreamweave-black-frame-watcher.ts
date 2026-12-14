@@ -17,6 +17,7 @@ import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitc
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FakeGL, makeRig } from './_harness/blackFrameRig.js';
+import { IndoorViewRecord } from '@ac/world-geom/records/cellVisibility.js';
 import { noteAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frameCount.js';
 
 const C = BLACK_FRAME_CONFIG;
@@ -604,6 +605,21 @@ describe('on: the page wiring on the real SceneManager', () => {
     const r = rig.control.recent(1)[0];
     expect(r.portalState).toBe(2);
     expect(r.flags).toContain('teleportBusy');
+  });
+
+  it('the indoor flag rides in every frame row while the indoor-view record is active (C3-z: the record, not SceneManager.indoorView, is the source), and clears when it is not', () => {
+    const rig = warmed(5);
+    // main.ts wires `indoorView: () => acgl2IndoorViewRecord.active`; updateIndoorView sets the record when the camera stands in a surface cell that sees outside, and clears it outdoors.
+    const record = new IndoorViewRecord();
+    rig.page.indoorView = () => record.active;
+    rig.frame();
+    expect(rig.control.recent(1)[0].flags).not.toContain('indoor'); // outdoors
+    record.set(0x7d64, new Set([0x105]), 0x105, null, null, () => 0x7d640105);
+    rig.frame();
+    expect(rig.control.recent(1)[0].flags).toContain('indoor'); // inside the cell
+    record.clear();
+    rig.frame();
+    expect(rig.control.recent(1)[0].flags).not.toContain('indoor'); // back outside
   });
 
   it('a Enhanced pipeline target (re)allocation this frame is flagged, and the sampling cost is recorded per frame', () => {
