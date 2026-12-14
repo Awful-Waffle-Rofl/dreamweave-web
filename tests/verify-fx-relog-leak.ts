@@ -147,15 +147,13 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     psp.play(GLOW, scriptAnchor(other.root)); // a live object beside us keeps its effects
     expect(effects.activeCount).toBe(3);
     const disposed = disposedCount(geos);
-    const releaseLights = vi.fn();
     const stopped: Array<{ rec: unknown; held: number }> = [];
     const release = (c: typeof copy): void => { stopped.push({ rec: c, held: c.heldGuid }); psp.stopForAnchor(c); };
     dropHeldRecordsOf(holder, release);
     const stop = vi.fn((a: THREE.Object3D) => psp.stopForAnchor(scriptAnchor(a)));
-    destroyDrawnTree(player, { stop, releaseLights });
+    destroyDrawnTree(player, { stop });
     expect(player.parent).toBeNull();
     expect(disposed()).toBe(4); // the model's parts: the +N geometries a relog leaked (the wand has no geometry of its own to free now)
-    expect(releaseLights).toHaveBeenCalledWith(player);
     expect(stopped).toEqual([{ rec: copy, held: 0x80001234 }]); // stopped while it was still the copy's, once
     expect(stop.mock.calls.map((c) => c[0])).toEqual([player]);
     expect(psp.queuedScripts(copy)).toHaveLength(0);

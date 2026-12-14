@@ -52,7 +52,7 @@ import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInterior
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import type { LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
-import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, objectLightCarrierOf, type ObjectLightTint } from '../effects/ObjectLights.js';
+import type { ObjectLightTint } from '../dreamweave/gfx/lights/spellLightTint.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
@@ -202,6 +202,8 @@ export interface AnimLodRecord {
 
 export interface ServerObject {
   guid: number;
+  /** The object's Setup has at least one LightInfo (noted at create and on a mesh rebuild; the feed reads it with PhysicsState LightingOn to keep a lit object that is not drawn in its cell, `keepLit`). */
+  setupHasLights?: boolean;
   name: string;
   /** CORE.10.e — WeenieHeaderFlag.PluralName from the wire (''/undefined =
    *  not sent). Stack labels (toolbar strip, tooltips) of >=2 use this per
@@ -1680,9 +1682,8 @@ export class ServerObjectManager {
         // CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's state (Cloaked).
         obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
 
-        // BUG.server-object-setup-lights — CPartArray::InitLights: the
-        // Setup's LightInfos, present while PhysicsState LightingOn is set.
-        this.syncLights(obj);
+        // BUG.server-object-setup-lights: the Setup's LightInfos are built by acgl2 from the object (the feed passes the PhysicsState), the host only notes whether it has any.
+        this.noteSetupLights(obj);
 
         // FAITHFUL.375 — Apply Translucency from the PhysicsDesc.
         // Pre-fix every mesh rendered fully opaque even when the
@@ -2229,9 +2230,8 @@ export class ServerObjectManager {
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
           obj.mesh.userData.setupId = obj.setupId;
-          // BUG.server-object-setup-lights — the physics object keeps its
-          // LIGHTLIST across an ObjDesc change; the new parts carry it.
-          this.syncLights(obj);
+          // The Setup does not change with an ObjDesc, but a rebuilt mesh re-notes it (cheap, once per rebuild).
+          this.noteSetupLights(obj);
           // BUG.physicsstate-nodraw-ignored — a rebuilt mesh defaults
           // visible; re-apply the current hide bits + cell culling so an
           // appearance update can't reveal a Hidden/NoDraw object.
@@ -2400,8 +2400,6 @@ export class ServerObjectManager {
    */
   private disposeMesh(obj: ServerObject): void {
     if (!obj.mesh) return;
-    // BUG.server-object-setup-lights — CPartArray::DestroyLights with the object.
-    releaseObjectLightsIn(obj.mesh);
     obj.lightLevels = undefined;
     disposeObjectTree(obj.mesh);
   }
@@ -2440,9 +2438,8 @@ export class ServerObjectManager {
     if (obj.mesh) {
       this.applyVisibility(obj);
     }
-    // BUG.server-object-setup-lights — CPhysicsObj::set_state @ 00514dd0:
-    // a LightingOn (0x800) edge builds / destroys the Setup lights.
-    this.syncLights(obj);
+    // BUG.server-object-setup-lights - CPhysicsObj::set_state @ 00514dd0: a LightingOn (0x800) edge builds / destroys the Setup lights. acgl2's feed reads obj.physicsState every frame
+    // and calls setPhysicsState on a change, drawn or not, so the state stored above is all the host owes.
     // …and a Hidden (0x4000) edge runs set_hidden's Hidden / UnHide script.
     if (hiddenScript !== null) {
       this.onHiddenStateScript?.(guid, hiddenScript);
@@ -2485,20 +2482,17 @@ export class ServerObjectManager {
     // shown, or touch other nodes. So updateParts may leave a hidden object's parts at their last level:
     // UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
     if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
-    setObjectNoDraw(obj.mesh, noDraw && !culled);
   }
 
   /**
-   * BUG.server-object-setup-lights — the object's Setup lights exist exactly
-   * while its PhysicsState has LightingOn (CPartArray::InitLights /
-   * DestroyLights, see effects/ObjectLights). Idempotent.
+   * Whether the object's Setup has any LightInfo (a lit lamp, torch or projectile): the object feed reads it with PhysicsState LightingOn to keep a lit object that no cull
+   * draws in its cell (`keepLit`). The lights themselves live in acgl2 (ServerObjects.collectLights), built from the object's state.
    */
-  private syncLights(obj: ServerObject): void {
-    if (!obj.mesh || !obj.setupId) return;
+  private noteSetupLights(obj: ServerObject): void {
+    if (!obj.setupId) { obj.setupHasLights = false; return; }
     let lights;
     try { lights = this.setupModelRenderer.loadSetupModel(obj.setupId)?.lights; } catch { lights = undefined; }
-    const tintOf = this.objectLightTint;
-    syncObjectLights(obj.mesh, lights, obj.physicsState, undefined, tintOf ? () => tintOf(obj) : null);
+    obj.setupHasLights = !!lights && lights.size > 0;
   }
 
   /**
@@ -2540,7 +2534,6 @@ export class ServerObjectManager {
         ? (missile.state | PhysicsState.LightingOn) >>> 0
         : (missile.state & ~PhysicsState.LightingOn) >>> 0;
     }
-    this.syncLights(obj);
     return true;
   }
 
@@ -2863,6 +2856,7 @@ export class ServerObjectManager {
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
+      // A lit object in a culled cell is culled like any other: nothing draws it, and the object feed still keeps its lights (`keepLit`: retail leaves them in the cell).
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
         && cellDrawn(objCellId) === false;
       // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
@@ -2877,9 +2871,9 @@ export class ServerObjectManager {
    * whose statics spill into those; null = the flood has no answer, nothing is judged) and the player's cell (`playerCellForFlood`; its own cell is never judged).
    *
    * The verdict is the object's record (`drawn` false) and `_culledByCell`, as the PVS rule's: `root.visible` is NOT written (the next updateInteriorVisibility recomputes both, so it
-   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder), a root already hidden, and a root holding a light
-   * (a LightingOn object's carrier: its light stays in the pool, and a light is not behind a wall for the cells it reaches). Not kept: the measurement-budget holds, which only
-   * spread work over frames.
+   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder) and a root already hidden. Not kept: the
+   * measurement-budget holds, which only spread work over frames, and the light exemption: an object with Setup lights is culled like any other (nothing draws it) and the object
+   * feed keeps its lights in the cell undrawn (`keepLit`; retail `leave_cell` is the only thing that takes them out).
    */
   applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void {
     if (drawnCells === null) return;
@@ -2889,7 +2883,6 @@ export class ServerObjectManager {
       if (!mesh || rec === undefined || obj._culledByCell === true || !mesh.visible || mesh.parent !== this.scene) continue;
       const cell = objectFloodCell(((mesh.userData.objCellId as number | undefined) ?? 0) & 0xffff, playerCell) & 0xffff;
       if (cell < 0x100 || drawnCells.has(cell)) continue;
-      if (objectLightCarrierOf(mesh) !== undefined) continue;
       obj._culledByCell = true;
       rec.drawn = false;
     }
