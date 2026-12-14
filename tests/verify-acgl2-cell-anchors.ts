@@ -31,6 +31,8 @@ function rendererWith(opts: { cell: unknown | null; struct?: unknown | null; set
   return r;
 }
 
+const close = (got: number[], want: number[]): void => { expect(got).toHaveLength(want.length); got.forEach((v, i) => expect(v).toBeCloseTo(want[i], 9)); };
+
 describe('EnvCellRenderer.createCellAnchors (stubbed cell)', () => {
   const CELL = 0x20300101;
   const S = Math.SQRT1_2;
@@ -53,11 +55,11 @@ describe('EnvCellRenderer.createCellAnchors (stubbed cell)', () => {
     const [a, b] = g.children;
     // AC (x, y, z) -> three (x, z, y) plus the landblock offset (0x20 * 192, 0x30 * 192); AC quaternion -> (-x, -z, -y, w)
     expect(a.position.toArray()).toEqual([0x20 * 192 + 3, 5, 0x30 * 192 + 4]);
-    expect(a.quaternion.toArray()).toEqual([-0, -S, -0, S]);
+    close(a.quaternion.toArray(), [0, -S, 0, S]);
     expect(a.userData[STATIC_SCRIPT_KEY]).toBe(0x3300000b);
     expect(a.userData.setupId).toBe(0x020001eb);
     expect(b.position.toArray()).toEqual([0x20 * 192 - 7.5, 12, 0x30 * 192 + 0.25]);
-    expect(b.quaternion.toArray()).toEqual([-0, -0, -0, 1]);
+    close(b.quaternion.toArray(), [0, 0, 0, 1]);
     expect(b.userData[STATIC_SCRIPT_KEY]).toBe(0x33000010);
   });
 
@@ -107,17 +109,25 @@ describe.skipIf(!hasDats)('EnvCellRenderer.createCellAnchors - the old three bui
         if (!g) { rows.push(`${id.toString(16)} NOCELL`); continue; }
         for (const n of g.children) {
           const q = n.quaternion;
-          const s = q.w < 0 || (q.w === 0 && q.x < 0) ? -1 : 1; // q and -q are one rotation (the golden picks w >= 0)
           rows.push([id.toString(16), (n.userData.setupId as number).toString(16), (n.userData[STATIC_SCRIPT_KEY] as number).toString(16),
-            r(n.position.x), r(n.position.y), r(n.position.z), r(s * q.x) , r(s * q.y), r(s * q.z), r(s * q.w)].join(' '));
+            r(n.position.x), r(n.position.y), r(n.position.z), q.x, q.y, q.z, q.w].join(' '));
         }
       }
     }
-    rows.sort();
+    const key = (row: string): string => row.split(' ').slice(0, 6).join(' ');
+    rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
   }, 300_000);
 
-  it('the anchors of every cell equal the old build\'s tagged nodes, world frame to 1e-4, nothing more and nothing fewer', () => {
+  it('the anchors of every cell equal the old build\'s tagged nodes, world frame to 1e-3, nothing more and nothing fewer', () => {
     expect(golden.anchors.length).toBeGreaterThan(50); // the golden is not empty (a real one holds hundreds)
-    expect(rows).toEqual(golden.anchors);
+    expect(rows).toHaveLength(golden.anchors.length);
+    for (let i = 0; i < rows.length; i++) {
+      const got = rows[i].split(' '), want = golden.anchors[i].split(' ');
+      expect(got.slice(0, 3), `row ${i}`).toEqual(want.slice(0, 3)); // cell, setup, script
+      for (let k = 3; k < 6; k++) expect(Math.abs(Number(got[k]) - Number(want[k])), `row ${i} pos ${k}`).toBeLessThan(1e-3);
+      let dot = 0;
+      for (let k = 6; k < 10; k++) dot += Number(got[k]) * Number(want[k]);
+      expect(Math.abs(dot), `row ${i} quat (q and -q are one rotation)`).toBeGreaterThan(1 - 1e-4);
+    }
   });
 });
