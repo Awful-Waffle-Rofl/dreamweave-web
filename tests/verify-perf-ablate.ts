@@ -446,7 +446,7 @@ describe('controls', () => {
       await expect(w.page.evaluate(ablationByName(name).apply)).rejects.toThrow(new RegExp(`acDebug\\.${setter} is missing`));
     });
   }
-  it('particles.hidden: its apply info carries the emitter census of the base state (total, drawing, frozen, frozenView, rootHidden, and acgl2's instances and draws)', async () => {
+  it('particles.hidden: its apply info carries the emitter census of the base state (total, drawing, frozen, frozenView, rootHidden, and the instances and draws of acgl2)', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const applied = (await w.page.evaluate(ablationByName('particles.hidden').apply)) as { census: Record<string, number> };
     expect(Object.keys(applied.census).sort()).toEqual(['drawing', 'draws', 'frozen', 'frozenView', 'instances', 'rootHidden', 'total']);
