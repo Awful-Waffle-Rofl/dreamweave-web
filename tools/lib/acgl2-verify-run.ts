@@ -144,6 +144,17 @@ export async function captureFrame(page: BuildPage, warm: number, extra: Pick<Ch
  * ones each build saw at login). The positive control is the PARENT's first view captured again one view-step further round: it must differ from the parent's own first view, or the comparison
  * could not see a change at all.
  */
+/** The note a run with the pinned clock carries: the emitters are not drawn in its captures. */
+export const SKY_PARTICLES_HIDDEN_NOTE = 'sky particles hidden for determinism';
+
+/**
+ * Two logins of one tree differed over the whole sky (1-13% of pixels per view, sim A/A pairs 2026-12-14) because the sky's weather-carrier emitters (acgl2 `skyParticles`, layers before and
+ * after the world) step in real time and roll `Math.random` at birth: the clock and the seed the capture task pins reach neither, so each login freezes them in a different state. With both
+ * layers not drawn the same pair differed on 0.18 to 1.09% of the frame (the rest is the player's pose). Replaces each layer's `draw` on the instance, for the page's life; nothing but the
+ * capture reads the page afterwards. A page with no acgl2 instance (the three reference) has nothing to hide. Returns whether a layer was hidden.
+ */
+export const HIDE_SKY_PARTICLES_JS = `(() => { const a = window.__ac && window.__ac.acgl2, i = a && a.debugInstance ? a.debugInstance() : null; if (!i || !i.skyParticles) return false; let n = 0; for (const l of i.skyParticles) { if (l && typeof l.draw === 'function') { l.draw = () => 0; n++; } } return n > 0; })()`;
+
 export async function runPixels(open: (build: Build, scene: string) => Promise<BuildPage>, o: PixelRunOptions, log: (s: string) => void = () => undefined): Promise<PixelRunResult> {
   const shots: Record<Build, ViewShot[]> = { parent: [], candidate: [] };
   let control: ThresholdDiff | null = null;
@@ -153,6 +164,8 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
       const page = await open(build, scene);
       try {
         await pinWorldLook(page, o.holdMs);
+        const pinned = o.clockMs !== undefined;
+        if (pinned && (o.drivers ?? ACGL2_DRIVERS)[build] === 'acgl2' && await page.evaluate(HIDE_SKY_PARTICLES_JS) === true) log(`[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}`);
         if (o.settleMs) await page.waitForTimeout(o.settleMs);
         if (o.preloadMs) for (let v = 0; v < o.views; v++) { await page.evaluate(`window.acDebug.setPlayerYaw(${step * v})`); await page.waitForTimeout(o.preloadMs); }
         for (let v = 0; v < o.views; v++) {
