@@ -19077,7 +19077,7 @@ async function main() {
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
         // The local player is no ServerObject: its chest (the point ownBodyPickProbe aims at), so a probe can right-click the own avatar.
-        const own = !obj && guid === myPlayerGuid && !!playerModel && playerModel.visible;
+        const own = !obj && guid === myPlayerGuid && !!playerModel; // visible or not: acgl2 draws the avatar and the three model may be hidden
         if (!(own || obj?.mesh) || !sceneManager.renderer) return null;
         const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
         if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
