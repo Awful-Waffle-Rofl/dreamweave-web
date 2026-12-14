@@ -227,6 +227,7 @@ describe('githooks/pre-push + tools/sim-tsc.sh: a sim-queue tsc pass stands in f
     expect(s.code).toBe(0);
     expect(s.args).toContain(`commit:${head}`); // the committed tree, never the working tree
     expect(s.args).not.toContain('--machine');
+    expect(s.args).toContain('--offload'); // may overflow to sim's GitHub machine (tsc needs no dats)
     const r = prePush(repo, `refs/heads/feature ${head} refs/heads/feature ${base}\n`, 1);
     expect(r.code).toBe(0);
     expect(r.tsc).toBe(false);

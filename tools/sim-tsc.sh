@@ -9,7 +9,8 @@
 # skips its local `tsc -b` for any pushed commit with that exact tree. Commit first: uncommitted changes
 # are not checked and do not get a stamp. --offload lets the queue overflow the job to a GitHub Actions runner
 # (sim's github machine) when that returns sooner. tsc needs no client dats. The commit is pushed to a public
-# refs/sim/* ref only after the local privacy scan passes, so an unpushed commit can become public early.
+# refs/sim/* ref only after the local privacy scan passes, so an unpushed commit can become public early; the run
+# log (tsc and npm ci output) is public too.
 #
 # Exit codes: the job's (0 = pass and stamped), 21 = the queue gave no machine within the wait (run
 # `npx tsc -b` locally instead), 2 = usage. SIM_TSC_BIN overrides the `sim` command (tests).
