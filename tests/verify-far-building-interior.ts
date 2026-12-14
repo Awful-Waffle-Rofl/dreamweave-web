@@ -25,7 +25,6 @@ import { applySurfaceCellVisibility, buildBuildingGates, interiorLodShown, type 
 import { resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
 import { resolveBuildingInteriorLod } from '../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -271,62 +270,5 @@ describe('far building interior: a Setup building built from synthetic parts', (
     expect(resolveBuildingInteriorLod(building(0), 0, 0, depsFor(makeChain(), P1))).toBeNull();
     // and with the doorway in part 0 the record names part 0's levels only: [true, false, false] (level 1 has none, the null level never does)
     expect(resolveBuildingInteriorLod(building(0), 0, 0, depsFor(makeChain(), P0))!.levelHasPortals).toEqual([true, false, false]);
-  });
-
-  it('the gate\'s pick and the pooled exterior\'s pick agree for a turned Setup building, ring after ring, to the millimetre around the switch', () => {
-    for (const yaw of [0, 37, 90, 211]) {
-      const chain = makeChain();
-      const record = resolveBuildingInteriorLod(building(yaw), 192, 192 * 2, depsFor(chain, P0))!;
-      const lod = new DegradeLod(null);
-      lod.setChain(P0, chain); lod.setChain(P0L1, null); lod.setChain(P1, null);
-      lod.setPrefs({ degradeDistance: 50, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
-      const mesh = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial())); return g; };
-      const pool = new SceneryInstancePool(new SceneryInstancer({ createMesh: mesh }, { loadSetupModel }), 'bldginst', () => {}, () => {}, { lod, partDistanceOnly: true });
-      // the building's world matrix as the streamer composes it: three (X, Y, Z) = (ox + x, z, oz + y), quaternion (-x, -z, -y, w)
-      const h = (yaw * Math.PI) / 360;
-      const q = { w: Math.cos(h), z: Math.sin(h) };
-      pool.addBlock(1, [{ objId: SETUP, matrix: new THREE.Matrix4().compose(new THREE.Vector3(192 + 100, 10, 192 * 2 + 200), new THREE.Quaternion(0, -q.z, 0, q.w), new THREE.Vector3(1, 1, 1)) }]);
-      const frustum: never[] = [];
-      let shell0 = 0, far = 0;
-      const check = (bearing: number, r: number): void => {
-        // a viewer r metres from the record's sort centre on this bearing, 1.7 m above it
-        const vp = { x: record.cx + Math.cos(bearing) * r, y: record.cy + Math.sin(bearing) * r, z: record.cz + 1.7 };
-        pool.updateLod(new THREE.Vector3(vp.x, vp.z, vp.y));
-        const shellLevel0 = pool.levelCensusFor(P0)![0] === 1;
-        const shown = interiorLodShown(record, { viewpoints: [vp], frustum, interiorLevel: (c, d) => lod.levelFor(c, d) });
-        expect(shown, `yaw ${yaw} bearing ${bearing.toFixed(2)} r ${r.toFixed(4)}`).toBe(shellLevel0);
-        if (shellLevel0) shell0++; else far++;
-      };
-      for (let b = 0; b < 6.28; b += 0.7) for (let r = 60; r <= 130; r += 0.5) check(b, r);
-      for (let b = 0.3; b < 6.28; b += 1.9) { for (let r = 96.5; r <= 99.5; r += 0.001) check(b, r); }
-      expect(shell0).toBeGreaterThan(50);
-      expect(far).toBeGreaterThan(50);
-    }
-  });
-
-  it('setPartDistanceOnly(false) restores the land-cell pick (so a screenshot can show the old switch distance), and setPartDistanceOnly(true) puts the shared rule back', () => {
-    const chain = makeChain();
-    const record = resolveBuildingInteriorLod(building(37), 192, 192 * 2, depsFor(chain, P0))!;
-    const lod = new DegradeLod(null);
-    lod.setChain(P0, chain); lod.setChain(P0L1, null); lod.setChain(P1, null);
-    lod.setPrefs({ degradeDistance: 50, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
-    const mesh = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial())); return g; };
-    const pool = new SceneryInstancePool(new SceneryInstancer({ createMesh: mesh }, { loadSetupModel }), 'bldginst', () => {}, () => {}, { lod, partDistanceOnly: true });
-    const h = (37 * Math.PI) / 360;
-    pool.addBlock(1, [{ objId: SETUP, matrix: new THREE.Matrix4().compose(new THREE.Vector3(192 + 100, 10, 192 * 2 + 200), new THREE.Quaternion(0, -Math.sin(h), 0, Math.cos(h)), new THREE.Vector3(1, 1, 1)) }]);
-    const level0At = (r: number): boolean => {
-      pool.updateLod(new THREE.Vector3(record.cx + r, record.cz + 1.7, record.cy));
-      return pool.levelCensusFor(P0)![0] === 1;
-    };
-    const ring = (): boolean[] => { const out: boolean[] = []; for (let r = 80; r <= 120; r += 0.25) out.push(level0At(r)); return out; };
-    expect(pool.partDistanceOnlyOn).toBe(true);
-    const shared = ring();
-    pool.setPartDistanceOnly(false);
-    expect(pool.partDistanceOnlyOn).toBe(false);
-    const landCell = ring();
-    // the land-cell rule measures from the cell centre, not the part: the two rules switch at different distances on this line
-    expect(landCell.filter((v, i) => v !== shared[i]).length).toBeGreaterThan(2);
-    pool.setPartDistanceOnly(true);
-    expect(ring()).toEqual(shared);
   });
 });

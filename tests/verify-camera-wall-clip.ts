@@ -27,7 +27,7 @@ import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/D
 import { dungeonViewerDistance } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
-import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -328,7 +328,7 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     colBare = build(false);
     // The dungeon group the camera's ray sees: each cell's geometry meshes, as main.ts hands them to setDungeonGroup.
     group = new THREE.Group();
-    for (const id of cellIds) { const g = env.createCellMesh(id); if (g) group.add(g); }
+    for (const id of cellIds) { const g = cellGeometryGroup(env, id); if (g) group.add(g); }
     group.updateMatrixWorld(true);
     loadCollisionMeshes(col, [group], 'group');
     loadCollisionMeshes(colBare, [group], 'group');

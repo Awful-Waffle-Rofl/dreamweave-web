@@ -4,7 +4,7 @@
  * A cell stab whose Setup has LightInfo entries (torch sconces, braziers, lamps) is a STATIC point light source (`CPartArray::InitLights` @ 00518c00: a stab is a
  * static physics object). `CellLoader` computes each stab's lights ONCE at load, in the renderer's world frame (f64), and files them per cell in a `CellLightStore`:
  * eight numbers per light, x y z (world, render axes), r g b (the raw DAT colour bytes / 255), intensity, falloff. The light's position is the object frame applied to the
- * LightInfo offset only (the three.js path, `EnvCellRenderer.attachDatLights`, ignores the LightInfo orientation too).
+ * LightInfo offset only (the deleted three.js path, `EnvCellRenderer.attachDatLights`, ignored the LightInfo orientation too).
  *
  * Per frame `CellLightGather.gather` takes the cells the host says count (`CellFrame.pool`), keeps the nearest `cap` lights to the camera (retail:
  * `Render::insert_light` keeps the nearest `max_static_lights`, 40 at deg_mul 0 up to 60; here the camera stands for the player), nearest first, into the

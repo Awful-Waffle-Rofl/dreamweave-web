@@ -124,7 +124,7 @@ export function resolveBuildingInteriorLod(
   const e = bldgMatrix;
   const sy = Math.sqrt(e[4] * e[4] + e[5] * e[5] + e[6] * e[6]);
   // three world (X, Y, Z) = AC (x, z, y).
-  // Float32 rounded, as the pooled exterior stores them (SceneryInstancePool: Float32Array centers / invScale), so the two pick from identical inputs.
+  // Float32 rounded, as the deleted three pool stored them (SceneryInstancePool: Float32Array centers / invScale), kept so the level pick is unchanged.
   return {
     cx: Math.fround(sortCentre[0]), cy: Math.fround(sortCentre[2]), cz: Math.fround(sortCentre[1]),
     invScale: Math.fround(sy > 1e-6 ? 1 / sy : 1),
