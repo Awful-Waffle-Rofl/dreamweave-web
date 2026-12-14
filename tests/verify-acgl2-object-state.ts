@@ -28,7 +28,7 @@ import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2
 import {
   LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_END_COUNT, SELECTION_FLIP_TIME, SearchReason, SelectionLighting, lightingLevelsForMode, type LightingMode,
 } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { PHYSICS_NODRAW_MASK, ServerObjectManager, restoreHeldAttachments, takeHeldAttachments } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
@@ -1125,6 +1125,26 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     setPartTranslucency(copy.getObjectByName('part_0')!, 1);
     expect(crec.partHidden[0]).toBe(1);
     expect(hrec.partHidden[0]).toBe(0); // the holder's own parts are the holder's
+  });
+
+  it('a holder rebuild keeps every copy\'s record instance and epoch: refreshRecord while the copies are lifted (take / restore) drops nothing; only an unwield drops one', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000046))!;
+    wield(obj, 0x80000047, 1, 'part_0');
+    wield(obj, 0x80000048, 3, 'part_1');
+    const before = [...obj.record!.held], epochs = before.map((r) => r.epoch);
+    const lifted = takeHeldAttachments(obj.mesh!);
+    expect(lifted).toHaveLength(2);
+    refreshRecord(obj.mesh!); // the host refreshes the holder's parts while the copies are off the tree (updateAppearance does)
+    expect(obj.record!.held.length === 2 && obj.record!.held.every((r, i) => r === before[i])).toBe(true);
+    expect(restoreHeldAttachments(obj.mesh!, lifted)).toEqual([]);
+    refreshRecord(obj.mesh!);
+    expect(obj.record!.held).toHaveLength(2);
+    obj.record!.held.forEach((r, i) => { expect(r).toBe(before[i]); expect(r.epoch).toBe(epochs[i]); });
+    destroyDrawnTree(lifted[0].child, hooks); // a real unwield drops that copy alone
+    expect(obj.record!.held).toHaveLength(1);
+    expect(obj.record!.held[0]).toBe(before[1]);
+    expect(before[1].epoch).toBe(epochs[1]);
   });
 
   it('an appearance change that leaves a copy no part to hang on: its record goes back and it writes nothing', () => {
