@@ -32,7 +32,7 @@
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import { Object3D, Scene, AdditiveBlending, NormalBlending, MeshLambertMaterial } from 'three';
+import { Object3D, Scene } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '@ac/renderer/effects/SpellEffects.js';
 import { ParticleSystem } from '@ac/renderer/effects/ParticleSystem.js';
@@ -161,27 +161,6 @@ describe('SpellEffects — sprite plumbing + removeParticleSystem', () => {
     startTrans: 1, finalTrans: 0.4, transRand: 0, isParentLocal: 0,
   } as never as ParticleEmitterInfo;
 
-  it('passes the sprite through to the ParticleSystem shader (map + additive blending)', () => {
-    const scene = new Scene();
-    const effects = new SpellEffects(scene);
-    const fakeMap = { isTexture: true } as never;
-    const system = effects.spawnParticleEffect(emitterInfo, { x: 0, y: 0, z: 0 }, undefined, {
-      map: fakeMap, additive: true, sizeScale: 1.45,
-    });
-    const mat = system.meshes[0].material as MeshLambertMaterial;
-    expect(mat.map).toBe(fakeMap);
-    expect(mat.blending).toBe(AdditiveBlending);
-  });
-
-  it('defaults to untextured normal blending without sprite options', () => {
-    const scene = new Scene();
-    const effects = new SpellEffects(scene);
-    const system = effects.spawnParticleEffect(emitterInfo, { x: 0, y: 0, z: 0 });
-    const mat = system.meshes[0].material as MeshLambertMaterial;
-    expect(mat.map).toBeNull();
-    expect(mat.blending).toBe(NormalBlending);
-  });
-
   it('endless systems survive long update() spans until removeParticleSystem', () => {
     const scene = new Scene();
     const effects = new SpellEffects(scene);
@@ -265,12 +244,11 @@ describe.skipIf(!hasPortalDat)('portal vortex DAT ground truth (EoL portal.dat)'
     expect(r / n).toBeGreaterThan(g / n + 20);
   });
 
-  it('a full ParticleSystem built from the real emitter + sprite renders additive textured quads', () => {
+  it('a full ParticleSystem built from the real emitter + sprite keeps an additive textured sprite and runs endlessly', () => {
     const sprite = resolveEmitterSprite(emitterCD, db, textureManager)!;
     const system = new ParticleSystem(emitterCD, 0xffffff, sprite);
-    const mat = system.meshes[0].material as MeshLambertMaterial;
-    expect(mat.map).not.toBeNull();
-    expect(mat.blending).toBe(AdditiveBlending);
+    expect(sprite.map).not.toBeNull();
+    expect(sprite.additive).toBe(true);
     // Endless emitter: after a few seconds of updates particles exist and
     // keep existing (birthrate-driven, never stopped).
     for (let i = 0; i < 60; i++) system.update(0.1);

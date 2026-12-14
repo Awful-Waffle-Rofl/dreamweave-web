@@ -20,6 +20,19 @@ describe('acgl2 sky input', () => {
     expect(builder.build(true, false).sky).toBeUndefined();
   });
 
+  it('the Environs fog override reaches the FrameInput: isFogOverrideActive true gives sky.fogOverrideActive true, and it follows the clock live (the sky particle layers read it)', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: true, cloudTime: 9 };
+    const builder = new FrameInputBuilder({
+      scene, camera, sun: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
+      sky: skyFrameSource(clock, () => true),
+    });
+    expect(builder.build(true, true).sky?.fogOverrideActive).toBe(true);
+    clock.isFogOverrideActive = false;
+    expect(builder.build(true, true).sky?.fogOverrideActive).toBe(false);
+  });
+
   it('the sky input carries the host\'s follow switch (the DreamWeave edition: owner ruling 2026-12-02), read each frame; retail anchors the sky at the landblock corner (GameSky::UpdatePosition @ 00506dd0)', () => {
     const clock = { currentTimeOfDay: 0.1, dayGroupIndex: 0, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 1 };
     let dw = true;

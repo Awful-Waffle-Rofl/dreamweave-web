@@ -10,6 +10,7 @@ import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObjec
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { drawnParts } from './_harness/drawnParts.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { SelfFeedSource } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -88,7 +89,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, ta
   return {
     step(): void { const x = xs[t & 63]; for (let i = 0; i < N; i++) meshes[i].position.x = x; feed.update(++t, K); },
     read(): number { let s = 0; for (let i = 0; i < N; i++) s = (s + ((meshes[i].userData.objCellId as number | undefined) ?? 0)) | 0; return s; },
-    drawn(): number { sink.length = 0; feed.drawables(sink); return sink.length; },
+    drawn(): number { sink.length = 0; drawnParts(feed, world.values(), sink); return sink.length; },
     feed, world,
   };
 }
@@ -165,7 +166,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     const sink: THREE.Object3D[] = [];
     const step = (): void => { n++; model.position.x = xs[n & 63]; feed.update(n, K); };
     for (let i = 0; i < 6; i++) step();
-    sink.length = 0; feed.drawables(sink);
+    sink.length = 0; drawnParts(feed, [], sink, { guid: 0x50000001, mesh: model });
     return { step, drawn: sink.length };
   }
   const opts = { frames: 1000, windows: 8, warmup: 30000 };

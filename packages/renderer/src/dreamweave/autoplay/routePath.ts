@@ -11,7 +11,6 @@
  *   a flat triangle ribbon of fixed world width in preallocated buffers (RibbonBuffers). Past RIBBON_MAX_PATH_VERTS path
  *   vertices the dim tail is cut off, never the bright part.
  */
-import * as THREE from 'three';
 import type { RoutePoint } from './controller.js';
 import type { RouteRenderCtx } from './routeRender.js';
 import {
@@ -32,10 +31,14 @@ export const RIBBON_LIFT_M = 0.15;
 export const RIBBON_BRIGHT_HEX = 0x7fe9ff;
 export const RIBBON_DIM_HEX = 0x2a7a96;
 /**
- * Their linear RGB, from THREE.Color (which converts sRGB hex to the linear working space, as the rings' materials do):
- * vertex colours are not converted by three, so a raw sRGB triple would draw paler than the rings.
+ * Their linear RGB (the sRGB hex converted to the linear working space, as the rings' materials do): vertex colours are
+ * not converted by the renderer, so a raw sRGB triple would draw paler than the rings. The constants are three r186's
+ * SRGBToLinear, kept so the values stay bit-identical to the ones the rings' materials carried.
  */
-const linear = (hex: number): readonly [number, number, number] => { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; };
+const srgbChannelToLinear = (c: number): number => (c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4));
+const linear = (hex: number): readonly [number, number, number] => [
+  srgbChannelToLinear(((hex >> 16) & 255) / 255), srgbChannelToLinear(((hex >> 8) & 255) / 255), srgbChannelToLinear((hex & 255) / 255),
+];
 export const RIBBON_BRIGHT_RGB = linear(RIBBON_BRIGHT_HEX);
 export const RIBBON_DIM_RGB = linear(RIBBON_DIM_HEX);
 

@@ -1,12 +1,12 @@
 /**
  * Dungeon 3D View controller (dreamweave/dungeon3d/dungeon3dController.ts + radarButton.ts) on a real happy-dom document and
- * the real window over the stub GL: the radar button follows the map and the open state, only a drop or a session end closes
+ * the real window over a recording scene view: the radar button follows the map and the open state, only a drop or a session end closes
  * the window (never a null map for a frame), a rebuilt radar gets its button back, the mesh builder runs off the frame and is
  * cancelled on a drop, and the keybind action reaches the host and is hidden outside DreamWeave + the square radar.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
-import { createStubRenderer } from './_harness/stubGl.js';
+import { fakeSceneViews } from './_harness/fakeSceneView.js';
 import { Dungeon3DController, type Dungeon3DControllerInput } from '../packages/renderer/src/dreamweave/dungeon3d/dungeon3dController.ts';
 import type { DungeonMeshSet } from '../packages/renderer/src/dreamweave/dungeon3d/dungeonMesh.ts';
 import type { DungeonMap } from '../packages/renderer/src/ui/maps/dungeonMapModel.ts';
@@ -32,7 +32,7 @@ const IN = (map: DungeonMap | null, over: Partial<Dungeon3DControllerInput> = {}
   { map, px: 5, py: 6, pz: 0, headingRad: 0, pins: FEED, ...over });
 const MESH: DungeonMeshSet = { layers: [0, 6], byLayer: new Map() };
 
-function rig(opts: { failRenderer?: boolean } = {}) {
+function rig(opts: { noScene?: boolean } = {}) {
   const parent = domWindow.document.createElement('div') as HTMLElement;
   Object.defineProperty(parent, 'clientWidth', { value: 800 });
   Object.defineProperty(parent, 'clientHeight', { value: 600 });
@@ -40,14 +40,11 @@ function rig(opts: { failRenderer?: boolean } = {}) {
   const radar = (): HTMLElement => { const r = domWindow.document.createElement('div') as HTMLElement; domWindow.document.body.appendChild(r); return r; };
   const queue: Array<(tr: () => number) => void> = [];
   const builders: Array<{ steps: number; cancelled: boolean; result: DungeonMeshSet | 'pending'; map: DungeonMap }> = [];
-  let renderers = 0;
+  const scenes = fakeSceneViews();
+  scenes.refuse = opts.noScene === true;
   const c = new Dungeon3DController({
     parent, scope: () => 's', now: () => 0,
-    makeRenderer: () => {
-      if (opts.failRenderer) throw new Error('no webgl');
-      renderers++;
-      return createStubRenderer(64, 64).renderer;
-    },
+    openScene: () => scenes.open(),
     schedule: (run) => { queue.push(run); },
     createMeshBuilder: (map) => {
       const b = { steps: 0, cancelled: false, result: 'pending' as DungeonMeshSet | 'pending', map };
@@ -56,7 +53,7 @@ function rig(opts: { failRenderer?: boolean } = {}) {
     },
   });
   const runQueue = (): void => { const q = queue.splice(0); for (const f of q) f(() => 10); };
-  return { c, parent, radar, queue, builders, runQueue, renderers: () => renderers };
+  return { c, parent, radar, queue, builders, runQueue, renderers: () => scenes.views.length, blank: () => parent.querySelector('[data-d3-blank]') as HTMLElement | null };
 }
 const btn = (root: HTMLElement): HTMLElement | null => root.querySelector('[data-dungeon3d-button]');
 const pressed = (root: HTMLElement): string | null => btn(root)?.getAttribute('aria-pressed') ?? null;
@@ -144,18 +141,18 @@ describe('Dungeon 3D controller button and open state', () => {
     expect(hidden(c2)).toBe(false);
   });
 
-  it('a renderer that cannot be created leaves the button unpressed, warns once, and is not retried by frames', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const r = rig({ failRenderer: true }); const root = r.radar(); r.c.attachRadar(root);
-      r.c.frame(IN(MAP), 0);
-      expect(() => r.c.toggle()).not.toThrow();
-      for (let i = 1; i < 20; i++) r.c.frame(IN(MAP), i * 40);
-      expect(win(r.parent)).toBeNull();
-      expect(pressed(root)).toBe('false');
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(r.builders.length).toBe(0);
-    } finally { warn.mockRestore(); }
+  it('with no scene view from acgl2 the window opens blank with a notice, the button is pressed, and frames never retry or throw', () => {
+    const r = rig({ noScene: true }); const root = r.radar(); r.c.attachRadar(root);
+    r.c.frame(IN(MAP), 0);
+    expect(() => r.c.toggle()).not.toThrow();
+    for (let i = 1; i < 20; i++) r.c.frame(IN(MAP), i * 40);
+    expect(win(r.parent)).not.toBeNull();
+    expect(r.blank()!.style.display).toBe('flex');
+    expect(pressed(root)).toBe('true');
+    expect(r.renderers()).toBe(0); // acgl2 gave none, and nothing else draws
+    r.c.toggle();
+    expect(win(r.parent)).toBeNull();
+    expect(pressed(root)).toBe('false');
   });
 
   it('a closed controller does no work in frame beyond the button', () => {

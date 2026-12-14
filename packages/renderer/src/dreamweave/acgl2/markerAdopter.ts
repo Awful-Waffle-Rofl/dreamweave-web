@@ -37,8 +37,7 @@ import {
 export { MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT, SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF };
 
 /** The item `MarkerTarget.next()` hands out (acgl2's `MarkerItem`, restated structurally: this package never imports the module at load). */
-/** `depth` is optional here: acgl2's `MarkerItem` has it only once PR #605 lands, and the copy loop writes it only when the target item has the field. */
-export type MarkerItemShape = Omit<MarkerItemRec, 'depth'> & { depth?: number };
+export type MarkerItemShape = MarkerItemRec;
 
 /** The slice of acgl2's `MarkerPass` this reads (checked by shape: the instance comes from a dynamic import). */
 export interface MarkerTarget {
@@ -138,7 +137,7 @@ export class MarkerAdopter {
       b.sx = a.sx; b.sy = a.sy; b.sz = a.sz;
       b.r = a.r; b.g = a.g; b.b = a.b; b.a = a.a;
       b.blend = a.blend; b.shade = a.shade; b.tex = a.tex; b.cull = a.cull; b.far = a.far;
-      if (b.depth !== undefined) b.depth = a.depth;
+      b.depth = a.depth;
       b.offsetFactor = a.offsetFactor; b.offsetUnits = a.offsetUnits; b.order = a.order; b.count = a.count;
     }
     rec.begin();

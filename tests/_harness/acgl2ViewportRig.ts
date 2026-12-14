@@ -47,6 +47,7 @@ export function viewportRig(): ViewportRig {
     gl: a.gl, cache: a.cache, executor: a.executor, world: a.world!, dyn: a.world!.dyn!, lib,
     arena: a.arena!, textures: a.textures!, parts: a.parts!, surfaces: a.surfaces!, detail: a.detail, lights: a.lights,
     get vao() { return a.arena!.vertexArray; }, standardPipelines: () => a.standardPipelines(),
+    markerProgram: () => a.programs?.programs.get('marker') ?? null,
     shadowOff: () => a.shadowOff(), shadowLeave: () => a.shadowLeave(),
   };
   return { r, host, chainOf, make: (init) => new Viewport(host, init) };

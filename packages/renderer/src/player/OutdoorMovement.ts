@@ -23,7 +23,6 @@
  * contact-plane rule (is_valid_walkable on the landing polygon), so it does
  * not gate the airborne step.
  */
-import * as THREE from 'three';
 import { LandWaterType, TerrainCollision } from '@ac/shared';
 import { bounceVelocity, slideStep, type Vec3 } from './SteepSlide.js';
 import { bounceGroundVelocity, coastQuantum, type GroundVelocity } from './LandingCoast.js';
@@ -31,7 +30,7 @@ import { bounceGroundVelocity, coastQuantum, type GroundVelocity } from './Landi
 /** A collision world that slides a horizontal move along its walls (DungeonCollision). */
 export interface MovementCollider {
   /** `pos.y` is the floor height the body spheres stack on; returns the adjusted (dx, dz). */
-  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number];
+  getAdjustedMovement(pos: { x: number; y: number; z: number }, deltaX: number, deltaZ: number): [number, number];
   /** Per-heritage player cylinder radius (BUG.collision-radius-step-up-hardcoded-human). */
   readonly playerRadius: number;
   /**
@@ -192,7 +191,9 @@ export interface MovementStepResult {
 /** Creatures are only registered as obstacles within this range of the player, m. */
 export const CREATURE_OBSTACLE_RANGE = 15;
 
-const scratchProbe = new THREE.Vector3();
+/** The collider's probe position, reused every call (the collider reads x / y / z only). */
+const scratchProbe = { x: 0, y: 0, z: 0 };
+function probeAt(x: number, y: number, z: number): { x: number; y: number; z: number } { scratchProbe.x = x; scratchProbe.y = y; scratchProbe.z = z; return scratchProbe; }
 
 /**
  * BUG.max-quantum-server-value — retail CTransition::calc_num_steps
@@ -450,7 +451,7 @@ function outdoorAdjustedStep(
   let tryX = dx;
   let tryZ = dz;
   for (let attempt = 0; attempt < TRANSITION_INSERT_ATTEMPTS; attempt++) {
-    const checkPos = scratchProbe.set(state.x, state.floorY, state.z);
+    const checkPos = probeAt(state.x, state.floorY, state.z);
     let [adjX, adjZ] = services.outdoorCollision.getAdjustedMovement(checkPos, tryX, tryZ);
     if (adjX === 0 && adjZ === 0) return [0, 0];
     const destX = state.x + adjX;
@@ -561,7 +562,7 @@ function dungeonAdjustedStep(
   let tryX = dx;
   let tryZ = dz;
   for (let attempt = 0; attempt < TRANSITION_INSERT_ATTEMPTS; attempt++) {
-    const [adjX, adjZ] = collider.getAdjustedMovement(scratchProbe.set(x, floorY, z), tryX, tryZ);
+    const [adjX, adjZ] = collider.getAdjustedMovement(probeAt(x, floorY, z), tryX, tryZ);
     if (adjX === 0 && adjZ === 0) return [0, 0];
     if (grounded && stepDownRefused(collider, x, z, x + adjX, z + adjZ, floorY, services)) return [0, 0];
     if (!grounded || !services.edgeSlide || (collider.lastStepUp ?? 0) > 0) return [adjX, adjZ];

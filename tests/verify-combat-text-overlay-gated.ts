@@ -26,7 +26,7 @@
  * behind isDreamWeave().
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
-import * as THREE from 'three';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as shared from '@ac/shared';
@@ -79,8 +79,7 @@ describe('the DreamWeave combat text overlay (owner decision 2026-12-05)', () =>
   afterEach(() => { win.localStorage.clear(); });
 
   function make(): CombatOverlayWiring {
-    const cam = new THREE.PerspectiveCamera(60, 1.25, 0.1, 1000);
-    cam.updateMatrixWorld(true);
+    const cam = testCamera({ fovDeg: 60, aspect: 1.25 });
     const deps: CombatOverlayWiringDeps = {
       document: win.document as Document,
       camera: () => cam,

@@ -3,7 +3,7 @@
  * the name resolver, and CombatOverlay. Real modules throughout; only the host and the wire are faked.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import { loadDomWindow } from './_harness/dom.js';
 import { CombatOverlayWiring, type CombatOverlayWiringDeps } from '../packages/renderer/src/dreamweave/combat/CombatOverlayWiring.js';
 import { listenerCount, setCombatTextEnabled, setDebuffIconsEnabled } from '../packages/renderer/src/dreamweave/combat/combatOverlaySettings.js';
@@ -31,8 +31,7 @@ interface Harness {
 }
 
 function make(): Harness {
-  const cam = new THREE.PerspectiveCamera(60, 1.25, 0.1, 1000);
-  cam.updateMatrixWorld(true);
+  const cam = testCamera({ fovDeg: 60, aspect: 1.25 });
   const sent: Uint8Array[] = [];
   const logs: string[] = [];
   const pos = new Map<number, Vec3Like>([[1, { x: 0, y: 0, z: -10 }], [2, { x: 3, y: 0, z: -10 }], [SELF, { x: 0, y: 0, z: -5 }]]);
