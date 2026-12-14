@@ -29,7 +29,6 @@ import { TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceM
 import {
   DatDatabase, DatReader, parseStringTable, registerStringTable, getStringPartsFromTable, acStringHash,
 } from '../packages/dat-parser/src/index.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const REPO = resolve(__dirname, '..');
 const LANG_DAT = resolve(REPO, 'dat/client_local_English.dat');
@@ -221,7 +220,7 @@ describe('GameUI (happy-dom): the teleport animation end and the PopupString dia
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI({ callbacks: { onTeleportAnimationFinished: () => { finished++; } } });
-    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
     H.ui.playUISound = () => {};
   });
   afterAll(() => H?.teardown());

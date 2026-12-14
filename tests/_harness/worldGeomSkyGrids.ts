@@ -1,20 +1,16 @@
 /**
- * Fixtures and the renderer-path recorder for the @ac/world-geom skyState golden test (tests/verify-world-geom-sky-state.ts) and
- * its generator (tools/wg-sky-golden-gen.ts).
+ * Fixtures for the @ac/world-geom skyState golden test (tests/verify-world-geom-sky-state.ts).
  *
  * The question the carved functions answer: for a day group, an hour, and the options the player can change (weather on or
  * off, indoors, Always Daylight, an environs override, a fog extension, distance fog off), what do the sun, the ambient, the
- * fog and every sky object end up as? The old answer is whatever SkyboxRenderer wrote onto its lights, its fog, the scene
- * background and its sky object entries, so the goldens are the text of those fields, recorded by driving the ORIGINAL
- * SkyboxRenderer through updateTimeOfDay / update.
+ * fog and every sky object end up as? The old answer is whatever the three.js SkyboxRenderer wrote onto its lights, its fog, the
+ * scene background and its sky object entries; the goldens (worldGeomSkyGoldenValues.ts) are the text of those fields, recorded
+ * by driving that renderer before the three cutover. This file no longer imports it.
  *
  * Numbers are written with String(n) (shortest round-trip text), so an equal string means a bit-equal double.
  */
-import { createHash } from 'node:crypto';
-import * as THREE from 'three';
 import type { DayGroup, SkyDesc, SkyObject, SkyTimeOfDay, GameTime } from '../../packages/dat-parser/src/file-types/RegionDesc.js';
-import { SkyboxRenderer, skyObjectFrame, type EnvironOverride, type SkyObjectFrame } from '../../packages/renderer/src/effects/SkyboxRenderer.js';
-import { skyDiffuseOf } from '../../packages/renderer/src/models/RetailLighting.js';
+import type { EnvironOverride } from '@ac/world-geom/skyState.js';
 
 /** The hours every default-option grid walks (hour h is the day phase h / 24). */
 export const HOURS = Array.from({ length: 24 }, (_, h) => h);
@@ -99,11 +95,10 @@ export function descOf(groups: DayGroup[]): SkyDesc {
   return { tickSize: 0.8, lightTickSize: 15, dayGroups: groups };
 }
 
-/** The variants a case is driven through: a name, and the SkyboxRenderer calls that set it up. */
+/** The variants a case is driven through: a name, the hours it walks and its extra ticks (the options each sets are in the test's PURE_VARIANTS). */
 export interface Variant {
   name: string;
   hours: number[];
-  setup: (sky: SkyboxRenderer) => void;
   /** After updateTimeOfDay(hour): extra ticks (update(dt) calls) before the state is read. */
   ticks?: number;
 }
@@ -112,28 +107,21 @@ export const RED_OVERRIDE: EnvironOverride = { fogColor: 0xc01010, fogMin: 5, fo
 
 export function variants(): Variant[] {
   return [
-    { name: 'default', hours: HOURS, setup: () => {} },
-    { name: 'weather-off', hours: HOURS, setup: (s) => s.setWeatherEnabled(false) },
-    { name: 'indoors', hours: OPTION_HOURS, setup: (s) => s.setPlayerOutside(false) },
-    { name: 'indoors-weather-off', hours: OPTION_HOURS, setup: (s) => { s.setWeatherEnabled(false); s.setPlayerOutside(false); } },
-    { name: 'always-daylight', hours: OPTION_HOURS, setup: (s) => s.setForceDaylight(true) },
-    { name: 'min-ambient', hours: OPTION_HOURS, setup: (s) => s.setLandscapeMinAmbient(0.7) },
-    { name: 'fog-extension', hours: OPTION_HOURS, setup: (s) => s.setFogExtension((r) => ({ near: r.near * 0.5 + 3, far: r.far * 2 })) },
-    { name: 'fog-off', hours: OPTION_HOURS, setup: (s) => s.setFogEnabled(false) },
-    { name: 'override-snap', hours: OPTION_HOURS, setup: (s) => s.setEnvironOverride({ ...RED_OVERRIDE }) },
+    { name: 'default', hours: HOURS },
+    { name: 'weather-off', hours: HOURS },
+    { name: 'indoors', hours: OPTION_HOURS },
+    { name: 'indoors-weather-off', hours: OPTION_HOURS },
+    { name: 'always-daylight', hours: OPTION_HOURS },
+    { name: 'min-ambient', hours: OPTION_HOURS },
+    { name: 'fog-extension', hours: OPTION_HOURS },
+    { name: 'fog-off', hours: OPTION_HOURS },
+    { name: 'override-snap', hours: OPTION_HOURS },
     // Mid-transition: three ticks of 0.8 s each step the shared transition by 0.04 per light/fog tick.
-    { name: 'override-blend3', hours: OPTION_HOURS, setup: (s) => s.setEnvironOverride({ ...RED_OVERRIDE }), ticks: 3 },
-    { name: 'override-done', hours: OPTION_HOURS, setup: (s) => s.setEnvironOverride({ ...RED_OVERRIDE }), ticks: 40 },
-    { name: 'override-daylight', hours: OPTION_HOURS, setup: (s) => { s.setEnvironOverride({ ...RED_OVERRIDE }); s.setForceDaylight(true); }, ticks: 5 },
-    { name: 'override-extension', hours: OPTION_HOURS, setup: (s) => { s.setEnvironOverride({ ...RED_OVERRIDE }); s.setFogExtension((r) => ({ near: r.near, far: r.far * 3 })); }, ticks: 6 },
+    { name: 'override-blend3', hours: OPTION_HOURS, ticks: 3 },
+    { name: 'override-done', hours: OPTION_HOURS, ticks: 40 },
+    { name: 'override-daylight', hours: OPTION_HOURS, ticks: 5 },
+    { name: 'override-extension', hours: OPTION_HOURS, ticks: 6 },
   ];
-}
-
-interface Entry {
-  mesh: THREE.Group; skyObj: SkyObject; index: number;
-  litMaterials: Array<{ material: THREE.MeshLambertMaterial; surfaceLuminosity: number }>;
-  state: { luminosity: number | null; diffuse: number | null; translucency: number | null };
-  isBaseSky: boolean; isStaticOverlay: boolean; isWeather: boolean; hideOnFogOverride: boolean;
 }
 
 /**
@@ -156,82 +144,4 @@ export function oldFlags(group: DayGroup, i: number): { isBaseSky: boolean; isSt
   return { isBaseSky, isStaticOverlay, isWeather, hideOnFogOverride: (props & 0x2) !== 0 && !isForeground, isArc, isCloud, isForeground };
 }
 
-function entriesFor(group: DayGroup): Entry[] {
-  return group.skyObjects.map((skyObj, index) => {
-    const f = oldFlags(group, index);
-    const material = new THREE.MeshLambertMaterial();
-    return {
-      mesh: new THREE.Group(), skyObj, index,
-      litMaterials: [{ material, surfaceLuminosity: 0.05 * (index + 1) }],
-      state: { luminosity: null, diffuse: null, translucency: null },
-      isBaseSky: f.isBaseSky, isStaticOverlay: f.isStaticOverlay, isWeather: f.isWeather, hideOnFogOverride: f.hideOnFogOverride,
-    };
-  });
-}
-
-/** A fresh renderer pinned to group `index`, wired to a fog and a background, with hand-built sky object entries. */
-export function makeSky(groups: DayGroup[], index: number): { sky: SkyboxRenderer; fog: THREE.Fog; bg: THREE.Color; entries: Entry[] } {
-  const sky = new SkyboxRenderer(descOf(groups), GAME_TIME);
-  const fog = new THREE.Fog(0x000000, 1, 2);
-  const bg = new THREE.Color(0, 0, 0);
-  sky.setFog(fog);
-  sky.setSceneBackground(bg);
-  sky.pinDayGroup(index);
-  // pinDayGroup evaluates the sky only when it CHANGES the group, and the constructor's group is today's hash: evaluate here, so the
-  // starting fog and light never depend on the date.
-  sky.updateTimeOfDay(0.5);
-  const entries = entriesFor(groups[index]);
-  (sky as unknown as { skyObjectEntries: Entry[] }).skyObjectEntries = entries;
-  return { sky, fog, bg, entries };
-}
-
-const n = (x: number): string => String(x);
-const rgb = (c: THREE.Color): string => `${n(c.r)},${n(c.g)},${n(c.b)}`;
-
-/** One recorded state: the light line, the fog line and the sky-object digest + visibility bitmap. */
 export interface State { light: string; fog: string; objects: string; visible: string }
-
-export function readState(sky: SkyboxRenderer, fog: THREE.Fog, bg: THREE.Color, entries: Entry[]): State {
-  const sun = sky.directionalLight;
-  const amb = sky.ambient;
-  const light = `sun=${n(sun.intensity)}|${rgb(sun.color)}|${n(sun.position.x)},${n(sun.position.y)},${n(sun.position.z)} amb=${n(amb.intensity)}|${rgb(amb.color)} sb=${n(sky.sunBrightness)}`;
-  const fogLine = `fog=${rgb(fog.color)}|${n(fog.near)}|${n(fog.far)} bg=${rgb(bg)} wf=${sky.worldFogActive ? 1 : 0} tr=${n(sky.environOverrideTransition)}`;
-  const lines = entries.map((e) => {
-    const m = e.litMaterials[0].material;
-    return `${e.index}:${e.mesh.visible ? 1 : 0}|${n(m.emissive.r)}|${n(m.opacity)}|${n(skyDiffuseOf(m))}|${n(e.mesh.rotation.x)},${n(e.mesh.rotation.y)},${n(e.mesh.rotation.z)}`;
-  });
-  return {
-    light, fog: fogLine,
-    objects: createHash('sha256').update(lines.join('\n')).digest('hex'),
-    visible: entries.map((e) => (e.mesh.visible ? '1' : '0')).join(''),
-  };
-}
-
-/** Record every (variant, hour) of one group through the ORIGINAL renderer path: key `variant@hour`. */
-export function recordGroup(groups: DayGroup[], index: number): Record<string, State> {
-  const out: Record<string, State> = {};
-  for (const v of variants()) {
-    const { sky, fog, bg, entries } = makeSky(groups, index);
-    v.setup(sky);
-    for (const h of v.hours) {
-      sky.updateTimeOfDay(h / 24);
-      for (let k = 0; k < (v.ticks ?? 0); k++) sky.update(0.9);
-      out[`${v.name}@${h}`] = readState(sky, fog, bg, entries);
-    }
-  }
-  return out;
-}
-
-/** The placement grid: skyObjectFrame (the renderer's own export) for property bits x viewer positions, as text. */
-export function frameGrid(): Record<string, string> {
-  const viewers = [[0, 0, 0], [100, 50, 100], [191.9, 300, 191.9], [192, -5, 192], [-1, 20, -1], [-193, 1000, 385.5], [5000.25, 12, -7000.75]];
-  const out: Record<string, string> = {};
-  for (const props of [0, 0x1, 0x2, 0x4, 0x5, 0xc, 0xd, 0x8]) {
-    viewers.forEach(([x, y, z], vi) => {
-      const f: SkyObjectFrame = { local: new THREE.Vector3(), cell: new THREE.Vector3() };
-      skyObjectFrame(props, new THREE.Vector3(x, y, z), f);
-      out[`p${props}v${vi}`] = `${n(f.cell.x)},${n(f.cell.y)},${n(f.cell.z)}|${n(f.local.x)},${n(f.local.y)},${n(f.local.z)}`;
-    });
-  }
-  return out;
-}

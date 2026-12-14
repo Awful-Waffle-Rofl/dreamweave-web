@@ -26,7 +26,6 @@ import {
   type Rgb, type RgbaImage,
 } from '../packages/renderer/src/ui/ChargenColorWheel.js';
 import { STYLE_ARROW_PREV, STYLE_ARROW_NEXT, stepChargenStyle, clampChargenColor } from '../packages/renderer/src/ui/ChargenStyleArrows.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const hexOf = (argb: number) => `#${(argb & 0xffffff).toString(16).padStart(6, '0')}`;
 
@@ -100,7 +99,7 @@ describe('GameUI appearance page: the wheel per part (happy-dom)', () => {
     ui.getTexURL = (id: number) => `tex:${id.toString(16)}`;
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.renderChargenModelInto = () => {};
-    ui.setUIHost({ playerRecord: new ObjectRecord(),
+    ui.setUIHost({ 
       characterModelBuilder: { getChargenClothingColors: () => null, buildCharacterModel: () => null },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
@@ -211,7 +210,7 @@ describe('the row style arrows (ListenToElementMessage 0x1000030a / 0x1000030b)'
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     previews = [];
     ui.renderChargenModelInto = (_c: unknown, rebuild: boolean) => { if (rebuild) previews.push({ ...ui.wizard.appearance }); };
-    ui.setUIHost({ playerRecord: new ObjectRecord(),
+    ui.setUIHost({ 
       characterModelBuilder: { getChargenClothingColors: (_h: number, _g: number, a: { shirtStyle: number }) => colours(a), buildCharacterModel: () => null },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
@@ -330,7 +329,7 @@ describe.skipIf(!existsSync(PORTAL_DAT) || !existsSync(LANG_DAT))('real DAT: the
     // happy-dom has no 2D canvas: page art resolves to tokens (the wheel's own
     // rendered surfaces fall back to their colour — iconRgbaToDataURL is null).
     ui.getTexURL = (id: number) => `tex:${id.toString(16)}`;
-    ui.setUIHost({ playerRecord: new ObjectRecord(), characterModelBuilder: builder, appearanceManager: am });
+    ui.setUIHost({ characterModelBuilder: builder, appearanceManager: am });
     capSets = builder.getChargenClothingColors(Heritage.Aluvian, Gender.Male,
       { headgearStyle: 0, shirtStyle: 0, pantsStyle: 0, footwearStyle: 0 } as never).headgear.palSetIds;
   });

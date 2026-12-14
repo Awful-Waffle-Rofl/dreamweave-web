@@ -9,9 +9,6 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { attachReversed, buildReversedVertices, MAX_INDEXED_VERTICES } from '@ac/world-geom/reversedVertices.js';
 import { buildGfxObjGeometry, clampedSurfaceBatches } from '@ac/world-geom/GfxObjMesh.js';
-import * as oneProgram from '../packages/renderer/src/dreamweave/perf/oneProgramMesh.js';
-import * as meshShim from '../packages/renderer/src/models/GfxObjMesh.js';
-import * as geomMesh from '@ac/world-geom/GfxObjMesh.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -53,12 +50,6 @@ describe('world-geom reversedVertices', () => {
     }
     expect(got).toEqual(GOLDEN.attachedDigests);
   });
-
-  it('oneProgramMesh keeps exporting the same functions', () => {
-    expect(oneProgram.buildReversedVertices).toBe(buildReversedVertices);
-    expect(oneProgram.attachReversed).toBe(attachReversed);
-    expect(oneProgram.MAX_INDEXED_VERTICES).toBe(MAX_INDEXED_VERTICES);
-  });
 });
 
 /**
@@ -99,11 +90,6 @@ describe('world-geom GfxObjMesh (moved verbatim)', () => {
   it('clampedSurfaceBatches keeps its old answers (stippling 1..127 un-clamps a batch)', () => {
     const clamped = clampedSurfaceBatches(G.STIPPLE_POLYS);
     expect([0, 1, 2, 3, 4, 5, 6, 99].map((i) => clamped(i))).toEqual(GOLDEN.clampedByIndex);
-  });
-
-  it('the renderer path is a shim over the package', () => {
-    expect(Object.keys(meshShim).sort()).toEqual(Object.keys(geomMesh).sort());
-    for (const k of Object.keys(geomMesh)) expect((meshShim as Record<string, unknown>)[k]).toBe((geomMesh as Record<string, unknown>)[k]);
   });
 });
 

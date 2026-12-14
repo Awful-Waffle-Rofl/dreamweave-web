@@ -7,7 +7,6 @@ import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/ga
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { createGfxSettings } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { configString } from '../packages/renderer/src/ui/OptionsStrings.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const gate = vi.hoisted(() => ({ open: true }));
 vi.mock('../packages/renderer/src/dreamweave/gfx/GfxSettings.js', async (importOriginal) => {
@@ -105,7 +104,7 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
   it('the Distant Terrain Detail row is listed in the tier rows, shows the stored value, and a bulk apply reaches the host', () => {
     gate.open = true;
     const seen: unknown[] = [];
-    H.ui.setUIHost({ playerRecord: new ObjectRecord(), setFarTerrainDetail: (v: unknown) => { seen.push(v); return true; } });
+    H.ui.setUIHost({ setFarTerrainDetail: (v: unknown) => { seen.push(v); return true; } });
     H.ui.optionsSettings.farTerrainDetail = 0;
     H.ui.showOptionsConfigPage(false);
     const row = H.ui.optionsPanel!.querySelector('[data-option-key="farTerrainDetail"]') as HTMLElement | null;

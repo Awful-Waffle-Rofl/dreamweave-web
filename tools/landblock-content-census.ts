@@ -92,7 +92,7 @@ export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: nu
       cellDb, portalDb, regionDesc, hasModel: () => true, objectPhysics: () => null, collision, warn,
     }),
     warn,
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: radius,
     budgetMs: 1e9,
   };

@@ -253,6 +253,15 @@ export class ChargenViewAnimator {
   bind(group: THREE.Object3D, heritage: number): void {
     this.group = group;
     this.partObjects = collectPartObjects(group);
+    this.bindHeritage(heritage);
+    this.pose();
+  }
+
+  /**
+   * The heritage half of `bind`, with no three.js parts: what the acgl2 chargen views use (their pose is `frames()`). The front-door preview's three.js figure
+   * still binds through `bind(group, heritage)` (dreamweave/frontdoor/preview/kit.ts; C11 deletes it with that preview).
+   */
+  bindHeritage(heritage: number): void {
     if (heritage !== this.heritage || !this.dids || !this.mapperLoaded) {
       const dids = resolveChargenAnimationDids(heritage, this.loadMapper());
       const same = this.dids !== null && dids.animation === this.dids.animation && dids.rest === this.dids.rest;
@@ -260,7 +269,6 @@ export class ChargenViewAnimator {
       this.dids = dids;
       if (!same) this.clear();
     }
-    this.pose();
   }
 
   /** Nothing on the sequence (a fresh `makeObject`): the parts keep the pose the model was built with. */
@@ -407,17 +415,9 @@ export class PaperdollPoser {
     return mapper?.client.enumToId.get(key) ?? CHARGEN_ANIMATION_DIDS[key] ?? 0;
   }
 
-  /** Write the held doll frame onto `group`'s part_N children; false when the animation is unavailable. */
-  pose(group: THREE.Object3D, heritage: number): boolean {
-    const frames = this.framesFor(heritage);
-    if (!frames) return false;
-    applyPartTransforms(collectPartObjects(group), frames);
-    return true;
-  }
-
   /**
-   * The held doll frame's part frames (AC axes, the animation's own array: do not mutate it), for a figure drawn by acgl2 (A4.8c.3); null when the animation is
-   * unavailable. `pose` writes the same frame onto a three.js clone.
+   * The held doll frame's part frames (AC axes, the animation's own array: do not mutate it), for the figure acgl2 draws; null when the animation is
+   * unavailable.
    */
   framesFor(heritage: number): readonly Frame[] | null {
     const anim = this.load(this.animationDid(heritage));

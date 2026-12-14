@@ -10,7 +10,6 @@
  * Step 0 is the pose at attach (frame 0, before any update).
  */
 import { createHash } from 'node:crypto';
-import * as THREE from 'three';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
@@ -54,26 +53,3 @@ export function syntheticAnim(parts: number, n: number): Animation {
 }
 
 /** The ORIGINAL path: a tagged static (a Group of part_N objects) under StaticAnimationDriver, read off the part objects after each step. */
-export interface DriverLike {
-  attach(root: THREE.Object3D): void;
-  update(dt: number): void;
-}
-export function linesViaDriver(makeDriver: (loadAnimation: () => Animation, onHook: (h: AnimationHook) => void) => DriverLike, tag: (o: THREE.Object3D) => void, anim: Animation, partCount: number): string[] {
-  let fired: string[] = [];
-  const driver = makeDriver(() => anim, (h) => { fired.push(hookName(h)); });
-  const root = new THREE.Group();
-  const parts: THREE.Object3D[] = [];
-  for (let i = 0; i < partCount; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; root.add(p); parts.push(p); }
-  tag(root);
-  const read = (): ReturnType<typeof renderPose>[] => parts.map((p) => [p.position.x, p.position.y, p.position.z, p.quaternion.x, p.quaternion.y, p.quaternion.z, p.quaternion.w]);
-  const lines: string[] = [];
-  driver.attach(root);
-  lines.push(...stepLines(0, 0, fired, read()));
-  fired = [];
-  STEPS.forEach((dt, i) => {
-    driver.update(dt);
-    lines.push(...stepLines(i + 1, dt, fired, read()));
-    fired = [];
-  });
-  return lines;
-}

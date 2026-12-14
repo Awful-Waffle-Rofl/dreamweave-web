@@ -27,7 +27,7 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import { elidePart, partOrMaterialize } from '../packages/renderer/src/models/ElidedParts.js';
-import { EXAMINE_HEADING_DEG, examineCameraPosition, headingToModelYaw, threeBoxToAc } from '../packages/renderer/src/ui/CreatureViewCamera.js';
+import { EXAMINE_HEADING_DEG, examineCameraPosition, headingToModelYaw } from '../packages/renderer/src/ui/CreatureViewCamera.js';
 import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -264,7 +264,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
       figure.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
       figure.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(figure).expandByPoint(new THREE.Vector3(0, 0, 0));
-      const { min, max } = threeBoxToAc(box);
+      const min: [number, number, number] = [box.min.x, box.min.z, box.min.y], max: [number, number, number] = [box.max.x, box.max.z, box.max.y];
       return examineCameraPosition(min, max, 300, 265);
     }
     // 0x02000d7d moves 1.57 m, 0x02000be5 0.83 m, 0x02000f2f 0.64 m without the dormant parts; the human does not move.
