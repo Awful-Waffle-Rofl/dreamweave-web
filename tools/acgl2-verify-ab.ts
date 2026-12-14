@@ -16,6 +16,7 @@
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
  *   --max-share F             pixels: a trusted view with a larger share than F fails (exit 4); absent: reported only. Calibrate F from an A/A run (docs/acgl2-verify.md)
+ *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
  *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): it is timed and captured through the existing three frame, with no acgl2 handle and no acgl2-enabled proof
  *   --candidate-driver acgl2  (default acgl2 for both); drivers that differ make perf a MILESTONE REFERENCE table (candidate - reference with 95% intervals, never a verdict) and pixels a gallery
@@ -32,11 +33,11 @@ import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pix
 import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
 import { armMean, formatPerfVerdict, formatPixelPairs, perfExitCode, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
-import { DEFAULT_PIXEL_THRESHOLD, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
+import { DEFAULT_PIXEL_THRESHOLD, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
-  mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; maxShare: number | null; pinClock: boolean; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
+  mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; maxShare: number | null; pinClock: boolean; repeatShare: number; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
   toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; budgetMin: number; label: string; runsDir: string;
 }
 
@@ -61,7 +62,7 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
   return {
-    mode, parentDriver, candidateDriver, pixelThreshold: num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), maxShare, pinClock: argv.includes('--pin-clock'), gapS: num('gap-s', 5, 0), settleS: num('settle-s', 30, 0), scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', 48, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
+    mode, parentDriver, candidateDriver, pixelThreshold: num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), maxShare, pinClock: argv.includes('--pin-clock'), repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS: num('settle-s', 30, 0), scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', 48, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
     toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), budgetMin: num('budget-min', 40, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
   };
 }
@@ -147,7 +148,7 @@ async function main(): Promise<number> {
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
-        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { drivers, settleMs: args.settleS * 1000, preloadMs: 2000, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
+        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { drivers, settleMs: args.settleS * 1000, preloadMs: 2000, repeatThreshold: args.pixelThreshold, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
         // The per-pixel channel-delta threshold replaces byte equality: share of pixels over it, their box, a gallery of every view.
         const thr = args.pixelThreshold;
         const views: GalleryView[] = [], images = new Map<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>();
@@ -159,7 +160,14 @@ async function main(): Promise<number> {
             diff = diffThreshold(ab, bb, a.w, a.h, thr);
             images.set(galleryStem(p.scene, p.view), { ref: ab, cand: bb, w: a.w, h: a.h });
           }
-          views.push({ scene: p.scene, view: p.view, yawRad: p.yawRad, diff, trusted: p.trusted && diff !== null, why: diff ? p.why : [...p.why, 'frame sizes differ or the candidate has no capture'] });
+          // The determinism control is threshold-based like the comparison: the two consecutive renders of the frozen state may differ by a few sub-threshold or isolated pixels (three's own frame does) without the view being untrusted.
+          const why: string[] = [];
+          for (const [side, cap] of [['reference', a], ['candidate', b]] as const) if (cap) {
+            const f = determinismFailure(side, cap, args.repeatShare);
+            if (f) why.push(f);
+          }
+          if (!diff) why.push('frame sizes differ or the candidate has no capture');
+          views.push({ scene: p.scene, view: p.view, yawRad: p.yawRad, diff, trusted: why.length === 0, why });
         }
         const controlObserved = res.control === null ? null : res.control.n > 0;
         const over = views.filter((v) => v.trusted && v.diff && args.maxShare !== null && v.diff.share > args.maxShare);

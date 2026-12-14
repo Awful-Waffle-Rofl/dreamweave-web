@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -184,6 +184,21 @@ describe('referenceReport', () => {
 // ---- the threshold diff and the gallery ---------------------------------------------------------------------------------------------------------------
 
 const px = (n: number, v: number): Uint8Array => { const b = new Uint8Array(n * 4); for (let i = 0; i < n; i++) { b[i * 4] = v; b[i * 4 + 1] = v; b[i * 4 + 2] = v; b[i * 4 + 3] = 255; } return b; };
+
+describe('determinismFailure', () => {
+  it('a repeat that differs in a few pixels over the threshold is within the allowance; many is not; the byte flag is only the fallback', () => {
+    const cap = (repeatOver: number | undefined, same: boolean) => ({ w: 100, h: 100, same, repeatOver });
+    expect(determinismFailure('candidate', cap(3, false), 0.0005)).toBeNull(); // 3 of 10000 = 0.03%
+    expect(determinismFailure('candidate', cap(60, false), 0.0005)).toMatch(/candidate: two renders .* \(60 px/);
+    expect(determinismFailure('reference', cap(undefined, true), 0.0005)).toBeNull();
+    expect(determinismFailure('reference', cap(undefined, false), 0.0005)).toMatch(/reference/);
+  });
+  it('the page counts the repeat over the threshold it is given: identical renders count 0', () => {
+    const r = runChunk(chunkTaskJs('three', 1, 1, { capture: true, clockMs: 600000, repeatThreshold: 8 }), false).out;
+    expect(r.capture.repeatOver).toBe(0);
+    expect(chunkTaskJs('three', 1, 1, { capture: true, repeatThreshold: 8 })).toContain('> 8) repeatOver++');
+  });
+});
 
 describe('diffThreshold', () => {
   it('a pixel counts only when its largest channel delta EXCEEDS the threshold: 16 does not count at 16, 17 does', () => {

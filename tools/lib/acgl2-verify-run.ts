@@ -90,7 +90,7 @@ export interface PixelRunOptions {
   settleMs?: number;
   /** Visit every yaw once, this long each, before the captures, so what each view looks at has streamed in when its capture is taken. */
   preloadMs?: number;
-  drivers?: Drivers; clockMs?: number; dateMs?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
+  drivers?: Drivers; clockMs?: number; dateMs?: number; repeatThreshold?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
 export interface PixelRunResult { pairs: ViewPair[]; control: PixelDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]> }
 
 /**
@@ -107,7 +107,7 @@ export async function pinWorldLook(page: BuildPage, holdMs: number): Promise<voi
 
 export interface CaptureVariants { w: number; h: number; clock: { thresholds: number[]; n: number[]; maxD: number }; seed: { thresholds: number[]; n: number[]; maxD: number } }
 
-export async function captureFrame(page: BuildPage, warm: number, driver: Driver = 'acgl2', extra: Pick<ChunkOptions, 'variants' | 'clockMs' | 'dateMs'> = {}): Promise<Capture & { variants?: CaptureVariants }> {
+export async function captureFrame(page: BuildPage, warm: number, driver: Driver = 'acgl2', extra: Pick<ChunkOptions, 'variants' | 'clockMs' | 'dateMs' | 'repeatThreshold'> = {}): Promise<Capture & { variants?: CaptureVariants }> {
   if (page.front) await page.front();
   const r = await page.evaluate(chunkTaskJs(armOfDriver(driver), warm, 1, { liveTime: false, capture: true, ...extra })) as ChunkResult & { variants?: CaptureVariants };
   if (!r.ok || !r.capture) throw new Error(r.why ?? 'no capture came back');
@@ -136,14 +136,14 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           const yaw = step * v;
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
           await page.waitForTimeout(o.holdMs);
-          const capture = await captureFrame(page, o.warm, (o.drivers ?? ACGL2_DRIVERS)[build], { clockMs: o.clockMs, dateMs: o.dateMs });
+          const capture = await captureFrame(page, o.warm, (o.drivers ?? ACGL2_DRIVERS)[build], { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           shots[build].push({ scene, view: v, yawRad: yaw, capture });
           log(`[verify] pixels ${build} ${scene} view ${v}: ${capture.w}x${capture.h}${capture.same ? '' : ' (two renders differ)'}`);
         }
         if (build === PARENT && scene === o.scenes[0] && o.views > 0) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${step || 0.2})`);
           await page.waitForTimeout(o.holdMs);
-          const nudged = await captureFrame(page, o.warm, (o.drivers ?? ACGL2_DRIVERS)[build], { clockMs: o.clockMs, dateMs: o.dateMs });
+          const nudged = await captureFrame(page, o.warm, (o.drivers ?? ACGL2_DRIVERS)[build], { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           const first = shots.parent.find((s) => s.scene === scene && s.view === 0)!.capture;
           control = nudged.w === first.w && nudged.h === first.h ? diffRgba(Buffer.from(first.b64, 'base64'), Buffer.from(nudged.b64, 'base64'), first.w, first.h) : { n: nudged.w * nudged.h, maxD: 255, bbox: null };
         }

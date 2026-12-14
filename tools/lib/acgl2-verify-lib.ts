@@ -117,7 +117,7 @@ export function diffRgba(a: Uint8Array, b: Uint8Array, w: number, h: number): Pi
 }
 
 /** One captured frame as the page reports it (`out.capture` of chunkTaskJs with `capture: true`). */
-export interface Capture { w: number; h: number; same: boolean; b64: string }
+export interface Capture { w: number; h: number; same: boolean; /** Pixels over the repeat threshold between the two consecutive renders of the frozen state (the determinism control, counted in the page). Absent in older captures. */ repeatOver?: number; b64: string }
 export interface ViewShot { scene: string; view: number; yawRad: number; capture: Capture }
 export interface ViewPair { scene: string; view: number; yawRad: number; w: number; h: number; trusted: boolean; diff: PixelDiff; why: string[] }
 

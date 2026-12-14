@@ -197,6 +197,8 @@ export interface ChunkOptions {
    * into the frame: the way to tell a time-driven shader or a random-driven effect from state that drifts between logins (tools/acgl2-verify-ab.ts --mode noise).
    */
   readonly variants?: boolean;
+  /** With `capture`: the per-channel threshold of the repeat control's count (`out.capture.repeatOver`: pixels whose largest channel delta between the two consecutive renders of the frozen state exceeds it). Default 16. */
+  readonly repeatThreshold?: number;
   /** Pin the frozen clock (performance.now) and wall clock (Date.now) to these values instead of the page's own readings at the task start (frozen time only). */
   readonly clockMs?: number;
   readonly dateMs?: number;
@@ -210,7 +212,7 @@ export const NOISE_THRESHOLDS: readonly number[] = [0, 4, 8, 16, 32, 64];
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
 export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOptions = {}): string {
   const s = armSpec(arm);
-  const variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
+  const repeatThr = opts.repeatThreshold ?? 16, variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
   const liveTime = opts.liveTime === true, sample = opts.sample === true, frameProof = opts.frames === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   return `(() => {
   const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, skyLayers = ${JSON.stringify(s.skyLayers ?? null)}, shadow = ${JSON.stringify(s.shadow === undefined ? null : s.shadow)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)}, threeOff = ${JSON.stringify(s.threeOff === true)}, frameProof = ${JSON.stringify(frameProof)};
@@ -324,7 +326,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       const a = grab(), b = grab();
       let same = true; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) { same = false; break; }
       let bin = ''; for (let i = 0; i < a.length; i += 0x8000) bin += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
-      out.capture = { w, h, same, b64: btoa(bin) };
+      let repeatOver = 0; for (let i = 0; i < a.length; i += 4) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]), Math.abs(a[i + 3] - b[i + 3])) > ${repeatThr}) repeatOver++;
+      out.capture = { w, h, same, repeatOver, b64: btoa(bin) };
       if (${variantsPx}) {
         // Same task, same world state: only the clock (shifted) or the Math.random stream changes between these renders.
         const stat = (x) => { const ths = ${JSON.stringify(NOISE_THRESHOLDS)}, n = ths.map(() => 0); let maxD = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.max(Math.abs(a[i] - x[i]), Math.abs(a[i + 1] - x[i + 1]), Math.abs(a[i + 2] - x[i + 2]), Math.abs(a[i + 3] - x[i + 3])); if (d > maxD) maxD = d; for (let k = 0; k < ths.length; k++) if (d > ths[k]) n[k]++; } return { thresholds: ths, n, maxD }; };

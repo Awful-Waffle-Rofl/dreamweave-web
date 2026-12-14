@@ -145,6 +145,12 @@ export function pngOfRgba(rgba: Uint8Array, w: number, h: number): Buffer {
   return PNG.sync.write(img);
 }
 
+/** The determinism control, threshold-based like the comparison: the refusal text when the two consecutive renders of a frozen state differ over the threshold in more than `allowedShare` of the frame, else null. A capture without the count (an older page string) falls back to byte equality. */
+export function determinismFailure(side: string, cap: { w: number; h: number; same: boolean; repeatOver?: number }, allowedShare: number): string | null {
+  const over = cap.repeatOver === undefined ? (cap.same ? 0 : Infinity) : cap.repeatOver;
+  return over / (cap.w * cap.h) > allowedShare ? `${side}: two renders of the frozen state differ over the threshold (${over} px, allowed share ${allowedShare})` : null;
+}
+
 // ---- gallery -------------------------------------------------------------------------------------------------------------------------------------------------
 
 export interface GalleryView { scene: string; view: number; yawRad: number; diff: ThresholdDiff | null; trusted: boolean; why: string[] }
