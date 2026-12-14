@@ -431,8 +431,6 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const capture: GfxFeatureInstaller = (rt) => installer({
     ...rt,
     pipeline: {
-      addPass: (pp) => rt.pipeline.addPass(pp),
-      addCompositeStage: (s) => rt.pipeline.addCompositeStage(s),
       addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); },
     },
   });

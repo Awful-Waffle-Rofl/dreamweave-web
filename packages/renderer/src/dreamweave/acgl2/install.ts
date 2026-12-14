@@ -117,7 +117,7 @@ export interface Acgl2SceneHost {
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
   readonly renderer: THREE.WebGLRenderer | null;
-  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void) => void) | null;
+  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => void) | null;
 }
 
 /** What main.ts supplies of the world's roots: the sky objects' pivots (the retail sky objects acgl2 draws). */

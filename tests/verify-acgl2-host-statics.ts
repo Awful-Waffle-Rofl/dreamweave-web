@@ -66,8 +66,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
     log: (m) => { logs.push(m); }, now: (() => { let t = 0; return () => (t += 1500); })(),
   });
   const frame = () => {
-    const plain = () => { /* three alone */ };
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera, plain);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
   };
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
   return { inst, a, frame, enable, hiddenAtRender, s, other, land, inits, logs };

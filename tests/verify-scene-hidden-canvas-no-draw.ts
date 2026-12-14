@@ -26,6 +26,7 @@ describe('BUG.hidden-canvas-gpu-backlog — no world draw into a hidden canvas',
     const sm = new SceneManager();
     const { r, calls } = fakeRenderer('hidden');
     sm.renderer = r as unknown as THREE.WebGLRenderer;
+    sm.worldDrawHook = (rr, s, c) => { rr.render(s, c); }; // stands in for acgl2's hook: the only world draw
     const obj = new THREE.Object3D();
     sm.add(obj);
     obj.position.set(3, 4, 5);
@@ -39,6 +40,7 @@ describe('BUG.hidden-canvas-gpu-backlog — no world draw into a hidden canvas',
     const sm = new SceneManager();
     const { r, calls } = fakeRenderer('hidden');
     sm.renderer = r as unknown as THREE.WebGLRenderer;
+    sm.worldDrawHook = (rr, s, c) => { rr.render(s, c); }; // stands in for acgl2's hook: the only world draw
     sm.render();
     expect(calls.length).toBe(0);
     r.domElement.style.visibility = 'visible';
@@ -51,6 +53,7 @@ describe('BUG.hidden-canvas-gpu-backlog — no world draw into a hidden canvas',
     const sm = new SceneManager();
     const { r, calls } = fakeRenderer('');
     sm.renderer = r as unknown as THREE.WebGLRenderer;
+    sm.worldDrawHook = (rr, s, c) => { rr.render(s, c); }; // stands in for acgl2's hook: the only world draw
     sm.render();
     expect(calls.length).toBe(1);
   });
@@ -61,6 +64,7 @@ describe('PERF.charselect-after-logout-renders-world — logout hides the world 
     const sm = new SceneManager();
     const { r, calls } = fakeRenderer('hidden');
     sm.renderer = r as unknown as THREE.WebGLRenderer;
+    sm.worldDrawHook = (rr, s, c) => { rr.render(s, c); }; // stands in for acgl2's hook: the only world draw
     sm.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
     sm.render();
     expect(calls.length).toBe(0); // pre-world char select

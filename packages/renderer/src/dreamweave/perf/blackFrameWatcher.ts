@@ -67,7 +67,7 @@ export const FF = {
   resizedBeforeDraw: 1 << 1,
   /** The canvas size changed AFTER this frame's world draw, in the same task (setSize clears the drawing buffer: the frame just drawn is discarded). */
   resizedAfterDraw: 1 << 2,
-  /** The Enhanced pipeline (re)allocated its GPU targets this frame (GfxPipeline.allocEpoch moved). New textures of any kind show in `texDelta`. */
+  /** The Enhanced pipeline (re)allocated its GPU targets this frame (the page's allocation counter moved; constant 0 under acgl2). New textures of any kind show in `texDelta`. */
   targetAlloc: 1 << 3,
   gfxChanged: 1 << 4,
   contextLost: 1 << 5,

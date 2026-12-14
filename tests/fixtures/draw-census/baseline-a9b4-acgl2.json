@@ -52,15 +52,15 @@
     "capacity": 2688,
     "objects": 9
    },
-   "threeMeanPasses": 1,
+   "threeMeanPasses": 0,
    "headings": [
     {
      "heading": 0,
      "yaw": 0,
      "draws": 344,
-     "glCalls": 776,
+     "glCalls": 782,
      "programSwitches": 2,
-     "textureBinds": 41,
+     "textureBinds": 42,
      "triangles": 15905,
      "partsTested": 824,
      "partsDrawn": 234,
@@ -75,9 +75,9 @@
      "heading": 1,
      "yaw": 0.523599,
      "draws": 373,
-     "glCalls": 839,
+     "glCalls": 845,
      "programSwitches": 2,
-     "textureBinds": 46,
+     "textureBinds": 47,
      "triangles": 17306,
      "partsTested": 855,
      "partsDrawn": 264,
@@ -92,9 +92,9 @@
      "heading": 2,
      "yaw": 1.047198,
      "draws": 287,
-     "glCalls": 659,
+     "glCalls": 665,
      "programSwitches": 2,
-     "textureBinds": 38,
+     "textureBinds": 39,
      "triangles": 14487,
      "partsTested": 814,
      "partsDrawn": 213,
@@ -109,9 +109,9 @@
      "heading": 3,
      "yaw": 1.570796,
      "draws": 209,
-     "glCalls": 499,
+     "glCalls": 505,
      "programSwitches": 2,
-     "textureBinds": 34,
+     "textureBinds": 35,
      "triangles": 8710,
      "partsTested": 878,
      "partsDrawn": 154,
@@ -125,11 +125,11 @@
     {
      "heading": 4,
      "yaw": 2.094395,
-     "draws": 169,
-     "glCalls": 430,
+     "draws": 171,
+     "glCalls": 440,
      "programSwitches": 3,
-     "textureBinds": 39,
-     "triangles": 5268,
+     "textureBinds": 40,
+     "triangles": 5260,
      "partsTested": 931,
      "partsDrawn": 103,
      "kinds": {
@@ -137,17 +137,17 @@
       "mesh_alpha": 4,
       "mesh_clip": 83,
       "mesh_opaque": 37,
-      "punch": 2
+      "punch": 4
      }
     },
     {
      "heading": 5,
      "yaw": 2.617994,
-     "draws": 194,
-     "glCalls": 496,
+     "draws": 196,
+     "glCalls": 503,
      "programSwitches": 3,
-     "textureBinds": 51,
-     "triangles": 4286,
+     "textureBinds": 52,
+     "triangles": 4190,
      "partsTested": 864,
      "partsDrawn": 86,
      "kinds": {
@@ -155,17 +155,17 @@
       "mesh_alpha": 6,
       "mesh_clip": 60,
       "mesh_opaque": 78,
-      "punch": 6
+      "punch": 8
      }
     },
     {
      "heading": 6,
      "yaw": 3.141593,
-     "draws": 261,
-     "glCalls": 632,
+     "draws": 266,
+     "glCalls": 642,
      "programSwitches": 3,
-     "textureBinds": 48,
-     "triangles": 4167,
+     "textureBinds": 49,
+     "triangles": 4047,
      "partsTested": 933,
      "partsDrawn": 100,
      "kinds": {
@@ -173,17 +173,17 @@
       "mesh_alpha": 12,
       "mesh_clip": 38,
       "mesh_opaque": 153,
-      "punch": 10
+      "punch": 15
      }
     },
     {
      "heading": 7,
      "yaw": 3.665191,
-     "draws": 322,
-     "glCalls": 761,
+     "draws": 326,
+     "glCalls": 770,
      "programSwitches": 3,
-     "textureBinds": 55,
-     "triangles": 5424,
+     "textureBinds": 56,
+     "triangles": 5286,
      "partsTested": 822,
      "partsDrawn": 129,
      "kinds": {
@@ -191,17 +191,17 @@
       "mesh_alpha": 25,
       "mesh_clip": 39,
       "mesh_opaque": 202,
-      "punch": 11
+      "punch": 15
      }
     },
     {
      "heading": 8,
      "yaw": 4.18879,
-     "draws": 275,
-     "glCalls": 659,
+     "draws": 277,
+     "glCalls": 668,
      "programSwitches": 3,
-     "textureBinds": 48,
-     "triangles": 5039,
+     "textureBinds": 49,
+     "triangles": 4985,
      "partsTested": 762,
      "partsDrawn": 112,
      "kinds": {
@@ -209,17 +209,17 @@
       "mesh_alpha": 25,
       "mesh_clip": 22,
       "mesh_opaque": 176,
-      "punch": 7
+      "punch": 9
      }
     },
     {
      "heading": 9,
      "yaw": 4.712389,
-     "draws": 222,
-     "glCalls": 548,
+     "draws": 220,
+     "glCalls": 552,
      "programSwitches": 3,
-     "textureBinds": 42,
-     "triangles": 4864,
+     "textureBinds": 43,
+     "triangles": 4808,
      "partsTested": 795,
      "partsDrawn": 96,
      "kinds": {
@@ -227,17 +227,17 @@
       "mesh_alpha": 19,
       "mesh_clip": 38,
       "mesh_opaque": 115,
-      "punch": 6
+      "punch": 4
      }
     },
     {
      "heading": 10,
      "yaw": 5.235988,
-     "draws": 169,
-     "glCalls": 445,
+     "draws": 166,
+     "glCalls": 447,
      "programSwitches": 3,
-     "textureBinds": 41,
-     "triangles": 4842,
+     "textureBinds": 42,
+     "triangles": 4762,
      "partsTested": 780,
      "partsDrawn": 89,
      "kinds": {
@@ -245,17 +245,17 @@
       "mesh_alpha": 6,
       "mesh_clip": 42,
       "mesh_opaque": 76,
-      "punch": 5
+      "punch": 2
      }
     },
     {
      "heading": 11,
      "yaw": 5.759587,
-     "draws": 271,
-     "glCalls": 656,
+     "draws": 269,
+     "glCalls": 660,
      "programSwitches": 3,
-     "textureBinds": 48,
-     "triangles": 9152,
+     "textureBinds": 49,
+     "triangles": 9102,
      "partsTested": 765,
      "partsDrawn": 174,
      "kinds": {
@@ -263,14 +263,14 @@
       "mesh_alpha": 43,
       "mesh_clip": 75,
       "mesh_opaque": 113,
-      "punch": 3
+      "punch": 1
      }
     }
    ],
    "totals": {
-    "meanDraws": 258,
+    "meanDraws": 258.7,
     "maxDraws": 373,
-    "minDraws": 169
+    "minDraws": 166
    }
   },
   {
@@ -286,15 +286,15 @@
     "capacity": 2688,
     "objects": 9
    },
-   "threeMeanPasses": 2,
+   "threeMeanPasses": 0,
    "headings": [
     {
      "heading": 0,
      "yaw": 0,
      "draws": 415,
-     "glCalls": 918,
+     "glCalls": 924,
      "programSwitches": 2,
-     "textureBinds": 41,
+     "textureBinds": 42,
      "triangles": 19397,
      "partsTested": 824,
      "partsDrawn": 255,
@@ -309,9 +309,9 @@
      "heading": 1,
      "yaw": 0.523599,
      "draws": 456,
-     "glCalls": 1005,
+     "glCalls": 1011,
      "programSwitches": 2,
-     "textureBinds": 46,
+     "textureBinds": 47,
      "triangles": 21690,
      "partsTested": 855,
      "partsDrawn": 295,
@@ -326,9 +326,9 @@
      "heading": 2,
      "yaw": 1.047198,
      "draws": 368,
-     "glCalls": 823,
+     "glCalls": 829,
      "programSwitches": 2,
-     "textureBinds": 40,
+     "textureBinds": 41,
      "triangles": 18391,
      "partsTested": 814,
      "partsDrawn": 248,
@@ -343,9 +343,9 @@
      "heading": 3,
      "yaw": 1.570796,
      "draws": 286,
-     "glCalls": 657,
+     "glCalls": 663,
      "programSwitches": 2,
-     "textureBinds": 38,
+     "textureBinds": 39,
      "triangles": 11325,
      "partsTested": 878,
      "partsDrawn": 185,
@@ -359,11 +359,11 @@
     {
      "heading": 4,
      "yaw": 2.094395,
-     "draws": 251,
-     "glCalls": 601,
+     "draws": 253,
+     "glCalls": 611,
      "programSwitches": 3,
-     "textureBinds": 46,
-     "triangles": 6927,
+     "textureBinds": 47,
+     "triangles": 6919,
      "partsTested": 931,
      "partsDrawn": 138,
      "kinds": {
@@ -371,17 +371,17 @@
       "mesh_alpha": 4,
       "mesh_clip": 116,
       "mesh_opaque": 41,
-      "punch": 2
+      "punch": 4
      }
     },
     {
      "heading": 5,
      "yaw": 2.617994,
-     "draws": 265,
-     "glCalls": 643,
+     "draws": 267,
+     "glCalls": 650,
      "programSwitches": 3,
-     "textureBinds": 56,
-     "triangles": 5041,
+     "textureBinds": 57,
+     "triangles": 4945,
      "partsTested": 864,
      "partsDrawn": 108,
      "kinds": {
@@ -389,17 +389,17 @@
       "mesh_alpha": 6,
       "mesh_clip": 83,
       "mesh_opaque": 79,
-      "punch": 6
+      "punch": 8
      }
     },
     {
      "heading": 6,
      "yaw": 3.141593,
-     "draws": 317,
-     "glCalls": 744,
+     "draws": 322,
+     "glCalls": 754,
      "programSwitches": 3,
-     "textureBinds": 49,
-     "triangles": 4570,
+     "textureBinds": 50,
+     "triangles": 4450,
      "partsTested": 933,
      "partsDrawn": 109,
      "kinds": {
@@ -407,17 +407,17 @@
       "mesh_alpha": 12,
       "mesh_clip": 47,
       "mesh_opaque": 154,
-      "punch": 10
+      "punch": 15
      }
     },
     {
      "heading": 7,
      "yaw": 3.665191,
-     "draws": 379,
-     "glCalls": 876,
+     "draws": 383,
+     "glCalls": 885,
      "programSwitches": 3,
-     "textureBinds": 57,
-     "triangles": 5953,
+     "textureBinds": 58,
+     "triangles": 5815,
      "partsTested": 822,
      "partsDrawn": 130,
      "kinds": {
@@ -425,17 +425,17 @@
       "mesh_alpha": 25,
       "mesh_clip": 40,
       "mesh_opaque": 211,
-      "punch": 11
+      "punch": 15
      }
     },
     {
      "heading": 8,
      "yaw": 4.18879,
-     "draws": 346,
-     "glCalls": 801,
+     "draws": 348,
+     "glCalls": 810,
      "programSwitches": 3,
-     "textureBinds": 52,
-     "triangles": 5890,
+     "textureBinds": 53,
+     "triangles": 5836,
      "partsTested": 762,
      "partsDrawn": 126,
      "kinds": {
@@ -443,17 +443,17 @@
       "mesh_alpha": 30,
       "mesh_clip": 28,
       "mesh_opaque": 190,
-      "punch": 7
+      "punch": 9
      }
     },
     {
      "heading": 9,
      "yaw": 4.712389,
-     "draws": 295,
-     "glCalls": 702,
+     "draws": 293,
+     "glCalls": 706,
      "programSwitches": 3,
-     "textureBinds": 47,
-     "triangles": 5905,
+     "textureBinds": 48,
+     "triangles": 5849,
      "partsTested": 795,
      "partsDrawn": 116,
      "kinds": {
@@ -461,17 +461,17 @@
       "mesh_alpha": 24,
       "mesh_clip": 49,
       "mesh_opaque": 129,
-      "punch": 6
+      "punch": 4
      }
     },
     {
      "heading": 10,
      "yaw": 5.235988,
-     "draws": 246,
-     "glCalls": 600,
+     "draws": 243,
+     "glCalls": 602,
      "programSwitches": 3,
-     "textureBinds": 43,
-     "triangles": 6036,
+     "textureBinds": 44,
+     "triangles": 5956,
      "partsTested": 780,
      "partsDrawn": 112,
      "kinds": {
@@ -479,17 +479,17 @@
       "mesh_alpha": 11,
       "mesh_clip": 55,
       "mesh_opaque": 91,
-      "punch": 5
+      "punch": 2
      }
     },
     {
      "heading": 11,
      "yaw": 5.759587,
-     "draws": 338,
-     "glCalls": 791,
+     "draws": 336,
+     "glCalls": 795,
      "programSwitches": 3,
-     "textureBinds": 49,
-     "triangles": 11253,
+     "textureBinds": 50,
+     "triangles": 11203,
      "partsTested": 765,
      "partsDrawn": 194,
      "kinds": {
@@ -497,14 +497,14 @@
       "mesh_alpha": 46,
       "mesh_clip": 87,
       "mesh_opaque": 121,
-      "punch": 3
+      "punch": 1
      }
     }
    ],
    "totals": {
-    "meanDraws": 330.2,
+    "meanDraws": 330.8,
     "maxDraws": 456,
-    "minDraws": 246
+    "minDraws": 243
    }
   },
   {
@@ -520,15 +520,15 @@
     "capacity": 2688,
     "objects": 9
    },
-   "threeMeanPasses": 9,
+   "threeMeanPasses": 0,
    "headings": [
     {
      "heading": 0,
      "yaw": 0,
      "draws": 499,
-     "glCalls": 1090,
+     "glCalls": 1096,
      "programSwitches": 2,
-     "textureBinds": 45,
+     "textureBinds": 46,
      "triangles": 22234,
      "partsTested": 824,
      "partsDrawn": 276,
@@ -543,9 +543,9 @@
      "heading": 1,
      "yaw": 0.523599,
      "draws": 538,
-     "glCalls": 1173,
+     "glCalls": 1179,
      "programSwitches": 2,
-     "textureBinds": 50,
+     "textureBinds": 51,
      "triangles": 25558,
      "partsTested": 855,
      "partsDrawn": 315,
@@ -560,9 +560,9 @@
      "heading": 2,
      "yaw": 1.047198,
      "draws": 454,
-     "glCalls": 999,
+     "glCalls": 1005,
      "programSwitches": 2,
-     "textureBinds": 44,
+     "textureBinds": 45,
      "triangles": 21426,
      "partsTested": 814,
      "partsDrawn": 271,
@@ -577,9 +577,9 @@
      "heading": 3,
      "yaw": 1.570796,
      "draws": 360,
-     "glCalls": 810,
+     "glCalls": 816,
      "programSwitches": 2,
-     "textureBinds": 43,
+     "textureBinds": 44,
      "triangles": 13501,
      "partsTested": 878,
      "partsDrawn": 197,
@@ -593,11 +593,11 @@
     {
      "heading": 4,
      "yaw": 2.094395,
-     "draws": 326,
-     "glCalls": 756,
+     "draws": 328,
+     "glCalls": 766,
      "programSwitches": 3,
-     "textureBinds": 51,
-     "triangles": 7932,
+     "textureBinds": 52,
+     "triangles": 7924,
      "partsTested": 931,
      "partsDrawn": 145,
      "kinds": {
@@ -605,17 +605,17 @@
       "mesh_alpha": 4,
       "mesh_clip": 126,
       "mesh_opaque": 44,
-      "punch": 2
+      "punch": 4
      }
     },
     {
      "heading": 5,
      "yaw": 2.617994,
-     "draws": 355,
-     "glCalls": 829,
+     "draws": 357,
+     "glCalls": 836,
      "programSwitches": 3,
-     "textureBinds": 61,
-     "triangles": 5901,
+     "textureBinds": 62,
+     "triangles": 5805,
      "partsTested": 864,
      "partsDrawn": 127,
      "kinds": {
@@ -623,17 +623,17 @@
       "mesh_alpha": 6,
       "mesh_clip": 93,
       "mesh_opaque": 97,
-      "punch": 6
+      "punch": 8
      }
     },
     {
      "heading": 6,
      "yaw": 3.141593,
-     "draws": 399,
-     "glCalls": 909,
+     "draws": 404,
+     "glCalls": 919,
      "programSwitches": 3,
-     "textureBinds": 49,
-     "triangles": 5010,
+     "textureBinds": 50,
+     "triangles": 4890,
      "partsTested": 933,
      "partsDrawn": 124,
      "kinds": {
@@ -641,17 +641,17 @@
       "mesh_alpha": 12,
       "mesh_clip": 50,
       "mesh_opaque": 170,
-      "punch": 10
+      "punch": 15
      }
     },
     {
      "heading": 7,
      "yaw": 3.665191,
-     "draws": 461,
-     "glCalls": 1043,
+     "draws": 465,
+     "glCalls": 1052,
      "programSwitches": 3,
-     "textureBinds": 59,
-     "triangles": 6419,
+     "textureBinds": 60,
+     "triangles": 6281,
      "partsTested": 822,
      "partsDrawn": 146,
      "kinds": {
@@ -659,17 +659,17 @@
       "mesh_alpha": 25,
       "mesh_clip": 44,
       "mesh_opaque": 227,
-      "punch": 11
+      "punch": 15
      }
     },
     {
      "heading": 8,
      "yaw": 4.18879,
-     "draws": 422,
-     "glCalls": 953,
+     "draws": 424,
+     "glCalls": 962,
      "programSwitches": 3,
-     "textureBinds": 52,
-     "triangles": 6260,
+     "textureBinds": 53,
+     "triangles": 6206,
      "partsTested": 762,
      "partsDrawn": 130,
      "kinds": {
@@ -677,17 +677,17 @@
       "mesh_alpha": 30,
       "mesh_clip": 32,
       "mesh_opaque": 199,
-      "punch": 7
+      "punch": 9
      }
     },
     {
      "heading": 9,
      "yaw": 4.712389,
-     "draws": 371,
-     "glCalls": 852,
+     "draws": 369,
+     "glCalls": 856,
      "programSwitches": 3,
-     "textureBinds": 49,
-     "triangles": 6771,
+     "textureBinds": 50,
+     "triangles": 6715,
      "partsTested": 795,
      "partsDrawn": 121,
      "kinds": {
@@ -695,17 +695,17 @@
       "mesh_alpha": 24,
       "mesh_clip": 53,
       "mesh_opaque": 141,
-      "punch": 6
+      "punch": 4
      }
     },
     {
      "heading": 10,
      "yaw": 5.235988,
-     "draws": 326,
-     "glCalls": 756,
+     "draws": 323,
+     "glCalls": 758,
      "programSwitches": 3,
-     "textureBinds": 43,
-     "triangles": 7198,
+     "textureBinds": 44,
+     "triangles": 7118,
      "partsTested": 780,
      "partsDrawn": 125,
      "kinds": {
@@ -713,17 +713,17 @@
       "mesh_alpha": 14,
       "mesh_clip": 61,
       "mesh_opaque": 101,
-      "punch": 5
+      "punch": 2
      }
     },
     {
      "heading": 11,
      "yaw": 5.759587,
-     "draws": 415,
-     "glCalls": 941,
+     "draws": 413,
+     "glCalls": 945,
      "programSwitches": 3,
-     "textureBinds": 49,
-     "triangles": 13532,
+     "textureBinds": 50,
+     "triangles": 13482,
      "partsTested": 765,
      "partsDrawn": 207,
      "kinds": {
@@ -731,14 +731,14 @@
       "mesh_alpha": 49,
       "mesh_clip": 93,
       "mesh_opaque": 131,
-      "punch": 3
+      "punch": 1
      }
     }
    ],
    "totals": {
-    "meanDraws": 410.5,
+    "meanDraws": 411.2,
     "maxDraws": 538,
-    "minDraws": 326
+    "minDraws": 323
    }
   },
   {
@@ -754,15 +754,15 @@
     "capacity": 2688,
     "objects": 9
    },
-   "threeMeanPasses": 10,
+   "threeMeanPasses": 0,
    "headings": [
     {
      "heading": 0,
      "yaw": 0,
      "draws": 606,
-     "glCalls": 1303,
+     "glCalls": 1309,
      "programSwitches": 2,
-     "textureBinds": 44,
+     "textureBinds": 45,
      "triangles": 25301,
      "partsTested": 824,
      "partsDrawn": 282,
@@ -777,9 +777,9 @@
      "heading": 1,
      "yaw": 0.523599,
      "draws": 658,
-     "glCalls": 1412,
+     "glCalls": 1418,
      "programSwitches": 2,
-     "textureBinds": 49,
+     "textureBinds": 50,
      "triangles": 29046,
      "partsTested": 855,
      "partsDrawn": 327,
@@ -794,9 +794,9 @@
      "heading": 2,
      "yaw": 1.047198,
      "draws": 574,
-     "glCalls": 1238,
+     "glCalls": 1244,
      "programSwitches": 2,
-     "textureBinds": 43,
+     "textureBinds": 44,
      "triangles": 24047,
      "partsTested": 814,
      "partsDrawn": 283,
@@ -811,9 +811,9 @@
      "heading": 3,
      "yaw": 1.570796,
      "draws": 485,
-     "glCalls": 1062,
+     "glCalls": 1068,
      "programSwitches": 2,
-     "textureBinds": 45,
+     "textureBinds": 46,
      "triangles": 15346,
      "partsTested": 878,
      "partsDrawn": 220,
@@ -827,11 +827,11 @@
     {
      "heading": 4,
      "yaw": 2.094395,
-     "draws": 462,
-     "glCalls": 1036,
+     "draws": 464,
+     "glCalls": 1046,
      "programSwitches": 3,
-     "textureBinds": 59,
-     "triangles": 8816,
+     "textureBinds": 60,
+     "triangles": 8808,
      "partsTested": 931,
      "partsDrawn": 165,
      "kinds": {
@@ -839,17 +839,17 @@
       "mesh_alpha": 4,
       "mesh_clip": 149,
       "mesh_opaque": 49,
-      "punch": 2
+      "punch": 4
      }
     },
     {
      "heading": 5,
      "yaw": 2.617994,
-     "draws": 501,
-     "glCalls": 1131,
+     "draws": 503,
+     "glCalls": 1138,
      "programSwitches": 3,
-     "textureBinds": 71,
-     "triangles": 6902,
+     "textureBinds": 72,
+     "triangles": 6806,
      "partsTested": 864,
      "partsDrawn": 158,
      "kinds": {
@@ -857,17 +857,17 @@
       "mesh_alpha": 7,
       "mesh_clip": 122,
       "mesh_opaque": 104,
-      "punch": 6
+      "punch": 8
      }
     },
     {
      "heading": 6,
      "yaw": 3.141593,
-     "draws": 539,
-     "glCalls": 1199,
+     "draws": 544,
+     "glCalls": 1209,
      "programSwitches": 3,
-     "textureBinds": 59,
-     "triangles": 5929,
+     "textureBinds": 60,
+     "triangles": 5809,
      "partsTested": 933,
      "partsDrawn": 150,
      "kinds": {
@@ -875,17 +875,17 @@
       "mesh_alpha": 19,
       "mesh_clip": 63,
       "mesh_opaque": 186,
-      "punch": 10
+      "punch": 15
      }
     },
     {
      "heading": 7,
      "yaw": 3.665191,
-     "draws": 590,
-     "glCalls": 1305,
+     "draws": 594,
+     "glCalls": 1314,
      "programSwitches": 3,
-     "textureBinds": 63,
-     "triangles": 7184,
+     "textureBinds": 64,
+     "triangles": 7046,
      "partsTested": 822,
      "partsDrawn": 162,
      "kinds": {
@@ -893,17 +893,17 @@
       "mesh_alpha": 32,
       "mesh_clip": 45,
       "mesh_opaque": 239,
-      "punch": 11
+      "punch": 15
      }
     },
     {
      "heading": 8,
      "yaw": 4.18879,
-     "draws": 547,
-     "glCalls": 1202,
+     "draws": 549,
+     "glCalls": 1211,
      "programSwitches": 3,
-     "textureBinds": 51,
-     "triangles": 6690,
+     "textureBinds": 52,
+     "triangles": 6636,
      "partsTested": 762,
      "partsDrawn": 141,
      "kinds": {
@@ -911,17 +911,17 @@
       "mesh_alpha": 36,
       "mesh_clip": 33,
       "mesh_opaque": 209,
-      "punch": 7
+      "punch": 9
      }
     },
     {
      "heading": 9,
      "yaw": 4.712389,
-     "draws": 472,
-     "glCalls": 1054,
+     "draws": 470,
+     "glCalls": 1058,
      "programSwitches": 3,
-     "textureBinds": 49,
-     "triangles": 7012,
+     "textureBinds": 50,
+     "triangles": 6956,
      "partsTested": 795,
      "partsDrawn": 122,
      "kinds": {
@@ -929,17 +929,17 @@
       "mesh_alpha": 24,
       "mesh_clip": 54,
       "mesh_opaque": 140,
-      "punch": 6
+      "punch": 4
      }
     },
     {
      "heading": 10,
      "yaw": 5.235988,
-     "draws": 435,
-     "glCalls": 976,
+     "draws": 432,
+     "glCalls": 978,
      "programSwitches": 3,
-     "textureBinds": 45,
-     "triangles": 8335,
+     "textureBinds": 46,
+     "triangles": 8255,
      "partsTested": 780,
      "partsDrawn": 128,
      "kinds": {
@@ -947,17 +947,17 @@
       "mesh_alpha": 14,
       "mesh_clip": 63,
       "mesh_opaque": 103,
-      "punch": 5
+      "punch": 2
      }
     },
     {
      "heading": 11,
      "yaw": 5.759587,
-     "draws": 524,
-     "glCalls": 1161,
+     "draws": 522,
+     "glCalls": 1165,
      "programSwitches": 3,
-     "textureBinds": 51,
-     "triangles": 15739,
+     "textureBinds": 52,
+     "triangles": 15689,
      "partsTested": 765,
      "partsDrawn": 210,
      "kinds": {
@@ -965,14 +965,14 @@
       "mesh_alpha": 49,
       "mesh_clip": 95,
       "mesh_opaque": 133,
-      "punch": 3
+      "punch": 1
      }
     }
    ],
    "totals": {
-    "meanDraws": 532.8,
+    "meanDraws": 533.4,
     "maxDraws": 658,
-    "minDraws": 435
+    "minDraws": 432
    }
   },
   {
@@ -988,15 +988,15 @@
     "capacity": 2688,
     "objects": 9
    },
-   "threeMeanPasses": 1,
+   "threeMeanPasses": 0,
    "headings": [
     {
      "heading": 0,
      "yaw": 0,
      "draws": 385,
-     "glCalls": 858,
+     "glCalls": 864,
      "programSwitches": 2,
-     "textureBinds": 41,
+     "textureBinds": 42,
      "triangles": 15987,
      "partsTested": 824,
      "partsDrawn": 234,
@@ -1011,9 +1011,9 @@
      "heading": 1,
      "yaw": 0.523599,
      "draws": 416,
-     "glCalls": 925,
+     "glCalls": 931,
      "programSwitches": 2,
-     "textureBinds": 46,
+     "textureBinds": 47,
      "triangles": 17392,
      "partsTested": 855,
      "partsDrawn": 264,
@@ -1028,9 +1028,9 @@
      "heading": 2,
      "yaw": 1.047198,
      "draws": 330,
-     "glCalls": 745,
+     "glCalls": 751,
      "programSwitches": 2,
-     "textureBinds": 38,
+     "textureBinds": 39,
      "triangles": 14573,
      "partsTested": 814,
      "partsDrawn": 213,
@@ -1045,9 +1045,9 @@
      "heading": 3,
      "yaw": 1.570796,
      "draws": 253,
-     "glCalls": 587,
+     "glCalls": 593,
      "programSwitches": 2,
-     "textureBinds": 34,
+     "textureBinds": 35,
      "triangles": 8798,
      "partsTested": 878,
      "partsDrawn": 154,
@@ -1061,11 +1061,11 @@
     {
      "heading": 4,
      "yaw": 2.094395,
-     "draws": 214,
-     "glCalls": 520,
+     "draws": 216,
+     "glCalls": 530,
      "programSwitches": 3,
-     "textureBinds": 39,
-     "triangles": 5358,
+     "textureBinds": 40,
+     "triangles": 5350,
      "partsTested": 931,
      "partsDrawn": 103,
      "kinds": {
@@ -1073,17 +1073,17 @@
       "mesh_alpha": 4,
       "mesh_clip": 83,
       "mesh_opaque": 37,
-      "punch": 2
+      "punch": 4
      }
     },
     {
      "heading": 5,
      "yaw": 2.617994,
-     "draws": 241,
-     "glCalls": 590,
+     "draws": 243,
+     "glCalls": 597,
      "programSwitches": 3,
-     "textureBinds": 51,
-     "triangles": 4380,
+     "textureBinds": 52,
+     "triangles": 4284,
      "partsTested": 864,
      "partsDrawn": 86,
      "kinds": {
@@ -1091,17 +1091,17 @@
       "mesh_alpha": 6,
       "mesh_clip": 60,
       "mesh_opaque": 78,
-      "punch": 6
+      "punch": 8
      }
     },
     {
      "heading": 6,
      "yaw": 3.141593,
-     "draws": 307,
-     "glCalls": 724,
+     "draws": 312,
+     "glCalls": 734,
      "programSwitches": 3,
-     "textureBinds": 48,
-     "triangles": 4259,
+     "textureBinds": 49,
+     "triangles": 4139,
      "partsTested": 933,
      "partsDrawn": 100,
      "kinds": {
@@ -1109,17 +1109,17 @@
       "mesh_alpha": 12,
       "mesh_clip": 38,
       "mesh_opaque": 153,
-      "punch": 10
+      "punch": 15
      }
     },
     {
      "heading": 7,
      "yaw": 3.665191,
-     "draws": 369,
-     "glCalls": 855,
+     "draws": 373,
+     "glCalls": 864,
      "programSwitches": 3,
-     "textureBinds": 55,
-     "triangles": 5518,
+     "textureBinds": 56,
+     "triangles": 5380,
      "partsTested": 822,
      "partsDrawn": 129,
      "kinds": {
@@ -1127,17 +1127,17 @@
       "mesh_alpha": 25,
       "mesh_clip": 39,
       "mesh_opaque": 202,
-      "punch": 11
+      "punch": 15
      }
     },
     {
      "heading": 8,
      "yaw": 4.18879,
-     "draws": 321,
-     "glCalls": 751,
+     "draws": 323,
+     "glCalls": 760,
      "programSwitches": 3,
-     "textureBinds": 48,
-     "triangles": 5131,
+     "textureBinds": 49,
+     "triangles": 5077,
      "partsTested": 762,
      "partsDrawn": 112,
      "kinds": {
@@ -1145,17 +1145,17 @@
       "mesh_alpha": 25,
       "mesh_clip": 22,
       "mesh_opaque": 176,
-      "punch": 7
+      "punch": 9
      }
     },
     {
      "heading": 9,
      "yaw": 4.712389,
-     "draws": 265,
-     "glCalls": 634,
+     "draws": 263,
+     "glCalls": 638,
      "programSwitches": 3,
-     "textureBinds": 42,
-     "triangles": 4950,
+     "textureBinds": 43,
+     "triangles": 4894,
      "partsTested": 795,
      "partsDrawn": 96,
      "kinds": {
@@ -1163,17 +1163,17 @@
       "mesh_alpha": 19,
       "mesh_clip": 38,
       "mesh_opaque": 115,
-      "punch": 6
+      "punch": 4
      }
     },
     {
      "heading": 10,
      "yaw": 5.235988,
-     "draws": 213,
-     "glCalls": 533,
+     "draws": 210,
+     "glCalls": 535,
      "programSwitches": 3,
-     "textureBinds": 41,
-     "triangles": 4930,
+     "textureBinds": 42,
+     "triangles": 4850,
      "partsTested": 780,
      "partsDrawn": 89,
      "kinds": {
@@ -1181,17 +1181,17 @@
       "mesh_alpha": 6,
       "mesh_clip": 42,
       "mesh_opaque": 76,
-      "punch": 5
+      "punch": 2
      }
     },
     {
      "heading": 11,
      "yaw": 5.759587,
-     "draws": 315,
-     "glCalls": 744,
+     "draws": 313,
+     "glCalls": 748,
      "programSwitches": 3,
-     "textureBinds": 48,
-     "triangles": 9240,
+     "textureBinds": 49,
+     "triangles": 9190,
      "partsTested": 765,
      "partsDrawn": 174,
      "kinds": {
@@ -1199,14 +1199,14 @@
       "mesh_alpha": 43,
       "mesh_clip": 75,
       "mesh_opaque": 113,
-      "punch": 3
+      "punch": 1
      }
     }
    ],
    "totals": {
-    "meanDraws": 302.4,
+    "meanDraws": 303.1,
     "maxDraws": 416,
-    "minDraws": 213
+    "minDraws": 210
    }
   }
  ]

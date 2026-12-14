@@ -290,11 +290,10 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup) and the Enhanced Veil's sphere and stars (dw_veil_sky, dw_veil_stars). */
+/** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup). The Veil belongs to acgl2 now (the skyVeil record): it has no three object to hide. */
 export const SKY_ROOTS_JS = `() => {
   const sb = window.__ac.skybox; const out = [];
   if (sb) { if (sb.skyObject) out.push(sb.skyObject); if (sb.skyObjectsGroup) out.push(sb.skyObjectsGroup); }
-  ${SCENE}.traverse((o) => { if (typeof o.name === 'string' && /^dw_veil_/.test(o.name)) out.push(o); });
   return out;
 }`;
 
@@ -998,51 +997,6 @@ const interiorsHidden: Ablation = {
   }`),
   revert: stubRevert('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render'),
   control: { quantity: 'draws per frame under the interior cell groups', observe: observeDrawsJs(ENVCELL_ROOTS_JS), expect: { kind: 'zero' } },
-};
-
-/**
- * draw.opaquesort (perf/draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque list sorted by shader program before material id. OFF by default (not pixel-identical); the row opens the
- * page with ?opaquesort=0 whatever the default becomes and apply installs the sort through acDebug.setOpaqueProgramSort. The control counts the program changes between neighbouring world draws per frame (the program each
- * material drew with last frame), which fall by more than half.
- */
-const DRAW_OPAQUESORT_NAME = 'draw.opaquesort';
-const DRAW_OPAQUESORT_CONTROL_DROP = 0.2;
-
-const drawOpaqueSort: Ablation = {
-  name: DRAW_OPAQUESORT_NAME,
-  describe: 'sorts the opaque draw list by shader program before material id (acDebug.setOpaqueProgramSort(true); the page is opened with ?opaquesort=0, so the base arm is the stock three.js order whatever the default is): the draws are the same and the sub-meshes of one object keep their order, so the picture changes only where two different objects tie on depth, and the program changes fall; transparent and clip-band order is untouched',
-  baseParams: [['opaquesort', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setOpaqueProgramSort !== 'function') throw new Error(${JSON.stringify(DRAW_OPAQUESORT_NAME)} + ': acDebug.setOpaqueProgramSort is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}]) { d.setOpaqueProgramSort(true); return { already: true, touched: [] }; }
-    const cur = d.setOpaqueProgramSort();
-    if (cur.on) throw new Error(${JSON.stringify(DRAW_OPAQUESORT_NAME)} + ': the opaque program sort is already on in the base arm, so the row would measure nothing: open the page with ?opaquesort=0 (perf-ablate adds it unless --param opaquesort= says otherwise)');
-    S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}] = { was: cur.override };
-    const r = d.setOpaqueProgramSort(true);
-    return { was: cur.override, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setOpaqueProgramSort === 'function' ? d.setOpaqueProgramSort(rec.was) : null;
-    delete S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'program changes per frame between neighbouring world draws (the program each material last drew with)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0, prev = -1;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null) { const p = r.properties.get(material); const id = p && p.currentProgram ? p.currentProgram.id : 0; if (prev !== -1 && id !== prev) n++; prev = id; }
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: DRAW_OPAQUESORT_CONTROL_DROP },
-  },
 };
 
 /**
@@ -2119,7 +2073,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
   particlesHidden,
-  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) (the Veil belongs to acgl2 now and is not hidden); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   shadowsOff,
   lightsTotal8,
@@ -2130,7 +2084,6 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayFlood,
   doorwayQuery,
   doorwayDoorclose,
-  drawOpaqueSort,
   doorwayPlanes,
   indoorBackdropClip,
   shadowsIndoorSkipOff,
@@ -2205,8 +2158,6 @@ export function fingerprintTask(): string {
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
       'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
-      // perf/draw-merge: the opaque program sort (draw.opaquesort).
-      'acDebug.opaqueSort': dbg && typeof dbg.setOpaqueProgramSort === 'function' ? String(dbg.setOpaqueProgramSort().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'serverObjectManager.remoteTransitionWorld': ac.serverObjectManager && 'remoteTransitionWorld' in ac.serverObjectManager ? (ac.serverObjectManager.remoteTransitionWorld === null ? 'null' : 'set') : 'none',

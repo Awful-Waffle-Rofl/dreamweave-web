@@ -163,7 +163,6 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
-import { veilRootIn } from './dreamweave/gfx/sky/index.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
@@ -191,7 +190,6 @@ import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
-import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
@@ -225,6 +223,7 @@ import {
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
+import { CellCameraArrays } from './dreamweave/acgl2/frameInput.js';
 import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
 import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
@@ -2449,9 +2448,6 @@ async function main() {
     fogFar: 1800,
   });
   sceneManager.initRenderer(canvas);
-  // DreamWeave perf (draw-merge, step 2): opaque draws sorted by program before material; OFF by default (not pixel-identical, see the file); `?opaquesort=1` turns it on where URL overrides are honoured (dreamweave/perf/opaqueProgramSort.ts).
-  let opaqueSortOverride: boolean | null = null;
-  applyOpaqueProgramSort(sceneManager);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
@@ -3623,11 +3619,14 @@ async function main() {
   });
   /** The flood answer is taken once per frame (retry / hold counters count frames); `cellFloodFrame.beginFrame()` once per frame, just before the draw-time decisions (dreamweave/perf/dungeonCellFlood.ts CellFloodFrame). */
   const cellFloodFrame = new CellFloodFrame((cam) => unreachedFlood.reachedCells(cam));
+  // The camera arrays the dungeon flood runs on (C2-dg): written once per frame where `cellFloodFrame.beginFrame()` runs, read by the objects' and emitters' flood questions and the settle.
+  const dungeonFrameCam = new CellCameraArrays();
+  let dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
   const floodOncePerFrame = cellFloodFrame.raw;
   // DreamWeave perf (perf/dungeon-cell-flood, dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=0` off): the dungeon's cell groups draw only when the same flood reaches them
   // (retail PView::DrawCells), plus the player's own cell; a camera in a neighbouring cell draws the rooms it sees that the player's PVS lacks.
   const dungeonCellFlood = new DungeonCellFlood({
-    cells: () => dungeonRenderer.cellGroups,
+    record: dungeonRenderer.record,
     reached: (cam) => (dungeonCellFloodOn() ? floodOncePerFrame(cam) : null),
     active: () => playerInDungeon && !!activeDungeonGroup,
     playerCell: () => dungeonLandblockId,
@@ -3640,12 +3639,19 @@ async function main() {
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
-    floodCells: (cam) => (unreachedObjectsOn() ? cellFloodFrame.consumerCells(cam) : null), // the cells the cell groups draw (spill included), so a root draws with its group
+    floodCells: () => (unreachedObjectsOn() ? cellFloodFrame.consumerCells(dungeonCamArrays) : null), // the cells the cell groups draw (spill included), so a root draws with its group
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
     cellOf: (root) => objectFloodCell(envCellOf(root), playerCellForFlood(playerInDungeon, dungeonLandblockId)), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
     shadow: shadowRecord,
   });
+  /** The dungeon record's answer for a full env-cell id: the flood's drawn set when it has one, else the player's-PVS slot; undefined for a cell the record does not hold. */
+  const dungeonViewDrawn = (cellId: number): boolean | undefined => {
+    const rec = dungeonRenderer.record;
+    const slot = rec.cells.get(cellId >>> 0);
+    if (!slot) return undefined;
+    return rec.valid ? rec.drawn.has(cellId & 0xffff) : slot.visible;
+  };
   /**
    * Whether the cell renderers draw an env cell this frame, as a server object in it sees it (updateInteriorVisibility): the dungeon stream's PVS (a cell the PVS hid that last frame's camera
    * flood reached draws too, one frame late) or the surface building-cell rule; undefined when no renderer holds the cell. One answer for the objects and their emitters.
@@ -3657,7 +3663,7 @@ async function main() {
   // particle object with the cell it is in), so the emitters of a room the PVS or the camera flood does not draw are hidden for the world draw, as their objects already are.
   const unreachedEmitters = new UnreachedEmitters({
     emitters: () => spellEffects,
-    floodCells: cellFloodFrame.consumerCells, // the same drawn-cell answer as the cell groups and the objects
+    floodCells: () => cellFloodFrame.consumerCells(dungeonCamArrays), // the same drawn-cell answer as the cell groups and the objects
     cellDrawn: objectCellDrawnNow,
     playerCell: () => playerCellForFlood(playerInDungeon, dungeonLandblockId),
     setVisibleQuiet,
@@ -4649,7 +4655,6 @@ async function main() {
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
   let gfxForBlackFrame: GfxController | null = null;
-  let gfxPipelineForBlackFrame: { readonly allocEpoch: number } | null = null;
   /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
   let blackFrameControl: BlackFrameControl | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
@@ -18381,6 +18386,8 @@ async function main() {
         /** The motion interp is off the ground (Falling holds: sliding or in the air). */
         animAirborne: animController?.airborne ?? false,
       }),
+      /** Whether the dungeon's drawn set holds this env cell (full id): the record's flood answer when it has one, else the player's-PVS slot; undefined outside a dungeon or for a cell not streamed. The object census reads it (surfaceCellDrawn answers undefined for a dungeon cell). */
+      dungeonCellDrawn: (cellId: number): boolean | undefined => (playerInDungeon && activeDungeonGroup ? dungeonViewDrawn(cellId) : undefined),
       /** The surface cell record's drawn flag for one env cell id (true / false; undefined when no record holds its block). The object census reads it. */
       surfaceCellDrawn: (cellId: number): boolean | undefined => surfaceCellDrawn(surfaceCellRecord.blocks, cellId >>> 0),
       /** CORE.14.b — live surface interior-cell visibility state. */
@@ -18499,17 +18506,6 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
-      },
-      /**
-       * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. OFF by default (`?opaquesort=1` turns it on);
-       * a value installs or removes the sort at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only.
-       */
-      setOpaqueProgramSort: (on?: boolean | null) => {
-        if (on !== undefined) {
-          opaqueSortOverride = on === null ? null : !!on;
-          setOpaqueProgramSort(sceneManager, opaqueSortOverride ?? opaqueProgramSortOn());
-        }
-        return { on: opaqueSortOverride ?? opaqueProgramSortOn(), override: opaqueSortOverride };
       },
       // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
       backdropClipTrace: (on?: boolean, clear?: boolean) => {
@@ -18663,14 +18659,14 @@ async function main() {
         return { on: unreachedEmittersOn(), override: unreachedEmittersOverride(), frames: st.frames, hidden: st.hidden, hiddenLast: st.hiddenLast, examinedLast: st.examinedLast, emitters: spellEffects.activeCount };
       },
       /**
-       * DreamWeave perf - A/B: in a dungeon, the cell groups the camera's portal flood does not reach are hidden for the draw (dreamweave/perf/dungeonCellFlood.ts;
+       * DreamWeave perf - A/B: in a dungeon, the cell feed draws only the cells the camera's portal flood reaches (dreamweave/perf/dungeonCellFlood.ts, C2-dg record;
        * `?dungeoncellflood=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports only. `hiddenLast` /
-       * `shownLast` are the cells the last applied frame hid (PVS-visible, unreached) and showed (PVS-hidden, reached); the totals run since the page loaded.
+       * `shownLast` are the cells the last settled frame left out (PVS-visible, unreached) and added (PVS-hidden, reached); the totals run since the page loaded.
        */
       setDungeonCellFlood: (on?: boolean | null) => {
         if (on !== undefined) setDungeonCellFloodOverride(on === null ? null : !!on);
         const f = dungeonCellFlood;
-        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard, litKeptLast: f.litKeptLast, litKeptTotal: f.litKeptTotal, hideMsLast: f.hideMsLast, hideMsMax: f.hideMsMax, hideMsTotal: f.hideMsTotal, hideFrames: f.hideFrames };
+        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard };
       },
       /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
@@ -24065,20 +24061,18 @@ async function main() {
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
-    cellFloodFrame.beginFrame(); // the flood and the drawn-cell answer (cell groups, objects, emitters) are computed once per frame, first asked by decide below
+    cellFloodFrame.beginFrame(); // the flood and the drawn-cell answer (feed, objects, emitters) are computed once per frame, first asked by decide below
+    dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
     offscreenObjects.decide(sceneManager.camera);
-    // DreamWeave perf (dungeonCellFlood): the cell groups the camera's flood does not reach are hidden for the draw (and the furniture LOD update below skips them); restored after the draw.
-    // run(): apply, the callback (everything up to the end of the world draw, not re-indented to keep the diff small), then restore in a finally: a throw anywhere in between still puts the flags back.
-    dungeonCellFlood.run(sceneManager.camera, () => {
+    // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
+    dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
     // threeOff: the scenery and statics passes serve only three's instanced meshes (dreamweave/perf/poolLod.ts); the buildings pool keeps its pass (camera collision).
     updateWorldPoolLods(datLightViewerPos);
     // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
-    envCellRenderer.updateFurnitureLod(datLightViewerPos);
-    // Phase 2, after the last LOD writer: a lamp cell's drawables (its group stays visible for the lights) are hidden for the draw.
-    dungeonCellFlood.hideLitDrawables();
+    envCellRenderer.updateFurnitureLod(datLightViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
 
     // GAP.2 / CORE.17.h.g.c.c.b — DAT light budget: rebuild retail's
     // distance-sorted static / dynamic light lists from the player position
@@ -24129,7 +24123,6 @@ async function main() {
     if (!gameStarted && acgl2PortalTunnel?.isOpen) { if (!tunnelShowedCanvas) { tunnelShowedCanvas = true; sceneManager.setWorldShown(true); } }
     else if (tunnelShowedCanvas) { tunnelShowedCanvas = false; if (!gameStarted) sceneManager.setWorldShown(false); }
     if (draw) acgl2PortalTunnel?.draw(); // C9: the portal tunnel is acgl2's second viewport on the page canvas, drawn after the world's pass (or its skip) while the teleport animation shows it
-    });
     framePhases.mark(PHASE.render);
     compileTrace?.frameEnd({
       at: performance.now(), workMs: performance.now() - workStart,
@@ -24186,7 +24179,7 @@ async function main() {
       teleportBusy: () => teleportBusy.value,
       portalState: () => gameUI.portalSpaceState as number,
       gfx: () => gfxForBlackFrame,
-      gfxAllocEpoch: () => gfxPipelineForBlackFrame?.allocEpoch ?? 0,
+      gfxAllocEpoch: () => 0, // the Enhanced pipeline owns no GPU targets under acgl2, so its allocation counter never moves
       extraContext: () => ({
         build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID, gpu: gpuName(), userAgent: navigator.userAgent,
         dynamicResolution: sceneManager.dynamicResolution ? { ratio: sceneManager.dynamicResolution.ratio, scale: sceneManager.dynamicResolution.scale } : null,
@@ -24440,7 +24433,7 @@ async function main() {
       loadedDrawDistance: () => terrainManager.getLoadedRadius(),
       landHeights: () => horizonLand,
     });
-    gfxPipelineForBlackFrame = installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env }).pipeline;
+    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
@@ -24507,7 +24500,7 @@ async function main() {
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
-      skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
+      skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
@@ -24535,8 +24528,8 @@ async function main() {
           indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
             active: () => playerInDungeon && !!activeDungeonGroup,
-            cells: () => dungeonRenderer.cellGroups,
-            drawnCells: () => dungeonCellFlood.drawnCells(sceneManager.camera),
+            cells: () => dungeonRenderer.record.cells,
+            drawnCells: (cam) => dungeonCellFlood.drawnCells(cam),
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
           landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),

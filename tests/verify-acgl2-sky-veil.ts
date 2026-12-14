@@ -1,18 +1,17 @@
 /**
- * acgl2 Veil (M6): DreamWeave's `sky` Enhanced layer (the night sky) drawn by acgl2. Real `SkyVeil` and `SkyPass` over the fake GL, and the real `SkyVeilAdopter` reading
- * three's own `createVeilObjects` (a synthetic cube and star catalog).
+ * acgl2 Veil and clear nights (C4-vl): DreamWeave's `sky` Enhanced layer (the night sky) drawn by acgl2. Real `SkyVeil` and `SkyPass` over the fake GL, and the real `SkyVeilAdopter`
+ * reading the three-free `skyVeil` record (a synthetic cube and star catalog).
  *
  * Pinned: what `SkyVeil` hands the GL (the cube, the sphere, the stars: once, then nothing per frame), where `SkyPass` draws it (in the star dome object's place, the dome object
  * itself skipped; nothing while inactive; a dome object that is not the star dome still draws), the shader constants against the host's, the adopter's verdicts
- * (off / taken / refused, once-per-object copies, the debug probes) and the knob.
+ * (off / taken / refused, once-per-target-and-version copies) and the knob; clear nights' cloud factor reaches the cloud layers' opacity uniform.
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, ModelLib, RECOMMENDED_DYNAMIC_PARTS, SkyPass, SkyVeil, particleHostOf, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import * as sh from '../packages/acgl2/src/shaders/skyVeil.js';
 import { SkyVeilAdopter, type SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.js';
 import * as K from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
-import { createVeilObjects, type VeilObjects } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
+import { createSkyVeilRecord, setSkyVeilData, veilSphere, type SkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -30,17 +29,20 @@ function surfaceBytes(type: number, tex: number): Uint8Array {
 }
 
 const STARS = 5;
-function synthetic(): VeilObjects {
+/** A record holding a synthetic cube and star catalog (the Veil standing in, unless `on` is cleared). */
+function synthetic(): SkyVeilRecord {
   const dir = new Float32Array(STARS * 3), color = new Float32Array(STARS * 3), sigma = new Float32Array(STARS), halo = new Float32Array(STARS);
   for (let i = 0; i < STARS; i++) { dir[i * 3] = 0; dir[i * 3 + 1] = 0; dir[i * 3 + 2] = 1; color[i * 3] = 0.5; color[i * 3 + 1] = 0.5; color[i * 3 + 2] = 0.5; sigma[i] = 1; halo[i] = i & 1; }
   const size = 2;
   const faces = [0, 1, 2, 3, 4, 5].map((f) => new Uint8Array(size * size * 4).fill(10 + f));
-  return createVeilObjects({ count: STARS, dir, color, sigma, halo }, faces, size);
+  const r = createSkyVeilRecord();
+  expect(setSkyVeilData(r, faces, size, { count: STARS, dir, color, sigma, halo })).toBe(true);
+  return r;
 }
 
 interface Rig { a: Acgl2; fake: ReturnType<typeof createFakeGl>; sky: SkyPass }
 /** A SkyPass over a one-object day group: the object is a static overlay (no arc, no scroll) whose gfx is `gfx`. */
-function rig(gfx: number): Rig {
+function rig(gfx: number, scrollX = 0): Rig {
   const fake = createFakeGl();
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
   expect(a.finishPrograms()).toBeNull();
@@ -61,7 +63,7 @@ function rig(gfx: number): Rig {
   host.retainObject = () => undefined; host.releaseObject = () => undefined;
   host.arcEdgeFadeSurfaces = () => [];
   const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] });
-  const so = { beginTime: 0, endTime: 1, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: 0 };
+  const so = { beginTime: 0, endTime: 1, beginAngle: 0, endAngle: 0, texVelocityX: scrollX, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: 0 };
   const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: [so], skyTime: [key(0), key(1)] } as unknown as DayGroup;
   const sky = new SkyPass(particleHostOf(a, lib), [group]);
   return { a, fake, sky };
@@ -71,17 +73,17 @@ const INPUT: SkyFrameInput = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true
 const CAM = new Float64Array([0, 0, 0]);
 const beginFrame = (r: Rig): void => r.a.beginFrame({ view: new Float64Array(16), proj: new Float32Array(16), cameraPos: CAM, env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null }, degMul: 0, outputSrgb: true, frameNo: 1 });
 
-/** Hand a `SkyVeil` everything three's objects hold, as the adopter does. */
-function feed(v: SkyVeil, o: VeilObjects): void {
-  const sg = o.sphere.geometry, pg = o.points.geometry;
-  expect(v.setCube(((o.cube.images as unknown as Array<{ image: { data: Uint8Array } }>).map((i) => i.image.data)), 2)).toBe(true);
-  expect(v.setSphere(sg.getAttribute('position').array as Float32Array, sg.getIndex()!.array as Uint32Array)).toBe(true);
-  expect(v.setStars(pg.getAttribute('position').array as Float32Array, pg.getAttribute('aColor').array as Float32Array, pg.getAttribute('aSigma').array as Float32Array, pg.getAttribute('aHalo').array as Float32Array, STARS)).toBe(true);
+/** Hand a `SkyVeil` everything the record holds, as the adopter does. */
+function feed(v: SkyVeil, r: SkyVeilRecord): void {
+  const st = r.stars!, sp = veilSphere();
+  expect(v.setCube(r.faces!, r.cubeSize)).toBe(true);
+  expect(v.setSphere(sp.positions, sp.indices)).toBe(true);
+  expect(v.setStars(st.dir, st.color, st.sigma, st.halo, st.count)).toBe(true);
   v.domeGfx.push(DOME);
   v.setState(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), 0.75, 2, 64);
 }
 
-const sphereIdxCount = (o: VeilObjects): number => o.sphere.geometry.getIndex()!.count;
+const sphereIdxCount = (): number => veilSphere().indices.length;
 const calls = (r: Rig, from: number, name: string): Array<{ name: string; args: unknown[] }> => r.fake.since(from).filter((c) => c.name === name);
 
 describe('SkyVeil data', () => {
@@ -111,7 +113,7 @@ describe('SkyPass with the Veil', () => {
     const from = r.fake.log.length;
     expect(r.sky.draw(0)).toBeGreaterThan(0);
     const el = calls(r, from, 'drawElements'), pts = calls(r, from, 'drawArrays');
-    expect(el.map((c) => c.args[1])).toEqual([sphereIdxCount(o)]); // the sphere's indices, and NOT the dome quad's 6
+    expect(el.map((c) => c.args[1])).toEqual([sphereIdxCount()]); // the sphere's indices, and NOT the dome quad's 6
     expect(pts).toHaveLength(1);
     expect(pts[0].args[0]).toBe(r.fake.gl.POINTS);
     expect(pts[0].args[2]).toBe(STARS);
@@ -196,7 +198,7 @@ describe('the Veil shaders', () => {
 describe('SkyVeilAdopter', () => {
   const fakeTarget = (): SkyVeilTarget & { cubes: number; spheres: number; stars: number; state: unknown[] } => {
     const t = {
-      active: false, domeGfx: [] as number[], hasCube: false, hasSphere: false, hasStars: false, cubes: 0, spheres: 0, stars: 0, state: [] as unknown[],
+      active: false, cloudScale: 1, domeGfx: [] as number[], hasCube: false, hasSphere: false, hasStars: false, cubes: 0, spheres: 0, stars: 0, state: [] as unknown[],
       setCube() { t.cubes++; t.hasCube = true; return true; },
       setSphere() { t.spheres++; t.hasSphere = true; return true; },
       setStars() { t.stars++; t.hasStars = true; return true; },
@@ -204,60 +206,97 @@ describe('SkyVeilAdopter', () => {
     };
     return t;
   };
+  const standing = (): SkyVeilRecord => { const r = synthetic(); r.on = true; r.opacity = 0.6; r.pixelRatio = 1.5; r.maxPointSize = 48; r.rot.set([1, 0, 0, 0, 0, 1, 0, 1, 0]); return r; };
 
-  it('takes the Veil three stands in this frame and copies the data once per object', () => {
-    const o = synthetic();
-    o.update({ timeOfDay: 0.25, opacity: 0.6, renderOrder: 3, pixelRatio: 1.5, maxPointSize: 48 });
-    o.root.visible = true;
-    const ad = new SkyVeilAdopter({ root: () => o.root });
+  it('takes the Veil the record says stands in this frame and copies the data once per target and data version', () => {
+    const r = standing();
+    const ad = new SkyVeilAdopter(r);
     const t = fakeTarget();
     expect(ad.frame(t)).toBe('taken');
     expect(t.active).toBe(true);
     expect([t.cubes, t.spheres, t.stars]).toEqual([1, 1, 1]);
     expect(t.domeGfx).toEqual([...K.REPLACED_GFX_IDS]);
-    expect(t.state[1]).toBe(0.6); expect(t.state[2]).toBe(1.5); expect(t.state[3]).toBe(48);
-    expect(t.state[0]).toEqual(Array.from(((o.sphere.material as THREE.ShaderMaterial).uniforms.uVeilRot.value as THREE.Matrix3).elements));
+    expect(t.state).toEqual([[1, 0, 0, 0, 0, 1, 0, 1, 0], 0.6, 1.5, 48]);
     expect(ad.frame(t)).toBe('taken');
     expect([t.cubes, t.spheres, t.stars]).toEqual([1, 1, 1]); // not copied again
     expect(t.domeGfx).toHaveLength(K.REPLACED_GFX_IDS.length);
+    setSkyVeilData(r, r.faces!, r.cubeSize, r.stars!); // a rebuild: a new data version
+    expect(ad.frame(t)).toBe('taken');
+    expect([t.cubes, t.spheres, t.stars]).toEqual([2, 2, 2]);
   });
 
-  it('is off while three keeps the Veil hidden (not stood in: sealed, no dome, fogged, building), and when the knob hands no target', () => {
-    const o = synthetic();
-    const ad = new SkyVeilAdopter({ root: () => o.root });
+  it('is off while the record says the Veil does not stand in (sealed, no dome, fogged, building), and when the knob hands no target', () => {
+    const r = standing();
+    const ad = new SkyVeilAdopter(r);
     const t = fakeTarget();
-    expect(ad.frame(t)).toBe('off'); // root.visible is three's own decision: false here
+    r.on = false;
+    expect(ad.frame(t)).toBe('off');
     expect(t.active).toBe(false);
-    o.root.visible = true;
+    r.on = true;
     expect(ad.frame(t)).toBe('taken');
     expect(ad.frame(null)).toBe('off');
     expect(t.active).toBe(false); // handed back at once
-    expect(new SkyVeilAdopter({ root: () => null }).frame(t)).toBe('off');
   });
 
-  it('refuses under gfx-ab\'s probes (three keeps drawing the magenta) and for data it cannot read', () => {
-    const o = synthetic();
-    o.root.visible = true;
-    const ad = new SkyVeilAdopter({ root: () => o.root });
+  it('refuses data it cannot mirror (no data held, or the target says no) and draws the retail dome', () => {
+    const r = standing();
     const t = fakeTarget();
-    o.update({ timeOfDay: 0, opacity: 1, renderOrder: 0, pixelRatio: 1, probe: true });
-    expect(ad.frame(t)).toBe('refused');
-    expect(t.active).toBe(false);
-    o.update({ timeOfDay: 0, opacity: 1, renderOrder: 0, pixelRatio: 1, probeStars: true });
-    expect(ad.frame(t)).toBe('refused');
-    o.update({ timeOfDay: 0, opacity: 1, renderOrder: 0, pixelRatio: 1 });
-    expect(ad.frame(t)).toBe('taken');
     const refusing = { ...fakeTarget(), setCube: () => false };
-    expect(new SkyVeilAdopter({ root: () => o.root }).frame(refusing as unknown as SkyVeilTarget)).toBe('refused');
+    expect(new SkyVeilAdopter(r).frame(refusing as unknown as SkyVeilTarget)).toBe('refused');
+    expect(refusing.active).toBe(false);
+    r.faces = null; r.stars = null;
+    expect(new SkyVeilAdopter(r).frame(t)).toBe('refused');
+    expect(t.active).toBe(false);
   });
 
   it('a new target (a rebuilt SkyPass) gets the data again', () => {
-    const o = synthetic();
-    o.root.visible = true;
-    const ad = new SkyVeilAdopter({ root: () => o.root });
+    const ad = new SkyVeilAdopter(standing());
     const a = fakeTarget(), b = fakeTarget();
     ad.frame(a); ad.frame(b);
     expect(b.cubes).toBe(1);
     expect(b.stars).toBe(1);
+  });
+
+  it('clear nights: the record\'s cloud factor reaches the target whether or not the Veil stands in, and release puts it back to 1', () => {
+    const r = standing();
+    const ad = new SkyVeilAdopter(r);
+    const t = fakeTarget();
+    r.cloudScale = 0.05;
+    expect(ad.frame(t)).toBe('taken');
+    expect(t.cloudScale).toBe(0.05);
+    r.on = false; r.cloudScale = 0.45;
+    expect(ad.frame(t)).toBe('off');
+    expect([t.active, t.cloudScale]).toEqual([false, 0.45]); // the Veil is not in, the clouds are still thinned
+    ad.release();
+    expect(t.cloudScale).toBe(1);
+    expect(ad.frame(null)).toBe('off');
+  });
+});
+
+describe('clear nights in the sky pass: a cloud layer\'s opacity is thinned by SkyVeil.cloudScale', () => {
+  /** The (opacity, fog) pair of every u_skyParams-shaped uniform4f of one draw, for a rig whose single object scrolls (a cloud layer) or not. */
+  const paramsOf = (scroll: number, scale: number, fog: boolean): number[][] => {
+    const r = rig(OTHER, scroll);
+    r.sky.veil.cloudScale = scale;
+    r.sky.update({ ...INPUT, fogOverrideActive: fog }, CAM); beginFrame(r);
+    const from = r.fake.log.length;
+    r.sky.draw(0);
+    return calls(r, from, 'uniform4f').map((c) => (c.args as number[]).slice(1));
+  };
+  const opacities = (rows: number[][]): number[] => rows.map((x) => x[2]);
+
+  it('a scrolling non-weather layer draws at the factor; the same object at factor 1 is retail', () => {
+    const retail = paramsOf(0.01, 1, false), thin = paramsOf(0.01, 0.25, false);
+    expect(retail.length).toBe(thin.length);
+    const diff = retail.map((x, i) => [x, thin[i]]).filter(([a, b]) => a.some((v, k) => v !== b[k]));
+    expect(diff).toHaveLength(1); // exactly one uniform call differs: the params
+    const [a, b] = diff[0];
+    expect(b[2]).toBeCloseTo(a[2] * 0.25, 6);
+    expect([b[0], b[1], b[3]]).toEqual([a[0], a[1], a[3]]); // luminosity, diffuse and the fog flag are untouched
+  });
+
+  it('a layer that does not scroll (not a cloud), and any layer under the fog override, stay retail', () => {
+    expect(paramsOf(0, 0.25, false)).toEqual(paramsOf(0, 1, false));
+    expect(paramsOf(0.01, 0.25, true)).toEqual(paramsOf(0.01, 1, true));
   });
 });
