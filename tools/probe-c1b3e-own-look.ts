@@ -13,10 +13,10 @@
  * Screenshots go to <outdir>. Never reads or logs location.search.
  */
 import { join } from 'node:path';
-import { adminCommand, enterWorld, shot, telepoi } from './lib/game-session.js';
+import { adminCommand, enterWorld, sessionArgs, shot, telepoi } from './lib/game-session.js';
 
 const out = process.argv[2] ?? 'runs-acgl2/c1b3e-own-look';
-const { browser, page } = await enterWorld({ settleMs: 8000, viewport: { width: 1280, height: 720 } });
+const { browser, page } = await enterWorld({ settleMs: 8000, viewport: { width: 1280, height: 720 }, ...sessionArgs() }); // sessionArgs: the browser a sim live grant attaches (AC_ATTACH), like every live tool
 const ev = <T = unknown>(js: string): Promise<T> => page.evaluate(js) as Promise<T>;
 let rc = 0;
 const verdict = (stage: string, ok: boolean, reading: unknown): void => {
