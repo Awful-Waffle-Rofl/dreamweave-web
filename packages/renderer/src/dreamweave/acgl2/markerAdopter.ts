@@ -29,14 +29,16 @@ import type { PatrolMarkerOverlay } from '../autoplay/PatrolMarkerOverlay.js';
 import type { QuestMarkerOverlay, QuestMarkerView } from '../quests/QuestMarkerOverlay.js';
 import {
   MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT,
+  SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF,
   MarkerRecord, type MarkerItemRec, type MarkerWriter,
 } from '@ac/world-geom/records/markers.js';
 
 /** The constants of acgl2's `world/Markers.ts`, owned by the record (the acgl2 module is loaded lazily; tests/verify-acgl2-markers.ts pins them equal). */
-export { MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT };
+export { MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT, SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF };
 
 /** The item `MarkerTarget.next()` hands out (acgl2's `MarkerItem`, restated structurally: this package never imports the module at load). */
-export type MarkerItemShape = MarkerItemRec;
+/** `depth` is optional here: acgl2's `MarkerItem` has it only once PR #605 lands, and the copy loop writes it only when the target item has the field. */
+export type MarkerItemShape = Omit<MarkerItemRec, 'depth'> & { depth?: number };
 
 /** The slice of acgl2's `MarkerPass` this reads (checked by shape: the instance comes from a dynamic import). */
 export interface MarkerTarget {
@@ -136,6 +138,7 @@ export class MarkerAdopter {
       b.sx = a.sx; b.sy = a.sy; b.sz = a.sz;
       b.r = a.r; b.g = a.g; b.b = a.b; b.a = a.a;
       b.blend = a.blend; b.shade = a.shade; b.tex = a.tex; b.cull = a.cull; b.far = a.far;
+      if (b.depth !== undefined) b.depth = a.depth;
       b.offsetFactor = a.offsetFactor; b.offsetUnits = a.offsetUnits; b.order = a.order; b.count = a.count;
     }
     rec.begin();
@@ -222,7 +225,6 @@ export class MarkerAdopter {
       positions = p; normals = nn;
     }
     rec.ok = t.defineMesh(id, positions, indices, normals, colorAttr ? colorAttr.array : null, dynamic);
-    if (rec.ok) this.defined++;
     return rec.ok ? id : -2;
   }
 
@@ -238,7 +240,6 @@ export class MarkerAdopter {
     rec = { id, version: tex.version };
     this.textures.set(tex, rec);
     if (!t.defineTexture(id, img)) { this.textures.delete(tex); return -1; }
-    this.textureUploads++;
     return id;
   }
 

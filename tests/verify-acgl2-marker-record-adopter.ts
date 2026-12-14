@@ -21,7 +21,7 @@ class Target implements MarkerTarget {
   removeTexture(id: number): boolean { this.removedTextures.push(id); return this.textures.delete(id); }
   begin(): void { this.items = []; }
   next(): MarkerItemShape {
-    const it = { mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 };
+    const it = { mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 };
     this.items.push(it);
     return it;
   }
@@ -45,6 +45,28 @@ function setup() {
 }
 
 describe('MarkerAdopter copy loop (record -> MarkerPass)', () => {
+  it('copies EVERY item field: a distinct value in each key of rec.next() arrives in the target item', () => {
+    const s = setup();
+    const t = new Target();
+    const it = s.rec.next();
+    const keys = Object.keys(it) as Array<keyof typeof it>;
+    keys.forEach((k, i) => { (it as unknown as Record<string, unknown>)[k] = k === 'far' ? true : 100 + i; });
+    const want = { ...it };
+    s.adopter.frame(t);
+    expect(t.items).toHaveLength(1);
+    for (const k of keys) expect([k, t.items[0][k as keyof MarkerItemShape]]).toEqual([k, want[k]]);
+    expect(keys).toContain('depth');
+  });
+
+  it('an item type without depth (acgl2 before #605) is copied without inventing the field', () => {
+    const s = setup();
+    const t = new Target();
+    t.next = () => { const x = { mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 }; t.items.push(x); return x; };
+    s.write();
+    s.adopter.frame(t);
+    expect('depth' in t.items[0]).toBe(false);
+  });
+
   it('copies a new mesh, a new texture and every item field, and turns the pass on', () => {
     const s = setup();
     const t = new Target();
@@ -53,7 +75,7 @@ describe('MarkerAdopter copy loop (record -> MarkerPass)', () => {
     expect(t.active).toBe(true);
     expect(t.meshes.get(s.mesh)).toEqual(TRI);
     expect(t.textures.get(s.tex)).toEqual({ width: 4, height: 4 });
-    expect(t.items).toEqual([{ mesh: s.mesh, x: 1.5, y: 2.5, z: 3.5, yaw: 0.25, sx: 2, sy: 3, sz: 4, r: 0.5, g: 0.25, b: 0.125, a: 0.75, blend: BLEND_ADDITIVE, shade: 2, tex: s.tex, cull: 1, far: true, offsetFactor: -1, offsetUnits: -2, order: 7, count: 3 }]);
+    expect(t.items).toMatchObject([{ mesh: s.mesh, x: 1.5, y: 2.5, z: 3.5, yaw: 0.25, sx: 2, sy: 3, sz: 4, r: 0.5, g: 0.25, b: 0.125, a: 0.75, blend: BLEND_ADDITIVE, shade: 2, tex: s.tex, cull: 1, far: true, offsetFactor: -1, offsetUnits: -2, order: 7, count: 3 }]);
   });
 
   it('copies a def again only when its version moved (a redefine, a touch), never otherwise', () => {

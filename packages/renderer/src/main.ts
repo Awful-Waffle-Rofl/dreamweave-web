@@ -22487,7 +22487,7 @@ async function main() {
     navLines.emit();
   }
   function rebuildNavLines(): void {
-    if (navLinesProbe && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value && !playerInDungeon) {
+    if (DW_DIAG_BUILD && navLinesProbe && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value && !playerInDungeon) {
       const h = navLinesProbe.half, cx = playerWorldX, cz = playerWorldZ;
       navLines.update(
         { points: [{ x: cx - h, z: cz - h, y: null }, { x: cx + h, z: cz - h, y: null }, { x: cx + h, z: cz + h, y: null }, { x: cx - h, z: cz + h, y: null }], circular: true, current: 1, radius: navLinesProbe.radius, outdoor: true },
