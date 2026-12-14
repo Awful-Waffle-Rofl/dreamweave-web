@@ -12,7 +12,6 @@
  * All behavioural: drives the real DungeonCollision / CollisionGrid.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { makePlane } from '@ac/shared';
@@ -83,8 +82,8 @@ describe('collisionKey — structured keys never alias', () => {
     dc.addGfxObjCollision(collisionKey.building(0xa9b4, 0, 'p', 0), gfx, { x: 50, y: 50, z: 0 }, IDQ, 0, 0);
     expect(dc.cellCount).toBe(2);
     // Both boxes still block.
-    expect(dc.getAdjustedMovement(new THREE.Vector3(10, 0, 7), 0, 2)).toEqual([0, 0]);
-    expect(dc.getAdjustedMovement(new THREE.Vector3(50, 0, 47), 0, 2)).toEqual([0, 0]);
+    expect(dc.getAdjustedMovement({ x: 10, y: 0, z: 7 }, 0, 2)).toEqual([0, 0]);
+    expect(dc.getAdjustedMovement({ x: 50, y: 0, z: 47 }, 0, 2)).toEqual([0, 0]);
   });
 });
 
@@ -102,7 +101,7 @@ describe('removeKey — per-landblock retirement of every source kind', () => {
     expect([dc.cellCount, dc.cylinderCount, dc.sphereCount]).toEqual([0, 0, 0]);
     expect(dc.hasCells).toBe(false);
     // Nothing blocks any more.
-    expect(dc.getAdjustedMovement(new THREE.Vector3(20, 0, 17), 0, 2)).toEqual([0, 2]);
+    expect(dc.getAdjustedMovement({ x: 20, y: 0, z: 17 }, 0, 2)).toEqual([0, 2]);
   });
 });
 
@@ -160,7 +159,7 @@ describe('spatial index is invisible — indexed === linear on the same sources'
     for (const k of ['b3', 'c7', 's11']) { indexed.removeKey(k); linear.removeKey(k); }
     let blocked = 0;
     for (let i = 0; i < 1500; i++) {
-      const pos = new THREE.Vector3(192 + r() * 150, r() * 1.5, 384 + r() * 150);
+      const pos = { x: 192 + r() * 150, y: r() * 1.5, z: 384 + r() * 150 };
       const dx = (r() - 0.5) * 3, dz = (r() - 0.5) * 3;
       const a = indexed.getAdjustedMovement(pos, dx, dz);
       const b = linear.getAdjustedMovement(pos, dx, dz);
@@ -234,7 +233,7 @@ describe.skipIf(!existsSync(CELL) || !existsSync(PORTAL))('spatial index on real
       const y = fy ?? 60 + r() * 20;
       if (fy !== null) floors++;
       expect(indexed.getFloorHeight(x, z, y + 0.5)).toBe(linear.getFloorHeight(x, z, y + 0.5));
-      const pos = new THREE.Vector3(x, y, z);
+      const pos = { x: x, y: y, z: z };
       const dx = (r() - 0.5) * 2, dz = (r() - 0.5) * 2;
       const a = indexed.getAdjustedMovement(pos, dx, dz);
       expect(a).toEqual(linear.getAdjustedMovement(pos, dx, dz));

@@ -17,7 +17,6 @@ import {
   stepPlayerMovement, stepMoveToMotion, transitionNumSteps, TRANSITIONAL_PERCENT_OF_RADIUS, cliffSlideOffset,
   type MovementServices, type MovementStepState, type MovementCollider, type MovementCreatureObstacles,
 } from '../packages/renderer/src/player/OutdoorMovement.js';
-import * as THREE from 'three';
 import { addCreatureObstacles, type CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
 import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import { MAX_QUANTUM } from '../packages/shared/src/physics/PhysicsQuantum.js';
@@ -590,9 +589,9 @@ describe('stepPlayerMovement — creatures collide inside the transition', () =>
     const keys = addCreatureObstacles(c, [b], creatureModel);
     expect(keys).toEqual(['creature:2147483649:c0']);
     // Blocks a body at the right height and range only.
-    const probe = new THREE.Vector3(100 - 2 * CREATURE_R - DungeonCollision.BODY_SPHERE_RADIUS - 0.05, 5, 200);
+    const probe = { x: 100 - 2 * CREATURE_R - DungeonCollision.BODY_SPHERE_RADIUS - 0.05, y: 5, z: 200 };
     expect(c.getAdjustedMovement(probe, 0.1, 0)).toEqual([0, 0]);
-    const above = new THREE.Vector3(probe.x, 5 + 2 * 1.8 + 2, 200);
+    const above = { x: probe.x, y: 5 + 2 * 1.8 + 2, z: 200 };
     expect(c.getAdjustedMovement(above, 0.1, 0)).toEqual([0.1, 0]);
   });
 });
