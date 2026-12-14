@@ -220,7 +220,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     player.update(0.5);
     expect(setScale).toHaveBeenCalled();
     const values = setScale.mock.calls.map((c) => c[1] as number);
-    for (const c of setScale.mock.calls) expect(c[0]).toBe(anchor);
+    for (const c of setScale.mock.calls) expect(c[0]).toBe(scriptAnchor(anchor));
     expect(values).toEqual([...values].sort((x, y) => x - y)); // a ramp up: each report is no lower than the last
     expect(new Set(values).size).toBeGreaterThan(1); // it ramped, it did not report one value
     expect(setScale.mock.calls.at(-1)![1]).toBeCloseTo(2.0, 4);
@@ -575,7 +575,7 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
     ]);
     player.play(script, scriptAnchor(anchor));
     expect(anchor.userData.lit).toBe(true);
-    expect(setLights).toHaveBeenCalledWith(anchor, true);
+    expect(setLights).toHaveBeenCalledWith(scriptAnchor(anchor), true);
     expect(mat.emissiveIntensity).toBe(0);
   });
 
@@ -592,7 +592,7 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
     ]);
     player.play(script, scriptAnchor(anchor));
     expect(anchor.userData.lit).toBe(false);
-    expect(setLights).toHaveBeenCalledWith(anchor, false);
+    expect(setLights).toHaveBeenCalledWith(scriptAnchor(anchor), false);
     expect(mat.emissiveIntensity).toBe(1.0);
   });
 });
