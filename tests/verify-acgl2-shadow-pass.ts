@@ -1,7 +1,7 @@
 /**
  * acgl2 M6 lightweight sun shadow (packages/acgl2/src/draw/ShadowPass.ts, shaders/shadow.ts) on the fake GL: what the caster list holds, what the receiver state does
  * on a frame that sets it and on one that does not (the hand-back), and that nothing else in the core is disturbed. The host half (frame hook, near-cascade record,
- * knob) is in verify-acgl2-shadow-host.ts.
+ * knob) is in verify-acgl2-shadow-host.ts. acgl2 OWNS the near cascade's depth map (ensureMap): no texture or framebuffer comes from the host.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -24,7 +24,6 @@ function shadowRig(): Rig {
 
 /** World -> [0,1]^3 over the cube [0,100]^3 (column-major). */
 const MAP = new Float64Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1]);
-const FB = { kind: 'framebuffer' } as unknown as WebGLFramebuffer;
 const CAM = [0, 0, 0];
 
 describe('shadow caster list', () => {
@@ -65,7 +64,7 @@ describe('shadow caster list', () => {
     r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(10, 10, 10), 10, 10, 10);
     r.a.beginFrame(frame([50, 50, -30]));
     const from = r.fake.log.length;
-    expect(r.a.drawShadowCasters(FB, 1024, MAP)).toBe(0);
+    expect(r.a.drawShadowCasters(1024, MAP)).toBe(0);
     // The map is still cleared: on a frame acgl2 owns the near cascade nothing else clears it, so a stale shadow would stay.
     const clears = r.fake.since(from).filter((c) => c.name === 'clear');
     expect(clears.length).toBe(1);
@@ -79,12 +78,12 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
     r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(10, 10, 10), 10, 10, 10);
     r.a.beginFrame(frame([50, 50, -30]));
     const before = r.a.cache.stats.draws;
-    const n = r.a.drawShadowCasters(FB, 1024, MAP);
+    const n = r.a.drawShadowCasters(1024, MAP);
     expect(n).toBe(1);
     return { r, draws: r.a.cache.stats.draws - before };
   }
 
-  it('drawShadowCasters issues the caster draw into the given framebuffer at the map size, colour off, and does not touch the sampler binding', () => {
+  it('drawShadowCasters issues the caster draw into its own depth-only framebuffer at the map size, colour off, and does not touch the sampler binding', () => {
     const { r, draws } = drawn();
     expect(draws).toBe(1);
     const names = r.fake.names();
@@ -103,7 +102,7 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
     expect(r.w.stats.shadowCasters).toBe(0);
     r.a.beginFrame(frame([50, 50, -30]));
     expect(r.w.stats.shadowCasters).toBe(0); // before the caster step runs, a frame has drawn none
-    const n = r.a.drawShadowCasters(FB, 1024, MAP);
+    const n = r.a.drawShadowCasters(1024, MAP);
     expect(n).toBe(2);
     expect(r.w.stats.shadowCasters).toBe(2);
     r.a.beginFrame(frame([50, 50, -30])); // the next frame never calls the caster step: the count does not carry over
@@ -113,7 +112,7 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
   it('drawShadowCasters before beginFrame answers -1 and touches nothing (the part rows are not uploaded yet; the host then sets no receiver)', () => {
     const r = shadowRig();
     const from = r.fake.log.length;
-    expect(r.a.drawShadowCasters(FB, 1024, MAP)).toBe(-1);
+    expect(r.a.drawShadowCasters(1024, MAP)).toBe(-1);
     expect(r.fake.since(from).filter((c) => c.name === 'clear' || c.name === 'drawElementsInstanced')).toEqual([]);
   });
 
@@ -133,9 +132,8 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
 
   it('a receiver set for the frame is written to the programs once, the frame after it is off again', () => {
     const r = shadowRig();
-    const tex = { kind: 'texture' } as unknown as WebGLTexture;
     r.a.beginFrame(frame([50, 50, -30]));
-    r.a.setShadowReceiver({ texture: tex, map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 });
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 });
     let from = r.fake.log.length;
     r.a.drawOpaque({ framebuffer: null, width: 64, height: 64 } as never);
     let a4 = r.fake.since(from).filter((c) => c.name === 'uniform4fv').map((c) => Array.from(c.args[1] as ArrayLike<number>));
@@ -152,7 +150,7 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
   it('the receiver matrix is the map matrix times the camera translation (positions in the shaders are camera-relative)', () => {
     const r = shadowRig();
     r.a.beginFrame(frame([50, 20, -30]));
-    r.a.setShadowReceiver({ texture: { kind: 'texture' } as unknown as WebGLTexture, map: MAP, sun: [0, 1, 0], strength: 1, offset: 0, bias: 0 });
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 1, offset: 0, bias: 0 });
     const from = r.fake.log.length;
     r.a.drawOpaque({ framebuffer: null, width: 64, height: 64 } as never);
     const m = r.fake.since(from).filter((c) => c.name === 'uniformMatrix4fv').map((c) => Array.from(c.args[2] as ArrayLike<number>))[0];
@@ -166,12 +164,112 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
   it('a caller-built list (drawList) is never shadowed even when the frame set a receiver', () => {
     const r = shadowRig();
     r.a.beginFrame(frame([50, 50, -30]));
-    r.a.setShadowReceiver({ texture: { kind: 'texture' } as unknown as WebGLTexture, map: MAP, sun: [0, 1, 0], strength: 1, offset: 0, bias: 0 });
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 1, offset: 0, bias: 0 });
     r.a.drawOpaque({ framebuffer: null, width: 64, height: 64 } as never); // programs now hold on = 1
     const from = r.fake.log.length;
     r.a.drawList(new Int32Array(0), 0);
     const a4 = r.fake.since(from).filter((c) => c.name === 'uniform4fv').map((c) => Array.from(c.args[1] as ArrayLike<number>));
     expect(a4.length).toBeGreaterThan(0);
     for (const v of a4) expect(v[0]).toBe(0);
+  });
+});
+
+describe('acgl2 owns the near cascade map', () => {
+  const creates = (r: Rig, from: number, name: string): number => r.fake.since(from).filter((c) => c.name === name).length;
+  const storages = (r: Rig, from: number): number[][] => r.fake.since(from).filter((c) => c.name === 'texStorage2D').map((c) => c.args.slice(3) as number[]);
+
+  it('the first caster draw allocates a depth texture of the given size and a depth-only framebuffer; the next frames and a repeat of the same size allocate nothing', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    const sp = (r.a as unknown as { shadowPass: { mapSize: number; mapFramebuffer: unknown; mapTexture: unknown } }).shadowPass;
+    expect([sp.mapSize, sp.mapFramebuffer, sp.mapTexture]).toEqual([0, null, null]);
+    let from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(1024, MAP)).toBe(0);
+    expect(storages(r, from)).toContainEqual([1024, 1024]);
+    expect(creates(r, from, 'createFramebuffer')).toBe(1);
+    expect(r.fake.since(from).some((c) => c.name === 'framebufferTexture2D')).toBe(true);
+    expect([sp.mapSize, sp.mapFramebuffer !== null, sp.mapTexture !== null]).toEqual([1024, true, true]);
+    r.a.beginFrame(frame([50, 50, -30]));
+    from = r.fake.log.length;
+    r.a.drawShadowCasters(1024, MAP);
+    expect(creates(r, from, 'createFramebuffer') + creates(r, from, 'createTexture') + storages(r, from).length).toBe(0);
+  });
+
+  it('readBuffer(NONE) is issued only while the map framebuffer is the READ binding, and the read binding is back at the default after (the default framebuffer keeps its colour read buffer, so readPixels still works)', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    const from = r.fake.log.length;
+    r.a.drawShadowCasters(512, MAP);
+    const sp = (r.a as unknown as { shadowPass: { mapFramebuffer: unknown } }).shadowPass;
+    const calls = r.fake.since(from).filter((c) => c.name === 'bindFramebuffer' || c.name === 'readBuffer');
+    const reads = calls.map((c, i) => ({ c, i })).filter((x) => x.c.name === 'readBuffer');
+    expect(reads.length).toBe(1);
+    const prev = calls.slice(0, reads[0].i).filter((c) => c.name === 'bindFramebuffer' && c.args[0] === (r.fake.gl as unknown as { READ_FRAMEBUFFER: number }).READ_FRAMEBUFFER);
+    expect(prev.length).toBeGreaterThan(0);
+    expect(prev[prev.length - 1].args[1]).toBe(sp.mapFramebuffer);
+    const after = calls.slice(reads[0].i + 1).filter((c) => c.name === 'bindFramebuffer' && c.args[0] === (r.fake.gl as unknown as { READ_FRAMEBUFFER: number }).READ_FRAMEBUFFER);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after[after.length - 1].args[1]).toBe(null);
+  });
+
+  it('releaseShadowMap deletes the depth texture and the framebuffer (nothing held, size 0); a second release is a no-op; the next caster draw allocates them again', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    expect(r.a.drawShadowCasters(512, MAP)).toBe(0);
+    const sp = (r.a as unknown as { shadowPass: { mapSize: number; mapFramebuffer: unknown; mapTexture: unknown } }).shadowPass;
+    expect(sp.mapSize).toBe(512);
+    const dels = (from: number, name: string): number => r.fake.since(from).filter((c) => c.name === name).length;
+    let from = r.fake.log.length;
+    r.a.releaseShadowMap();
+    expect([dels(from, 'deleteFramebuffer'), dels(from, 'deleteTexture')]).toEqual([1, 1]);
+    expect([sp.mapSize, sp.mapFramebuffer, sp.mapTexture]).toEqual([0, null, null]);
+    from = r.fake.log.length;
+    r.a.releaseShadowMap();
+    expect([dels(from, 'deleteFramebuffer'), dels(from, 'deleteTexture')]).toEqual([0, 0]);
+    r.a.beginFrame(frame([50, 50, -30]));
+    from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(512, MAP)).toBe(0);
+    expect([creates(r, from, 'createFramebuffer'), storages(r, from)]).toEqual([1, [[512, 512]]]);
+    expect(sp.mapSize).toBe(512);
+  });
+
+  it('a different size reallocates the map and frees the old one; the receiver samples the new map', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    r.a.drawShadowCasters(512, MAP);
+    const from = r.fake.log.length;
+    r.a.drawShadowCasters(1024, MAP);
+    expect(storages(r, from)).toContainEqual([1024, 1024]);
+    expect(creates(r, from, 'deleteFramebuffer')).toBe(1);
+    expect(creates(r, from, 'deleteTexture')).toBe(1);
+    const sp = (r.a as unknown as { shadowPass: { mapSize: number } }).shadowPass;
+    expect(sp.mapSize).toBe(1024);
+  });
+
+  it('an unusable size, or a framebuffer the GL calls incomplete, draws nothing and answers -1 (the host sets no receiver); the half-made objects are deleted', () => {
+    const r = shadowRig();
+    const slot = r.w.addBlock(blockId(0, 0));
+    r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(10, 10, 10), 10, 10, 10);
+    r.a.beginFrame(frame([50, 50, -30]));
+    for (const bad of [0, -5, NaN, Infinity]) expect(r.a.drawShadowCasters(bad, MAP), `size ${bad}`).toBe(-1);
+    r.fake.setOptions({ incompleteFramebuffer: true });
+    const from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(1024, MAP)).toBe(-1);
+    expect(r.fake.since(from).filter((c) => c.name === 'clear' || c.name === 'drawElementsInstanced')).toEqual([]);
+    expect(creates(r, from, 'deleteFramebuffer')).toBe(1);
+    expect(creates(r, from, 'deleteTexture')).toBe(1);
+    r.fake.setOptions({ incompleteFramebuffer: false });
+    expect(r.a.drawShadowCasters(1024, MAP)).toBe(1); // the next frame tries again and works
+  });
+
+  it('a texture handed in with the receiver overrides the map (the GL smoke draws into a map of its own)', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    r.a.drawShadowCasters(256, MAP);
+    const own = { kind: 'smoke texture' } as unknown as WebGLTexture;
+    r.a.setShadowReceiver({ texture: own, map: MAP, sun: [0, 1, 0], strength: 1, offset: 0, bias: 0 });
+    const from = r.fake.log.length;
+    r.a.drawOpaque({ framebuffer: null, width: 64, height: 64 } as never);
+    expect(r.fake.since(from).some((c) => c.name === 'bindTexture' && c.args[1] === own)).toBe(true);
   });
 });

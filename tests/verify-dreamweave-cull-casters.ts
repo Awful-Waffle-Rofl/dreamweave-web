@@ -1,13 +1,11 @@
 /**
  * Perf-lab candidate doorway-cull-casters: the doorway cull (dreamweave/world/doorwayRectCull.ts, sections 3 and 3b) no longer
  * keeps a clipped furniture mesh or server-object part just because it casts a sun shadow. It hides it for the world draw and
- * lists it in `cullHiddenCasters` (gfx/shadows/live.ts); the REAL ShadowFrame (gfx/shadows/pass.ts drawMaps) shows the list for
- * its cascades and hides it again in a `finally`. The shadow assertions read what the pass hands three's shadow map: the stub
- * renderer's `shadowMap.render` walks the scene with `traverseVisible`, as three's caster renderer does (it skips an object whose
- * `visible` is false), so a caster that is not visible there would drop its shadow.
+ * lists it in `cullHiddenCasters` (gfx/shadows/live.ts). The three shadow pass that used to show that list to its cascades is gone
+ * (acgl2 draws its own casters, from its own part rows), so what is pinned here is the cull's side: held casters are hidden for the
+ * world draw, listed until afterRender, and the list and the visibility are given back.
  *
- * One frame is main.ts's order: cull.update, then the render with the shadow pass inside it ahead of the world draw, then
- * cull.afterRender.
+ * One frame is main.ts's order: cull.update, the world draw, cull.afterRender.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
@@ -18,10 +16,6 @@ import {
   DOORWAY_CULLED_KEY, DOORWAY_FLOOD_OFF, DOORWAY_OCCLUSION_OFF, DOORWAY_PLANES_OFF, DoorwayRectCull, cullCastersInput, cullCastersToggle, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { cullHiddenCasters, sunShadowsLive, threeOffGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
-import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
-import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 
 const LB = 0xa9b4;
 const shared = new THREE.MeshLambertMaterial();
@@ -100,84 +94,21 @@ function rig(opts: { fresh?: boolean } = {}): Rig {
   return { reg, scene, furnCaster, furnPlain, obj, inDoor, casters: [furnCaster, body], plains: [furnPlain, hand] };
 }
 
-interface StubShadowRenderer {
-  shadowMap: { enabled: boolean; type: THREE.ShadowMapType; render(lights: THREE.Light[], scene: THREE.Scene, camera: THREE.Camera): void };
-  info: { render: { calls: number; triangles: number } };
-  autoClear: boolean;
-  target: THREE.WebGLRenderTarget | null;
-  clear: THREE.Color; alpha: number;
-  /** For each shadowMap.render with lights: the cascade's light name and the names three's caster renderer would walk (visible meshes). */
-  seen: Array<{ light: string; visible: string[] }>;
-  /** Throw from the caster renderer on the next call with lights. */
-  boom: boolean;
-  getRenderTarget(): THREE.WebGLRenderTarget | null;
-  setRenderTarget(t: THREE.WebGLRenderTarget | null): void;
-  render(scene: THREE.Scene, camera: THREE.Camera): void;
-  getClearColor(c: THREE.Color): THREE.Color;
-  getClearAlpha(): number;
-  setClearColor(c: THREE.Color, a: number): void;
-}
-
-/** The real pass's renderer surface (as tests/verify-dreamweave-gfx-shadows.ts stubRenderer), recording what the caster renderer is handed. */
-function stubRenderer(world: THREE.Scene): StubShadowRenderer {
-  const r: StubShadowRenderer = {
-    shadowMap: {
-      enabled: false, type: THREE.PCFShadowMap,
-      render(lights) {
-        if (!r.shadowMap.enabled || lights.length === 0) return;
-        if (r.boom) throw new Error('caster boom');
-        const visible: string[] = [];
-        world.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh && o.castShadow && o.name) visible.push(o.name); });
-        r.seen.push({ light: lights[0].name, visible });
-        for (const l of lights as THREE.DirectionalLight[]) {
-          const s = l.shadow;
-          if (!s.map) { s.map = new THREE.WebGLRenderTarget(s.mapSize.x, s.mapSize.y); s.map.depthTexture = new THREE.DepthTexture(s.mapSize.x, s.mapSize.y); }
-          s.updateMatrices(l);
-        }
-      },
-    },
-    info: { render: { calls: 0, triangles: 0 } },
-    autoClear: true, target: null, clear: new THREE.Color(0.2, 0.3, 0.4), alpha: 0.5, seen: [], boom: false,
-    getRenderTarget() { return r.target; },
-    setRenderTarget(t) { r.target = t; },
-    render(scene, camera) { r.shadowMap.render([], scene, camera); (scene.onAfterRender as (...a: unknown[]) => void)(r, scene, camera, r.target); },
-    getClearColor(c) { return c.copy(r.clear); },
-    getClearAlpha() { return r.alpha; },
-    setClearColor(c, a) { r.clear.copy(c); r.alpha = a; },
-  };
-  return r;
-}
-
-function sun(): THREE.DirectionalLight {
-  const s = new THREE.DirectionalLight(0xffffff, 1);
-  s.position.set(Math.sqrt(1 - 0.8 * 0.8) * 200, 0.8 * 200, 0);
-  return s;
-}
-const SHADOWS_ON: GfxEffects = { ...NO_EFFECTS, shadows: true };
+const names = (o: THREE.Object3D): string[] => { const out: string[] = []; o.traverseVisible((m) => { if ((m as THREE.Mesh).isMesh && m.name) out.push(m.name); }); return out; };
 
 interface FrameResult {
-  /** Visible named casters seen by each cascade's caster renderer. */
-  shadow: Array<{ light: string; visible: string[] }>;
-  /** Names the world draw would draw (every visible named mesh) after the shadow pass ran. */
+  /** Names the world draw would draw (every visible named mesh). */
   main: string[];
   /** After afterRender. */
   after: string[];
-  error: unknown;
 }
 
-const names = (o: THREE.Object3D): string[] => { const out: string[] = []; o.traverseVisible((m) => { if ((m as THREE.Mesh).isMesh && m.name) out.push(m.name); }); return out; };
-
-/** One frame in main.ts's order: cull.update, the render (the shadow pass runs inside it, ahead of the world draw), cull.afterRender. */
-function frame(cull: DoorwayRectCull, pass: ShadowFrame, r: StubShadowRenderer, rg: Rig, n: number): FrameResult {
+/** One frame in main.ts's order: cull.update, the world draw, cull.afterRender. */
+function frame(cull: DoorwayRectCull, rg: Rig): FrameResult {
   cull.update(rg.reg, cam());
-  const ctx: GfxFrameContext = { renderer: r as never, scene: rg.scene, camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame: n };
-  r.seen.length = 0;
-  let error: unknown = null;
-  try { pass.render(ctx); } catch (e) { error = e; }
-  const shadow = r.seen.map((x) => ({ ...x }));
   const main = names(rg.scene);
   cull.afterRender();
-  return { shadow, main, after: names(rg.scene), error };
+  return { main, after: names(rg.scene) };
 }
 
 afterEach(() => {
@@ -205,58 +136,39 @@ describe('acgl2 threeOff: the cull stops keeping shadow casters for a shadow pas
   });
 });
 
-describe('doorway cull casters: culled for the world draw, shown to the shadow pass', () => {
-  it('a culled caster is hidden in the main draw, visible inside both cascades the real ShadowFrame draws, hidden again after the pass, and visible after afterRender', () => {
+describe('doorway cull casters: culled for the world draw', () => {
+  it('a culled caster is hidden in the main draw and listed until afterRender, which shows it again and empties the list', () => {
     const rg = rig();
     sunShadowsLive.on = true;
     const cull = new DoorwayRectCull();
-    const r = stubRenderer(rg.scene);
-    const pass = new ShadowFrame();
-    const f = frame(cull, pass, r, rg, 1);
-    expect(f.error).toBeNull();
-    // Both cascades ran this frame (first frame: near and far), and every caster, held ones included, reached each one.
-    expect(f.shadow.map((s) => s.light)).toEqual(['dwShadow.near', 'dwShadow.far']);
-    for (const s of f.shadow) expect(s.visible.sort()).toEqual(['furnCaster', 'in_door', 'obj_body']);
+    cull.update(rg.reg, cam());
+    expect(cullHiddenCasters.slice().sort((x, y) => (x as THREE.Mesh).name.localeCompare((y as THREE.Mesh).name))).toEqual([rg.furnCaster, rg.obj.parts[0]]);
+    const main = names(rg.scene);
     // The world draw loses the two held casters and the two held non-casters; the one in the doorway stays.
-    expect(f.main).not.toContain('furnCaster');
-    expect(f.main).not.toContain('obj_body');
-    expect(f.main).not.toContain('furnPlain');
-    expect(f.main).not.toContain('obj_hand');
-    expect(f.main).toContain('in_door');
+    expect(main).not.toContain('furnCaster');
+    expect(main).not.toContain('obj_body');
+    expect(main).not.toContain('furnPlain');
+    expect(main).not.toContain('obj_hand');
+    expect(main).toContain('in_door');
     expect(cull.stats.furnitureCulled).toBe(2);
     expect(cull.stats.objectPartsCulled).toBe(2);
-    // Hidden again after the pass, the non-casters were never shown to it, and afterRender gives every mesh back.
-    expect(f.after).toEqual(expect.arrayContaining(['furnCaster', 'furnPlain', 'obj_body', 'obj_hand', 'in_door']));
+    cull.afterRender();
+    expect(names(rg.scene)).toEqual(expect.arrayContaining(['furnCaster', 'furnPlain', 'obj_body', 'obj_hand', 'in_door']));
     expect(cullHiddenCasters).toEqual([]);
     expect(rg.casters.concat(rg.plains).every((m) => m.visible)).toBe(true);
     expect(rg.casters.concat(rg.plains).every((m) => m.userData[DOORWAY_CULLED_KEY] === undefined)).toBe(true);
   });
 
-  it('the casters are hidden for the world draw between the pass and afterRender (not left shown by the pass)', () => {
-    const rg = rig();
-    const cull = new DoorwayRectCull();
-    const r = stubRenderer(rg.scene);
-    cull.update(rg.reg, cam());
-    expect(cullHiddenCasters.slice().sort((a, b) => (a as THREE.Mesh).name.localeCompare((b as THREE.Mesh).name))).toEqual([rg.furnCaster, rg.obj.parts[0]]);
-    new ShadowFrame().render({ renderer: r as never, scene: rg.scene, camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame: 1 });
-    expect(rg.casters.map((m) => m.visible)).toEqual([false, false]);
-    expect(rg.plains.map((m) => m.visible)).toEqual([false, false]);
-    cull.afterRender();
-    expect(cullHiddenCasters).toEqual([]);
-    expect(rg.casters.concat(rg.plains).map((m) => m.visible)).toEqual([true, true, true, true]);
-  });
-
-  it('with cullCasters off (?cullcasters=0) the old rule holds: casters stay drawn while the pass can draw, nothing is listed, the pass sees them without any reveal', () => {
+  it('with cullCasters off (?cullcasters=0) the old rule holds: casters stay drawn while casters can draw, nothing is listed', () => {
     const rg = rig();
     sunShadowsLive.on = true;
     const cull = new DoorwayRectCull();
     cull.cullCasters = false;
-    const r = stubRenderer(rg.scene);
-    const f = frame(cull, new ShadowFrame(), r, rg, 1);
+    const f = frame(cull, rg);
     expect(f.main).toEqual(expect.arrayContaining(['furnCaster', 'obj_body', 'in_door']));
     expect(f.main).not.toContain('furnPlain');
     expect(f.main).not.toContain('obj_hand');
-    for (const s of f.shadow) expect(s.visible.sort()).toEqual(['furnCaster', 'in_door', 'obj_body']);
+    expect(cullHiddenCasters).toEqual([]);
     expect(cull.stats.furnitureCulled).toBe(1);
     expect(cull.stats.objectPartsCulled).toBe(1);
   });
@@ -279,31 +191,6 @@ describe('doorway cull casters: culled for the world draw, shown to the shadow p
     runDoorwayRectCull(cull, inputs, rg.reg, cam());
     expect([rg.furnCaster.visible, rg.obj.parts[0].visible]).toEqual([false, false]);
     expect(cullHiddenCasters.length).toBe(2);
-    cull.afterRender();
-  });
-
-  it('a throw inside the shadow pass still hides the revealed casters again (and the list is cleared by afterRender)', () => {
-    const rg = rig();
-    const cull = new DoorwayRectCull();
-    const r = stubRenderer(rg.scene);
-    r.boom = true;
-    cull.update(rg.reg, cam());
-    expect(() => new ShadowFrame().render({ renderer: r as never, scene: rg.scene, camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame: 1 })).toThrow('caster boom');
-    expect(rg.casters.map((m) => m.visible)).toEqual([false, false]); // not left visible by the aborted pass
-    cull.afterRender();
-    expect(rg.casters.map((m) => m.visible)).toEqual([true, true]);
-    expect(cullHiddenCasters).toEqual([]);
-  });
-
-  it('a caster that is already visible when the pass starts is left visible (the pass only hides what it showed)', () => {
-    const rg = rig();
-    const cull = new DoorwayRectCull();
-    const r = stubRenderer(rg.scene);
-    cull.update(rg.reg, cam());
-    rg.furnCaster.visible = true; // an owner showed it again between the cull and the pass
-    new ShadowFrame().render({ renderer: r as never, scene: rg.scene, camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame: 1 });
-    expect(rg.furnCaster.visible).toBe(true);
-    expect(rg.obj.parts[0].visible).toBe(false);
     cull.afterRender();
   });
 
@@ -361,6 +248,5 @@ describe('doorway cull casters: the main.ts wiring', () => {
   });
 
   // main.ts itself cannot be imported, and the hygiene ratchet bans a test that reads it. What pins its call is the type: DoorwayCullInputs makes both
-  // cullCasters fields required, so deleting main.ts's line is a tsc error (the PR body records the run). The probe's capture length (a whole number of
-  // SH_FAR_EVERY renders) is pinned in tests/verify-probe-doorway-cull-session.ts.
+  // cullCasters fields required, so deleting main.ts's line is a tsc error (the PR body records the run). The probe's capture length is pinned in tests/verify-probe-doorway-cull-session.ts.
 });

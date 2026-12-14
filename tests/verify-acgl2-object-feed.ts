@@ -33,7 +33,6 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
-import { shadowPassGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
@@ -1853,6 +1852,17 @@ describe('the local player (A4.7b)', () => {
     src.setLevels(null); r.run(3);
     expect(mats().slice(4)).toEqual([['l', h, -1, -1], ['d', h, -1, 1]]);
     expect(mats().length).toBe(6);
+  });
+
+  it('the player\'s own object (the self handle) is marked a character, and so is the item it holds: the shadow caster rule gives the local player feet shadows at any part size', () => {
+    const { r, w } = selfRig();
+    addCopy(w, 0x80000011);
+    r.run(4);
+    const h = r.feed.handleOf(GUID);
+    expect(h).toBeGreaterThanOrEqual(0);
+    expect(r.layer.chars.get(h)).toBe(true);
+    const [[itemH]] = [...r.layer.attached.entries()];
+    expect(r.layer.chars.get(itemH)).toBe(true);
   });
 
   it('the player\'s own object is created with noDegrade (retail: the own character is never lowered), with or without the model\'s NO_DEGRADE_KEY; the item it holds is not (it degrades as usual)', () => {
