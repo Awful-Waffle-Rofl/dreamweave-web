@@ -232,7 +232,10 @@ export class WorldLoader {
     if (this.pendingBlocks.size === 0 && this.incompleteBlocks.size === 0) return 0;
     const now = missNow();
     let n = 0, rebuilt = 0;
-    for (const [id, want] of [...this.pendingBlocks]) if (this.loadBlock(id, want.objects, true) !== null) n++;
+    for (const [id, want] of [...this.pendingBlocks]) {
+      if (residentNow(this.src.cell, id) === false) continue; // its terrain file is not here: a read would only count another miss
+      if (this.loadBlock(id, want.objects, true) !== null) n++;
+    }
     for (const [id, prev] of [...this.incompleteBlocks]) {
       if (!poll && now - prev.progressAt > MISS_GIVE_UP_MS) continue;
       if (!this.loaded.has(id)) { this.incompleteBlocks.delete(id); continue; }
@@ -265,6 +268,7 @@ export class WorldLoader {
 
   /** True when one of the files a block missed is resident now, or the dat cannot say (a source with no peek: the rebuild finds out). */
   private anyWaitReady(waits: MissRecord): boolean {
+    if (waits.size === 0) return true; // nothing recorded to wait on (cannot happen today): rebuild rather than strand the block
     for (const [fileId, src] of waits) { const r = residentNow(src, fileId); if (r === null || r) return true; }
     return false;
   }

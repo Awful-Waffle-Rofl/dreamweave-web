@@ -857,6 +857,7 @@ export class ModelLib {
   private freeMesh(index: number): void {
     const e = this.meshes[index];
     if (!e || e.dead) return;
+    this.orphans.delete(index);
     this.arena.remove(e.rec.id);
     for (const slot of e.slots) this.unrefBinding(slot);
     this.meshByKey.delete(e.key);
@@ -913,7 +914,7 @@ export class ModelLib {
         for (let i = 0; i < ids.length; i++) {
           if (levelMesh[i] < 0) continue;
           const m = this.meshes[levelMesh[i]];
-          if (--m.refs === 0 && !this.orphans.has(levelMesh[i])) this.orphans.set(levelMesh[i], { key: m.key, at: missNow() }); // kept for the retry, swept by `collect` if nobody asks again
+          if (--m.refs === 0) this.orphans.set(levelMesh[i], { key: m.key, at: missNow() }); // kept for the retry, swept by `collect` if nobody asks again; every undo restamps it
         }
         return -1;
       }

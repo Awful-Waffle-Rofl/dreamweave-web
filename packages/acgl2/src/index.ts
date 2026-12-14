@@ -653,7 +653,6 @@ export class Acgl2 {
     // Everything still waiting is asked again on this clock, so nothing is forgotten. Free while nothing waits.
     let warned = false;
     const timer = setInterval(() => {
-      if (!this.healthState.ok || this.gl.isContextLost?.()) return; // an unusable core or a lost context: nothing to rebuild into, the next tick asks again
       try { this.retryAfterArrival(true); } catch (e) { if (!warned) { warned = true; console.warn('[acgl2] the streaming poll failed', e); } }
     }, MISS_POLL_MS);
     (timer as { unref?: () => void }).unref?.();
@@ -669,6 +668,8 @@ export class Acgl2 {
    * for what stopped getting per-signal retries); public so a host (or a test) can drive it.
    */
   retryAfterArrival(poll = false): void {
+    // An unusable core or a lost context: nothing to rebuild into. A skipped signal costs nothing, because the slow poll asks again (it is gated on residency, not on the signal).
+    if (!this.healthState.ok || this.gl.isContextLost?.()) return;
     this.lib?.retryOnArrival(poll);
     this.loader?.retryOnArrival(poll);
   }

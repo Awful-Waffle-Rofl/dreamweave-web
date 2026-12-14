@@ -18,7 +18,7 @@ import * as v8 from 'node:v8';
 import * as vm from 'node:vm';
 import * as THREE from 'three';
 import {
-  Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES, CELL_BACKOFF_RESET_FRAMES,
+  Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES, CELL_RETRIES_PER_FRAME,
   type Acgl2CellFeed, type CellFrame, type CellFrameSources, type CellViewRect, type IndoorViewLike, type SurfaceBlockLike,
 } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { cellPortalGraph, floodIndoorClips, floodIndoorView, type CellPortalData, type ClipRect } from '../packages/renderer/src/scene/IndoorView.js';
@@ -276,21 +276,56 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(hub.counts.refused).toBe(0);                                    // taken within 30 frames of the room appearing, with no arrival and no unload
   });
 
-  it('PIN: arrival resets of the backoff are rate-limited, so a stuck cell is not asked about every 30 frames while files keep streaming in; the last arrival is still honoured', () => {
+  it('PIN: every arrival is honoured at once: a cell refused twice (next retry due at 331) whose file arrives at tick 100 is asked again within 30 frames of the arrival', () => {
     const w = new World();
     w.block(BLOCK_A, [0x100], [0x100, 0x101]);
     const fake = new FakeAcgl2();
     fake.refuse.add(full(BLOCK_A, 0x101));
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
-    const asks = (): number => fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length;
-    for (let i = 1; i <= 1000; i++) { if (i % 10 === 0) hub.noteArrival(); hub.update(w.sources(), CAMERA, i); }
-    expect(asks()).toBeGreaterThanOrEqual(4);
-    expect(asks()).toBeLessThanOrEqual(10);                                // unlimited resets would ask about 33 times
-    fake.refuse.clear();
-    hub.noteArrival();                                                     // the file arrives inside the current reset window
-    for (let i = 1001; i <= 1000 + CELL_BACKOFF_RESET_FRAMES + CELL_REFUSED_RETRY_FRAMES; i++) hub.update(w.sources(), CAMERA, i);
-    expect(hub.counts.refused).toBe(0);                                    // ... and is applied when the window ends
+    for (let i = 1; i <= 5; i++) { if (i === 5) hub.noteArrival(); hub.update(w.sources(), CAMERA, i); }   // an earlier arrival, as on a cold entry
+    for (let i = 6; i <= 99; i++) hub.update(w.sources(), CAMERA, i);
+    fake.refuse.clear();                                                   // the file arrives at tick 100
+    hub.noteArrival();
+    for (let i = 100; i <= 100 + CELL_REFUSED_RETRY_FRAMES; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.refused).toBe(0);
+  });
+
+  it('PIN: the retry work is paced: with 6 refused cells due at once only CELL_RETRIES_PER_FRAME are asked per frame, oldest attempt first', () => {
+    const w = new World();
+    const idx = [0x101, 0x102, 0x103, 0x104, 0x105, 0x106];
+    w.block(BLOCK_A, [0x100], [0x100, ...idx]);
+    const fake = new FakeAcgl2();
+    for (const i of idx) fake.refuse.add(full(BLOCK_A, i));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update(w.sources(), CAMERA, 1);                                    // first asks: not paced
+    expect(hub.counts.refused).toBe(6);
+    const mark = fake.log.length;
+    for (let i = 2; i <= 30; i++) hub.update(w.sources(), CAMERA, i);
+    expect(fake.log.length).toBe(mark);
+    hub.update(w.sources(), CAMERA, 31);
+    expect(fake.log.slice(mark)).toEqual([0x101, 0x102].map((i) => `+${full(BLOCK_A, i).toString(16)}`));
+    hub.update(w.sources(), CAMERA, 32);
+    expect(fake.log.slice(mark + 2)).toEqual([0x103, 0x104].map((i) => `+${full(BLOCK_A, i).toString(16)}`));
+    hub.noteArrival();                                                     // an arrival does not lift the pacing either
+    const before = fake.log.length;
+    hub.update(w.sources(), CAMERA, 33);
+    expect(fake.log.length - before).toBe(CELL_RETRIES_PER_FRAME);
+  });
+
+  it('a load that THROWS is not a streaming miss, whatever the last refusal said: it keeps the 30-frame retry', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x101));                                 // refusal 1: a miss (the flag stays true)
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update(w.sources(), CAMERA, 1);                                    // asked at 1: refused as a miss (tries 1)
+    fake.refuse.clear(); fake.throwFor.add(full(BLOCK_A, 0x101));          // from now on it throws
+    for (let i = 2; i <= 100; i++) hub.update(w.sources(), CAMERA, i);
+    const asks = fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length;
+    expect(asks).toBeGreaterThanOrEqual(4);                                // 1, 31, 61, 91 (a miss-style backoff after the 31 would have waited to 331)
   });
 
   it('a refused cell is not counted as loaded, is retried 30 frames after ITS OWN last attempt, and is never unloaded if acgl2 never took it', () => {

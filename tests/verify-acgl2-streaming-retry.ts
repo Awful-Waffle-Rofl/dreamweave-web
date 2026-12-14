@@ -285,8 +285,9 @@ describe('acgl2 landblocks: terrain that has not arrived is loaded when the arri
     const cell = new StreamedDat().add(blockId(BX, BY), landblockBytes(blockId(BX, BY), false));
     const { a } = streamedWorld(cell);
     expect(a.loadBlock(blockId(BX, BY), false)).toBe(false);
+    const reads = cell.reads;
     a.retryAfterArrival();
-    expect(cell.reads).toBeGreaterThan(1); // retried within the window
+    expect(cell.reads).toBe(reads); // the peek says the terrain file is not here: no read is spent on it
     now += 3 * MISS_GIVE_UP_MS;
     a.retryAfterArrival(true);
     expect(a.stats.blocksLoaded).toBe(0);
@@ -457,6 +458,44 @@ describe('acgl2 landblock objects: a model that was on its way when the block wa
     vi.advanceTimersByTime(MISS_POLL_MS);
     expect(a.stats.blocksLoaded).toBe(1);
     a.dispose();
+  });
+
+  it('PIN: a pending block whose terrain file is not resident is not read again by the signal or the poll (no miss counted per tick)', () => {
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, landblockBytes(id, false));
+    const { a } = streamedWorld(cell);
+    expect(a.loadBlock(id, false)).toBe(false);
+    const reads = cell.reads;
+    a.retryAfterArrival(); a.retryAfterArrival(true); a.retryAfterArrival(true);
+    expect(cell.reads).toBe(reads);
+    cell.arrive(id);
+    a.retryAfterArrival();
+    expect(a.stats.blocksLoaded).toBe(1);
+  });
+
+  it('PIN: the arrival signal, like the poll timer, does nothing while the GL context is lost', () => {
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, landblockBytes(id, false));
+    const { a, gl } = streamedWorld(cell);
+    let lost = true;
+    (gl as unknown as { isContextLost: () => boolean }).isContextLost = () => lost;
+    expect(a.loadBlock(id, false)).toBe(false);
+    cell.arrive(id);
+    a.retryAfterArrival();
+    expect(a.stats.blocksLoaded).toBe(0);
+    lost = false;
+    a.retryAfterArrival();
+    expect(a.stats.blocksLoaded).toBe(1);
+  });
+
+  it('a block recorded with an empty wait set is rebuilt rather than stranded', () => {
+    const m1 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const { a, ids } = blockWith(new Map([[0x02000001, m1]]), 1);
+    a.loadBlock(ids[0], true);
+    const inc = (a.loader as unknown as { incompleteBlocks: Map<number, { waits: unknown; progressAt: number }> }).incompleteBlocks;
+    inc.set(ids[0], { waits: NO_MISSES, progressAt: 0 });
+    a.retryAfterArrival(true);
+    expect(inc.get(ids[0])!.waits).not.toBe(NO_MISSES); // it was rebuilt (and still waits on the real file)
   });
 
   it('a block whose terrain file arrives unparsable is dropped from the pending list: later signals read nothing more', () => {
@@ -710,6 +749,32 @@ describe('acgl2 streaming: bookkeeping that must not leak or allocate', () => {
     lib.src.portal.files.delete(SURF);
     r.lib.retryOnArrival();
     expect(lib.awaiting).toBe(0);
+  });
+
+  it('PIN: every undo restamps an orphan mesh: undone again later, it survives until MISS_GIVE_UP_MS after the LAST undo', () => {
+    let now = 1000;
+    setMissClock(() => now);
+    const A = 0x01000010, B = 0x01000011, DEG = 0x34000010;
+    const degrade = (): ArrayBuffer => {
+      const b = new ArrayBuffer(8 + 2 * 20), dv = new DataView(b);
+      dv.setUint32(0, DEG, true); dv.setUint32(4, 2, true);
+      [A, B].forEach((g, k) => { dv.setUint32(8 + k * 20, g, true); dv.setFloat32(8 + k * 20 + 8, 10 * (k + 1), true); dv.setFloat32(8 + k * 20 + 12, 5 * (k + 1), true); dv.setFloat32(8 + k * 20 + 16, 20 * (k + 1), true); });
+      return b;
+    };
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    const portal = new StreamedDat().add(0x08000001, surfaceFile(0, 0), true).add(A, gfxObjFile(A, DEG), true).add(DEG, degrade(), true).add(B, gfxObjFile(B));
+    const lib = new ModelLib({ portal: portal as never }, a.arena!, a.textures!, a.surfaces!);
+    expect(lib.chainFor(A, false)).toBe(-1);
+    now += Math.floor(MISS_GIVE_UP_MS * 1.5);
+    expect(lib.chainFor(A, false)).toBe(-1);                  // asked again, undone again: restamped
+    now += Math.floor(MISS_GIVE_UP_MS * 0.6);
+    lib.collect(0);
+    expect(lib.stats.meshes).toBe(1);                         // 0.6 windows after the last undo, 2.1 after the first
+    now += MISS_GIVE_UP_MS;
+    lib.collect(0);
+    expect(lib.stats.meshes).toBe(0);
   });
 
   it('PIN: meshes left at no references by an undone chain are swept by collect() once nobody asked again in MISS_GIVE_UP_MS, and reused when the retry comes in time', () => {
