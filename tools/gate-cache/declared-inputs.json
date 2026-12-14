@@ -1,0 +1,8 @@
+{
+  "comment": "Per-test overrides for the vitest result cache (tools/lib/gate-cache.mjs). The cache records what a test reads at run time, so most tests need no entry. Use an entry only for what the tracer cannot see. {\"uncacheable\": true, \"why\": \"...\"} = always run this file. {\"inputs\": [\"path\", \"dir/\"]} = extra tracked files (a trailing slash means every tracked file under it) added to the key; the file may then spawn child processes, because the declared inputs are what those children read. computedImportOk = files that call import() or require() with a computed name but only ever load npm packages (pinned by the lockfile); without an entry such a file makes every test that reaches it uncacheable.",
+  "tests": {},
+  "computedImportOk": {
+    "tests/_harness/dom.ts": "imports the happy-dom npm package by a constant name",
+    "tools/lib/gate-cache-trace.mjs": "the tracer itself loads node builtins by name"
+  }
+}

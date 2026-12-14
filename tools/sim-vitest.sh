@@ -3,6 +3,11 @@
 #
 # usage: bash tools/sim-vitest.sh <vitest args...>      e.g. tests/verify-foo.ts (at least one path)
 #        bash tools/sim-vitest.sh --tsc [args]          runs: npx tsc -p . --noEmit [args] (--tsc must be first)
+#        bash tools/sim-vitest.sh --cache-trace [--cache-major N] [--cache-skip-gz B64] -- <vitest args...>
+#                                                       the gate cache's job side (tools/gate-vitest.sh builds this command): vitest with the
+#                                                       read tracer, minus the files in the skip list (gzip+base64, one path per line), then
+#                                                       .gate-cache-out/results.json for the client to pull back. If this machine's Node major
+#                                                       is not N the skip list is dropped and everything runs.
 #
 # Meant as the command of a `sim run` job (see CLAUDE.md), so it must not assume one
 # machine's layout. Exit codes: 3 = no dats found, 4 = npm ci failed; otherwise the
@@ -12,7 +17,17 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
 mode=vitest
+cache=0; cache_major=""; skip_gz=""
 if [ "${1:-}" = "--tsc" ]; then mode=tsc; shift; fi
+while [ "$mode" = vitest ]; do
+  case "${1:-}" in
+    --cache-trace) cache=1; shift ;;
+    --cache-major) cache_major="${2:-}"; shift 2 ;;
+    --cache-skip-gz) skip_gz="${2:-}"; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
 if [ "$mode" = vitest ] && [ $# -eq 0 ]; then
   echo "usage: bash tools/sim-vitest.sh <vitest args, at least one test path...> | --tsc [tsc args...]"
   exit 2
@@ -43,8 +58,28 @@ if [ "$mode" = tsc ]; then
 else
   # Targeted runs only: skip the machine-wide suite lock (the job already holds a sim grant).
   export ACJS_TEST_LOCK=0
-  npx vitest run "$@"
-  rc=$?
+  if [ "$cache" = 1 ]; then
+    out="$PWD/.gate-cache-out"; rm -rf "$out"; mkdir -p "$out"
+    export ACJS_GATE_TRACE_DIR="$out/trace"
+    extra=()
+    if [ -n "$skip_gz" ]; then
+      if [ -n "$cache_major" ] && [ "$(node -p 'process.versions.node.split(".")[0]')" != "$cache_major" ]; then
+        echo "CACHE node major differs from the plan's ($cache_major): the skip list is dropped, everything runs"
+      elif printf '%s' "$skip_gz" | base64 -d 2>/dev/null | gunzip > "$out/skip.txt" 2>/dev/null && [ -s "$out/skip.txt" ]; then
+        export ACJS_GATE_SKIP_FILE="$out/skip.txt"
+        extra+=(--passWithNoTests)
+        echo "CACHE skipping $(grep -c . "$out/skip.txt") file(s) with a cached pass or in a deferred set"
+      else
+        echo "CACHE skip list unreadable: everything runs"
+      fi
+    fi
+    npx vitest run --config tools/gate-cache/vitest.cache.config.mjs --reporter=default --reporter=json --outputFile.json="$out/vitest.json" ${extra[@]+"${extra[@]}"} "$@"
+    rc=$?
+    node tools/gate-cache/job-finish.mjs "$out/vitest.json" "$out/trace" "$out/results.json" || echo "CACHE job-finish failed: nothing to record"
+  else
+    npx vitest run "$@"
+    rc=$?
+  fi
   echo "VITEST_EXIT=$rc"
 fi
 exit "$rc"
