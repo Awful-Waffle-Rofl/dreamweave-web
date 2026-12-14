@@ -41,10 +41,13 @@
  *
  * Cost: nothing while off (main.ts looks at the setting four times a
  * second). On, the tags are chosen four times a second and each frame only
- * the chosen sprites follow their objects; a sprite's texture is redrawn only
- * when its text or colour changes, and sprites are pooled.
+ * the chosen tags follow their objects; a tag's texture is redrawn only
+ * when its text or colour changes, and lines are pooled. Drawn by acgl2's marker pass
+ * through the marker record (packages/world-geom/src/records/markers.ts): camera-facing
+ * quads, depth-tested against the world, never depth-writing, perspective-sized (a tag's
+ * size is in metres, so it shrinks with distance, as the sprite did).
  */
-import * as THREE from 'three';
+import { BLEND_NORMAL, CULL_NONE, MARKER_QUAD, SHADE_SPRITE, type MarkerRecord, type MarkerTextureSourceRec } from '@ac/world-geom/records/markers.js';
 import { decalObjectClass } from '../agent/decalObjectClass.js';
 import { UB_NAMETAG_TYPES, type UbNametagType, type UbSettingValue } from '../agent/ub/ubSettings.js';
 
@@ -288,8 +291,8 @@ export class NametagAssessQueue {
   get size(): number { return this.state.size; }
 }
 
-/** Draws a line of text as a texture, or null when it can't be drawn. */
-export type NametagTextureFactory = (text: string, css: string) => { texture: THREE.Texture; width: number; height: number } | null;
+/** A drawn line of text: a canvas (or anything with a size) the marker record uploads as a texture; null when it can't be drawn. */
+export type NametagCanvasFactory = (text: string, css: string) => MarkerTextureSourceRec | null;
 
 /** UB's nametag font (Arial; metric-compatible fallbacks where it isn't installed), drawn large so it stays sharp up close. */
 export const NAMETAG_FONT_PX = 48;
@@ -312,90 +315,64 @@ export function nametagTextCanvas(text: string, css: string): HTMLCanvasElement 
   return canvas;
 }
 
-/** A canvas of nametag text as a sprite texture, mipmapped far away. */
-export function nametagTextureFromCanvas(canvas: HTMLCanvasElement): { texture: THREE.Texture; width: number; height: number } {
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  // The world camera carries a mirror on X (scene/WorldMirror.ts mirrorCameraX), so a camera-facing sprite
-  // reads backwards; the texture is flipped once to cancel it (the first live look showed every tag backwards).
-  texture.repeat.x = -1;
-  texture.offset.x = 1;
-  return { texture, width: canvas.width, height: canvas.height };
-}
+/** Where a tag's object is drawn, in the render world (y up): fills `out` and returns true, or false when the object is not drawn this frame. */
+export type NametagPosition = (guid: number, out: { x: number; y: number; z: number }) => boolean;
 
-interface Line { sprite: THREE.Sprite; key: string; aspect: number }
-interface Tag { tag: Line; ticker: Line; lift: number; tickerShown: boolean; tagSize: number; tickerSize: number }
+/** UB's tags are drawn over the world after the other markers, depth-tested and never depth-writing (three's `renderOrder` 11, transparent sprite). */
+export const NAMETAG_ORDER = 11;
 
-/** The sprites in the scene: one tag line and one ticker line per tagged object, pooled. */
+interface Line { tex: number; key: string; aspect: number; size: number; opacity: number; canvas: boolean }
+interface Tag { guid: number; tag: Line; ticker: Line; lift: number; live: boolean; tickerLive: boolean }
+
+/**
+ * The tags in the marker record: one tag line and one ticker line per tagged object, each a camera-facing quad item with its own canvas texture, pooled. `setTags` (a few times a second)
+ * redraws changed text; `emit` (every drawn frame, after `MarkerRecord.begin()`) writes the items at the objects' places. Nothing here allocates per frame.
+ */
 export class NametagOverlay {
-  readonly group = new THREE.Group();
-  private tags = new Map<number, Tag>();
+  private readonly tags = new Map<number, Tag>();
+  /** The same tags as a dense list, for the per-frame walk (a Map iterator allocates). */
+  private list: Tag[] = [];
   private pool: Line[] = [];
+  private readonly pos = { x: 0, y: 0, z: 0 };
   /** Texture draws since construction (tests: unchanged text draws nothing). */
   textureDraws = 0;
 
-  constructor(private readonly scene: THREE.Object3D, private readonly textures: NametagTextureFactory) {
-    this.group.name = 'ub-nametags';
-  }
+  constructor(private readonly rec: MarkerRecord, private readonly textures: NametagCanvasFactory) {}
 
   get count(): number { return this.tags.size; }
-  /** The tag and ticker sprites of an object (tests). */
-  spritesOf(guid: number): { tag: THREE.Sprite; ticker: THREE.Sprite } | null {
-    const t = this.tags.get(guid);
-    return t ? { tag: t.tag.sprite, ticker: t.ticker.sprite } : null;
-  }
 
   /** The height the shown tag and ticker take above the anchor (0 when none is shown). Allocates nothing: for a per-frame reader. */
   stackHeightOf(guid: number): number {
     const t = this.tags.get(guid);
-    if (!t || !t.tag.sprite.visible) return 0;
-    return t.tag.sprite.scale.y + (t.ticker.sprite.visible ? t.ticker.sprite.scale.y : 0);
+    if (!t || !t.live || !t.tag.canvas) return 0;
+    return t.tag.size + (t.tickerLive ? t.ticker.size : 0);
   }
 
   private line(): Line {
-    const l = this.pool.pop();
-    if (l) return l;
-    const mat = new THREE.SpriteMaterial({ transparent: true, depthTest: true, depthWrite: false, fog: false });
-    const sprite = new THREE.Sprite(mat);
-    sprite.center.set(0.5, 0);
-    sprite.renderOrder = 11;
-    sprite.frustumCulled = true;
-    sprite.raycast = () => {}; // never under the mouse
-    return { sprite, key: '', aspect: 1 };
+    return this.pool.pop() ?? { tex: this.rec.allocTextureId(), key: '', aspect: 1, size: 0, opacity: 1, canvas: false };
   }
 
   private release(l: Line): void {
-    const mat = l.sprite.material;
-    mat.map?.dispose();
-    mat.map = null;
-    l.key = '';
-    l.sprite.visible = false;
-    l.sprite.removeFromParent();
+    this.rec.removeTexture(l.tex);
+    l.key = ''; l.canvas = false;
     if (this.pool.length < NAMETAG_MAX * 2) this.pool.push(l);
-    else mat.dispose();
   }
 
   /** Point `l` at `text` in `argb`; redraws only on a change. Returns whether it shows. */
   private setLine(l: Line, text: string | null, argb: number, size: number): boolean {
-    if (!text || size <= 0) { l.sprite.visible = false; return false; }
+    if (!text || size <= 0) { l.canvas = false; return false; }
     const { css, alpha } = argbToCss(argb);
     const key = `${css}|${text}`;
     if (key !== l.key) {
       const t = this.textures(text, css);
-      if (!t) { l.sprite.visible = false; return false; }
+      if (!t || !this.rec.defineTexture(l.tex, t)) { l.canvas = false; l.key = ''; return false; }
       this.textureDraws++;
-      const mat = l.sprite.material;
-      mat.map?.dispose();
-      mat.map = t.texture;
-      mat.needsUpdate = true;
       l.key = key;
       l.aspect = t.height > 0 ? t.width / t.height : 1;
     }
-    l.sprite.material.opacity = alpha;
-    l.sprite.scale.set(size * l.aspect, size, 1);
-    l.sprite.visible = true;
+    l.opacity = alpha;
+    l.size = size;
+    l.canvas = true;
     return true;
   }
 
@@ -406,48 +383,55 @@ export class NametagOverlay {
       keep.add(e.guid);
       let t = this.tags.get(e.guid);
       if (!t) {
-        t = { tag: this.line(), ticker: this.line(), lift: 0, tickerShown: false, tagSize: 0, tickerSize: 0 };
-        this.group.add(t.tag.sprite, t.ticker.sprite);
+        t = { guid: e.guid, tag: this.line(), ticker: this.line(), lift: 0, live: false, tickerLive: false };
         this.tags.set(e.guid, t);
+        this.list.push(t);
       }
       t.lift = e.lift;
-      t.tagSize = e.display.tagSize;
-      t.tickerSize = e.display.tickerSize;
       this.setLine(t.tag, e.tag, e.display.tagColor, e.display.tagSize);
-      t.tickerShown = this.setLine(t.ticker, e.ticker, e.display.tickerColor, e.display.tickerSize);
+      this.setLine(t.ticker, e.ticker, e.display.tickerColor, e.display.tickerSize);
     }
     for (const [guid, t] of this.tags) {
       if (keep.has(guid)) continue;
       this.release(t.tag);
       this.release(t.ticker);
       this.tags.delete(guid);
+      this.list.splice(this.list.indexOf(t), 1);
     }
-    if (this.tags.size && !this.group.parent) this.scene.add(this.group);
-    else if (!this.tags.size && this.group.parent) this.group.removeFromParent();
   }
 
-  /** Each frame: every tag to its object's drawn place (null: hide it this frame). */
-  follow(posOf: (guid: number) => { x: number; y: number; z: number } | null): void {
-    for (const [guid, t] of this.tags) {
-      const p = posOf(guid);
-      if (!p) { t.tag.sprite.visible = false; t.ticker.sprite.visible = false; continue; }
+  /** Each drawn frame, after `rec.begin()`: this frame's items, every tag at its object's drawn place (an object `posOf` cannot place shows no tag this frame). */
+  emit(posOf: NametagPosition): void {
+    const rec = this.rec, p = this.pos, list = this.list;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      t.live = false; t.tickerLive = false;
+      if (!t.tag.canvas || !posOf(t.guid, p)) continue;
       const y = p.y + t.lift;
-      t.ticker.sprite.position.set(p.x, y, p.z);
-      t.tag.sprite.position.set(p.x, y + (t.tickerShown ? t.tickerSize : 0), p.z);
-      t.tag.sprite.visible = t.tag.key !== '';
-      t.ticker.sprite.visible = t.tickerShown;
+      t.live = true;
+      if (t.ticker.canvas) { t.tickerLive = true; this.item(rec, t.ticker, p.x, y, p.z); }
+      this.item(rec, t.tag, p.x, y + (t.tickerLive ? t.ticker.size : 0), p.z);
     }
+  }
+
+  private item(rec: MarkerRecord, l: Line, x: number, y: number, z: number): void {
+    const it = rec.next();
+    it.mesh = MARKER_QUAD;
+    it.x = x; it.y = y; it.z = z;
+    it.sx = l.size * l.aspect; it.sy = l.size; it.sz = 1;
+    it.a = l.opacity;
+    it.blend = BLEND_NORMAL; it.shade = SHADE_SPRITE; it.tex = l.tex; it.cull = CULL_NONE;
+    it.order = NAMETAG_ORDER;
   }
 
   /** Off: every tag gone, textures freed. Costs nothing when already clear. */
   clear(): void {
-    if (!this.tags.size && !this.group.parent) return;
+    if (!this.tags.size) return;
     this.setTags([]);
   }
 
   dispose(): void {
     this.clear();
-    for (const l of this.pool) l.sprite.material.dispose();
     this.pool = [];
   }
 }

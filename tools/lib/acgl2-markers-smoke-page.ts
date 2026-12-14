@@ -21,6 +21,7 @@ import { NavWaypointOverlay } from '../../packages/renderer/src/dreamweave/nav/N
 import { NavStepKind, type NavStep } from '../../packages/renderer/src/dreamweave/nav/navWire.js';
 import { PatrolMarkerOverlay } from '../../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
+import { NametagOverlay, nametagTextCanvas } from '../../packages/renderer/src/scene/Nametags.js';
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
@@ -93,6 +94,7 @@ try {
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const record = new MarkerRecord();
   const navLines = new NavLinesOverlay(record);
+  const tags = new NametagOverlay(record, nametagTextCanvas);
   const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
   const target = { framebuffer: null, width: W, height: H };
 
@@ -114,6 +116,7 @@ try {
     camera.fov = 60; camera.updateProjectionMatrix();
     quest.clear(); pins.clear(); nav.clear(); patrol.clear();
     navLines.update(null, () => null);
+    tags.clear();
     for (const o of occluders) o.visible = false;
   };
   const occluder = new THREE.Mesh(new THREE.BoxGeometry(3, 8, 0.5), new THREE.MeshBasicMaterial({ color: 0x336699 }));
@@ -172,13 +175,18 @@ try {
     },
   };
 
+  /** Where each nametag's object is: the guid names a spot on the ground ahead (set by the row). */
+  const tagSpots = new Map<number, { x: number; y: number; z: number }>();
+  const tagPos = (guid: number, out: { x: number; y: number; z: number }): boolean => { const p = tagSpots.get(guid); if (!p) return false; out.x = p.x; out.y = p.y; out.z = p.z; return true; };
+  const tagEntry = (guid: number, tag: string, ticker: string | null) => ({ guid, type: 'Monster' as const, tag, ticker, lift: 2, dist: 8, display: { enabled: true, tagColor: -65536, tagSize: 0.6, tickerColor: -16711936, tickerSize: 0.4 } });
+
   const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
   /** One acgl2-only frame as the host runs it: the clear, then drawAlpha (which ends with the markers). Three draws nothing but the depth-test occluder box (below). */
   const acglFrame = (): { px: Uint8Array; taken: number } => {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
-    record.begin(); navLines.emit(); // the record-native overlay writes its item before the adopter's copy loop
+    record.begin(); navLines.emit(); tags.emit(tagPos); // the record-native overlays write their items before the adopter's copy loop
     const taken = adopter.frame(core.markers);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -248,6 +256,37 @@ try {
     if (g > 200 && r < 200 && b < 150) green++;
   }
   results.push({ name: 'nav lines: a route draws ribbons (magenta, the current point green), repeatably; none draws nothing', ok: nl.differing > 150 && magenta > 100 && green > 20 && same(lines1.px, lines2.px) && noLines.taken === 0 && lines1.taken === 1, metrics: { differing: nl.differing, magenta, green, taken: lines1.taken } });
+
+  // Nametags (record-native: acgl2-only): two tags (red names, a green ticker under one) over objects ahead of the viewer draw, repeatably; none draws nothing. A wall between
+  // the viewer and a tag hides it (depth test), and the same frame without the wall shows it (the control).
+  clearAll(); look(0);
+  tagSpots.clear(); tagSpots.set(1, at(-2.5, 0, 8)); tagSpots.set(2, at(2.5, 0, 8));
+  tags.setTags([tagEntry(1, 'Drudge [5]', '<Monarch>'), tagEntry(2, 'Rat', null)]);
+  const tags1 = acglFrame(), tags2 = acglFrame();
+  images['nametags-acgl2'] = png(tags1.px);
+  tags.clear();
+  const noTags = acglFrame();
+  const nt = compare(tags1.px, noTags.px);
+  let nameRed = 0, tickGreen = 0;
+  for (let i = 0; i < tags1.px.length; i += 4) {
+    const r = tags1.px[i], g = tags1.px[i + 1], b = tags1.px[i + 2];
+    if (r > 200 && g < 80 && b < 80) nameRed++;
+    if (g > 200 && r < 80 && b < 80) tickGreen++;
+  }
+  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 40 && tickGreen > 15 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, taken: tags1.taken } });
+  tagSpots.clear(); tagSpots.set(3, at(0, 0, 14));
+  tags.setTags([tagEntry(3, 'Hidden', null)]);
+  occluder.position.set(base.x, base.y + 3, base.z + 9); occluder.visible = true;
+  const behind = acglFrame();
+  tags.clear();
+  const wallOnly = acglFrame();
+  occluder.visible = false;
+  tags.setTags([tagEntry(3, 'Hidden', null)]);
+  const open = acglFrame();
+  tags.clear();
+  const openNone = acglFrame();
+  const hid = compare(behind.px, wallOnly.px), shown = compare(open.px, openNone.px);
+  results.push({ name: 'nametags: a wall in front hides the tag (depth test); the same tag without the wall is drawn', ok: behind.taken === 1 && hid.differing === 0 && shown.differing > 60, metrics: { takenBehind: behind.taken, hiddenDiffering: hid.differing, openDiffering: shown.differing } });
 
   // A plain three frame after an acgl2 frame is byte-identical to the one before: the acgl2 frame leaves three's state (and the overlays' own objects) as it found them.
   clearAll(); setups.mixed();

@@ -2,14 +2,14 @@
  * UtilityBelt's Nametags (docs/vtank-parity-gaps.md §11.7; scene/Nametags.ts, ported from UB
  * Tools/Nametags.cs + Lib/Settings/NametagDisplay.cs): which objects get tags, their text,
  * colours, sizes and heights, distance culling, the assess pacing, the settings, and the
- * sprite overlay (pooled, redrawn only on change, nothing in the scene while off).
+ * marker-record overlay (pooled, redrawn only on change, no items while off).
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { MarkerRecord, MARKER_QUAD, SHADE_SPRITE, BLEND_NORMAL } from '../packages/world-geom/src/records/markers.ts';
 import {
   NAMETAG_ASSESS_TRIES, NAMETAG_MAX, NametagAssessQueue, NametagOverlay, argbToCss, chooseNametags, monarchNameFromTitle,
   nametagAllegiance, nametagAppraisal, nametagBaseType, nametagHeight, nametagLabel, nametagNeedsAssess, nametagObjectHeight,
-  nametagTextureFromCanvas, readNametagSettings, type NametagSettings, type NametagSource,
+  readNametagSettings, type NametagSettings, type NametagSource,
 } from '../packages/renderer/src/scene/Nametags.ts';
 import { UB_SETTING_DEFAULTS, UbStore, type UbStorage } from '../packages/renderer/src/agent/ub/ubSettings.ts';
 
@@ -177,91 +177,103 @@ describe('assessing what lacks a level or destination (UB TryAssess)', () => {
   });
 });
 
-describe('the sprite overlay', () => {
+describe('the marker-record overlay', () => {
   const factory = () => {
     const draws: string[] = [];
     return {
       draws,
-      make: (text: string, css: string) => { draws.push(`${css}|${text}`); return { texture: new THREE.Texture(), width: text.length * 6, height: 12 }; },
+      make: (text: string, css: string) => { draws.push(`${css}|${text}`); return { width: text.length * 6, height: 12 }; },
     };
   };
   const entry = (guid: number, tag: string, ticker: string | null = null) => ({
     guid, type: 'Monster' as const, tag, ticker, lift: 2, dist: 1,
     display: { enabled: true, tagColor: -65536, tagSize: 0.15, tickerColor: -16711936, tickerSize: 0.1 },
   });
+  const at = (x: number, y: number, z: number) => (_g: number, out: { x: number; y: number; z: number }) => { out.x = x; out.y = y; out.z = z; return true; };
+  const frame = (rec: MarkerRecord, o: NametagOverlay, pos: Parameters<NametagOverlay['emit']>[0]) => { rec.begin(); o.emit(pos); return rec.items.slice(0, rec.itemCount).map((i) => ({ ...i })); };
 
-  it('adds a group only while there are tags; ticker under the tag; follows the object', () => {
-    const scene = new THREE.Scene();
+  it('writes items only while there are tags; ticker under the tag; follows the object', () => {
+    const rec = new MarkerRecord();
     const f = factory();
-    const o = new NametagOverlay(scene, f.make);
-    expect(scene.children).not.toContain(o.group);
+    const o = new NametagOverlay(rec, f.make);
+    expect(frame(rec, o, at(0, 0, 0))).toEqual([]);
     o.setTags([entry(1, 'Rat [2]', '<x>')]);
-    expect(scene.children).toContain(o.group);
     expect(f.draws).toEqual(['#ff0000|Rat [2]', '#00ff00|<x>']);
-    o.follow(() => ({ x: 10, y: 1, z: 20 }));
-    const s = o.spritesOf(1)!;
-    expect(s.ticker.position.toArray()).toEqual([10, 3, 20]);
-    expect(s.tag.position.y).toBeCloseTo(3.1);
-    expect(s.tag.scale.y).toBeCloseTo(0.15);
-    expect(s.tag.scale.x).toBeCloseTo(0.15 * (7 * 6) / 12);
-    expect(s.tag.visible && s.ticker.visible).toBe(true);
+    expect(rec.textureDefs.length).toBe(2);
+    const items = frame(rec, o, at(10, 1, 20));
+    expect(items.length).toBe(2);
+    const [ticker, tag] = items;
+    expect([ticker.x, ticker.y, ticker.z]).toEqual([10, 3, 20]);
+    expect(tag.y).toBeCloseTo(3.1);
+    expect(tag.sy).toBeCloseTo(0.15);
+    expect(tag.sx).toBeCloseTo(0.15 * (7 * 6) / 12);
+    for (const it of items) { expect(it.mesh).toBe(MARKER_QUAD); expect(it.shade).toBe(SHADE_SPRITE); expect(it.blend).toBe(BLEND_NORMAL); expect(it.tex).toBeGreaterThan(0); expect(it.order).toBe(11); expect(it.depth).toBe(0); }
+    expect(tag.tex).not.toBe(ticker.tex);
     // No ticker: the tag sits at the anchor.
     o.setTags([entry(1, 'Rat [2]')]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }));
-    expect(s.tag.position.y).toBeCloseTo(2);
-    expect(s.ticker.visible).toBe(false);
-    // A lost object hides its tag for the frame.
-    o.follow(() => null);
-    expect(s.tag.visible).toBe(false);
+    const one = frame(rec, o, at(0, 0, 0));
+    expect(one.length).toBe(1);
+    expect(one[0].y).toBeCloseTo(2);
+    // A lost object shows no tag for the frame.
+    expect(frame(rec, o, () => false)).toEqual([]);
     o.clear();
-    expect(scene.children).not.toContain(o.group);
+    expect(frame(rec, o, at(0, 0, 0))).toEqual([]);
     expect(o.count).toBe(0);
+    expect(rec.textureDefs.length).toBe(0);
   });
 
-  it('redraws a texture only when its text or colour changes, and reuses pooled sprites', () => {
-    const scene = new THREE.Scene();
+  it('redraws a texture only when its text or colour changes, and reuses pooled lines (and their texture ids)', () => {
+    const rec = new MarkerRecord();
     const f = factory();
-    const o = new NametagOverlay(scene, f.make);
+    const o = new NametagOverlay(rec, f.make);
     o.setTags([entry(1, 'A'), entry(2, 'B')]);
     const before = o.textureDraws;
     o.setTags([entry(1, 'A'), entry(2, 'B')]);
     expect(o.textureDraws).toBe(before);
+    const v0 = rec.textureDefs.map((d) => d.version);
     o.setTags([entry(1, 'A [5]'), entry(2, 'B')]);
     expect(o.textureDraws).toBe(before + 1);
-    const spriteOf2 = o.spritesOf(2)!.tag;
+    expect(rec.textureDefs.map((d) => d.version).reduce((a, b) => a + b, 0)).toBe(v0.reduce((a, b) => a + b, 0) + 1);
+    const idsBefore = new Set(rec.textureDefs.map((d) => d.id));
     o.setTags([entry(1, 'A [5]')]);
     expect(o.count).toBe(1);
     o.setTags([entry(1, 'A [5]'), entry(3, 'C')]);
-    const reused = [o.spritesOf(3)!.tag, o.spritesOf(3)!.ticker];
-    expect(reused).toContain(spriteOf2);
+    // The line object freed with 2 is reused: no new texture id is allocated for 3.
+    for (const d of rec.textureDefs) expect(idsBefore.has(d.id)).toBe(true);
   });
 
   it('skips a tag until the font is ready, then draws it', () => {
-    const scene = new THREE.Scene();
+    const rec = new MarkerRecord();
     let ready = false;
-    const o = new NametagOverlay(scene, (t) => (ready ? { texture: new THREE.Texture(), width: t.length * 6, height: 12 } : null));
+    const o = new NametagOverlay(rec, (t) => (ready ? { width: t.length * 6, height: 12 } : null));
     o.setTags([entry(1, 'A')]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }));
-    expect(o.spritesOf(1)!.tag.visible).toBe(false);
+    expect(frame(rec, o, at(0, 0, 0))).toEqual([]);
     ready = true;
     o.setTags([entry(1, 'A')]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }));
-    expect(o.spritesOf(1)!.tag.visible).toBe(true);
+    expect(frame(rec, o, at(0, 0, 0)).length).toBe(1);
   });
 
-  it('stackHeightOf is the shown tag plus the shown ticker, as spritesOf gives them, and 0 with none', () => {
-    const o = new NametagOverlay(new THREE.Scene(), factory().make);
+  it('stackHeightOf is the shown tag plus the shown ticker, and 0 with none or when the object is lost', () => {
+    const rec = new MarkerRecord();
+    const o = new NametagOverlay(rec, factory().make);
     expect(o.stackHeightOf(9)).toBe(0);
     o.setTags([entry(1, 'Rat [2]', '<x>')]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }));
-    const s = o.spritesOf(1)!;
-    expect(o.stackHeightOf(1)).toBeCloseTo(s.tag.scale.y + s.ticker.scale.y);
-    expect(o.stackHeightOf(1)).toBeGreaterThan(s.tag.scale.y);
+    frame(rec, o, at(0, 0, 0));
+    expect(o.stackHeightOf(1)).toBeCloseTo(0.15 + 0.1);
     o.setTags([entry(1, 'Rat [2]')]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }));
-    expect(o.stackHeightOf(1)).toBeCloseTo(s.tag.scale.y);
-    o.follow(() => null); // a lost object hides its tag for the frame
+    frame(rec, o, at(0, 0, 0));
+    expect(o.stackHeightOf(1)).toBeCloseTo(0.15);
+    frame(rec, o, () => false); // a lost object hides its tag for the frame
     expect(o.stackHeightOf(1)).toBe(0);
+  });
+
+  it('a tag whose object leaves the list frees its texture (removed from the record)', () => {
+    const rec = new MarkerRecord();
+    const o = new NametagOverlay(rec, factory().make);
+    o.setTags([entry(1, 'A', '<x>')]);
+    expect(rec.textureDefs.length).toBe(2);
+    o.setTags([]);
+    expect(rec.textureDefs.length).toBe(0);
   });
 });
 
@@ -271,10 +283,6 @@ describe('live fixes (2026-10-12, the training hall)', () => {
     expect(nametagObjectHeight(2.2, 1.5)).toBe(2.2);
     expect(nametagObjectHeight(undefined, 0)).toBe(0);
   });
-
-  it('the text texture is flipped once on X, against the world camera\'s mirror (WorldMirror), so tags read forwards', () => {
-    const t = nametagTextureFromCanvas({ width: 40, height: 10 } as unknown as HTMLCanvasElement);
-    expect([t.texture.repeat.x, t.texture.offset.x]).toEqual([-1, 1]);
-  });
+});
 });
 
