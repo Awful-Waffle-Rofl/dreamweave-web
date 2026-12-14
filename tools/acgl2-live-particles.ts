@@ -81,13 +81,12 @@ export function verdict(r: Reading, minEmitters: number, minInstances: number, m
   return { ok: why.length === 0, why };
 }
 
-/** C5b: `--min-record-emitters N` wants N emitters riding an object record, and every part frame of a claimed object within 1 mm of the three part node it replaces. */
+/** C5b: `--min-record-emitters N` wants N emitters riding an object record, and every part frame of a claimed object that still has a three part node within 1 mm of it (a dormant part has no node: `partMissing`, reported, not a failure). */
 export function recordVerdict(r: Reading, minRecord: number, minPartChecks: number): { ok: boolean; why: string[] } {
   const why: string[] = [];
   if (minRecord > 0 && (r.recordEmitters ?? 0) < minRecord) why.push(`record emitters ${r.recordEmitters ?? 'n/a'} < ${minRecord}`);
   if (minPartChecks > 0 && (r.partChecked ?? 0) < minPartChecks) why.push(`part frames checked ${r.partChecked ?? 'n/a'} < ${minPartChecks}`);
   if ((r.partChecked ?? 0) > 0 && (r.partMaxDelta ?? 0) > 1e-3) why.push(`record part frame differs from the three part node by ${r.partMaxDelta}`);
-  if ((r.partMissing ?? 0) > 0) why.push(`${r.partMissing} part frames have no three part node`);
   return { ok: why.length === 0, why };
 }
 

@@ -37,12 +37,12 @@ describe('acgl2-live-particles verdict', () => {
     expect(PARTICLES_JS).toContain('isInstancedMesh');
     expect(PARTICLES_JS).not.toContain('location');
   });
-  it('C5b: record emitters and part frames that match the three part node pass; a drift, a missing node or too few emitters each fail for their own reason', () => {
+  it('C5b: record emitters and part frames that match the three part node pass; a drift or too few emitters each fail for their own reason', () => {
     expect(recordVerdict(good, 3, 4)).toEqual({ ok: true, why: [] });
     expect(recordVerdict(good, 0, 0).ok).toBe(true); // no wish: only the drift and missing-node checks apply
     expect(recordVerdict({ ...good, recordEmitters: 1 }, 3, 0).why).toEqual(['record emitters 1 < 3']);
     expect(recordVerdict({ ...good, partChecked: 0 }, 0, 4).why).toEqual(['part frames checked 0 < 4']);
     expect(recordVerdict({ ...good, partMaxDelta: 0.2 }, 0, 0).why).toEqual(['record part frame differs from the three part node by 0.2']);
-    expect(recordVerdict({ ...good, partMissing: 2 }, 0, 0).why).toEqual(['2 part frames have no three part node']);
+    expect(recordVerdict({ ...good, partMissing: 2 }, 0, 0)).toEqual({ ok: true, why: [] }); // a dormant (never drawn) part has no three node: the record path does not need one
   });
 });

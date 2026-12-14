@@ -189,7 +189,7 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       if (!wasInScene) wasInScene = inScene();
       else if (!inScene()) return false;
       node.updateWorldMatrix(true, false);
-      node.matrixWorld.decompose(outPos as THREE.Vector3, outQuat as THREE.Quaternion, EMITTER_SCALE_SCRATCH);
+      node.matrixWorld.decompose(outPos as THREE.Vector3, outQuat as THREE.Quaternion, EMITTER_SCALE_SCRATCH); // ParticleSystem hands the node path its three scratch
       return true;
     },
     // VISUAL.particle-surfaces-unlit — the particle object is drawn in its
