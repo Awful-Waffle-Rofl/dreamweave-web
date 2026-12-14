@@ -189,7 +189,6 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
   const collision = new DungeonCollision();
   let warnings = 0;
   const warn = { warn: () => { warnings++; } };
-  const pool = { addBlock: () => {}, removeBlock: () => {}, setVisible: () => {} };
   const scenery = new Map<number, LandblockSceneryResult | null>();
   const build = createLandblockSceneryBuilder({
     cellDb: d.cellDb, portalDb: d.portalDb, regionDesc: d.regionDesc,
@@ -199,12 +198,7 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
   });
   const deps: LandblockObjectStreamerDeps = {
     cellDb: d.cellDb,
-    addToScene: () => {}, removeFromScene: () => {}, setTerrainVisible: () => {},
-    instancer: {
-      hasModel: () => true,
-      getWorldBBox: (_id, m) => new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1)).applyMatrix4(m),
-    },
-    sceneryPool: pool, staticsPool: pool, buildingsPool: pool,
+    addToScene: () => {}, removeFromScene: () => {},
     envCells: {
       createCellMesh: () => new THREE.Group(),
       getCellCollisionData: (id) => d.env.getCellCollisionData(id),
@@ -212,7 +206,7 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
     },
     setupModels: { createSetupMesh: () => new THREE.Group(), loadSetupModel: () => null },
     models: { createMesh: () => new THREE.Group(), loadGfxObj: () => null },
-    degradeLod: { attachPart: () => {} } as unknown as LandblockObjectStreamerDeps['degradeLod'],
+    degradeLod: {},
     collision,
     objectPhysics: d.objectPhysics,
     buildScenery: (bx, by) => { const r = build(bx, by); scenery.set((bx << 8) | by, r); return r; },

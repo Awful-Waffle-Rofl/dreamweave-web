@@ -1,4 +1,3 @@
-import type * as THREE from 'three';
 import type { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 
 /**
@@ -22,20 +21,13 @@ export function fileIdOfBlockKey(blockKey: number): number {
   return ((((blockKey >> 8) & 0xff) << 24) | ((blockKey & 0xff) << 16) | 0xffff) >>> 0;
 }
 
-/** The slice of the streamer's BlockInstancePool the objects signal decorates (world/LandblockObjectStreamer.ts). */
-export interface BlockPoolLike {
-  addBlock(blockKey: number, entries: { objId: number; matrix: THREE.Matrix4 }[]): void;
-  removeBlock(blockKey: number): void;
-  setVisible(visible: boolean): void;
-}
-
 /**
  * Records what the world has loaded and forwards it to acgl2 once there is an acgl2 to forward to. acgl2 is built lazily (first
  * enable), long after the first landblocks streamed in, so the hub keeps the current state and REPLAYS it on `attach`. Memory:
  * two small sets, only on pages that installed the hub (debug builds). A target that throws is reported through `onError` and
  * never reaches the caller: the feed is acgl2's problem, never the page's.
  *
- * State model: a block is LOADED while its terrain is, and has OBJECTS while the streamer shows its object pools. The target is told
+ * State model: a block is LOADED while its terrain is, and has OBJECTS while the streamer shows its objects (LandblockObjectStreamer, `objectsShown`). The target is told
  * `loadBlock(id, objects)` when the terrain arrives (with whatever the object state is then), `setObjectsLoaded` only for blocks the
  * target already has terrain for, and `unloadBlock` when the terrain goes. An objects signal for a block with no terrain yet is
  * remembered and applied when the terrain loads.
@@ -115,17 +107,4 @@ export class Acgl2FeedHub {
   private guard(where: string, fn: () => void): void {
     try { fn(); } catch (err) { this.onError(where, err); }
   }
-}
-
-/**
- * Decorate the STATICS pool so its add / remove (a block's objects shown / hidden) also tell the hub. The real pool runs FIRST, so a
- * throwing hub never leaves three's own world half-built. The three object pools of a block (statics, buildings, scenery) are added
- * and removed together by the streamer, so one of them stands for all.
- */
-export function teeObjectsSignal(pool: BlockPoolLike, hub: Acgl2FeedHub): BlockPoolLike {
-  return {
-    addBlock(blockKey, entries) { pool.addBlock(blockKey, entries); hub.objectsShown(fileIdOfBlockKey(blockKey), true); },
-    removeBlock(blockKey) { pool.removeBlock(blockKey); hub.objectsShown(fileIdOfBlockKey(blockKey), false); },
-    setVisible(visible) { pool.setVisible(visible); },
-  };
 }

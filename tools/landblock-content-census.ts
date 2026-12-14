@@ -36,9 +36,6 @@ export interface CensusResult {
   interiorCellsInBlocks: number;
   cellMeshesBuilt: number;
   cellCollisionRegistered: number;
-  staticInstancesDrawn: number;
-  buildingInstancesDrawn: number;
-  sceneryInstancesDrawn: number;
   ms: number;
 }
 
@@ -54,30 +51,18 @@ export function openDats(root = '.'): { portalDb: DatDatabase; cellDb: DatDataba
   return { portalDb, cellDb, regionDesc };
 }
 
-type CountingPool = { m: Map<number, number>; addBlock(k: number, e: unknown[]): void; removeBlock(k: number): void; setVisible(v: boolean): void };
 
 /** The shipped streamer over the real DATs, with counted stub mesh builders. */
 export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: number): {
   streamer: LandblockObjectStreamer; collision: DungeonCollision; env: EnvCellRenderer;
-  pools: { statics: CountingPool; buildings: CountingPool; scenery: CountingPool };
 } {
   const { portalDb, cellDb, regionDesc } = dats;
   const env = new EnvCellRenderer(portalDb, cellDb, null as unknown as MaterialFactory);
-  const countingPool = (): CountingPool => {
-    const m = new Map<number, number>();
-    return { m, addBlock: (k: number, e: unknown[]) => { m.set(k, e.length); }, removeBlock: (k: number) => { m.delete(k); }, setVisible: () => {} };
-  };
-  const statics = countingPool(), buildings = countingPool(), scenery = countingPool();
   const collision = new DungeonCollision();
   const warn = { warn: () => {} };
   const deps: LandblockObjectStreamerDeps = {
     cellDb,
-    addToScene: () => {}, removeFromScene: () => {}, setTerrainVisible: () => {},
-    instancer: {
-      hasModel: () => true,
-      getWorldBBox: (_id, m) => new THREE.Box3(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 8, 5)).applyMatrix4(m),
-    },
-    sceneryPool: scenery, staticsPool: statics, buildingsPool: buildings,
+    addToScene: () => {}, removeFromScene: () => {},
     envCells: {
       createCellMesh: () => new THREE.Group(),
       getCellCollisionData: (id) => env.getCellCollisionData(id),
@@ -85,7 +70,7 @@ export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: nu
     },
     setupModels: { createSetupMesh: () => new THREE.Group(), loadSetupModel: () => null },
     models: { createMesh: () => new THREE.Group(), loadGfxObj: () => null },
-    degradeLod: { attachPart: () => {} } as unknown as LandblockObjectStreamerDeps['degradeLod'],
+    degradeLod: {},
     collision,
     objectPhysics: () => null,
     buildScenery: createLandblockSceneryBuilder({
@@ -96,7 +81,7 @@ export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: nu
     loadRadius: radius,
     budgetMs: 1e9,
   };
-  return { streamer: new LandblockObjectStreamer(deps), collision, env, pools: { statics, buildings, scenery } };
+  return { streamer: new LandblockObjectStreamer(deps), collision, env, };
 }
 
 export function landblockContentCensus(
@@ -104,7 +89,7 @@ export function landblockContentCensus(
 ): CensusResult {
   const { cellDb } = dats;
   const t0 = performance.now();
-  const { streamer: s, collision, pools: { statics, buildings, scenery } } = makeCensusStreamer(dats, radius);
+  const { streamer: s, collision } = makeCensusStreamer(dats, radius);
   s.loadAround(cx, cy);
   s.pump(cx, cy); // the prefetch ring (budget unlimited here)
   const ms = performance.now() - t0;
@@ -117,7 +102,6 @@ export function landblockContentCensus(
       if (data) interiorCellsInBlocks += new LandblockInfo(new DatReader(data)).numCells;
     }
   }
-  const sum = (m: Map<number, number>) => [...m.values()].reduce((a, b) => a + b, 0);
   return {
     spot: `0x${((cx << 8) | cy).toString(16).padStart(4, '0')}`,
     radius,
@@ -126,9 +110,6 @@ export function landblockContentCensus(
     interiorCellsInBlocks,
     cellMeshesBuilt: c.cellMeshesBuilt,
     cellCollisionRegistered: collision.cellCount,
-    staticInstancesDrawn: sum(statics.m),
-    buildingInstancesDrawn: sum(buildings.m),
-    sceneryInstancesDrawn: sum(scenery.m),
     ms: Math.round(ms),
   };
 }

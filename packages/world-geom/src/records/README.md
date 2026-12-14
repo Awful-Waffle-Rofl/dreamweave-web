@@ -19,6 +19,7 @@ import { ... } from '@ac/world-geom/records/<name>.js';
 ## Records
 
 - `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency, draw state and script material state (live slots, written by the renderer's part writers through `models/PartRecordLink.ts`), plus the local player's record; part frames local to the root, written for an object a part emitter rides and composed with the root by `partWorldFrameInto`, C5b).
+- Static anchors (C3-sc): a DAT static's or scenery's script anchor rides an `ObjectRecord` from a PRIVATE `ObjectRecordStore` (`renderer/src/world/StaticAnchorRecords.ts`; acgl2's object feed never sees it): the root pose and each part's Setup rest frame, written when the streamer places the anchor and kept on it by `sync()`. Emitters follow it through `RecordEmitterFrame`; the streamer's `dropObject` frees it.
 - `landblockEvents.ts`: `LandblockEvents` (the ordered load / unload log the terrain streamer appends and the acgl2 feed hub drains once per frame, plus the far-terrain LOD scheme in force).
 - `skyClouds.ts`: the cloud detail (on, sun strength and direction, noise drift, the noise bytes). Writer: the gfx `clouds` feature; reader: `dreamweave/acgl2/skyCloudAdopter.ts`.
 - `horizonRing.ts`: the horizon ring sectors (positions, normals, colours, indices) and whether the ring is shown. Writer: the gfx `horizon` feature; reader: `dreamweave/acgl2/horizonAdopter.ts`.
