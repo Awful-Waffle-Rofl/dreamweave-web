@@ -83,11 +83,16 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     const som = makeSom(() => { if (n++ > 0) throw new Error('bad part'); return new THREE.Group(); });
     const obj = som.createObject(baseData())!;
     const old = obj.mesh!;
+    obj.record!.drawn = true; obj.record!.hidden = true; // drawn (a Hidden-only object is drawn frozen) when the rebuild fails
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const seen: (THREE.Object3D | null)[] = [];
     som.onMeshReplaced = (o, prev) => { seen.push(o.mesh); expect(prev).toBe(old); };
     som.updateAppearance(descEvent(1));
     expect(obj.mesh).toBeNull();
+    // The object feed gates on the record, not the mesh: a record left behind by a failed rebuild must say "not drawn" or the feed keeps drawing the old look.
+    expect(obj.record).toBeDefined();
+    expect(obj.record!.drawn).toBe(false);
+    expect(obj.record!.hidden).toBe(false);
     expect(seen).toEqual([null]);
     expect(warn).toHaveBeenCalled();
     const line = String(warn.mock.calls[warn.mock.calls.length - 1][0]);
