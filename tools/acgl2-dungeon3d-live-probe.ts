@@ -39,7 +39,8 @@ const READ_WINDOW_JS = `(() => {
     for (let i = 0; i < d.length; i += 16) { total++; if (d[i] > 8 || d[i + 1] > 8 || d[i + 2] > 8) lit++; }
     url = c.toDataURL('image/png');
   }
-  return { open: true, width: c ? c.width : 0, height: c ? c.height : 0, lit, total, blankShown: !!blank && getComputedStyle(blank).display !== 'none', labels: labels.length, url };
+  const sub = root.querySelector('[data-d3-sub]'), note = root.querySelector('[data-d3-note]');
+  return { open: true, sub: sub ? sub.textContent : null, note: note ? note.textContent : null, width: c ? c.width : 0, height: c ? c.height : 0, lit, total, blankShown: !!blank && getComputedStyle(blank).display !== 'none', labels: labels.length, url };
 })()`;
 
 export async function main(argv: string[]): Promise<number> {
@@ -85,7 +86,13 @@ export async function main(argv: string[]): Promise<number> {
         if (w) break;
       }
       out.button = pressed;
-      await page.waitForTimeout(6000); // the mesh builds over frames; the view draws as it grows
+      // The mesh builds in idle slices over frames: the window's sub line ("Floor n of m") says it exists. Wait for it (bounded), then let it draw.
+      for (let i = 0; i < 30; i++) {
+        const sub = await page.evaluate(`(() => { const e = document.querySelector('[data-d3-sub]'); return e ? e.textContent : null; })()`) as string | null;
+        if (sub) break;
+        await page.waitForTimeout(2000);
+      }
+      await page.waitForTimeout(3000);
       const first = await page.evaluate(READ_WINDOW_JS) as Record<string, unknown> & { url?: string | null };
       if (typeof first.url === 'string' && first.url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, 'dungeon3d.png'), Buffer.from(first.url.slice(22), 'base64'));
       delete first.url;
