@@ -49,7 +49,6 @@ class FakeTarget implements MarkerTarget {
 }
 
 const labelTexture = (w: number, h: number): { width: number; height: number } => ({ width: w, height: h });
-};
 
 const CELL = 0xa9b4001c;
 const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
