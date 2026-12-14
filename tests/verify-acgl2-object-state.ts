@@ -908,14 +908,21 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     const recA = a.record!;
     const stale = a.mesh!;
     som.deleteObject(0x50000011);
+    const versionAtDelete = recA.version;
     expect(a.record).toBeUndefined();
+    // The record is now in the pool, reset. A script that still holds the old anchor writes through the stale root BEFORE the next object acquires the record: the write must not land in it
+    // (re-linking the record to the next object's root would cut the stale root off too late: the pooled record is not reset again on acquire).
+    setPartTranslucency(stale.getObjectByName('part_1')!, 0.9);
+    drawAllParts(stale);
+    for (let i = 0; i < 3; i++) { expect(recA.translucencyQ[i] ?? 0, `pooled slot ${i}`).toBe(0); expect(recA.partLive[i] ?? 0, `pooled live ${i}`).toBe(0); }
+    expect(recA.version).toBe(versionAtDelete); // nothing touched the pooled record
     const b = som.createObject(data(0x50000012))!;
     expect(b.record).toBe(recA); // the pool handed the same record to the next object: this is what a stale write would corrupt
-    for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i]).toBe(0);
-    setPartTranslucency(stale.getObjectByName('part_1')!, 0.9); // e.g. a script that still holds the old anchor
-    drawAllParts(stale);
     for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i], `slot ${i}`).toBe(0);
     expect(recA.liveTranslucency).toSatisfy(Number.isNaN);
+    // After the re-acquire the stale root is still cut off.
+    setPartTranslucency(stale.getObjectByName('part_1')!, 0.8);
+    for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i], `slot ${i} after re-acquire`).toBe(0);
     // The new object's own parts still file.
     setPartTranslucency(b.mesh!.getObjectByName('part_1')!, 0.5);
     expect(recA.translucencyQ[1]).toBeGreaterThan(0);
