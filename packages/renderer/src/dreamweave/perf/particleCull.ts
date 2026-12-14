@@ -1,15 +1,9 @@
 /**
- * DreamWeave perf (particle cull): the two halves of "an emitter nobody can see should cost nothing", each behind its own switch.
+ * DreamWeave perf (particle cull): "an emitter nobody can see should cost nothing", in two halves, each behind its own switch (the first is gone, see below).
  *
- * 1. DRAW-TIME FRUSTUM CULL (`?particlecull=`, default on in DreamWeave). ParticleSystem's instanced meshes used to carry
- *    `frustumCulled = false`, so every live emitter submitted its draws every frame, in view or not (ParticleSystem.writeInstances).
- *    With the switch on, writeInstances computes the sphere of the instances it just wrote (BoundsAccumulator: the box of the
- *    particle centres, grown by the largest particle reach), keeps it on the draw (`sphere`), turns the mesh's `frustumCulled` on
- *    and answers the renderer's `intersectsFrustum` from that sphere, so the renderer skips the draw of a mesh whose sphere is
- *    outside the camera it is drawing for (the world camera, the mirror's, a probe's). Nothing visible changes: a sphere that
- *    bounds every instance, outside the frustum, bounds every pixel of them. The sphere is deliberately NOT written to
- *    `mesh.boundingSphere`: three.js reads that field's centre as the transparent sort key (WebGLRenderer.projectObject), so
- *    writing it would reorder draws. Sky-pass emitters keep `frustumCulled = false` (their draw root is rescaled about the viewer).
+ * 1. DRAW-TIME FRUSTUM CULL (`?particlecull=`): GONE with three's particle draw (C5a deleted ParticleSystem's instanced meshes, so there is no mesh to bound or cull).
+ *    The switch, its acDebug lever and the `bounded` counter remain as inert names until the perf tools that read them (tools/lib/ablations.ts, tools/lib/pixel-twin-lib.ts)
+ *    are retired; `bounded` stays 0. acgl2 culls its own particle draws.
  *
  * 2. RETAIL'S IN-VIEW FREEZE (`?particlefreeze=`, default on in DreamWeave). CPhysicsObj::ShouldDrawParticles @ 0050fe60 draws an
  *    emitter only while BOTH hold: the emitter's viewer distance is within its degrade distance, AND its object's cell answers
@@ -57,8 +51,7 @@ export function particleViewFreezeOverride(): boolean | null { return viewFreeze
 export function particleViewFreezeOn(): boolean { return viewFreezeOverride ?? viewFreezePage(); }
 
 /**
- * Counters since the last acDebug report (each report resets its own). `bounded`: instanced meshes given a draw-time bounding sphere,
- * counted once per writeInstances; `frozenView` / `frozenDistance`: emitter updates that took the frozen path because their cell was out
+ * Counters since the last acDebug report (each report resets its own). `bounded`: always 0 now (the draw-time bounding sphere went with three's particle draw); `frozenView` / `frozenDistance`: emitter updates that took the frozen path because their cell was out
  * of view / they were beyond their degrade distance; `updates`: every emitter update.
  */
 export const particleCullStats = { bounded: 0, frozenView: 0, frozenDistance: 0, updates: 0 };
@@ -180,45 +173,4 @@ export class BlockZRanges {
     this.known.set(key, range);
     return range;
   }
-}
-
-/**
- * Accumulates the bounds of the instances one mesh gets in one writeInstances pass: the box of the particle centres and the largest reach
- * (a particle's scale times the mesh geometry's own reach, centre offset plus radius). `fill` gives a sphere that contains every instance
- * whatever its rotation (billboards turn about their own centre).
- */
-export class BoundsAccumulator {
-  minX = Infinity; minY = Infinity; minZ = Infinity;
-  maxX = -Infinity; maxY = -Infinity; maxZ = -Infinity;
-  reach = 0;
-  count = 0;
-  reset(): void {
-    this.minX = this.minY = this.minZ = Infinity;
-    this.maxX = this.maxY = this.maxZ = -Infinity;
-    this.reach = 0; this.count = 0;
-  }
-  /** One instance: its centre (mesh-local axes) and its reach (scale x the geometry's reach). */
-  add(x: number, y: number, z: number, reach: number): void {
-    if (x < this.minX) this.minX = x; if (x > this.maxX) this.maxX = x;
-    if (y < this.minY) this.minY = y; if (y > this.maxY) this.maxY = y;
-    if (z < this.minZ) this.minZ = z; if (z > this.maxZ) this.maxZ = z;
-    if (reach > this.reach) this.reach = reach;
-    this.count++;
-  }
-  /** Write the containing sphere into `out`; false (out untouched) when nothing was added. */
-  fill(out: THREE.Sphere): boolean {
-    if (this.count === 0) return false;
-    const cx = (this.minX + this.maxX) * 0.5, cy = (this.minY + this.maxY) * 0.5, cz = (this.minZ + this.maxZ) * 0.5;
-    const hx = (this.maxX - this.minX) * 0.5, hy = (this.maxY - this.minY) * 0.5, hz = (this.maxZ - this.minZ) * 0.5;
-    out.center.set(cx, cy, cz);
-    out.radius = Math.sqrt(hx * hx + hy * hy + hz * hz) + this.reach;
-    return true;
-  }
-}
-
-/** A geometry's reach from its own origin: the bounding sphere's centre offset plus its radius (0 for a geometry with no vertices). */
-export function geometryReach(geometry: THREE.BufferGeometry): number {
-  if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-  const s = geometry.boundingSphere;
-  return s ? s.center.length() + Math.max(0, s.radius) : 0;
 }

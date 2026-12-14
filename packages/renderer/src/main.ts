@@ -59,7 +59,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorClips, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -200,8 +200,10 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
+import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
+import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -282,7 +284,7 @@ import { createUbHost } from './agent/ub/ubHost.js';
 import { MagToolsRuntime, mtSenderClass } from './agent/magtools/magToolsRuntime.js';
 import { decalObjectClass } from './agent/decalObjectClass.js';
 import { GoArrowRuntime } from './ui/goarrow/goArrowRuntime.js';
-import { UbStore } from './agent/ub/ubSettings.js';
+import { UB_SETTING_DEFAULTS, UbStore } from './agent/ub/ubSettings.js';
 import { UbMaps } from './ui/maps/UbMaps.js';
 import { createUbMapHost } from './ui/maps/ubMapHost.js';
 import { createDungeonMapBuilder, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
@@ -358,7 +360,7 @@ import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { parseListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
-import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
+import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
@@ -710,6 +712,8 @@ const radarWeapons = new RadarWeaponState();
 let radarDungeonReset: (() => void) | null = null;
 /** DreamWeave's Dungeon 3D View (dreamweave/dungeon3d), built once the HUD exists; null outside the edition. */
 let dungeon3d: Dungeon3DController | null = null;
+/** acgl2's scene views (the Dungeon 3D View draws through them), set where acgl2 is installed; null before that. */
+let acgl2SceneViews: Acgl2SceneViews | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { type DatStore, FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -2769,6 +2773,7 @@ async function main() {
   let acgl2DrewFrame: () => boolean = () => true;
   const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
+  const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
   terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
@@ -3382,6 +3387,10 @@ async function main() {
       // The backdrop clip is a DreamWeave perf stage (Round 1 H): the upstream edition gets no hook at all, so its indoor frame never calls `mode()`.
       backdropClip: backdropClipHook(backdropClip),
     } : null;
+    // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
+    // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
+    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
+    else acgl2IndoorViewRecord.clear();
   }
 
   /**
@@ -7681,12 +7690,12 @@ async function main() {
     pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow),
   });
 
-  // DreamWeave Dungeon 3D View: a floaty three.js window over the radar's dungeon map, opened by the radar's "3D" button or its keybind.
+  // DreamWeave Dungeon 3D View: a floaty window, drawn by acgl2, over the radar's dungeon map, opened by the radar's "3D" button or its keybind.
   // The radar is rebuilt on every HUD render, so the button is re-mounted from GameUI's hook; the end-of-retail square radar is its only home.
   if (isDreamWeave()) {
     dungeon3d = new Dungeon3DController({
       parent: gameUI['hudContainer'], storage: pageStorage('local'), scope: () => gameUI['floatyChatScope'], now: () => performance.now(),
-      makeRenderer: (canvas) => new THREE.WebGLRenderer({ canvas, antialias: contextAntialias() }),
+      openScene: () => acgl2SceneViews?.open() ?? null,
     });
     gameUI.onSquareRadarBuilt = (root) => dungeon3d?.attachRadar(root);
     if (gameUI.squareRadarViewRadius() !== null) dungeon3d.attachRadar(gameUI['radarContainer']!);
@@ -14885,8 +14894,6 @@ async function main() {
             // re-shows props&0x2 cloud banks (CORE.9.a, GameSky::Draw).
             skybox.setEnvironOverride(null);
             gameUI.setRadarBlank(false);
-            // BUG.sky-emitters-fog-on-environs — sky emitters unfogged again.
-            physicsScriptPlayer.setSkyFogOverride(false);
             console.log('[AC] AdminEnvirons: fog cleared');
           } else {
             const fog = ENVIRON_FOG[t as EnvironChangeType];
@@ -14901,10 +14908,6 @@ async function main() {
                 ambientColor: fog.ambientColor, ambientLevel: fog.ambientLevel,
               });
               gameUI.setRadarBlank(fog.radarBlank);
-              // BUG.sky-emitters-fog-on-environs — GameSky::Draw @ 00506ff0
-              // draws the sky with SetFFFogEnable(m_override_enabled): sky
-              // emitters take the override fog.
-              physicsScriptPlayer.setSkyFogOverride(true);
               console.log(`[AC] AdminEnvirons: ${EnvironChangeType[t] ?? t} fog 0x${fog.color.toString(16)} far=${fog.far}${fog.radarBlank ? ' (radar blanked)' : ''}`);
             }
           }
@@ -22546,10 +22549,8 @@ async function main() {
 
   // UtilityBelt's Nametags (scene/Nametags.ts): off unless /ub opt set Nametags.Enabled true. The setting is
   // read four times a second (nothing else runs while off); on, tags are chosen then and only follow their objects per frame.
-  const nametags = new NametagOverlay(sceneManager.scene, (text, css) => {
-    const canvas = nametagTextCanvas(text, css);
-    return canvas ? nametagTextureFromCanvas(canvas) : null;
-  });
+  // The tags are items in the marker record (acgl2 draws them); updateNavLines clears the record's item list each drawn frame, before this writes.
+  const nametags = new NametagOverlay(markerRecord, nametagTextRaster);
   const nametagAssess = new NametagAssessQueue();
   // The object's drawn height, measured once: the tag goes over whichever is higher, it or the physics height.
   // A Sparring Golem's physics cylinder is lower than its trunk, and the tag hung inside it, hidden (2026-10-12).
@@ -22568,32 +22569,51 @@ async function main() {
     return h;
   };
   let nametagsAt = 0;
+  /** Diagnostics only (`acDebug.nametagsProbe(true)`): UB's default settings with Nametags on, so a live run shows the tags without the plugin windows. */
+  let nametagsProbe = false;
+  /** Diagnostics only: synthetic tagged spots placed ahead of the camera by `acDebug.nametagsProbe(true, { ahead: [3, 25] })` (guid, name, world point); read by `objectWorldPos` and the source list below. */
+  const nametagProbeSpots = new Map<number, { name: string; x: number; y: number; z: number }>();
   let nametagsOn = false;
   // World positions: the tags hang in the scene's root, and an object's mesh may sit under an offset parent
   // (a dungeon's group), so its .position is not where it is drawn (no tag showed in the training hall, 2026-10-12).
   const nametagTmp = new THREE.Vector3();
-  const nametagPos = (guid: number): { x: number; y: number; z: number } | null => {
-    const o = serverObjectManager?.getObject(guid);
-    return o?.record?.drawn && serverObjectManager!.objectWorldPos(guid, nametagTmp) ? nametagTmp : null;
+  /**
+   * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
+   * object's record. False: the object is not drawn this frame (`requireVisible` false
+   * skips that gate: the player's own position stays known with the own mesh hidden, as in first person).
+   */
+  const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }, requireVisible = true): boolean => {
+    if (DW_DIAG_BUILD && nametagProbeSpots.size > 0) {
+      const sp = nametagProbeSpots.get(guid);
+      if (sp) { out.x = sp.x; out.y = sp.y; out.z = sp.z; return true; }
+    }
+    const rec = serverObjectManager?.getObject(guid)?.record;
+    if (!rec || (requireVisible && !rec.drawn)) return false;
+    out.x = rec.pos[0]; out.y = rec.pos[1]; out.z = rec.pos[2];
+    return true;
   };
+  const nametagOut = { x: 0, y: 0, z: 0 };
+  const nametagPos = (guid: number): { x: number; y: number; z: number } | null => (objectWorldPos(guid, nametagOut) ? nametagOut : null);
   function updateNametags(now: number): void {
     if (now - nametagsAt >= 250) {
       nametagsAt = now;
       const store = gameUI.automationAvailable ? ubRuntime?.store : null;
-      const settings = store && store.get('Nametags.Enabled') === true ? readNametagSettings((n) => store.get(n)) : null;
+      const settings = store && store.get('Nametags.Enabled') === true ? readNametagSettings((n) => store.get(n))
+        : DW_DIAG_BUILD && nametagsProbe ? readNametagSettings((n) => (n === 'Nametags.Enabled' ? true : UB_SETTING_DEFAULTS[n] ?? false)) : null;
       nametagsOn = !!settings && !!serverObjectManager && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value;
       if (!nametagsOn || !settings || !serverObjectManager) { nametags.clear(); if (!settings) nametagAssess.clear(); return; }
       const sources: NametagSource[] = [];
       for (const o of serverObjectManager.getAllObjects().values()) {
-        if (!o.mesh || !o.record?.drawn || o.wielderId) continue;
+        if (!o.mesh || o.wielderId) continue;
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
-        if (!base) continue;
-        const p = o.record.pos;
-        sources.push({ guid: o.guid, name: o.name, base, x: p[0], y: p[1], z: p[2], height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
+        if (!base || !objectWorldPos(o.guid, nametagOut)) continue; // not drawn: no tag
+        const p = nametagOut;
+        sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
+      if (DW_DIAG_BUILD) for (const [guid, sp] of nametagProbeSpots) sources.push({ guid, name: sp.name, base: 'Npc', x: sp.x, y: sp.y, z: sp.z, height: 1.8, appraisal: null });
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
-      const selfRec = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
-      const me = selfRec ? { x: selfRec.pos[0], y: selfRec.pos[1], z: selfRec.pos[2] } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const selfPos = { x: 0, y: 0, z: 0 };
+      const me = objectWorldPos(aceCharGuid ?? myPlayerGuid ?? 0, selfPos, false) ? selfPos : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const chosen = chooseNametags(sources, settings, me, aceCharGuid ?? myPlayerGuid ?? 0, nametagAllegiance(gameUI['allegianceInfo']));
       // UB's Assessor: what lacks a level or a destination is appraised quietly (no Examine window), paced per object.
       for (const e of chosen) {
@@ -22605,9 +22625,8 @@ async function main() {
         sendIdentifyAction?.(e.guid, true);
       }
       nametags.setTags(chosen);
-      nametags.follow(nametagPos); // new tags go to their objects now, not a frame at the origin
     }
-    if (nametagsOn) nametags.follow(nametagPos);
+    if (nametagsOn) nametags.emit(objectWorldPos);
   }
 
   /**
@@ -22802,8 +22821,7 @@ async function main() {
         const p = nametagTmp;
         const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
-        const tag = nametags.spritesOf(guid);
-        const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+        const nametagStack = nametags.stackHeightOf(guid);
         if (hintWcid !== null) hintable.push([guid, o.weenieClassId]);
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
@@ -22815,8 +22833,7 @@ async function main() {
           const p = nametagTmp;
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
-          const tag = nametags.spritesOf(o.guid);
-          const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+          const nametagStack = nametags.stackHeightOf(o.guid);
           const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), nametagStack };
           hinted.set(o.guid, ob);
           hintable.push([o.guid, o.weenieClassId]);
@@ -24504,7 +24521,7 @@ async function main() {
       markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
-      skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
       skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
@@ -24530,15 +24547,15 @@ async function main() {
         hub: acgl2CellHub,
         sources: {
           surface: () => landblockObjects.surfaceCellRegistry,
-          indoorView: () => sceneManager.indoorView,
-          indoorClip: (cam) => floodIndoorClips(sceneManager.indoorView, cam, acgl2IndoorClips),
+          indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
+          indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
             active: () => playerInDungeon && !!activeDungeonGroup,
             cells: () => dungeonRenderer.cellGroups,
-            drawnCells: (cam) => dungeonCellFlood.drawnCells(cam),
+            drawnCells: () => dungeonCellFlood.drawnCells(sceneManager.camera),
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
-          landscape: (cam) => (sceneManager.indoorView ? backdropVisible(cam, sceneManager.indoorView) : landblockObjects.landscapeVisible),
+          landscape: () => (sceneManager.indoorView ? backdropVisible(sceneManager.camera, sceneManager.indoorView) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
@@ -24564,6 +24581,7 @@ async function main() {
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;
+    acgl2SceneViews = acgl2Install.sceneViews;
     acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
@@ -24573,6 +24591,26 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      /** `acDebug.nametagsProbe(true)` turns the Nametags on with UB's default settings (false: back to the player's setting). */
+      dbg.nametagsProbe = (on: boolean, opts?: { ahead?: number[] }) => {
+        nametagsProbe = !!on; nametagsAt = 0;
+        nametagProbeSpots.clear();
+        if (!on || !opts?.ahead) return null;
+        // Synthetic tagged spots on the ground ahead of the camera (metres along its heading, alternating sides), so a live run has a tag in frame at known ranges.
+        const cam = sceneManager.camera;
+        cam.updateMatrixWorld();
+        const f = cam.getWorldDirection(new THREE.Vector3());
+        const fl = Math.hypot(f.x, f.z) || 1, fx = f.x / fl, fz = f.z / fl, rx = -fz, rz = fx;
+        const made: Array<{ guid: number; name: string; ahead: number }> = [];
+        opts.ahead.forEach((d, i) => {
+          const side = (i % 2 === 0 ? -1 : 1) * 0.8, guid = 0x7fff0001 + i, name = `Probe ${d} m`;
+          nametagProbeSpots.set(guid, { name, x: cam.position.x + fx * d + rx * side, y: playerFeetY, z: cam.position.z + fz * d + rz * side });
+          made.push({ guid, name, ahead: d });
+        });
+        return made;
+      };
+      /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
+      dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count, probeSpots: nametagProbeSpots.size });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**
        * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with

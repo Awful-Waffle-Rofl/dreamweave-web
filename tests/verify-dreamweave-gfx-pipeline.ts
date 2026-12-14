@@ -21,7 +21,6 @@ import {
 import {
   applyRetailLighting, enableRetailExtensionTracking, retailExtensionTrackedCount, setRetailShaderExtension,
 } from '../packages/renderer/src/models/RetailLighting.js';
-import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
 import { threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
@@ -162,15 +161,6 @@ describe('Enhanced Graphics P0: Classic attaches nothing', () => {
     const shader1 = compile(mat);
     expect(shader1.vertexShader).toBe(shader0.vertexShader);
     expect(shader1.fragmentShader).toBe(shader0.fragmentShader);
-  });
-
-  it('a particle material (which wraps the retail key) follows the extension too, so its programs never collide', () => {
-    const mat = makeParticleMaterial({ map: null, color: 0xffffff, opacity: 1, alphaTest: 0, additive: true, luminosity: 0 } as never, new THREE.Color(1, 1, 1), 'object');
-    const key0 = mat.customProgramCacheKey();
-    setRetailShaderExtension(() => {}, 'test');
-    expect(mat.customProgramCacheKey()).not.toBe(key0);
-    setRetailShaderExtension(null);
-    expect(mat.customProgramCacheKey()).toBe(key0);
   });
 });
 

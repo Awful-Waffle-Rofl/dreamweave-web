@@ -19,8 +19,9 @@ import * as vm from 'node:vm';
 import * as THREE from 'three';
 import {
   Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES, CELL_RETRIES_PER_FRAME,
-  type Acgl2CellFeed, type CellFrame, type CellFrameSources, type CellViewRect, type IndoorViewLike, type SurfaceBlockLike,
+  type Acgl2CellFeed, type CellFrame, type CellFrameSources, type IndoorViewLike, type SurfaceBlockLike,
 } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
+import type { CellCamera, CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
 import { cellPortalGraph, floodIndoorClips, floodIndoorView, type CellPortalData, type ClipRect } from '../packages/renderer/src/scene/IndoorView.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonCellFlood, setDungeonCellFloodOverride } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
@@ -33,7 +34,8 @@ function gcFn(): () => void {
   return vm.runInNewContext('gc') as () => void;
 }
 
-const CAMERA = new THREE.PerspectiveCamera();
+const CAMERA3 = new THREE.PerspectiveCamera();
+const CAMERA: CellCamera = { view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array(3) };
 const BLOCK_A = 0x5a40;   // blockKey (bx << 8) | by
 const BLOCK_B = 0x5a41;
 const full = (blockKey: number, idx: number): number => (((blockKey & 0xffff) << 16) | idx) >>> 0;
@@ -124,7 +126,7 @@ class World {
       dungeon: {
         active: () => this.inDungeon,
         cells: () => this.groups,
-        drawnCells: (cam) => this.rule?.drawnCells(cam) ?? null,
+        drawnCells: () => this.rule?.drawnCells(CAMERA3) ?? null,
       },
     };
   }
@@ -498,7 +500,7 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
       w.floodCells = fr.reached ? new Set(fr.reached) : null;
       w.player = fr.player;
       rule.beginFrame();
-      rule.apply(CAMERA);                  // the page's order: apply, then the feed reads, then restore
+      rule.apply(CAMERA3);                  // the page's order: apply, then the feed reads, then restore
       hub.update(w.sources(), CAMERA, i + 1);
       expect(fake.last.mode).toBe(CELL_MODE_DUNGEON);
       expect(fake.last.landscape).toBe(false);
@@ -524,7 +526,7 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     w.floodCells = new Set([0x100]);
     w.player = A;
     rule.beginFrame();
-    rule.apply(CAMERA);
+    rule.apply(CAMERA3);
     rule.hideLitDrawables();
     hub.update(w.sources(), CAMERA, 1);
     // Three: B's group is visible (lamp kept) but its mesh is hidden; C's whole group is hidden. So three draws only A's geometry.
@@ -587,12 +589,12 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     w.indoor = ctx;
     const own = new Map<number, ClipRect>();
     const src = w.sources();
-    src.indoorClip = (c) => floodIndoorClips(ctx, c, own);          // the host's source: the flood renderIndoorView makes, now
+    src.indoorClip = () => floodIndoorClips(ctx, cam, own);          // the host's source: the flood renderIndoorView makes, now
 
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
-    hub.update(src, cam, 1);
+    hub.update(src, CAMERA, 1);
     const want = floodIndoorView(0x101, graph, cam, new Map());
     expect(want.size).toBe(3);                                       // the flood reaches all three cells from here
     expect(fake.last.mode).toBe(CELL_MODE_INDOOR_VIEW);
@@ -605,12 +607,12 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     cam.lookAt(-50, 1, 0);
     cam.updateMatrixWorld();
     cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
-    hub.update(src, cam, 2);
+    hub.update(src, CAMERA, 2);
     expect(fake.last.rects.map((r) => r[0])).toEqual([full(BLOCK_A, 0x101)]);
     expect(hub.lastFrame.rects.indexOf(full(BLOCK_A, 0x103))).toBe(-1);
     // Unplugged source (the old wiring: nothing on the context): no rects at all - the check above would fail.
     src.indoorClip = () => null;
-    hub.update(src, cam, 3);
+    hub.update(src, CAMERA, 3);
     expect(fake.last.rects).toEqual([]);
     expect(fake.last.pool).toEqual([0x101, 0x102, 0x103].map((i) => full(BLOCK_A, i)));
     expect(fake.last.drawn).toEqual(threeVisible(w));
@@ -618,7 +620,7 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     expect(floodIndoorClips({ portalGraph: undefined, viewerCell: 0x101 }, cam, own)).toBeNull();
     // A frame with no indoor view drops the rects and the pool; the landscape flag follows the host.
     w.indoor = null; w.landscape = false;
-    hub.update(w.sources(), cam, 4);
+    hub.update(w.sources(), CAMERA, 4);
     expect([fake.last.mode, fake.last.landscape, fake.last.rects, fake.last.pool]).toEqual([CELL_MODE_OUTDOORS, false, [], []]);
   });
 
@@ -712,8 +714,8 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     const hub = new Acgl2CellFeedHub();
     hub.attach(new NullFeed());
     const src = w.sources();
-    const one = (i: number): void => { rule.beginFrame(); rule.apply(CAMERA); hub.update(src, CAMERA, i + 1); rule.restore(); };
-    const baseline = heapGrowthPerCall((i) => { rule.beginFrame(); rule.apply(CAMERA); rule.restore(); }, 2000);   // the three-side rule's own cost, not ours
+    const one = (i: number): void => { rule.beginFrame(); rule.apply(CAMERA3); hub.update(src, CAMERA, i + 1); rule.restore(); };
+    const baseline = heapGrowthPerCall((i) => { rule.beginFrame(); rule.apply(CAMERA3); rule.restore(); }, 2000);   // the three-side rule's own cost, not ours
     const withFeed = heapGrowthPerCall(one, 4000);
     expect(withFeed - baseline).toBeLessThan(512);
     expect(hub.lastFrame.drawn.count).toBe(25);
@@ -799,7 +801,7 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
         for (const g of w.groups.values()) g.visible = true;
         rule.beginFrame();
         rule.apply(cam);
-        hub.update(w.sources(), cam, ++frameNo);
+        hub.update(w.sources(), CAMERA, ++frameNo);
         const want = threeVisible(w);
         if (JSON.stringify(fake.last.drawn) !== JSON.stringify(want)) bad.push(`${id.toString(16)} yaw ${yaw}: feed ${fake.last.drawn.length} cells vs three ${want.length}`);
         if (!fake.last.drawn.includes(id)) bad.push(`${id.toString(16)} yaw ${yaw}: camera cell not drawn`);

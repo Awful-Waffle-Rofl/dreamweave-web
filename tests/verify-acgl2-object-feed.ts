@@ -1256,7 +1256,7 @@ describe('steady state', () => {
     for (const o of objs) { const id = o.record.cellId >>> 0; if (id !== 0) cells.set(id, { visible: true }); }
     const srcs: CellFrameSources = { surface: () => new Map(), indoorView: () => null, indoorClip: () => null, landscape: () => false, dungeon: { active: () => true, cells: () => cells, drawnCells: () => null } };
     hub.attach({ loadCell: () => true, unloadCell: () => {}, setCellFrame: () => {} });
-    hub.update(srcs, new THREE.PerspectiveCamera(), 1);
+    hub.update(srcs, { view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array(3) }, 1);
     expect(hub.counts.loaded).toBe(16);
     const r = rig(objs, (id) => hub.holds(id));
     r.layer.record = false;

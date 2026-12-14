@@ -4,8 +4,9 @@
  *  2. `Acgl2.startSkyParticle` / `drawSky`: an emitter of the before-world layer draws in pass 0 only, an after-world one in pass 1 only, with the depth test and write off
  *     and every batch blended (`GameSky::Draw @ 00506ff0`, `SetSurface @ 0059c4d0`);
  *  3. `SkyWeatherEmitters`: the carrier's matrix is the retail frame (`GameSky::UpdatePosition @ 00506dd0`: the viewer's landblock origin, or for a weather carrier the viewer
- *     with z -120), kept current each frame; the sink declines unless acgl2 is drawing the sky; stop / destroy reach acgl2;
- *  4. the script player: a sink-taken emitter builds nothing in three, StopParticle and DestroyParticle address it, and a declining sink leaves three's own emitter.
+ *     with z -120), kept current each frame; an emitter made before acgl2 draws the sky waits and starts the first frame it does (three draws no particles, and a carrier
+ *     starts its scripts once per window); stop / destroy reach acgl2;
+ *  4. the script player: a sink-taken emitter builds nothing in three, StopParticle and DestroyParticle address it, and a sink that takes none (acgl2 builds nothing) leaves three's own emitter.
  */
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
@@ -219,6 +220,22 @@ describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape:
     expect(fogModes(true)).toEqual({ sky: [2], sky0: [2], world: [0] });
     expect(fogModes(null).sky).toEqual([]); // a frame with no sky state draws no sky particles at all (the gate), so no fog rule is set
   });
+  it('the Environs override reaches the layers frame by frame: off 1, on 2, off 1 again (index.ts beginFrame, FrameInput.sky.fogOverrideActive)', () => {
+    const t = setup([PIPE_MESH_OPAQUE]);
+    const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
+    a.particles = t.p;
+    a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
+    const frame = (override: boolean): number[] => {
+      t.r.a.beginFrame({
+        view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array([0, 0, 0]),
+        env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+        degMul: 0, outputSrgb: true, frameNo: 1,
+        sky: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: override, cloudUvTime: 0, follow: false },
+      } as never);
+      return a.skyParticles.map((l) => l.partFogMode);
+    };
+    expect([frame(false), frame(true), frame(false)]).toEqual([[1, 1], [2, 2], [1, 1]]);
+  });
   it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the depth by 4 and the fog back by 1/4 (the sky objects\' rule), mode 0 is the world\'s', () => {
     const vs = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'particle')!.vertex;
     expect(vs).toContain('if (u_partFog.x < 0.5) v_fog = vertexFog(gl_Position.w);');
@@ -241,17 +258,80 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   }
   const anchorOf = (props: number): THREE.Object3D => { const a = new THREE.Object3D(); a.userData.skyProps = props; new THREE.Group().add(a); return a; };
 
-  it('declines until acgl2 has fed a frame and is drawing the sky', () => {
+  it('an emitter made before acgl2 draws the sky waits, and starts the first frame it does (never fed, sky not drawn, after a release)', () => {
+    const w = new SkyWeatherEmitters();
+    const { t, started } = target();
+    const a0 = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { isDone: boolean; acgl2Handle: number };
+    expect(a0).not.toBeNull();                       // never fed: three draws no particles, so the sink takes it and keeps it
+    expect(a0.acgl2Handle).toBe(0);
+    expect(a0.isDone).toBe(false);
+    w.frame(t, [300, 10, 400], 0, false);            // an Enhanced sky layer is on: acgl2 does not draw the sky
+    const a1 = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { acgl2Handle: number };
+    expect(t.startSkyParticle).not.toHaveBeenCalled();
+    w.frame(t, [300, 10, 400], 16, true);
+    expect(t.startSkyParticle).toHaveBeenCalledTimes(2);
+    expect([a0.acgl2Handle, a1.acgl2Handle]).toEqual([1, 2]);
+    expect(started.length).toBe(2);
+    const a2 = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 });   // drawing: started at once
+    expect(a2).not.toBeNull();
+    expect(t.startSkyParticle).toHaveBeenCalledTimes(3);
+    w.frame(t, [300, 10, 400], 32, true);
+    expect(t.startSkyParticle).toHaveBeenCalledTimes(3);            // nothing is started twice
+  });
+
+  it('a release puts the running emitters back to waiting, and they start again with the next frames; a stopped one does not', () => {
     const w = new SkyWeatherEmitters();
     const { t } = target();
-    expect(w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 })).toBeNull();            // never fed
-    w.frame(t, [300, 10, 400], 0, false);
-    expect(w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 })).toBeNull();            // an Enhanced sky layer is on: three draws the sky, and its weather
-    w.frame(t, [300, 10, 400], 16, true);
-    expect(w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 })).not.toBeNull();
-    expect(t.startSkyParticle).toHaveBeenCalledTimes(1);
-    w.release();
-    expect(w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 })).toBeNull();            // acgl2 went away
+    w.frame(t, [0, 0, 0], 0, true);
+    const keep = w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 }) as unknown as { acgl2Handle: number; isDone: boolean };
+    const stopped = w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 }) as unknown as { acgl2Handle: number; stop(): void };
+    stopped.stop();
+    expect(t.startSkyParticle).toHaveBeenCalledTimes(2);
+    w.release();                                     // the instance is gone (context loss, acgl2 switched off)
+    expect(keep.acgl2Handle).toBe(0);
+    expect(keep.isDone).toBe(false);
+    w.frame(t, [0, 0, 0], 100, true);
+    expect(t.startSkyParticle).toHaveBeenCalledTimes(3);
+    expect(keep.acgl2Handle).toBe(3);
+  });
+
+  it('a waiting emitter that is stopped or released starts never; one acgl2 builds nothing for ends', () => {
+    const w = new SkyWeatherEmitters();
+    const { t } = target();
+    const s = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { stop(): void; isDone: boolean };
+    const r = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { releaseAcgl2(): void; isDisposed: boolean };
+    s.stop(); r.releaseAcgl2();
+    expect(s.isDone).toBe(true);
+    expect(r.isDisposed).toBe(true);
+    t.startSkyParticle.mockReturnValueOnce(0);
+    const none = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }); // not drawing yet: waits
+    w.frame(t, [0, 0, 0], 0, true);
+    expect(t.startSkyParticle).toHaveBeenCalledTimes(1);            // only the third emitter
+    expect((none as unknown as { isDone: boolean }).isDone).toBe(true);
+  });
+
+  it('with a real acgl2 target: a sink call before the first frame, then frame(..., true), puts one emitter in skyParticles[0]', () => {
+    const t = setup();
+    const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
+    a.particles = t.p;
+    a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
+    const w = new SkyWeatherEmitters();
+    const anchor = new THREE.Object3D(); anchor.userData.skyProps = 0; new THREE.Group().add(anchor);
+    expect(w.sink(anchor, info(), { x: 0, y: 0, z: 0 })).not.toBeNull(); // the window opened at login, before acgl2's first frame
+    const lay = (): void => { // the layers' books are written when a frame lays them out
+      t.r.a.beginFrame({
+        view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array([0, 0, 0]),
+        env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+        degMul: 0, outputSrgb: true, frameNo: 1,
+        sky: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false },
+      } as never);
+    };
+    lay();
+    expect(a.skyParticles[0].stats.emitters).toBe(0);
+    w.frame(t.r.a as unknown as SkyWeatherTarget, [10, 10, 10], 0, true);
+    lay();
+    expect(a.skyParticles[0].stats.emitters).toBe(1);
+    expect(a.skyParticles[1].stats.emitters).toBe(0);
   });
 
   it('the matrix is the retail frame: the viewer\'s landblock origin; a weather carrier the viewer\'s own x / z at y -120; both follow a landblock crossing', () => {
