@@ -23,7 +23,7 @@ import { applyPartTransforms, collectPartObjects } from '../packages/renderer/sr
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
-const HUMAN = { setup: 0x02000a43, mtable: 150995131, palette: 67113247, scale: 1.1, state: 1032 };
+const HUMAN = { setup: 0x02000001, mtable: 0x09000001, palette: 0, scale: 1, state: 1032 };
 const ITEM = { setup: 0x02000037, mtable: 150994971, palette: 67109307, scale: 1, state: 1032 };
 const HOLDER = 0x80004001, ITEM_GUID = 0x80004002, LOC = 1;
 
