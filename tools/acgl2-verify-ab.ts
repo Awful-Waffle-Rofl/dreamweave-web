@@ -26,7 +26,7 @@
  *   --budget-min 50 --label L --runs-dir runs-acgl2
  *
  * Perf needs TWO accounts (`--account` twice on the sim job: AC_ACCOUNT and AC_ACCOUNT_2); pixels use the first only, one build after the other.
- * Exit: 0 pass, 4 the candidate is worse (a perf column's upper bound over its tolerance), 3 not judged (too few reps, the budget ran out), 2 usage. Pixel results never set the exit code.
+ * Exit: 0 pass, 4 the candidate is worse (a perf column's upper bound over its tolerance), 3 not judged (too few reps, the budget ran out), 2 usage. Pixel results never set the exit code, except a blind positive control (exit 3) and, with `--max-share`, a trusted view over it (4).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

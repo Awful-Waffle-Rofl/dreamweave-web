@@ -235,8 +235,8 @@ export function armMean(records: readonly ChunkRecord[], arm: string, field: 'cp
 export { tCritical95 };
 
 /**
- * The tool's exit code after one more result. Pixel results are a GALLERY: they never move the exit code (a cross-renderer pair, or any pair run without an allowed share, docs/acgl2-verify.md). The one exception is
- * `pixel-gate`: a same-renderer pair judged against the share calibrated from the A/A runs (CALIBRATED_MAX_SHARE), which folds like a perf result (4 over the share, 3 untrusted).
+ * The tool's exit code after one more result. Pixel results are a GALLERY: they never move the exit code (a cross-renderer pair, or any pair run without an allowed share, docs/acgl2-verify.md), except a blind positive control (exit 3, `pixelFold`). The one exception is
+ * `pixel-gate`: a pair judged against an allowed share (`--max-share`, or the calibrated CALIBRATED_MAX_SHARE when its default gate is on), which folds like a perf result (4 over the share, 3 untrusted or blind).
  */
 export function foldExit(current: number, code: number, source: 'perf' | 'pixels' | 'pixel-gate'): number {
   if (source === 'pixels') return current;

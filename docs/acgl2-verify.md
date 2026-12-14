@@ -86,7 +86,7 @@ One account, one build after the other (two characters at one spot would see eac
 - determinism: the page renders the frozen state twice and the two reads must be byte-identical (`same`), or the view is untrusted;
 - positive control: the parent's first view is captured again a fixed 0.2 rad round (not a view step: with `--views 1` the step is a whole sweep); it must differ from the first, or the gallery is marked blind. (Section 3: the control is thresholded and needs a share above a floor, not any byte difference.)
 
-Section 3 replaces the byte compare with a per-pixel threshold, a share and an always-written gallery (`pixels-<scene>-view<N>-{parent,candidate,diff}.png` and `index.html`). A cross-renderer pair is a gallery and sets no exit code; a same-renderer pair is judged against the share calibrated from the A/A runs (`--max-share`, section 3), and only that gate can set exit 4 from pixels. A blind positive control sets exit 3 whatever the share setting. Output: `verify-pixels.json` (counts only, no pixel data).
+Section 3 replaces the byte compare with a per-pixel threshold, a share and an always-written gallery (`pixels-<scene>-view<N>-{parent,candidate,diff}.png` and `index.html`). A cross-renderer pair is a gallery and sets no exit code, except a blind positive control (exit 3); a same-renderer pair is judged only when `--max-share` is given (section 3; the calibrated default gate is off), and only that gate can set exit 4 from pixels. A blind positive control sets exit 3 whatever the share setting. Output: `verify-pixels.json` (counts only, no pixel data).
 
 ### Limits
 
