@@ -360,7 +360,7 @@ function boltData(over: Partial<CreateObjectData> = {}): CreateObjectData {
 
 function creature(som: ServerObjectManager, guid: number, worldX: number, worldY: number, worldZ: number): ServerObject {
   const o = {
-    guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), record: new ObjectRecord(),
+    guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), record: Object.assign(new ObjectRecord(), { geometry: true }),
     worldX, worldY, worldZ, collisionRadius: 0.5, collisionHeight: 1.6, cellId: 0x21,
     lerpT: 1, velX: 0, velY: 0, velZ: 0,
   } as unknown as ServerObject;

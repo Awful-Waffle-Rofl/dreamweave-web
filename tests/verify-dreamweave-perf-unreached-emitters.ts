@@ -278,7 +278,7 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
     mesh.position.set(25, 1, 0);
     w.scene.add(mesh);
     mesh.updateMatrixWorld(true);
-    (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, mesh, record: new ObjectRecord(), objCellId: C, physicsState: 0, cellId: C });
+    (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, mesh, record: Object.assign(new ObjectRecord(), { geometry: true }), objCellId: C, physicsState: 0, cellId: C });
     if (missile) (som as unknown as { projectiles: Map<number, unknown> }).projectiles.set(GUID, {});
     w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), undefined, { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
     som.updateInteriorVisibility(() => undefined);

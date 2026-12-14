@@ -286,7 +286,7 @@ describe('a remote body\'s cell follows the interpolation, not the newest positi
     const outCell = landCellAt(BASE_X + 50, BASE_Y + 6);
     physics.receivePosition({ cell: outCell, pos: { x: BASE_X + 50, y: BASE_Y + 6, z: 70 }, orient: IDQ, contact: true }, 10);
     physics.update(1 / 30, null, env, 0);
-    const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, mesh: { visible: true, userData: {} }, record: new ObjectRecord(), physics } as unknown as ServerObject;
+    const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, mesh: { visible: true, userData: {} }, record: Object.assign(new ObjectRecord(), { geometry: true }), physics } as unknown as ServerObject;
     som.getAllObjects().set(7, o);
     som.updateInteriorVisibility(() => true);
     expect(o.mesh!.userData.objCellId).toBe(ROOM_CELL);

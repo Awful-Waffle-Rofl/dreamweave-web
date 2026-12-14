@@ -128,7 +128,7 @@ describe('ServerObjectManager.lineOfFire: the missile sweep from your body to th
   };
   const put = (som: ServerObjectManager, guid: number, x: number, y: number, z: number, over: Partial<ServerObject> = {}): void => {
     const o = {
-      guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), record: new ObjectRecord(),
+      guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), record: Object.assign(new ObjectRecord(), { geometry: true }),
       // ServerObject is in THREE axes: worldX = AC x, worldZ = AC y, worldY = height.
       worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6, ...over,
     } as unknown as ServerObject;

@@ -88,7 +88,7 @@ describe('ServerObjectManager.lineOfFire: the bolt\'s own path, door and all', (
   };
   const put = (som: ServerObjectManager, guid: number, y: number, over: Partial<ServerObject> = {}): void => {
     const o = {
-      guid, name: 'Skeleton Warrior', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), record: new ObjectRecord(), setupId: 0x02000059,
+      guid, name: 'Skeleton Warrior', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), record: Object.assign(new ObjectRecord(), { geometry: true }), setupId: 0x02000059,
       worldX: 100, worldZ: y, worldY: 0, collisionRadius: SKELETON.radius, collisionHeight: SKELETON.height, ...over,
     } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(guid, o);

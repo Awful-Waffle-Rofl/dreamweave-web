@@ -4897,7 +4897,7 @@ async function main() {
     const som = serverObjectManager;
     if (!som) return null;
     const fellowship = gameUI.fellowship;
-    const inWorld = (o: { record?: unknown; outOfWorld?: boolean } | undefined): boolean => !!o && o.record !== undefined && !o.outOfWorld;
+    const inWorld = (o: { record?: { geometry: boolean }; outOfWorld?: boolean } | undefined): boolean => !!o && !!o.record?.geometry && !o.outOfWorld;
     const candidates: SelectNextCandidate[] = [];
     for (const obj of som.getAllObjects().values()) {
       candidates.push({
@@ -13835,7 +13835,7 @@ async function main() {
         // the figure (appearance/clothing applied) from the host's figure
         // source for this guid (examineFigureOf). Our own character has no
         // ServerObject; its figure is the paperdoll's.
-        const hasFigure = !!(obj?.record !== undefined && (obj.itemType & ItemType.Creature) !== 0) || (isSelf && !!playerModel);
+        const hasFigure = !!(obj?.record?.geometry && (obj.itemType & ItemType.Creature) !== 0) || (isSelf && !!playerModel);
         // A re-appraisal refreshes the open page in place and keeps its viewport figure.
         const showFigure = hasFigure && awaitedAppraisals.has(data.guid >>> 0);
         // VISUAL.examine-panel-layout-2100001c — retail's gmFloatyExaminationUI:
@@ -15964,8 +15964,9 @@ async function main() {
     const getMeleeCylinderDistanceToTarget = (targetGuid: number): number | null => {
       if (!serverObjectManager) return null;
       const obj = serverObjectManager.getObject(targetGuid);
-      if (obj?.record === undefined) return null;
-      const rp = obj.record.pos;
+      const rec = serverObjectManager.geometryRecordOf(targetGuid); // an object whose build produced no parts has no cylinder to measure to (as when the mesh was the test)
+      if (!obj || !rec) return null;
+      const rp = rec.pos;
       const dx = rp[0] - playerWorldX;
       const dy = rp[1] - playerFeetY;
       const dz = rp[2] - playerWorldZ;
@@ -17846,7 +17847,7 @@ async function main() {
        */
       objectAcPosition: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
-        return obj ? { position: obj.position, useRadius: obj.useRadius, collisionRadius: obj.collisionRadius, collisionHeight: obj.collisionHeight, hasRecord: obj.record !== undefined, physicsState: obj.physicsState } : null;
+        return obj ? { position: obj.position, useRadius: obj.useRadius, collisionRadius: obj.collisionRadius, collisionHeight: obj.collisionHeight, hasRecord: obj.record !== undefined, hasGeometry: obj.record?.geometry === true, physicsState: obj.physicsState } : null;
       },
       /**
        * GAP.world-drag-drop harness hook: where a server object's model sits
@@ -19024,7 +19025,7 @@ async function main() {
         const obj = serverObjectManager?.getObject(guid);
         // The local player is no ServerObject: its chest (the point ownBodyPickProbe aims at), so a probe can right-click the own avatar.
         const own = !obj && guid === myPlayerGuid && !!playerModel; // visible or not: acgl2 draws the avatar and the three model may be hidden
-        if (!(own || obj?.record !== undefined) || !sceneManager.renderer) return null;
+        if (!(own || obj?.record?.geometry) || !sceneManager.renderer) return null;
         const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
         if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
@@ -19369,7 +19370,7 @@ async function main() {
       const placeOf = (o: import('./world/ServerObjectManager.js').ServerObject) => livePlace({
         worldX: o.worldX, worldY: o.worldY, worldZ: o.worldZ,
         cell: o.physics?.cell ?? o.objCellId ?? o.position?.landblock,
-        placed: !!(o.record || o.physics) && !o.wielderId && !o.outOfWorld,
+        placed: !!(o.record?.geometry || o.physics) && !o.wielderId && !o.outOfWorld,
         server: o.serverPlace ?? null,
         bodyLive: o.bodySyncedAt !== undefined && performance.now() - o.bodySyncedAt < BODY_LIVE_MS,
       });
@@ -22284,7 +22285,7 @@ async function main() {
     const navOn = !!navStore && navStore.state.kind === 'route';
     if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); questDirMarker.hide(); return; }
     const selfRecord = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
-    if (selfRecord) {
+    if (selfRecord?.geometry) {
       pinViewer.x = selfRecord.pos[0]; pinViewer.y = selfRecord.pos[1]; pinViewer.z = selfRecord.pos[2];
     } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
     const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
@@ -23169,7 +23170,7 @@ async function main() {
         trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.record?.drawn } : null,
         serverObjectManager?.playerDescFlags ?? 0,
       );
-      const trackTarget = tracking && trackObj?.record !== undefined
+      const trackTarget = tracking && trackObj?.record?.geometry
         ? rigTrackTarget.set(trackObj.record!.pos[0], trackObj.record!.pos[1] + TRACK_TARGET_OFFSET_Z, trackObj.record!.pos[2])
         : null;
       cameraRig.update({

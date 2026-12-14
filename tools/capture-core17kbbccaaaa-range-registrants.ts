@@ -49,7 +49,7 @@ const CHEST_WCID = 143;  // ace_world.weenie 'chest'
 const BOOK_WCID = 364;   // ace_world.weenie 'book'
 const SECOND_NAME = 'Range Tester Two';
 
-interface Obj { guid: number; name: string; horiz: number; hasRecord: boolean; collisionRadius: number; useRadius: number }
+interface Obj { guid: number; name: string; horiz: number; hasGeometry: boolean; collisionRadius: number; useRadius: number }
 interface Snapshot {
   t: number; x: number; z: number; horiz: number;
   containerVisible: boolean; bookVisible: boolean; tradeVisible: boolean; selectedGuid: number; selectedInView: boolean | null;
@@ -171,7 +171,7 @@ async function loadedObjects(page: Page): Promise<Obj[]> {
     return dbg.getObjects().filter((o) => o.pos).map((o) => {
       const p = dbg.objectAcPosition ? dbg.objectAcPosition(o.guid) : null;
       return { guid: o.guid, name: o.name, horiz: Math.hypot(o.pos.x - cs.x, o.pos.z - cs.z),
-        hasRecord: p ? p.hasRecord : true, collisionRadius: p ? p.collisionRadius : -1, useRadius: p ? p.useRadius : -1 };
+        hasGeometry: p ? p.hasGeometry : true, collisionRadius: p ? p.collisionRadius : -1, useRadius: p ? p.useRadius : -1 };
     }).sort((a, b) => a.horiz - b.horiz);
   })()`);
 }
@@ -183,7 +183,7 @@ async function createObject(page: Page, wcid: number): Promise<Obj | null> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     await page.waitForTimeout(1000);
-    const fresh = (await loadedObjects(page)).filter((o) => !before.has(o.guid) && o.hasRecord);
+    const fresh = (await loadedObjects(page)).filter((o) => !before.has(o.guid) && o.hasGeometry);
     if (fresh.length) return fresh[0];
   }
   return null;
@@ -224,7 +224,7 @@ async function selectionCell(page: Page, cells: Record<string, unknown>): Promis
   await home(page);
   const objs = await loadedObjects(page);
   // A real world object a few metres away (not the just-created ground items).
-  const pick = objs.find((o) => o.hasRecord && o.collisionRadius > 0 && o.horiz > 2 && o.horiz < 12 && !/^(Chest|Book)$/.test(o.name)) ?? objs.find((o) => o.hasRecord && o.horiz > 2);
+  const pick = objs.find((o) => o.hasGeometry && o.collisionRadius > 0 && o.horiz > 2 && o.horiz < 12 && !/^(Chest|Book)$/.test(o.name)) ?? objs.find((o) => o.hasGeometry && o.horiz > 2);
   if (!pick) { cells['selection'] = { skipped: 'no world object near the telepoi spot' }; return; }
   console.log(`${TAG} selection: ${pick.name} 0x${pick.guid.toString(16)} at ${pick.horiz.toFixed(2)} m`);
   const t0 = Date.now();
