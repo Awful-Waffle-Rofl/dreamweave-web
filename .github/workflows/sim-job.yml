@@ -173,11 +173,14 @@ jobs:
           const outDir = join(workspace, 'sim-out');
           mkdirSync(outDir, { recursive: true });
           const log = createWriteStream(join(outDir, 'tool.log'));
+          log.on('error', () => {});
           const startedAt = Date.now();
           let timedOut = false;
           let result;
           const finish = (r) => {
             if (result) return;
+            child.stdout.removeAllListeners('data');
+            child.stderr.removeAllListeners('data');
             result = { v: 1, exit_code: null, timed_out: timedOut, cmd_started_at: startedAt, cmd_ended_at: Date.now(), ...r };
             log.end(() => {
               writeFileSync(join(outDir, 'result.json'), JSON.stringify(result) + '\n');
@@ -206,6 +209,8 @@ jobs:
           }, Math.min(2 ** 31 - 1, Math.max(0, deadline - Date.now())));
           const done = (code, signal) => {
             clearTimeout(arm); clearTimeout(killTimer); clearTimeout(graceTimer);
+            // After a deadline, make sure a TERM-ignoring grandchild is dead before the pull step.
+            if (timedOut) killGroup('SIGKILL');
             if (code === null) {
               const n = constants.signals[signal];
               finish({ exit_code: n === undefined ? null : 128 + n, signal });
