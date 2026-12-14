@@ -49,11 +49,11 @@ describe('backdrop record: the landscape test on the camera arrays equals the ol
     expect(new Set(GOLDEN.near).size).toBe(2);
   });
 
-  it('backdropVisible allocates nothing per call (the planes and the raw rows are module-level buffers); a probe control reads high', () => {
-    const r = rec();
+  // nearPlaneInsideCell is left out: it hands doubles to the cellAt callback, which boxes them (about 330 B a call measured on an opaque callback), so its figure is the callback's, not the function's.
+  it('outsideViewVisible (the frustum half of backdropVisible) allocates nothing per call: the planes and the raw rows are module-level buffers; a probe control reads high', () => {
     const cams = POSES.map((p) => cameraArraysAt(p));
     let k = 0, sink = 0;
-    const step = (): void => { if (backdropVisible(r, cams[k++ % cams.length])) sink++; };
+    const step = (): void => { if (outsideViewVisible(PORTALS, cams[k++ % cams.length])) sink++; };
     const control = (): void => { const a = new Array<number>(16).fill(k++); sink += a.length; };
     expect(leastGrowth(control, 20000)).toBeGreaterThan(100000);
     expect(leastGrowth(step, 20000)).toBeLessThan(16384);
