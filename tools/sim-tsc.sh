@@ -12,7 +12,7 @@
 # Exit codes: the job's (0 = pass and stamped), 21 = the queue gave no machine within the wait (run
 # `npx tsc -b` locally instead), 2 = usage. SIM_TSC_BIN overrides the `sim` command (tests).
 # tsc -b on this tree runs out of the default node heap (exit 134), so the job passes --max-old-space-size to node
-# (SIM_TSC_HEAP_MB, default 6144) and asks the queue for SIM_TSC_MEM_GB (default 7) of free memory on the machine.
+# (SIM_TSC_HEAP_MB, default 6144) and asks the queue for SIM_TSC_MEM_GB (default 6: the measured tsc -b peak is 4.3 GiB, times 1.25, rounded up) of free memory on the machine.
 set -uo pipefail
 REPO="$(git rev-parse --show-toplevel)" || exit 2
 # The library next to this script, not the current repo's copy (which may predate tsc_stamp).
@@ -28,7 +28,7 @@ fi
 
 SIM="${SIM_TSC_BIN:-sim}"
 HEAP_MB="${SIM_TSC_HEAP_MB:-6144}"
-MEM_GB="${SIM_TSC_MEM_GB:-7}"
+MEM_GB="${SIM_TSC_MEM_GB:-6}"
 JOB='if [ ! -x node_modules/.bin/tsc ]; then log=$(mktemp); npm ci --no-audit --no-fund >"$log" 2>&1 || { tail -20 "$log"; echo NPM_CI_FAILED; exit 4; }; fi; node --max-old-space-size='"$HEAP_MB"' node_modules/.bin/tsc -b; rc=$?; echo TSC_EXIT=$rc; exit $rc'
 timeout -k 30 "${SIM_TSC_CEILING:-50m}" "$SIM" run --class work --caps node --mem "$MEM_GB" --budget 20m --max-wait 25m \
   --source "commit:$sha" --repo dreamweave-web --label "tsc-${sha:0:9}" -- bash -c "$JOB"
