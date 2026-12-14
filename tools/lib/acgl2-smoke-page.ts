@@ -1064,6 +1064,28 @@ function main(): unknown {
       draw(-10, [{ s: 3, a: 0.5 }]);
       const sF = [samp('half-transparent white over the clear colour (encoded blend)', 32, 32, [Math.round((255 + 40) / 2), Math.round((255 + 60) / 2), Math.round((255 + 80) / 2), 255])];
       results.push({ name: 'scene viewport: a blended item mixes with what is behind it and the image stays opaque', samples: sF, ok: sF.every((q) => q.ok) });
+      // the Dungeon 3D View's own setup at its own scale: a floor soup 20 m across seen from 48 m up-and-back, the view's hemisphere and sun, a floor at alpha 0.96 that writes depth
+      // and a ghost floor below it, the camera at the orbit's default pitch. The floor must read as the formula says, not black.
+      mk.defineMesh(2, [-10, 0, -10, 10, 0, -10, 10, 0, 10, -10, 0, -10, 10, 0, 10, -10, 0, 10], [0, 1, 2, 3, 4, 5]);
+      mk.defineMesh(3, [-10, -6, -10, 10, -6, -10, 10, -6, 10, -10, -6, -10, 10, -6, 10, -10, -6, 10], [0, 1, 2, 3, 4, 5]);
+      mk.setHemisphere([1.6, 1.4206, 1.1568], [0.0256, 0.0165, 0.0097]);
+      sv.setLight([30, -20, -80], 1.2);
+      sv.setAmbient(0);
+      sv.setLookAt([0, 34, -34], [0, 0, 0], 45, 0.5, 600);
+      mk.begin();
+      for (const spec of [{ mesh: 2, a: 0.96, depth: 1, order: 0 }, { mesh: 3, a: 0.16, depth: 0, order: 1 }]) {
+        const it = mk.next();
+        it.mesh = spec.mesh; it.r = 0.1878; it.g = 0.2789; it.b = 0.3916; it.a = spec.a; it.shade = LITSHADE; it.depth = spec.depth; it.order = spec.order;
+      }
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      sv.render(off.target, 0);
+      g.err('scene viewport dungeon-scale render');
+      off.read(into);
+      const sunN = Math.hypot(-30, 80, 20), nl = 80 / sunN; // the toward-sun direction in the renderer frame is (-30, 80, 20) / |.|; the floor normal is +y
+      const enc = (lin: number): number => Math.round((lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055) * 255);
+      const floorWant = [0.1878 * (1.6 + 1.2 * nl) / Math.PI, 0.2789 * (1.4206 + 1.2 * nl) / Math.PI, 0.3916 * (1.1568 + 1.2 * nl) / Math.PI].map(enc);
+      const sG = [samp('the lit floor at the orbit scale (formula: tint x (sky + sun n.L) / pi over black, alpha 0.96; the ghost floor below is behind it)', 32, 32, [...floorWant.map((v) => Math.round(v * 0.96)), 255])];
+      results.push({ name: 'scene viewport: a dungeon-scale lit floor (the view\'s hemisphere, sun, alpha and depth write) reads as the formula says, not black', samples: sG, ok: sG.every((q) => q.ok), note: `want ${floorWant}` });
       sv.dispose();
     }
     ga.dispose();
