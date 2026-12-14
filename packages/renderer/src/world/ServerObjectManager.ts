@@ -2296,7 +2296,7 @@ export class ServerObjectManager {
           obj.mesh.userData[TRANSLUCENCY_ORIGINAL_KEY] = oldTranslucencyOriginal;
           if (oldTranslucency !== 0) setObjectTranslucency(obj.mesh, oldTranslucency);
           this.scene.add(obj.mesh);
-          // BUG.remote-player-anim-lost-on-objdesc — keep animating: the AnimatedEntity owns no node, so the rebuild leaves it
+          // BUG.remote-player-anim-lost-on-objdesc - keep animating: the AnimatedEntity owns no node, so the rebuild leaves it
           // driving the same sequence (the local player's is not rebuilt here).
           const animated = this.animatedObjects.get(obj.guid);
           if (animated && obj.guid !== this.localPlayerGuid) {

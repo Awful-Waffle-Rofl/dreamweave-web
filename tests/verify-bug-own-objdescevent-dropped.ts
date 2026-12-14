@@ -249,7 +249,7 @@ describe('BUG.own-objdescevent-dropped — transplantPartChildren', () => {
   });
 });
 
-describe('BUG.own-objdescevent-dropped — the animation survives a part transplant', () => {
+describe('BUG.own-objdescevent-dropped - the animation survives a part transplant', () => {
   // A dummy DatDatabase is fine: MotionManager's constructor only stores it.
   const dummyDb = {} as never;
 
