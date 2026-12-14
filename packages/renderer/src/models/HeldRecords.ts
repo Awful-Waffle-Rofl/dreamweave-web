@@ -50,7 +50,7 @@ export function pruneHeldRecords(holder: ObjectRecord, keep: readonly Root[]): v
     const root = linkedRoot(r);
     if (root !== undefined && keep.indexOf(root) >= 0) continue;
     if (root !== undefined) dropHeldRecord(root);
-    else { held.splice(i, 1); holderOf.delete(r); r.reset(); pool.push(r); }
+    else { dropHeldRecordsOf(r); held.splice(i, 1); holderOf.delete(r); r.reset(); pool.push(r); }
   }
 }
 
@@ -62,6 +62,7 @@ export function dropHeldRecordsOf(holder: ObjectRecord): void {
   const held = holder.held;
   for (let i = held.length - 1; i >= 0; i--) {
     const r = held[i];
+    dropHeldRecordsOf(r); // a dart on its atlatl
     const root = linkedRoot(r);
     if (root !== undefined) unlinkPartRecord(root);
     holderOf.delete(r);

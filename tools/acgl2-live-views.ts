@@ -8,6 +8,10 @@
  *   PARTS      (C1a-2) every object's record part slots equal the part flags on its three nodes (the mirror the part writers keep): a live slot per `part_N` child, and its hidden bit,
  *              translucency, undrawn mesh and script luminosity / diffuse agree; read before and after the walk / turn / head stages. The count of parts in a non-default state is printed
  *              (a scene with none proves only that the slots exist and are default)
+ *   HELD       (C1b-1) the PARTS read also covers held copies: every `wielded_<n>` copy hanging on an object's (or the player's) part nodes has exactly one record on its holder's
+ *              `held` list (guid, location), and that record's part slots equal the copy's own part flags. `--wield-wcid N --wield-name NAME` puts an item in the local player's hand
+ *              first (`@ci`, then the retail auto-wield), `--spawn-wielder N` creates a creature that wields something (`@create`); after the stages the item is unwielded
+ *              (its copy and record go, no mismatch) and wielded again. Printed: copies on the player and on others; the PARTS verdict requires a copy when a wield was asked for.
  *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
  *              gives the boom are sampled and printed, not asserted: the scenario need not stand beside a wall)
  *
@@ -41,7 +45,7 @@ const RECORDS_JS = (max: number): string => `(() => {
 const PARTS_JS = `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager;
   if (!som || !som.records) return null;
-  const out = { objects: 0, parts: 0, nonDefault: 0, mismatches: 0, first: null };
+  const out = { objects: 0, parts: 0, nonDefault: 0, mismatches: 0, first: null, held: 0, selfHeld: 0, otherHeld: 0 };
   const bad = (what, guid, i, rec, node) => { out.mismatches++; if (!out.first) out.first = { what, guid, part: i, rec, node }; };
   const check = (guid, root, rec) => {
     if (!root || !rec) return;
@@ -68,8 +72,24 @@ const PARTS_JS = `(() => {
     }
     for (let i = 0; i < rec.partCount; i++) if (rec.partLive[i] === 1 && !seen.has(i)) bad('slot-without-node', guid, i, 1, null);
   };
-  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) check(guid, o.mesh, o.record);
-  if (ac.playerModel) check('self', ac.playerModel, som.records.self);
+  // C1b-1: the copies on a root's parts against the root's record list: one record per copy (by item guid and location), and its slots against the copy's own part flags.
+  const heldOf = (guid, root, rec, self) => {
+    const nodes = [];
+    for (const part of root.children) {
+      if (!/^part_\\d+$/.test(part.name)) continue;
+      for (const k of part.children) if (/^wielded_\\d+$/.test(k.name) && typeof k.userData.wieldedGuid === 'number') nodes.push(k);
+    }
+    out.held += nodes.length; if (self) out.selfHeld += nodes.length; else out.otherHeld += nodes.length;
+    if (rec.held.length !== nodes.length) bad('held-count', guid, -1, rec.held.length, nodes.length);
+    for (const n of nodes) {
+      const loc = +n.name.slice(8), g = n.userData.wieldedGuid;
+      const r = rec.held.find((x) => x.heldGuid === g && x.heldLoc === loc);
+      if (!r) { bad('held-missing', guid, loc, 0, g); continue; }
+      check(guid + ':held:' + g, n, r);
+    }
+  };
+  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) { check(guid, o.mesh, o.record); heldOf(guid, o.mesh, o.record, false); }
+  if (ac.playerModel) { check('self', ac.playerModel, som.records.self); heldOf('self', ac.playerModel, som.records.self, true); }
   return out;
 })()`;
 
@@ -134,7 +154,20 @@ export async function main(argv: string[]): Promise<number> {
       }
       await page.waitForTimeout(8000);
 
-      const partsRead = async (): Promise<{ objects: number; parts: number; nonDefault: number; mismatches: number; first: unknown } | null> => await page.evaluate(PARTS_JS) as never;
+      const partsRead = async (): Promise<{ objects: number; parts: number; nonDefault: number; mismatches: number; first: unknown; held: number; selfHeld: number; otherHeld: number } | null> => await page.evaluate(PARTS_JS) as never;
+      // C1b-1: held copies for the PARTS read to cover (an item in the player's hand, a creature that wields one).
+      const wieldWcid = flag('wield-wcid', ''), wieldName = flag('wield-name', ''), spawnWielder = flag('spawn-wielder', '');
+      const chatLine = async (text: string): Promise<void> => { await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(text)})`); };
+      const wieldNow = async (): Promise<void> => {
+        await page.evaluate(`window.acDebug.wieldByName(${JSON.stringify(wieldName)})`);
+        await page.waitForTimeout(5000);
+      };
+      if (wieldWcid !== '' && wieldName !== '') {
+        await chatLine(`@ci ${wieldWcid}`);
+        await page.waitForTimeout(3500);
+        await wieldNow();
+      }
+      if (spawnWielder !== '') { await chatLine(`@create ${spawnWielder}`); await page.waitForTimeout(6000); }
       const p0 = await partsRead();
 
       // CREATURES: two reads 4 s apart, with a frame captured at each.
@@ -192,9 +225,23 @@ export async function main(argv: string[]): Promise<number> {
 
       // PARTS: the record's part slots against the nodes' flags, before the walk / turn / head stages and after them.
       const p1 = await partsRead();
+      // The wield step: unwield (the copy and its record go), read, wield again, read.
+      let heldNote = '';
+      let heldOk = true;
+      if (wieldWcid !== '' && wieldName !== '') {
+        heldOk = p0 !== null && p1 !== null && p0.selfHeld >= 1 && p1.selfHeld >= 1;
+        for (const slot of ['MeleeWeapon', 'Held', 'TwoHanded', 'MissileWeapon']) await page.evaluate(`window.acDebug.unwield(${JSON.stringify(slot)})`);
+        await page.waitForTimeout(5000);
+        const p2 = await partsRead();
+        await wieldNow();
+        const p3 = await partsRead();
+        heldOk = heldOk && p2 !== null && p3 !== null && p2.mismatches === 0 && p3.mismatches === 0 && p2.selfHeld === 0 && p3.selfHeld >= 1;
+        heldNote = ` selfHeldBefore=${p0?.selfHeld} unwielded=${p2?.selfHeld} rewielded=${p3?.selfHeld} mismatchesUnwielded=${p2?.mismatches} mismatchesRewielded=${p3?.mismatches}`;
+      }
+      if (spawnWielder !== '') heldOk = heldOk && p1 !== null && p1.otherHeld >= 1;
       verdicts.PARTS = {
-        ok: p0 !== null && p1 !== null && p0.objects > 0 && p0.parts > 0 && p0.mismatches === 0 && p1.mismatches === 0,
-        note: p0 === null || p1 === null ? 'no records' : `objects=${p1.objects} parts=${p1.parts} nonDefaultParts=${p1.nonDefault} mismatchesBefore=${p0.mismatches} mismatchesAfter=${p1.mismatches}${p1.mismatches > 0 ? ` first=${JSON.stringify(p1.first)}` : p0.mismatches > 0 ? ` first=${JSON.stringify(p0.first)}` : ''}`,
+        ok: heldOk && p0 !== null && p1 !== null && p0.objects > 0 && p0.parts > 0 && p0.mismatches === 0 && p1.mismatches === 0,
+        note: p0 === null || p1 === null ? 'no records' : `objects=${p1.objects} parts=${p1.parts} nonDefaultParts=${p1.nonDefault} heldCopies=${p1.held} (self=${p1.selfHeld} others=${p1.otherHeld})${heldNote} mismatchesBefore=${p0.mismatches} mismatchesAfter=${p1.mismatches}${p1.mismatches > 0 ? ` first=${JSON.stringify(p1.first)}` : p0.mismatches > 0 ? ` first=${JSON.stringify(p0.first)}` : ''}`,
       };
 
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; stats: { draws?: number } | null };
