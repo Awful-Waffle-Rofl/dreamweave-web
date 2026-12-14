@@ -61,7 +61,22 @@ export async function main(argv: string[]): Promise<number> {
         if (!/^[A-Za-z0-9_ -]+$/.test(g)) { log('[boot-check] --day-group wants a day group name or index'); return 2; }
         await page.evaluate(`window.acDebug.pinDayGroup(${/^\d+$/.test(g) ? g : `'${g}'`})`);
       }
+      // --yaw <rad>: the camera yaw (the milestone comparison's view 0 is yaw 0).
+      const yawIx = argv.indexOf('--yaw');
+      if (yawIx >= 0) {
+        const yaw = Number(argv[yawIx + 1]);
+        if (!Number.isFinite(yaw)) { log('[boot-check] --yaw wants a number (radians)'); return 2; }
+        await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
+      }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
+      // --hide gradient,veil,cloud,detail: a probe, not a feature. Each named acgl2 sky target reports `active` false whatever its adopter writes, so the capture shows the sky without that layer.
+      const hideIx = argv.indexOf('--hide');
+      if (hideIx >= 0) {
+        const names = (argv[hideIx + 1] ?? '').split(',').filter(Boolean);
+        if (!names.every((n) => ['gradient', 'veil', 'cloud', 'detail'].includes(n))) { log('[boot-check] --hide takes gradient, veil, cloud, detail'); return 2; }
+        await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance(); const t = { gradient: i.skyGradient, veil: i.sky && i.sky.veil, cloud: i.sky && i.sky.cloud, detail: i.sky && i.sky.detail }; for (const n of ${JSON.stringify(names)}) { const o = t[n]; if (o) Object.defineProperty(o, 'active', { get() { return false; }, set() {}, configurable: true }); } return true; })()`);
+        await page.waitForTimeout(1500);
+      }
       const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; info: { objects?: { drawn?: number } } | null; stats: { draws?: number } | null };
