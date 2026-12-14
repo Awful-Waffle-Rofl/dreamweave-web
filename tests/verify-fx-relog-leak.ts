@@ -44,6 +44,9 @@ import type { PhysicsScript } from '../packages/dat-parser/src/file-types/Physic
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
+/** A held copy as the host leaves it once it composed the pose (these tests run no host): a script on a copy with no pose has no place, and its hooks that need one are skipped. */
+const fileCopy: typeof fileHeldCopy = (...a) => { const c = fileHeldCopy(...a); c.partFrameStamp = 1; return c; };
+
 function emitterInfo(over: Partial<ParticleEmitterInfo> = {}): ParticleEmitterInfo {
   return {
     id: 0x32000001, emitterType: 1, particleType: 1, gfxObjId: 0, hwGfxObjId: 0x01000001,
@@ -115,7 +118,7 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     r.scene.add(player.root);
     const wand = model('wand', 2); // the wand's own parts: the feed draws it from its record now, so only its geometry is shared here
     const holder = scriptAnchor(player.root);
-    const copy = fileHeldCopy(holder, 0x80001234, 1, NaN, undefined);
+    const copy = fileCopy(holder, 0x80001234, 1, NaN, undefined);
     // InitDefaults on the held copy (main.ts heldCopyScripts.start) and on the model.
     r.player.play(GLOW, copy);
     r.player.play(GLOW, holder);
@@ -169,7 +172,7 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
       const p = model('player', 4);
       scene.add(p.root);
       const holder = scriptAnchor(p.root);
-      const copy = fileHeldCopy(holder, 0x80001234, 1, NaN, undefined);
+      const copy = fileCopy(holder, 0x80001234, 1, NaN, undefined);
       psp.play(GLOW, copy);
       for (let i = 0; i < 10; i++) { psp.update(0.5); effects.update(0.5); }
       counts.push(psp.fxState());
@@ -189,13 +192,13 @@ describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts a
     scene.add(creature.root);
     const holder = scriptAnchor(creature.root);
     const stop = (c: ObjectRecord): void => psp.stopForAnchor(c);
-    const atlatl = fileHeldCopy(holder, 0x800000aa, 1, NaN, undefined);
-    const dart = fileHeldCopy(holder, 0x800000bb, 1, NaN, undefined); // the dart is the atlatl's SIBLING on the holder (no nesting)
+    const atlatl = fileCopy(holder, 0x800000aa, 1, NaN, undefined);
+    const dart = fileCopy(holder, 0x800000bb, 1, NaN, undefined); // the dart is the atlatl's SIBLING on the holder (no nesting)
     psp.play(GLOW, atlatl);
     psp.play(GLOW, dart);
     expect(effects.activeCount).toBe(2);
     // A refreshed copy of the atlatl replaces it (main.ts fileWieldedCopy).
-    const fresh = fileHeldCopy(holder, 0x800000aa, 1, NaN, undefined, stop);
+    const fresh = fileCopy(holder, 0x800000aa, 1, NaN, undefined, stop);
     expect(fresh).not.toBe(atlatl);
     expect(effects.activeCount).toBe(1); // the atlatl's glow stopped, the dart's runs on
     expect(psp.queuedScripts(dart)).toHaveLength(1);
@@ -210,7 +213,7 @@ describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts a
     const creature = model('drudge', 3);
     scene.add(creature.root);
     const holder = scriptAnchor(creature.root);
-    const club = fileHeldCopy(holder, 0x800000dd, 1, NaN, undefined);
+    const club = fileCopy(holder, 0x800000dd, 1, NaN, undefined);
     psp.play(GLOW, club);
     psp.update(0.5);
     expect(psp.detachedAnchorCount()).toBe(0); // a held copy has no node: it is attached while it is on its holder's list
@@ -225,7 +228,7 @@ describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts a
     const creature = model('drudge', 3);
     scene.add(creature.root);
     const holder = scriptAnchor(creature.root);
-    const club = fileHeldCopy(holder, 0x800000cc, 1, NaN, undefined);
+    const club = fileCopy(holder, 0x800000cc, 1, NaN, undefined);
     psp.play(GLOW, club);
     psp.play(GLOW, holder);
     const kept = disposedCount(creature.geometries);

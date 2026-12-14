@@ -407,9 +407,10 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     player.play(CREATION_SCRIPT as never, copy);
     expect(tables().get(copy)?.size).toBe(1);
     som.onHeldCopyReleased = (c) => player.stopForAnchor(c);
+    const holderRecord = holder.record!;
     som.deleteObject(holder.guid);
     expect(tables().get(copy)).toBeUndefined(); // no update ran: the stop came through the release callback, not a later sweep
     expect(systems[0].isDisposed).toBe(true);
-    expect(holder.record!.held).toHaveLength(0);
+    expect(holderRecord.held).toHaveLength(0);
   });
 });

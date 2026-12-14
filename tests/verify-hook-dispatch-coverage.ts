@@ -20,8 +20,10 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '@ac/dat-parser';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 
 function rig() {
+  let heldRec: ObjectRecord | undefined; let anchorRec: ObjectRecord | undefined;
   const playPositionalSound = vi.fn().mockResolvedValue(undefined);
   const playSoundTableSound = vi.fn((_a: ObjectRecord, _t: number, _p: unknown) => {});
   const setLights = vi.fn((_a: ObjectRecord, _on: boolean) => {});
@@ -46,6 +48,8 @@ function rig() {
     setLights,
     setNoDraw,
     rollDice: () => 0,
+    // the held child on part 0 (a record on the object's record, C1b-3d-3: the host names it from the Setup, tests/verify-acgl2-held-script-hooks.ts)
+    heldCopyOnPart: (a: ObjectRecord, i: number) => (a === anchorRec && i === 0 ? heldRec : undefined),
   });
   // An object: a setup group with a direct part_0 that draws a textured mesh
   // and holds a wielded item (a CHILDLIST object on that part).
@@ -56,9 +60,9 @@ function rig() {
   const mat = new THREE.MeshLambertMaterial({ map: new THREE.Texture() });
   part.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
   anchor.add(part);
-  const held = new THREE.Group();
-  held.userData.wieldedGuid = 0x80001234;
-  part.add(held);
+  anchorRec = scriptAnchor(anchor);
+  const held = fileHeldCopy(anchorRec, 0x80001234, 1, NaN, undefined);
+  heldRec = held;
   return {
     player, anchor, part, held, mat, nested, playPositionalSound, playSoundTableSound, setLights, setNoDraw,
     spawnParticleEffect, removed, stopped, loadScript, resolveDefaultScript,
@@ -106,7 +110,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     Ethereal: (r) => r.anchor.userData.ethereal === true,
     ReplaceObject: (r) => r.part.userData.replacePartId === 0x01000999,
     DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
-    DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.held),
+    DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.held,
     CallPES: (r) => r.loadScript.mock.calls[0]?.[0] === 0x33000077,
     SetOmega: (r) => { r.player.update(0.5); return Math.abs(r.anchor.quaternion.y) > 0.1; },
     TextureVelocity: (r) => r.player.gfxVelocityOf(r.part)?.u === 0.5,
