@@ -7,10 +7,14 @@ import { repoRoot, threeImporters } from '../tools/three-import-count.ts';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom/records must not import three'); });
 
+import { COLLISION_BUILDING, collisionGroupKey, CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 
 describe('world-geom records: three-free', () => {
   it('a record resolves by deep path without three', () => {
+    const rec = new CollisionPartRecord();
+    expect(rec.count).toBe(0);
+    expect(collisionGroupKey(COLLISION_BUILDING, 0xa9b4)).toBeGreaterThan(0);
     expect(new ObjectRecordStore().acquire(7)).toBeInstanceOf(ObjectRecord);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {

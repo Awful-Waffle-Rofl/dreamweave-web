@@ -9,7 +9,6 @@ import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import { TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { createStubRenderer } from './_harness/stubGl.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 /** One program link on the reporter's GPU, roughly: 2722 ms / 17 programs. */
 const LINK_MS = 160;
@@ -217,7 +216,7 @@ describe('the tunnel covers from BeginTeleportAnimation, not from the overlay\'s
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI();
-    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
     H.ui.playUISound = () => {};
   });
   afterAll(() => H?.teardown());

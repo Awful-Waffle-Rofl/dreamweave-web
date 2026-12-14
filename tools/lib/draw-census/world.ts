@@ -275,7 +275,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
       }),
     } : {}),
     warn,
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: ldd,
     budgetMs: 1e9,
     // main.ts:2703 - the DreamWeave edition reports statics and unloads to the gfx hooks (Phase 3 lights).

@@ -1,7 +1,7 @@
 /**
  * A4.8c.4 - the examine portrait on acgl2's creature views (ui/ExamineCreatureView.ts, GameUI.renderExaminePreview). A recording fake stands in for the viewport
  * behind the real `CreatureViewsHost`, so the assertions are on what the core would receive: the figure the examined object has, a COPY of its part frames, the
- * camera `examineCameraPosition` gives for the headed clone's box, and the three.js draw that still runs whenever acgl2 does not draw.
+ * camera `examineCameraPosition` gives for the headed clone's box, and the empty canvas a refused view leaves (there is no other draw).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
@@ -10,9 +10,8 @@ import {
   CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps,
 } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import type { FeedFrame } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition, headingToModelYaw, threeBoxToAc } from '../packages/renderer/src/ui/CreatureViewCamera.js';
+import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition, headingToModelYaw } from '../packages/renderer/src/ui/CreatureViewCamera.js';
 import type { ExamineFigureSource } from '../packages/renderer/src/ui/ExamineCreatureView.ts';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const domWindow: any = await loadDomWindow({ innerWidth: 1568, innerHeight: 775 }); // eslint-disable-line @typescript-eslint/no-explicit-any
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event', 'MouseEvent'] as const;
@@ -29,6 +28,8 @@ function frame(x: number): { origin: { x: number; y: number; z: number }; orient
 interface Rig {
   host: CreatureViewsHost;
   wanted: boolean;
+  /** The context is lost (`contextLost()` in the gate): every open and draw refuses. */
+  lost: boolean;
   opens: number;
   created: Array<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
   dressed: Array<{ h: number; input: unknown }>;
@@ -44,7 +45,7 @@ interface Rig {
 
 function rig(): Rig {
   const r: Rig = {
-    host: null as unknown as CreatureViewsHost, wanted: true, opens: 0,
+    host: null as unknown as CreatureViewsHost, wanted: true, lost: false, opens: 0,
     created: [], dressed: [], translucency: [], places: [], cameras: [], lights: [], renders: 0, closed: 0, dressOk: true, placeOk: true,
   };
   const target = {};
@@ -70,7 +71,7 @@ function rig(): Rig {
       invalidateGlState: () => {},
     }),
     wanted: () => r.wanted,
-    contextLost: () => false,
+    contextLost: () => r.lost,
     resetState: () => {},
     log: () => {},
   };
@@ -92,7 +93,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let ui: any;
   let savedGetContext: unknown;
-  let threeRenders = 0;
+  let clears = 0;
   let source: ExamineFigureSource | null = null;
   let r: Rig = rig();
   let srcFrames: Array<ReturnType<typeof frame> | null> = [];
@@ -102,17 +103,12 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     installDomGlobals(domWindow, DOM_GLOBALS, saved);
     const proto = domWindow.HTMLCanvasElement.prototype;
     savedGetContext = proto.getContext;
-    proto.getContext = () => ({ createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => {} });
-    const renderer = {
-      getRenderTarget: () => null, setRenderTarget: () => {}, getClearAlpha: () => 1, setClearAlpha: () => {},
-      clear: () => {}, readRenderTargetPixels: () => {}, render: () => { threeRenders++; }, getContext: () => null,
-    };
+    proto.getContext = () => ({ clearRect: () => { clears++; }, createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => {} });
     const { GameUI } = await import('../packages/renderer/src/ui/GameUI.js');
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     ui = new GameUI(container);
-    ui.setUIHost({ playerRecord: new ObjectRecord(),
-      renderer: renderer as never,
+    ui.setUIHost({
       get creatureViews() { return views as never; },
       examineFigureOf: (guid: number) => (guid === GUID ? source : null),
     } as never);
@@ -127,7 +123,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
   beforeEach(() => {
     r = rig();
     views = r.host;
-    threeRenders = 0;
+    clears = 0;
     srcFrames = [frame(1), null, frame(3)];
     source = {
       figure: { setupId: SETUP, objScale: 1.25, desc: DESC, appearance: APPEARANCE, translucency: 0.4 },
@@ -140,7 +136,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
 
   const canvas = (): HTMLCanvasElement => { const c = domWindow.document.createElement('canvas'); c.width = 120; c.height = 140; return c; };
 
-  it('draws the examined object\'s own figure through acgl2 and runs no three.js draw', () => {
+  it('draws the examined object\'s own figure through acgl2 and clears nothing', () => {
     const c = canvas();
     ui.renderExaminePreview(c, figure());
     expect(r.opens).toBe(1);
@@ -148,7 +144,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     expect(r.dressed).toEqual([{ h: 5, input: APPEARANCE }]);
     expect(r.translucency).toEqual([[5, -1, 0.4]]); // the object's own translucencyOriginal
     expect(r.renders).toBe(1);
-    expect(threeRenders).toBe(0);
+    expect(clears).toBe(0);
     expect(r.places).toHaveLength(1);
     expect(r.places[0].heading).toBe(EXAMINE_HEADING_DEG);
     expect(r.lights).toEqual([{ dir: EXAMINE_LIGHT_DIRECTION, intensity: EXAMINE_LIGHT_INTENSITY }]);
@@ -179,40 +175,41 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     const copy = figure();
     copy.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
     copy.updateMatrixWorld(true);
-    const { min, max } = threeBoxToAc(new THREE.Box3().setFromObject(copy).expandByPoint(new THREE.Vector3(0, 0, 0)));
+    const box = new THREE.Box3().setFromObject(copy).expandByPoint(new THREE.Vector3(0, 0, 0));
+    const min: [number, number, number] = [box.min.x, box.min.z, box.min.y], max: [number, number, number] = [box.max.x, box.max.z, box.max.y];
     const expected = examineCameraPosition(min, max, 120, 140);
     expect(r.cameras).toHaveLength(1);
     expect(Array.from(r.cameras[0].pos)).toEqual(expected);
     expect(r.cameras[0].roll).toBe(0);
   });
 
-  it('a null view (the switch is not wanted) runs the three.js draw, unchanged, and makes no viewport', () => {
+  it('a null view (the switch is not wanted) leaves the canvas empty and makes no viewport', () => {
     r.wanted = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(0);
     expect(r.created).toEqual([]);
-    expect(threeRenders).toBe(1);
+    expect(clears).toBe(1);
   });
 
-  it('no creatureViews on the host (acgl2 off) runs the three.js draw', () => {
+  it('no creatureViews on the host (acgl2 off) leaves the canvas empty', () => {
     views = null;
     ui.renderExaminePreview(canvas(), figure());
-    expect(threeRenders).toBe(1);
+    expect(clears).toBe(1);
   });
 
-  it('an object with no figure source (the local player, a gone object) runs the three.js draw', () => {
+  it('an object with no figure source (a gone object) leaves the canvas empty', () => {
     ui.examineCurrentGuid = 0x50000001;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.created).toEqual([]);
-    expect(threeRenders).toBe(1);
+    expect(clears).toBe(1);
   });
 
-  it('a view whose draw is false (here: a throw inside the GL-state call) runs the three.js draw', () => {
+  it('a view whose draw is false (here: a throw inside the GL-state call) leaves the canvas empty', () => {
     const base = (r.host as unknown as { deps: CreatureViewHostDeps }).deps;
     const lost = new CreatureViewsHost({ ...base, contextLost: () => false, instance: () => ({ ...base.instance()!, invalidateGlState: () => { throw new Error('boom'); } }) });
     views = lost;
     ui.renderExaminePreview(canvas(), figure());
-    expect(threeRenders).toBe(1);
+    expect(clears).toBe(1);
   });
 
   it('one view per panel: a redraw reuses it, closing the panel gives the viewport back, the next draw opens one again', () => {
@@ -232,7 +229,25 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     r.wanted = true;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(1);
-    expect(threeRenders).toBe(1); // only the first, refused, draw
+    expect(clears).toBe(1); // only the first, refused, draw cleared the canvas
+  });
+
+  it('context restore: lost -> the redraw is refused (canvas emptied) -> restored -> redrawRendererViews draws the examine view again', () => {
+    const c = canvas();
+    ui.renderExaminePreview(c, figure());
+    expect(r.renders).toBe(1);
+    // Attached, as the open examine panel's portrait is.
+    domWindow.document.body.appendChild(c);
+    r.lost = true;
+    r.host.closeAll(true); // acgl2's context loss gives the views back
+    ui.redrawRendererViews(); // anything that redraws before acgl2 has restored finds the views refusing
+    expect(clears).toBe(1);
+    expect(r.renders).toBe(1);
+    r.lost = false; // acgl2 has restored: its install now calls UIHost's onRestored -> gameUI.redrawRendererViews()
+    ui.redrawRendererViews();
+    expect(r.renders).toBe(2);
+    expect(clears).toBe(1);
+    c.remove();
   });
 
   it('a view closed under the caller (the switch went off: closeAll) is replaced by a new one on the next draw', () => {
@@ -244,7 +259,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     expect(r.opens).toBe(2);
     expect(r.created).toHaveLength(2);
     expect(r.renders).toBe(2);
-    expect(threeRenders).toBe(0);
+    expect(clears).toBe(0);
   });
 
   it('the examination window\'s own close (its onClose) gives the viewport back', () => {
@@ -260,17 +275,17 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     ui.layoutRenderer = null;
   });
 
-  it('a partly dressed figure (setFigure false) draws nothing in acgl2 and runs the three.js draw', () => {
+  it('a partly dressed figure (setFigure false) draws nothing and leaves the canvas empty', () => {
     r.dressOk = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.renders).toBe(0);
-    expect(threeRenders).toBe(1);
+    expect(clears).toBe(1);
   });
 
-  it('a pose the view refuses (setPose false) draws nothing in acgl2 and runs the three.js draw', () => {
+  it('a pose the view refuses (setPose false) draws nothing and leaves the canvas empty', () => {
     r.placeOk = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.renders).toBe(0);
-    expect(threeRenders).toBe(1);
+    expect(clears).toBe(1);
   });
 });

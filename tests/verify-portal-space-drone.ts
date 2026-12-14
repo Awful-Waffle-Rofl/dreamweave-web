@@ -11,28 +11,13 @@
  * Ours stepped the frames itself and never ran the hooks: portal space was
  * silent after the entry whoosh.
  *
- * Drives the shipped PortalSpaceRenderer (THREE's WebGLRenderer swapped for a
- * stub — node has no WebGL) with a synthetic animation, and checks the real
- * DAT's hook.
+ * Drives the shipped PortalAnimClock (the host's clock, effects/PortalSpaceClock.ts; the tunnel itself is
+ * acgl2's) with a synthetic animation, and checks the real DAT's hook.
  */
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
-
-vi.mock('three', async (importOriginal) => {
-  const THREE = await importOriginal<typeof import('three')>();
-  class StubRenderer {
-    domElement = { style: {}, dataset: {} } as unknown as HTMLCanvasElement;
-    setSize(): void {}
-    setPixelRatio(): void {}
-    setClearColor(): void {}
-    render(): void {}
-    dispose(): void {}
-    forceContextLoss(): void {}
-  }
-  return { ...THREE, WebGLRenderer: StubRenderer };
-});
 
 const ANIM_ID = 0x030005ac;
 
@@ -58,23 +43,18 @@ function syntheticAnimation(): ArrayBuffer {
   return dv.buffer;
 }
 
-describe('PortalSpaceRenderer runs the tunnel animation\'s hooks', () => {
-  beforeAll(() => {
-    (globalThis as unknown as { window: unknown }).window ??= { devicePixelRatio: 1 };
-  });
-
-  async function make(): Promise<{ r: import('../packages/renderer/src/effects/PortalSpaceRenderer.js').PortalSpaceRenderer; fired: AnimationHook[]; setNow: (ms: number) => void }> {
-    const { PortalSpaceRenderer } = await import('../packages/renderer/src/effects/PortalSpaceRenderer.js');
-    const buf = syntheticAnimation();
-    const db = { getFileData: (id: number) => (id === ANIM_ID ? buf : null) };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const r = new PortalSpaceRenderer(800, 600, null, db as any);
+describe('PortalAnimClock runs the tunnel animation\'s hooks', () => {
+  async function make(): Promise<{ r: { render(): void; startAnimation(ms: number): void }; fired: AnimationHook[]; setNow: (ms: number) => void }> {
+    const { PortalAnimClock } = await import('../packages/renderer/src/effects/PortalSpaceClock.js');
+    const { Animation } = await import('../packages/dat-parser/src/file-types/Animation.js');
+    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
+    const c = new PortalAnimClock(new Animation(new DatReader(syntheticAnimation())));
     let now = 0;
-    r.clock = () => now;
+    c.clock = () => now;
     const fired: AnimationHook[] = [];
-    r.onHook = (h) => fired.push(h);
-    r.startAnimation(0);
-    return { r, fired, setNow: (ms) => { now = ms; } };
+    c.onHook = (h) => fired.push(h);
+    c.start(0);
+    return { r: { render: () => c.runHooks(), startAnimation: (ms) => c.start(ms) }, fired, setNow: (ms) => { now = ms; } };
   }
 
   it('a frame\'s hooks fire as the loop steps past it — once per 3 s loop', async () => {
@@ -113,13 +93,13 @@ describe('PortalSpaceRenderer runs the tunnel animation\'s hooks', () => {
 
 describe('portalSpaceHookSound — how a tunnel hook plays', () => {
   it('SoundTweaked: PlayProbability, then its wave at its own volume', async () => {
-    const { portalSpaceHookSound } = await import('../packages/renderer/src/effects/PortalSpaceRenderer.js');
+    const { portalSpaceHookSound } = await import('../packages/renderer/src/effects/PortalSpaceClock.js');
     const hook = { hookType: AnimationHookType.SoundTweaked, direction: 0, soundId: 0x0a000316, priority: 1, probability: 0.5, volume: 0.3 } as AnimationHook;
     expect(portalSpaceHookSound(hook, 0.8, () => 0.2)).toEqual({ waveId: 0x0a000316, volume: 0.3 });
     expect(portalSpaceHookSound(hook, 0.8, () => 0.7)).toBeNull();
   });
   it('Sound: the wave at the effect-volume preference; SoundTable (no table on the object) is silent', async () => {
-    const { portalSpaceHookSound } = await import('../packages/renderer/src/effects/PortalSpaceRenderer.js');
+    const { portalSpaceHookSound } = await import('../packages/renderer/src/effects/PortalSpaceClock.js');
     expect(portalSpaceHookSound({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } as AnimationHook, 0.8))
       .toEqual({ waveId: 0x0a000001, volume: 0.8 });
     expect(portalSpaceHookSound({ hookType: AnimationHookType.SoundTable, direction: 0, soundType: 5 } as AnimationHook, 0.8)).toBeNull();
@@ -134,7 +114,7 @@ describe.skipIf(!fs.existsSync(DAT_PATHS.portal))('real DAT: the tunnel animatio
   it('frame 2 of 0x030005AC: SoundTweaked Wave 0x0A000316 at vol 0.3, prob 1; no other hooks', async () => {
     const { Animation } = await import('../packages/dat-parser/src/file-types/Animation.js');
     const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
-    const { portalSpaceHookSound } = await import('../packages/renderer/src/effects/PortalSpaceRenderer.js');
+    const { portalSpaceHookSound } = await import('../packages/renderer/src/effects/PortalSpaceClock.js');
     const anim = new Animation(new DatReader(db.getFileData(ANIM_ID)));
     const hooked = anim.partFrames.flatMap((f, i) => f.hooks.map((h) => ({ i, h })));
     expect(hooked).toHaveLength(1);

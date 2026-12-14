@@ -3,26 +3,24 @@
  * viewport aspect, portal zoom), the projection with the CORE.18 mirror, and the view matrix from a pose.
  *
  * The pinned values in tests/_harness/worldGeomCameraGoldenValues.ts were recorded from the ORIGINAL SceneManager world
- * camera (tools/wg-camera-golden-gen.ts at origin/main 0c4920c3), never by the code under test: per lens case the camera's fov,
+ * camera (origin/main 0c4920c3), never by the code under test: per lens case the camera's fov,
  * near, far, aspect and digests of its projectionMatrix and projectionMatrixInverse; per pose case digests of matrixWorld and
  * matrixWorldInverse. The digests keep the sign of zero, so a match is bit for bit, not within a tolerance.
- * Each case is checked twice: through the shipped SceneManager (which now takes its lens from worldCameraLens) and through the
- * pure functions. No dats needed.
+ * Each case is checked through the pure functions (the SceneManager leg went with the three cutover). No dats needed.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import {
   cameraProjectionInto, cameraProjectionInverseInto, cameraViewMatrixInto, cameraWorldMatrixInto, invert4Into, worldCameraLens,
 } from '@ac/world-geom/cameraMatrices.js';
-import * as geom from '@ac/world-geom/cameraMatrices.js';
-import { retailVerticalFovDeg } from '../packages/renderer/src/scene/RetailCamera.js';
-import * as portal from '../packages/renderer/src/effects/PortalSpaceModel.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
-import { RETAIL_ZFAR, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
-import { lensCases, oldLensGolden, poseCases, type LensCase } from './_harness/worldGeomCameraGrids.js';
+import { quat, mat4 } from '@ac/world-geom/math/index.js';
+import { lensCases, poseCases, type LensCase } from './_harness/worldGeomCameraGrids.js';
 import { digestOf } from './_harness/worldGeomGolden.js';
 import { LENS_GOLDEN, LENS_VALUES, POSE_GOLDEN } from './_harness/worldGeomCameraGoldenValues.js';
 import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
+
+// SceneManager's RETAIL_ZNEAR / RETAIL_ZFAR (the three renderer constants, frozen here at their cutover values).
+const RETAIL_ZNEAR = 0.1;
+const RETAIL_ZFAR = 4000;
 
 const maxDiff = (a: ArrayLike<number>, b: ArrayLike<number>): number => { let m = 0; for (let i = 0; i < 16; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
 
@@ -53,9 +51,6 @@ describe('@ac/world-geom cameraMatrices - lens and projection vs the pre-extract
     expect(cases.length).toBe(351);
   });
 
-  it('the shipped SceneManager camera still matches the pinned old matrices on every case', { timeout: 300000 }, () => {
-    for (const c of cases) expect(oldLensGolden(c), c.name).toEqual(LENS_GOLDEN[c.name]);
-  });
 
   it('worldCameraLens + cameraProjectionInto equal the old projection and its inverse, bit for bit, on every case', () => {
     let rejected = 0, zoomCapped = 0, nearScaled = 0;
@@ -91,22 +86,17 @@ describe('@ac/world-geom cameraMatrices - lens and projection vs the pre-extract
     }
   });
 
-  it('without the mirror it is a plain three.js perspective camera\'s projection, bit for bit', () => {
-    for (const [fov, aspect, near, far] of [[53.6, 16 / 9, 0.1, 4000], [90, 1, 0.5, 200], [120, 2.4, 0.05, 1000]] as const) {
-      const cam = new THREE.PerspectiveCamera(fov, aspect, near, far);
-      expect(digestOf(cameraProjectionInto(new Float64Array(16), fov, aspect, near, far, false))).toBe(digestOf(cam.projectionMatrix.elements));
-      mirrorCameraX(cam);
-      expect(digestOf(cameraProjectionInto(new Float64Array(16), fov, aspect, near, far, true))).toBe(digestOf(cam.projectionMatrix.elements));
+  it('without the mirror it is a plain three.js perspective camera\'s projection, bit for bit (pinned from three PerspectiveCamera, then mirrorCameraX)', () => {
+    // Digests recorded from THREE.PerspectiveCamera(fov, aspect, near, far).projectionMatrix before and after mirrorCameraX.
+    const PINNED: Array<[number, number, number, number, string, string]> = [
+      [53.6, 16 / 9, 0.1, 4000, '04539b0e227812f7681a8a6bc00c50ea', 'adb773c771a53d8f21b6b7d68566e33a'],
+      [90, 1, 0.5, 200, '94437f38f4cdf797a9cecb63869d37b1', 'a5bd06f54202cc7f9834c7dcbf8b10fc'],
+      [120, 2.4, 0.05, 1000, '863a5c018215944576a01559462a900e', 'b9a474fd5d86de9063aebb0b2fbaf885'],
+    ];
+    for (const [fov, aspect, near, far, plain, mirrored] of PINNED) {
+      expect(digestOf(cameraProjectionInto(new Float64Array(16), fov, aspect, near, far, false))).toBe(plain);
+      expect(digestOf(cameraProjectionInto(new Float64Array(16), fov, aspect, near, far, true))).toBe(mirrored);
     }
-  });
-});
-
-describe('the old renderer paths re-export the world-geom functions (one copy of the lens maths)', () => {
-  it('RetailCamera and PortalSpaceModel hand out the very same functions', () => {
-    expect(retailVerticalFovDeg).toBe(geom.retailVerticalFovDeg);
-    expect(portal.fovForViewDistanceRatio).toBe(geom.fovForViewDistanceRatio);
-    expect(portal.nearForFovChange).toBe(geom.nearForFovChange);
-    expect(portal.ZOOM_NEAR_FLOOR).toBe(geom.ZOOM_NEAR_FLOOR);
   });
 });
 
@@ -130,11 +120,12 @@ describe('@ac/world-geom cameraMatrices - view matrix vs the pre-extraction came
   });
 
   it('view x world is the identity for a unit pose; out may be the input for invert4Into; a singular matrix inverts to zeros', () => {
-    const pose = { position: { x: 4, y: 5, z: 6 }, quaternion: new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 1.2, 0, 'YXZ')) };
+    const q = quat.setFromEuler([0, 0, 0, 0], 0.3, 1.2, 0, 'YXZ');
+    const pose = { position: { x: 4, y: 5, z: 6 }, quaternion: { x: q[0], y: q[1], z: q[2], w: q[3] } };
     const world = cameraWorldMatrixInto(new Float64Array(16), pose);
     const view = cameraViewMatrixInto(new Float64Array(16), pose);
-    const prod = new THREE.Matrix4().fromArray(view).multiply(new THREE.Matrix4().fromArray(world));
-    expect(maxDiff(prod.elements, new THREE.Matrix4().identity().elements)).toBeLessThan(1e-12);
+    const prod = mat4.multiply(new Float64Array(16), view, world);
+    expect(maxDiff(prod, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])).toBeLessThan(1e-12);
     const alias = Float64Array.from(world);
     invert4Into(alias, alias);
     expect(maxDiff(alias, view)).toBeLessThan(1e-12); // the view re-composes a decomposed rotation (Camera.updateMatrixWorld), a ulp apart

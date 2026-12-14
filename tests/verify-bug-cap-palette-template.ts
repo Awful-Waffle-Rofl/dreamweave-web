@@ -34,7 +34,6 @@ import { AppearanceManager } from '../packages/renderer/src/models/AppearanceMan
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.js';
 import { openDat } from './_harness/dat.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 function effect(palSets: number[]): CloSubPalEffect {
   return { icon: 0, cloSubPalettes: palSets.map((paletteSet) => ({ paletteSet, ranges: [{ offset: 2000, numColors: 48 }] })) };
@@ -256,7 +255,7 @@ describe('GameUI appearance page: colour spots come from the retail per-item col
     ui.getTexURL = (id: number) => `tex:${id.toString(16)}`;
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.paintChargenShadeDisk = () => {};
-    ui.setUIHost({ playerRecord: new ObjectRecord(),
+    ui.setUIHost({ 
       characterModelBuilder: { getChargenClothingColors: () => cc, buildCharacterModel: () => null },
       appearanceManager: {
         resolveColors: (set: number) => swatchPalette(set), loadPaletteColors: (pal: number) => swatchPalette(pal),

@@ -73,7 +73,8 @@ describe('chargen repaints after streamed files arrive', () => {
     const { ui, state } = makeUI();
     state.missing = false;
     ui.renderCharacterCreate();
-    ui.renderChargenModelIntoCanvas = () => { noteDatMiss(); };
+    ui.uiHost = { characterModelBuilder: {} };
+    ui.drawChargenViaAcgl2 = () => { noteDatMiss(); return false; };
     ui.renderChargenModelInto(domWindow.document.createElement('canvas'), true, { position: [0, 0, 0], target: [0, 0, 1], fov: 30, yaw: 0 }, { view: 'appearance', idle: 0, key: 'k' });
     ui.onStreamedFilesArrived();
     expect(state.paints).toBe(2);

@@ -100,9 +100,9 @@ Verified in this tree (`path:line`):
    so the frame just drawn is replaced by an empty buffer before it is presented. The browser effect is unverified here
    (no live run). The window `resize` event is not the same case: it runs before rAF (`main.ts:2452`), and the draw follows.
    Dynamic resolution is off under automation (`scene/RenderScale.ts:88`), which is why no tool run has shown it.
-2. The black DOM overlay class: `GameUI.mountPortalSpaceTunnel` mounts an opaque `#000` overlay; the owner reported a flash
-   on portal entry on 2026-12-02 and `dreamweave/perf/PortalTunnelReveal.ts` hides it until the tunnel's first frame.
-   Not in the canvas; the watcher logs overlay events and the portal state.
+2. The black DOM overlay class: the portal tunnel used to be a separate canvas in an opaque `#000` overlay (the owner reported a flash
+   on portal entry on 2026-12-02). Since C9 the tunnel is acgl2's second viewport on the page canvas (`dreamweave/acgl2/portalTunnelHost.ts`),
+   there is no overlay element, and the watcher logs the portal state.
 3. `SceneManager.render` skips a hidden canvas (`scene/SceneManager.ts:392`) and `main.ts:23642` skips the world while the
    portal covers it: the canvas keeps its last frame (not black unless it was resized, see 1).
 4. `GfxPipeline.renderFrame`: a throw in `draw()` (`dreamweave/gfx/GfxPipeline.ts:392`) skips the composite

@@ -9,7 +9,7 @@
  *    a fog extension) x their hours;
  *  - 4 real day groups of the Dereth region (need the dats): Sunny #0, Rainy #3, Clear #8, Cloudy #12, same grid;
  *  - the skyObjectFrame placement grid.
- * Each case is checked twice: through the renderer (the old renderer's recorded fields) and through the pure functions, replaying
+ * Each case is checked through the pure functions (the renderer leg went with the three cutover), replaying
  * the renderer's own sequence of hours (the sticky material state, the rotation and the fog persist from hour to hour).
  * The day-group hash, the game-clock day and the solo-mode clock are pinned against grids computed from the old code
  * (tests/_harness/worldGeomSkyDayGoldenValues.ts).
@@ -17,12 +17,11 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import * as THREE from 'three';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
-import { LSCAPE_LIGHT_MINIMUM } from '../packages/renderer/src/models/RetailLighting.js';
+import { LSCAPE_LIGHT_MINIMUM } from '@ac/world-geom/lightingMath.js';
 import * as G from './_harness/worldGeomSkyGrids.js';
 import { REAL_SKY_GOLDEN, SKY_FRAME_GOLDEN, SYNTH_SKY_GOLDEN } from './_harness/worldGeomSkyGoldenValues.js';
 import {
@@ -34,11 +33,15 @@ import {
   findTimeSlot, type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw,
 } from '@ac/world-geom/skyState.js';
 
-const quiet = <T>(f: () => T): T => {
-  const log = console.log;
-  console.log = () => {};
-  try { return f(); } finally { console.log = log; }
-};
+/** An RGB triple with three's Color.setRGB(r, g, b, SRGBColorSpace) conversion (sRGB to linear), the only thing the pure replay used three for. */
+class Color {
+  constructor(public r = 1, public g = 1, public b = 1) {}
+  setRGB(r: number, g: number, b: number): this {
+    const lin = (c: number): number => (c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4));
+    this.r = lin(r); this.g = lin(g); this.b = lin(b);
+    return this;
+  }
+}
 
 describe('@ac/world-geom skyState - hand-built day groups vs the pre-extraction renderer', () => {
   const groups = G.syntheticGroups();
@@ -47,13 +50,6 @@ describe('@ac/world-geom skyState - hand-built day groups vs the pre-extraction 
     expect(groups.map((g) => g.dayName).sort()).toEqual(Object.keys(SYNTH_SKY_GOLDEN).sort());
     const want = G.variants().flatMap((v) => v.hours.map((h) => `${v.name}@${h}`)).sort();
     for (const g of groups) expect(Object.keys(SYNTH_SKY_GOLDEN[g.dayName]).sort()).toEqual(want);
-  });
-
-  groups.forEach((g, index) => {
-    it(`${g.dayName}: the renderer lights, fogs and places exactly what the old renderer did`, () => {
-      const got = quiet(() => G.recordGroup(groups, index));
-      expect(got).toEqual(SYNTH_SKY_GOLDEN[g.dayName]);
-    });
   });
 
   it('positive controls: the grid reaches hidden weather, the after-sky gate, a fog-off keyframe and a finished override', () => {
@@ -69,26 +65,6 @@ describe('@ac/world-geom skyState - hand-built day groups vs the pre-extraction 
     expect(new Set(all.map(([, s]) => s.light)).size).toBeGreaterThan(40);
   });
 
-  it('the placement grid (skyObjectFrame) matches the old placement', () => {
-    expect(G.frameGrid()).toEqual(SKY_FRAME_GOLDEN);
-  });
-});
-
-describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom skyState - real Dereth day groups vs the pre-extraction renderer', () => {
-  let region: DayGroup[] = [];
-  beforeAll(() => {
-    region = new RegionDesc(new DatReader(openDat(DAT_PATHS.portal).getFileData(0x13000000)!)).skyInfo!.dayGroups;
-  }, 120_000);
-
-  for (const [name, gold] of Object.entries(REAL_SKY_GOLDEN)) {
-    it(`${name}: the renderer lights, fogs and places exactly what the old renderer did`, () => {
-      expect(region[gold.index].skyTime.length).toBe(gold.keyframes);
-      expect(region[gold.index].skyObjects.length).toBe(gold.skyObjects);
-      expect(`${region[gold.index].dayName}#${gold.index}`).toBe(name);
-      const got = quiet(() => G.recordGroup(region, gold.index));
-      expect(got).toEqual(gold.states);
-    }, 120_000);
-  }
 });
 
 // ---- the pure path -------------------------------------------------------------------------------------------------------
@@ -150,16 +126,16 @@ function pureVariant(groups: DayGroup[], index: number, name: string, hours: num
   const flags = group.skyObjects.map((so, i) => skyObjectFlags(so, group.skyTime, i));
   const entries: EntryState[] = group.skyObjects.map((_, i) => ({ mat: { luminosity: null, diffuse: null, translucency: null }, visible: true, rot: [0, 0, 0], surfaceLuminosity: 0.05 * (i + 1), emi: 0, opa: 1, dif: 1 }));
   const fogOverrideActive = o.override !== null;
-  const fog = { color: new THREE.Color(0, 0, 0), near: 1, far: 2 };
+  const fog = { color: new Color(0, 0, 0), near: 1, far: 2 };
   // setSceneBackground publishes the renderer's never-written fog colour (a default THREE.Color: white) as the backdrop.
-  const bg = new THREE.Color(1, 1, 1);
+  const bg = new Color(1, 1, 1);
   let wf = 1;
   // makeSky pins the group before the variant's options apply: that evaluates the sky once at phase 0.5, plain.
   const pinned = skyFogTick(group.skyTime, 0.5, { override: null, overrideTransition: 0, extension: null });
   if (pinned.on) {
-    fog.color.setRGB(pinned.color.r, pinned.color.g, pinned.color.b, THREE.SRGBColorSpace);
+    fog.color.setRGB(pinned.color.r, pinned.color.g, pinned.color.b);
     fog.near = pinned.near; fog.far = pinned.far;
-    bg.setRGB(pinned.color.r, pinned.color.g, pinned.color.b, THREE.SRGBColorSpace);
+    bg.setRGB(pinned.color.r, pinned.color.g, pinned.color.b);
   } else wf = 0;
 
   let tod = 0.5;
@@ -184,9 +160,9 @@ function pureVariant(groups: DayGroup[], index: number, name: string, hours: num
     wf = ft.on ? 1 : 0;
     if (!ft.on) return;
     if (ft.overrideBlending && advance) tr = stepOverrideTransition(tr);
-    fog.color.setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
+    fog.color.setRGB(ft.color.r, ft.color.g, ft.color.b);
     fog.near = ft.near; fog.far = ft.far;
-    bg.setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
+    bg.setRGB(ft.color.r, ft.color.g, ft.color.b);
   };
   const framePass = (t: number, st: { weatherEnabled: boolean; playerOutside: boolean; fogOverrideActive: boolean }): void => {
     const { prev, next, frac } = findTimeSlot(group.skyTime, t);
@@ -275,7 +251,7 @@ describe('@ac/world-geom skyState - the pure functions vs the pre-extraction ren
       const gold = SYNTH_SKY_GOLDEN.SynthSunny[`override-done@${h}`];
       const ft = skyFogTick(g.skyTime, t, { override: G.RED_OVERRIDE, overrideTransition: 1, extension: null });
       if (!ft.on) throw new Error('world fog is on in SynthSunny');
-      const c = new THREE.Color().setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
+      const c = new Color().setRGB(ft.color.r, ft.color.g, ft.color.b);
       expect(gold.fog.startsWith(`fog=${rgbText(c)}|${n(ft.near)}|${n(ft.far)} `)).toBe(true);
     }
   });

@@ -1,10 +1,10 @@
 /**
  * DreamWeave quest direction marker: the pure screen math (questDirectionMath), the visibility rule and the DOM marker
- * (QuestDirectionMarker) driven by a real PerspectiveCamera, under happy-dom.
+ * (QuestDirectionMarker) driven by three-free camera matrices (world-geom cameraMatrices), under happy-dom.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow } from './_harness/dom.js';
+import { testCamera, type TestCamera } from './_harness/worldCameraMatrices.js';
 import {
   QUEST_DIRECTION_EDGE_INSET, QUEST_DIRECTION_HIDE_RADIUS, makePlacement, placeDirection, questDirectionWanted,
 } from '../packages/renderer/src/dreamweave/quests/questDirectionMath.js';
@@ -13,7 +13,6 @@ import type { TrackerPin } from '../packages/renderer/src/dreamweave/quests/ques
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import { questDirectionMarkerVisible } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import { questDirectionTarget, questDirectionPlace } from '../packages/renderer/src/dreamweave/quests/questDirectionFrame.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 
 const W = 1000, H = 600, I = QUEST_DIRECTION_EDGE_INSET;
@@ -134,14 +133,8 @@ describe('QuestDirectionMarker', () => {
   beforeAll(async () => { win = await loadDomWindow({ innerWidth: W, innerHeight: H }); });
   afterAll(() => { win?.close?.(); });
 
-  const cameraAt = (x: number, y: number, z: number, yaw = 0): THREE.PerspectiveCamera => {
-    const c = new THREE.PerspectiveCamera(90, W / H, 0.1, 2000);
-    c.position.set(x, y, z);
-    c.rotation.y = yaw;
-    c.updateMatrixWorld();
-    return c;
-  };
-  const go = (m: QuestDirectionMarker, enabled: boolean, pin: TrackerPin | null, v: { x: number; y: number; z: number }, cam: THREE.PerspectiveCamera): void => {
+  const cameraAt = (x: number, y: number, z: number, yaw = 0): TestCamera => testCamera({ fovDeg: 90, aspect: W / H, far: 2000, position: { x, y, z }, yaw });
+  const go = (m: QuestDirectionMarker, enabled: boolean, pin: TrackerPin | null, v: { x: number; y: number; z: number }, cam: TestCamera): void => {
     questDirectionTarget(m, true, enabled, pin, v, false, OUTDOOR);
     questDirectionPlace(m, cam, W, H);
   };
@@ -240,17 +233,11 @@ describe('QuestDirectionMarker', () => {
     expect(m.hasTarget).toBe(false);
   });
   it('production (mirrored) camera: a target to the east of a north-facing camera is on the RIGHT, also when behind', () => {
-    const mk = (): THREE.PerspectiveCamera => {
-      const c = mirrorCameraX(new THREE.PerspectiveCamera(60, W / H, 0.1, 2000));
-      c.position.set(0, 1.5, 0);
-      c.updateMatrixWorld();
-      return c;
-    };
     const m = new QuestDirectionMarker(win.document);
     const pin = pinAt();
     const w = pinWorld(pin);
     const east = (dx: number, dz: number) => ({ x: w.x + dx, y: w.y, z: w.z + dz });
-    const camAt = (cx: number, cz: number): THREE.PerspectiveCamera => { const c = mk(); c.position.set(cx, w.y + 1.5, cz); c.rotation.y = Math.PI; c.updateMatrixWorld(); return c; };
+    const camAt = (cx: number, cz: number): TestCamera => testCamera({ fovDeg: 60, aspect: W / H, far: 2000, mirror: true, position: { x: cx, y: w.y + 1.5, z: cz }, yaw: Math.PI });
     const tx = (): number => Number(/translate\((-?\d+)px/.exec(m.element!.style.transform)![1]);
     // World z grows north, so a north-facing camera is turned pi about y. Camera 10 m west and 10 m south of the pin: the pin is 10 m east, 10 m ahead.
     let v = east(-10, -10);

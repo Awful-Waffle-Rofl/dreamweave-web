@@ -5,8 +5,8 @@
  * Every pinned value below was recorded from TextureManager as it stood BEFORE the decode was moved
  * out of it (origin world-geom-extract 87211c20), run over the retail portal.dat / client_highres.dat,
  * never from the new code: a no-behaviour-change extraction is proven by expected values that come
- * from the old code. The cases live in tests/_harness/textureGoldenCases.ts and run twice, against
- * TextureDecoder directly and against TextureManager, so the delegation is pinned too.
+ * from the old code. The cases live in tests/_harness/textureGoldenCases.ts and run against TextureDecoder
+ * directly (the TextureManager delegation legs went with the three cutover).
  *
  * Dat-backed cases skip without dats (ACJS_DAT_DIR / dat/); the pure-helper cases always run.
  */
@@ -20,8 +20,6 @@ import {
   pointSubsampleRGBA, shiftedTextureSize, isPalettedImage, markPalettedImage,
 } from '@ac/world-geom/TextureDecoder.js';
 import * as geomIndex from '@ac/world-geom';
-import { TextureManager, hashPaletteColors as managerHash } from '../packages/renderer/src/models/TextureManager.js';
-import * as prefs from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 import {
   buildCases, cacheTraces, observe, pureObservations, ST_IDS, PALETTES, TRACE_IDS, IDS,
@@ -240,19 +238,6 @@ describe('TextureDecoder pure helpers', () => {
     expect(got).toEqual(expected);
   });
 
-  it('the renderer keeps exporting the same functions (TextureManager and TextureSamplerPrefs forward to the package)', () => {
-    expect(managerHash).toBe(hashPaletteColors);
-    expect(prefs.boxDownsampleRGBA).toBe(boxDownsampleRGBA);
-    expect(prefs.downsampleRGBA).toBe(downsampleRGBA);
-    expect(prefs.scaleRGBAForShift).toBe(scaleRGBAForShift);
-    expect(prefs.cropRGBA).toBe(cropRGBA);
-    expect(prefs.pointSubsampleRGBA).toBe(pointSubsampleRGBA);
-    expect(prefs.shiftedTextureSize).toBe(shiftedTextureSize);
-    expect(prefs.isPalettedImage).toBe(isPalettedImage);
-    expect(prefs.markPalettedImage).toBe(markPalettedImage);
-    expect(prefs.RETAIL_MIN_TEX_SIZE).toBe(8);
-  });
-
   it('the paletted mark is per image object and survives only on the marked object', () => {
     const a = { width: 1, height: 1, data: new Uint8Array(4) };
     const b = { width: 1, height: 1, data: new Uint8Array(4) };
@@ -272,7 +257,6 @@ type Make = (portal: DatDatabase, highRes: DatDatabase | null, maxRgba?: number)
 
 const IMPLEMENTATIONS: Array<[string, Make]> = [
   ['TextureDecoder', (p, h, max = 4096) => new TextureDecoder(p, max, h)],
-  ['TextureManager (delegating)', (p, h, max = 4096) => new TextureManager(p, 2048, max, h)],
 ];
 
 describe.skipIf(!hasPortal)('TextureDecoder over the retail dats (golden values from the pre-extraction TextureManager)', () => {
@@ -331,36 +315,4 @@ describe.skipIf(!hasPortal)('TextureDecoder over the retail dats (golden values 
       });
     });
   }
-});
-
-describe.skipIf(!hasPortal)('TextureManager keeps its own surface over the decoder', () => {
-  let portal: DatDatabase;
-  beforeAll(() => { portal = openDat(DAT_PATHS.portal); });
-
-  it('stats and estimatedMemoryBytes report the decoder caches', () => {
-    const tm = new TextureManager(portal);
-    expect(tm.stats.rgbaEntries).toBe(0);
-    const img = tm.getRGBA(ST_IDS.single21)!;
-    expect(tm.stats.rgbaEntries).toBe(1);
-    expect(tm.estimatedMemoryBytes).toBe(img.data.byteLength);
-    tm.getRGBA(ST_IDS.single41);
-    expect(tm.stats.palettes).toBe(1);
-    tm.clear();
-    expect(tm.stats.rgbaEntries).toBe(0);
-    expect(tm.stats.palettes).toBe(0);
-    expect(tm.estimatedMemoryBytes).toBe(0);
-  });
-
-  it('getTexture wraps the decoded pixels without copying and tags paletted ones (userData.acPaletted)', () => {
-    const tm = new TextureManager(portal);
-    for (const [id, isPaletted] of [[ST_IDS.single101, true], [ST_IDS.single41, true], [ST_IDS.singleDXT1, false], [ST_IDS.single21, false]] as const) {
-      const rgba = tm.getRGBA(id)!;
-      const tex = tm.getTexture(id)!;
-      const image = tex.image as unknown as RgbaLike;
-      expect(image.width).toBe(rgba.width);
-      expect(image.height).toBe(rgba.height);
-      expect(Buffer.from(image.data).equals(Buffer.from(rgba.data))).toBe(true);
-      expect(tex.userData.acPaletted, '0x' + id.toString(16)).toBe(isPaletted);
-    }
-  });
 });

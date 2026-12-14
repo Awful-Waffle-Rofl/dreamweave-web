@@ -3,7 +3,7 @@
  * happy-dom does no hit-testing, so the pointer-events pin checks the style values, not a click.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import { loadDomWindow } from './_harness/dom.js';
 import { mathObjectsMadeBy } from './_harness/allocCounter.js';
 import {
@@ -32,8 +32,7 @@ interface FakeHost extends CombatOverlayHost {
 }
 
 function makeHost(): FakeHost {
-  const cam = new THREE.PerspectiveCamera(60, 1.25, 0.1, 1000);
-  cam.updateMatrixWorld(true);
+  const cam = testCamera({ fovDeg: 60, aspect: 1.25 });
   const h: FakeHost = {
     document: win.document as Document,
     pos: new Map(),

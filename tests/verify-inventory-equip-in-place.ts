@@ -21,7 +21,6 @@ import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamp
 import {
   PAPERDOLL_ARMOR_MASK, PAPERDOLL_LOOK_SETTLE_MS, appearanceLookKey, paperdollRedrawVerdict, wornLookSigs,
 } from '../packages/renderer/src/ui/PaperdollRedrawGate.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1600, innerHeight: 900 });
@@ -183,7 +182,7 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
       clear: () => {}, readRenderTargetPixels: () => {}, info: { programs: [] },
       render: () => { dollDraws++; },
     };
-    ui.setUIHost({ playerRecord: new ObjectRecord(), renderer, playerModel: playerFigure() } as never);
+    ui.setUIHost({ renderer, playerModel: playerFigure() } as never);
     const freshBuild = ui.renderInventoryPanelFresh;
     ui.renderInventoryPanelFresh = function (this: unknown) { fresh++; return freshBuild.call(this); };
     ui.setSidePackGuids([ME]);

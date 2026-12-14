@@ -20,7 +20,6 @@ import { CombatMode } from '@ac/shared';
 import { BusyCount, ExamineAwait, TeleportBusy, BUSY_COUNT_ACTIONS } from '../packages/renderer/src/ui/BusyCount.js';
 import { resolveWorldCursorName } from '../packages/renderer/src/ui/CursorManager.js';
 import { AttackRequestController, type AttackRequestDeps } from '../packages/renderer/src/controllers/AttackRequest.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 function counter() {
   let edges = 0;
@@ -204,7 +203,7 @@ describe('GameUI teleport animation reports SetTeleportInProgress (happy-dom)', 
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI({ callbacks: { onTeleportInProgressChanged: (v: boolean) => { calls.push(v); } } });
-    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
     H.ui.playUISound = () => {};
   });
   afterAll(() => H?.teardown());

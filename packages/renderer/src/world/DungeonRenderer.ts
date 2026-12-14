@@ -1,3 +1,4 @@
+import { COLLISION_CELL, collisionGroupKey, type CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -135,6 +136,28 @@ export class DungeonRenderer {
     return group;
   }
 
+  /** The camera ray's collision parts (a dungeon's cells' own geometry), or null. */
+  private collisionRec: CollisionPartRecord | null = null;
+
+  /**
+   * Hand the dungeon's collision world its render geometry: the parts of every cell loaded now, then of each cell as it streams in, dropped as it streams out
+   * (a dungeon holds only its cells' own geometry, never their statics). Replaces what the record held; null stops feeding.
+   */
+  attachCollisionParts(rec: CollisionPartRecord | null): void {
+    this.collisionRec = rec;
+    if (!rec) return;
+    rec.clear();
+    for (const cellId of this.loadedCellMeshes.keys()) this.fileCollision(cellId);
+  }
+
+  private fileCollision(cellId: number): void {
+    const rec = this.collisionRec;
+    if (!rec) return;
+    const block = (cellId >>> 16) & 0xffff;
+    const parts = this.envCellRenderer.createCellCollisionParts(cellId, false);
+    rec.setGroup(block, collisionGroupKey(COLLISION_CELL, block, cellId & 0xffff), parts?.geometry ? [parts.geometry] : []);
+  }
+
   /**
    * Initialize streaming for a dungeon. Pre-scans all cell origins
    * and returns a Group that will be populated by updateStream().
@@ -195,6 +218,7 @@ export class DungeonRenderer {
         if (mesh) {
           this.streamGroup.add(mesh);
           this.loadedCellMeshes.set(info.cellId, mesh);
+          this.fileCollision(info.cellId);
           this.staticScripts?.attach(mesh);
           if (!noDatMissSince(epoch)) this.markIncomplete(info.cellId);
         }
@@ -212,6 +236,7 @@ export class DungeonRenderer {
         this.streamGroup.remove(mesh);
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(cellId);
+        this.collisionRec?.deleteGroup((cellId >>> 16) & 0xffff, collisionGroupKey(COLLISION_CELL, (cellId >>> 16) & 0xffff, cellId & 0xffff));
       }
     }
 

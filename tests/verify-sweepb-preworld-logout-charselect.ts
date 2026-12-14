@@ -40,7 +40,6 @@ import { TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceM
 import { descRef } from '../packages/renderer/src/ui/DatTextStyle.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import type { CharacterSlot } from '../packages/renderer/src/ui/CharacterSelect.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 describe('LogoutFlow — gmGamePlayUI::UseTime\'s confirmed logout + CPlayerSystem::RequestLogOff', () => {
   function run(onGround: boolean): { calls: string[]; sent: boolean } {
@@ -140,7 +139,7 @@ describe('GameUI — the logout dialog, the logoff fade and character select (ha
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI({ callbacks: { onTeleportInProgressChanged: (b: boolean) => { busy.push(b); } } });
-    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
     H.ui.playUISound = (id: number) => { sounds.push(id); };
   });
   afterAll(() => H?.teardown());

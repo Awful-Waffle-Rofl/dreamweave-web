@@ -7,7 +7,7 @@
  * "portalspace_background" — two FLAT fan-shaped membrane sheets (GfxObj
  * 0x0100080B, each ±5.6 thin) that spin facing the camera. Rendered literally
  * that reads as "a ring with a black hole rotating", not the FPV wormhole the
- * transition should feel like, so PortalSpaceRenderer harvests the funnel's
+ * transition should feel like, so the tunnel viewport harvests the funnel's
  * tunnel-wall MATERIAL/TEXTURE and re-walls a long cylinder the camera flies down
  * (texture stretched into radial warp streaks + forward scroll + swirl + the
  * decompiled barrel-roll). The funnel has TWO surfaces: the OPAQUE backing
