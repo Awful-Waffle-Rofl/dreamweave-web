@@ -2285,6 +2285,8 @@ export class ServerObjectManager {
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
+          // A frozen creature's new parts are held too (the old ones went with the old mesh).
+          if (obj.animLod?.frozen) { this.frozenPartNodes.delete(obj.animLod); this.holdPartNodes(obj.animLod, obj.mesh); }
           obj.mesh.name = `server_${obj.guid.toString(16)}_${obj.name}`;
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
