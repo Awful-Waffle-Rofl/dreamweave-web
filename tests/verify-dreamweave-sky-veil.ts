@@ -685,7 +685,7 @@ describe('Veil: gfx-ab rows', () => {
     expect(HOLTBURG_MIDNIGHT_SKY.look).toEqual({ az: 140, alt: 28, hfov: 80 });
     expect(HOLTBURG_MIDNIGHT_SKY.timeOfDay).toBeLessThan(0.1);
     expect(EXPECT_TABLES.sky).toEqual([BASE_TABLE, SKY_TABLE]);
-    expect(EXPECT_TABLES.wavec.at(-2)).toBe(SKY_TABLE);
+    expect(EXPECT_TABLES.wavec.at(-1)).toBe(SKY_TABLE);
   });
 });
 

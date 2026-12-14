@@ -2930,7 +2930,8 @@ describe('shadows.indoorskip.off (perf/indoor-shadow-skip)', () => {
   });
 
   it('a page without the report or the switch refuses at apply, naming the missing handle, and records nothing', async () => {
-    const noReport = createFakeWorld({ ...FULL_WORLD }); // a gfxDebug with lights only: no shadows report
+    const noReport = createFakeWorld({ ...FULL_WORLD });
+    noReport.page.win.__ac.gfxDebug = { set: () => true, info: () => ({}) }; // a gfxDebug with no shadows report
     await expect(noReport.page.evaluate(a.apply)).rejects.toThrow(/info\(\)\.shadows\.indoorSkip is missing/);
     expect(Object.keys(noReport.page.win.__perfAbl ?? {})).toEqual([]);
     const w = world();
