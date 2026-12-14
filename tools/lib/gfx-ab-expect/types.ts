@@ -15,10 +15,9 @@ export type GfxEffectName = keyof GfxEffects;
  * branch forced on (debug handle `__ac.gfxDebug`): the raw path with no step contributing must still equal Classic.
  * Debug switches go through `__ac.gfxDebug.set(name, on)`. `fx:direct` is `fx:none` with `forceDirect`: the direct-light share compiled
  * and on, no step contributing (it must equal Classic).
- * `fx:skydetail-probe` is `fx:skydetail` with `skydetailProbe` on: every fragment of the patched day dome and moon discs draws flat magenta.
  * `fx:high-shed` is High chosen and then shed one step: the ACTIVE preset is Medium while High's programs are compiled (chosen effects stay High's).
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:skydetail-probe' | 'fx:high-shed';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:high-shed';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+luminousClassicCeiling=0`; the names are

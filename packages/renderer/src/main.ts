@@ -18450,6 +18450,11 @@ async function main() {
         cameraController.cameraYawOffset = 0;
         return cameraController.yaw;
       },
+      /** Deterministic camera pitch (radians, + = up) for sky captures (tools/acgl2-live-boot-check.ts --pitch). Returns the pitch the camera renders with. */
+      setCameraPitch: (pitch: number) => {
+        cameraController.pitch = pitch;
+        return cameraController.pitch;
+      },
       /** Inspect a GfxObj's physics geometry (BSP + polygons + spheres) for collision debugging. */
       inspectPhysics: (gfxId: number) => {
         const gfx = modelRenderer.loadGfxObj(gfxId);
@@ -24172,7 +24177,7 @@ async function main() {
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
       skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
-      skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyDetail: new SkyDetailAdopter(),
       skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },
