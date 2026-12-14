@@ -62,7 +62,7 @@ import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
-import { ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
+import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
 import { normalizeLandscapeDrawDistance, adaptedDrawDistance, adaptiveDrawDistanceSteps } from './world/LandscapeDrawDistance.js';
@@ -84,6 +84,7 @@ import { NameFilterTable } from '@ac/dat-parser/file-types/NameFilterTable.js';
 import { TabooTable } from '@ac/dat-parser/file-types/TabooTable.js';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
+import { scriptAnchor, scriptAnchorNode } from './effects/ScriptAnchors.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
@@ -2159,18 +2160,18 @@ async function main() {
    */
   // BUG.playscript-queued-for-missing-object — QueueBlobForObject @ 005092d0.
   const pendingPlayScripts = new PendingPlayScripts();
-  const playScriptSink: PlayScriptSink<THREE.Object3D> = {
+  const playScriptSink: PlayScriptSink<ObjectRecord> = {
     target: (guid) => {
       const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
-      if (isPlayer) return playerModel ? { anchor: playerModel, peTableId: playerPeTableId ?? 0, setupId: playerSetupId ?? 0 } : null;
+      if (isPlayer) return playerModel ? { anchor: scriptAnchor(playerModel), peTableId: playerPeTableId ?? 0, setupId: playerSetupId ?? 0 } : null;
       const obj = serverObjectManager?.getObject(guid);
       // A held item's effects play on its drawn copy (its own mesh is out of the world).
       const anchor = obj ? serverObjectManager!.drawnRoot(obj) : null;
-      if (obj) return anchor ? { anchor, peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
+      if (obj) return anchor ? { anchor: scriptAnchor(anchor), peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
       // An item in our own hand is no ServerObject: its copy on our model.
       const ownCopy = playerModel ? heldCopiesUnder(playerModel, guid)[0] : undefined;
       const visual = ownCopy ? playerState.equipment.getAll().find(e => e.id === guid)?.visualDesc : undefined;
-      return ownCopy && visual ? { anchor: ownCopy, peTableId: visual.peTableId ?? 0, setupId: visual.setupId } : null;
+      return ownCopy && visual ? { anchor: scriptAnchor(ownCopy), peTableId: visual.peTableId ?? 0, setupId: visual.setupId } : null;
     },
     loadTable: (tableId) => loadPhysicsScriptTable(tableId),
     setupScriptTable: (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultScriptTable ?? 0,
@@ -2812,10 +2813,10 @@ async function main() {
   const staticScripts = new StaticScriptDriver({
     play: (scriptId, anchor) => {
       const script = loadPhysicsScript(scriptId);
-      if (script) physicsScriptPlayer.play(script, anchor);
+      if (script) physicsScriptPlayer.play(script, scriptAnchor(anchor));
     },
-    stop: anchor => physicsScriptPlayer.stopForAnchor(anchor),
-    setParticlesVisible: (anchor, visible) => physicsScriptPlayer.setAnchorParticlesVisible(anchor, visible),
+    stop: anchor => physicsScriptPlayer.stopForNode(anchor),
+    setParticlesVisible: (anchor, visible) => physicsScriptPlayer.setAnchorParticlesVisible(scriptAnchor(anchor), visible),
     // FX.static-script-never-retried — a streamed script (and its closure:
     // emitters, nested scripts) starts once resident, not never.
     scriptPending: scriptId => worldStreamingDats?.pendingFor(() => loadPhysicsScript(scriptId), [fileKey('portal', scriptId)]) ?? null,
@@ -3004,7 +3005,7 @@ async function main() {
   // the DefaultScripts goes here too; advanced in the frame loop.
   const staticAnimations = new StaticAnimationDriver({
     loadAnimation: id => setupModelRenderer.loadAnimation(id),
-    onHook: (hook, anchor) => physicsScriptPlayer.executeHook(hook, anchor),
+    onHook: (hook, anchor) => physicsScriptPlayer.executeHook(hook, scriptAnchor(anchor)),
     // STATIC.anim-retry-cap — a streamed miss starts on arrival, however late.
     animationPending: id => worldStreamingDats?.pendingFor(() => setupModelRenderer.loadAnimation(id), [fileKey('portal', id)]) ?? null,
     // dreamweave/perf/animLod.ts: a looping static far from the player holds its pose.
@@ -3651,7 +3652,7 @@ async function main() {
     // it on the ACE Wielder=Invalid broadcast / PickupEvent (the player's own
     // unwield sends no ObjectDelete). Only an earlier copy of the same item
     // is replaced — the atlatl and its dart share RightHand.
-    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid)) destroyDrawnTree(prior, heldCopyRelease);
+    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid, heldCopyRelease)) destroyDrawnTree(prior, heldCopyRelease);
     // CORE.17.q.b — the item joins the player's draw pass (cell or landscape).
     setCellLighting(itemMesh, playerInCellLighting, true);
     // BUG.server-object-setup-lights — a held torch is its own CPhysicsObj:
@@ -3712,7 +3713,7 @@ async function main() {
         if (!playerModel || playerSetupId !== setupId) return;
         // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
         // its part emitters, UV scroll and script values follow the new nodes.
-        physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+        physicsScriptPlayer.transferParts(scriptAnchor(playerModel), transplantPartChildren(playerModel, rebuilt));
         refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
         playerAppearanceDrawn = data;
         playerModelRebuilds++;
@@ -3760,7 +3761,7 @@ async function main() {
       return setupModelRenderer.createSetupMeshWithOverrides(setupId, playerPlacement, ov.partChanges, ov.perPartTextureOverrides, ov.paletteColors);
     })();
     if (!rebuilt || !playerModel) return;
-    physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+    physicsScriptPlayer.transferParts(scriptAnchor(playerModel), transplantPartChildren(playerModel, rebuilt));
     refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
     playerAppearanceDrawn = app;
     playerModelRebuilds++;
@@ -3931,7 +3932,7 @@ async function main() {
       -loc.frame.orientation.y,
       loc.frame.orientation.w,
     );
-    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid)) destroyDrawnTree(prior, heldCopyRelease);
+    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid, heldCopyRelease)) destroyDrawnTree(prior, heldCopyRelease);
     // CORE.17.q.b — the item joins the wielder's draw pass (its cell decides).
     setCellLighting(itemMesh, isInteriorCellIndex(creature.cellId), true);
     // BUG.server-object-setup-lights — the held item's own Setup lights.
@@ -7107,7 +7108,7 @@ async function main() {
       // script's login bubbles when a session ends before UnHide), and its
       // held items' own objects (a wand's looping DefaultScript); the model's
       // parts free their geometry (FX.relog-leak: +60 geometries a relog).
-      destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForAnchor(a), releaseLights: (r) => releaseObjectLightsIn(r) });
+      destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForNode(a), releaseLights: (r) => releaseObjectLightsIn(r) });
       playerModel = null;
       localPlayerDefaults.reset();
     }
@@ -10618,14 +10619,14 @@ async function main() {
       // BUG.setlight-hook-emissive-only — SetLightHook → CPhysicsObj::
       // set_lights on the anchor's server object (its Setup lights).
       // A ScaleHook ramp: the record acgl2 draws follows the root (the player's own record for the local model).
-      setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value, playerModel); },
+      setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value); },
       setLights: (anchor, on) => {
-        const obj = serverObjectManager?.objectForMesh(anchor);
+        const obj = serverObjectManager?.objectForRecord(anchor);
         if (obj) serverObjectManager!.setLights(obj.guid, on);
       },
       // BUG.nodraw-hook-overwritten — NoDrawHook → set_nodraw on the anchor's server object.
       setNoDraw: (anchor, on) => {
-        const obj = serverObjectManager?.objectForMesh(anchor);
+        const obj = serverObjectManager?.objectForRecord(anchor);
         return obj ? serverObjectManager!.setNoDraw(obj.guid, on) : false;
       },
       // DECOMP.anim-hooks-filtered — DefaultScript[Part] hooks →
@@ -10635,11 +10636,11 @@ async function main() {
       resolveDefaultScript: (anchor) => {
         // BUG.self-heritage-effects — our own character is no ServerObject:
         // its PhysicsDesc DefaultScript / table come from its CreateObject.
-        if (anchor === playerModel && playerSetupId) {
+        if (anchor === serverObjectManager?.records.self && playerSetupId) {
           return objectDefaultScript({ peTableId: playerPeTableId, setupId: playerSetupId,
             defaultScriptOverride: playerDefaultScript.override, defaultScriptIntensity: playerDefaultScript.intensity });
         }
-        const obj = serverObjectManager?.objectForAnchor(anchor);
+        const obj = serverObjectManager?.objectForRecord(anchor);
         return obj ? objectDefaultScript(obj) : null;
       },
       // SoundTableHook::Execute — SoundManager::PlaySoundA(type, obj)
@@ -10649,7 +10650,7 @@ async function main() {
       // PlayProbability, at the object's position (audio/RetailSound).
       playSoundTableSound: (anchor, soundType, pos) => {
         if (!audioManager.isRunning) return;
-        const tableId = resolveAnchorSoundTable(anchor.userData,
+        const tableId = resolveAnchorSoundTable((scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
           (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultSoundTable ?? 0);
         if (!tableId) return;
         const table = soundPlayer.loadSoundTable(tableId);
@@ -10672,9 +10673,9 @@ async function main() {
         const setup = setupModelRenderer.loadSetupModel(setupId);
         const scriptId = setup?.defaultScript ?? 0;
         const script = scriptId ? loadPhysicsScript(scriptId) : null;
-        if (script) physicsScriptPlayer.play(script, anchor);
+        if (script) physicsScriptPlayer.play(script, scriptAnchor(anchor));
       },
-      stop: (anchor) => physicsScriptPlayer.stopForAnchor(anchor),
+      stop: (anchor) => physicsScriptPlayer.stopForNode(anchor),
     });
     // BUG.remote-moveto-stands-still — a chasing creature's MoveToObject target is us.
     serverObjectManager.localPlayerPosition = () => ({
@@ -10806,7 +10807,7 @@ async function main() {
       // SOUND.wave-precache — CPhysicsObj::set_description @ 00514f40 loads the
       // object's sound table (its waves follow, WavePrefetch).
       if (obj.soundTableId) soundPlayer.loadSoundTable(obj.soundTableId >>> 0);
-      if (!obj.mesh || !obj.setupId) return;
+      if (!obj.mesh || !obj.setupId || obj.record === undefined) return;
       // BUG.default-script-80-cap — every object plays its Setup's
       // DefaultScript (CPhysicsObj::InitDefaults @ 005139d0 →
       // play_script_internal, no limit). The old "> 80 active scripts → skip"
@@ -10829,15 +10830,15 @@ async function main() {
       // BUG.held-item-own-state — an object created out of the world (a
       // held item: its copy in the hand plays the script) is in no cell:
       // its emitters are not drawn until a position puts it in the world.
-      if (obj.outOfWorld) physicsScriptPlayer.setAnchorSuspended(obj.mesh, true);
+      if (obj.outOfWorld) physicsScriptPlayer.setAnchorSuspended(obj.record, true);
     };
     // FAITHFUL.376 / SWEEP.8 — the PhysicsDesc DefaultScript is a PlayScript
     // enum key resolved through the object's own PhysicsScriptTable by
     // DefaultScriptIntensity (PlayScriptResolve.physicsDescDefaultScriptId).
     serverObjectManager.onMissileDefaultScript = (obj) => {
-      if (!obj.mesh) return;
+      if (!obj.record) return;
       const script = objectDefaultScript(obj);
-      if (script) physicsScriptPlayer.play(script, obj.mesh);
+      if (script) physicsScriptPlayer.play(script, obj.record);
     };
     // BUG.spell-projectile-physics — what a missile collides with on this
     // client: the landscape heightfield, and the building / static / scenery
@@ -10881,23 +10882,23 @@ async function main() {
     // BUG.held-item-own-state — what the object holds goes with it.
     serverObjectManager.onObjectLeftWorld = (obj) => {
       magToolsReleased(obj);
-      if (!obj.mesh) return;
-      physicsScriptPlayer.setAnchorSuspended(obj.mesh, true);
-      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.setAnchorSuspended(held, true);
+      if (!obj.mesh || !obj.record) return;
+      physicsScriptPlayer.setAnchorSuspended(obj.record, true);
+      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.setAnchorSuspended(scriptAnchor(held), true);
     };
     serverObjectManager.onObjectReenteredWorld = (obj) => {
-      if (!obj.mesh) return;
-      physicsScriptPlayer.setAnchorSuspended(obj.mesh, false);
-      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.setAnchorSuspended(held, false);
+      if (!obj.mesh || !obj.record) return;
+      physicsScriptPlayer.setAnchorSuspended(obj.record, false);
+      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.setAnchorSuspended(scriptAnchor(held), false);
     };
     heldCopyScripts = {
       start: (mesh, setupId) => { initSetupDefaults(mesh, setupId, setupDefaultsDeps); },
-      stop: (mesh) => physicsScriptPlayer.stopForAnchor(mesh),
+      stop: (mesh) => physicsScriptPlayer.stopForNode(mesh),
     };
     // FX.relog-leak — a held copy a rebuild drops goes with its scripts (and its own held copies').
     serverObjectManager.onHeldCopyReleased = (copy) => {
-      for (const held of heldCopiesUnder(copy)) physicsScriptPlayer.stopForAnchor(held);
-      physicsScriptPlayer.stopForAnchor(copy);
+      for (const held of heldCopiesUnder(copy)) physicsScriptPlayer.stopForNode(held);
+      physicsScriptPlayer.stopForNode(copy);
     };
     serverObjectManager.onObjectDeleted = (obj) => {
       magToolsReleased(obj);
@@ -10907,16 +10908,17 @@ async function main() {
       viewerObjectSweep.forget(obj.guid);
       worldObjectRecords.forget(obj.guid);
       if (!obj.mesh) return;
-      physicsScriptPlayer.stopForAnchor(obj.mesh);
-      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.stopForAnchor(held);
+      if (obj.record) physicsScriptPlayer.stopForAnchor(obj.record);
+      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.stopForNode(held);
     };
     // REND.appearance-rebuild-orphans-emitters — an ObjDescEvent rebuild swaps
     // the mesh; retail keeps the same physics object (DoObjDescChanges only
     // swaps parts), so its scripts/emitters move to the new mesh. A failed
     // rebuild leaves no mesh: stop them.
     serverObjectManager.onMeshReplaced = (obj, oldMesh) => {
-      if (obj.mesh) physicsScriptPlayer.transferAnchor(oldMesh, obj.mesh);
-      else physicsScriptPlayer.stopForAnchor(oldMesh);
+      // The scripts are keyed by the object's record, which the rebuild does not change: only what is bound to the nodes moves.
+      if (obj.mesh && obj.record) physicsScriptPlayer.transferAnchor(obj.record, oldMesh, obj.mesh);
+      else if (obj.record) physicsScriptPlayer.stopForAnchor(obj.record);
       // An open examination of this creature redraws its figure with the new look.
       if (obj.mesh && (obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) gameUI.redrawExaminePreview(obj.guid);
     };
@@ -14611,7 +14613,7 @@ async function main() {
           // Apply's world half (ListenToElementMessage @ 004df260):
           // destroy_particle_manager, play_script, Event_FinishBarber.
           dispatchBarberApply(result, {
-            destroyPlayerParticles: () => { if (playerModel) physicsScriptPlayer.stopForAnchor(playerModel); },
+            destroyPlayerParticles: () => { if (playerModel) physicsScriptPlayer.stopForNode(playerModel); },
             playPlayerScript: (did) => { if (aceCharGuid !== null) playScriptDid(playScriptSink, aceCharGuid, did); },
             finishBarber: (fields) => gameActions.finishBarber(fields),
           });
@@ -21014,7 +21016,7 @@ async function main() {
                 // copies go with it, and it leaves the scene (it used to stay,
                 // its DefaultScript emitters running, beside the new one).
                 if (priorModel && playerModel && priorModel !== playerModel) {
-                  destroyDrawnTree(priorModel, { stop: (a) => physicsScriptPlayer.stopForAnchor(a), releaseLights: (r) => releaseObjectLightsIn(r) });
+                  destroyDrawnTree(priorModel, { stop: (a) => physicsScriptPlayer.stopForNode(a), releaseLights: (r) => releaseObjectLightsIn(r) });
                 }
 
                 if (playerModel) {
@@ -21141,7 +21143,7 @@ async function main() {
                       // invented Attack1 whoosh it used to add doubled the
                       // swing animations' own sound hooks (715 of the 716
                       // Attack-hook animations carry one).
-                      physicsScriptPlayer.executeHook(hook, hookedPlayer.group);
+                      physicsScriptPlayer.executeHook(hook, scriptAnchor(hookedPlayer.group));
                     });
 
                     // Register player's AnimatedEntity with SOM so server movement

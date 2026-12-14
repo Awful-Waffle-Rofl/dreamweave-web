@@ -33,6 +33,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object | null }>): PhysicsScript {
   return { id, steps: steps.map(s => ({ startTime: s.t, hook: s.hook as never })) } as never;
@@ -124,7 +125,7 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
     anchor.position.set(1000, 5, 2000); // the anchor's own transform must NOT leak in
     anchor.userData.skyTracked = true;
     anchor.userData.skyFrame = { local: new THREE.Vector3(0, 0, 0), cell: new THREE.Vector3(32448, 0, 34368) };
-    player.play(makeScript(0x330007db, [{ t: 0, hook: createParticleHook(0x32000455, 250) }]), anchor);
+    player.play(makeScript(0x330007db, [{ t: 0, hook: createParticleHook(0x32000455, 250) }]), scriptAnchor(anchor));
 
     expect(spawnParticleEffect).toHaveBeenCalledTimes(1);
     const call = spawnParticleEffect.mock.calls[0] as unknown[];
@@ -146,7 +147,7 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
     const player = new PhysicsScriptPlayer(deps as never);
     const anchor = new THREE.Object3D();
     anchor.position.set(100, 50, 200);
-    player.play(makeScript(0x330007db, [{ t: 0, hook: createParticleHook(0x32000455, 0.15) }]), anchor);
+    player.play(makeScript(0x330007db, [{ t: 0, hook: createParticleHook(0x32000455, 0.15) }]), scriptAnchor(anchor));
 
     const call = spawnParticleEffect.mock.calls[0] as unknown[];
     expect(call[1]).toEqual({ x: 100, y: 50.15, z: 200 });
@@ -249,8 +250,8 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
     // The viewer is in Holtburg's landblock 0xA9B4 when the window opens.
     sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
     sky.setSetupScriptEngine({
-      start: (anchor) => player.play(script, anchor),
-      stop: (anchor) => player.stopForAnchor(anchor),
+      start: (anchor) => player.play(script, scriptAnchor(anchor)),
+      stop: (anchor) => player.stopForAnchor(scriptAnchor(anchor)),
     });
     const system = [...player.skyEmitters][0];
     expect(system).toBeTruthy();
@@ -275,7 +276,7 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
   it('carries its anchor\'s sky pass (acgl2 draws sky emitters in its own sky layers; three draws nothing)', () => {
     const { player, sky, script } = world();
     sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
-    sky.setSetupScriptEngine({ start: (a) => player.play(script, a), stop: (a) => player.stopForAnchor(a) });
+    sky.setSetupScriptEngine({ start: (a) => player.play(script, scriptAnchor(a)), stop: (a) => player.stopForAnchor(scriptAnchor(a)) });
     const system = [...player.skyEmitters][0];
     expect(system.skyPassState).toEqual({ renderOrder: -50, afterWorld: false, viewScale: 0.25 });
     expect(system.adoptionSource).toBeNull(); // a sky-pass system is never adopted by the world particle pass
@@ -283,7 +284,7 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
 
   it('closing the window removes the endless system', () => {
     const { scene, effects, player, sky, script } = world();
-    sky.setSetupScriptEngine({ start: (a) => player.play(script, a), stop: (a) => player.stopForAnchor(a) });
+    sky.setSetupScriptEngine({ start: (a) => player.play(script, scriptAnchor(a)), stop: (a) => player.stopForAnchor(scriptAnchor(a)) });
     expect(scene.getObjectByName('particles_32000455')).toBeTruthy();
     sky.setSetupScriptEngine(null);
     expect(scene.getObjectByName('particles_32000455')).toBeUndefined();

@@ -213,17 +213,23 @@ export function buildWieldedItemMesh(
  * several children can share a holding location — so only an earlier copy
  * of the SAME item is replaced, anywhere under `root`. Keying by location
  * made the atlatl dart's ParentEvent (RightHand, as the atlatl) delete the
- * atlatl's mesh. Returns the copies removed (the caller frees their lights).
+ * atlatl's mesh. Returns the copies removed (the caller frees their lights). `release.stop` runs on each removed copy before its record goes back to the pool (remove, stop, drop: in that order).
  */
 export function attachHeldChild(
   root: THREE.Object3D, part: THREE.Object3D, itemMesh: THREE.Object3D,
-  parentLocation: number, wieldedGuid: number,
+  parentLocation: number, wieldedGuid: number, release?: DrawnTreeRelease,
 ): THREE.Object3D[] {
   const prior: THREE.Object3D[] = [];
   root.traverse((o) => {
     if (o !== itemMesh && o.name?.startsWith('wielded_') && o.userData?.wieldedGuid === wieldedGuid) prior.push(o);
   });
-  for (const o of prior) { o.parent?.remove(o); dropHeldRecord(o); } // a replaced copy's record (and its nested copies') goes back before the new copy is listed
+  for (const o of prior) {
+    o.parent?.remove(o);
+    // ORDER MATTERS: a script is found by its node's record, so stop the copy (and the copies on it) BEFORE the record is dropped; a stop after the drop finds no record, and the LIFO
+    // pool hands the same record to the new copy, so the old script would write into it.
+    if (release !== undefined) { for (const h of heldCopiesUnder(o)) release.stop(h); release.stop(o); }
+    dropHeldRecord(o); // a replaced copy's record (and its nested copies') goes back before the new copy is listed
+  }
   itemMesh.name = `wielded_${parentLocation}`;
   itemMesh.userData.wieldedGuid = wieldedGuid;
   part.add(itemMesh);

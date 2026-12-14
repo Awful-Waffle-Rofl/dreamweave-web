@@ -23,6 +23,7 @@ import { readAnimationHook, AnimationHookType, type SoundTweakedHookData, type C
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/file-types/PhysicsScript.js';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = existsSync(PORTAL);
@@ -85,7 +86,7 @@ describe.skipIf(!hasDat)('the portal hum is the portal\'s own DefaultScript (nee
     const portal = new Object3D();
     portal.position.set(12, 3, -40);
     portal.updateMatrixWorld(true);
-    player.play(scripts.get(0x3300067a)!, portal);
+    player.play(scripts.get(0x3300067a)!, scriptAnchor(portal));
     expect(playPositionalSound).toHaveBeenCalledTimes(1);
     const [wave, at, , , vol] = playPositionalSound.mock.calls[0];
     expect(wave).toBe(0x0a00038e);

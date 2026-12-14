@@ -29,6 +29,7 @@ import { SoundPlayer } from '../packages/renderer/src/audio/SoundPlayer.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { scriptAnchor, scriptAnchorNode } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = fs.existsSync(PORTAL);
@@ -103,7 +104,7 @@ describe('the object hook path', () => {
     const creature = new THREE.Group();
     creature.position.set(40, 2, 60);
     creature.updateMatrixWorld(true);
-    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000123 } as never, creature);
+    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000123 } as never, scriptAnchor(creature));
     expect(playPositionalSound).toHaveBeenCalledWith(0x0a000123, { x: 40, y: 2, z: 60 }, { x: 7, y: 8, z: 9 }, 'effects', 1);
   });
 
@@ -117,7 +118,7 @@ describe('the object hook path', () => {
     });
     const o = new THREE.Group();
     o.updateMatrixWorld(true);
-    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000124 } as never, o);
+    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000124 } as never, scriptAnchor(o));
     expect(playPositionalSound.mock.calls[0][3]).toBe('effects');
     expect(playPositionalSound.mock.calls[0][4]).toBe(0.5);
     expect(retailSoundAttenuation(1, 0.5, 0.5)).toBeCloseTo(retailSoundAttenuation(1, 0.25, 1), 6);
@@ -162,12 +163,12 @@ describe.skipIf(!hasDat)('a remote drudge running: its run-cycle SoundTable hook
     expect(som.getAnimated(GUID)).toBeTruthy();
 
     const table = SoundTable.read(new DatReader(portalDb.getFileData(0x20000007)!));
-    const played: Array<{ anchor: THREE.Object3D; type: number; pos: { x: number; y: number; z: number }; wave: number | null }> = [];
+    const played: Array<{ anchor: unknown; type: number; pos: { x: number; y: number; z: number }; wave: number | null }> = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
       playSoundTableSound: (anchor, type, pos) => {
-        const tableId = resolveAnchorSoundTable(anchor.userData, () => 0);
+        const tableId = resolveAnchorSoundTable((scriptAnchorNode(anchor) as THREE.Object3D).userData, () => 0);
         played.push({ anchor, type, pos, wave: tableId === 0x20000007 ? (pickRetailTableSound(table, type, () => 0)?.waveId ?? null) : null });
       },
     });

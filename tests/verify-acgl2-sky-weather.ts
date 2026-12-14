@@ -17,6 +17,7 @@ import { AnimationHookType } from '../packages/dat-parser/src/file-types/Animati
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SkyWeatherEmitters, type SkyWeatherTarget } from '../packages/renderer/src/dreamweave/acgl2/skyWeather.js';
 import { addChain, addMesh, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const HW = 0x01000777;
 
@@ -442,20 +443,20 @@ describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () =>
     const taken = { isDone: false, isDisposed: false, object3D: new THREE.Object3D(), stop: vi.fn(), rebindParent: vi.fn(), releaseAcgl2: vi.fn() };
     const sink = vi.fn(() => taken);
     const { player, anchor, spawn, remove } = mk(sink);
-    player.play(script([{ t: 0, hook: create }, { t: 0.01, hook: { hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 7 } }]), anchor);
+    player.play(script([{ t: 0, hook: create }, { t: 0.01, hook: { hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 7 } }]), scriptAnchor(anchor));
     expect(sink).toHaveBeenCalledTimes(1);
     expect((sink.mock.calls[0] as unknown as unknown[])[2]).toEqual({ x: 0, y: 0, z: 250 }); // the hook's offset, AC axes
     expect(spawn).not.toHaveBeenCalled();
     player.update(0.1);
     expect(taken.stop).toHaveBeenCalledTimes(1);
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(taken.releaseAcgl2).toHaveBeenCalled(); // (the player releases an emitter from both of its tables: the real handle is idempotent, see the handle test)
     expect(remove).not.toHaveBeenCalled();
   });
 
   it('a declining sink leaves three\'s own sky emitter (the pass, the fog switch and the registry as before)', () => {
     const { player, anchor, spawn } = mk(() => null);
-    player.play(script([{ t: 0, hook: create }]), anchor);
+    player.play(script([{ t: 0, hook: create }]), scriptAnchor(anchor));
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(player.skyEmitters.size).toBe(1);
   });

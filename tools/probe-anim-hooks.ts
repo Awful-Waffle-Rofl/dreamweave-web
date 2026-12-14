@@ -25,9 +25,10 @@ const OUT = arg('out') ?? 'verification/anim-hooks';
 
 const HOOK = `(async () => {
   const mod = await import('/src/effects/PhysicsScriptPlayer.ts');
+  const anchors = await import('/src/effects/ScriptAnchors.ts');
   const som = window.__ac.serverObjectManager;
   const rec = window.__hk = { t0: performance.now(), byObj: {}, defaultScripts: [], emitters: 0 };
-  const nameOf = (a) => { let o = a; while (o) { const s = som.objectForAnchor ? som.objectForAnchor(o) : null; if (s) return s.name + ' 0x' + (s.guid >>> 0).toString(16); o = o.parent; } return a.name || '?'; };
+  const nameOf = (a) => { const s = som.objectForRecord ? som.objectForRecord(a) : null; return s ? s.name + ' 0x' + (s.guid >>> 0).toString(16) : '?'; };
   const P = mod.PhysicsScriptPlayer.prototype;
   const origDispatch = P.dispatchHook;
   P.dispatchHook = function (hook, anchor) {
@@ -64,9 +65,10 @@ const HOOK = `(async () => {
   P.addRamp = function (anchor, kind, from, to, time, part) {
     const k = nameOf(anchor) + ' ' + kind + (part ? ' part' + part : '') + ' ' + (+from).toFixed(2) + '>' + (+to).toFixed(2);
     rec.ramps[k] = (rec.ramps[k] || 0) + 1;
-    if (kind === 'partTranslucency' && !rec._anchors.includes(anchor)) {
-      rec._anchors.push(anchor);
-      rec.anchorShape = rec.anchorShape || { name: anchor.name, type: anchor.type, children: anchor.children.map((c) => c.name + ':' + c.type).slice(0, 24) };
+    const node = anchors.scriptAnchorNode(anchor); // the anchor is a record (C1b-3b); its three node is what the probe samples
+    if (kind === 'partTranslucency' && node && !rec._anchors.includes(node)) {
+      rec._anchors.push(node);
+      rec.anchorShape = rec.anchorShape || { name: node.name, type: node.type, children: node.children.map((c) => c.name + ':' + c.type).slice(0, 24) };
     }
     return origRamp.apply(this, arguments);
   };
