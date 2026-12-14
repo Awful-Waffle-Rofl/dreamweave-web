@@ -22068,7 +22068,7 @@ async function main() {
       if (!nametagsOn || !settings || !serverObjectManager) { nametags.clear(); if (!settings) nametagAssess.clear(); return; }
       const sources: NametagSource[] = [];
       for (const o of serverObjectManager.getAllObjects().values()) {
-        if (!o.mesh || o.wielderId) continue;
+        if (!o.mesh || !o.record?.drawn || o.wielderId) continue;
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
         if (!base || !objectWorldPos(o.guid, nametagOut)) continue; // not drawn: no tag
         const p = nametagOut;
