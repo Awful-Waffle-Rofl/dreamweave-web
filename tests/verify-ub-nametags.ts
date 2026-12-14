@@ -234,12 +234,13 @@ describe('the marker-record overlay', () => {
     o.setTags([entry(1, 'A [5]'), entry(2, 'B')]);
     expect(o.textureDraws).toBe(before + 1);
     expect(rec.textureDefs.map((d) => d.version).reduce((a, b) => a + b, 0)).toBe(v0.reduce((a, b) => a + b, 0) + 1);
-    const idsBefore = new Set(rec.textureDefs.map((d) => d.id));
+    // Two objects hold four lines (tag and ticker each), so texture ids 1..4 are allocated.
     o.setTags([entry(1, 'A [5]')]);
     expect(o.count).toBe(1);
     o.setTags([entry(1, 'A [5]'), entry(3, 'C')]);
-    // The line object freed with 2 is reused: no new texture id is allocated for 3.
-    for (const d of rec.textureDefs) expect(idsBefore.has(d.id)).toBe(true);
+    // The lines freed with object 2 are reused for 3: no fifth texture id is allocated.
+    expect(Math.max(...rec.textureDefs.map((d) => d.id))).toBeLessThanOrEqual(4);
+    expect(rec.textureDefs.length).toBe(2);
   });
 
   it('skips a tag until the font is ready, then draws it', () => {

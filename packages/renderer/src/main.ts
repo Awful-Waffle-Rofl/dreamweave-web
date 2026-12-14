@@ -24540,6 +24540,8 @@ async function main() {
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
       /** `acDebug.nametagsProbe(true)` turns the Nametags on with UB's default settings (false: back to the player's setting). */
       dbg.nametagsProbe = (on: boolean) => { nametagsProbe = !!on; nametagsAt = 0; };
+      /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
+      dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
     }
   }
