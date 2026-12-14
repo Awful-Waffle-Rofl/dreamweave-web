@@ -5,7 +5,7 @@
  * (default Setup 0x02000001, motion table 0x09000001), with the same calls updateAnimations makes per animated remote object:
  *   seq     sequencePhysicsFor + takeSteps + anim.update (MotionManager.update -> AnimationPlayer.update) + takeSteps
  *   getPT   MotionManager.getPartTransforms (a Frame[] slice) inside AnimatedEntity.update
- *   apply   applyPartTransforms: position.set + quaternion.set on every part
+ *   apply   the posed frames copied out the way the record writer takes them (swizzle included)
  *   body    RemotePhysicsObject.update on a flat world (the gate skips it too; reported separately as context)
  * `anim` is the whole AnimatedEntity.update path (seq + getPT + apply); `frame` is anim + body.
  *
@@ -15,7 +15,6 @@
  */
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.ts';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.ts';
@@ -46,9 +45,7 @@ const setup = new SetupModel(new DatReader(setupData));
 const partCount = setup.parts.length;
 
 function makeNpc(phase: number): AnimatedEntity {
-  const group = new THREE.Group();
-  for (let i = 0; i < partCount; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-  const e = new AnimatedEntity(group, db);
+  const e = new AnimatedEntity(db);
   if (!e.initFromMotionTable(MOTION)) throw new Error(`motion table 0x${MOTION.toString(16)} did not start`);
   // Stagger the cycle so the NPCs are not in lock step.
   for (let i = 0; i < phase; i++) e.update(DT, { frame: identityFrame(), velocity: { x: 0, y: 0, z: 0 }, omega: { x: 0, y: 0, z: 0 } });
@@ -98,15 +95,15 @@ time('warm', (i) => seqStep(ents[i]));
 let t = 0;
 const anim = time('anim', (i) => seqStep(ents[i]));
 const getPT = time('getPT', (i) => { ents[i].motionManager.getPartTransforms(); });
-const frames = ents.map((e) => e.motionManager.getPartTransforms());
-const parts = ents.map((e) => (e as unknown as { partObjects: THREE.Object3D[] }).partObjects);
+// What the record writer does with the posed frames: PartFrameWriter copies each part's frame into the object's record (posedFrames is the pose AnimatedEntity holds).
+const sink = new Float64Array(7 * 64);
 const apply = time('apply', (i) => {
-  const tr = frames[i], po = parts[i];
-  for (let k = 0; k < tr.length && k < po.length; k++) {
-    const f = tr[k]; const o = po[k];
-    if (!o || !f) continue;
-    o.position.set(f.origin.x, f.origin.z, f.origin.y);
-    o.quaternion.set(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w);
+  const tr = ents[i].posedFrames();
+  for (let k = 0; k < tr.length && k < 64; k++) {
+    const f = tr[k];
+    const o = k * 7;
+    sink[o] = f.origin.x; sink[o + 1] = f.origin.z; sink[o + 2] = f.origin.y;
+    sink[o + 3] = -f.orientation.x; sink[o + 4] = -f.orientation.z; sink[o + 5] = -f.orientation.y; sink[o + 6] = f.orientation.w;
   }
 });
 const body = time('body', (i) => { t += DT; bodies[i].update(DT, null, flatEnv, t); });
@@ -115,7 +112,7 @@ const frame = time('frame', (i) => { seqStep(ents[i]); t += DT; bodies[i].update
 const f1 = (n: number): string => n.toFixed(2);
 console.log(`setup 0x${SETUP.toString(16)} parts=${partCount} motion 0x${MOTION.toString(16)}; ${NPCS} NPCs x ${FRAMES} frames x ${ROUNDS} rounds (median), dt=1/60`);
 console.log(`anim (whole AnimatedEntity.update path incl. sequencePhysicsFor + takeSteps): ${f1(anim)} us per NPC-frame`);
-console.log(`  of which getPartTransforms alone: ${f1(getPT)} us; applyPartTransforms alone: ${f1(apply)} us`);
+console.log(`  of which getPartTransforms alone: ${f1(getPT)} us; the record-bound copy of the posed frames alone: ${f1(apply)} us`);
 console.log(`body.update (an inactive object skips it too): ${f1(body)} us; anim+body: ${f1(frame)} us per NPC-frame`);
 console.log(`projected saving for ${NPCS} inactive NPCs (anim+body): ${f1(frame * NPCS)} us = ${(frame * NPCS / 1000).toFixed(3)} ms per frame`);
 for (const n of [21, 42, 100]) console.log(`  ${n} inactive NPCs: ${(frame * n / 1000).toFixed(3)} ms per frame`);

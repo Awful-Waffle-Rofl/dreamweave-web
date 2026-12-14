@@ -24,7 +24,6 @@ import { setObjectNoDraw } from './ObjectLights.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
-import { partOrMaterialize } from '../models/ElidedParts.js';
 import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
@@ -146,12 +145,12 @@ export { PART_SCRIPT_MATERIAL_KEY };
 /**
  * The node an emitter rides: the object, or its part `partIndex` — the
  * setup group's DIRECT `part_N` child (a wielded item's own `part_N` must
- * not shadow the owner's; see AnimatedEntity.collectPartObjects).
+ * not shadow the owner's; see PartNodePose.collectPartObjects). A dormant (elided) part has no node: the emitter rides the object. Only the node path
+ * (a held copy, a loose record) comes here; a server object's, the local player's and a static's emitter reads its record's part frames.
  */
 export function emitterParentNode(anchor: THREE.Object3D, partIndex: number): THREE.Object3D {
   if ((partIndex >>> 0) === NO_PART) return anchor;
-  // A dormant (never-drawn, elided) part becomes its node here: an emitter is something drawn that rides it.
-  return partOrMaterialize(anchor, partIndex) ?? anchor;
+  return objectPart(anchor, partIndex) ?? anchor;
 }
 
 /**
@@ -180,7 +179,7 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       node = node === from && PART_NAME_RE.test(from.name) ? to
         : partIndex !== undefined ? emitterParentNode(to, partIndex)
         : node === from ? to
-        : (/^part_\d+$/.test(node.name) ? partOrMaterialize(to, Number(node.name.slice(5))) : null) ?? to;
+        : (/^part_\d+$/.test(node.name) ? objectPart(to, Number(node.name.slice(5))) : null) ?? to;
       wasInScene = inScene();
     },
     getFrame(outPos, outQuat) {

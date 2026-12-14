@@ -35,7 +35,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
@@ -136,9 +135,7 @@ function castEvent(guid: number, forward: number, speed: number): { guid: number
 async function makeCaster(local: boolean) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-  const group = new THREE.Group();
-  const p = new THREE.Object3D(); p.name = 'part_0'; group.add(p);
-  const ent = new AnimatedEntity(group, { getFileData: () => null } as never);
+  const ent = new AnimatedEntity({ getFileData: () => null } as never);
   const mm = ent.motionManager;
   mm.setMotionTable(magicTable());
   const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;
@@ -149,7 +146,7 @@ async function makeCaster(local: boolean) {
   expect(mm.setStanceFromId(MAGIC)).toBe(true);
   const guid = local ? ME : OTHER;
   som.registerAnimatedEntity(guid, ent, local);
-  const x = () => group.getObjectByName('part_0')!.position.x;
+  const x = () => ent.posedFrames()[0].origin.x; // part 0's pose, the frame the object's record is written from
   const trace: number[] = [];
   const tick = (seconds: number) => {
     for (let t = 0; t < seconds - 1e-9; t += 1 / 60) { som.updateAnimations(1 / 60); trace.push(x()); }
@@ -244,9 +241,7 @@ describe.skipIf(!hasDat)('the real human motion table 0x09000001 — our charact
   it('plays windup raise + lower, gesture link, hold, release, Ready — each node the DAT lists', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    const ent = new AnimatedEntity(group, portalDb as never);
+    const ent = new AnimatedEntity(portalDb as never);
     expect(ent.initFromMotionTable(0x09000001)).toBe(true);
     const mm = ent.motionManager;
     expect(mm.setStanceFromId(MAGIC)).toBe(true);

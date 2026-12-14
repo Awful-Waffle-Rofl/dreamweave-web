@@ -359,7 +359,7 @@ describe.skipIf(!HAVE_DAT)('DAT: the human RunForward / TurnRight sequence moves
 
   it('RunForward at speed 1 carries the object 4 m/s through its pos-frames; TurnRight at speed 1 turns it 1.5 rad/s', async () => {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
-    const run = new AnimatedEntity(new THREE.Group(), db);
+    const run = new AnimatedEntity(db);
     expect(run.initFromMotionTable(0x09000001)).toBe(true);
     run.motionManager.setForwardMotion(key(MotionCommand.RunForward), 1);
     // Let the Ready→Run link finish, then measure one second of the cycle.
@@ -369,7 +369,7 @@ describe.skipIf(!HAVE_DAT)('DAT: the human RunForward / TurnRight sequence moves
     expect(m.frame.origin.y).toBeGreaterThan(3.5);
     expect(m.frame.origin.y).toBeLessThan(4.5);
 
-    const turn = new AnimatedEntity(new THREE.Group(), db);
+    const turn = new AnimatedEntity(db);
     turn.initFromMotionTable(0x09000001);
     turn.motionManager.setForwardMotion(key(MotionCommand.TurnRight), 1);
     turn.update(1);

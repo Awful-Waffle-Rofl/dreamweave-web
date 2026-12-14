@@ -1,11 +1,10 @@
 /**
  * Animation LOD (dreamweave/perf/animLod.ts, `?animlod=<metres>`): a creature that is not engaged and is farther from the player than the lever
- * holds its pose (no sequence step, no part matrix recompose) while its body keeps interpolating. (Looping DAT statics held theirs too until C3-z deleted the three meshes they animated.)
+ * holds its pose (no sequence step) while its body keeps interpolating. (Looping DAT statics held theirs too until C3-z deleted the three meshes they animated.)
  *
  * Layers, each pinning what the runtime receives:
  *   1. the pure rules: the switch parser, the freeze rule with its hysteresis, the engaged test;
- *   2. freezePoseNodes / thawPoseNodes on a real three tree walked the way the scene walks it (stock walk and the creature walk);
- *   3. the real ServerObjectManager.updateAnimations with a counting entity: the freeze edge, position-only movement, every exemption, the
+ *   2. the real ServerObjectManager.updateAnimations with a counting entity: the freeze edge, position-only movement, every exemption, the
  *      hysteresis, the thaw frame, the engaged hold, the off switch, the frame gauges;
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
@@ -13,9 +12,8 @@ import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
-  animLodDisplaced, animLodMoving, installAnimLodExempt, newMoveAnchor, animLodStats, animLodThawDistance, freezePoseNodes, isAttachedNode, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride, thawPoseNodes,
+  animLodDisplaced, animLodMoving, installAnimLodExempt, newMoveAnchor, animLodStats, animLodThawDistance, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride,
 } from '../packages/renderer/src/dreamweave/perf/animLod.js';
-import { ownObjectWalk, setCreatureWalkOverride, walkOwned } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
 import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -119,80 +117,6 @@ describe('animLodMoving / animLodDisplaced - the pure rules of the owner ruling'
   });
 });
 
-describe('freezePoseNodes / thawPoseNodes', () => {
-  function creatureTree() {
-    const root = new THREE.Group();
-    const parts: THREE.Group[] = [];
-    for (let i = 0; i < 3; i++) {
-      const p = new THREE.Group(); p.name = `part_${i}`;
-      p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
-      root.add(p); parts.push(p);
-    }
-    return { root, parts };
-  }
-
-  it('composes every descendant once, stops recomposing it, and leaves the root alone', () => {
-    const { root, parts } = creatureTree();
-    parts[1].position.set(0, 2, 0); // posed, matrix not yet composed
-    const nodes = freezePoseNodes(root);
-    expect(nodes.length).toBe(6); // 3 parts + 3 meshes
-    expect(root.matrixAutoUpdate).toBe(true);
-    for (const n of nodes) expect(n.matrixAutoUpdate).toBe(false);
-    expect(parts[1].matrix.elements[13]).toBe(2); // the matrix agrees with the pose it froze
-    // a later write to a frozen node's local transform is NOT picked up
-    parts[1].position.set(0, 9, 0);
-    root.updateMatrixWorld(true);
-    expect(parts[1].matrixWorld.elements[13]).toBe(2);
-  });
-
-  it('a moving root still carries the frozen parts: the world matrices follow, nothing is recomposed', () => {
-    const { root, parts } = creatureTree();
-    parts[0].position.set(0, 1, 0);
-    root.updateMatrixWorld(true);
-    freezePoseNodes(root);
-    const spies = parts.map((p) => vi.spyOn(p, 'updateMatrix'));
-    root.position.set(10, 0, 5);
-    root.updateMatrixWorld();
-    expect(parts[0].matrixWorld.elements[12]).toBe(10);
-    expect(parts[0].matrixWorld.elements[13]).toBe(1);
-    expect(parts[0].matrixWorld.elements[14]).toBe(5);
-    for (const s of spies) expect(s).not.toHaveBeenCalled();
-  });
-
-  it('the creature walk (ownObjectWalk) honours it the same way', () => {
-    const { root, parts } = creatureTree();
-    ownObjectWalk(root);
-    parts[0].position.set(0, 1, 0);
-    root.updateMatrixWorld(true);
-    freezePoseNodes(root);
-    const spy = vi.spyOn(parts[0], 'updateMatrix');
-    root.position.set(-4, 0, 0);
-    walkOwned(root, false);
-    expect(parts[0].matrixWorld.elements[12]).toBe(-4);
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it('a node added while frozen is composed like any other', () => {
-    const { root } = creatureTree();
-    freezePoseNodes(root);
-    const held = new THREE.Group();
-    held.position.set(3, 0, 0);
-    root.children[0].add(held);
-    root.updateMatrixWorld();
-    expect(held.matrixWorld.elements[12]).toBe(3);
-  });
-
-  it('thaw hands the nodes back: the next walk recomposes the re-posed locals', () => {
-    const { root, parts } = creatureTree();
-    const nodes = freezePoseNodes(root);
-    parts[2].position.set(0, 0, 7);
-    thawPoseNodes(nodes);
-    for (const n of nodes) expect(n.matrixAutoUpdate).toBe(true);
-    root.updateMatrixWorld();
-    expect(parts[2].matrixWorld.elements[14]).toBe(7);
-  });
-});
-
 // ---- ServerObjectManager.updateAnimations ----------------------------------------------------------------------------------------
 
 interface FakeMm {
@@ -268,6 +192,18 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(far.obj.animLod?.frozen).toBe(true);
   });
 
+  it('a frozen creature holds its part nodes (matrixAutoUpdate off, three skips recomposing them) and a thaw gives them back', () => {
+    const r = rig(); r.st.d = 90; r.run(2);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    const parts = r.obj.mesh!.children.filter((c) => c.name.startsWith('part_'));
+    expect(parts.length).toBe(2);
+    expect(parts.every((p) => !p.matrixAutoUpdate), 'held while frozen').toBe(true);
+    expect(r.obj.mesh!.matrixAutoUpdate, 'the root keeps its walk').toBe(true);
+    r.st.d = 10; r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
+  });
+
   it('frozen keeps its position: the body still updates every frame (a standing one with no offset), and the mesh follows it', () => {
     const r = rig(); r.st.d = 120; r.run(1); r.bodyUpdate.mockClear();
     r.run(30);
@@ -282,25 +218,12 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(r.obj.mesh!.position.x).not.toBe(before.x);
   });
 
-  it('the part matrices stop recomposing while frozen, and the root still moves them', () => {
-    const r = rig(); r.st.d = 120; r.run(2);
-    const part = r.obj.mesh!.children[0];
-    expect(part.matrixAutoUpdate).toBe(false);
-    expect(r.obj.mesh!.matrixAutoUpdate).toBe(true);
-    const spy = vi.spyOn(part, 'updateMatrix');
-    r.obj.mesh!.position.x += 5;
-    r.obj.mesh!.updateMatrixWorld();
-    expect(spy).not.toHaveBeenCalled();
-    expect(part.matrixWorld.elements[12]).toBeCloseTo(r.obj.mesh!.position.x, 5);
-  });
-
   it('exempt: the local player (registered as such) and the player guid never freeze', () => {
     for (const how of ['local', 'player'] as const) {
       const r = rig(); r.st.d = 500;
       if (how === 'local') r.som.registerAnimatedEntity(GUID, r.ent as never, true); else r.som.setPlayerGuid(GUID);
       r.run(10);
       expect(r.obj.animLod?.frozen ?? false, how).toBe(false);
-      expect(r.obj.mesh!.children[0].matrixAutoUpdate, how).toBe(true);
     }
   });
 
@@ -387,18 +310,13 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(r.calls.length).toBe(10);
   });
 
-  it('unfreeze catch-up: the thaw frame takes one ordinary step with the frame dt, and the part matrices are composed again that frame', () => {
+  it('unfreeze catch-up: the thaw frame takes one ordinary step with the frame dt', () => {
     const r = rig(); r.st.d = 150; r.run(30);
-    const part = r.obj.mesh!.children[0];
-    expect(part.matrixAutoUpdate).toBe(false);
+    expect(r.obj.animLod?.frozen).toBe(true);
     r.st.d = 10; r.calls.length = 0;
     r.run(1);
     expect(r.calls).toEqual([{ dt: DT }]); // one step, not a burst
-    expect(part.matrixAutoUpdate).toBe(true);
-    // the entity's pose write on the thaw frame reaches the world matrix at the next walk
-    part.position.set(0, 4, 0);
-    r.obj.mesh!.updateMatrixWorld();
-    expect(part.matrixWorld.elements[13]).toBeCloseTo(r.obj.mesh!.position.y + 4, 5);
+    expect(r.obj.animLod?.frozen).toBe(false);
   });
 
   it('the off switch: lever 0 never freezes, and a frozen creature thaws on its next update', () => {
@@ -410,7 +328,6 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     setAnimLodOverride(0); r.calls.length = 0;
     r.run(1);
     expect(r.obj.animLod?.frozen).toBe(false);
-    expect(r.obj.mesh!.children[0].matrixAutoUpdate).toBe(true);
     expect(r.calls.length).toBe(1);
   });
 
@@ -420,28 +337,25 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(r.obj.animLod).toBeUndefined();
   });
 
-  it('a rebuilt appearance is a new mesh: it is held on its own (never inherits the old mesh\'s state) and the old nodes are not touched again', () => {
+  it('a rebuilt appearance (a new mesh) changes nothing: the freeze belongs to the object, not to its nodes', () => {
     const r = rig(); r.st.d = 300; r.run(5);
-    const old = r.obj.mesh!;
     expect(r.obj.animLod!.frozen).toBe(true);
     r.obj.mesh = creatureMesh();
-    r.run(2); // still far: the new mesh is frozen afresh
+    r.run(2); // still far: still frozen, no step
     expect(r.obj.animLod!.frozen).toBe(true);
-    expect(r.obj.mesh.children[0].matrixAutoUpdate).toBe(false);
-    r.st.d = 5; // in range: thawed, and only the new mesh's nodes are handed back
-    old.children[0].matrixAutoUpdate = false; // a sentinel on the old mesh
+    expect(r.calls.length).toBe(0);
+    r.st.d = 5; // in range: thawed
     r.run(1);
     expect(r.obj.animLod!.frozen).toBe(false);
-    expect(r.obj.mesh.children[0].matrixAutoUpdate).toBe(true);
-    expect(old.children[0].matrixAutoUpdate).toBe(false);
+    expect(r.calls.length).toBe(1);
   });
 
-  it('beyond the 96 m activity gate it stays inert as before, and its matrices freeze too', () => {
+  it('beyond the 96 m activity gate it stays inert as before, and it is frozen too', () => {
     const r = rig({ gate: true }); r.st.d = 150; r.run(10);
     expect(r.calls.length).toBe(0);
     expect(r.bodyUpdate).toHaveBeenCalledTimes(0);
     expect(r.som.inactiveLastFrame).toBe(1);
-    expect(r.obj.mesh!.children[0].matrixAutoUpdate).toBe(false);
+    expect(r.obj.animLod?.frozen).toBe(true);
   });
 
   it('between the lever and 96 m (gate on) the creature is frozen but its body still updates', () => {
@@ -479,121 +393,9 @@ describe('animLodDistance - the live lever', () => {
 
 /**
  * The matrix work a held (frozen) subtree costs the per-frame walk. Counted on Matrix4's own methods, so the test sees the work the walk
- * does, not a stand-in. Shape: the ml-fight Setup 0x02000A95 creature (tools/bench-creature-walk.ts --census: 49 nodes, 24 groups and 25
+ * does, not a stand-in. Shape: the ml-fight Setup 0x02000A95 creature (a census of its built tree: 49 nodes, 24 groups and 25
  * identity mesh leaves).
  */
-describe('held subtrees: the walk does not redo their matrices', () => {
-  function creature(offsetLeaf = false): THREE.Group {
-    const root = new THREE.Group();
-    for (let p = 0; p < 23; p++) {
-      const g = new THREE.Group();
-      g.position.set(p * 0.1, 0.2, p * 0.05);
-      g.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), p * 0.1);
-      root.add(g);
-      for (let k = 0; k < (p === 0 ? 2 : p < 21 ? 1 : 2); k++) g.add(new THREE.Mesh());
-      if (offsetLeaf && p === 5) g.children[0].position.set(0.5, 0.25, 0); // a leaf with a real local transform: it is multiplied, not copied
-    }
-    return root;
-  }
-  const work = { compose: 0, mul: 0, copy: 0 };
-  beforeEach(() => {
-    const oc = THREE.Matrix4.prototype.compose, om = THREE.Matrix4.prototype.multiplyMatrices, ocp = THREE.Matrix4.prototype.copy;
-    vi.spyOn(THREE.Matrix4.prototype, 'compose').mockImplementation(function (this: THREE.Matrix4, ...a: Parameters<typeof oc>) { work.compose++; return oc.apply(this, a); });
-    vi.spyOn(THREE.Matrix4.prototype, 'multiplyMatrices').mockImplementation(function (this: THREE.Matrix4, ...a: Parameters<typeof om>) { work.mul++; return om.apply(this, a); });
-    vi.spyOn(THREE.Matrix4.prototype, 'copy').mockImplementation(function (this: THREE.Matrix4, ...a: Parameters<typeof ocp>) { work.copy++; return ocp.apply(this, a); });
-    setCreatureWalkOverride(true);
-  });
-  afterEach(() => { vi.restoreAllMocks(); setCreatureWalkOverride(null); });
-  const measure = (fn: () => void): { compose: number; mul: number; copy: number } => {
-    work.compose = work.mul = work.copy = 0;
-    fn();
-    return { ...work };
-  };
-  const owned = (): THREE.Group => { const r = creature(); ownObjectWalk(r); r.updateMatrixWorld(true); return r; };
-  const worlds = (r: THREE.Object3D): number[][] => { const out: number[][] = []; r.traverse((n) => out.push([...n.matrixWorld.elements])); return out; };
-
-  it('a frozen creature whose root stands still costs the walk nothing', () => {
-    const r = owned();
-    freezePoseNodes(r);
-    r.updateMatrixWorld(false); // the first walk after the freeze computes the root and captures it
-    expect(measure(() => { for (let i = 0; i < 10; i++) r.updateMatrixWorld(false); })).toEqual({ compose: 0, mul: 0, copy: 0 });
-  });
-
-  it('an unfrozen one pays every frame (the baseline the held one is measured against)', () => {
-    const r = owned();
-    const w = measure(() => r.updateMatrixWorld(false));
-    expect(w.compose).toBe(24);
-    expect(w.mul).toBe(23);
-  });
-
-  it('a frozen creature whose root moves: one compose (the root), the part multiplies, no part recompose', () => {
-    const r = owned();
-    freezePoseNodes(r);
-    r.updateMatrixWorld(false);
-    const w = measure(() => { r.position.x += 1; r.updateMatrixWorld(false); });
-    expect(w.compose).toBe(1);
-    expect(w.mul).toBe(23); // one per part group; the 25 identity leaves copy their parent's world matrix
-    expect(w.copy).toBeGreaterThanOrEqual(25);
-  });
-
-  it('the world matrices are the ones the stock walk gives: root moving, then still, then turning', () => {
-    const held = creature(true), stock = creature(true);
-    ownObjectWalk(held); held.updateMatrixWorld(true);
-    freezePoseNodes(held);
-    for (let f = 0; f < 6; f++) {
-      for (const r of [held, stock]) { if (f < 3) r.position.x += 0.7; if (f >= 4) r.rotation.y += 0.3; }
-      held.updateMatrixWorld(false); stock.updateMatrixWorld(false);
-      const a = worlds(held), b = worlds(stock);
-      expect(a.length).toBe(b.length);
-      for (let i = 0; i < a.length; i++) for (let k = 0; k < 16; k++) expect(a[i][k]).toBeCloseTo(b[i][k], 9);
-    }
-  });
-
-  it('a node added under a frozen, standing creature is placed on the next walk', () => {
-    const r = owned();
-    freezePoseNodes(r);
-    r.updateMatrixWorld(false);
-    const held = new THREE.Group(); held.position.set(3, 0, 0);
-    r.children[2].add(held);
-    r.updateMatrixWorld(false);
-    expect(held.matrixWorld.elements[12]).toBeCloseTo(new THREE.Vector3(3, 0, 0).applyMatrix4(r.children[2].matrixWorld).x, 9);
-  });
-
-  it('the page walks a creature under a scene that hands it force every frame: a standing frozen one still costs nothing', () => {
-    const scene = new THREE.Scene(); // its own compose sets matrixWorldNeedsUpdate, so three hands every child force, every frame
-    const r = owned(); scene.add(r);
-    freezePoseNodes(r);
-    scene.updateMatrixWorld(); scene.updateMatrixWorld();
-    const w = measure(() => { for (let i = 0; i < 10; i++) scene.updateMatrixWorld(); });
-    expect(w.compose).toBe(10); // the scene's own, one a frame
-    expect(w.mul).toBe(0);
-    const unfrozen = owned(); const scene2 = new THREE.Scene(); scene2.add(unfrozen); scene2.updateMatrixWorld();
-    expect(measure(() => scene2.updateMatrixWorld()).mul).toBeGreaterThan(20); // the same walk over an unfrozen one re-multiplies every part
-  });
-
-  it('a held creature follows its parent when the parent moves (the force is not trusted blindly: the parent world is compared)', () => {
-    const scene = new THREE.Scene();
-    const parent = new THREE.Group(); scene.add(parent);
-    const r = owned(); parent.add(r);
-    freezePoseNodes(r);
-    scene.updateMatrixWorld(); scene.updateMatrixWorld();
-    parent.position.set(40, 0, 0);
-    scene.updateMatrixWorld();
-    expect(r.children[4].children[0].matrixWorld.elements[12]).toBeCloseTo(40 + r.children[4].position.x, 9);
-  });
-
-  it('thawed, it composes again and the stand-still shortcut is gone', () => {
-    const r = owned();
-    const nodes = freezePoseNodes(r);
-    r.updateMatrixWorld(false);
-    thawPoseNodes(nodes, r);
-    r.children[1].position.y = 5;
-    const w = measure(() => r.updateMatrixWorld(false));
-    expect(w.compose).toBe(24);
-    expect(r.children[1].matrixWorld.elements[13]).toBeCloseTo(5, 9);
-  });
-});
-
 // ---- review F1 / F2: the engaged signals read from a REAL MotionManager --------------------------------------------------------
 
 const NC = 0x8000003d;
@@ -648,9 +450,7 @@ function realRig(opts: { walkResident?: boolean; gate?: boolean } = {}) {
   setAnimLodOverride(80);
   const som = newManager();
   createAt(som, GUID, 0x10);
-  const group = new THREE.Group();
-  for (let i = 0; i < 2; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-  const ent = new AnimatedEntity(group, { getFileData: () => null } as never);
+  const ent = new AnimatedEntity({ getFileData: () => null } as never);
   const mm = ent.motionManager;
   mm.setMotionTable(creatureTable());
   const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;
@@ -737,78 +537,6 @@ describe('the distance freeze against a real MotionManager (review F1, F2)', () 
 
 // ---- review F3: what hangs under the skeleton is not frozen -----------------------------------------------------------------------
 
-describe('freezePoseNodes leaves wielded items and attached emitters on three\'s walk (review F3)', () => {
-  function tree() {
-    const root = new THREE.Group();
-    const parts: THREE.Group[] = [];
-    for (let i = 0; i < 3; i++) {
-      const p = new THREE.Group(); p.name = `part_${i}`;
-      p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
-      root.add(p); parts.push(p);
-    }
-    const item = new THREE.Group(); item.name = 'wielded_1'; item.userData.wieldedGuid = 0x77;
-    const itemMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()); itemMesh.position.set(0, 0.5, 0);
-    item.add(itemMesh);
-    parts[1].add(item);
-    const emitter = new THREE.Group(); emitter.name = 'particles_0000abcd';
-    emitter.add(new THREE.Points());
-    root.add(emitter);
-    return { root, parts, item, itemMesh, emitter };
-  }
-
-  it('isAttachedNode: a wielded copy (by name or by guid), an emitter, a light, a sprite; not a part or its surface mesh', () => {
-    const t = tree();
-    expect(isAttachedNode(t.item)).toBe(true);
-    const byGuid = new THREE.Group(); byGuid.userData.wieldedGuid = 5;
-    expect(isAttachedNode(byGuid)).toBe(true);
-    const byName = new THREE.Group(); byName.name = 'wielded_3';
-    expect(isAttachedNode(byName)).toBe(true);
-    expect(isAttachedNode(t.emitter)).toBe(true);
-    expect(isAttachedNode(new THREE.PointLight())).toBe(true);
-    expect(isAttachedNode(new THREE.Sprite())).toBe(true);
-    expect(isAttachedNode(t.parts[0])).toBe(false);
-    expect(isAttachedNode(t.parts[0].children[0])).toBe(false);
-  });
-
-  it('the skeleton is held, the attachments (and what hangs under them) are not', () => {
-    const t = tree();
-    const nodes = freezePoseNodes(t.root);
-    expect(nodes.length).toBe(6); // 3 parts + 3 surface meshes
-    for (const n of [t.item, t.itemMesh, t.emitter, t.emitter.children[0]]) {
-      expect(n.matrixAutoUpdate).toBe(true);
-      expect(nodes).not.toContain(n);
-    }
-  });
-
-  it('a held creature\'s wielded item and emitter keep following their own writes, on the stock walk and on the creature walk', () => {
-    for (const owned of [false, true]) {
-      setCreatureWalkOverride(owned ? true : null);
-      const t = tree();
-      if (owned) ownObjectWalk(t.root);
-      t.parts[1].position.set(0, 2, 0);
-      t.root.updateMatrixWorld(true);
-      freezePoseNodes(t.root);
-      t.item.position.set(3, 0, 0);       // rescaleHeldCopiesForHolder writes the held copy's local transform
-      t.emitter.position.set(0, 0, 8);    // an emitter that follows a part writes its own
-      t.root.updateMatrixWorld();         // the root stands still: the held-root shortcut applies on the creature walk
-      expect(t.item.matrixWorld.elements[12], `owned=${owned}`).toBe(3);
-      expect(t.item.matrixWorld.elements[13], `owned=${owned}`).toBe(2); // on top of its (held) holder part
-      expect(t.itemMesh.matrixWorld.elements[13], `owned=${owned}`).toBe(2.5);
-      expect(t.emitter.matrixWorld.elements[14], `owned=${owned}`).toBe(8);
-      setCreatureWalkOverride(null);
-    }
-  });
-
-  it('a held static root keeps a wielded-style or emitter child live too (world held, child not)', () => {
-    const t = tree();
-    t.root.updateMatrixWorld(true);
-    freezePoseNodes(t.root, { self: true, world: true });
-    t.emitter.position.set(0, 0, 4);
-    t.root.updateMatrixWorld(true);
-    expect(t.emitter.matrixWorld.elements[14]).toBe(4);
-  });
-});
-
 // ---- review: the main.ts wiring ----------------------------------------------------------------------------------------------------
 
 describe('the selected / targeted exemption: what main.ts hands the object manager', () => {
@@ -865,15 +593,12 @@ describe('a held creature that stops being driven by the main loop is thawed (re
   beforeEach(() => { setAnimLodOverride(null); });
   afterEach(() => { setAnimLodOverride(null); });
 
-  it('picked up (wielderId set) while held: thawed, its nodes composing again', () => {
+  it('picked up (wielderId set) while held: thawed', () => {
     const r = rig(); r.st.d = 150; r.run(5);
     expect(r.obj.animLod?.frozen).toBe(true);
-    const part = r.obj.mesh!.getObjectByName('part_0')!;
-    expect(part.matrixAutoUpdate).toBe(false);
     (r.obj as { wielderId: number }).wielderId = 0x60000001;
     r.run(1);
     expect(r.obj.animLod?.frozen).toBe(false);
-    expect(part.matrixAutoUpdate).toBe(true);
   });
 });
 

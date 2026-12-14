@@ -13,8 +13,8 @@
  *              first (`@ci`, then the retail auto-wield), `--spawn-wielder N` creates a creature that wields something (`@create`); after the stages the item is unwielded
  *              (its copy and record go, no mismatch) and wielded again. Printed: copies on the player and on others; the PARTS verdict requires a copy when a wield was asked for.
  *   HELDEMIT   (C1b-3d-2) with a wield or a spawned wielder: a root emitter and a part-0 emitter are started on every held copy (the copy's record is the script anchor). Each emitter's frame
- *              source is the record's (`parentKind` record), the root emitter sits at the copy record's pose (< 0.1 mm), the part emitter at the copy's `part_0` three node (the old read, < 1 mm), and
- *              the copy record's pose equals the copy node's three world position (< 1 mm) and is within 0.6 m of the holder's hand part node. Printed per copy.
+ *              source is the record's (`parentKind` record), the root emitter sits at the copy record's pose (< 0.1 mm), the part emitter at the copy record's part 0 frame (< 1 mm), and
+ *              the copy record's pose is within 0.6 m of the holder RECORD's hand part frame (the holder's part nodes are not posed any more). Printed per copy.
  *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
  *              gives the boom are sampled and printed, not asserted: the scenario need not stand beside a wall)
  *
@@ -33,7 +33,9 @@ import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS, READ_JS } from './lib/acgl2-live-re
 const RECORDS_JS = (max: number): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager, feed = ac && ac.acgl2 && typeof ac.acgl2.objectFeed === 'function' ? ac.acgl2.objectFeed() : null;
   if (!som || !som.records) return null;
-  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ });
+  // parts: a checksum of the record's part slots (C1b-3c: the animation writes them, acgl2 draws from them), so two reads tell whether the creature's pose moved.
+  const sig = (r) => { let t = 0; for (let i = 0, n = r.partCount * 3; i < n; i++) t += r.partPos[i] * (1 + (i % 7)); for (let i = 0, n = r.partCount * 4; i < n; i++) t += r.partQuat[i] * (2 + (i % 5)); return Math.round(t * 1e6) / 1e6; };
+  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ, parts: sig(r) });
   const others = [];
   for (const [guid, o] of som.getAllObjects()) {
     if (others.length >= ${max}) break;
@@ -117,7 +119,16 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop'): string => `(() => {
       }
       if ('${mode}' === 'stop') { player.stopForAnchor(r); continue; }
       const systems = [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
-      const copyW = node.getWorldPosition(V()), hand = node.parent.getWorldPosition(V());
+      // C1b-3c: the holder's part nodes are not posed, so the hand is the holder's posed part frame (som.partFramesOf, what the host composes the copy from) under the holder RECORD's root pose.
+      const hp = { x: 0, y: 0, z: 0 }, pn = /^part_(\\d+)$/.exec(node.parent.name);
+      const hf = pn ? som.partFramesOf(rec === som.records.self ? som.localPlayerGuid : rec.guid) : null, hfi = hf && pn ? hf[Number(pn[1])] : null;
+      if (hfi) {
+        const sc = rec.objScale, x = hfi.origin.x * sc, y = hfi.origin.z * sc, z = hfi.origin.y * sc, qx = rec.quat[0], qy = rec.quat[1], qz = rec.quat[2], qw = rec.quat[3];
+        const ix = qw * x + qy * z - qz * y, iy = qw * y + qz * x - qx * z, iz = qw * z + qx * y - qy * x, iw = -qx * x - qy * y - qz * z;
+        hp.x = ix * qw + iw * -qx + iy * -qz - iz * -qy + rec.pos[0]; hp.y = iy * qw + iw * -qy + iz * -qx - ix * -qz + rec.pos[1]; hp.z = iz * qw + iw * -qz + ix * -qy - iy * -qx + rec.pos[2];
+      }
+      const hand = [hp.x, hp.y, hp.z];
+      const c0 = { x: 0, y: 0, z: 0 }; r.partWorldFrameInto(0, c0, { x: 0, y: 0, z: 0, w: 1 });
       const d = (a, b) => Math.hypot(a.x - b[0], a.y - b[1], a.z - b[2]);
       const frames = systems.map((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; const ok = s.frameSource.getFrame(p, q); return { kind: s.parentKind, ok, p }; });
       out.push({
@@ -125,9 +136,8 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop'): string => `(() => {
         kinds: frames.map((f) => f.kind), alive: frames.every((f) => f.ok),
         // the first emitter started is the root emitter (copy root = the record's pos), the second the part-0 emitter (the copy's part_0 node, the old read)
         emitterToRecord: frames.length > 0 ? d(frames[0].p, [r.pos[0], r.pos[1], r.pos[2]]) : -1,
-        partEmitterToPartNode: frames.length > 1 && node.getObjectByName('part_0') ? d(frames[1].p, (() => { const w = node.getObjectByName('part_0').getWorldPosition(V()); return [w.x, w.y, w.z]; })()) : -1,
-        recordToCopyNode: d(copyW, [r.pos[0], r.pos[1], r.pos[2]]),
-        recordToHandPart: d(hand, [r.pos[0], r.pos[1], r.pos[2]]),
+        partEmitterToPartNode: frames.length > 1 ? d(frames[1].p, [c0.x, c0.y, c0.z]) : -1,
+        recordToHandPart: d({ x: hand[0], y: hand[1], z: hand[2] }, [r.pos[0], r.pos[1], r.pos[2]]),
       });
     }
   };
@@ -148,7 +158,7 @@ const WHEEL_JS = (notches: number): string => `(() => { window.__ac.cameraContro
 /** Page task: the First Person Camera action (CameraManager::OnAction 0x3a); zooming out (WHEEL_JS) leaves the head again. */
 const ENTER_HEAD_JS = `(() => { window.__ac.cameraController.enterHead(); })()`;
 
-interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number }
+interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number; parts: number }
 interface Reading { self: Rec; selfModelVisible: boolean | null; others: Array<Rec & { guid: number; fed: boolean | null }> }
 
 const dist = (a: number[], b: number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
@@ -215,15 +225,15 @@ export async function main(argv: string[]): Promise<number> {
       const p0 = await partsRead();
 
       // HELDEMIT (C1b-3d-2): emitters on the held copies ride the pose composed from records.
-      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartNode: number; recordToCopyNode: number; recordToHandPart: number }
+      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartNode: number; recordToHandPart: number }
       await page.evaluate(HELDEMIT_JS('start'));
       await page.waitForTimeout(1500);
       await shot('held-emitters');
       const emit = (await page.evaluate(HELDEMIT_JS('read')) as HeldEmit[] | null) ?? [];
       await page.evaluate(HELDEMIT_JS('stop'));
       verdicts.HELDEMIT = {
-        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartNode >= 0 && e.partEmitterToPartNode < 1e-3 && e.recordToCopyNode < 1e-3 && e.recordToHandPart < 0.6)),
-        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToPartNodeThree=${e.partEmitterToPartNode.toExponential(1)}m recordToCopyNodeThree=${e.recordToCopyNode.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
+        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartNode >= 0 && e.partEmitterToPartNode < 1e-3 && e.recordToHandPart < 0.6)),
+        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToCopyRecordPart0=${e.partEmitterToPartNode.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
       };
 
       // CREATURES: two reads 4 s apart, with a frame captured at each.
@@ -233,18 +243,19 @@ export async function main(argv: string[]): Promise<number> {
       const b = await read();
       await shot('creatures-1');
       const byGuid = new Map(b.others.map((o) => [o.guid, o]));
-      let moved = 0, spun = 0, both = 0, movedUnfed = 0;
+      let moved = 0, spun = 0, both = 0, movedUnfed = 0, posed = 0;
       for (const o of a.others) {
         const n = byGuid.get(o.guid);
         if (!n) continue;
         const mv = dist(o.pos, n.pos) > 0.05, tn = turned(o.quat, n.quat) > 0.02;
         if (mv) moved++;
+        if (o.parts !== n.parts) posed++; // the animation wrote new part frames into the record between the two reads
         if (tn) spun++;
         if ((mv || tn) && !(o.fed && n.fed)) movedUnfed++;
         if (o.fed && n.fed) both++;
       }
       // Whether any creature walks or turns in these 4 s depends on the scenario; the assertion is that creatures are fed and none that moved is left out of acgl2.
-      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} movedButNotFed=${movedUnfed}` };
+      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} partsAnimated=${posed} movedButNotFed=${movedUnfed}` };
 
       // WALK and TURN: the local player's own record.
       const w0 = await read();

@@ -7,6 +7,7 @@ import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 import { LruMap } from '../utils/LruMap.js';
 import { inheritPartState } from './PartMaterialState.js';
+import { linkedRecord, publishRootFrames } from './PartRecordLink.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
   DegradeMode, INVALID_DID, LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ,
@@ -213,6 +214,8 @@ interface PartEntry {
    *  the base meshes are never drawn. */
   level0IsBase: boolean;
   level: number;
+  /** The part's slot in its object's record (`part_<n>`), -2 = not read yet, -1 = not a numbered part. */
+  slot: number;
 }
 
 /** Which position the viewer distance / heading was measured from. */
@@ -296,6 +299,55 @@ export function levelRange(
 
 const _cc = new THREE.Vector3();
 const _wp = new THREE.Vector3();
+const _pp = new THREE.Vector3();
+const _pq = new THREE.Quaternion();
+const _pl = new THREE.Matrix4();
+const _pw = new THREE.Matrix4();
+
+/** One count per `updateParts` call, and the pass each root's record was last written in (negative: it has no writer): a record is written once per call. */
+let passId = 0;
+const published = new WeakMap<object, number>();
+
+/** `part_<n>`'s n, or -1. */
+function partSlotOf(name: string): number {
+  if (!name.startsWith('part_')) return -1;
+  let n = 0;
+  for (let i = 5; i < name.length; i++) {
+    const c = name.charCodeAt(i) - 48;
+    if (c < 0 || c > 9) return -1;
+    n = n * 10 + c;
+  }
+  return name.length > 5 ? n : -1;
+}
+
+/**
+ * The part's world matrix. A server object's or the player's `part_N` nodes are no longer posed (C1b-3c: the animation writes the object's RECORD, acgl2 draws from it), so
+ * the pose a degrade distance or a billboard is measured from is the record's: the part's own frame (the record's local position and orientation, the node's own scale) under the
+ * object's world matrix, which is exactly what three composed for the posed node. A part with no written slot (a static, a held copy, a part nobody animates) keeps its node's matrix.
+ * The result is a shared scratch: use it before the next call.
+ */
+function partWorld(entry: PartEntry): THREE.Matrix4 {
+  const part = entry.part, parent = part.parent;
+  if (parent !== null) {
+    const rec = linkedRecord(parent);
+    if (rec !== undefined && rec.heldGuid === 0) {
+      // A server object's record is written from this step's pose once per updateParts call (not once per part); a root with no writer is read from its nodes.
+      let st = published.get(parent);
+      if (st !== passId && st !== -passId) { st = publishRootFrames(parent) ? passId : -passId; published.set(parent, st); }
+      if (st! < 0) return part.matrixWorld; // no writer: this root's nodes are its pose (a static anchor)
+      let i = entry.slot;
+      if (i === -2) i = entry.slot = partSlotOf(part.name);
+      if (i >= 0 && i < rec.partFrameSet.length && rec.partFrameSet[i] !== 0) {
+        const p = i * 3, q = i * 4, pp = rec.partPos, pq = rec.partQuat;
+        _pp.set(pp[p], pp[p + 1], pp[p + 2]);
+        _pq.set(pq[q], pq[q + 1], pq[q + 2], pq[q + 3]);
+        _pl.compose(_pp, _pq, part.scale);
+        return _pw.multiplyMatrices(parent.matrixWorld, _pl);
+      }
+    }
+  }
+  return part.matrixWorld;
+}
 const _wq = new THREE.Quaternion();
 const _ws = new THREE.Vector3();
 const _bq = new THREE.Quaternion();
@@ -572,6 +624,7 @@ export class DegradeLod {
       part, object, chain, build,
       holders: [],
       base: [...part.children],
+      slot: -2,
       level0IsBase: chain.levelIds[0] === gfxObjId,
       level: 0,
     };
@@ -624,6 +677,7 @@ export class DegradeLod {
    * Without `worldScene` every scene counts (the old behaviour).
    */
   updateParts(viewerPos: THREE.Vector3, worldScene?: THREE.Object3D | null): void {
+    passId++;
     // REND.per-frame-allocations — the ancestor walk below is memoized per
     // PARENT for this call only: a setup's parts share one parent, so the
     // chain is walked once per object instead of once per part. Rebuilt
@@ -703,7 +757,7 @@ export class DegradeLod {
     let scaleZ = 1;
     let reach = 0;
     if (!excluded) {
-      const sy = partScaleZ(part.matrixWorld);
+      const sy = partScaleZ(partWorld(entry));
       scaleZ = sy > 1e-6 ? sy : 1;
       // CPhysicsObj::UpdateViewerDistance @ 00510b30 hands every part of an object the same object-level
       // distance, so it is worked out once per object, not once per part.
@@ -719,7 +773,7 @@ export class DegradeLod {
         from = 'object';
         dist = rec.objectDistance(viewerPos) / scaleZ;
       } else {
-        _d.copy(entry.chain.sortCenter).applyMatrix4(part.matrixWorld);
+        _d.copy(entry.chain.sortCenter).applyMatrix4(partWorld(entry));
         dist = _d.distanceTo(viewerPos) / scaleZ;
         if (acc) reach = _d.distanceTo(rec.position);
       }
@@ -828,7 +882,7 @@ export class DegradeLod {
     let reach = 0;
     for (let i = 0; i < g.entries.length; i++) {
       const entry = g.entries[i];
-      const r = _d.copy(entry.chain.sortCenter).applyMatrix4(entry.part.matrixWorld).distanceTo(_op);
+      const r = _d.copy(entry.chain.sortCenter).applyMatrix4(partWorld(entry)).distanceTo(_op);
       if (r > reach) reach = r;
     }
     return reach;
@@ -1049,10 +1103,10 @@ export class DegradeLod {
     const holder = this.holderFor(entry, entry.level);
     if (!holder) return;
     const mode = entry.chain.degrades[entry.level].degradeMode;
-    entry.part.matrixWorld.decompose(_wp, _wq, _ws);
+    partWorld(entry).decompose(_wp, _wq, _ws);
     if (from === 'cell') { this.objectPosition(entry, _op); landCellViewerDistanceInto(_op, viewerPos, _d); }
     else if (from === 'object') this.objectPosition(entry, _d);
-    else _d.copy(entry.chain.sortCenter).applyMatrix4(entry.part.matrixWorld);
+    else _d.copy(entry.chain.sortCenter).applyMatrix4(partWorld(entry));
     billboardRotation(mode, _wq, _d, viewerPos, _bq);
     // holder local = inverse(part world rotation) × billboard world rotation
     _inv.copy(_wq).invert();
