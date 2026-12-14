@@ -209,7 +209,7 @@ interface ObjectBlock {
   /** Cell indices built on PVS demand (not stab cells) — retired by retireSurfaceCells. */
   demandCells: Set<number>;
   numCells: number;
-  /** Statics + buildings this block placed (the per-block share of totalModelsPlaced; debug census only). */
+  /** Statics + buildings this block placed, mesh built or not (C3-sc: most statics have none), the per-block share of totalModelsPlaced; debug census and the start log only, no gate reads it. */
   modelsPlaced: number;
   /** DreamWeave collision-first (loadCollisionNow): stab cells whose render mesh waits for the visual job. */
   deferredCells?: number[];
@@ -1092,16 +1092,18 @@ export class LandblockObjectStreamer {
         try { obj = d.setupModels.createSetupMesh(stab.id); } catch (err) {
           d.warn.warn(`static 0x${(stab.id >>> 0).toString(16)} in block 0x${blockKey.toString(16)} failed to build`, err);
         }
-        if (!obj) continue;
-        // CORE.17.h.g.c.c.c - a landblock stab lives in a land cell.
-        obj.userData[DegradeLod.LAND_CELL_KEY] = true;
-        obj.position.set(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y);
-        obj.quaternion.set(-rot.x, -rot.z, -rot.y, rot.w);
-        const scriptId = setup?.defaultScript ?? 0;
-        if (scriptId) tagStaticScriptAnchor(obj, stab.id, scriptId);
-        tagStaticDefaultAnimation(obj, stab.id, defaultAnim);
-        d.staticPlaced?.(blockKey, stab.id, new THREE.Matrix4().compose(obj.position, obj.quaternion, obj.scale));
-        this.placeScriptedObject(block, obj, setup);
+        // A mesh that failed to build costs the animation host only: the static is still placed and its collision (below) still registers, as retail's collision does not wait on a model.
+        if (obj) {
+          // CORE.17.h.g.c.c.c - a landblock stab lives in a land cell.
+          obj.userData[DegradeLod.LAND_CELL_KEY] = true;
+          obj.position.set(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y);
+          obj.quaternion.set(-rot.x, -rot.z, -rot.y, rot.w);
+          const scriptId = setup?.defaultScript ?? 0;
+          if (scriptId) tagStaticScriptAnchor(obj, stab.id, scriptId);
+          tagStaticDefaultAnimation(obj, stab.id, defaultAnim);
+          d.staticPlaced?.(blockKey, stab.id, new THREE.Matrix4().compose(obj.position, obj.quaternion, obj.scale));
+          this.placeScriptedObject(block, obj, setup);
+        }
       }
       this._totalModelsPlaced++;
       block.modelsPlaced++;
