@@ -52,16 +52,21 @@ async function main(): Promise<number> {
     if (!(await waitUp(`${base}/`, vite))) { console.log('vite did not come up'); return 2; }
     const out = join(runsDir, label);
     mkdirSync(out, { recursive: true });
-    const browser = await chromium.launch({
-      args: ['--enable-unsafe-swiftshader', '--mute-audio', '--ignore-gpu-blocklist'],
-      ...(existsSync(REMOTE_CHROMIUM) ? { executablePath: REMOTE_CHROMIUM } : {}),
-    });
+    // Inside a sim grant (AC_ATTACH) the granted browser is attached (its machine's real GPU); otherwise a Chromium is launched.
+    const attach = (process.env.AC_ATTACH ?? '').trim();
+    const browser = attach
+      ? await chromium.connectOverCDP(attach)
+      : await chromium.launch({
+        args: ['--enable-unsafe-swiftshader', '--mute-audio', '--ignore-gpu-blocklist'],
+        ...(existsSync(REMOTE_CHROMIUM) ? { executablePath: REMOTE_CHROMIUM } : {}),
+      });
+    const context = attach ? (browser.contexts()[0] ?? await browser.newContext()) : null;
     const results: Array<Record<string, unknown>> = [];
     let ok = true;
     try {
       for (const pair of pairs) {
         for (const zoom of [0, 4]) {
-          const page = await browser.newPage({ viewport: { width: 900, height: 900 } });
+          const page = context ? await context.newPage() : await browser.newPage({ viewport: { width: 900, height: 900 } });
           const errors: string[] = [];
           page.on('pageerror', (e) => errors.push(String(e.message ?? e)));
           page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -90,7 +95,7 @@ async function main(): Promise<number> {
         }
       }
     } finally {
-      await browser.close();
+      if (attach) await browser.close().catch(() => undefined); else await browser.close();
     }
     writeFileSync(join(out, 'shots.json'), JSON.stringify(results, null, 1) + '\n');
     for (const r of results) console.log(JSON.stringify(r));
