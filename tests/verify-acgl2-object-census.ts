@@ -227,6 +227,19 @@ describe('the page task reads the drawn stamp from the object records', () => {
     expect(drawn.get(4)).toBe(false);
     expect(res.player).toEqual({ present: true, drawn: true });
   });
+  it('an object exists for the census when it has a record, not a mesh; its cell falls back to the record\'s cell, never to the root\'s', () => {
+    type Row = { guid: number; hasRecord: boolean; cell?: number };
+    const res = run([
+      [1, o({ drawnFrame: -1, cellId: 0xa9b40123 | 0 })], // a record, no mesh, no host cell id
+      [2, o(undefined, { mesh: { userData: { objCellId: 0x0105 } } })], // a mesh, no record: the root's cell is not read
+      [3, o({ drawnFrame: -1, cellId: 0 }, { objCellId: 0xa9b40130 })], // the host's own cell id wins
+    ], LATEST);
+    const by = new Map((res.objects as unknown as Row[]).map((x) => [x.guid, x]));
+    expect(by.get(1)).toMatchObject({ hasRecord: true, cell: 0x0123 });
+    expect(by.get(2)!.hasRecord).toBe(false);
+    expect(by.get(2)!.cell).toBeUndefined();
+    expect(by.get(3)).toMatchObject({ hasRecord: true, cell: 0x0130 });
+  });
   it('the old stamp on the three root is not read: a root carrying the newest stamp under the old symbol does not make a stale record drawn', () => {
     const root: Record<symbol, number> = { [Symbol('acgl2DrawnFrame')]: LATEST };
     const res = run([[1, o({ drawnFrame: LATEST })], [2, o({ drawnFrame: LATEST - 3 }, { mesh: root })]], LATEST - 5);
