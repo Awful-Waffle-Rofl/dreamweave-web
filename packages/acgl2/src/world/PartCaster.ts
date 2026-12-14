@@ -3,7 +3,7 @@
  * would cast into the host's sun-shadow cascade maps, so the later steps (depth-only draw into the host's cascade targets, S2) read a flag instead of
  * re-deriving the rule per frame. Nothing here changes a frame.
  *
- * ---- The rule being mirrored (the host's `gfx/shadows/casters.ts`: `casterClassOf`, `meshCasterClass`, `resolveCasters`) ---------------------------
+ * ---- The rule being mirrored (the host's old three caster rule, deleted with the three shadow pass in C7: `casterClassOf`, `meshCasterClass`, `resolveCasters`; acgl2 is now the only implementation) ---------------------------
  *  - A material casts when its retail-lighting kind is `object` (never landscape, env-cell structure or sky; `cellobject` casters, the stabs in env cells, are
  *    EXCLUDED here on purpose, owner 2026-12-13: their shadows fall on cell floors, which do not receive), it is not additive
  *    (SRCALPHA / ONE) and it is not CULL_NONE (particles, the portal tunnel: neither is a World part).
@@ -51,7 +51,7 @@ export const SURF_NO_CAST = 0;
 export const SURF_OPAQUE = 1;
 export const SURF_CLIP = 2;
 
-/** `SH_MIN_CASTER_RADIUS_M`, `SH_FAR_MIN_CASTER_RADIUS_M`, `SH_MIN_TRANSLUCENT_CASTER_OPACITY` (gfx/shadows/constants.ts). */
+/** `SH_MIN_CASTER_RADIUS_M`, `SH_FAR_MIN_CASTER_RADIUS_M`, `SH_MIN_TRANSLUCENT_CASTER_OPACITY` (the host's old gfx/shadows/constants.ts, deleted in C7). */
 export const CASTER_MIN_RADIUS = 0.5;
 export const CASTER_FAR_MIN_RADIUS = 1.0;
 export const CASTER_MIN_TRANSLUCENT_OPACITY = 0.25;

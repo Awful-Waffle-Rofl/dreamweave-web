@@ -8,8 +8,7 @@ import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
-import type { IndoorViewContext } from '../../scene/IndoorView.js';
-import { indoorBackdropOf } from './shadows/indoorSkip.js';
+import { backdropVisible, backdropVisibleMemo, type IndoorViewContext } from '../../scene/IndoorView.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -188,12 +187,27 @@ export interface GfxWorldEnvSources {
   /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
   sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown; readonly background?: unknown };
     readonly isFogSystemDisabled: boolean;
-    /** The indoor view and the render counter: `outdoorSurfacesInView` reads them (shadows/indoorSkip.ts indoorBackdropOf). Absent: never indoors. */
+    /** The indoor view and the render counter: `outdoorSurfacesInView` reads them (`indoorBackdropOf` below). Absent: never indoors. */
     readonly indoorView?: IndoorViewContext | null; readonly renderSerial?: number };
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
   loadedDrawDistance?: () => number;
+}
+
+/**
+ * Whether the indoor view the scene manager holds draws the landscape backdrop this frame, by the very test renderIndoorView applies (scene/IndoorView.ts backdropVisible, on the same
+ * context and camera), or null with no indoor view. The env's `outdoorSurfacesInView` reads it off the `sceneManager` source main.ts already hands `createGfxWorldEnv`, so there is no
+ * separate wiring line to lose. With the scene manager's render counter the answer is shared with renderIndoorView's own ask (backdropVisibleMemo), so the test runs once a frame. The
+ * camera's matrices must be current when it is called (the shadow gate updates them first).
+ */
+export function indoorBackdropOf(
+  sm: { readonly indoorView?: IndoorViewContext | null; readonly camera?: THREE.Camera | null; readonly renderSerial?: number } | null | undefined,
+): boolean | null {
+  if (!sm) return null;
+  const view = sm.indoorView, cam = sm.camera;
+  if (!view || !cam) return null;
+  return sm.renderSerial === undefined ? backdropVisible(cam, view) : backdropVisibleMemo(cam, view, sm.renderSerial);
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
