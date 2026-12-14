@@ -80,7 +80,7 @@ const GLOW: PhysicsScript = {
 
 function rig() {
   const scene = new THREE.Scene();
-  const effects = new SpellEffects(scene);
+  const effects = new SpellEffects();
   const player = new PhysicsScriptPlayer({
     spellEffects: effects,
     soundPlayer: { playPositionalSound: vi.fn().mockResolvedValue(undefined) } as never,
@@ -357,12 +357,12 @@ describe('FX.relog-leak 4 — a persistent emitter whose parent left the scene f
 
   it('SpellEffects drops it, so the frame loop stops updating it', () => {
     const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const parent = new THREE.Object3D();
     scene.add(parent);
     effects.setParticleView(near);
     effects.spawnParticleEffect(emitterInfo({ initialParticles: 3, lifespan: 1, birthrate: 0.01 }), { x: 0, y: 0, z: 0 },
-      undefined, sprite(), undefined, { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
+      undefined, sprite(), { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
     effects.update(0.2);
     effects.setParticleView(far);
     parent.removeFromParent();

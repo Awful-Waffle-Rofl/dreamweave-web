@@ -216,7 +216,6 @@ import { CellCameraArrays } from './dreamweave/acgl2/frameInput.js';
 import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, cullObjectsByFlood, dungeonCellFloodOn, dungeonCellFloodOverride, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
 import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unreachedCells.js';
-import { setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
@@ -3010,8 +3009,8 @@ async function main() {
   }
 
   // Spell and portal visual effects
-  const spellEffects = new SpellEffects(sceneManager.scene);
-  const particleView: import('./effects/ParticleSystem.js').ParticleView = { viewer: new THREE.Vector3() };
+  const spellEffects = new SpellEffects();
+  const particleView: import('./effects/ParticleSystem.js').ParticleView = { viewer: { x: 0, y: 0, z: 0 } };
   spellEffects.setParticleView(particleView);
   // DreamWeave perf (particle freeze): each landblock's own terrain z range for the in-view cell box (TerrainManager.readBlock reads without loading or caching a block).
   const particleBlockZ = new BlockZRanges({
@@ -3517,12 +3516,11 @@ async function main() {
     floodCells: () => cellFloodFrame.consumerCells(dungeonCamArrays), // the same drawn-cell answer as the cell groups and the objects
     cellDrawn: objectCellDrawnNow,
     playerCell: () => playerCellForFlood(playerInDungeon, dungeonLandblockId),
-    setVisibleQuiet,
   });
   /** The world draw, made once (the emitter gate runs it between its hide and its show). */
   const renderWorld = (): void => { sceneManager.render(); };
   /** The world draw with the emitters of undrawn cells hidden for it. */
-  const renderWorldGated = (): void => { unreachedEmitters.draw(sceneManager.camera, acgl2IndoorViewRecord.active, renderWorld); };
+  const renderWorldGated = (): void => { unreachedEmitters.draw(sceneManager.cameraRecord, acgl2IndoorViewRecord.active, renderWorld); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -3599,7 +3597,7 @@ async function main() {
   function fileWieldedCopy(holder: ObjectRecord, visual: ItemVisualDesc, wieldedGuid: number, parentLocation: number, placement: number | undefined): { placement: number; frame: number | null } {
     // The ParentEvent's placement wins (SmartBox::DoParentEvent @ 00452290 SetPlacementFrame); without one, the CreateObject's, else Resting.
     const place = heldItemPlacement(placement, visual);
-    const copy = fileHeldCopy(holder, wieldedGuid, parentLocation, place, { setupId: visual.setupId, objScale: visual.objScale }, heldCopyRelease);
+    const copy = fileHeldCopy(holder, wieldedGuid, parentLocation, place, { setupId: visual.setupId, objScale: visual.objScale, translucency: visual.translucency }, heldCopyRelease);
     heldCopyScripts?.start(copy, visual.setupId);
     const itemSetup = setupModelRenderer.loadSetupModel(visual.setupId);
     return { placement: place, frame: itemSetup ? resolvedPlacementFrameId(itemSetup, place) : null };
@@ -10529,6 +10527,7 @@ async function main() {
       setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value); },
       // DefaultScriptPart hook: the child held on that part (a record on the holder's).
       heldCopyOnPart: (anchor, partIndex) => serverObjectManager?.heldCopyOnPart(anchor, partIndex),
+      heldPartCount: (setupId) => setupModelRenderer.loadSetupModel(setupId)?.parts.length ?? 0,
       setLights: (anchor, on) => {
         const obj = serverObjectManager?.objectForRecord(anchor);
         if (obj) serverObjectManager!.setLights(obj.guid, on);
@@ -23197,7 +23196,7 @@ async function main() {
       // VISUAL.particles-oriented-quads — particles are world-size GfxObj
       // meshes laid out against Render::viewer_pos (the camera) and the
       // degrade preferences (billboards, the particle LOD cut).
-      particleView.viewer.fromArray(sceneManager.cameraRecord.pos);
+      { const cp = sceneManager.cameraRecord.pos, vv = particleView.viewer; vv.x = cp[0]; vv.y = cp[1]; vv.z = cp[2]; }
       particleView.degradeDistance = degradeLod.effectiveDegradeDistance;
       particleView.bias = degradeLod.bias;
       particleView.particleDistance2dSq = degradeLod.controller.particleDistance2dSq;

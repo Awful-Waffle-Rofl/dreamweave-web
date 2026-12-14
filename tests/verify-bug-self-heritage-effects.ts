@@ -70,7 +70,7 @@ function rig(load: Loaders) {
   let spawned = 0;
   const player = new PhysicsScriptPlayer({
     spellEffects: {
-      spawnParticleEffect: () => { spawned++; return { object3D: new THREE.Object3D(), stop() {}, isDone: false, isDisposed: false }; },
+      spawnParticleEffect: () => { spawned++; return { handle: new THREE.Object3D(), stop() {}, isDone: false, isDisposed: false }; },
       removeParticleSystem: () => {},
     } as never,
     soundPlayer: { playPositionalSound: async () => {} } as never,

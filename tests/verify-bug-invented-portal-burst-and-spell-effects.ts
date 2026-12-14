@@ -164,19 +164,16 @@ describe('a world-space particle system spawned by SpellEffects carries its pare
     startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, sortingSphereRadius: 1,
   } as never);
 
-  it('the node stays at the origin and its indoor anchor is the parent frame (the reader of the anchor, three\'s indoor pass sort, is deleted: the anchor is read by tools/lib/ablations.ts only)', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+  it('the system has no scene node, its anchor is the parent frame (read by tools/lib/ablations.ts, the unreached-emitters rows)', () => {
+    const effects = new SpellEffects();
     // The portal's frame in three axes (x, up, AC y): on the bunker room's floor.
     const frameSource = {
-      getFrame: (pos: THREE.Vector3, quat: THREE.Quaternion) => { pos.set(32556, 73.6, 34624.4); quat.identity(); return true; },
+      getFrame: (pos: { x: number; y: number; z: number }, quat: { x: number; y: number; z: number; w: number }) => { pos.x = 32556; pos.y = 73.6; pos.z = 34624.4; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
       offset: { x: 0, y: 0, z: 0 },
     };
-    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource });
-    const node = system.object3D;
-    expect(node.parent).toBe(scene);
-    expect(node.position.toArray()).toEqual([0, 0, 0]);
-    const at = (node.userData.indoorAnchor as (o: THREE.Vector3) => THREE.Vector3 | null)(new THREE.Vector3());
+    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, { frameSource });
+    expect(system.handle.position).toMatchObject({ x: 0, y: 0, z: 0 });
+    const at = system.anchorWorldPosition({ x: 0, y: 0, z: 0 });
     expect(at!.x).toBeCloseTo(32556, 3);
     expect(at!.y).toBeCloseTo(73.6, 3);
     expect(at!.z).toBeCloseTo(34624.4, 3);

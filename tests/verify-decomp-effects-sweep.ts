@@ -25,11 +25,11 @@ const sound = (soundId: number) => ({ hookType: AnimationHookType.Sound, soundId
 
 function makePlayer(over: Record<string, unknown> = {}) {
   const sounds: number[] = [];
-  const spawned: Array<{ object3D: THREE.Object3D; isDone: boolean; isDisposed: boolean; stop(): void }> = [];
+  const spawned: Array<{ handle: THREE.Object3D; isDone: boolean; isDisposed: boolean; stop(): void }> = [];
   const player = new PhysicsScriptPlayer({
     spellEffects: {
       spawnParticleEffect: () => {
-        const s = { object3D: new THREE.Object3D(), isDone: false, isDisposed: false, stop() { /* */ } };
+        const s = { handle: new THREE.Object3D(), isDone: false, isDisposed: false, stop() { /* */ } };
         spawned.push(s);
         return s;
       },
@@ -196,6 +196,127 @@ describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record 
   });
 });
 
+
+describe('E6 DECOMP.blocking-emitter-restarts — CreateBlockingParticle does nothing while its emitter lives', () => {
+  const hook = (type: number) => ({
+    hookType: type, direction: 0, emitterInfoId: 0x32000001, partIndex: 0xFFFFFFFF,
+    offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 7,
+  }) as never;
+
+  it('a live emitter holding the id blocks it; a done one does not (CreateBlockingParticleEmitter @ 0051b8a0)', () => {
+    const { player, spawned } = makePlayer();
+    const obj = new THREE.Object3D();
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
+    expect(spawned).toHaveLength(1);
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0].isDisposed).toBe(false); // not restarted
+    spawned[0].isDone = true;
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
+    expect(spawned).toHaveLength(2);
+  });
+
+  it('a plain CreateParticle still replaces the emitter holding its id', () => {
+    const { player, spawned } = makePlayer();
+    const obj = new THREE.Object3D();
+    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0].isDisposed).toBe(true);
+  });
+});
+
+describe('E7 DECOMP.scripts-replayed-on-reentry — play_script drops scripts on an object out of the world', () => {
+  it('a script played while suspended never plays, not even on re-entry', () => {
+    const { player, sounds } = makePlayer();
+    const obj = new THREE.Object3D();
+    player.setAnchorSuspended(scriptAnchor(obj), true);
+    player.play(script(1, [{ t: 0, hook: sound(1) }]), scriptAnchor(obj));
+    player.setAnchorSuspended(scriptAnchor(obj), false);
+    player.update(1);
+    expect(sounds).toEqual([]);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(0);
+  });
+
+  it('a script already running stays frozen while suspended and carries on after', () => {
+    const { player, sounds } = makePlayer();
+    const obj = new THREE.Object3D();
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(obj));
+    player.setAnchorSuspended(scriptAnchor(obj), true);
+    player.update(5);
+    expect(sounds).toEqual([]);
+    player.setAnchorSuspended(scriptAnchor(obj), false);
+    player.update(1);
+    expect(sounds).toEqual([1]);
+  });
+});
+
+describe('E9 DECOMP.degraded-emitters-simulate — the degraded-out branch of UpdateParticles', () => {
+  const far = { viewer: new THREE.Vector3(1000, 0, 0) }; // beyond the 100 m no-chain degrade distance
+  const near = { viewer: new THREE.Vector3(1, 0, 0) };
+  // A HW GfxObj without a degrade chain: degrade_distance 100 m (GetMaxDegradeDistance).
+  const sprite = () => ({ gfx: { ...fallbackParticleGfx(1), degrades: [] } });
+
+  it('a persistent emitter freezes: its particles stop ageing and it emits nothing', () => {
+    const sys = new ParticleSystem(emitterInfo({ initialParticles: 3, lifespan: 1, birthrate: 0.01 }), 0xffffff, sprite());
+    sys.setView(near);
+    sys.update(0.5); // the burst ages 0.5 s; one emission
+    expect(sys.activeCount).toBe(4);
+    sys.setView(far);
+    // Five lifespans pass out of range: nothing dies, nothing is born.
+    for (let i = 0; i < 50; i++) sys.update(0.1);
+    expect(sys.isDegradedOut).toBe(true);
+    expect(sys.activeCount).toBe(4);
+    expect(sys.totalEmittedCount).toBe(4);
+    // Back in range they resume at their age: the burst has 0.5 s left.
+    sys.setView(near);
+    sys.update(0.4);
+    expect(sys.isDegradedOut).toBe(false);
+    expect(sys.activeCount).toBe(5); // four survivors + this update's emission
+    sys.update(0.2); // the burst reaches 1.1 s of age and dies
+    expect(sys.totalEmittedCount).toBe(6);
+    expect(sys.activeCount).toBe(3);
+    sys.dispose();
+  });
+
+  it('a bounded emitter keeps ageing and records the emissions it would make (RecordParticleEmission @ 0051c870)', () => {
+    const sys = new ParticleSystem(emitterInfo({ initialParticles: 1, lifespan: 0.5, birthrate: 0.1, totalParticles: 4 }), 0xffffff, sprite());
+    sys.setView(far);
+    for (let i = 0; i < 10; i++) sys.update(0.2);
+    // The live particle died; three emissions were counted but never made.
+    expect(sys.activeCount).toBe(0);
+    expect(sys.totalEmittedCount).toBe(4);
+    expect(sys.isStopped).toBe(true);
+    expect(sys.numParticles).toBe(3);
+    // num_particles never drops for recorded emissions: the manager keeps it.
+    expect(sys.isDone).toBe(false);
+    sys.dispose();
+  });
+});
+
+describe('E10 DECOMP.invented-emitter-maxage — an emitter is deleted only when UpdateParticles says it is done', () => {
+  it('a stationary per-metre trail waits for its owner instead of expiring', () => {
+    const effects = new SpellEffects();
+    const sys = effects.spawnParticleEffect(
+      emitterInfo({ emitterType: 2, birthrate: 0.5, totalParticles: 10, lifespan: 1 }), { x: 0, y: 0, z: 0 },
+    );
+    for (let i = 0; i < 100; i++) effects.update(0.1);
+    expect(effects.activeCount).toBe(1);
+    let held = false; effects.forEachSystem((x) => { if (x === sys) held = true; }); // C5c: SpellEffects' own list (an emitter is no scene child)
+    expect(held).toBe(true);
+    effects.removeParticleSystem(sys);
+    expect(effects.activeCount).toBe(0);
+  });
+
+  it('a done emitter is removed the tick it is done', () => {
+    const effects = new SpellEffects();
+    effects.spawnParticleEffect(emitterInfo({ initialParticles: 1, totalParticles: 1, lifespan: 0.2 }), { x: 0, y: 0, z: 0 });
+    effects.update(0.1);
+    expect(effects.activeCount).toBe(1);
+    effects.update(0.15);
+    expect(effects.activeCount).toBe(0);
+  });
+});
 
 describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s own parts; DefaultScript[Part] use play_default_script', () => {
   /** An owner with part_0 holding a wielded item that has its own part_1, and the owner's part_1. */

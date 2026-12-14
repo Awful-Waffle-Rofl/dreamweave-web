@@ -21,12 +21,9 @@ async function census(page: Page) {
     const anchors: Array<{ setup: string; script: string; visible: boolean; sx: number; sy: number; dist: number }> = [];
     let systems = 0, systemsVisible = 0;
     const byEmitter: Record<string, number> = {};
+    // C5c: an emitter is no scene node; its handle is what SpellEffects lists.
+    ac.spellEffects?.forEachSystem((_s: any, o: any) => { systems++; if (o.visible) { systemsVisible++; byEmitter[o.name] = (byEmitter[o.name] ?? 0) + 1; } });
     ac.sceneManager.scene.traverse((o: any) => {
-      if (typeof o.name === 'string' && o.name.startsWith('particles_')) {
-        systems++;
-        let vis = true; for (let n = o; n; n = n.parent) if (!n.visible) vis = false;
-        if (vis) { systemsVisible++; byEmitter[o.name] = (byEmitter[o.name] ?? 0) + 1; }
-      }
       if (!o.userData?.staticDefaultScript) return;
       let vis = true; for (let n = o; n; n = n.parent) if (!n.visible) vis = false;
       const p = new THREE_V(); o.getWorldPosition(p);

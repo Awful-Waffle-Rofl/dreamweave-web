@@ -107,7 +107,7 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
   it('moves running scripts, spin, UV scroll, the object\'s emitters and pending CallPES to the new mesh', () => {
     const sounds: THREE.Vector3[] = [];
     const removed: unknown[] = [];
-    const system = { object3D: new THREE.Object3D(), isDone: false, isDisposed: false, stop() {}, rebindParent() {} };
+    const system = { handle: new THREE.Object3D(), isDone: false, isDisposed: false, stop() {}, rebindParent() {} };
     const nested = { id: 0x33000001, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000002 } }] };
     const player = new PhysicsScriptPlayer({
       spellEffects: { spawnParticleEffect: () => system, removeParticleSystem: (s: unknown) => removed.push(s) },

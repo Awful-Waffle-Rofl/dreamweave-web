@@ -89,7 +89,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
-        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, opts: { frameSource?: ParticleFrameSource }) => {
           const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
           systems.push(sys);
           return sys;
@@ -143,7 +143,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
-        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, opts: { frameSource?: ParticleFrameSource }) => {
           const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
           systems.push(sys);
           return sys;
@@ -200,7 +200,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       const systems: ParticleSystem[] = [];
       const player = new PhysicsScriptPlayer({
         spellEffects: {
-          spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+          spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, opts: { frameSource?: ParticleFrameSource }) => {
             const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
             systems.push(sys);
             return sys;
@@ -247,7 +247,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
-        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, opts: { frameSource?: ParticleFrameSource }) => {
           const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
           systems.push(sys);
           return sys;
@@ -347,7 +347,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
-        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, opts: { frameSource?: ParticleFrameSource }) => {
           const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
           systems.push(sys);
           return sys;

@@ -32,7 +32,7 @@
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import { Object3D, Scene } from 'three';
+import { Object3D } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '@ac/renderer/effects/SpellEffects.js';
 import { ParticleSystem } from '@ac/renderer/effects/ParticleSystem.js';
@@ -124,9 +124,9 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     player.play(makeScript(0x33000001, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(anchor));
 
     expect(spawned).toHaveLength(1);
-    // spawnParticleEffect(info, pos, color, sprite, parent, opts) — no maxAge slot.
+    // spawnParticleEffect(info, pos, color, sprite, opts) — no maxAge slot.
     const call = (deps.spellEffects as unknown as { spawnParticleEffect: { mock: { calls: unknown[][] } } }).spawnParticleEffect.mock.calls[0];
-    expect(call).toHaveLength(6);
+    expect(call).toHaveLength(5);
     // ~CPhysicsObj deletes its ParticleManager: every emitter goes with the object.
     player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toEqual([spawned[0].token]);
@@ -163,17 +163,16 @@ describe('SpellEffects — sprite plumbing + removeParticleSystem', () => {
   } as never as ParticleEmitterInfo;
 
   it('endless systems survive long update() spans until removeParticleSystem', () => {
-    const scene = new Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const system = effects.spawnParticleEffect(emitterInfo, { x: 1, y: 2, z: 3 });
-    expect(scene.children).toContain(system.object3D);
+    expect(effects.activeCount).toBe(1);
 
     // Far past any bounded lifetime — endless system must still be live.
     for (let i = 0; i < 100; i++) effects.update(1.0);
-    expect(scene.children).toContain(system.object3D);
+    expect(effects.activeCount).toBe(1);
 
     effects.removeParticleSystem(system);
-    expect(scene.children).not.toContain(system.object3D);
+    expect(effects.activeCount).toBe(0);
     // Removing again is a no-op.
     effects.removeParticleSystem(system);
   });

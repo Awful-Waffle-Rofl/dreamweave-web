@@ -644,9 +644,9 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   /** Deps whose spawnParticleEffect hands back a stoppable fake system. */
   function depsWithSystems() {
     const deps = makeFakeDeps();
-    const systems: Array<{ stop: ReturnType<typeof vi.fn>; object3D: Object3D }> = [];
+    const systems: Array<{ stop: ReturnType<typeof vi.fn>; handle: Object3D }> = [];
     deps.spawnParticleEffect.mockImplementation(() => {
-      const sys = { stop: vi.fn(), object3D: new Object3D() };
+      const sys = { stop: vi.fn(), handle: new Object3D() };
       systems.push(sys);
       return sys;
     });

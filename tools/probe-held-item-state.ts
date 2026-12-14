@@ -40,8 +40,8 @@ const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(async () => {
     out.push({
       item: rec.heldGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,
       worldScale: +rec.objScale.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.mesh.scale.x.toFixed(3),
-      emitters: systems.length, emittersVisible: systems.filter((s) => s.object3D.visible).length,
-      ownMeshEmittersVisible: ownSystems.filter((s) => s.object3D.visible).length, minOpacity: +minOpacity.toFixed(3),
+      emitters: systems.length, emittersVisible: systems.filter((s) => s.handle.visible).length,
+      ownMeshEmittersVisible: ownSystems.filter((s) => s.handle.visible).length, minOpacity: +minOpacity.toFixed(3),
     });
   }
   return out;
