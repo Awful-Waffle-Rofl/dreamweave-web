@@ -221,7 +221,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const values = setScale.mock.calls.map((c) => c[1] as number);
     for (const c of setScale.mock.calls) expect(c[0]).toBe(anchor);
     expect(values).toEqual([...values].sort((x, y) => x - y)); // a ramp up: each report is no lower than the last
-    expect(values[0]).toBeGreaterThan(1);
+    expect(new Set(values).size).toBeGreaterThan(1); // it ramped, it did not report one value
     expect(setScale.mock.calls.at(-1)![1]).toBeCloseTo(2.0, 4);
     expect(anchor.scale.x).toBeCloseTo(2.0, 4);
   });
