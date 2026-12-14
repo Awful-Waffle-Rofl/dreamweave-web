@@ -36,7 +36,7 @@ Per drawn frame, in a ring of the last 240 (typed columns): frame index, time, d
 luminance and mean alpha, whether the world draw ran and why not (`canvas-hidden`, `portal-space`, `no-draw`,
 `context-lost`, `threw`), draw calls and triangles, indoor view, canvas size and pixel ratio, texture-count delta, the
 target-allocation counter (constant 0: the Enhanced pipeline owns no GPU targets under acgl2), the gfx preset, context loss, document visibility,
-the portal and teleport state, and flags (`RESIZED_AFTER_DRAW`, `NON_WORLD_RENDER`, `TARGET_LEFT_BOUND`, ...).
+the portal and teleport state, and flags (`RESIZED_AFTER_DRAW`, `PIXEL_RATIO_AFTER_DRAW`, ...).
 Events (overlay mounted or unmounted or restyled, context lost or restored, resize, visibility, gfx and portal changes)
 go to a second ring of 128.
 
@@ -71,8 +71,7 @@ A frame is black when its mean luminance is under 0.004 and its brightest sample
 the canvas was on screen for the player (not under the opaque portal tunnel) and the picture was bright just before: the
 median of the previous 30 sampled frames is at least 0.03 (with at least 20 of them), and the sampled frame right before was
 at least a quarter of that median. So a dark dungeon never reaches the baseline, a fade of 5 or more frames ends dim, and
-black at startup has no baseline. Three more kinds are incidents on their own: a frame where the world draw did not run but
-`renderer.render()` drew into the canvas, a draw that threw, and a frame that ended with a render target still bound.
+black at startup has no baseline. One more kind is an incident on its own: a draw that threw. (C13b removed the `skipped-draw-clear` and `target-left-bound` kinds: three draws nothing on the world canvas and the canvas is never a render target, so neither could fire.)
 A canvas fade of 1 to 4 frames IS reported, by design: the frame before the black one is still at least a quarter of the baseline
 median, so the rule reads it as a black flash. (The game's known fades are DOM overlays, which this rule cannot see.) After an
 incident the rule is quiet for 60 frames. A watcher error (a throwing GL call) is logged as an event, never rethrown into the
@@ -107,6 +106,5 @@ Verified in this tree (`path:line`):
    portal covers it: the canvas keeps its last frame (not black unless it was resized, see 1).
 4. `GfxPipeline.renderFrame`: a throw in `draw()` still runs every entered hook's `after` and reaches the caller, so the canvas keeps its last frame (there is no composite step any more). A hook `before` that throws is logged and the frame still draws.
 5. (Retired in C0w: three's `scene/RendererWarmup.ts` warm-up passes drew into the canvas under the cover; acgl2's cover-time
-   upload settle (`Acgl2.settleUploads`) issues buffer and texture uploads only, no draw.) The watcher's `NON_WORLD_RENDER` flag still
-   catches a draw into the canvas without the world.
+   upload settle (`Acgl2.settleUploads`) issues buffer and texture uploads only, no draw.)
 6. WebGL context loss: three's `render` returns at once while lost (`WebGLRenderer.js:1646`).

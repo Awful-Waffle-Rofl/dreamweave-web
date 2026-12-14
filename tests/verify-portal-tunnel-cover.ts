@@ -177,15 +177,17 @@ describe('SceneManager.skipDraw — a hidden-world frame keeps world matrices cu
 
 describe('CompileTrace (window.__ac.compileTrace) names the frame that linked which programs', () => {
   it('keeps long frames and frames that created programs, with the programs (shader name + key hash) and the cover state', async () => {
-    const { CompileTrace, ProgramCreationCounter } = await import('../packages/renderer/src/telemetry/MainThreadCost.js');
+    const { CompileTrace } = await import('../packages/renderer/src/telemetry/MainThreadCost.js');
     const trace = new CompileTrace(250, 3);
-    const counter = new ProgramCreationCounter(p => trace.noteProgram(p));
+    // C13b deleted ProgramCreationCounter (nothing counts three's program list on the world canvas any more): this test counts the renderer's new programs itself.
+    const counter = { created: 0 };
     const { renderer } = createStubRenderer(64, 64);
-    counter.sample(renderer.info);
+    const seen = new Set<unknown>();
+    const countNew = () => { for (const p of renderer.info.programs ?? []) if (!seen.has(p)) { seen.add(p); counter.created++; trace.noteProgram(p); } };
     const w = buildWorld();
     const frame = (draw: boolean, workMs: number) => {
       trace.frameBegin();
-      if (draw) renderer.render(w.scene, w.camera);
+      if (draw) { renderer.render(w.scene, w.camera); countNew(); }
       trace.frameEnd({ at: 0, workMs, warmupMs: 0, renderMs: workMs, covered: true, worldHidden: false, tunnelState: 5, warm: 'idle' });
     };
     frame(false, 5); // short, no programs: not kept

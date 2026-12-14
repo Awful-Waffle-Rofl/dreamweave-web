@@ -14,7 +14,7 @@
  * The acgl2 module is loaded lazily, so this file restates the marker constants it needs (`MARKER_*` in packages/acgl2/src/world/Markers.ts;
  * tests/verify-acgl2-host-scene-views.ts pins them equal).
  *
- * GL state: `draw` runs `resetState()` and `invalidateGlState()` first and `resetState()` after (packages/acgl2/README.md "Host contract").
+ * GL state: `draw` runs `invalidateGlState()` first (packages/acgl2/README.md "Host contract"); no other code draws on the context.
  */
 
 export const SCENE_BLEND_NORMAL = 0;
@@ -73,8 +73,6 @@ export interface SceneViewHostDeps {
   /** The switch is wanted (`setEnabled(true)` was called and nothing failed). */
   wanted(): boolean;
   contextLost(): boolean;
-  /** The host renderer's `resetState` (the context is shared with it). */
-  resetState(): void;
   log(msg: string, err?: unknown): void;
 }
 
@@ -185,24 +183,19 @@ class SceneViewImpl implements SceneView {
     const w = canvas.width, h = canvas.height;
     if (!(w > 0 && h > 0)) return false;
     const env = this.host.env;
-    let ran = false;
     try {
       const ctx = canvas.getContext('2d');
       if (!ctx) return false;
       const a = env.instance()!;
-      env.resetState();
       a.invalidateGlState();
-      ran = true;
       if (this.off === null || this.offW !== w || this.offH !== h) { this.off = this.vp.offscreen(w, h); this.offW = w; this.offH = h; }
       this.vp.render(this.off.target, 0);
       if (this.image === null || this.imageCanvas !== canvas || this.image.width !== w || this.image.height !== h) { this.image = ctx.createImageData(w, h); this.imageCanvas = canvas; }
       const read = this.off.read(this.image.data);
-      env.resetState();
       if (!read) return false; // a lost context: the canvas keeps the last good frame
       ctx.putImageData(this.image, 0, 0);
       return true;
     } catch (err) {
-      if (ran) { try { env.resetState(); } catch { /* the host is going away */ } }
       this.fault('draw', err);
       return false;
     }

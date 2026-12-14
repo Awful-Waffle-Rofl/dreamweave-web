@@ -299,26 +299,20 @@ export interface Acgl2Dats extends LoaderSources {
  * KHR_parallel_shader_compile when present) and builds the arenas, data textures and uniform buffers. It issues raw GL calls
  * (self-check, program compile, buffer and texture creation).
  *
- * ---- HOST CONTRACT (the GL context is shared with three.js) -----------------------------------------------------------------
- * three.js keeps a shadow of GL state and changes state our cache does not own (frontFace after a mirrored object,
- * alpha-to-coverage, depth func, FLIP_Y / PREMULTIPLY pixel-store values, bound textures and buffers ...). Around every acgl2
- * pass the host must therefore:
- *   1. BEFORE our passes: `renderer.resetState()` (so three's leftovers are reset to defaults and its shadow is truthful) AND
- *      `acgl2.invalidateGlState()` (forget OUR shadow, because three drew in between). The executor and the uploads also set
- *      the state they depend on explicitly (depth func, frontFace, alpha-to-coverage, stencil, pixel store), so this is belt and
- *      braces for everything NOT shadowed here (framebuffer, viewport, scissor box, bound buffers ...).
- *   2. AFTER our passes: `renderer.resetState()` so three re-issues every call against what we left.
- * Also after constructing `Acgl2` (the constructor issued raw GL) call `renderer.resetState()`.
+ * ---- HOST CONTRACT (the world context belongs to acgl2; C13b removed three.js from it) -----------------------------------
+ * Before our passes the host calls `acgl2.invalidateGlState()` (forget OUR shadow, because the host's own raw GL, the frame's clear or an
+ * overlay, ran in between). The executor and the uploads also set the state they depend on explicitly (depth func, frontFace,
+ * alpha-to-coverage, stencil, pixel store); framebuffer, viewport, scissor box and bound buffers are the host's.
  *
  * ---- HOST CALL ORDER (M1-6) ------------------------------------------------------------------------------------------------
- *   once:    `new Acgl2({ gl })`, `finishPrograms()`, `attachDats({ cell, portal, region })`, then renderer.resetState().
+ *   once:    `new Acgl2({ gl })`, `finishPrograms()`, `attachDats({ cell, portal, region })`.
  *   streaming: `loadBlock(landblockId, objects)` for every terrain block of the grid (objects = inside the object ring),
  *            `unloadBlock(id)`, and `setObjectsLoaded(id, bool)` as the ring moves. `loadBlock` returns false for a block with no file AND for
  *            a full world (MAX_BLOCKS slots): `stats.blocksRefused` counts those, and a non-zero count means terrain is missing.
  *            `setFocus(id)` (optional) says which block "nearest" is measured from when full (default: the last frame's camera block).
- *   per frame: renderer.resetState(); acgl2.invalidateGlState(); `beginFrame(frame)`; `drawOpaque(target)` (terrain, punch, opaque
+ *   per frame: acgl2.invalidateGlState(); `beginFrame(frame)`; `drawOpaque(target)` (terrain, punch, opaque
  *            + clip objects); the host draws what it still owns between the two (sky, creatures, particles); `drawAlpha(target)`;
- *            renderer.resetState(); read `stats`.
+ *            read `stats`.
  */
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;

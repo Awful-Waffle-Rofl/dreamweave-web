@@ -11,7 +11,7 @@
  *   discarded when it lands.
  * Classic never attaches the pipeline, so none of this runs there (install.ts); the effects subscription clears the record on the way back.
  */
-import type * as THREE from 'three';
+import type { WorldCanvas } from '../../../scene/WorldCanvas.js';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
@@ -46,9 +46,9 @@ const DEFAULT_DEPS: SkyInstallerDeps = {
 };
 
 /** ALIASED_POINT_SIZE_RANGE[1] of the renderer's context, or POINT_SIZE_FALLBACK_MAX when it cannot be read. */
-export function readMaxPointSize(renderer: THREE.WebGLRenderer): number {
+export function readMaxPointSize(renderer: Pick<WorldCanvas, 'getContext'>): number {
   try {
-    const gl = (renderer as Partial<THREE.WebGLRenderer>).getContext?.();
+    const gl = (renderer as Partial<Pick<WorldCanvas, 'getContext'>>).getContext?.();
     const range = gl?.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as ArrayLike<number> | null | undefined;
     const max = range ? Number(range[1]) : NaN;
     return Number.isFinite(max) && max >= 1 ? max : POINT_SIZE_FALLBACK_MAX;

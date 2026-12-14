@@ -1,33 +1,15 @@
 /**
- * acgl2 host bridge (dreamweave/acgl2/frame.ts + frameInput.ts): which render targets are display-encoded, and the FrameInput the builder produces.
- * The frame order itself (clear, sky pass 0, opaque, sky pass 1, alpha) is pinned by verify-acgl2-host-install.ts and the threeoff frame tests.
+ * acgl2 host bridge (dreamweave/acgl2/frame.ts + frameInput.ts): the FrameInput the builder produces, and the world frame's diagnostics knobs.
+ * The frame order itself (clear, sky pass 0, opaque, sky pass 1, alpha) is pinned by verify-acgl2-host-install.ts.
  */
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type Acgl2ThreeOffDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { createSkyFogRecord, createSkyLightsRecord, setSunDir, skyLights } from '../packages/world-geom/src/records/skyLight.js';
-
-describe('acgl2 host frame: which targets are display-encoded', () => {
-  it('outputSrgb follows three\'s own output encode: the canvas and the sRGB-tagged XR scene target (8-bit or HalfFloat) are display-encoded, an ordinary target is linear', () => {
-    const xr = (type: THREE.TextureDataType): THREE.WebGLRenderTarget => {
-      const rt = new THREE.WebGLRenderTarget(4, 4, { type });
-      rt.texture.colorSpace = THREE.SRGBColorSpace;
-      (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
-      return rt;
-    };
-    expect(targetIsDisplayEncoded(null)).toBe(true);
-    expect(targetIsDisplayEncoded(xr(THREE.UnsignedByteType))).toBe(true);
-    expect(targetIsDisplayEncoded(xr(THREE.HalfFloatType))).toBe(true); // GfxPipeline's HDR scene target: still display-encoded
-    expect(targetIsDisplayEncoded(new THREE.WebGLRenderTarget(4, 4))).toBe(false);
-    expect(targetIsDisplayEncoded(new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }))).toBe(false);
-    const tagged = new THREE.WebGLRenderTarget(4, 4); tagged.texture.colorSpace = THREE.SRGBColorSpace; // sRGB tag without the XR flag: three does not encode
-    expect(targetIsDisplayEncoded(tagged)).toBe(false);
-  });
-});
 
 describe('FrameInputBuilder', () => {
   function world() {
@@ -49,7 +31,6 @@ describe('FrameInputBuilder', () => {
 
   it('the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform', () => {
     const { camera, b } = world();
-    expect(b.mirrored).toBe(true);
     const f = b.build(true);
     expect(f.cameraPos[0]).toBe(123456.789); // a Float32 would read 123456.7890625
     expect(f.cameraPos[2]).toBe(-98765.4321);
@@ -83,11 +64,6 @@ describe('FrameInputBuilder', () => {
     expect(c.cameraPos).toBe(f.cameraPos);
     rec.setPose(1, 2, 3, 0, 0, 0, 1); rec.update();
     expect(b.cameraArrays().cameraPos[0]).toBe(1); // the arrays are the record's own: a pose published later reads through
-  });
-
-  it('the world camera record always carries the mirror (there is no unmirrored world camera to keep on three)', () => {
-    const { b } = world();
-    expect(b.mirrored).toBe(true);
   });
 
   it('the lights record is read live every build, into the same arrays (no per-frame allocation), and a record the builder was not given is not read', () => {
@@ -175,8 +151,8 @@ describe('FrameInputBuilder', () => {
   });
 });
 
-// ---- drawAcgl2FrameThreeOff: the diagnostics knobs (gpuProbe, stopAfter) against a recording GL ---------------------------------------------------------------------------------------
-describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
+// ---- drawAcgl2Frame: the diagnostics knobs (gpuProbe, stopAfter) against a recording GL ---------------------------------------------------------------------------------------
+describe('drawAcgl2Frame: gpuProbe and stopAfter', () => {
   const RASTERIZER_DISCARD = 0x8c89;
   const SCISSOR_TEST = 0x0c11;
   /** One log for GL calls and acgl2 calls, in order: `gl:enable <cap>`, `gl:disable <cap>`, `gl:scissor`, `gl:clear`, then `begin`, `sky0`, `opaque`, `sky1`, `alpha`. */
@@ -185,9 +161,8 @@ describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
     const gl = new Proxy({ RASTERIZER_DISCARD, SCISSOR_TEST, FRAMEBUFFER: 0x8d40, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, STENCIL_BUFFER_BIT: 0x400 } as Record<string, unknown>, {
       get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { if (k === 'enable' || k === 'disable' || k === 'scissor' || k === 'clear') log.push(k === 'clear' ? 'gl:clear' : `gl:${k} ${args.join(',')}`); }),
     });
-    const renderer = {
-      info: { reset: () => undefined }, resetState: () => undefined, getRenderTarget: () => null, setRenderTarget: () => undefined,
-      getDrawingBufferSize: (v: THREE.Vector2) => v.set(64, 32), getContext: () => gl as unknown as WebGL2RenderingContext,
+    const world = {
+      getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => gl as unknown as WebGL2RenderingContext,
     };
     let skyPass = 0;
     const acgl2 = {
@@ -197,9 +172,9 @@ describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
       drawOpaque: () => { log.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('boom opaque'); },
       drawAlpha: () => { log.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('boom alpha'); },
     };
-    const draw = (extra: Partial<Acgl2ThreeOffDeps> = {}) => drawAcgl2FrameThreeOff({
-      renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), acgl2: acgl2 as unknown as Acgl2ThreeOffDeps['acgl2'], sky: true,
-      input: () => ({}) as never, readFramebuffer: () => null, now: () => 0, ...extra,
+    const draw = (extra: Partial<Acgl2FrameDeps> = {}) => drawAcgl2Frame({
+      world, background: null, acgl2: acgl2 as unknown as Acgl2FrameDeps['acgl2'], sky: true,
+      input: () => ({}) as never, now: () => 0, ...extra,
     });
     return { log, draw };
   }

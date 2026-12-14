@@ -88,9 +88,6 @@ export class FrameInputBuilder {
     };
   }
 
-  /** True when the camera carries the CORE.18 mirror, i.e. `build` yields a frame that matches three's handedness (the world camera record always does). */
-  get mirrored(): boolean { return this.src.camera.mirrored; }
-
   /**
    * The camera half of `build`, on its own: the `view`, `proj` and `cameraPos` arrays `build` hands acgl2 (the record's own, already current). The cell feed reads them before
    * `build` runs in the frame (the cell sources need the camera arrays first).

@@ -12,6 +12,7 @@ import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
 import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { CameraRecord } from '../packages/world-geom/src/records/camera.ts';
 import {
   AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, requireAttachEndpoint, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
@@ -255,6 +256,21 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   eq('aim: no look publishes nothing', pub, []);
   aim(cam, { az: 0, alt: 0, hfov: 90 }, 100, 100)();
   eq('aim: without a scene manager it still aims and restores (older pages)', pub, []);
+  // C13b (F2 of the #677 review): the lens lives in the camera RECORD and publishCameraPose feeds the three camera FROM it. A fov written to the three camera alone is overwritten by the
+  // publish, so a scene's hfov was silently lost. This fake sm is record-level: the real CameraRecord, and a publish that feeds the three camera's fov from it exactly as feedThreeLens does.
+  {
+    const rec = new CameraRecord();
+    rec.setLens(70, 16 / 9, 0.1, 4000); rec.update();
+    const game = rec.fovDeg;
+    const tcam = { ...cam, fov: game, quaternion: cam.quaternion, updateProjectionMatrix() { /* three's own: no record write */ } };
+    const smRec = { cameraRecord: rec, publishCameraPose: () => { rec.update(); tcam.fov = rec.fovDeg; } };
+    const undoRec = aim(tcam, { az: 90, alt: 0, hfov: 90 }, 200, 100, smRec);
+    const want = 2 * Math.atan(Math.tan(Math.PI / 4) * 100 / 200) * 180 / Math.PI;
+    eq('aim: the aimed fov reaches the camera RECORD and survives the publish that feeds the three camera', [+rec.fovDeg.toFixed(6), +tcam.fov.toFixed(6)], [+want.toFixed(6), +want.toFixed(6)]);
+    eq('aim: the record keeps the aspect, near and far of the game lens', [rec.aspect, +rec.near.toFixed(6), rec.far], [16 / 9, 0.1, 4000]);
+    undoRec();
+    eq('aim: the restore puts the GAME fov back in the record and on the fed camera', [+rec.fovDeg.toFixed(6), +tcam.fov.toFixed(6)], [+game.toFixed(6), +game.toFixed(6)]);
+  }
   const bad = { ...cam, fov: 50, lookAt() { throw new Error('boom'); } };
   calls.length = 0;
   let threw = false;

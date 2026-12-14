@@ -41,8 +41,6 @@ export interface PaperdollFigureSource {
 }
 
 export interface UIHost {
-  /** The shared WebGL renderer the examine / chargen / paperdoll previews render offscreen with. */
-  readonly renderer?: THREE.WebGLRenderer | null;
   /** Builds the chargen preview character (CORE.17.k.b.b.a.e). */
   readonly characterModelBuilder?: CharacterModelBuilder | null;
   /**

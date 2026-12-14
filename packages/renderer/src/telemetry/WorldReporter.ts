@@ -423,7 +423,7 @@ export interface WorldReporterSources {
   landblock?: () => number | null;
   /** Light mode: the browser zoom as a whole percent (zoomPctOf), or null; read once, at the event. */
   zoomPct?: () => number | null;
-  /** WebGL programs created so far, a running total (MainThreadCost ProgramCreationCounter); read per measured frame. */
+  /** WebGL programs created so far, a running total (a source main.ts no longer wires since C13b: three creates no programs on the world canvas); read per measured frame. */
   programsCreated?: () => number | null;
   /** TELEM.first-minute-cover-split — the renderer has KHR_parallel_shader_compile (renderer.extensions.has), read at the event. */
   parallelCompile?: () => boolean | null;
