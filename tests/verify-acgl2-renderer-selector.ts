@@ -17,13 +17,13 @@ describe('acgl2SearchFor: a release build keeps nothing of the URL', () => {
 });
 
 describe('the streaming check', () => {
-  it('local dat streaming is refused whenever acgl2 draws, which is every page', () => {
+  it('local dat streaming no longer depends on the renderer (acgl2 follows the miss rule), so it applies on every page', () => {
     const plan = (acgl2Enabled: boolean): LocalStreamPlanInput => ({
       search: '', flags: { urlOverrides: false, agentBuild: false }, hostedSet: false, separateWorld: false, dreamweave: true,
       sources: { portal: { kind: 'local' }, cell: { kind: 'local' }, local: { kind: 'local' }, highres: { kind: 'local' } }, acgl2Enabled,
     });
-    expect(localStreamApplies(plan(false))).toBe(true); // discriminates: the plan streams when acgl2 is not drawing
-    expect(localStreamApplies(plan(true))).toBe(false);
+    expect(localStreamApplies(plan(false))).toBe(true);
+    expect(localStreamApplies(plan(true))).toBe(true); // acgl2 follows the miss rule, so it streams with acgl2 drawing too
   });
 });
 

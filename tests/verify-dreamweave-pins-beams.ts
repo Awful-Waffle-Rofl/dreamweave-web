@@ -263,16 +263,12 @@ describe('PinBeamOverlay', () => {
     expect(() => patchFarBeamDepth('void main() { gl_Position = vec4(0.0); }')).toThrow(/project_vertex/);
   });
 
-  it('far_beamProgramKeyIsSharedAcrossSlotsAndWarmup', () => {
-    // One program for every slot, so the single warmup beam compiles the one the real beams use.
+  it('far_beamProgramKeyIsSharedAcrossSlots', () => {
+    // One program for every slot.
     const { overlay } = setup();
     const keys = [1, 2, 3, 4, 5].map((s) => (overlay.beamOf(s)!.material as THREE.Material).customProgramCacheKey());
     expect(new Set(keys).size).toBe(1);
     expect(keys[0]).toContain('dwPinFar');
-    const warm = overlay.warmupObject();
-    let m: THREE.Mesh | null = null;
-    warm.traverse((o) => { if ((o as THREE.Mesh).isMesh) m = o as THREE.Mesh; });
-    expect((m!.material as THREE.Material).customProgramCacheKey()).toBe(keys[0]);
   });
 
   it('clear_hidesAndDispose_releasesGpuObjects', () => {
@@ -328,33 +324,6 @@ describe('PinBeamOverlay', () => {
     expect(label.visible).toBe(true);
   });
 
-  it('warmupObject_usesOverlayMaterials', () => {
-    const { scene, overlay, camera } = setup();
-    const warm = overlay.warmupObject();
-    expect(overlay.warmupObject()).toBe(warm);
-    const meshes: THREE.Mesh[] = [];
-    const sprites2: THREE.Sprite[] = [];
-    warm.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
-      if ((o as THREE.Sprite).isSprite) sprites2.push(o as THREE.Sprite);
-    });
-    expect(meshes).toHaveLength(1);
-    expect(sprites2).toHaveLength(1);
-    expect(meshes[0].material).toBe(overlay.beamOf(1)!.material);
-    expect(meshes[0].geometry).toBe(overlay.beamOf(1)!.geometry);
-    expect(sprites2[0].material).toBe(overlay.labelOf(1)!.material);
-    expect(sprites2[0].material.map).not.toBeNull(); // the mapped sprite program
-    expect(meshes[0].position.y).toBeLessThan(-1000);
-    // Never pickable, and a real label replaces the placeholder map.
-    expect(meshes[0].raycast).not.toBe(THREE.Mesh.prototype.raycast);
-    const a = pin();
-    const placeholder = sprites2[0].material.map;
-    overlay.update([a], near(a, 20), false, camera);
-    expect(sprites2[0].material.map).not.toBe(placeholder);
-    scene.add(warm);
-    overlay.dispose();
-    expect(warm.parent).toBeNull();
-  });
 });
 
 describe('pinViewer', () => {

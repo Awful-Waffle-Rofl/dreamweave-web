@@ -534,11 +534,11 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(leaks).toEqual([]);
   });
 
-  it('the real feature set flags exactly the hooks whose work is a three render (the water mirror and sky capture) and no data hook; the sun shadow hook is not one', () => {
+  it('the real feature set flags no hook as a three render (the water mirror is gone) and no data hook; the sun shadow hook is not one', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic'), setShaderExtension: vi.fn() });
-    expect(inst.pipeline.threeRenderingHookIds).toEqual(['water']); // the shadows hook is split (its cascade fit runs in a threeOff frame), so only the water mirror and sky capture are three renders
-    expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze', 'water']));
+    expect(inst.pipeline.threeRenderingHookIds).toEqual([]); // the shadows hook is split (its cascade fit runs in a threeOff frame)
+    expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze']));
   });
 
 });

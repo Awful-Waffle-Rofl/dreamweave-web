@@ -22,12 +22,9 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
 import { angleDeg, azOf, cameraAt, dirAt, elOf, lightDir, retailSun, skyWithSun, SUNNY, VIEWER } from './_harness/sunDisc.js';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
-import { WATER_HOOK_ID } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { skyDetailTargets } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { CLOUDS_HOOK_ID } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { GfxPipeline, type GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
-import { daylightGain } from '../packages/renderer/src/dreamweave/gfx/lights/lightSet.js';
-import { waterUniforms, writeWaterFrameUniforms } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
 import {
   SH_FAR_END_M, SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NORMAL_OFFSET_TEXELS, SH_PRUNE_EVERY_FRAMES, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG, SH_SUN_Y_FADE, SH_AIM_Y_FADE, SH_SUN_KEY_HYSTERESIS_DEG,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
@@ -1195,13 +1192,12 @@ describe('High sun aim: installed', () => {
     controller: fixedController(HIGH_FX()), setShaderExtension: () => {}, features, ...over,
   });
 
-  it('the aim hook runs right after shadows, after the lamps and before clouds and water; it needs the shadow phase; the switch is registered', () => {
+  it('the aim hook runs right after shadows and before clouds; it needs the shadow phase; the switch is registered', () => {
     const all = mk(GFX_FEATURES);
     try {
       const ids = all.pipeline.frameHookIds;
       expect(ids.indexOf(SUN_AIM_HOOK_ID)).toBe(ids.indexOf('shadows') + 1);
-      expect(ids.indexOf('lights')).toBeLessThan(ids.indexOf(SUN_AIM_HOOK_ID));
-      for (const later of [CLOUDS_HOOK_ID, WATER_HOOK_ID]) expect(ids.indexOf(later)).toBeGreaterThan(ids.indexOf(SUN_AIM_HOOK_ID));
+      for (const later of [CLOUDS_HOOK_ID]) expect(ids.indexOf(later)).toBeGreaterThan(ids.indexOf(SUN_AIM_HOOK_ID));
     } finally { all.uninstall(); }
     const bag: Record<string, unknown> = {};
     const withSwitch = mk([installShadows, installSunAim], { debugBag: bag });
@@ -1241,49 +1237,6 @@ describe('High sun aim: installed', () => {
       expect(angleDeg(lightDir(sunLight), retailPos)).toBeLessThan(1e-9);
       expect(errors).toEqual([]); // no hook failed (a failing before would skip the aim and pass for the wrong reason)
     } finally { console.error = origError; inst.uninstall(); }
-  });
-
-  it('one High frame through every default phase: lamps read the retail light; clouds, the water glint and the draw see the disc; retail again after', () => {
-    // Every default installer on a real pipeline; each hook's before is wrapped to record the sun light as that hook
-    // starts (what anything it reads gets), then run in the pipeline's order (befores forward, afters reversed).
-    // The stub renderer cannot run every phase's GPU work: which hooks throw is asserted, never swallowed silently.
-    const pipeline = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'high', active: 'high', effects: presetEffects('high'), chosenEffects: presetEffects('high') }), env: () => NULL_ENV });
-    const hooks: GfxFrameHook[] = [];
-    const add = pipeline.addFrameHook.bind(pipeline);
-    pipeline.addFrameHook = (h) => { hooks.push(h); return add(h); };
-    const inst = mk(GFX_FEATURES, { pipeline });
-    const sunLight = retailSun(62.79, 270);
-    const retailPos = sunLight.position.clone();
-    const retailDir = lightDir(sunLight);
-    const { group, expected } = skyWithSun(VIEWER, 133.46, 96.3);
-    const r = stubRenderer();
-    const ctx = ctxFor(r, 1, { env: aimEnv(sunLight, group), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
-    const seen: Record<string, THREE.Vector3> = {};
-    const threw: string[] = [];
-    let lampGain = Number.NaN;
-    // A private copy of the shared water uniforms (never write the shared ones from a test).
-    const glint = Object.fromEntries(Object.entries(waterUniforms).map(([k, u]) => {
-      const v = (u as { value: unknown }).value as { clone?: () => unknown };
-      return [k, { value: v && typeof v.clone === 'function' ? v.clone() : v }];
-    })) as unknown as typeof waterUniforms;
-    try {
-      for (const h of hooks) {
-        seen[h.id] = lightDir(sunLight);
-        if (h.id === 'lights') lampGain = daylightGain(ctx.env.sun());
-        if (h.id === WATER_HOOK_ID) writeWaterFrameUniforms({ time: 0, activeLevel: 3, cameraX: VIEWER.x, cameraY: VIEWER.y, cameraZ: VIEWER.z, sky: null, sun: ctx.env.sun() }, glint);
-        try { h.before?.(ctx); } catch { threw.push(h.id); }
-      }
-      seen.draw = lightDir(sunLight);
-    } finally {
-      for (let i = hooks.length - 1; i >= 0; i--) { try { hooks[i].after?.(ctx); } catch { threw.push(`${hooks[i].id}.after`); } }
-      inst.uninstall();
-    }
-    expect(threw).toEqual([]);
-    expect(angleDeg(seen.lights, retailDir)).toBeLessThan(1e-9);
-    expect(lampGain).toBe(daylightGain(retailSun(62.79, 270)));
-    for (const id of [CLOUDS_HOOK_ID, WATER_HOOK_ID, 'draw']) expect([id, angleDeg(seen[id], expected) < 1e-6]).toEqual([id, true]);
-    expect(angleDeg(glint.dwWaSunDir.value, expected)).toBeLessThan(1e-6);
-    expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
   });
 });
 

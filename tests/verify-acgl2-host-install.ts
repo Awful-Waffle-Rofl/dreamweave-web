@@ -296,7 +296,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -331,7 +331,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -353,6 +353,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     unloadBlock: (id) => { feedCalls.push(`unload ${id.toString(16)}`); },
     setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
+    ...(opts.ready ? { readiness: () => ({ ...opts.ready!.r }), settleUploads: () => { calls.push('settle'); if (opts.ready!.settleThrows) throw new Error('settle broke'); opts.ready!.r.uploadDebt = 0; return 0; } } : {}),
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
@@ -1346,5 +1347,53 @@ describe('acgl2 Enhanced sky layers on the installation: each adopter gets its t
     r.frame(); r.frame();
     expect(m.seen.cloud).toEqual([sky.cloud, null]);
     expect(m.seen.grad).toEqual([GRAD, null]);
+  });
+});
+
+describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
+  const READY = () => ({ r: { programsReady: true, uploadDebt: 3, waitingBlocks: 0 } });
+
+  it('reports null while acgl2 is off, the core readiness while it draws, and null again once it is switched off', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
+    await r.settle();
+    expect(r.inst.worldReady.readiness()).toBeNull();
+    expect(await r.enable()).toBe(true);
+    expect(r.inst.worldReady.readiness()).toEqual({ programsReady: true, uploadDebt: 3, waitingBlocks: 0 });
+    r.inst.setEnabled(false);
+    expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+
+  it('settle hands the GL state over, issues the uploads, and the debt reads 0 after', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
+    await r.enable();
+    r.a.calls.length = 0;
+    r.inst.worldReady.settle();
+    expect(r.a.calls).toEqual(['invalidate', 'settle']);
+    expect(r.inst.worldReady.readiness()!.uploadDebt).toBe(0);
+  });
+
+  it('settle is a no-op while acgl2 is off, and a throwing settle is logged and never reaches the caller', async () => {
+    const off = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
+    await off.settle();
+    off.inst.worldReady.settle();
+    expect(off.a.calls).not.toContain('settle');
+    const bad = rig({ acgl2: fakeAcgl2({ ready: { ...READY(), settleThrows: true } }) });
+    await bad.enable();
+    expect(() => bad.inst.worldReady.settle()).not.toThrow();
+    expect(bad.logs.some((l) => l.includes('settleUploads threw'))).toBe(true);
+  });
+
+  it('an acgl2 that failed (a frame call threw, the switch turned itself off) reports null: no hold, a blank world and the notice', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawOpaque', ready: READY() }) });
+    await r.enable();
+    r.frame();
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+
+  it('a core without readiness (older build) reports null, so the tunnel is not held for it', async () => {
+    const r = rig();
+    await r.enable();
+    expect(r.inst.worldReady.readiness()).toBeNull();
   });
 });

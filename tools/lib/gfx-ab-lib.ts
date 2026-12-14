@@ -137,9 +137,9 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
-                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe; any may add +<switch>=0|1
-                            (a debug switch, e.g. high+bloomInputCap=0)
+                            fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:high-shed,
+                            fx:horizon-probe; any may add +<switch>=0|1
+                            (a debug switch, e.g. high+luminousClassicCeiling=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -296,48 +296,22 @@ export interface VariantSpec {
 
 /**
  * The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores).
- * A numeric default marks a numeric debug value (`+<name>=<number>`): the water night look's tunables, at their shipped values.
+ * A numeric default marks a numeric debug value (`+<name>=<number>`); none is left since the water night look was dropped.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, weaponLights: true, setupLights: true, fillerSkip: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false,
-  luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
-  foliageAACentered: true, foliageAAMips: true,
-  waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
-  waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false,
-  waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35,
+  forceRawLight: false, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, horizonProbe: false,
+  luminousClassicCeiling: true, clearNights: true,
 });
 
 /**
- * Switches the harness sets for every CAPTURE variant (the pixel A/B), under the variant's own `debug` (a variant may
- * still move one with `+<switch>=0`). The cost phase sets COST_HARNESS_DEBUG instead. They change load timing, never a frame's content once loaded, so they are kept out of
- * VariantSpec and the mirror key, and a reset puts them back to DEBUG_DEFAULTS (the shipped value).
- * - waterFieldSync: the water field ingests every loaded block when it is (re)made (on a switch, outside any frame)
- *   instead of 1 ms per frame. Classic frees the field and every capture task ends in Classic, so without it a task's
- *   water captures saw a field still filling in between captures (live water-live3/-live4).
- * - foliageMipsSync: cut-out coverage-mip builds are never put off by their wall-clock window (the too-big rule stays),
- *   so whether a tree texture draws its coverage chain or the box chain no longer depends on machine speed. Suspected
- *   (not proven) cause of the intermittent river-noon `medium` vs `fx:high-shed` failure in water-live4, whose differing
- *   pixels were all in one tree crown. Captures only: it would move pending builds into the cost phase's timed warm
- *   render (warmMs, a measured metric), which shipped play caps at 4 ms of builds.
- * - waterSkySyncCompile: the water sky capture draws without its compile gate (three links a new program inside the
- *   draw). The capture task is one synchronous page call where no compile can finish, so a variant whose capture needs a
- *   program the warm did not leave linked showed the gradient (live water-live10: night `medium` read `compiling` in
- *   both night scenes). Captures only: the cost phase measures the shipped gate.
+ * Switches the harness sets for every CAPTURE variant (the pixel A/B), under the variant's own `debug`. Empty since the water
+ * field, foliage coverage-mip and water sky capture switches were dropped with their effects (acgl2): a key here is applied to
+ * EVERY variant, classic included, so one that no install registers makes every capture throw "gfxDebug.set refused"
+ * (tests/verify-ablation-gfx-switches.ts pins that every key here is registered).
  */
-export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true, waterSkySyncCompile: true });
-/**
- * The cost phase's harness switches (warmVariantJs). waterFieldSync loads on the preset switch, before warmMs's timer
- * starts. foliageMipsSync is left out, and because applyVariant resets every switch the new variant does not want, a
- * cost warm after a capture turns it back off before anything is timed.
- */
-export const COST_HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true });
-
-/**
- * The High water mirror's render-CPU levers (water/index.ts WATER_MIRROR_SWITCHES), each OFF in shipped High (which re-renders the
- * mirror every 2nd frame; waterMirrorFullRate on renders every frame). They change the mirror's target size, re-render rate
- * and proxy set, never a compiled program, so they are left out of a capture's mirror key (captureTasks).
- */
-export const WATER_MIRROR_LEVER_SWITCHES: readonly string[] = Object.freeze(['waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly']);
+export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({});
+/** The cost phase's harness switches (warmVariantJs); empty for the same reason as HARNESS_DEBUG. */
+export const COST_HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({});
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
@@ -347,29 +321,21 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  * 'high':
  *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
  *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
- *   fx:lights-static   fx:lights with debug weaponLights off (the outdoor statics alone)
  *   fx:shadows-opaque  only shadows, debug shadowAlphaCasters off (alpha-tested casters render opaque)
  *   fx:sky-probe       only sky, debug veilProbe on (the Veil's sky sphere draws flat magenta: its output reaches the frame or not)
  *   fx:sky-probe-stars only sky, debug veilProbeStars on (every star fragment draws flat magenta: the stars reach the frame or not)
  *   fx:clouds-probe    only clouds, debug cloudsProbe on (every patched cloud fragment draws flat magenta: the patch reaches the frame or not)
  *   fx:skydetail-probe only skydetail, debug skydetailProbe on (every patched dome and moon-disc fragment draws flat magenta)
- *   fx:water-probe     only water, debug waterProbe on (every patched water fragment draws flat magenta: the patch reaches the frame or not)
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
- *                      Its row against `medium` proves a shed High frame equals Medium (no mirror is drawn while shed)
- *   fx:watermirror-fullrate    fx:watermirror with the full-rate switch on (the mirror re-renders every frame). Plain fx:watermirror
- *                              is shipped High, which re-renders every 2nd frame: compare MEANS for it, a median of alternating
- *                              cheap and full frames reads one or the other
- *   fx:watermirror-all-levers  fx:watermirror with every cost lever: quarter resolution and terrain only, on the shipped half rate
- *   fx:low-nowater     the Low preset with water off (Low's effects minus water): `low` against it is Low's own water cost
- *   fx:haze-probe      only haze, debug hazeProbe on (the haze fog colour draws flat magenta where the colour path is live)
+ *                      Its row against `medium` proves a shed High frame equals Medium
  *   fx:horizon-probe   only horizon, debug horizonProbe on (the horizon ring draws flat magenta, unfogged)
- * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`; a numeric DEBUG_DEFAULTS key
- * takes a number instead: `medium+waterNightBody=0.3+waterNightReflBoost=0.4`.
+ * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+luminousClassicCeiling=0`; a numeric DEBUG_DEFAULTS key
+ * takes a number instead (none is left today).
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
   // '<capture>+<switch>=<0|1>[+...]': the capture with debug switches moved (each must be a DEBUG_DEFAULTS key).
-  // e.g. 'high+luminousClassicCeiling=0+bloomInputCap=0' is High as it looked before the portal-glow fix.
+  // e.g. 'high+luminousClassicCeiling=0+clearNights=0' is High with the luminous ceiling and clear nights switched off.
   if (typeof c === 'string' && c.includes('+')) {
     const [base, ...mods] = c.split('+');
     const spec = variantSpec(base);
@@ -389,27 +355,19 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
   if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
   if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
-  if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, debug: { weaponLights: false } };
   if (c === 'fx:shadows-opaque') return { preset: 'high', effects: { ...NO_EFFECTS, shadows: true }, debug: { shadowAlphaCasters: false } };
   if (c === 'fx:sky-probe') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbe: true } };
   if (c === 'fx:sky-probe-stars') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbeStars: true } };
   if (c === 'fx:clouds-probe') return { preset: 'high', effects: { ...NO_EFFECTS, clouds: true }, debug: { cloudsProbe: true } };
   if (c === 'fx:skydetail-probe') return { preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } };
-  if (c === 'fx:water-probe') return { preset: 'high', effects: { ...NO_EFFECTS, water: true }, debug: { waterProbe: true } };
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
-  if (c === 'fx:watermirror-fullrate') return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorFullRate: true } };
-  if (c === 'fx:watermirror-all-levers') {
-    return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true } };
-  }
-  if (c === 'fx:low-nowater') return { preset: 'low', effects: { ...presetEffects('low'), water: false }, debug: {} };
-  if (c === 'fx:haze-probe') return { preset: 'high', effects: { ...NO_EFFECTS, haze: true }, debug: { hazeProbe: true } };
   if (c === 'fx:horizon-probe') return { preset: 'high', effects: { ...NO_EFFECTS, horizon: true }, debug: { horizonProbe: true } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:high-shed, fx:horizon-probe or classic@end)`);
 }
 
 /**
@@ -417,14 +375,14 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
  * not take. Shipped into the page as source, so it names nothing from this module (the defaults come in as an argument). A debug switch
  * the page cannot set is an ERROR, never a silent skip: the variant would measure something else. A switch goes through
  * `gfxDebug.set(name, on)`; only when `set` is absent (a build older than the Wave C seam) does it fall back to the old named function
- * of the same name (forceRawLight, weaponLights), and any other name then throws. A `set` that answers false refused the name.
+ * of the same name (forceRawLight), and any other name then throws. A `set` that answers false refused the name.
  * Switches an earlier variant set and this one does not mention go back to their default first.
  */
 export const APPLY_VARIANT_JS = `const setSwitch = (name, on) => {
     const dbg = window.__ac && window.__ac.gfxDebug;
     if (dbg && typeof dbg.set === 'function') {
       if (dbg.set(name, on) !== true) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (it must answer true; this build does not know it)');
-    } else if (dbg && (name === 'forceRawLight' || name === 'weaponLights') && typeof dbg[name] === 'function') dbg[name](on);
+    } else if (dbg && name === 'forceRawLight' && typeof dbg[name] === 'function') dbg[name](on);
     else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + ', and ' + name + ' has no older named function');
 };
 /* Puts every switch a variant set back to its default. Tries them all; rethrows the first failure after the last attempt. */
@@ -757,17 +715,13 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  * `ready`); a variant with another compiled step set re-installs the retail extension, which bumps every retail-lit material (install.ts
  * `rekey`, RetailLighting.ts setRetailShaderExtension), and Classic destroys the mirror outright (water/index.ts). So a mirror capture
  * shows the mirror only when nothing between its live warm and its capture changed this key: the chosen effects plus every debug switch
- * except MIRROR_KEY_EXEMPT (the levers, the moon glint switch and the sky reflection switches, which compile nothing).
+ * except MIRROR_KEY_EXEMPT (none today).
  */
 /**
- * Debug switches that compile nothing, so they never split a mirror key: the levers, the water moon glint, the water sky
- * reflection's four switches (uniforms, the capture's own render, and its schedule's clock) and the night look's three
- * values (uniforms).
+ * Debug switches that compile nothing, so they never split a mirror key. Empty since the water levers, moon glint, sky reflection
+ * and night look switches were dropped with the water effects (acgl2).
  */
-export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([
-  ...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock', 'waterSkySyncCompile',
-  'waterNightBody', 'waterReflCap', 'waterNightReflBoost',
-]);
+export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([]);
 
 export function mirrorKey(c: GfxCapture | string): string | null {
   const spec = variantSpec(c);
@@ -1011,21 +965,10 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
 }
 
 /**
- * The cost pairs worth a difference column, when a run measured both sides (--cost-variants). Each reads B minus A.
- *   water Low alone      fx:water vs fx:none: Low water by itself (both on preset high, nothing else on)
- *   water in Low         low vs fx:low-nowater: what water adds to the Low preset, everything else equal
- *   mirror               fx:watermirror vs fx:waterdetail: shipped High's mirror over Medium water (read the MEAN: it re-renders
- *                        every 2nd frame, so frames alternate)
- *   mirror full-rate     fx:watermirror-fullrate vs fx:waterdetail: the mirror re-rendered every frame
- *   mirror all levers    fx:watermirror-all-levers vs fx:waterdetail (half rate too: read the MEAN)
+ * The cost pairs worth a difference column, when a run measured both sides (--cost-variants). Each reads B minus A. Empty since the
+ * water pairs (water alone, water in Low, the mirror and its lever variants) went with the water effects (acgl2).
  */
-export const COST_DELTAS: ReadonlyArray<{ label: string; a: string; b: string }> = Object.freeze([
-  { label: 'water Low alone', a: 'fx:none', b: 'fx:water' },
-  { label: 'water in Low', a: 'fx:low-nowater', b: 'low' },
-  { label: 'mirror', a: 'fx:waterdetail', b: 'fx:watermirror' },
-  { label: 'mirror full-rate', a: 'fx:waterdetail', b: 'fx:watermirror-fullrate' },
-  { label: 'mirror all levers', a: 'fx:waterdetail', b: 'fx:watermirror-all-levers' },
-]);
+export const COST_DELTAS: ReadonlyArray<{ label: string; a: string; b: string }> = Object.freeze([]);
 
 export interface CostDeltaRow {
   scene: string; label: string; a: string; b: string;

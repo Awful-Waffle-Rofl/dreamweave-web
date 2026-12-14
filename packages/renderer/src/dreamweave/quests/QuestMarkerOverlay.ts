@@ -61,7 +61,6 @@ export class QuestMarkerOverlay {
   private outlineGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
   private bodyMat = new Map<QuestStatus, THREE.Material>();
   private outlineMat: THREE.MeshBasicMaterial | null = null;
-  private warm: THREE.Object3D | null = null;
   /** Matcap textures drawn since construction (tests: at most one per status). */
   matcapDraws = 0;
 
@@ -213,27 +212,6 @@ export class QuestMarkerOverlay {
     }
   }
 
-  /**
-   * A throwaway marker far below the world that uses the SHARED geometry and materials, for RendererWarmup.precompile:
-   * MeshMatcapMaterial and the BackSide outline are new programs, and without it the first marker would compile
-   * them mid-frame. The caller adds the returned group to the scene; dispose() removes it.
-   */
-  warmupObject(): THREE.Object3D {
-    if (!this.warm) {
-      const m = this.makeMarker();
-      const look = questMarkerLook(QuestStatus.Available)!;
-      const geo = this.geometry(look.kind);
-      m.body.geometry = geo.body;
-      m.outline.geometry = geo.outline;
-      m.body.material = this.material(QuestStatus.Available, look.css);
-      m.outline.material = this.outlineMaterial();
-      m.root.position.set(0, -1e5, 0);
-      m.root.name = 'quest-marker-warmup';
-      this.warm = m.root;
-    }
-    return this.warm;
-  }
-
   /** Every marker gone (the shared geometry and materials stay). */
   clear(): void {
     if (!this.markers.size) return;
@@ -242,8 +220,6 @@ export class QuestMarkerOverlay {
 
   dispose(): void {
     this.clear();
-    this.warm?.removeFromParent();
-    this.warm = null;
     for (const g of this.bodyGeo.values()) g.dispose();
     for (const g of this.outlineGeo.values()) g.dispose();
     this.bodyGeo.clear();

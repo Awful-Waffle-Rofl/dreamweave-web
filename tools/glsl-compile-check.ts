@@ -1,7 +1,7 @@
 /**
  * Compile the Enhanced patches' real shaders in a real WebGL2 context.
  *
- *   npx tsx tools/glsl-compile-check.ts [--provider water] [--browser auto|playwright|windows] [--timeout-ms 120000] [--list]
+ *   npx tsx tools/glsl-compile-check.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--list]
  *
  * Each provider (PROVIDERS below) builds its programs through a real three.js WebGLRenderer on the stub GL context and
  * captures the exact vertex and fragment sources three.js uploads. Those, plus a broken control that must FAIL, are
@@ -24,11 +24,10 @@ import {
   BROWSER_FLAGS, chooseBrowser, parseDumpedDom, RESULT_ELEMENT_ID, runCheck,
   type BrowserChoice, type GlslPageResult, type GlslProgramProvider,
 } from './lib/glsl-check.ts';
-import { WATER_PROVIDER } from './lib/glsl-check-water.ts';
 import { ACGL2_PROVIDER } from './lib/glsl-check-acgl2.ts';
 
 /** Every program provider. A new Enhanced patch adds its own here. */
-export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER, ACGL2_PROVIDER];
+export const PROVIDERS: readonly GlslProgramProvider[] = [ACGL2_PROVIDER];
 
 export function isWsl(): boolean {
   try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }

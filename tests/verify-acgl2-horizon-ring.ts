@@ -144,7 +144,7 @@ function mesh(root: THREE.Object3D): THREE.Mesh {
 }
 
 describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
-  const source = (root: THREE.Object3D | null) => ({ root: () => root, glTexture: () => null });
+  const source = (root: THREE.Object3D | null) => ({ root: () => root });
   const scene = (): { sc: THREE.Scene; root: THREE.Object3D } => { const sc = new THREE.Scene(); const root = new THREE.Object3D(); root.visible = true; sc.add(root); return { sc, root }; };
 
   it('takes the frame, copies a sector once and again only when its geometry object is replaced, and drops a sector that left the root', () => {

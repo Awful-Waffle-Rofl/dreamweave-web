@@ -290,6 +290,7 @@ fillers to ONE total (47 pool slots + 8 external headroom, external lights
 counted every update), so the lit variant never changes. Then
 `scene/RendererWarmup` (cover-time textures + compileAsync + 1×1 sweep; during
 play, new subtrees get compileAsync + a 1×1 unlit geometry-upload draw) sticks.
+(C0w removed that warm-up with the three renderer; acgl2 links its programs once at build and issues its uploads under the cover, see `dreamweave/acgl2/worldReady.ts`.)
 
 | config | turning programs added | turning >50 / >100 ms | turning max |
 |---|---|---|---|

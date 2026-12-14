@@ -280,9 +280,6 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     }
     gfx = installCensusGfx(world, spec.preset, () => som);
     const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som, ...(censusDoorwayFlood ? { doorwayFlood: 'on' as const } : { doorwayFlood: 'off' as const }), doorwayPlanes: censusDoorwayPlanes ? 'on' as const : 'off' as const, farInterior: censusFarInterior };
-    // Enhanced water builds its flow field from the terrain over many frames under a budget; a parked live player
-    // has it complete. The game's own `waterFieldSync` debug switch drains it synchronously (water/index.ts).
-    if (spec.preset !== 'classic') gfx.set('waterFieldSync', true);
     const first = recorded?.[0];
     placeCamera(world, first ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: first.matrixWorld, projectionMatrix: first.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw: 0 }, feetY);
     const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); afterDraw(world); };

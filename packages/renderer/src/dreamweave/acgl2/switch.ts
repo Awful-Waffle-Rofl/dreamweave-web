@@ -151,17 +151,28 @@ export interface Acgl2Knobs {
   /** GPU bisect (H5): while acgl2 draws sky pass 0, its opaque pass and its alpha pass (NOT sky pass 1, which runs after the three main pass), `discard` turns RASTERIZER_DISCARD on (vertex work only, no fragments) and `scissor` clips to one pixel (setup and clipping, almost no fragments). A measurement arm, never a look. */
   gpuProbe: 'none' | 'discard' | 'scissor';
   /**
-   * The lightweight sun shadow (M6, default OFF): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one
-   * hardware-PCF tap. On a frame where it runs, three's shadow pass does not run at all (no far cascade, no caster draws, no traversal); the host fits the near cascade
-   * itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`); read every frame.
+   * The lightweight sun shadow (M6): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one hardware-PCF tap. On a frame where
+   * it runs, the host fits the near cascade itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`) forces it on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off,
+   * and with no parameter (`null`) it is ON (the host's `shadows` Enhanced effect, the High tier's, decides whether a shadow is fitted and drawn). Read every frame.
    */
-  shadow: boolean;
+  shadow: boolean | null;
 }
 
-/** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */
-export function acgl2ShadowFromSearch(search: string): boolean {
+/**
+ * `?acgl2shadow=1` (also `on`, `true`, `yes`) forces acgl2's own sun shadow on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off; no parameter, or anything else, is `null`:
+ * the default, which `shadowWanted` resolves to on (the host's `shadows` effect, High tier, still gates the fit).
+ */
+export function acgl2ShadowFromSearch(search: string): boolean | null {
   const raw = new URLSearchParams(search).get('acgl2shadow');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+  if (raw === null) return null;
+  if (/^(1|true|on|yes)$/i.test(raw.trim())) return true;
+  if (/^(0|false|off|no)$/i.test(raw.trim())) return false;
+  return null;
+}
+
+/** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else on (the host's `shadows` effect still gates the fit). */
+export function shadowWanted(knobs: { readonly shadow: boolean | null }): boolean {
+  return knobs.shadow ?? true;
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;

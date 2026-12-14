@@ -47,7 +47,7 @@ describe('catalog', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip', 'interiors.far',
-      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'lights.total8', 'lights.filler.skip.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off',
+      'lights.total8', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off',
       'lod.fast.off', 'anim.lod.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off', 'particles.cull.off', 'particles.freeze.off', INDOOR_SKIP_ROW,
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
@@ -205,7 +205,7 @@ describe('controls', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: observed quantity is above 0 in base and passes its control once applied`, async () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
-      const w = forAblation(a, SHADOW_ROW_NAMES.includes(a.name) ? { ...FULL_WORLD, shadowCasters: true } : a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' || a.name === 'shadows+lights.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
+      const w = forAblation(a, SHADOW_ROW_NAMES.includes(a.name) ? { ...FULL_WORLD, shadowCasters: true } : a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       // A row that SETS a condition (expect 'equals') is read in the other state in base: it must not already read as the wanted value there, or the control would pass by itself.
       if (a.control.expect.kind === 'equals') expect(base, `${a.name} base quantity must not already be the wanted condition`).not.toBe(a.control.expect.value);
@@ -2594,19 +2594,7 @@ describe('Classic (frameHook null) world (F11)', () => {
     await w.page.evaluate(a.revert);
     expect(diffFingerprints(before, await fp(w))).toEqual([]);
   });
-  it('shadows+lights.off: with no shadow pass (Classic) the composite base is 0, so the control calls it vacuous (F8), and apply/revert still restores the fingerprint', async () => {
-    const a = ablationByName('shadows+lights.off');
-    const w = createFakeWorld({ ...FULL_WORLD, classic: true });
-    const before = await fp(w);
-    const base = (await w.page.evaluate(a.control.observe)) as number;
-    expect(base).toBe(0);
-    expect(judgeControl(a.control.expect, [base], [0]).reason).toMatch(/vacuous/);
-    await w.page.evaluate(a.apply);
-    await w.page.evaluate(a.revert);
-    expect(diffFingerprints(before, await fp(w))).toEqual([]);
-  });
-  // The ablations whose control needs the shadow pass have their own Classic cases above.
-  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== 'shadows+lights.off' && x.name !== INDOOR_SKIP_ROW && !SHADOW_ROW_NAMES.includes(x.name))) {
+  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== INDOOR_SKIP_ROW && !SHADOW_ROW_NAMES.includes(x.name))) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
       const w = forAblation(a, { ...FULL_WORLD, classic: true });
       const before = await fp(w);
@@ -2640,8 +2628,8 @@ describe('floor support (F9)', () => {
     }
     expect(distinctSplits(baseSlicesIn(8, 1), 8)).toBe(6435); // the tightest case: 16 base slices, C(16,8)/2
   });
-  it('the exact command line of the live ml-fight-replay run parses: its 8 rows exist in the catalog, combine in one session and keep floor support at the default 8 slices', () => {
-    const rows = ['lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows.off', 'shadows+lights.off', 'objects.anim', 'objects.hidden', 'particles.hidden'];
+  it('the exact command line of the live ml-fight-replay run parses: its rows exist in the catalog, combine in one session and keep floor support at the default 8 slices', () => {
+    const rows = ['shadows.off', 'objects.anim', 'objects.hidden', 'particles.hidden'];
     for (const n of rows) expect(ABLATION_NAMES, n).toContain(n);
     const o = parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(','), '--slices', '8', '--label', 'ml-fight-replay-0a1b2c3d']);
     expect(o).toMatchObject({ scenario: 'ml-fight-replay', ablate: rows, slices: 8, label: 'ml-fight-replay-0a1b2c3d', settlePopulation: false });
@@ -2890,7 +2878,8 @@ describe('shadows.indoorskip.off (perf/indoor-shadow-skip)', () => {
   });
 
   it('a page without the report or the switch refuses at apply, naming the missing handle, and records nothing', async () => {
-    const noReport = createFakeWorld({ ...FULL_WORLD }); // a gfxDebug with lights only: no shadows report
+    const noReport = createFakeWorld({ ...FULL_WORLD });
+    noReport.page.win.__ac.gfxDebug = { set: () => true, info: () => ({}) }; // a gfxDebug with no shadows report
     await expect(noReport.page.evaluate(a.apply)).rejects.toThrow(/info\(\)\.shadows\.indoorSkip is missing/);
     expect(Object.keys(noReport.page.win.__perfAbl ?? {})).toEqual([]);
     const w = world();
@@ -2914,138 +2903,6 @@ describe('shadows.indoorskip.off (perf/indoor-shadow-skip)', () => {
     expect(r.refused, r.reason).toBe(false);
     expect(Math.min(...r.control.base)).toBe(1);
     expect(Math.max(...r.control.ablated)).toBe(0);
-  });
-});
-
-describe('lights ablations (lights.weapons.off, lights.setup.off, lights.all.off, shadows+lights.off)', () => {
-  const LIGHTS = { weapons: 2, setup: 5 };
-  const SH = 12;
-  const WORLD: WorldSpec = { ...FULL_WORLD, lights: LIGHTS, shadows: { draws: SH } };
-  const IN_PASS = SH + FULL_WORLD.heldCasters!;
-  const states = (w: ReturnType<typeof createFakeWorld>): unknown => { const l = (w.page.win.__ac.gfxDebug.info() as { lights: { weaponsEnabled: boolean; setupEnabled: boolean } }).lights; return { weaponsEnabled: l.weaponsEnabled, setupEnabled: l.setupEnabled }; };
-  const observe = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<number> => (await w.page.evaluate(ablationByName(name).control.observe)) as number;
-  const CASES: Array<[string, number, number]> = [
-    ['lights.weapons.off', LIGHTS.weapons, 0],
-    ['lights.setup.off', LIGHTS.setup, 0],
-    ['lights.all.off', LIGHTS.weapons + LIGHTS.setup, 0],
-    ['shadows+lights.off', IN_PASS + LIGHTS.weapons + LIGHTS.setup, 0],
-  ];
-  for (const [name, base, ablated] of CASES) {
-    it(`${name}: the control reads exactly ${base} in base and ${ablated} applied, and revert puts the switches and the reading back`, async () => {
-      const w = createFakeWorld(WORLD);
-      const a = ablationByName(name);
-      const s0 = states(w);
-      expect(await observe(w, name)).toBe(base);
-      await w.page.evaluate(a.apply);
-      expect(await observe(w, name)).toBe(ablated);
-      expect(judgeControl(a.control.expect, [base], [ablated]).ok).toBe(true);
-      await w.page.evaluate(a.revert);
-      expect(states(w)).toEqual(s0);
-      expect(await observe(w, name)).toBe(base);
-      expect(w.renderer.shadowMap.render).toBe(w.renderer.shadowMap.render); // reachable, not wrapped away
-    });
-  }
-  it('the weapons switch leaves the Setup lights alone and the other way round (each ablation moves only its own quantity)', async () => {
-    const w = createFakeWorld(WORLD);
-    await w.page.evaluate(ablationByName('lights.weapons.off').apply);
-    expect([await observe(w, 'lights.weapons.off'), await observe(w, 'lights.setup.off')]).toEqual([0, LIGHTS.setup]);
-    await w.page.evaluate(ablationByName('lights.weapons.off').revert);
-    await w.page.evaluate(ablationByName('lights.setup.off').apply);
-    expect([await observe(w, 'lights.weapons.off'), await observe(w, 'lights.setup.off')]).toEqual([LIGHTS.weapons, 0]);
-    await w.page.evaluate(ablationByName('lights.setup.off').revert);
-  });
-  it('a switch that was already off goes back off (revert restores what apply found, not "on")', async () => {
-    const w = createFakeWorld(WORLD);
-    w.page.win.__ac.gfxDebug.set('setupLights', false);
-    await w.page.evaluate(ablationByName('lights.all.off').apply);
-    await w.page.evaluate(ablationByName('lights.all.off').revert);
-    expect(states(w)).toEqual({ weaponsEnabled: true, setupEnabled: false });
-  });
-  it('the apply and revert pair changes the scene fingerprint (the two switches are in it) and restores it', async () => {
-    const w = createFakeWorld(WORLD);
-    const a = ablationByName('lights.all.off');
-    const before = await fp(w);
-    await w.page.evaluate(a.apply);
-    expect(diffFingerprints(before, await fp(w)).sort()).toEqual(['handle gfxDebug.setupLights: true -> false', 'handle gfxDebug.weaponLights: true -> false']);
-    await w.page.evaluate(a.revert);
-    expect(diffFingerprints(before, await fp(w))).toEqual([]);
-  });
-  it('the rows through analyze: not refused, control base and ablated carry the readings', async () => {
-    const { records, ablations } = await record(WORLD, ['lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'hud.hidden']);
-    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
-    for (const [n, base] of [['lights.weapons.off', 2], ['lights.setup.off', 5], ['lights.all.off', 7]] as const) {
-      const row = a.ablations[n];
-      expect(row.refused, `${n}: ${row.reason}`).toBe(false);
-      expect(Math.min(...row.control.base)).toBe(base);
-      expect(Math.max(...row.control.ablated)).toBe(0);
-    }
-  });
-  it('vacuous: a scene with no lights of the kind refuses the row (base 0 proves nothing about a switch)', async () => {
-    const { records, ablations } = await record({ ...WORLD, lights: { weapons: 0, setup: 5 } }, ['lights.weapons.off', 'lights.setup.off', 'hud.hidden']);
-    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
-    expect(a.ablations['lights.weapons.off'].refused).toBe(true);
-    expect(a.ablations['lights.weapons.off'].reason).toMatch(/vacuous/);
-    expect(a.ablations['lights.setup.off'].refused).toBe(false);
-  });
-  it('a switch that does nothing (set answers true but the light stays) fails the control as not taking effect', async () => {
-    const w = createFakeWorld(WORLD);
-    const real = w.page.win.__ac.gfxDebug.set as (n: string, on: boolean) => boolean;
-    w.page.win.__ac.gfxDebug.set = (n: string, on: boolean) => (n === 'setupLights' ? true : real(n, on)); // ignores setupLights
-    const a = ablationByName('lights.all.off');
-    await w.page.evaluate(a.apply);
-    const abl = await observe(w, 'lights.all.off');
-    expect(abl).toBe(LIGHTS.setup);
-    const j = judgeControl(a.control.expect, [7], [abl]);
-    expect(j.ok).toBe(false);
-    expect(j.reason).toMatch(/did not take effect/);
-    // and the revert notices the switch is not where it was left (it never moved, so the state check still holds); the row is refused by the control
-    const records = await runSchedule(createFakeWorld(WORLD).page, buildSchedule(['lights.all.off'], CYCLES), [{ ...a, apply: '({ touched: [] })', revert: '({ restored: true, gameOwned: [] })' }], RUN);
-    const an = analyze(records, [{ ...a, apply: '({ touched: [] })', revert: '({ restored: true, gameOwned: [] })' }], { cycles: CYCLES, seed: 5 });
-    expect(an.ablations['lights.all.off'].refused).toBe(true);
-    expect(an.ablations['lights.all.off'].reason).toMatch(/did not take effect/);
-  });
-  it('shadows+lights.off: with only the shadow half working the composite stays above 0 and the row is refused', async () => {
-    const w = createFakeWorld(WORLD);
-    const real = w.page.win.__ac.gfxDebug.set as (n: string, on: boolean) => boolean;
-    w.page.win.__ac.gfxDebug.set = (n: string, on: boolean) => (n === 'weaponLights' || n === 'setupLights' ? true : real(n, on));
-    const a = ablationByName('shadows+lights.off');
-    await w.page.evaluate(a.apply);
-    const abl = await observe(w, 'shadows+lights.off');
-    expect(abl).toBe(LIGHTS.weapons + LIGHTS.setup); // the shadow draws are gone, the lights are not
-    expect(judgeControl(a.control.expect, [IN_PASS + 7], [abl]).ok).toBe(false);
-  });
-  it('F8: shadows+lights.off is refused as vacuous when either half is vacuous in the base scene (night or sealed place: no caster pass; or no lights), not run as a duplicate of the other half', async () => {
-    // a night world: no sun caster pass, the lights are real. The composite would only price lights (it equals lights.all.off), so its base reads 0 and the row is refused
-    const night: WorldSpec = { ...FULL_WORLD, lights: LIGHTS };
-    const w = createFakeWorld(night);
-    expect(await observe(w, 'shadows.off')).toBe(0);               // the shadows half is vacuous here, as it is at night in the real client
-    expect(await observe(w, 'shadows+lights.off')).toBe(0);        // so the composite's base is 0 too
-    const { records, ablations } = await record(night, ['shadows+lights.off', 'lights.all.off', 'hud.hidden']);
-    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
-    expect(a.ablations['shadows+lights.off'].refused).toBe(true);
-    expect(a.ablations['shadows+lights.off'].reason).toMatch(/vacuous/);
-    expect(a.ablations['lights.all.off'].refused).toBe(false);     // the lights-only row is the honest one at night
-    // the other half: shadows present, no lights at all
-    const dark = createFakeWorld({ ...WORLD, lights: { weapons: 0, setup: 0 } });
-    expect(await observe(dark, 'shadows+lights.off')).toBe(0);
-    // both halves real: the base reads their sum
-    expect(await observe(createFakeWorld(WORLD), 'shadows+lights.off')).toBeGreaterThan(IN_PASS);
-  });
-  it('a Classic page (no gfxDebug handle) throws from apply, leaves nothing recorded, and the control rejects instead of reading 0', async () => {
-    const w = createFakeWorld({ ...FULL_WORLD, lights: undefined });
-    for (const n of ['lights.weapons.off', 'lights.setup.off', 'lights.all.off']) {
-      await expect(w.page.evaluate(ablationByName(n).apply)).rejects.toThrow(/gfxDebug is missing/);
-      await expect(observe(w, n)).rejects.toThrow(/gfxDebug is missing/);
-    }
-    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
-  });
-  it('a gfxDebug that does not know a switch (an older build) fails apply, undoes what it had flipped, and records nothing', async () => {
-    const w = createFakeWorld(WORLD);
-    const real = w.page.win.__ac.gfxDebug.set as (n: string, on: boolean) => boolean;
-    w.page.win.__ac.gfxDebug.set = (n: string, on: boolean) => (n === 'setupLights' ? false : real(n, on));
-    await expect(w.page.evaluate(ablationByName('lights.all.off').apply)).rejects.toThrow(/not a known switch/);
-    expect(states(w)).toEqual({ weaponsEnabled: true, setupEnabled: true });
-    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
   });
 });
 
@@ -3354,7 +3211,7 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
   });
 
   it('the live command line of ml-fight-replay with the four new rows parses, combines in one session and keeps floor support at the default 8 slices', () => {
-    const rows = ['objects.anim', 'objects.hidden', 'particles.hidden', 'hud.hidden', 'shadows.off', 'lights.all.off', ...FIGHT_ROWS];
+    const rows = ['objects.anim', 'objects.hidden', 'particles.hidden', 'hud.hidden', 'shadows.off', ...FIGHT_ROWS];
     const o = parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(',')]);
     expect(o).toMatchObject({ scenario: 'ml-fight-replay', ablate: rows, slices: 8 });
     expect(() => assertFloorSupport(o.slices, rows.length)).not.toThrow();
@@ -3848,38 +3705,3 @@ describe('lights.total8 (the cost upper bound for retail\'s per-object 8-light p
   });
 });
 
-describe('lights.filler.skip.off (the saving of skipping the zero-intensity filler lights in the light loop)', () => {
-  const a = ablationByName('lights.filler.skip.off');
-  const pool = { statics: 70, dynamics: 4, loopMsPerLight: 0.05 };
-  const observe = async (w: ReturnType<typeof createFakeWorld>): Promise<number> => (await w.page.evaluate(a.control.observe)) as number;
-  it('adds work (it puts the pre-skip loop back), so its delta is the saving, and its control is a zero', () => {
-    expect(a.addsWork).toBe(true);
-    expect(a.control.expect).toEqual({ kind: 'zero' });
-  });
-  it('the control reads the 13 skipped fillers in base and 0 applied, judges ok, and revert puts the switch and the reading back', async () => {
-    const w = createFakeWorld({ ...FULL_WORLD, lightPool: pool, lights: { weapons: 2, setup: 3 } });
-    try {
-      const base = await observe(w);
-      expect(base).toBe(78 - 65);
-      const info = (await w.page.evaluate(a.apply)) as { switched: string[] };
-      expect(info.switched).toEqual(['fillerSkip']);
-      const off = await observe(w);
-      expect(off).toBe(0);
-      expect(judgeControl(a.control.expect, [base], [off]).ok).toBe(true);
-      expect(w.page.win.__ac.datLightBudget.census().total).toBe(78); // the count three.js keys programs on is untouched
-      const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
-      expect(rev.restored).toBe(true);
-      expect(await observe(w)).toBe(base);
-    } finally { setFillerSkipEnabled(true); }
-  });
-  it('end to end: the row measures the saving (13 skipped fillers at loopMsPerLight, in the render phase)', async () => {
-    try {
-      const { records, ablations } = await record({ ...FULL_WORLD, lightPool: pool, lights: { weapons: 2, setup: 3 } }, ['lights.filler.skip.off'], CYCLES);
-      const an = analyze(records, ablations, { cycles: CYCLES, seed: 7 });
-      const row = an.ablations['lights.filler.skip.off'];
-      expect(row.refused).toBe(false);
-      expect(row.phases!.render.deltaMs).toBeCloseTo(pool.loopMsPerLight * 13, 1);
-      expect(row.work!.ci95[0]).toBeGreaterThan(0);
-    } finally { setFillerSkipEnabled(true); }
-  });
-});

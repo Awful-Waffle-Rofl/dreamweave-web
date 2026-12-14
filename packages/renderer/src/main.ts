@@ -62,8 +62,6 @@ import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type S
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorClips, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
-import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
-import { ancestryKind } from './scene/WarmupTimeline.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
@@ -74,7 +72,7 @@ import { textureSamplerPrefs, type TexturePrefValues } from './models/TextureSam
 import { detailTexturing } from './models/DetailTexturing.js';
 import { DegradeLod } from './models/DegradeLod.js';
 import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrainAmbience.js';
-import { TerrainRenderer, terrainMaterialHooks } from './terrain/TerrainRenderer.js';
+import { TerrainRenderer } from './terrain/TerrainRenderer.js';
 import { SceneryInstancer } from './terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from './terrain/SceneryInstancePool.js';
 import { collectLiveResources } from './models/ResourceSweep.js';
@@ -160,12 +158,11 @@ import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
 import { buildLightWorldReporter, framePhaseTimerFor, reusableDrawStats } from './dreamweave/buildLightWorldReporter.js';
-import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
+import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { veilRootIn } from './dreamweave/gfx/sky/index.js';
-import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
@@ -190,7 +187,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { applyOverlayArray, overlayArrayOn } from './dreamweave/perf/overlayArray.js';
@@ -201,6 +198,7 @@ import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStat
 import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
@@ -233,7 +231,6 @@ import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
 import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
-import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
@@ -562,7 +559,7 @@ import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
-import { PHYSICS_STATE_KEY, warmVariantHooks } from './models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
@@ -651,7 +648,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a, programKindLabel } from './telemetry/MainThreadCost.js';
+import { PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, programKindLabel } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -2487,7 +2484,6 @@ async function main() {
     // materials compile), the renderer's live resources and the scene's size at the event.
     programsCreated: () => programCreations.sample(sceneManager.renderer?.info),
     // TELEM.first-minute-cover-split — whether compileAsync links off the main thread here.
-    parallelCompile: () => sceneManager.renderer?.extensions?.has(PARALLEL_COMPILE_EXT) ?? null,
     // TELEM.first-minute-after-cover-programs — the programs created since the last measured frame, by kind.
     programKinds: (coverLift) => programKinds.drain(coverLift),
     rendererState: () => {
@@ -2703,9 +2699,6 @@ async function main() {
   const terrainManager = new TerrainManager({ loadRadius: initialLandscapeDrawDistance, landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
-  // DreamWeave Enhanced water: record every terrain material's water role as it is built (recording only; the
-  // patch reads the records while an Enhanced preset with water is chosen). Before buildTerrainMaterials below.
-  if (isDreamWeave()) terrainMaterialHooks.created = recordTerrainMaterial;
 
   // RELEASE.streaming-charselect-weight — streamed DATs: the terrain
   // materials and sky objects read the world pack, which loads behind
@@ -2866,12 +2859,9 @@ async function main() {
   // per landblock, their collision keys, the sealed-interior landscape
   // toggle and the budgeted load scheduler live in LandblockObjectStreamer
   // (world/LandblockObjectStreamer.ts); main.ts supplies the world services.
-  // PERF.4 — GPU prewarm under the portal-space cover (scene/RendererWarmup);
-  // assigned just below, once the streamer it watches exists.
-  let rendererWarmup: RendererWarmup | null = null;
   // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
-  applyTerrainCull(terrainRenderer, () => rendererWarmup);
+  applyTerrainCull(terrainRenderer);
   // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; ON by default in DreamWeave (the owner accepted the residual pixel differences, see the file); `?overlayarray=0` turns it off (dreamweave/perf/overlayArray.ts).
   // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh. Read only when the merge
   // is going to run (with ?overlayarray=0 nothing of the merge runs), and again when acDebug turns it on.
@@ -2882,8 +2872,6 @@ async function main() {
   if (overlayArrayOn()) readOverlayArrayLimit();
   applyOverlayArray(terrainRenderer);
   let overlayArrayOverride: boolean | null = null;
-  /** The faded copy of each server-object surface the warm compiled (one per base material). */
-  const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
   // stabs) run their Setup DefaultScript like every CPhysicsObj
   // (CPhysicsObj::InitDefaults @ 005139d0): torch flames, braziers, lamp
@@ -2982,29 +2970,6 @@ async function main() {
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
-  // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
-  // behind the portal-space cover (scene/RendererWarmup.ts).
-  if (sceneManager.renderer) {
-    rendererWarmup = new RendererWarmup(sceneManager.renderer, sceneManager.scene, sceneManager.camera, {
-      isCovered: () => gameUI.portalSpaceCovering,
-      contentVersion: () => landblockObjects.totalModelsPlaced + sceneManager.scene.children.length,
-      // PERF.firefox-cover-compile-stall - a server object's parts draw a faded copy of their surfaces whenever it fades (materialize, death, cloak), and a transparent or clip-map
-      // part draws an in-cell material of its own once it walks into a building (perf/indoor-shadow-skip: the sun-shadow receiver is left out of its program at the High preset):
-      // both compiled under the cover too, once per surface (ObjectTranslucency warmVariantHooks builds the two hooks).
-      ...warmVariantHooks(fadedVariants),
-      // DreamWeave W1 (?warmslice=, on by default in DreamWeave; =0 turns it off): the cover warm compiles in budgeted batches.
-      coverBatches: isDreamWeave() && warmSliceOn(),
-    });
-    const warm = rendererWarmup;
-    if (compileTrace) compileTrace.warmedMaterial = m => warm.compiledMaterial(m);
-    // PERF.p1-warm-timeline - debug pages only: each late program's material signature and object ancestry.
-    if (compileTrace && debugGlobalsEnabled()) {
-      compileTrace.materialInfo = (o, m) => ({
-        signature: fnv1a(programSignature(o as THREE.Object3D, m as THREE.Material)), ancestry: ancestryKind(o as THREE.Object3D),
-      });
-    }
-  }
-
   // Skybox
   await new Promise(r => setTimeout(r, 50));
   const skybox = new SkyboxRenderer(regionDesc?.skyInfo, regionDesc?.gameTime);
@@ -3041,8 +3006,6 @@ async function main() {
     skybox.initSkyObjects(modelRenderer);
     if (skybox.skyObjectsGroup) {
       sceneManager.scene.add(skybox.skyObjectsGroup);
-      // Their programs compile at character select, not inside the login gate's warm (RendererWarmup.precompile).
-      rendererWarmup?.precompile(skybox.skyObjectsGroup);
     }
     // Re-apply time of day after sky objects are loaded so their initial
     // properties (visibility, color, arc position) are set correctly
@@ -3140,7 +3103,6 @@ async function main() {
       const group = skybox.dayGroupName;
       runRetryingOnArrival(worldStreamingDats?.store, () => {
         skybox.rebuildSkyObjects(modelRenderer);
-        if (skybox.skyObjectsGroup) rendererWarmup?.precompile(skybox.skyObjectsGroup);
       }, () => skybox.dayGroupName === group);
     }
     if (rainyDayGroup) console.log('[Weather] Rainy day group — DAT rain layers active');
@@ -3604,6 +3566,9 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
+  // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
+  let acgl2WorldReadySource: WorldReadySource | null = null;
+  const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
   // CORE.17.k.b.b.a.g.b — retail's 3D-view selection feedback is the object's
   // own lighting (UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound
   // @ 004e5ad0 → CPhysicsObj::SetLighting(LIGHT_HIGH), Global_Loop @ 004e5620's
@@ -6676,7 +6641,7 @@ async function main() {
   function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null) {
     // Show portal space transition while world loads
     showArrivalTunnel();
-    rendererWarmup?.requestWarm(); // PERF.4 — prewarm the arrival ring under the cover
+    acgl2WorldReady.arm(performance.now()); // the tunnel holds until acgl2 reports the arrival's world ready
 
     // Always load outdoor terrain and objects — even when starting inside a surface building
     // (like Holtburg starter). The terrain is visible through doors/windows and needed when
@@ -6898,7 +6863,7 @@ async function main() {
 
     // Show portal space transition
     showArrivalTunnel();
-    rendererWarmup?.requestWarm(); // PERF.4 — prewarm the destination under the cover
+    acgl2WorldReady.arm(performance.now()); // the tunnel holds until acgl2 reports the destination's world ready
 
     // BUG.invented-portal-burst-and-spell-effects — no local arrival burst:
     // the materialize effect is our table's UnHide script, played when the
@@ -22687,25 +22652,11 @@ async function main() {
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
   // times a second like the nametags, then each frame only the chosen markers follow their objects.
   const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
-  {
-    // Compile the matcap and outline programs with the other warmed ones, not mid-frame at the first marker.
-    const warm = questMarkers.warmupObject();
-    sceneManager.scene.add(warm);
-    rendererWarmup?.precompile(warm);
-  }
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
   // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
   const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
-  {
-    // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
-    if (isDreamWeave()) {
-      const warm = pinBeams.warmupObject();
-      sceneManager.scene.add(warm);
-      rendererWarmup?.precompile(warm);
-    }
-  }
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
   const navBeam = new NavWaypointOverlay(sceneManager.scene);
   const pinViewer = { x: 0, y: 0, z: 0 };
@@ -24093,8 +24044,8 @@ async function main() {
     // and scissored warm passes; during play, newly streamed subtrees get an
     // async compile + a 1x1 geometry-upload draw.
     framePhases.mark(PHASE.lod);
-    // DreamWeave: not while the tunnel is up but not yet on screen (its warm passes would blank the world canvas's last frame).
-    if (!gameUI.portalTunnelRevealPending) rendererWarmup?.tick(now);
+    // C0w: under the cover nothing draws, so acgl2's pending uploads are issued here (worldReady.ts); not while the tunnel is up but not yet on screen.
+    if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     framePhases.mark(PHASE.warmup);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while
@@ -24128,7 +24079,7 @@ async function main() {
       at: performance.now(), workMs: performance.now() - workStart,
       warmupMs: framePhases.frameMs[PHASE.warmup], renderMs: framePhases.frameMs[PHASE.render],
       covered: gameUI.portalSpaceCovering, worldHidden: gameUI.worldHiddenByPortalSpace,
-      tunnelState: gameUI.portalSpaceState, warm: rendererWarmup?.phaseName ?? 'none',
+      tunnelState: gameUI.portalSpaceState, warm: acgl2WorldReady.armed ? 'acgl2' : 'none',
     });
     // RELEASE.first-minute — counters only (WorldReporter.frame); the world counts as drawn once no portal space covers it.
     const frameWorkMs = performance.now() - workStart;
@@ -24193,8 +24144,6 @@ async function main() {
     if (blackFrameOn()) blackFrameControl.enable();
   }
 
-  // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
-  if (DW_DIAG_BUILD && warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => frontDoorHandoff.marks.enterAt !== null || gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
 
   animate();
 
@@ -24244,9 +24193,8 @@ async function main() {
     get gameFov() { return sceneManager.gameFov; },
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
     worldFramePresented: () => sceneManager.worldFramePresented,
-    // PERF.firefox-cover-compile-stall - no KHR_parallel_shader_compile: the tunnel's CONTINUE waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the sliced warm.
-    // The KHR-path hold (rendererWarmup.tunnelHold, PERF.p1-warm-misses) is NOT wired: at a 4x CPU throttle it ran to the 30 s cap on a teleport.
-    portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || (rendererWarmup?.slicing ?? false),
+    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's uploads of what it was fed (programs are linked at build; waitingBlocks counts blocks still owed a file), capped (WORLD_READY_CAP_MS).
+    portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || acgl2WorldReady.hold(performance.now()),
     setDegradePrefs,
     setDetailTexturing,
     setLandscapeDetailTexturing,
@@ -24262,7 +24210,8 @@ async function main() {
   const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
-    get rendererWarmup() { return rendererWarmup; },
+    /** C0w: the tunnel's acgl2 hold (armed at an arrival, released when acgl2 reports its world ready or the cap passes). */
+    get worldReadyGate() { return acgl2WorldReady; },
     /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */
     get arrival() { return arrivalRing.debugReadings; },
     /** DreamWeave perf (HUD build split) - the last HUD-first build's steps, slices and times. */
@@ -24489,10 +24438,9 @@ async function main() {
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
-      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
+      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three).
       horizon: new HorizonAdopter({
         root: () => horizonShared.root,
-        glTexture: (tex) => ((sceneManager.renderer?.properties.get(tex) as { __webglTexture?: WebGLTexture } | undefined)?.__webglTexture ?? null),
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
       markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }),
@@ -24558,6 +24506,7 @@ async function main() {
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;
+    acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;

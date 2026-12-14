@@ -4,8 +4,9 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-shadow-probe.ts --scenario eastham-square --label shadowprobe --param acgl2shadow=1
  *
- * Under threeOff (the shadow's end state: three draws nothing) add `--param acgl2threeoff=1`: both shots (shadow on, shadow off) are then acgl2-only frames, `threeShadows.near.renders` must stay 0 (three's
- * shadow pass never ran) and `onVsOff.darker` is the shadow's own pixels.
+ * Under threeOff (the shadow's end state: three draws nothing) add `--param acgl2threeoff=1` and NO shadow parameter: the shadow is on by default there at the High tier (`--param acgl2shadow=0` is
+ * the off control). Both shots (shadow on, shadow off) are then acgl2-only frames, `threeShadows.near.renders` must stay 0 (three's shadow pass never ran), `shadowOn.worldShadowCasters` is the
+ * caster records acgl2 drew into the map on the last frame (above 0 at High, 0 below it) and `onVsOff.darker` is the shadow's own pixels.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

@@ -1,5 +1,5 @@
 /**
- * acgl2 M6 lightweight sun shadow, host side: the knob (`?acgl2shadow=1`, default OFF), the near-cascade record the shadow pass publishes
+ * acgl2 M6 lightweight sun shadow, host side: the knob (`?acgl2shadow=1` forces it on, `=0` off, no parameter is on; the tier gate is verify-acgl2-shadow-threeoff.ts), the near-cascade record the shadow pass publishes
  * (gfx/shadows/live.ts `acgl2ShadowRecord`, written by pass.ts), and the install's step after `beginFrame` that hands the map to acgl2 only on frames acgl2 draws.
  */
 import * as THREE from 'three';
@@ -11,21 +11,29 @@ import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
-import { acgl2ShadowFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { acgl2ShadowFromSearch, createAcgl2Handle, shadowWanted } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 
 afterEach(() => { casterExclusion.begin = null; casterExclusion.end = null; sunShadowsLive.on = false; acgl2ShadowRecord.valid = false; acgl2ShadowRecord.target = null; acgl2ShadowRecord.takeover = null; });
 
 describe('the knob', () => {
-  it('is off by default and on only for 1, true, on, yes', () => {
-    expect(acgl2ShadowFromSearch('')).toBe(false);
+  it('parses to a tri-state: 1, true, on, yes force it on; 0, false, off, no force it off; no parameter (or anything else) is the default, null', () => {
+    expect(acgl2ShadowFromSearch('')).toBeNull();
+    expect(acgl2ShadowFromSearch('?acgl2shadow=maybe')).toBeNull();
     expect(acgl2ShadowFromSearch('?acgl2shadow=0')).toBe(false);
     expect(acgl2ShadowFromSearch('?acgl2shadow=off')).toBe(false);
+    expect(acgl2ShadowFromSearch('?acgl2shadow=No')).toBe(false);
     expect(acgl2ShadowFromSearch('?acgl2shadow=1')).toBe(true);
     expect(acgl2ShadowFromSearch('?acgl2shadow=ON')).toBe(true);
-    expect(createAcgl2Handle('').knobs.shadow).toBe(false);
+    expect(createAcgl2Handle('').knobs.shadow).toBeNull();
     expect(createAcgl2Handle('?acgl2shadow=1').knobs.shadow).toBe(true);
+    expect(createAcgl2Handle('?acgl2shadow=0').knobs.shadow).toBe(false);
+  });
+
+  it('shadowWanted: an explicit knob wins either way; the default is on', () => {
+    const rows: Array<[boolean | null, boolean]> = [[null, true], [true, true], [false, false]];
+    for (const [shadow, want] of rows) expect(shadowWanted({ shadow }), `shadow ${String(shadow)}`).toBe(want);
   });
 });
 
@@ -187,9 +195,9 @@ function installRig(calls: string[], search = '') {
 }
 
 describe('the install hands the near map to acgl2 only when the knob is on and acgl2 draws the frame', () => {
-  it('knob off (the default): acgl2 draws, no caster draw, no receiver', async () => {
+  it('knob off (?acgl2shadow=0): acgl2 draws, no caster draw, no receiver', async () => {
     const calls: string[] = [];
-    const r = installRig(calls);
+    const r = installRig(calls, '?acgl2shadow=0');
     await r.enable();
     r.publish();
     r.frame();
@@ -224,16 +232,31 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
 
   it('the takeover predicate is true only with the knob on and acgl2 drawing the frame, and is released with the exclusion', async () => {
     const calls: string[] = [];
-    const r = installRig(calls);
+    const r = installRig(calls, '?acgl2shadow=0');
     expect(acgl2ShadowRecord.takeover).toBeNull();
     await r.enable();
     const t = acgl2ShadowRecord.takeover!;
     expect(t).not.toBeNull();
-    expect(t()).toBe(false); // knob off (default)
+    expect(t()).toBe(false); // knob off
     r.inst.handle.knobs.shadow = true;
     expect(t()).toBe(true);
     r.inst.setEnabled(false);
     expect(acgl2ShadowRecord.takeover).toBeNull();
+  });
+
+  it('gate matrix: absent and =1 hand the map to acgl2, =0 does not', async () => {
+    const rows: Array<[string, boolean]> = [['', true], ['?acgl2shadow=1', true], ['?acgl2shadow=0', false]];
+    for (const [search, drawn] of rows) {
+      const calls: string[] = [];
+      const r = installRig(calls, search);
+      await r.enable();
+      r.publish();
+      r.frame();
+      expect(calls.some((c) => c.startsWith('casters')), `search "${search}"`).toBe(drawn);
+      expect(calls.some((c) => c.startsWith('receiver')), `search "${search}"`).toBe(drawn);
+      expect(acgl2ShadowRecord.takeover!(), `search "${search}"`).toBe(drawn);
+      r.inst.setEnabled(false);
+    }
   });
 
   it('drawShadowCasters answering -1 (it did not clear and draw): no receiver is set; 0 (cleared, nothing in the light box) still sets it', async () => {

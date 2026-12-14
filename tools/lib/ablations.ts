@@ -837,87 +837,12 @@ const shadowsOff: Ablation = {
 };
 
 /**
- * The light-source ablations (lights.weapons.off, lights.setup.off, lights.all.off, shadows+lights.off). They flip the game's own debug switches through
- * `__ac.gfxDebug.set` (the same handle gfx-ab drives): `weaponLights` (weapon and missile lights) and `setupLights` (the retail Setup lights: torches, braziers
- * and every physics object's own lights, DatLightBudget). Both switches are module state, not scene state, so there is nothing for the scene fingerprint to
- * compare: the revert asks the report (`gfxDebug.info().lights`) whether each switch is back where apply found it, and answers `restored: false` when not.
- * The controls read the same report: `weapons` (lights the weapon tracker holds) and `setup` (Setup lights the last budget pass enabled), once per animation
- * frame for CONTROL_FRAMES frames. A page with no Enhanced graphics (no gfxDebug, or a switch that answers false) throws instead of measuring nothing.
- */
-const lightsInfoJs = (expr: string, what: string): string => `(async () => {
-    ${FRAMES_JS}
-    const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error('observe: __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
-    let sum = 0, n = 0;
-    for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
-      await frames(1);
-      const l = g.info().lights;
-      if (!l || typeof l.weapons !== 'number' || typeof l.setup !== 'number') throw new Error('observe: gfxDebug.info().lights is missing or malformed (' + ${JSON.stringify(what)} + ')');
-      sum += (${expr}); n++;
-    }
-    return sum / n;
-  })()`;
-
-/** Flip the named gfxDebug switches off, remembering where each was (the report's `<which>Enabled`). Throws (nothing recorded) when the handle or a switch is missing. */
-function lightSwitchApply(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
-  return `(() => {
-    const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(name)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
-    const l0 = g.info().lights; if (!l0) throw new Error(${JSON.stringify(name)} + ': gfxDebug.info().lights is missing');
-    const sw = ${JSON.stringify(switches)}; const prev = {};
-    for (const [sw1, flag] of sw) { if (typeof l0[flag] !== 'boolean') throw new Error(${JSON.stringify(name)} + ': info().lights.' + flag + ' is missing'); prev[sw1] = l0[flag]; }
-    S[${JSON.stringify(name)}] = { prev, swallowed: 0 };
-    for (const [sw1] of sw) if (g.set(sw1, false) !== true) { for (const k of Object.keys(prev)) g.set(k, prev[k]); delete S[${JSON.stringify(name)}]; throw new Error(${JSON.stringify(name)} + ': gfxDebug.set(' + sw1 + ') is not a known switch'); }
-    return { switched: sw.map((x) => x[0]), touched: [] };
-  })()`;
-}
-
-function lightSwitchRevert(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
-  return `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const g = window.__ac.gfxDebug; let ok = true;
-    if (g) {
-      for (const k of Object.keys(rec.prev)) g.set(k, rec.prev[k]);
-      const l = g.info().lights; for (const [sw1, flag] of ${JSON.stringify(switches)}) if (!l || l[flag] !== rec.prev[sw1]) ok = false;
-    } else ok = false;
-    delete S[${JSON.stringify(name)}]; return { restored: ok, replacedByGame: !ok, swallowed: 0, mergedKeys: 0, gameOwned: [] };
-  })()`;
-}
-
-const WEAPON_SW = [['weaponLights', 'weaponsEnabled']] as const;
-const SETUP_SW = [['setupLights', 'setupEnabled']] as const;
-const BOTH_SW = [...WEAPON_SW, ...SETUP_SW] as const;
-
-const lightsWeaponsOff: Ablation = {
-  name: 'lights.weapons.off',
-  describe: 'turns the weapon and missile lights off (gfxDebug weaponLights: the Enhanced light set keeps the outdoor static lamps, the weapon tracker is emptied); the retail Setup lights (torches, braziers, object lights) and the sun shadows are not touched',
-  apply: lightSwitchApply('lights.weapons.off', WEAPON_SW),
-  revert: lightSwitchRevert('lights.weapons.off', WEAPON_SW),
-  control: { quantity: 'weapon lights held (gfxDebug.info().lights.weapons)', observe: lightsInfoJs('l.weapons', 'weapons'), expect: { kind: 'zero' } },
-};
-
-const lightsSetupOff: Ablation = {
-  name: 'lights.setup.off',
-  describe: 'turns the retail Setup (DAT) lights off (gfxDebug setupLights: DatLightBudget enables none of the cells\' static torches and braziers nor any object\'s own Setup lights; the fixed light total keeps its fillers so no program recompiles); the weapon lights, the Enhanced outdoor lamps and the sun shadows are not touched',
-  apply: lightSwitchApply('lights.setup.off', SETUP_SW),
-  revert: lightSwitchRevert('lights.setup.off', SETUP_SW),
-  control: { quantity: 'Setup lights enabled (gfxDebug.info().lights.setup)', observe: lightsInfoJs('l.setup', 'setup'), expect: { kind: 'zero' } },
-};
-
-const lightsAllOff: Ablation = {
-  name: 'lights.all.off',
-  describe: 'turns both light sources off at once: the weapon and missile lights and the retail Setup lights (the two switches above); the outdoor static lamps and the sun shadows are not touched',
-  apply: lightSwitchApply('lights.all.off', BOTH_SW),
-  revert: lightSwitchRevert('lights.all.off', BOTH_SW),
-  control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
-};
-
-/**
  * lights.total8: a COST UPPER BOUND for retail's per-object light cap (Render::minimize_object_lighting @ 0054d480 picks at most 8 lights per object, dynamic
  * first; `curLightUsage[8]`). dw-web instead pads the scene's point-light total to one constant (caps 60 + 10 plus a reserve of 8) and every lit vertex of a
  * cell (envcell / cellobject kinds, models/RetailLighting.ts GLSL_POINT_GUARD) loops over all of them. The row forces the total three.js sees to 8
  * (`datLightBudget.totalOverride`, effects/DatLightBudget.ts): the nearest 8 DAT lights minus the viewer light, dynamic first, padded with fillers to 8, so the
  * per-vertex loop runs 8 iterations instead of 78. It REMOVES work, and it changes the picture on purpose (far lights go dark), so its delta is the most any
- * 8-light scheme could save, not what retail-faithful selection would save. `lights.setup.off` does NOT measure this: it keeps the loop (fillers hold the total).
+ * 8-light scheme could save, not what retail-faithful selection would save.
  * The first ablated slice also pays the one-off recompile of every lit program at the new light count; the report's per-slice medians absorb it.
  */
 const LIGHTS_TOTAL8_NAME = 'lights.total8';
@@ -951,62 +876,6 @@ const lightsTotal8: Ablation = {
     })()`,
     expect: { kind: 'dropBy', frac: 0.5 },
   },
-};
-
-/**
- * lights.filler.skip.off: puts the PRE-skip light loop back. DatLightBudget's zero-intensity filler lights (and the indoor view's pass pads) now carry
- * `distance 0`, which the retail light term rejects on its first line (models/RetailLighting.ts `acPointLight`, `acPartLit`; smooth `dwPxPool`), so the ~60
- * fillers of the fixed 78-light total cost one uniform compare each instead of a full evaluation. The output is identical (a filler is black and out of range
- * either way) and the light COUNT is untouched, so three.js keeps one program. The row flips the gfxDebug switch `fillerSkip` off: the fillers go back to
- * `distance 1` and every vertex evaluates all of them again. It ADDS work, so the delta is the skip's SAVING. The control reads how many visible fillers are skipped
- * (datLightBudget.fillerSkippedCount): the row is vacuous (refused) where the base has no fillers to skip.
- */
-const FILLER_SKIP_NAME = 'lights.filler.skip.off';
-const FILLER_SW = [['fillerSkip', 'fillerSkipEnabled']] as const;
-
-const lightsFillerSkipOff: Ablation = {
-  name: FILLER_SKIP_NAME,
-  addsWork: true,
-  describe: 'puts the pre-skip light loop back (gfxDebug fillerSkip off: the zero-intensity filler lights carry distance 1 again, so every lit vertex evaluates all ~78 point lights, not just the enabled ones); the light count and the output are the same either way; the delta is the filler skip\'s saving',
-  apply: lightSwitchApply(FILLER_SKIP_NAME, FILLER_SW),
-  revert: lightSwitchRevert(FILLER_SKIP_NAME, FILLER_SW),
-  control: {
-    quantity: 'visible filler lights the light term skips (datLightBudget.fillerSkippedCount)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const b = ${LIGHT_BUDGET}; if (!b || !('fillerSkippedCount' in b)) throw new Error('observe: __ac.datLightBudget.fillerSkippedCount is missing');
-      await frames(${CONTROL_FRAMES});
-      return b.fillerSkippedCount;
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
-const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
-    ${FRAMES_JS}
-    const shadows = await (${OBSERVE_SHADOW_DRAWS_JS.trim()});
-    const lights = await (${lightsInfoJs('l.weapons + l.setup', 'weapons + setup').trim()});
-    // A composite is only a composite when BOTH halves exist in the base scene. With the composite not applied (the base reading), a half that reads 0 (no sun caster pass at night or
-    // in a sealed place, or no lights) makes the row duplicate the other half's ablation, so the base reads 0 and the control refuses the row as vacuous.
-    const S = window.__perfAbl || {};
-    if (!S['shadows.off'] && (shadows <= 0 || lights <= 0)) return 0;
-    return shadows + lights;
-  })()`;
-
-const shadowsLightsOff: Ablation = {
-  name: 'shadows+lights.off',
-  describe: 'shadows.off and lights.all.off together (the sun caster pass skipped, the weapon and Setup lights off): the cost of everything that lights and shades the scene beyond the retail baseline; applied and reverted as one ablation, and the control is the sum of the two quantities, so it reads 0 only when both halves took effect',
-  apply: `(() => {
-    const a = (${stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`)});
-    let b; try { b = (${lightSwitchApply('lights.all.off', BOTH_SW)}); } catch (e) { (${stubRevert('shadows.off', SHADOW_MAP, 'render')}); throw e; }
-    return { shadows: a, lights: b, touched: [] };
-  })()`,
-  revert: `(() => {
-    const b = (${lightSwitchRevert('lights.all.off', BOTH_SW)}); const a = (${stubRevert('shadows.off', SHADOW_MAP, 'render')});
-    return { restored: a.restored && b.restored, replacedByGame: a.replacedByGame || b.replacedByGame, swallowed: a.swallowed || 0, mergedKeys: 0, gameOwned: [] };
-  })()`,
-  control: { quantity: 'shadow caster draws per frame plus weapon and Setup lights', observe: OBSERVE_SHADOWS_AND_LIGHTS_JS, expect: { kind: 'zero' } },
 };
 
 /**
@@ -2352,12 +2221,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   shadowsOff,
-  lightsWeaponsOff,
-  lightsSetupOff,
-  lightsAllOff,
   lightsTotal8,
-  lightsFillerSkipOff,
-  shadowsLightsOff,
   renderNull,
   objectsCullCastersOff,
   interiorsHidden,
@@ -2417,7 +2281,6 @@ export function fingerprintTask(): string {
     const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
     const c = ac.gameUI && ac.gameUI.container;
     const dbg = window.acDebug;
-    const lightsRep = ac.gfxDebug && typeof ac.gfxDebug.info === 'function' ? ac.gfxDebug.info().lights : null;
     const handles = {
       'serverObjectManager.updateAnimations': own(ac.serverObjectManager, 'updateAnimations') ? idOf(ac.serverObjectManager.updateAnimations) : 'proto',
       'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
@@ -2454,14 +2317,10 @@ export function fingerprintTask(): string {
       'combatOverlay.frame': ac.combatOverlay ? (own(ac.combatOverlay, 'frame') ? idOf(ac.combatOverlay.frame) : 'proto') : 'none',
       'spellEffects.update': ac.spellEffects ? (own(ac.spellEffects, 'update') ? idOf(ac.spellEffects.update) : 'proto') : 'none',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
-      // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
-      'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
-      'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
       // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
       // acgl2 is the only renderer: whether it is enabled (absent = a page without the acgl2 handle).
       'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
-      'gfxDebug.fillerSkip': lightsRep ? String(lightsRep.fillerSkipEnabled) : 'none',
       // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
       'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',
       // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).

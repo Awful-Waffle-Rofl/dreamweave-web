@@ -11,10 +11,9 @@
  * sector acgl2 cannot take) leaves `active` false: the ring is absent that frame.
  *
  * Differences from three's draw (README "Horizon ring"): acgl2's lighting is the landscape sum only (no hemisphere tint, HDR ceiling or light set, none of
- * which acgl2's terrain takes either), and the fog is the haze colour from the same sky probe cube the three programs sample.
+ * which acgl2's terrain takes either), and the fog is the plain fog colour (the haze colour tint and its sky probe are dropped, docs/acgl2-dropped-enhanced.md section 14).
  */
 import type * as THREE from 'three';
-import { HAZE_STEP } from '../gfx/haze/index.js';
 
 /** The slice of acgl2's `HorizonRing` this reads (checked by shape: the instance comes from a dynamic import). */
 export interface HorizonRingTarget {
@@ -28,13 +27,9 @@ export interface HorizonRingTarget {
 export interface HorizonSource {
   /** The ring's root Object3D (`HORIZON_ROOT_NAME`), or null before the installer made it. */
   root(): THREE.Object3D | null;
-  /** The GL texture three holds for a three texture (its `__webglTexture`), or null while none exists yet. */
-  glTexture(tex: THREE.Texture): WebGLTexture | null;
 }
 
 interface Entry { mesh: THREE.Mesh; key: number; geo: THREE.BufferGeometry | null; seen: number }
-
-const hazeU = HAZE_STEP.uniforms as unknown as Record<string, { value: unknown }>;
 
 export class HorizonAdopter {
   private target: HorizonRingTarget | null = null;
@@ -98,9 +93,7 @@ export class HorizonAdopter {
     }
     this.bad = bad;
     if (bad > 0) { target.active = false; return; }
-    const cube = hazeU.dwHazeCube.value as THREE.Texture | null;
-    const gl = cube ? this.source.glTexture(cube) : null;
-    target.setHaze(gl, (hazeU.dwHazeK.value as number) * (hazeU.dwHazeOn.value as number), (hazeU.dwHazeProbe.value as number) > 0.5);
+    target.setHaze(null, 0, false); // the haze colour tint is dropped (docs/acgl2-dropped-enhanced.md section 14): the ring fogs to the plain fog colour
     target.active = kids.length > 0;
   }
 

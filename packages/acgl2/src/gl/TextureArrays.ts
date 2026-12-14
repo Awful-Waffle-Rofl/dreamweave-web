@@ -391,6 +391,13 @@ export class TextureArrays {
     return { width: b.width, height: b.height, format: b.format, wrap: b.wrap, mipLevels: b.mipLevels, maxLayers: b.maxLayers };
   }
 
+  /** Upload work the next `flush()` would do: layers waiting, plus one per bucket whose GL texture is missing or must grow. 0 = what the GPU holds is current. */
+  get pendingLayers(): number {
+    let n = 0;
+    for (const b of this.buckets) n += (b.fullUpload || b.glCapacity !== b.capacity || !b.texture ? 1 : 0) + b.pending.length;
+    return n;
+  }
+
   /** Create/grow textures and upload pending layers. Call before the frame's draws. */
   flush(): void {
     const gl = this.gl;

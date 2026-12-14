@@ -23,9 +23,6 @@ import {
   ALPHA_TEST_REF_256, ALPHA_TEST_REF_DDS, applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialHooks, surfaceMaterialState,
 } from '../packages/renderer/src/models/MaterialFactory.js';
 import { fadedMaterialVariant, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { FOLIAGE_TABLE, HOLTBURG_NOON_SOUTHEAST } from '../tools/lib/gfx-ab-expect/foliage.ts';
-import { EXPECT_TABLES, resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
-import { SCENES } from '../tools/lib/gfx-ab-lib.ts';
 
 const CLIP = SurfaceType.Base1Image | SurfaceType.Base1ClipMap;
 
@@ -301,8 +298,8 @@ function host(): GfxSceneHost {
 }
 
 describe('cut-out edges: the feature', () => {
-  it('is a default feature; it sets the hook, follows the effects in force, and Classic turns it off', () => {
-    expect(GFX_FEATURES).toContain(installFoliage);
+  it('it sets the hook, follows the effects in force, and Classic turns it off', () => {
+    expect(GFX_FEATURES).not.toContain(installFoliage); // unwired under acgl2: the installer is only kept for the cut-out batch and shadow casters
     surfaceMaterialHooks.sync = null;
     const c = fakeController('low');
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: c, setShaderExtension: () => {}, features: [installFoliage] });
@@ -413,18 +410,5 @@ describe('cut-out edges: the retail programs carry three\'s alphatest chunk', ()
       inst.uninstall();
     }
     expect([classic, enhanced]).toEqual([[true, true], [true, true]]);
-  });
-});
-
-describe('cut-out edges: the gfx-ab scene', () => {
-  it('the judged rows look southeast from the stock Holtburg noon drop point, in a scene of their own', () => {
-    const noon = SCENES.find((x) => x.name === 'holtburg-noon')!;
-    expect([HOLTBURG_NOON_SOUTHEAST.teleport, HOLTBURG_NOON_SOUTHEAST.timeOfDay]).toEqual([noon.teleport, noon.timeOfDay]);
-    expect(HOLTBURG_NOON_SOUTHEAST.look).toEqual({ az: 135, alt: 0, hfov: 80 });
-    expect(noon.look).toBeUndefined(); // the shared scene, and so every other table's capture, keeps the game's own view
-    expect(FOLIAGE_TABLE.scenes).toEqual([HOLTBURG_NOON_SOUTHEAST]);
-    expect(FOLIAGE_TABLE.rows.filter((r) => r.expect === 'differs').map((r) => r.scene)).toEqual(['holtburg-noon-southeast', 'holtburg-noon-southeast', 'holtburg-noon-southeast']);
-    expect(EXPECT_TABLES.foliage.map((t) => t.id)).toEqual(['base', 'foliage']);
-    expect(resolveExpect('wavec').scenes.map((x) => x.name)).toContain('holtburg-noon-southeast');
   });
 });

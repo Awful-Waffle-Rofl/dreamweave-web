@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
+import type { WorldReadySource } from './worldReady.js';
 import { acgl2ShadowRecord, noteThreeOffFrame, threeOffGate } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -15,7 +16,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -28,6 +29,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
   programsReady(): boolean;
   finishPrograms(): string | null;
+  /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
+  readiness?(): WorldReadiness;
+  settleUploads?(): number;
   readonly stats: FrameStats;
   /** Time the cull and the submission into `stats.cullMs` / `stats.submitMs`. */
   profile: boolean;
@@ -195,7 +199,9 @@ export interface Acgl2Installation {
   threeDrawsNothing(): boolean;
   /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a clear frame, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
   drewFrame(): boolean;
-  /** The switch: true builds acgl2 on first use and starts drawing; false removes the hook. Returns whether it is on afterwards. */
+  /** C0w: the portal tunnel's world-ready source (worldReady.ts): readiness is null whenever acgl2 is not drawing. */
+  readonly worldReady: WorldReadySource;
+  /** The switch: true builds acgl2 on first use and starts drawing; false removes the hook (a blank world). Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
   info(): Acgl2Info;
@@ -419,7 +425,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.enabled && instance !== null && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
   // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass fits the near cascade only (live.ts acgl2ShadowRecord.takeover).
-  const takeoverNow = (): boolean => handle.knobs.shadow && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
+  const takeoverNow = (): boolean => shadowWanted(handle.knobs) && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
   const claimShadowTakeover = (): void => { acgl2ShadowRecord.takeover = takeoverNow; };
   const releaseShadowTakeover = (): void => {
     if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
@@ -434,7 +440,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const shRecv = { texture: null as unknown as WebGLTexture, map: acgl2ShadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
   const shadowStep = (a: Acgl2Instance): void => {
     const rec = acgl2ShadowRecord;
-    if (!handle.knobs.shadow || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
+    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
     const r = host.renderer!;
     if (rec.target !== shTarget) {
       shTarget = rec.target; shFb = null; shTex = null;
@@ -676,6 +682,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     creatureViews: views,
     threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
+    worldReady: {
+      readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
+      settle: () => {
+        const a = instance;
+        if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
+        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); } finally { host.renderer?.resetState(); } // the uploads issued raw GL
+      },
+    },
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
