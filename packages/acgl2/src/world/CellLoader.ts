@@ -70,6 +70,8 @@ export interface CellLoaderStats {
   /** Animated stabs HELD by the static-animation layer (they loop), and animated stabs filed at their Resting frame because the layer refused them or there is none. Both count in `stabs` too. */
   animatedHeld: number;
   animatedRest: number;
+  /** Stabs whose Setup has a DefaultAnimation, counted before any policy or filing (a census: the dat's own count of what is in the loaded cells). */
+  animatedSeen: number;
   scriptedSkipped: number;
   spilled: number;
   /** A stab whose spill could not be computed (a cell on its portal walk has no dat data): filed in its own cell only. */
@@ -108,7 +110,7 @@ export class CellLoader {
   private readonly gfxBoxCache = new Map<number, Box | null>();
   private readonly stabCache = new Map<number, StabInfo | null>();
   private readonly scratchM = new Float64Array(16);
-  readonly stats: CellLoaderStats = { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, animatedHeld: 0, animatedRest: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
+  readonly stats: CellLoaderStats = { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, animatedHeld: 0, animatedRest: 0, animatedSeen: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
 
   constructor(
     private readonly world: World,
@@ -182,6 +184,7 @@ export class CellLoader {
             info.lights[k + 3], info.lights[k + 4], info.lights[k + 5], info.lights[k + 6], info.lights[k + 7]);
         }
       }
+      if (info.animated) this.stats.animatedSeen++;
       if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'animated' }); continue; }
       if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
       m = structuralMisses();

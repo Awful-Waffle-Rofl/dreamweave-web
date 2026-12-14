@@ -265,7 +265,7 @@ export interface Acgl2Info {
 }
 
 /** The slice of `CellLoaderStats` the census reads. */
-export interface Acgl2CellStats { cells: number; stabs: number; animatedHeld: number; animatedRest: number; animatedSkipped: number; scriptedSkipped: number; refused: number; noData: number }
+export interface Acgl2CellStats { cells: number; stabs: number; animatedHeld: number; animatedRest: number; animatedSeen: number; animatedSkipped: number; scriptedSkipped: number; refused: number; noData: number }
 /** The slice of `StaticAnimationStats` the census reads. */
 export interface Acgl2StaticStats { held: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number }
 

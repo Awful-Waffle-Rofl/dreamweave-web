@@ -83,7 +83,7 @@ export async function main(argv: string[]): Promise<number> {
       if (okB) writeFileSync(join(dir, 'shot-b.png'), decode(b.url as string));
       const c = read2.cells, s1 = read1.statics, s2 = read2.statics;
       const cellsOk = !!c && !!s2 && c.animatedHeld > 0 && c.animatedSkipped === 0 && s2.held >= c.animatedHeld;
-      log(`[cell-stab-anim] CELLS cells=${c?.cells} stabs=${c?.stabs} animatedHeld=${c?.animatedHeld} animatedRest=${c?.animatedRest} animatedSkipped=${c?.animatedSkipped} refused=${c?.refused} noData=${c?.noData} staticsHeld=${s2?.held} -> ${cellsOk ? 'OK' : 'NOT OK'}`);
+      log(`[cell-stab-anim] CELLS cells=${c?.cells} stabs=${c?.stabs} animatedHeld=${c?.animatedHeld} animatedRest=${c?.animatedRest} animatedSeen=${c?.animatedSeen} animatedSkipped=${c?.animatedSkipped} refused=${c?.refused} noData=${c?.noData} staticsHeld=${s2?.held} -> ${cellsOk ? 'OK' : 'NOT OK'}`);
       const stepped = s1 && s2 ? s2.stepped - s1.stepped : -1;
       const loopOk = stepped > 0;
       log(`[cell-stab-anim] LOOP stepped ${s1?.stepped} -> ${s2?.stepped} over ${gapMs} ms (+${stepped}), paced=${s2?.paced} resets=${s2?.resets} needsHost=${s2?.needsHost} noAnimation=${s2?.noAnimation} -> ${loopOk ? 'OK' : 'NOT OK'}`);

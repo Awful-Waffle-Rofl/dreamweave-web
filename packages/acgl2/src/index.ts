@@ -861,7 +861,7 @@ export class Acgl2 {
 
   /** Cell filing counters. */
   get cellStats(): Readonly<CellLoaderStats> {
-    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, animatedHeld: 0, animatedRest: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
+    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, animatedHeld: 0, animatedRest: 0, animatedSeen: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
   }
 
   /** The last `setCellFrame` snapshot, as scalars. */
