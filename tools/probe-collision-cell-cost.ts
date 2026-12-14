@@ -39,7 +39,7 @@ function run(name: string, prefix: number, statics: boolean): void {
     // The part built from the mesh's own geometry data must be the part a fresh build gives (createCellCollisionParts took the data above, so this one is fresh).
     const fresh = env.createCellCollisionParts(id, statics);
     const g = c?.geometry, h = fresh?.geometry;
-    if ((!g && !h) || (g && h && g.indices!.length === h.indices!.length && g.positions.length === h.positions.length && g.indices!.every((v, k) => v === h.indices![k]) && Array.from(g.positions).every((v, k) => v === h.positions[k]))) same++;
+    if ((!g && !h) || (g && h && g.indices!.length === h.indices!.length && g.positions.length === h.positions.length && Array.from(g.indices!).every((v: number, k: number) => v === h.indices![k]) && Array.from(g.positions).every((v, k) => v === h.positions[k]))) same++;
     cells++; meshMs += t1 - t0; partsMs += t2 - t1; partCount += (c?.statics.length ?? 0) + (c?.geometry ? 1 : 0);
     per.push([t1 - t0, t2 - t1]);
   }

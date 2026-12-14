@@ -62,7 +62,30 @@ export async function installCapture(page: PerfPage): Promise<boolean> {
 }
 
 /** One frame of the default framebuffer as PNG bytes (after installCapture), or null. */
-export async function grabFrame(page: PerfPage, captureTaskJs: string): Promise<Buffer | null> {
-  const url = await page.evaluate(captureTaskJs) as string | null;
+export async function grabFrame(page: PerfPage, warmFrames = 4): Promise<Buffer | null> {
+  const url = await page.evaluate(captureTask(warmFrames)) as string | null;
   return typeof url === 'string' && url.startsWith('data:image/png;base64,') ? Buffer.from(url.slice(22), 'base64') : null;
 }
+
+/** Page task: run `warm` frames of the game loop (the pixel twin's hook) and return the last one as a PNG data URL, flipped to screen orientation. */
+const captureTask = (warm: number): string => `(() => {
+  const T = window.__twin, sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
+  if (!T || typeof T.loop !== 'function') return null;
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, realRaf = window.requestAnimationFrame;
+  const hadOwn = Object.prototype.hasOwnProperty.call(sm, 'render'), prev = sm.render;
+  let buf = null;
+  sm.render = function () { const r = prev.apply(this, arguments); if (buf) gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf); return r; };
+  try {
+    for (let i = 0; i <= ${warm}; i++) {
+      if (i === ${warm}) buf = new Uint8Array(w * h * 4);
+      window.requestAnimationFrame = () => 0;
+      try { T.loop(performance.now()); } finally { window.requestAnimationFrame = realRaf; }
+    }
+  } finally { if (hadOwn) sm.render = prev; else delete sm.render; }
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) img.data.set(buf.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  ctx.putImageData(img, 0, 0);
+  return c.toDataURL('image/png');
+})()`;

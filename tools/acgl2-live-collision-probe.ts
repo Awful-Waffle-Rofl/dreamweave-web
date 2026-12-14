@@ -17,7 +17,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { captureTask } from './acgl2-live-probe.ts';
 import { faceYaw, grabFrame, holdKey, installCapture, outdoorTeleloc, player, readBoom, teleport } from './lib/acgl2-live-drive.ts';
 
 interface Shell { x: number; y: number; z: number; d: number; min: number[]; max: number[] }
@@ -40,7 +39,7 @@ export async function main(argv: string[]): Promise<number> {
     const page = session.page;
     const out: Record<string, unknown> = { scenario: scenarioName };
     const shot = async (name: string): Promise<void> => {
-      const png = await grabFrame(page, captureTask(4));
+      const png = await grabFrame(page);
       if (png) writeFileSync(join(dir, `${name}.png`), png); else log(`no frame for ${name}`);
     };
     const save = (): void => { writeFileSync(join(dir, 'collision-probe.json'), JSON.stringify(out, null, 1)); };
