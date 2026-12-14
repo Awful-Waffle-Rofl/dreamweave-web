@@ -37,6 +37,7 @@ import { viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/eff
 import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
 import { GLSL_POINT_GUARD, patchLambertVertex, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 const R = DungeonCollision.VIEWER_SPHERE_RADIUS;
 
@@ -150,7 +151,7 @@ function surfaceWorld(terrainZ: number, opts: { meshes?: THREE.Object3D[]; seale
   const dc = new DungeonCollision();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   dc.addCell(CELL, room(), { origin: { x: RX, y: RY, z: 0 }, orientation: IDQ } as any, opts.sealed ? [] : [1]);
-  dc.setMeshes(opts.meshes ?? []);
+  loadCollisionMeshes(dc, opts.meshes ?? []);
   return { dc, collision: dc, terrain: flatTerrain(terrainZ), seenOutside: () => !opts.sealed };
 }
 
@@ -509,7 +510,7 @@ async function cameraWorld(BX: number, BY: number, dats: { portal: string; cell:
     const m = env.createCellMesh((prefix | i) >>> 0);
     if (m) objs.push(m);
   }
-  dc.setMeshes(objs);
+  loadCollisionMeshes(dc, objs);
   const world: SurfaceViewerWorld = {
     collision: dc, terrain: base.terrain as TerrainCollision,
     seenOutside: (id) => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0,

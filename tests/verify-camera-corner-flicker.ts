@@ -9,13 +9,14 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 /** A wall plane facing the player, `w` m behind it (along +z from the pivot at the origin). */
 function withWall(w: number): DungeonCollision {
   const c = new DungeonCollision();
   const wall = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial());
   wall.position.set(0, 1, w);
-  c.setMeshes([wall]);
+  loadCollisionMeshes(c, [wall]);
   return c;
 }
 

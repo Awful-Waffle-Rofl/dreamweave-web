@@ -24,6 +24,7 @@ import { doubleSidedCopies } from '../packages/renderer/src/effects/PortalSpaceR
 import { EnvCellRenderer, cellSurfaceBatches } from '../packages/renderer/src/world/EnvCellRenderer.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 function quadGfxObj(sides: number[]): never {
   const vertices = new Map<number, unknown>();
@@ -93,7 +94,7 @@ describe('per-polygon sidedness', () => {
     expect(shared.side).toBe(THREE.DoubleSide); // the shared material is untouched
     // camera collision over the cell keeps the culled side on the material
     const dc = new DungeonCollision();
-    dc.setDungeonGroup(group);
+    loadCollisionMeshes(dc, [group], 'group');
     expect(cellSurfaceBatches(group).map((b) => b.material.side).sort()).toEqual(sides);
   });
 
@@ -117,14 +118,12 @@ describe('per-polygon sidedness', () => {
     const mat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
     const wall = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), mat); // faces +Z
     const dc = new DungeonCollision();
-    dc.setMeshes([wall]);
+    loadCollisionMeshes(dc, [wall]);
     expect(mat.side).toBe(THREE.FrontSide);
-    // a ray from behind the wall (−Z side looking +Z) meets its back face
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const anyDc = dc as any;
-    anyDc.raycaster.set(new THREE.Vector3(0.5, 1.2, -2), new THREE.Vector3(0, 0, 1));
-    anyDc.raycaster.far = 10;
-    expect(anyDc.intersectRenderMeshes()).toHaveLength(1);
+    // the part is double sided: a boom from behind the wall (-Z side, going +Z) meets its back face, 2 m out, so the camera stops 0.3 m short
+    expect(dc.collisionParts.all()).toHaveLength(1);
+    expect(dc.collisionParts.all()[0].side).toBe(2);
+    expect(dc.getCameraDistance(new THREE.Vector3(0.5, 1.2, -2), 0, 5, 5, 0, 0, 0.5)).toBeCloseTo(1.7, 9);
     expect(mat.side).toBe(THREE.FrontSide);
   });
 });
