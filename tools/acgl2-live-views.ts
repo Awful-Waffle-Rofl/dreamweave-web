@@ -158,8 +158,9 @@ export async function main(argv: string[]): Promise<number> {
       // C1b-1: held copies for the PARTS read to cover (an item in the player's hand, a creature that wields one).
       const wieldWcid = flag('wield-wcid', ''), wieldName = flag('wield-name', ''), spawnWielder = flag('spawn-wielder', '');
       const chatLine = async (text: string): Promise<void> => { await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(text)})`); };
+      const wieldCalls: unknown[] = [];
       const wieldNow = async (): Promise<void> => {
-        await page.evaluate(`window.acDebug.wieldByName(${JSON.stringify(wieldName)})`);
+        wieldCalls.push(await page.evaluate(`window.acDebug.wieldByName(${JSON.stringify(wieldName)})`));
         await page.waitForTimeout(5000);
       };
       if (wieldWcid !== '' && wieldName !== '') {
@@ -236,7 +237,7 @@ export async function main(argv: string[]): Promise<number> {
         await wieldNow();
         const p3 = await partsRead();
         heldOk = heldOk && p2 !== null && p3 !== null && p2.mismatches === 0 && p3.mismatches === 0 && p2.selfHeld === 0 && p3.selfHeld >= 1;
-        heldNote = ` selfHeldBefore=${p0?.selfHeld} unwielded=${p2?.selfHeld} rewielded=${p3?.selfHeld} mismatchesUnwielded=${p2?.mismatches} mismatchesRewielded=${p3?.mismatches}`;
+        heldNote = ` wieldCalls=${JSON.stringify(wieldCalls)} selfHeldBefore=${p0?.selfHeld} unwielded=${p2?.selfHeld} rewielded=${p3?.selfHeld} mismatchesUnwielded=${p2?.mismatches} mismatchesRewielded=${p3?.mismatches}`;
       }
       if (spawnWielder !== '') heldOk = heldOk && p1 !== null && p1.otherHeld >= 1;
       verdicts.PARTS = {
