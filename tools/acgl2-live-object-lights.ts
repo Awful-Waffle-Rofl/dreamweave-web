@@ -9,6 +9,9 @@
  *   B  `@create <wcid>` (default 22857, a Tiki Torch, Setup 0x020009a3): the host's lit count and acgl2's litObjects both rise by one.
  *   C  the torch set NoDraw (retail set_nodraw: the lights stay): litObjects and the pool's lights do not change, the object is unfiled.
  *   D  LightingOn cleared on the NoDraw torch (set_state: DestroyLights): litObjects falls by one.
+ *   E  NEVER DRAWN: the torch arrives NoDraw from its first sighting (the host's createObject is given PhysicsState | NoDraw for its guid, then the player goes away and comes back, so the
+ *      server sends the CreateObject again): acgl2 builds it undrawn and its lights are in the pool (the base never built it: no lights).
+ * `--census-only` stops after A and prints the census (the cost of the lit-object exemption in a dense interior).
  * Exit: 0 pass, 4 a stage's expectation failed, 3 the page, acgl2 or the spawn did not come up. Writes <runs-dir>/<label>/object-lights.json (counts only: no account, URL or guid of a player).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -82,6 +85,13 @@ async function main(): Promise<number> {
       const A = await read();
       ignore = A.torchesSeen; // torches already standing there are not the spawned one
       if (!A.ok || A.acgl2 === null) { log('[object-lights] acgl2 is not up or reports no lights'); return 3; }
+      console.log(`[object-lights] census ${scenarioName}: host lit objects ${A.hostLit} (drawn ${A.hostLitDrawn}, culled by a cell ${A.hostLitFloodCulled}); acgl2 litObjects ${A.acgl2.litObjects}, pool object lights static ${A.acgl2.objectStatic} dynamic ${A.acgl2.objectDynamic}; objects drawn ${A.objectsDrawn}`);
+      if (process.argv.includes('--census-only')) {
+        const dir0 = join(runsDir, label);
+        mkdirSync(dir0, { recursive: true });
+        writeFileSync(join(dir0, 'object-lights.json'), JSON.stringify({ scenario: scenarioName, census: A }, null, 1) + '\n');
+        return 0;
+      }
       // B: spawn the torch next to the player and wait for it to be in the host's list and in acgl2.
       await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(`@create ${wcid}`)})`); // the chat path an admin's own typing takes (game-session adminCommand)
       let B = A;
@@ -95,6 +105,16 @@ async function main(): Promise<number> {
       await setState(0x800, false);
       const D = await read();
       const lights = (r: Read): number => (r.acgl2 ? r.acgl2.objectStatic + r.acgl2.objectDynamic : -1);
+      // E: the torch comes back as a CreateObject that says NoDraw (the page's host is patched for its guid), after the player left the area and returned.
+      await page.evaluate(`(() => { const som = window.__ac.serverObjectManager, orig = som.createObject.bind(som); window.__origCreate = orig; som.createObject = (d, u) => orig(d && d.guid === ${guid} ? { ...d, physicsState: (d.physicsState | 0x20) >>> 0 } : d, u); })()`);
+      const away = deps.loadScenario(arg('away', 'holtburg-away'));
+      const wentAway = await deps.goto(page, away);
+      await page.waitForTimeout(4000);
+      const back = await deps.goto(page, scenario);
+      if (!back.arrived) { log(`[object-lights] back at ${scenarioName}: ${gotoFailureText(back)}`); return 3; }
+      let E = await read();
+      for (let i = 0; i < 30; i++) { if (E.torch !== null && E.torch.guid === guid) break; await page.waitForTimeout(500); E = await read(); }
+      void wentAway;
       const checks: Array<[string, boolean]> = [
         ['A acgl2 holds a lit object for every lit host object it took (litObjects <= hostLit, and equal when the host culled none)', A.acgl2.litObjects <= A.hostLit && (A.hostLitFloodCulled > 0 || A.acgl2.litObjects === A.hostLit)],
         ['B the spawned torch is lit on the host and acgl2 gained exactly one lit object', B.torch.lit && B.acgl2 !== null && B.acgl2.litObjects === A.acgl2.litObjects + 1],
@@ -102,13 +122,15 @@ async function main(): Promise<number> {
         ['C NoDraw: the torch is not drawn, acgl2 still holds the same lit objects', C.torch !== null && !C.torch.drawn && C.acgl2 !== null && C.acgl2.litObjects === B.acgl2!.litObjects],
         ['C NoDraw: the pool still has the torch\'s lights (retail set_nodraw keeps them)', lights(C) === lights(B)],
         ['D LightingOn cleared: acgl2 drops the torch (litObjects back to the census) and its lights', D.acgl2 !== null && D.acgl2.litObjects === A.acgl2.litObjects && lights(D) === lights(A)],
+        ['E never drawn: the torch is back as NoDraw from its first sighting, not drawn, and acgl2 holds it lit all the same (litObjects as at B)', E.torch !== null && E.torch.guid === guid && (E.torch.state & 0x20) !== 0 && !E.torch.drawn && E.acgl2 !== null && E.acgl2.litObjects === B.acgl2!.litObjects],
+        ['E never drawn: its lights reach the pool (as at B)', lights(E) === lights(B)],
       ];
       for (const [n, ok] of checks) console.log(`[object-lights] ${ok ? 'PASS' : 'FAIL'} ${n}`);
-      console.log(`[object-lights] hostLit A=${A.hostLit} B=${B.hostLit} C=${C.hostLit} D=${D.hostLit}; litObjects A=${A.acgl2.litObjects} B=${B.acgl2?.litObjects} C=${C.acgl2?.litObjects} D=${D.acgl2?.litObjects}; pool object lights A=${lights(A)} B=${lights(B)} C=${lights(C)} D=${lights(D)}`);
+      console.log(`[object-lights] hostLit A=${A.hostLit} B=${B.hostLit} C=${C.hostLit} D=${D.hostLit} E=${E.hostLit}; litObjects A=${A.acgl2.litObjects} B=${B.acgl2?.litObjects} C=${C.acgl2?.litObjects} D=${D.acgl2?.litObjects} E=${E.acgl2?.litObjects}; pool object lights A=${lights(A)} B=${lights(B)} C=${lights(C)} D=${lights(D)} E=${lights(E)}`);
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
       const strip = (r: Read): Omit<Read, 'torch'> & { torch: Omit<NonNullable<Read['torch']>, 'guid'> | null } => ({ ...r, torch: r.torch ? { state: r.torch.state, lit: r.torch.lit, drawn: r.torch.drawn, culled: r.torch.culled } : null });
-      writeFileSync(join(dir, 'object-lights.json'), JSON.stringify({ scenario: scenarioName, spawn: wcid, A: strip(A), B: strip(B), C: strip(C), D: strip(D), checks: checks.map(([n, ok]) => ({ name: n, ok })) }, null, 1) + '\n');
+      writeFileSync(join(dir, 'object-lights.json'), JSON.stringify({ scenario: scenarioName, spawn: wcid, A: strip(A), B: strip(B), C: strip(C), D: strip(D), E: strip(E), checks: checks.map(([n, ok]) => ({ name: n, ok })) }, null, 1) + '\n');
       return checks.every(([, ok]) => ok) ? 0 : 4;
     } finally {
       try { if (session) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {
