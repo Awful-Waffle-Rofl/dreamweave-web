@@ -108,6 +108,12 @@ export interface PhysicsScriptDeps {
    */
   setLights?: (anchor: THREE.Object3D, on: boolean) => void;
   /**
+   * CPhysicsObj::SetScale @ 005136a0 (a ScaleHook's ramp, `process_fp_hook` @ 005135c0): the anchor's root scale was just set to `value`; the host writes the same scale to
+   * the object's record (the local player's, or its server object's), which is what acgl2 draws and what `setObjectScale` compares a later server scale with. Absent: only the
+   * root is written.
+   */
+  setScale?: (anchor: THREE.Object3D, value: number) => void;
+  /**
    * NoDrawHook::Execute @ 00526be0 → CPhysicsObj::set_nodraw @ 0050fca0 on
    * the anchor's server object (its PhysicsState NoDraw bit). Returns true
    * when the anchor is a server object and the state was set; otherwise the
@@ -543,7 +549,7 @@ export class PhysicsScriptPlayer {
   /** CPhysicsObj::process_fp_hook @ 005135c0. */
   private processFpHook(anchor: THREE.Object3D, h: FPHook, value: number): void {
     switch (h.kind) {
-      case 'scale': anchor.scale.setScalar(value); break;
+      case 'scale': anchor.scale.setScalar(value); this.deps.setScale?.(anchor, value); break;
       case 'translucency': setObjectTranslucency(anchor, value); break;
       case 'partTranslucency': {
         const part = objectPart(anchor, h.part);

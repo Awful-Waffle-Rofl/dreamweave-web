@@ -15,6 +15,7 @@ import {
   CAMERA_IN_HEAD_Y, CAMERA_MIN_CHAR_DIST2, CAMERA_MIN_CHAR_TRANS_DIST, cameraPlayerTranslucency,
 } from '../packages/renderer/src/scene/RetailCamera.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.js';
 import { applyViewerFade, viewerFadeLevel, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.js';
 
@@ -81,6 +82,23 @@ describe('CORE.18.b.a applyViewerFade', () => {
     // Not faded: just the callback.
     const plain = playerLike();
     expect(withoutViewerFade(plain.rec, plain.root, () => 7)).toBe(7);
+  });
+
+  it('a model rebuilt while in first person is faded again: initLocalPlayerObject resets the record\'s level, so the next applyViewerFade hides the new root', () => {
+    const rec = new ObjectRecord();
+    const first = playerLike().root;
+    initLocalPlayerObject(first, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
+    applyViewerFade(rec, first, 1); // first person
+    expect(first.visible).toBe(false);
+    expect(rec.viewerFadeQ).toBe(1000000);
+    const rebuilt = playerLike().root; // a re-sent own CreateObject: a new model, the same record
+    initLocalPlayerObject(rebuilt, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
+    expect(rec.viewerFadeQ).toBe(0);
+    expect(rebuilt.visible).toBe(true);
+    applyViewerFade(rec, rebuilt, 1); // the camera is still in the head
+    expect(rebuilt.visible).toBe(false);
+    expect(rebuilt.userData.acNoDraw).toBe(true);
+    expect(rec.viewerFadeQ).toBe(1000000);
   });
 
   it('fully translucent hides the root and marks it no-draw; the next fade level brings it back', () => {

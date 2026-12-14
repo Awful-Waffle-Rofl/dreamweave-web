@@ -38,6 +38,7 @@ import {
 } from '../packages/renderer/src/ui/CreatureViewCamera.js';
 import { appearanceZoomedInCamera, APPEARANCE_INITIAL_HEADING } from '../packages/renderer/src/ui/ChargenAppearanceView.js';
 import { summaryViewCamera } from '../packages/renderer/src/ui/ChargenSummary.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const W = 224, H = 214; // layout 0x21000024 viewport 0x100001d5
 
@@ -251,7 +252,7 @@ describe('CORE.18.f — GameUI\'s real render paths hand the renderer a mirrored
     ui = new GameUI(container);
     // DEBT.main-ts-extractions — GameUI reaches the renderer / player model /
     // model builder through its injected UIHost, not window.__ac.
-    ui.setUIHost({
+    ui.setUIHost({ playerRecord: new ObjectRecord(),
       renderer: renderer as never,
       playerModel: domWindow.__ac.playerModel,
       characterModelBuilder: domWindow.__ac.characterModelBuilder as never,

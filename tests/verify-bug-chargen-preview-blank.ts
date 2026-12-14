@@ -27,6 +27,7 @@ import { PreviewBuildHold } from '../packages/renderer/src/ui/PreviewBuildHold.j
 import { scriptedRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 /** A WebGLRenderer double: records each draw's mesh count; `lost` drives isContextLost. */
 function fakeRenderer(state: { lost: boolean; draws: number[] }, domElement: unknown = null) {
@@ -122,7 +123,7 @@ describe('GameUI redraws its offscreen views when the context is restored', () =
     const figure = new THREE.Group();
     figure.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
     const builds: number[] = [];
-    ui.setUIHost({
+    ui.setUIHost({ playerRecord: new ObjectRecord(),
       renderer: fakeRenderer(state, glCanvas),
       characterModelBuilder: { buildCharacterModel: () => { builds.push(1); return figure.clone(); }, getChargenClothingColors: () => null },
       appearanceManager: { loadPaletteColors: () => null, loadPaletteSet: () => null },
@@ -170,8 +171,8 @@ describe('GameUI redraws its offscreen views when the context is restored', () =
     let redraws = 0;
     const real = ui.redrawRendererViews.bind(ui);
     ui.redrawRendererViews = () => { redraws++; real(); };
-    ui.setUIHost({ renderer: fakeRenderer(state, a) });
-    ui.setUIHost({ renderer: fakeRenderer(state, b) });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), renderer: fakeRenderer(state, a) });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), renderer: fakeRenderer(state, b) });
     a.dispatchEvent(new H.win.Event('webglcontextrestored'));
     expect(redraws).toBe(0);
     b.dispatchEvent(new H.win.Event('webglcontextrestored'));
@@ -235,7 +236,7 @@ describe.skipIf(!hasPortal)('GameUI chargen preview converges through streamed m
     const ui = H.ui;
     ui.portalDb = db;
     ui.loadCharGenAsset();
-    ui.setUIHost({ renderer, characterModelBuilder: builder, appearanceManager: am });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), renderer, characterModelBuilder: builder, appearanceManager: am });
     // UX.chargen-preview-no-placeholder — no cap release inside this test's rounds (real time).
     ui.chargenPreviewHold = new PreviewBuildHold(60_000);
     ui.chargenRandomSource = scriptedRandomSource([0], [0]);

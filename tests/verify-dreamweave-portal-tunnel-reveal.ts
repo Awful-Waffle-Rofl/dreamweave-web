@@ -9,6 +9,7 @@ import { primePortalTunnelWorker, setPortalTunnelEnvForTest } from '../packages/
 import { TunnelRig } from './_harness/portalTunnelRig.js';
 import { PortalTunnelReveal, TUNNEL_REVEAL_MAX_MS } from '../packages/renderer/src/dreamweave/perf/PortalTunnelReveal.js';
 import { TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 class FakeTimers {
   due: Array<{ fn: () => void; ms: number; id: number }> = [];
@@ -94,7 +95,7 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI();
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
     H.ui.playUISound = () => {};
   });
   afterAll(() => H?.teardown());
@@ -134,7 +135,7 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
   it('a login (the world canvas holds no frame): the overlay is up at the first pass, never hidden', () => {
     const ui = H.ui;
     let presented = false;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => presented });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => presented });
     ui.showPortalSpace();
     rig.holdMain = true; // the worker has not drawn: black backdrop only, as retail's tunnel viewport starts
     ui.teleportTick(performance.now() / 1000);
@@ -143,12 +144,12 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(overlay()?.style.background).toBe('#000');
     expect(ui.portalTunnelRevealPending).toBe(false);
     rig.holdMain = false;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('a login: showPortalSpace mounts the overlay itself, before any tick, and the tick does not mount a second', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
     ui.showPortalSpace();
     const first = overlay();
     expect(first).not.toBeNull(); // no frame between the call and the loop's pass shows the page background
@@ -158,7 +159,7 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(overlay()).toBe(first); // the pass that reports tunnelShown kept the same element
     expect(document.querySelectorAll('#portal-space-tunnel')).toHaveLength(1);
     expect(rig.canvases).toHaveLength(1); // one tunnel canvas, not a remount
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   const beginMsgs = (): Array<{ type: string; clock?: unknown; animStartMs?: number }> =>
@@ -166,7 +167,7 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
 
   it('pinPortalSpace on a login host: no overlay until the first tick, and the tunnel begins on the pinned clock', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
     ui.pinPortalSpace(1.8, 7);
     expect(overlay()).toBeNull(); // no mount ahead of the pass: the clock is not pinned inside showPortalSpace
     expect(beginMsgs()).toHaveLength(0);
@@ -176,12 +177,12 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(begins).toHaveLength(1);
     expect(begins[0].clock).toEqual({ kind: 'pinned', ms: 1_001_800 });
     expect(begins[0].animStartMs).toBe(1_001_800);
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('hidePortalSpace before the first loop pass, then a fresh showPortalSpace: exactly one overlay', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
     ui.showPortalSpace();
     expect(overlay()).not.toBeNull();
     ui.hidePortalSpace();
@@ -189,25 +190,25 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     ui.showPortalSpace();
     ui.teleportTick(performance.now() / 1000);
     expect(document.querySelectorAll('#portal-space-tunnel')).toHaveLength(1);
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('a stale ahead-mount flag never swallows the next teleport\'s mount (hide, then a teleport over a presented frame)', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
     ui.showPortalSpace(); // mounts ahead
     ui.hidePortalSpace(); // before any pass: the flag must go with the overlay
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
     ui.showPortalSpace(); // a frame exists now: no mount ahead
     expect(overlay()).toBeNull();
     ui.teleportTick(performance.now() / 1000);
     expect(overlay()).not.toBeNull(); // the pass mounts it
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('a second showPortalSpace while the overlay is up: still exactly one overlay and one tunnel canvas', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
     ui.showPortalSpace();
     const first = overlay();
     ui.showPortalSpace();
@@ -216,22 +217,22 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(overlay()).toBe(first);
     expect(document.querySelectorAll('#portal-space-tunnel')).toHaveLength(1);
     expect(rig.canvases).toHaveLength(1);
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('an in-game teleport: showPortalSpace mounts nothing until the loop pass', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
     ui.showPortalSpace();
     expect(overlay()).toBeNull();
     ui.teleportTick(performance.now() / 1000);
     expect(overlay()).not.toBeNull();
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('an in-game teleport (the world canvas holds a frame): the overlay stays hidden over it until the first frame', () => {
     const ui = H.ui;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
     ui.showPortalSpace();
     rig.holdMain = true;
     ui.teleportTick(performance.now() / 1000);
@@ -240,7 +241,7 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     rig.holdMain = false;
     rig.deliverMain();
     expect(overlay()?.style.opacity).toBe('');
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
   it('never pending outside portal space, or after a teardown', () => {

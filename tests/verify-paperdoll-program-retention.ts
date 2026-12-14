@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { ProgramRetention, type RetainableProgram } from '../packages/renderer/src/scene/ProgramRetention.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 type FakeProgram = RetainableProgram & { key: string; destroyed: boolean };
 
@@ -108,7 +109,7 @@ describe('PERF.paperdoll-equip-relink - the paperdoll keeps its shader programs 
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUI(container);
-    ui.setUIHost({
+    ui.setUIHost({ playerRecord: new ObjectRecord(),
       renderer: renderer as never,
       playerModel: playerFigure(),
       ...(retain ? { retainPrograms: () => { retention.retainNew(); } } : {}),

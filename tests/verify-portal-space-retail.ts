@@ -29,6 +29,7 @@ import {
   resolvePortalSpaceDids, portalAnimFrame, PORTAL_SETUP_ID, PORTAL_ANIMATION_ID, PORTAL_DID_MAPPER,
   PORTAL_SETUP_ENUM, PORTAL_ANIMATION_ENUM, PORTAL_CAMERA_POSITION, PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY,
 } from '../packages/renderer/src/effects/PortalSpaceRenderer.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 describe('UIGlobals::GetAnimLevel — the retail ease table', () => {
   it('100 levels rising from 0 to 1024: the cumulative-sine S-curve', () => {
@@ -262,7 +263,7 @@ describe('GameUI drives it (happy-dom)', () => {
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI();
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: (r: number | null) => ratios.push(r) });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: (r: number | null) => ratios.push(r) });
     H.ui.playUISound = () => {};
   });
   afterAll(() => H?.teardown());
@@ -351,7 +352,7 @@ describe('the teleport loop keeps running when rAF stops (hidden tab)', () => {
     origCancel = globalThis.cancelAnimationFrame;
     globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { const id = nextId++; frames.set(id, cb); return id; }) as typeof requestAnimationFrame;
     globalThis.cancelAnimationFrame = ((id: number) => { frames.delete(id); }) as typeof cancelAnimationFrame;
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+    H.ui.setUIHost({ playerRecord: new ObjectRecord(), gameFov: 90, setViewDistanceRatio: () => {} });
     H.ui.playUISound = () => {};
   });
   afterAll(() => {

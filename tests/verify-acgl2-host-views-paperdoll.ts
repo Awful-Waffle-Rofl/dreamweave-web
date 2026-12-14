@@ -16,6 +16,7 @@ import type { PaperdollFigureSource } from '../packages/renderer/src/ui/UIHost.j
 import { PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from '../packages/renderer/src/ui/PaperdollFraming.js';
 import { LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_TIME } from '../packages/renderer/src/world/SelectionLighting.js';
 import { CREATURE_MODE_AMBIENT } from '../packages/acgl2/src/world/Viewports.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1568, innerHeight: 775 });
@@ -138,7 +139,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUI(container);
-    ui.setUIHost({
+    ui.setUIHost({ playerRecord: new ObjectRecord(),
       renderer: renderer as never,
       playerModel: playerModel(opts.parts),
       ...(opts.views === false ? {} : { creatureViews: r.host }),

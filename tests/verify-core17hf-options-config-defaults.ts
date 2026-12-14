@@ -29,6 +29,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { GameUI } from '../packages/renderer/src/ui/GameUI.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const DECOMP = 'reference/client-eol/decomp/acclient-decompiled.c';
 
@@ -338,7 +339,7 @@ describe('CORE.17.h.f — a fresh Config tab renders the retail defaults; Defaul
     const stiffness: number[] = [];
     const cc = { lookSpeed: 0, adjustmentSpeed: 0, alignToSlope: false, setStiffness: (v: number) => { stiffness.push(v); } };
     const canvas = domWindow.document.createElement('canvas');
-    ui.setUIHost({ cameraController: cc, renderer: { domElement: canvas } });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), cameraController: cc, renderer: { domElement: canvas } });
     openConfig();
     clickFooter(0x100001fe); // Defaults → applyOptionsBulk re-applies every consumer
     expect(cc.lookSpeed).toBeCloseTo(0.002, 6);
@@ -366,7 +367,7 @@ describe('CORE.17.h.f — a fresh Config tab renders the retail defaults; Defaul
 
   it('CORE.17.h.g — Camera Adjustment Speed is not a mouse-look factor: retail multiplies it into the camera-rotate KEY step (decomp :90837) and the zoom tick (CORE.18.b.a.a), so it drives adjustmentSpeed, never lookSpeed', () => {
     const cc = { lookSpeed: 0, adjustmentSpeed: 0 };
-    ui.setUIHost({ cameraController: cc });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), cameraController: cc });
     openConfig();
     clickFooter(0x100001fe);
     expect(cc.lookSpeed).toBeCloseTo(0.002, 6);

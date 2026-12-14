@@ -275,6 +275,49 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     expect(obj.record!.objScale).toBeCloseTo(1.75);
   });
 
+  // A ScaleHook ramp (PhysicsScriptPlayer 'scale') writes the root; the host maps it to the record (main.ts `setScale` -> recordScriptScale), the one acgl2 draws and setObjectScale compares with.
+  async function scaleRampPlayer(som: Awaited<ReturnType<typeof makeSOM>>, selfRoot: THREE.Object3D | null) {
+    const { PhysicsScriptPlayer } = await import('../packages/renderer/src/effects/PhysicsScriptPlayer.js');
+    const { AnimationHookType } = await import('@ac/dat-parser');
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      setScale: (anchor, value) => som.recordScriptScale(anchor, value, selfRoot),
+    });
+    const script = { id: 0x33000070, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 3, time: 1 } }] } as never;
+    return { player, script };
+  }
+
+  it('a script scale ramp reaches the server object\'s record, and a later server scale rescales held copies from it', async () => {
+    const som = await makeSOM();
+    const obj = som.createObject(create(0x80008105))!;
+    const { player, script } = await scaleRampPlayer(som, null);
+    player.play(script, obj.mesh!);
+    player.update(0.5);
+    expect(obj.mesh!.scale.x).toBeCloseTo(2, 1);
+    expect(obj.record!.objScale).toBeCloseTo(obj.mesh!.scale.x, 12);
+    player.update(0.5);
+    expect(obj.record!.objScale).toBeCloseTo(3, 4);
+    // The held-copy ratio setObjectScale uses is the record's: 3 -> 6 doubles it.
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80009999; copy.scale.setScalar(1.5);
+    const part = new THREE.Group(); part.name = 'part_0'; part.add(copy); obj.mesh!.add(part);
+    som.setObjectScale(0x80008105, 6);
+    expect(copy.scale.x).toBeCloseTo(3, 4);
+  });
+
+  it('a script scale ramp on the local player\'s model reaches the player\'s record (it has no server object); an unknown anchor writes nothing', async () => {
+    const som = await makeSOM();
+    const model = new THREE.Group();
+    const { player, script } = await scaleRampPlayer(som, model);
+    player.play(script, model);
+    player.update(1);
+    expect(som.records.self.objScale).toBeCloseTo(3, 4);
+    const stray = new THREE.Group();
+    player.play(script, stray);
+    player.update(1);
+    expect(som.records.self.objScale).toBeCloseTo(3, 4);
+    expect(som.records.size).toBe(0);
+  });
+
   it('ignores non-positive or NaN values', async () => {
     const som = await makeSOM();
     const obj = som.createObject(create(0x80008102))!;

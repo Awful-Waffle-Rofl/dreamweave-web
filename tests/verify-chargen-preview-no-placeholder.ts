@@ -32,6 +32,7 @@ import type { SexCG } from '../packages/dat-parser/src/file-types/CharacterGener
 import { scriptedRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 /** A deterministic env: a manual clock, manual timers, a manual arrival signal and miss counter. */
 function fakeEnv() {
@@ -246,7 +247,7 @@ describe('the chargen view holds its last whole figure (real GameUI, real DatMis
     const drawn: string[] = [];
     const builds: number[] = [];
     const prefetched: Array<{ ids: readonly number[]; priority: string }> = [];
-    ui.setUIHost({
+    ui.setUIHost({ playerRecord: new ObjectRecord(),
       renderer: figureRenderer(drawn),
       characterModelBuilder: {
         buildCharacterModel: (_h: number, _g: number, a: { hairStyle: number }) => {

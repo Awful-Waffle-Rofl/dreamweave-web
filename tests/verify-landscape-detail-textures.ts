@@ -43,6 +43,7 @@ import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js'
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
 const EOR = eraClientRules(eraProfile('eor'));
@@ -584,11 +585,11 @@ describe('the Config page: a Landscape Detail Textures row on AC1999 and the cla
       openConfig(ui);
       expect(rowOf(ui, 'landscapeDetailTextures'), id).not.toBeNull();
       ui.toggleOptionsPanel();
-      ui.setUIHost({ landscapeDetailAvailable: () => false });
+      ui.setUIHost({ playerRecord: new ObjectRecord(), landscapeDetailAvailable: () => false });
       openConfig(ui);
       expect(rowOf(ui, 'landscapeDetailTextures'), id).toBeNull();
       ui.toggleOptionsPanel();
-      ui.setUIHost({ landscapeDetailAvailable: () => true });
+      ui.setUIHost({ playerRecord: new ObjectRecord(), landscapeDetailAvailable: () => true });
       openConfig(ui);
       expect(rowOf(ui, 'landscapeDetailTextures'), id).not.toBeNull();
       ui.toggleOptionsPanel();
@@ -598,7 +599,7 @@ describe('the Config page: a Landscape Detail Textures row on AC1999 and the cla
   it('AC1999: the row follows Environment Detail Textures, ships its state, persists, and Defaults leaves it (PerformancePanel_Reset(1))', () => {
     const calls: boolean[] = [];
     const ui = makeUi(R1999);
-    ui.setUIHost({ setLandscapeDetailTexturing: (on: boolean) => { calls.push(on); return true; } });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), setLandscapeDetailTexturing: (on: boolean) => { calls.push(on); return true; } });
     openConfig(ui);
     const row = rowOf(ui, 'landscapeDetailTextures');
     expect(row).not.toBeNull();
@@ -626,7 +627,7 @@ describe('the Config page: a Landscape Detail Textures row on AC1999 and the cla
   it('a classic era\'s Defaults (end of retail\'s OptionPage::RestoreDefaultValues) turns it off', () => {
     const calls: boolean[] = [];
     const ui = makeUi(CLASSIC[0][1]);
-    ui.setUIHost({ setLandscapeDetailTexturing: (on: boolean) => { calls.push(on); return true; } });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), setLandscapeDetailTexturing: (on: boolean) => { calls.push(on); return true; } });
     ui.optionsSettings.landscapeDetailTextures = true;
     openConfig(ui);
     const btn = ui.optionsPanel.querySelector('[data-element-id="0x100001fe"]') as HTMLElement;

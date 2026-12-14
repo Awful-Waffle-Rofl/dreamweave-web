@@ -12,6 +12,7 @@ import {
 import type { FeedFrame } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition, headingToModelYaw, threeBoxToAc } from '../packages/renderer/src/ui/CreatureViewCamera.js';
 import type { ExamineFigureSource } from '../packages/renderer/src/ui/ExamineCreatureView.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const domWindow: any = await loadDomWindow({ innerWidth: 1568, innerHeight: 775 }); // eslint-disable-line @typescript-eslint/no-explicit-any
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event', 'MouseEvent'] as const;
@@ -110,7 +111,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     ui = new GameUI(container);
-    ui.setUIHost({
+    ui.setUIHost({ playerRecord: new ObjectRecord(),
       renderer: renderer as never,
       get creatureViews() { return views as never; },
       examineFigureOf: (guid: number) => (guid === GUID ? source : null),

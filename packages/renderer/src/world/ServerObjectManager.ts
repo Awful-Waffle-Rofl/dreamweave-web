@@ -2969,6 +2969,16 @@ export class ServerObjectManager {
   }
 
   /**
+   * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws, the object's own, or
+   * the local player's when `anchor` is `selfRoot` (the player has no ServerObject). An anchor that is neither (a preview figure, a held copy) has no record: nothing to write.
+   */
+  recordScriptScale(anchor: THREE.Object3D, value: number, selfRoot: THREE.Object3D | null): void {
+    if (anchor === selfRoot) { this.records.self.objScale = value; return; }
+    const rec = this.objectForMesh(anchor)?.record;
+    if (rec !== undefined) rec.objScale = value;
+  }
+
+  /**
    * The object's place in the renderer's Y-up axes, read from its record into `out` (no allocation): what acgl2 draws it at, and where the markers and tags that follow an
    * object stand. False when the guid has no record. The local player's own record answers under its guid when it has no ServerObject of its own.
    */

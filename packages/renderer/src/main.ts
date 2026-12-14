@@ -10794,6 +10794,8 @@ async function main() {
         : undefined,
       // BUG.setlight-hook-emissive-only — SetLightHook → CPhysicsObj::
       // set_lights on the anchor's server object (its Setup lights).
+      // A ScaleHook ramp: the record acgl2 draws follows the root (the player's own record for the local model).
+      setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value, playerModel); },
       setLights: (anchor, on) => {
         const obj = serverObjectManager?.objectForMesh(anchor);
         if (obj) serverObjectManager!.setLights(obj.guid, on);

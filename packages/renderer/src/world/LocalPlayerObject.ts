@@ -63,6 +63,8 @@ export function initLocalPlayerObject(model: THREE.Object3D, create: LocalPlayer
   model.name = `player_${create.name}`;
   // The record is what acgl2 reads (never degraded, ObjScale); the three root keeps both for DegradeLod and the part matrices until C1b deletes the mesh.
   record.noDegrade = true;
+  // A new model starts unfaded: the record outlives the model it faded (a rebuild in first person), so its level is reset and the next applyViewerFade re-fades the new root.
+  record.viewerFadeQ = 0;
   record.objScale = create.objScale && create.objScale > 0 ? create.objScale : 1;
   model.userData[DegradeLod.NO_DEGRADE_KEY] = true;
   model.userData[SOUND_TABLE_KEY] = create.soundTableId || 0;

@@ -28,6 +28,7 @@ import {
 import {
   TextureSamplerPrefs, environmentDetailShift, landscapeMergedSize, retailLandscapeShift,
 } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
 const EOR = eraClientRules(eraProfile('eor'));
@@ -180,7 +181,7 @@ describe('GameUI: per-era defaults, existing players and the Defaults buttons', 
       onCharacterOptionToggle: () => {},
       onCharacterOptionBits: (mask: number, on: boolean) => { bits.push([mask, on]); },
     });
-    ui.setUIHost({ setDetailTexturing: (on: boolean) => { detail.push(on); return true; } });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), setDetailTexturing: (on: boolean) => { detail.push(on); return true; } });
     ui.setClientRules(eraClientRules(eraProfile(eraId)));
     ui.setOptionsEra(eraId);
     return { ui, detail, bits };
@@ -409,7 +410,7 @@ describe('GameUI: the texture menus per era', () => {
     H.win.document.body.appendChild(container);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const ui: any = new H.mod.GameUI(container, { onCharacterOptionToggle: () => {} });
-    ui.setUIHost({ setTexturePrefs: (p: Record<string, unknown>) => { tex.push(p); return true; } });
+    ui.setUIHost({ playerRecord: new ObjectRecord(), setTexturePrefs: (p: Record<string, unknown>) => { tex.push(p); return true; } });
     ui.setClientRules(eraClientRules(eraProfile(eraId)));
     ui.setOptionsEra(eraId);
     return { ui, tex };
