@@ -284,7 +284,7 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       expect(sunrisePos).not.toEqual(noonPos);
 
       // At noon, sun should be higher
-      expect(noonPos.y).toBeGreaterThan(sunrisePos.y);
+      expect(noonPos[1]).toBeGreaterThan(sunrisePos[1]);
 
       skybox.dispose();
     });

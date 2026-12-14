@@ -84,52 +84,6 @@ export function createSkyLightsRecord(): SkyLightsRecord {
   return rec;
 }
 
-/** The shared record the sky renderer and the scene manager write and acgl2's frame reads. */
-export const skyFog: SkyFogRecord = createSkyFogRecord();
-
-/** Set the colour from a 0xRRGGBB integer (the bytes as the display shows them). */
-export function setFogColorHex(rec: SkyFogRecord, hex: number): void {
-  rec.color[0] = ((hex >> 16) & 0xff) / 255;
-  rec.color[1] = ((hex >> 8) & 0xff) / 255;
-  rec.color[2] = (hex & 0xff) / 255;
-}
-
-// ---- the lights half (C4-lt) ----------------------------------------------------------------------------------------------------------------------
-
-/** What `SkyboxRenderer` and main.ts write each frame and acgl2 shades with. Every array is written in place: a frame allocates nothing. */
-export interface SkyLightsRecord {
-  /** Unit vector from the surface toward the sun (the light's travel is its negation), Y-up world frame. Never zero. */
-  readonly sunDir: Float64Array;
-  /** The sun's colour, raw rgb in 0..1, WITHOUT its intensity (1999's colour rule makes it white). */
-  readonly sunColor: Float64Array;
-  /** The sun's level (the DAT dir_bright), the intensity verbatim: retail's light sum has no 1/PI. The shadow strength reads it alone. */
-  sunIntensity: number;
-  /** The LANDSCAPE ambient colour, raw rgb in 0..1, without its level. */
-  readonly ambientColor: Float64Array;
-  /** The landscape ambient level (ambient_level, floored). */
-  ambientIntensity: number;
-  /** `SetWorldAmbientLight`'s factor for objects: (ambient_level + 0.2 * dir_bright) / ambient_level; 1 in a sealed interior (the dungeon ambient has no object factor). Landscape stays at 1. */
-  objectAmbientScale: number;
-  /** The viewer light (retail `SmartBox::viewer_light`) is in the player's cell this frame. False outdoors: it never reaches the landscape. */
-  viewerOn: boolean;
-  /** The viewer light: x, y, z (world), r, g, b, intensity, falloff (the DAT-style falloff in metres; acgl2 applies retail's 1.5 range adjust). */
-  readonly viewer: Float64Array;
-}
-
-/** A fresh record at the state a SkyboxRenderer starts in before its first tick (a mid-high white sun, a dim grey ambient) and the retail viewer light off. */
-export function createSkyLightsRecord(): SkyLightsRecord {
-  const sunDir = new Float64Array(3);
-  const n = Math.sqrt(100 * 100 + 200 * 200 + 100 * 100);
-  sunDir[0] = 100 / n; sunDir[1] = 200 / n; sunDir[2] = 100 / n;
-  const sunColor = new Float64Array([1, 1, 1]);
-  // three's Color(0x404040) under its default colour management (sRGB to linear): the value the frame read before the first tick.
-  const grey = 0.05126946;
-  const ambientColor = new Float64Array([grey, grey, grey]);
-  // The viewer light at retail's defaults (SmartBox.ViewerLightIntensity 0.5 * 4.5 = 2.25, Falloff 10, white; effects/ViewerLight.ts), off until main.ts says the player is in a cell.
-  const viewer = new Float64Array([0, 0, 0, 1, 1, 1, 2.25, 10]);
-  return { sunDir, sunColor, sunIntensity: 0.8, ambientColor, ambientIntensity: 0.5, objectAmbientScale: 1, viewerOn: false, viewer };
-}
-
 /** The shared record the sky renderer and main.ts write and acgl2's frame reads. */
 export const skyLights: SkyLightsRecord = createSkyLightsRecord();
 

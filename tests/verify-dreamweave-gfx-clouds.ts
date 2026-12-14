@@ -318,7 +318,7 @@ describe('clouds: the skyClouds record', () => {
     r.camera.rotation.set(0.4, 2.1, 0.2);
     r.frame();
     expect(new THREE.Vector3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
-    sun.position.set(0, -50, 200);
+    setSunDir(sun, 0, -50, 200);
     r.frame();
     expect(r.record.strength).toBe(0);
     r.inst.uninstall();

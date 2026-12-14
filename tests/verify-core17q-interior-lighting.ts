@@ -104,15 +104,14 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     // VISUAL.sylsfear-tree-foliage — the sun stays active for the clip/alpha
     // batches FlushAlphaList draws after DrawCells restores useSunlightSet(1);
     // the env-cell and cell-object kinds compile its loop out.
-    expect(sky.directionalLight.visible).toBe(true);
     // PView::DrawCells clears to RGBAColor_Black
     expect(bytes(bg)).toEqual([0, 0, 0]);
     // CORE.17.q.d — the sealed arm of CellManager::ChangePosition:
     // SetWorldAmbientLight(DUNGEON_LIGHT_MINIMUM, 0xffffffff), not the sky curve
-    expect(sky.ambient.intensity).toBeCloseTo(0.2, 6);
-    expect(sky.ambient.color.r).toBeCloseTo(1, 6);
-    expect(sky.ambient.color.g).toBeCloseTo(1, 6);
-    expect(sky.ambient.color.b).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.2, 6);
+    expect(sky.lights.ambientColor[0]).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientColor[1]).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientColor[2]).toBeCloseTo(1, 6);
     // the D3D fog state is the sky's LAST OUTDOOR tick (LScape::UseTime idles
     // with the landscape released) — no invented 0x111111 5..60 dungeon fog
     expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
@@ -133,18 +132,17 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.setSealedInterior(true);
     sky.updateTimeOfDay(0.0);
     expect(sky.currentTimeOfDay).toBe(0.0);
-    expect(sky.ambient.intensity).toBeCloseTo(0.2, 6);
-    expect(sky.ambient.color.g).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.2, 6);
+    expect(sky.lights.ambientColor[1]).toBeCloseTo(1, 6);
     expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
     expect(fog.near).toBe(150);
     expect(fog.far).toBe(2400);
     expect(bytes(bg)).toEqual([0, 0, 0]);
     // the sun stays frozen at its entry value; leaving re-ticks from the clock
-    expect(sky.directionalLight.visible).toBe(true);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.80, 6);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.80, 6);
     sky.setSealedInterior(false);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 6);
-    expect(sky.ambient.intensity).toBeCloseTo(0.40, 6);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.25, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.40, 6);
     expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
   });
 
@@ -156,7 +154,6 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.setSealedInterior(true);
     sky.setSealedInterior(false);
     expect(gradient.on).toBe(true);
-    expect(sky.directionalLight.visible).toBe(true);
     expect(bytes(bg)).toEqual([0xc3, 0xc8, 0xdc]);
     // a freshly linked backdrop is published immediately, not on the next tick
     const fresh = new THREE.Color(0x00ff00);

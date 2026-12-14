@@ -553,7 +553,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       expect(sourceEnv(sm(view(), c)).outdoorSurfacesInView()).toBe(true);
       expect(sourceEnv(sm(null, c)).outdoorSurfacesInView()).toBe(true); // outdoors
       expect(NULL_ENV.outdoorSurfacesInView()).toBe(true);
-      const bare = createGfxWorldEnv({ skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+      const bare = createGfxWorldEnv({ skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
       expect(bare.outdoorSurfacesInView()).toBe(true);
     });
 
