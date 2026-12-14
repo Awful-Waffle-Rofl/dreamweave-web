@@ -1124,7 +1124,7 @@ describe('Wave C seam: GLSL placement', () => {
   });
   it('dwPN is declared once, only with the share, and a lit step reads it there (plain normal otherwise)', () => {
     // A plain test step in place of the dropped lights phase: its fragment light reads the shading normal.
-    const lit = () => step('lit', STEP_ORDER.lights, { fragmentLight: '\t\tvec3 dwLN = normalize( normal ); /* dw:lights */', fragmentLightDirect: '\t\tvec3 dwLN = dwPN; /* dw:lights */' });
+    const lit = () => step('lit', STEP_ORDER.lights, { fragmentLight: '\t\t/* dw:lights */ vec3 dwLN = normalize( normal );', fragmentLightDirect: '\t\t/* dw:lights */ vec3 dwLN = dwPN;' });
     const reg = createRetailShaderRegistry();
     reg.add(lit());
     for (const kind of LIT_KINDS) {
@@ -1136,7 +1136,7 @@ describe('Wave C seam: GLSL placement', () => {
       const fs = extended(reg, kind).fragmentShader;
       expect([kind, count(fs, 'vec3 dwPN ='), count(fs, 'vec3 dwLN = dwPN;'), count(fs, 'normalize( normal ) );')]).toEqual([kind, 1, 1, 0]);
       expect(fs.indexOf('vec3 dwPN =')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;'));
-      expect(fs.indexOf('/* dw:lights */')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;') + 1);
+      expect(fs.indexOf('/* dw:lights */')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;'));
     }
   });
 
