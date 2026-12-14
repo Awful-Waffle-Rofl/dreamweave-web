@@ -496,6 +496,11 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     expect(night.map((j) => /freezeTimeOfDay\(0\.9533\)/.test(j))).toEqual([true, true]);
     await expect(pinWorldLook(nightPage, 0, { timeOfDay: 1.5, dayGroup: 'Sunny' })).rejects.toThrow(/timeOfDay 1.5/);
     expect(night).toHaveLength(2);
+    expect(night[0]).not.toMatch(/currentAbsoluteDay/); // no day pinned: the world clock's day stays
+    night.length = 0;
+    await pinWorldLook(nightPage, 0, { timeOfDay: 0.9533, dayGroup: 15, absoluteDay: 1000 });
+    expect(night[0]).toMatch(/defineProperty\(k, 'currentAbsoluteDay', \{ get\(\) \{ return 1000; \}/);
+    await expect(pinWorldLook(nightPage, 0, { timeOfDay: 0.9, dayGroup: 15, absoluteDay: -1 })).rejects.toThrow(/absoluteDay/);
   });
   it('runPixels pins the look it is given in every page, and the default noon Sunny look when it is given none', async () => {
     const seen: string[] = [];

@@ -19,7 +19,7 @@
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
  *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3). No default: the default share gate is OFF until the sky is pinned (C4 owns that), so without this flag the pixel step is report-only (gallery and shares). A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
- *   --time-of-day 0.9533      pixels: pin this time of day (0..1) instead of noon (0.5); --day-group <name|index> pins the sky's day group (default Sunny). A night look compares the Veil and clear nights; the calibrated share does not apply to it
+ *   --time-of-day 0.9533      pixels: pin this time of day (0..1) instead of noon (0.5); --day-group <name|index> pins the sky's day group (default Sunny). A night look compares the Veil and clear nights; --absolute-day N pins the game day (the night number clear nights hash) in both builds; the calibrated share does not apply to a pinned look
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
  *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): a label only: it is timed and captured through the same plain page frame as any build, and the page must have no acgl2 (a page that has it is refused)
  *   --candidate-driver acgl2  (default acgl2 for both); drivers that differ make perf a MILESTONE REFERENCE table (candidate - reference with 95% intervals, never a verdict) and pixels a gallery
@@ -67,7 +67,7 @@ export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGat
   for (const c of ['cpu', 'total', 'gpu'] as const) if (argv.includes(`--tolerance-${c}-ms`)) toleranceMs[c] = num(`tolerance-${c}-ms`, tol, 0);
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
-  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), look = parseWorldLook(get('time-of-day', ''), get('day-group', '')), settleS = num('settle-s', 30, 0);
+  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), look = parseWorldLook(get('time-of-day', ''), get('day-group', ''), get('absolute-day', '')), settleS = num('settle-s', 30, 0);
   const scenarios = get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean);
   // Same renderer on both sides: the explicit share, else the calibrated one but ONLY inside the conditions it was measured under (CALIBRATION_SCOPE). Different renderers: no share gate, the gallery is for a
   // human at the milestone (an explicit --max-share is ignored). The frame size is part of the scope too and is checked after the captures.

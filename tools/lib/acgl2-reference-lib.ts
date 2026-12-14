@@ -27,13 +27,14 @@ export function driverReadiness(driver: Driver, built: PrebuildState): void {
 }
 
 /** `--time-of-day` / `--day-group` text ('' when the flag is absent) to the look to pin, or null for the default noon Sunny look. Throws on a time outside 0..1 or a day group that is neither a name nor a whole number. */
-export function parseWorldLook(timeRaw: string, groupRaw: string): { timeOfDay: number; dayGroup: string | number } | null {
-  if (timeRaw === '' && groupRaw === '') return null;
+export function parseWorldLook(timeRaw: string, groupRaw: string, dayRaw = ''): { timeOfDay: number; dayGroup: string | number; absoluteDay?: number } | null {
+  if (timeRaw === '' && groupRaw === '' && dayRaw === '') return null;
+  if (dayRaw !== '' && !/^\d+$/.test(dayRaw)) throw new Error('--absolute-day is a whole number');
   const timeOfDay = timeRaw === '' ? 0.5 : Number(timeRaw);
   if (!Number.isFinite(timeOfDay) || timeOfDay < 0 || timeOfDay > 1) throw new Error('--time-of-day is a number from 0 to 1');
   if (groupRaw !== '' && !/^[A-Za-z0-9_ -]+$/.test(groupRaw)) throw new Error('--day-group is a day group name or a whole number');
   const dayGroup = groupRaw === '' ? 'Sunny' : /^\d+$/.test(groupRaw) ? Number(groupRaw) : groupRaw;
-  return { timeOfDay, dayGroup };
+  return dayRaw === '' ? { timeOfDay, dayGroup } : { timeOfDay, dayGroup, absoluteDay: Number(dayRaw) };
 }
 
 export function parseDriver(raw: string, flag: string): Driver {

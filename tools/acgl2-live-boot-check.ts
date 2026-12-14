@@ -46,6 +46,13 @@ export async function main(argv: string[]): Promise<number> {
         if (!m) { log(`[boot-check] --gfx-switch wants name=0|1, got ${sw}`); return 2; }
         switchResults[sw] = await page.evaluate(`!!(window.__ac.gfxDebug && window.__ac.gfxDebug.set(${JSON.stringify(m[1])}, ${m[2] === '1'}))`) as boolean;
       }
+      // --absolute-day N: pin skybox.currentAbsoluteDay (the night number clear nights hash; 1000 is a clear night, 1002 partly, 1008 dense), as pinWorldLook does for the milestone comparison.
+      const dayIx = argv.indexOf('--absolute-day');
+      if (dayIx >= 0) {
+        const day = Number(argv[dayIx + 1]);
+        if (!Number.isInteger(day) || day < 0) { log('[boot-check] --absolute-day wants a whole number'); return 2; }
+        await page.evaluate(`(() => { const k = window.__ac && window.__ac.skybox; if (k) Object.defineProperty(k, 'currentAbsoluteDay', { get() { return ${day}; }, configurable: true }); })()`);
+      }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
       const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
@@ -53,13 +60,13 @@ export async function main(argv: string[]): Promise<number> {
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
       // The sky layer state of this frame (C4-vl): the Veil acgl2 draws at the dome's place, clear nights' cloud factor, and what the gfx `sky` and `clearnights` features reported.
-      const sky = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const v = i && i.sky && i.sky.veil; const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; return v ? { veilActive: v.active === true, veilStars: v.hasStars === true, cloudScale: v.cloudScale, gfxSky: g && g.sky ? { state: g.sky.state, lastReason: g.sky.lastReason } : null, clearNights: g && g.clearNights ? g.clearNights : null } : null; })()`) as { veilActive: boolean; cloudScale: number } | null;
+      const sky = await page.evaluate(`(() => { const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; return g && g.sky ? { veilOn: g.sky.on === true, skyReason: g.sky.lastReason, stars: g.sky.stars, dataVersion: g.sky.dataVersion, clearNights: g.clearNights ? { switch: g.clearNights.switch, reason: g.clearNights.lastReason, night: g.clearNights.night, cover: g.clearNights.cover, scale: g.clearNights.scale } : null } : null; })()`) as { veilOn: boolean; skyReason: string; clearNights: { scale: number; reason: string } | null } | null;
       const drawn = reading.info?.objects?.drawn ?? null;
       const draws = reading.stats?.draws ?? 0;
       const ok = built && reading.enabled === true && draws > 0 && hasPng;
-      const out = { scenario: scenarioName, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
+      const out = { scenario: scenarioName, switches: switchResults, sky, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
-      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} -> ${ok ? 'OK' : 'NOT OK'}`);
+      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} veil=${sky ? (sky.veilOn ? 'on' : 'off') + '(' + sky.skyReason + ')' : 'n/a'} clearNights=${sky?.clearNights ? sky.clearNights.reason + ' scale=' + sky.clearNights.scale : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

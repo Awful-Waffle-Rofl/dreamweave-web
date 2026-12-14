@@ -118,7 +118,7 @@ export interface PixelRunOptions {
 export interface PixelRunResult { pairs: ViewPair[]; control: ThresholdDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]> }
 
 /** The world look a pixel run pins in every page: the time of day (0..1) and the day group (a name, or an index). The default is the noon, Sunny look every comparison so far used. */
-export interface WorldLook { timeOfDay: number; dayGroup: string | number }
+export interface WorldLook { timeOfDay: number; dayGroup: string | number; /** Pins `skybox.currentAbsoluteDay` (the night number clear nights hash): the same cover in both builds. */ absoluteDay?: number }
 export const DEFAULT_WORLD_LOOK: WorldLook = { timeOfDay: 0.5, dayGroup: 'Sunny' };
 
 /**
@@ -129,8 +129,10 @@ export const DEFAULT_WORLD_LOOK: WorldLook = { timeOfDay: 0.5, dayGroup: 'Sunny'
 export async function pinWorldLook(page: BuildPage, holdMs: number, look: WorldLook = DEFAULT_WORLD_LOOK): Promise<void> {
   if (!(look.timeOfDay >= 0 && look.timeOfDay <= 1)) throw new Error(`pinWorldLook: timeOfDay ${String(look.timeOfDay)} is not in 0..1`);
   if (typeof look.dayGroup === 'string' && !/^[A-Za-z0-9_ -]+$/.test(look.dayGroup)) throw new Error('pinWorldLook: the day group name must be plain letters, digits, space, hyphen or underscore');
+  if (look.absoluteDay !== undefined && !(Number.isInteger(look.absoluteDay) && look.absoluteDay >= 0)) throw new Error('pinWorldLook: absoluteDay is a whole number from 0');
+  const dayPin = look.absoluteDay === undefined ? '' : ` if (k) Object.defineProperty(k, 'currentAbsoluteDay', { get() { return ${look.absoluteDay}; }, configurable: true });`;
   const tod = look.timeOfDay, group = typeof look.dayGroup === 'string' ? `'${look.dayGroup}'` : String(look.dayGroup);
-  await page.evaluate(`(() => { const a = window.acDebug, k = window.__ac && window.__ac.skybox; if (k && k.setWeatherEnabled) k.setWeatherEnabled(false); a.pinDayGroup(${group}); a.freezeTimeOfDay(${tod}); })()`);
+  await page.evaluate(`(() => { const a = window.acDebug, k = window.__ac && window.__ac.skybox; if (k && k.setWeatherEnabled) k.setWeatherEnabled(false); a.pinDayGroup(${group}); a.freezeTimeOfDay(${tod});${dayPin} })()`);
   await page.waitForTimeout(Math.max(holdMs, 2500));
   await page.evaluate(`window.acDebug.freezeTimeOfDay(${tod})`);
   await page.waitForTimeout(Math.max(holdMs, 1500));

@@ -586,8 +586,12 @@ describe('parseWorldLook: the --time-of-day / --day-group pin of the milestone c
     expect(parseWorldLook('0.9533', '')).toEqual({ timeOfDay: 0.9533, dayGroup: 'Sunny' });
     expect(parseWorldLook('', 'Sunny')).toEqual({ timeOfDay: 0.5, dayGroup: 'Sunny' });
     expect(parseWorldLook('0', 'Clear Night')).toEqual({ timeOfDay: 0, dayGroup: 'Clear Night' });
+    expect(parseWorldLook('0.9533', '15', '1000')).toEqual({ timeOfDay: 0.9533, dayGroup: 15, absoluteDay: 1000 });
+    expect(parseWorldLook('', '', '1002')).toEqual({ timeOfDay: 0.5, dayGroup: 'Sunny', absoluteDay: 1002 });
   });
   it('a time outside 0..1, a non-number, or a day group that is not a plain name refuses', () => {
+    expect(() => parseWorldLook('0.5', '', '-3')).toThrow(/whole number/);
+    expect(() => parseWorldLook('0.5', '', '1.5')).toThrow(/whole number/);
     expect(() => parseWorldLook('1.2', '')).toThrow(/0 to 1/);
     expect(() => parseWorldLook('-0.1', '')).toThrow(/0 to 1/);
     expect(() => parseWorldLook('night', '')).toThrow(/0 to 1/);
