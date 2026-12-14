@@ -104,6 +104,7 @@ describe('PlayerLookGate', () => {
     f.tick(1000);
     gate.request([2], () => got.push('second'));
     expect(gate.stats.superseded).toBe(1);
+    expect(f.timersLeft()).toBe(1); // the first request's cap timer was cleared, not left running beside the second's
     // the first fetch landing releases nothing: its gen is stale; the second's does
     f.resident.add(1);
     const [first, second] = f.pendingFetches.splice(0);
@@ -125,6 +126,7 @@ describe('PlayerLookGate', () => {
     gate.request([2], () => got.push('new'));
     expect(got).toEqual(['new']);
     expect(gate.holding).toBe(false);
+    expect(f.timersLeft()).toBe(0); // the replaced request's cap timer went with it
     f.tick(LOOK_GATE_CAP_MS * 2);
     expect(got).toEqual(['new']);
   });
