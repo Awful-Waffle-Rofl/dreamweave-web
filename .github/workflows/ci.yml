@@ -177,7 +177,11 @@ jobs:
           git -C reference/ACE checkout -q FETCH_HEAD
 
       # node_modules from the Actions cache (key: node version + package-lock.json); npm ci only on a miss.
+      # Node 22, the runtime the sim queue and a developer machine run, so a shard here judges the code on the engine the other gates use (the allocation
+      # probes read V8's own boxing, which differs between engine versions).
       - uses: ./.github/actions/setup-deps
+        with:
+          node-version: '22'
 
       # CI=true (set by Actions) makes tests/_harness/suite-guard.ts skip its machine-wide lock
       # and free-memory gate: each shard has its own VM, so there is nothing to serialize.
