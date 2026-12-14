@@ -22556,6 +22556,8 @@ async function main() {
   let nametagsAt = 0;
   /** Diagnostics only (`acDebug.nametagsProbe(true)`): UB's default settings with Nametags on, so a live run shows the tags without the plugin windows. */
   let nametagsProbe = false;
+  /** Diagnostics only: synthetic tagged spots placed ahead of the camera by `acDebug.nametagsProbe(true, { ahead: [3, 25] })` (guid, name, world point); read by `objectWorldPos` and the source list below. */
+  const nametagProbeSpots = new Map<number, { name: string; x: number; y: number; z: number }>();
   let nametagsOn = false;
   // World positions: the tags hang in the scene's root, and an object's mesh may sit under an offset parent
   // (a dungeon's group), so its .position is not where it is drawn (no tag showed in the training hall, 2026-10-12).
@@ -22566,6 +22568,10 @@ async function main() {
    * skips that gate: the player's own position stays known with the own mesh hidden, as in first person).
    */
   const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }, requireVisible = true): boolean => {
+    if (DW_DIAG_BUILD && nametagProbeSpots.size > 0) {
+      const sp = nametagProbeSpots.get(guid);
+      if (sp) { out.x = sp.x; out.y = sp.y; out.z = sp.z; return true; }
+    }
     return drawnWorldPos(serverObjectManager?.getObject(guid)?.mesh, nametagTmp, out, requireVisible);
   };
   const nametagOut = { x: 0, y: 0, z: 0 };
@@ -22586,6 +22592,7 @@ async function main() {
         const p = nametagOut;
         sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
+      if (DW_DIAG_BUILD) for (const [guid, sp] of nametagProbeSpots) sources.push({ guid, name: sp.name, base: 'Npc', x: sp.x, y: sp.y, z: sp.z, height: 1.8, appraisal: null });
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
       const selfPos = { x: 0, y: 0, z: 0 };
       const me = objectWorldPos(aceCharGuid ?? myPlayerGuid ?? 0, selfPos, false) ? selfPos : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
@@ -24552,9 +24559,25 @@ async function main() {
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
       /** `acDebug.nametagsProbe(true)` turns the Nametags on with UB's default settings (false: back to the player's setting). */
-      dbg.nametagsProbe = (on: boolean) => { nametagsProbe = !!on; nametagsAt = 0; };
+      dbg.nametagsProbe = (on: boolean, opts?: { ahead?: number[] }) => {
+        nametagsProbe = !!on; nametagsAt = 0;
+        nametagProbeSpots.clear();
+        if (!on || !opts?.ahead) return null;
+        // Synthetic tagged spots on the ground ahead of the camera (metres along its heading, alternating sides), so a live run has a tag in frame at known ranges.
+        const cam = sceneManager.camera;
+        cam.updateMatrixWorld();
+        const f = cam.getWorldDirection(new THREE.Vector3());
+        const fl = Math.hypot(f.x, f.z) || 1, fx = f.x / fl, fz = f.z / fl, rx = -fz, rz = fx;
+        const made: Array<{ guid: number; name: string; ahead: number }> = [];
+        opts.ahead.forEach((d, i) => {
+          const side = (i % 2 === 0 ? -1 : 1) * 0.8, guid = 0x7fff0001 + i, name = `Probe ${d} m`;
+          nametagProbeSpots.set(guid, { name, x: cam.position.x + fx * d + rx * side, y: playerFeetY, z: cam.position.z + fz * d + rz * side });
+          made.push({ guid, name, ahead: d });
+        });
+        return made;
+      };
       /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
-      dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count });
+      dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count, probeSpots: nametagProbeSpots.size });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
     }
   }
