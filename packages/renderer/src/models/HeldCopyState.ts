@@ -27,6 +27,11 @@ export interface HeldCopyShape {
   partCount: number;
   /** The item's own PhysicsDesc Translucency, 0..1 (the object's `translucencyOriginal`). */
   floor: number;
+  /**
+   * The object is Cloaked (PhysicsState 0x100000): CPhysicsPart::SetTranslucency @ 0050e670 leaves its parts as they are (`physobj == NULL || (physobj->state & 0x100000) == 0`), the object's own
+   * value is still remembered. A server object's (C1b-3f-5); a held copy is never Cloaked.
+   */
+  cloaked?: boolean;
 }
 
 function clamp01(v: number): number { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -51,6 +56,7 @@ export function setCopyObjectTranslucency(copy: ObjectRecord, value: number, sha
   const floor = shape.floor;
   const t = clamp01(value < floor ? floor : value);
   copy.liveTranslucency = t;
+  if (shape.cloaked === true) return t;
   ensureCopyParts(copy, shape);
   const q = Math.round(t * RECORD_Q_ONE);
   for (let i = 0; i < copy.partCount; i++) setPartTranslucencyQ(copy, i, t, q);
@@ -60,6 +66,7 @@ export function setCopyObjectTranslucency(copy: ObjectRecord, value: number, sha
 
 /** CPhysicsPart::SetTranslucency on part `part` of a copy (a PartTranslucency hook). A part the item does not have writes nothing. */
 export function setCopyPartTranslucency(copy: ObjectRecord, part: number, value: number, shape: HeldCopyShape): void {
+  if (shape.cloaked === true) return;
   ensureCopyParts(copy, shape);
   if (!(part >= 0 && part < copy.partCount) || copy.partLive[part] === 0) return;
   const t = clamp01(value);
@@ -88,4 +95,14 @@ export function setCopyPartMaterial(copy: ObjectRecord, kind: 'luminous' | 'diff
     for (let i = 0; i < copy.partCount; i++) if (copy.partLive[i] !== 0) arr[i] = v;
   }
   copy.touchParts();
+}
+
+/**
+ * The server's Translucency on a SERVER object's record (set_description @ :267600): it becomes the object's `translucencyOriginal` (the floor every later fade clamps to) and its
+ * translucency, handed to every part. `cloaked`: the object's PhysicsState has Cloaked, so its parts keep what they show (the value is still remembered).
+ */
+export function setRecordServerTranslucency(rec: ObjectRecord, value: number, cloaked: boolean): void {
+  const t = clamp01(value);
+  rec.translucencyOriginal = t;
+  setCopyObjectTranslucency(rec, t, { partCount: rec.partCount, floor: t, cloaked });
 }

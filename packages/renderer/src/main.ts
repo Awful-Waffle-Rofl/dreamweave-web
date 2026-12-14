@@ -368,7 +368,7 @@ import { arrivalMode, confirmSurfaceArrival } from './world/arrivalMode.js';
 import { runRetryingOnArrival } from './dat/streaming/RetryOnArrival.js';
 import { resolveObjectPhysics, createServerObjectMissileSweep, type ObjectPhysicsModel } from './world/ObjectCollision.js';
 import { physicsDescDefaultScriptId, playCreationDefaultScript, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
-import { LocalPlayerDefaults, initSetupDefaults, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
+import { LocalPlayerDefaults, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
 import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
 import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
 import { buildItemAppraisalText, type ItemAppraisalContext } from './ui/examine/ItemAppraisalText.js';
@@ -2166,7 +2166,7 @@ async function main() {
       const obj = serverObjectManager?.getObject(guid);
       // A held item's effects play on its drawn copy (its own mesh is out of the world): the copy's own record.
       if (obj) {
-        if (!obj.wielderId) return obj.mesh && obj.record ? { anchor: obj.record, peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
+        if (!obj.wielderId) return obj.record?.geometry ? { anchor: obj.record, peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
         const copy = serverObjectManager!.heldCopyOf(obj);
         return copy ? { anchor: copy, peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
       }
@@ -2203,7 +2203,8 @@ async function main() {
   const playServerSound = (guid: number, soundType: number, volume: number): ServerSoundOutcome => {
     const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
     const obj = isPlayer ? null : serverObjectManager?.getObject(guid);
-    const anchor: THREE.Object3D | null | undefined = isPlayer ? playerModel : obj && serverObjectManager!.drawnRoot(obj); // a held item has none: its copy's record places it (drawnPosition)
+    const anchor: THREE.Object3D | null | undefined = isPlayer ? playerModel : null;
+    const objRec = !isPlayer && obj && !obj.wielderId && obj.record?.geometry ? obj.record : null; // a held item has none: its copy's record places it (drawnPosition)
     const table = isPlayer
       ? (playerModel ? ((playerModel.userData[SOUND_TABLE_KEY] as number | undefined) ?? playerState.soundTableId) : null)
       : (obj ? (obj.soundTableId || 0) : null);
@@ -2214,7 +2215,9 @@ async function main() {
       const at = heldAt && serverObjectManager!.drawnPosition(obj!, heldAt) ? heldAt
         : anchor
           ? anchor.getWorldPosition(new THREE.Vector3())
-          : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
+          : objRec
+            ? new THREE.Vector3(objRec.pos[0], objRec.pos[1], objRec.pos[2])
+            : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
       soundPlayer.playPositionalSound(r.waveId, { x: at.x, y: at.y, z: at.z }, soundListener(),
         'effects', r.volume).catch(() => { /* decode failure */ });
     }
@@ -3850,7 +3853,7 @@ async function main() {
   function attachWieldedToCreature(creatureGuid: number, wieldedGuid: number, parentLocation: number, placement?: number): void {
     if (creatureGuid === aceCharGuid) return; // player path is handled by attachWieldedToPlayer
     const creature = serverObjectManager?.getObject(creatureGuid);
-    if (!creature?.mesh || !creature.setupId || creature.record === undefined) return;
+    if (!creature?.record?.geometry || !creature.setupId) return;
     const item = serverObjectManager?.getObject(wieldedGuid);
     // RECON.wielded-item-objdesc - the item's own setup, scale and ObjDesc.
     const visual = item && itemVisualDescOf({
@@ -3864,7 +3867,7 @@ async function main() {
     if (!item || !visual) return;
     const creatureSetup = setupModelRenderer.loadSetupModel(creature.setupId);
     const loc = creatureSetup?.holdingLocations?.get(parentLocation);
-    if (!loc || !creature.mesh.getObjectByName(`part_${loc.partId}`)) return;
+    if (!loc || creature.record.partCount <= loc.partId || creature.record.partLive[loc.partId] === 0) return;
     // BUG.parent-event-placement-dropped - see attachWieldedToPlayer's note.
     const done = fileWieldedCopy(creature.record, visual, wieldedGuid, parentLocation, placement);
     console.log(`[Wield] Attached ${item.name} to ${creature.name} part_${loc.partId} (location=${parentLocation}, placement=${done.placement}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${done.frame ?? 'identity'})`);
@@ -4030,9 +4033,9 @@ async function main() {
     const obj = serverObjectManager?.getObject(guid);
     // CObjectMaint::GetObjectA → null: "out of range". A held item is where
     // its copy is drawn (UpdateChild), not at its own stale mesh.
-    const mesh = obj && !obj.wielderId ? serverObjectManager!.drawnRoot(obj) : null;
+    const drawn = obj && !obj.wielderId && obj.record?.geometry === true;
     const heldAt = obj?.wielderId ? serverObjectManager!.drawnRecord(obj) : null; // a held item's copy: its place is composed from its holder's record
-    if (!obj || !(mesh || heldAt)) return null;
+    if (!obj || !(drawn || heldAt)) return null;
     // In another dungeon (or the landscape seen from one): retail's CObjectMaint has no such object.
     if (!obj.wielderId && inAnotherSpace(obj.position?.landblock, movementSync?.lastSentFrame?.cellId, (c) => !isCellSeenOutside(c))) return null;
     // C1b-3c: a held item is where its copy's RECORD puts it (the holder's animated hand), not the holder's part node, which is at the rest pose.
@@ -7336,7 +7339,7 @@ async function main() {
       outOfWorld: !!obj.outOfWorld,
       wielderId: obj.wielderId,
     });
-    const drawn = obj && !obj.wielderId ? serverObjectManager?.drawnRoot(obj) ?? null : null;
+    const drawn = obj && !obj.wielderId && obj.record?.geometry ? obj.record : null;
     const heldDrawn = obj?.wielderId ? serverObjectManager?.drawnRecord(obj) ?? null : null;
     if (!obj || !(drawn || heldDrawn) || !sceneManager.renderer || !vtiShowsSelection(guid, myPlayerGuid ?? 0, owned, inContainer)) {
       vividTargetIndicator.update({ kind: 'hidden' }, RADAR_RGBA_DEFAULT);
@@ -8665,20 +8668,15 @@ async function main() {
    */
   function selectedObjectInView(guid: number): boolean {
     const obj = serverObjectManager?.getObject(guid);
-    const mesh = obj && !obj.wielderId ? serverObjectManager!.drawnRoot(obj) : null;
+    const drawn = obj && !obj.wielderId && obj.record?.geometry ? obj.record : null;
     const heldAt = obj?.wielderId ? serverObjectManager!.drawnRecord(obj) : null;
-    if (!obj || !(mesh || heldAt) || (heldAt ? !serverObjectManager!.heldCopyShown(obj) : !drawnInScene(mesh!))) return false;
+    if (!obj || !(drawn || heldAt) || (heldAt ? !serverObjectManager!.heldCopyShown(obj) : !drawn!.drawn)) return false;
     // C1b-3c: a held item is where its copy's RECORD puts it (the holder's animated hand), not the holder's part node, which is at the rest pose.
     if (!serverObjectManager!.drawnPosition(obj, rangeBodyScratch)) return false;
     const at = rangeBodyScratch;
     const h = Math.max(obj.collisionHeight, 0.5);
     const r = Math.max(obj.collisionRadius, 0.25);
     return sceneManager.cameraRecord.sphereInView(at.x, at.y + h / 2, at.z, Math.hypot(r, h / 2));
-  }
-  /** Drawn: the node and every holder above it are visible (a held copy hides with its holder). */
-  function drawnInScene(n: THREE.Object3D): boolean {
-    for (let o: THREE.Object3D | null = n; o; o = o.parent) if (!o.visible) return false;
-    return true;
   }
   let rangeWatchedSelection = 0;
   /**
@@ -10422,7 +10420,7 @@ async function main() {
 
     // ── Server message handling ──
     const serverMessageHandler = new ServerMessageHandler();
-    serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager, sceneManager.scene);
+    serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager);
     serverObjectManager.records = objectRecords;
     serverObjectManager.selfPartHost = { setupId: () => playerSetupId, placement: () => playerPlacement };
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
@@ -10540,6 +10538,7 @@ async function main() {
       // CPhysicsObj::play_default_script @ 005132b0: the anchor's server
       // object's PhysicsDesc DefaultScript through its own PhysicsScriptTable
       // by its DefaultScriptIntensity (not the Setup's DefaultScript DID).
+      isCloaked: (anchor) => { const o = serverObjectManager?.objectForRecord(anchor); return o !== undefined && serverObjectManager!.isCloaked(o); },
       resolveDefaultScript: (anchor) => {
         // BUG.self-heritage-effects — our own character is no ServerObject:
         // its PhysicsDesc DefaultScript / table come from its CreateObject.
@@ -10559,7 +10558,9 @@ async function main() {
         if (!audioManager.isRunning) return;
         // A held copy has no node: its tag is the item's Setup (the default sound table fallback), as InitDefaults tagged the copy's node.
         const heldInfo = anchor.heldGuid !== 0 ? heldCopyInfo(anchor) : undefined;
-        const tableId = resolveAnchorSoundTable(heldInfo ? { setupId: heldInfo.setupId } : (scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
+        // A server object has no node (C1b-3f-5): its table is the wire stable_id (0 = none) and its Setup the fallback tag.
+        const sobj = heldInfo ? undefined : serverObjectManager?.objectForRecord(anchor);
+        const tableId = resolveAnchorSoundTable(heldInfo ? { setupId: heldInfo.setupId } : sobj ? { [SOUND_TABLE_KEY]: sobj.soundTableId || 0, setupId: sobj.setupId } : (scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
           (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultSoundTable ?? 0);
         if (!tableId) return;
         const table = soundPlayer.loadSoundTable(tableId);
@@ -10716,7 +10717,7 @@ async function main() {
       // SOUND.wave-precache — CPhysicsObj::set_description @ 00514f40 loads the
       // object's sound table (its waves follow, WavePrefetch).
       if (obj.soundTableId) soundPlayer.loadSoundTable(obj.soundTableId >>> 0);
-      if (!obj.mesh || !obj.setupId || obj.record === undefined) return;
+      if (!obj.record?.geometry || !obj.setupId) return;
       // BUG.default-script-80-cap — every object plays its Setup's
       // DefaultScript (CPhysicsObj::InitDefaults @ 005139d0 →
       // play_script_internal, no limit). The old "> 80 active scripts → skip"
@@ -10733,9 +10734,8 @@ async function main() {
       // onMissileDefaultScript below). Playing it here fired every spell
       // projectile's ProjectileCollision burst at the caster on launch.
       // BUG.self-heritage-effects — the same InitDefaults our own character
-      // gets (LocalPlayerDefaults); the mesh is tagged with its Setup so
-      // DefaultScript[Part] hooks resolve via `anchor.userData.setupId`.
-      initSetupDefaults(obj.mesh, obj.setupId, setupDefaultsDeps);
+      // gets (LocalPlayerDefaults); a server object has no node to tag (C1b-3f-5): the hooks and the sound table read its Setup from the object.
+      playCreationDefaultScript(obj.record, setupDefaultsDeps.setupDefaultScript(obj.setupId), setupDefaultsDeps.loadScript, setupDefaultsDeps.play);
       // BUG.held-item-own-state — an object created out of the world (a
       // held item: its copy in the hand plays the script) is in no cell:
       // its emitters are not drawn until a position puts it in the world.
@@ -10791,12 +10791,12 @@ async function main() {
     // BUG.held-item-own-state — what the object holds goes with it.
     serverObjectManager.onObjectLeftWorld = (obj) => {
       magToolsReleased(obj);
-      if (!obj.mesh || !obj.record) return;
+      if (!obj.record?.geometry) return;
       physicsScriptPlayer.setAnchorSuspended(obj.record, true);
       for (const held of obj.record.held) physicsScriptPlayer.setAnchorSuspended(held, true);
     };
     serverObjectManager.onObjectReenteredWorld = (obj) => {
-      if (!obj.mesh || !obj.record) return;
+      if (!obj.record?.geometry) return;
       physicsScriptPlayer.setAnchorSuspended(obj.record, false);
       for (const held of obj.record.held) physicsScriptPlayer.setAnchorSuspended(held, false);
     };
@@ -10814,19 +10814,13 @@ async function main() {
       missileObjectCollision.forget(obj.guid);
       viewerObjectSweep.forget(obj.guid);
       worldObjectRecords.forget(obj.guid);
-      if (!obj.mesh) return;
-      if (obj.record) physicsScriptPlayer.stopForAnchor(obj.record); // its copies' scripts stop when the manager drops them (onHeldCopyReleased)
+      if (!obj.record?.geometry) return;
+      physicsScriptPlayer.stopForAnchor(obj.record); // its copies' scripts stop when the manager drops them (onHeldCopyReleased)
     };
-    // REND.appearance-rebuild-orphans-emitters — an ObjDescEvent rebuild swaps
-    // the mesh; retail keeps the same physics object (DoObjDescChanges only
-    // swaps parts), so its scripts/emitters move to the new mesh. A failed
-    // rebuild leaves no mesh: stop them.
-    serverObjectManager.onMeshReplaced = (obj, oldMesh) => {
-      // The scripts are keyed by the object's record, which the rebuild does not change: only what is bound to the nodes moves.
-      if (obj.mesh && obj.record) physicsScriptPlayer.transferAnchor(obj.record, oldMesh, obj.mesh);
-      else if (obj.record) physicsScriptPlayer.stopForAnchor(obj.record);
-      // An open examination of this creature redraws its figure with the new look.
-      if (obj.mesh && (obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) gameUI.redrawExaminePreview(obj.guid);
+    // REND.appearance-rebuild-orphans-emitters — an ObjDescEvent keeps the physics object (DoObjDescChanges only swaps parts): nothing is rebuilt, so its scripts and emitters
+    // (keyed by the record) carry on. An open examination of this creature redraws its figure with the new look.
+    serverObjectManager.onAppearanceChanged = (obj) => {
+      if ((obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) gameUI.redrawExaminePreview(obj.guid);
     };
     // BUG.spellcast-effects / BUG.remote-anim-sound-hooks — CSequence::
     // execute_hooks runs an animation frame's hooks on the object
@@ -11374,7 +11368,7 @@ async function main() {
             () => {
               // STREAM.meshless-rebuild-drops-held-items — an object that
               // got its first mesh now carries the items it already holds.
-              if (serverObjectManager!.rebuildMesh(data.guid, data) !== 'built') return;
+              if (serverObjectManager!.partsArrived(data.guid, data) !== 'built') return;
               for (const h of heldItemsOf(data.guid, serverObjectManager!.getAllObjects().values())) {
                 attachWieldedToCreature(data.guid, h.item, h.location);
               }
@@ -11853,7 +11847,7 @@ async function main() {
         const sd = worldStreamingDats;
         const target = sd ? serverObjectManager!.getObject(data.guid) : undefined;
         if (sd && target?.setupId) {
-          sd.buildOrRebuild(() => serverObjectManager!.updateAppearance(data), () => serverObjectManager!.rebuildMesh(data.guid),
+          sd.buildOrRebuild(() => serverObjectManager!.updateAppearance(data), () => { serverObjectManager!.partsArrived(data.guid); },
             appearanceRoots({ setupId: target.setupId, motionTableId: target.motionTableId, ...data }));
         } else {
           serverObjectManager!.updateAppearance(data);
@@ -17758,8 +17752,9 @@ async function main() {
        */
       objectScreenPoint: (guid: number): { x: number; y: number; found: number } | null => {
         const obj = serverObjectManager?.getObject(guid);
-        if (!obj?.mesh || !sceneManager.renderer) return null;
-        const c = new THREE.Box3().setFromObject(obj.mesh).getCenter(new THREE.Vector3());
+        if (!obj?.record?.geometry || !sceneManager.renderer) return null;
+        // The model's centre: its record's place, half the collision height up (no scene node to measure a box on).
+        const c = new THREE.Vector3(obj.record.pos[0], obj.record.pos[1] + obj.collisionHeight / 2, obj.record.pos[2]);
         worldToNdcInto(c, sceneManager.cameraRecord, c.x, c.y, c.z);
         if (c.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
@@ -21980,7 +21975,7 @@ async function main() {
       if (!nametagsOn || !settings || !serverObjectManager) { nametags.clear(); if (!settings) nametagAssess.clear(); return; }
       const sources: NametagSource[] = [];
       for (const o of serverObjectManager.getAllObjects().values()) {
-        if (!o.mesh || !o.record?.drawn || o.wielderId) continue;
+        if (!o.record?.geometry || !o.record.drawn || o.wielderId) continue;
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
         if (!base || !objectWorldPos(o.guid, nametagOut)) continue; // not drawn: no tag
         const p = nametagOut;
@@ -22058,7 +22053,7 @@ async function main() {
           // NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its own, so
           // this is the gate (as the nametags' nametagPos and the quest markers do). A Hidden-only creature is drawn
           // (retail: CPhysicsObj::set_hidden @ 00514c60), so it gets its row and numbers.
-          if (!o?.mesh || !o.record?.drawn) return false;
+          if (!o?.record?.geometry || !o.record.drawn) return false;
           serverObjectManager!.objectWorldPos(guid, combatTmp);
           physicsHeight = o.collisionHeight;
           drawnHeight = nametagMeshHeight(guid, o);
@@ -22079,7 +22074,7 @@ async function main() {
           out.x = sp[0]; out.y = sp[1]; out.z = sp[2];
           return true;
         }
-        if (!serverObjectManager?.getObject(guid)?.mesh) return false;
+        if (!serverObjectManager?.getObject(guid)?.record?.geometry) return false;
         serverObjectManager.objectWorldPos(guid, combatTmp);
         out.x = combatTmp.x; out.y = combatTmp.y; out.z = combatTmp.z;
         return true;
@@ -22094,7 +22089,7 @@ async function main() {
       namedObjects: function* () {
         if (!serverObjectManager) return;
         for (const o of serverObjectManager.getAllObjects().values()) {
-          if (!o.mesh || !o.record?.drawn || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
+          if (!o.record?.geometry || !o.record.drawn || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
           const p = o.record.pos;
           yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p[0], y: p[1], z: p[2] };
         }
@@ -22264,7 +22259,7 @@ async function main() {
       const hinted = new Map<number, QuestMarkerObject>();
       for (const guid of questStatusStore.guids()) {
         const o = serverObjectManager.getObject(guid);
-        if (!o?.mesh || !o.record?.drawn || o.wielderId) continue;
+        if (!o?.record?.geometry || !o.record.drawn || o.wielderId) continue;
         serverObjectManager.objectWorldPos(guid, nametagTmp);
         const p = nametagTmp;
         const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
@@ -22276,7 +22271,7 @@ async function main() {
       // The NPC hint: a visible object with the current step's wcid gets a marker even with no quest status of its own.
       if (hintWcid !== null) {
         for (const o of hintCandidates(serverObjectManager.getAllObjects().values(), hintWcid)) {
-          if (!o.mesh) continue;
+          if (!o.record?.geometry) continue;
           serverObjectManager.objectWorldPos(o.guid, nametagTmp);
           const p = nametagTmp;
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;

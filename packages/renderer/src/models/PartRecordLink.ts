@@ -28,23 +28,7 @@ export function linkPartRecord(root: Root, rec: ObjectRecord): void {
 export function unlinkPartRecord(root: Root): void {
   const rec = links.get(root);
   links.delete(root);
-  framePublishers.delete(root);
   if (rec !== undefined && rootOf.get(rec) === root) rootOf.delete(rec);
-}
-
-/**
- * C1b-3c: a SERVER object's root carries a writer of its record's part frames (the host's, ServerObjectManager.publishFrames), so a reader that measures the object's parts
- * (DegradeLod: a degrade distance and a billboard are taken from the part's pose) can have this step's pose written, because nothing poses the object's `part_N` nodes any more.
- * A root with none (a static anchor, the player's model, a held copy) is read from its nodes.
- */
-const framePublishers = new WeakMap<Root, () => void>();
-export function setRootFramePublisher(root: Root, fn: () => void): void { framePublishers.set(root, fn); }
-/** Write `root`'s record's part frames from the animation's pose now; false when `root` has no writer (its nodes are the pose). */
-export function publishRootFrames(root: Root): boolean {
-  const f = framePublishers.get(root);
-  if (f === undefined) return false;
-  f();
-  return true;
 }
 
 /** The record `root` mirrors into, or undefined. */

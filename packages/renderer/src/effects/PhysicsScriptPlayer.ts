@@ -128,6 +128,8 @@ export interface PhysicsScriptDeps {
    * hook hides the anchor directly (our player, statics).
    */
   setNoDraw?: (anchor: ObjectRecord, on: boolean) => boolean;
+  /** The anchor's server object has PhysicsState Cloaked (CPhysicsPart::SetTranslucency @ 0050e670 leaves a Cloaked object's parts alone). A record with no server object: false. */
+  isCloaked?: (anchor: ObjectRecord) => boolean;
   /** Random::RollDice(0, max) — injectable for tests; default uniform. */
   rollDice?: (min: number, max: number) => number;
 }
@@ -389,17 +391,33 @@ export class PhysicsScriptPlayer {
     return holder === undefined ? undefined : this.nodeOf(holder);
   }
 
-  /** The scratch `HeldCopyShape` of a held copy (its Setup's part count and the item's own translucency), or undefined when `anchor` is no held copy (or was filed without its info). Reused: read it at once. */
+  /**
+   * The scratch `HeldCopyShape` of an anchor whose look is its RECORD alone (no node to write): a held copy (its Setup's part count and the item's own translucency) or a server object
+   * (C1b-3f-5: its parts are the record's slots, its floor the record's `translucencyOriginal`, Cloaked from the object's PhysicsState). Undefined for an anchor with a node (the local
+   * player, a static, a loose anchor), or a held copy filed without its info. Reused: read it at once.
+   */
   private heldShape(anchor: ObjectRecord): HeldCopyShape | undefined {
-    if (anchor.heldGuid === 0) return undefined;
-    const info = heldCopyInfo(anchor);
-    if (info === undefined) return undefined;
     const sh = this.shapeScratch;
-    sh.partCount = this.deps.heldPartCount?.(info.setupId) ?? 0;
-    sh.floor = info.translucency;
+    if (anchor.heldGuid !== 0) {
+      const info = heldCopyInfo(anchor);
+      if (info === undefined) return undefined;
+      sh.partCount = this.deps.heldPartCount?.(info.setupId) ?? 0;
+      sh.floor = info.translucency;
+      sh.cloaked = false;
+      return sh;
+    }
+    if (!anchor.geometry || this.nodeOf(anchor) !== undefined) return undefined;
+    sh.partCount = anchor.partCount;
+    sh.floor = anchor.translucencyOriginal;
+    sh.cloaked = this.deps.isCloaked?.(anchor) === true;
     return sh;
   }
-  private readonly shapeScratch: HeldCopyShape = { partCount: 0, floor: 0 };
+  /** An anchor with no node whose object is alive: a held copy still on its holder's list, or a server object with parts. Its emitters ride its record. */
+  private isRecordAnchor(anchor: ObjectRecord): boolean {
+    if (this.nodeOf(anchor) !== undefined) return false;
+    return anchor.heldGuid !== 0 ? holderRecordOf(anchor) !== undefined : anchor.geometry;
+  }
+  private readonly shapeScratch: HeldCopyShape = { partCount: 0, floor: 0, cloaked: false };
 
   /**
    * `anchor` is held for by the player from now on: remembers the incarnation of its record, and first stops whatever an earlier incarnation of the same (pooled) record left.
@@ -840,33 +858,6 @@ export class PhysicsScriptPlayer {
     return this.emittersById.get(anchor) ?? new Map();
   }
 
-  /** Script-owned per-anchor state kept on userData (hooks write these). */
-  private static readonly ANCHOR_STATE_KEYS = [
-    'setupId', 'omega', 'lit', 'ethereal', 'particleDestroy', 'particleStop',
-  ] as const;
-
-  /**
-   * REND.appearance-rebuild-orphans-emitters — an appearance update rebuilt
-   * the object's mesh. Retail keeps the same CPhysicsObj across an ObjDesc
-   * change (CPhysicsObj::DoObjDescChanges @ 0050fa30 only swaps the part
-   * array's parts), so its running scripts, hooks, spin and
-   * endless emitters carry on: re-key all of it from the orphaned mesh to
-   * the new one instead of leaving it running against a mesh nothing draws.
-   */
-  transferAnchor(anchor: ObjectRecord, from: THREE.Object3D, to: THREE.Object3D): void {
-    if (from === to) return;
-    // The scripts, hooks, clock, spin, emitters and pending emitters are keyed by the record, which a rebuild does not change: only what is bound to the NODES moves.
-    this.fresh(anchor);
-    for (const key of PhysicsScriptPlayer.ANCHOR_STATE_KEYS) {
-      if (key in from.userData && !(key in to.userData)) to.userData[key] = from.userData[key];
-    }
-    const systems = this.objectSystems.get(anchor);
-    // Each emitter follows its part on the new mesh (the old parts are disposed).
-    if (systems) for (const sys of systems) sys.rebindParent(from, to);
-    // FX.part-script-state-lost-on-rebuild - each part keeps its script values: they are the object record's (a part's slot outlives its node), nothing is carried here.
-    this.reapplyObjectTranslucency(to);
-  }
-
   /**
    * CPhysicsObj::DoObjDescChanges @ 0050fa30: after the parts change, a
    * non-default object translucency is set on every part again.
@@ -925,7 +916,8 @@ export class PhysicsScriptPlayer {
       if (this.suspendedAnchors.has(anchor)) continue;
       if (anchor.heldGuid !== 0) { if (holderRecordOf(anchor) === undefined) n++; continue; } // a held copy has no node (C1b-3d-3): it is attached while it is on its holder's list
       const node = this.nodeOf(anchor);
-      if (!node || !inScene(node)) n++;
+      if (node === undefined) { if (!anchor.geometry) n++; continue; } // a server object has no node (C1b-3f-5): it is attached while its record has parts
+      if (!inScene(node)) n++;
     }
     return n;
   }
@@ -1002,7 +994,7 @@ export class PhysicsScriptPlayer {
         // The record went back to its store meanwhile (the object left the world): it is another object's now.
         if (slot.cancelled || anchor.epoch !== born) return;
         const cur = this.emitterOwnerNode(anchor);
-        if (!cur || !cur.parent) return;
+        if (cur === undefined ? !this.isRecordAnchor(anchor) : !cur.parent) return;
         const at = this.placeOf(anchor, anchor.heldGuid !== 0 ? undefined : cur);
         if (at === null) return; // a held copy the host could not compose: no place to start at
         this.createParticleEmitter(data, anchor, at, true);
@@ -1031,19 +1023,19 @@ export class PhysicsScriptPlayer {
     // the sky object's frame in the viewer's landblock, stamp each particle
     // with the landblock it was born in, and draw in GameSky::Draw's pass.
     const node = this.emitterOwnerNode(anchor);
-    if (!node) return; // an anchor with no node (its object is gone): nothing to ride
-    const skyTracked = anchor.heldGuid === 0 && node.userData.skyTracked === true;
+    if (node === undefined && !this.isRecordAnchor(anchor)) return; // an anchor with no node whose object is gone: nothing to ride
+    const skyTracked = node !== undefined && anchor.heldGuid === 0 && node.userData.skyTracked === true;
     let system: ParticleSystem | undefined;
     if (skyTracked) {
       // An anchor SkyboxRenderer never framed sits at the world origin.
-      const frame = (node.userData.skyFrame as SkyObjectFrame | undefined)
+      const frame = (node!.userData.skyFrame as SkyObjectFrame | undefined)
         ?? { local: new THREE.Vector3(), cell: new THREE.Vector3() };
-      const skyPass = node.userData.skyPass as ParticleSkyPass | undefined;
-      const taken = this.deps.skyEmitterSink?.(node, info, rawOff) ?? null;
+      const skyPass = node!.userData.skyPass as ParticleSkyPass | undefined;
+      const taken = this.deps.skyEmitterSink?.(node!, info, rawOff) ?? null;
       if (taken) {
         system = taken; // drawn by the sink's owner: three builds nothing for it (no skySystems entry: the fog override is the owner's)
       } else {
-        const frameSource = makeSkyEmitterFrameSource(node, frame, rawOff);
+        const frameSource = makeSkyEmitterFrameSource(node!, frame, rawOff);
         system = this.deps.spellEffects.spawnParticleEffect(
           info, { x: 0, y: 0, z: 0 }, undefined, sprite, { frameSource },
         );
@@ -1059,7 +1051,7 @@ export class PhysicsScriptPlayer {
       // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step wrote); anything
       // without a record (a loose anchor: the front door's figure, a probe) still follows its three node. C1b-3d-2: a HELD COPY's record is composed by the host from the
       // holder's records (`world/HeldCopyPose`), so it takes the record path like any object.
-      const rec = anchor.heldGuid !== 0 || linkedRoot(anchor) !== undefined ? anchor : undefined;
+      const rec = anchor.heldGuid !== 0 || linkedRoot(anchor) !== undefined || node === undefined ? anchor : undefined;
       let frameSource: ParticleFrameSource;
       const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
       const start = new THREE.Vector3();
@@ -1069,7 +1061,7 @@ export class PhysicsScriptPlayer {
         frameSource.getFrame(start, q);
         v.applyQuaternion(q);
       } else {
-        const parent = emitterParentNode(node, data.partIndex);
+        const parent = emitterParentNode(node!, data.partIndex);
         frameSource = makeEmitterFrameSource(parent, rawOff, data.partIndex);
         v.applyQuaternion(parent.getWorldQuaternion(new THREE.Quaternion()));
         start.copy(parent === node ? worldPos : parent.getWorldPosition(new THREE.Vector3()));
