@@ -16,6 +16,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
+import { readRealmTask, uninstallChatTapJs } from './lib/perf-realm.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { formatCensus, judgeCensus, objectCensusJs, savedCensus, scenarioAtPreset, type CensusCapture } from './lib/acgl2-object-census-lib.ts';
 
@@ -60,6 +61,10 @@ async function main(): Promise<number> {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'object-census.json'), JSON.stringify(savedCensus(scenarioName, scenario.preset, cap, report), null, 1) + '\n');
       console.log(formatCensus(scenarioName, report));
+      if (!report.pass && cap.objectsTotal === 0) {
+        // A census that sees no server objects is usually a character standing in an empty copy of the landblock (a stale realm): name the realm the server reports.
+        try { const rr = await readRealmTask(page); log(`[object-census] server objects: 0; the server reports ${rr ? `realm id=${rr.id} inst=${rr.inst}` : 'no [REALM] reply'}`); await page.evaluate(uninstallChatTapJs()); } catch { /* diagnostic only */ }
+      }
       log(`[object-census] wrote ${join(dir, 'object-census.json')}`);
       return report.exitCode;
     } finally {

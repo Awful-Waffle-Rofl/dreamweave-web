@@ -129,7 +129,9 @@ export interface PerfScenario {
   /** A full admin command: `@teleloc 0xLLLLCCCC [x y z] qw qx qy qz`. */
   teleport: string;
   /**
-   * The realm the scenario stands in (ACE realm id, 0 = retail). Optional: a scenario that omits it leaves the character's realm alone (the pre-realm behaviour).
+   * The realm the scenario stands in (ACE realm id, 0 = retail). Optional: a scenario that omits it means retail realm 0: goto reads `@realm` and, when the account
+   * is left in another realm by an earlier run, returns it to realm 0 (verified) before the teleport (`@teleloc` keeps the instance, so a stale realm lands the character
+   * in an empty copy of the landblock). A server that never answers `@realm` is left alone (the pre-realm behaviour).
    * With it, goto sends `@telerealm <realm>` BEFORE the teleport (`@teleloc` keeps the instance) and VERIFIES the realm from the server's `@realm` reply
    * (`[REALM] id=<n> ...`), before the teleport and again after the arrival; a realm that never reads back fails the run (a leaked realm skews every later run).
    */
@@ -759,7 +761,7 @@ export async function gotoScenarioTask(
   try { return await gotoScenarioInner(page, s, opts); }
   finally {
     // The realm check taps the chat sink; the tap comes off on EVERY way out (a realm that never confirmed, a teleport that never arrived, a throw), not only the happy one.
-    if (s.realm !== undefined) { try { await page.evaluate(uninstallChatTapJs()); } catch { /* the page may be gone */ } }
+    try { await page.evaluate(uninstallChatTapJs()); } catch { /* the page may be gone */ }
   }
 }
 
@@ -882,6 +884,20 @@ async function gotoScenarioInner(
     try { await enterRealmTask(page, s.realm, opts.realm); } catch (e) {
       if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
       throw e;
+    }
+  }
+  else {
+    // No realm named = retail realm 0. An earlier live job may have left the account in a scene realm (@telerealm is never undone by a run that ends), and @teleloc keeps that instance.
+    try {
+      await assertLocalCrowdPage(page); // never a command to a stage or prod page
+      const have = await readRealmTask(page);
+      if (have && have.id !== 0) {
+        (opts.log ?? console.log)(`[realm] account left in realm ${have.id}, returning it to realm 0`);
+        await enterRealmTask(page, 0, opts.realm);
+      }
+    } catch (e) {
+      if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
+      if (!(e instanceof CrowdTargetError)) throw e;
     }
   }
   await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);
