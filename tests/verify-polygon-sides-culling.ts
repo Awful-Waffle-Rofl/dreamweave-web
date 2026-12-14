@@ -20,7 +20,6 @@ import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js'
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { doubleSidedCopies } from '../packages/renderer/src/effects/PortalSpaceRenderer.js';
 import { EnvCellRenderer, cellSurfaceBatches } from '../packages/renderer/src/world/EnvCellRenderer.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -96,22 +95,6 @@ describe('per-polygon sidedness', () => {
     const dc = new DungeonCollision();
     loadCollisionMeshes(dc, [group], 'group');
     expect(cellSurfaceBatches(group).map((b) => b.material.side).sort()).toEqual(sides);
-  });
-
-  it('portal space: the tunnel (camera inside, outward SidesType 0 faces) draws from double-sided copies; the shared materials stay culled', () => {
-    const shared = applyRetailLighting(new THREE.MeshLambertMaterial({ side: THREE.FrontSide }), 'object');
-    const root = new THREE.Group();
-    const a = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), shared);
-    const b = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), shared);
-    root.add(a, b);
-    const copies = doubleSidedCopies(root);
-    expect(copies).toHaveLength(1); // one copy per shared material
-    expect((a.material as THREE.Material).side).toBe(THREE.DoubleSide);
-    expect(a.material).toBe(b.material);
-    expect(a.material).not.toBe(shared);
-    expect(shared.side).toBe(THREE.FrontSide);
-    // the retail-lighting shader patch carries over
-    expect((a.material as THREE.Material).onBeforeCompile).toBe(shared.onBeforeCompile);
   });
 
   it('outdoor collision rays still hit both faces without writing DoubleSide into the shared materials', () => {

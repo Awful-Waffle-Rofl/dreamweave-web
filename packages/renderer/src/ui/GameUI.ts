@@ -19,9 +19,7 @@ import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, s
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
 import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, worldViewDistanceRatio } from '../effects/PortalSpaceModel.js';
-import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
-import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
-import { PortalTunnelReveal } from '../dreamweave/perf/PortalTunnelReveal.js';
+import { PortalAnimClock, loadPortalAnimation, portalSpaceHookSound } from '../effects/PortalSpaceClock.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
@@ -817,8 +815,8 @@ export const AC_COLORS = {
   black: '#000000',
   // Loading / portal-space transition screen
   // GAP.81: was an invented navy '#080e18' with no citation. showPortalSpace()
-  // fills this behind the PortalSpaceRenderer 3D canvas (visible only briefly
-  // before it mounts, or if it fails to load) -- PortalSpaceRenderer itself
+  // fills this behind the tunnel (visible only briefly
+  // before it mounts, or if it fails to load) -- the tunnel viewport itself
   // already establishes (DAT surface 0x050001B2 + era-correct EoL reference
   // video, see VISUAL2.1/tests/verify-portal-space-funnel.ts) a pure BLACK
   // scene.background/clearColor for the void the tunnel walls recede into.
@@ -4729,7 +4727,7 @@ export class GameUI {
       0x06005f40, 0x06005f41, // Mana text states
       // Book page-menu row 0x21000043:0x10000478 — tile, hover (state 6)
       0x06001276, 0x0600127a,
-      // Portal space textures now loaded directly by PortalSpaceRenderer via TextureManager
+      // Portal space textures are acgl2's (the tunnel's model library loads them)
     ];
   }
 
@@ -4852,8 +4850,6 @@ export class GameUI {
     if (this.chatFontPending) this.applyChatFont();
     // The open map's picture, streamed in late from the world set.
     if (this.mapImageMissed && this.mapCanvas?.isConnected) this.loadMapImage();
-    // An open portal-space tunnel built without its teleport object / animation.
-    this.portalSpaceRenderer?.rebuildIfIncomplete();
     for (const [holder, build] of [...this.pendingIconEls]) {
       this.pendingIconEls.delete(holder);
       if (!holder.isConnected) continue;
@@ -6864,10 +6860,10 @@ export class GameUI {
   }
 
   // ── Portal Space transition ─────────────────────────────────────
-  private portalSpaceOverlay: HTMLDivElement | null = null;
-  /** Hides a worker-drawn tunnel's overlay until its first frame is drawn (dreamweave/perf/PortalTunnelReveal.ts). */
-  private readonly tunnelReveal = new PortalTunnelReveal();
-  private portalSpaceRenderer: PortalSpaceTunnel | null = null;
+  /** The tunnel is mounted: its acgl2 viewport is open (UIHost.portalTunnel) and its animation clock runs. */
+  private tunnelMounted = false;
+  /** The tunnel animation's clock and hooks (the drone); the frames are drawn by acgl2. */
+  private readonly portalAnimClock = new PortalAnimClock();
   private envCellRenderer: import('../world/EnvCellRenderer.js').EnvCellRenderer | null = null;
 
   /**
@@ -6878,19 +6874,11 @@ export class GameUI {
     this.envCellRenderer = envCellRenderer;
   }
 
-  // VISUAL2.1 — the portal-space transition is rebuilt to render the real DAT
-  // funnel mesh (Setup 0x02000306) via the SetupModelRenderer, not a rock-tunnel
-  // EnvCell flythrough. Injected from main.ts.
-  private psSetupModelRenderer: import('../models/SetupModelRenderer.js').SetupModelRenderer | null = null;
-  setSetupModelRenderer(r: import('../models/SetupModelRenderer.js').SetupModelRenderer | null): void {
-    this.psSetupModelRenderer = r;
-  }
-
   /**
    * The teleport ("portal space") animation — gmSmartBoxUI's state machine,
    * ported in effects/PortalSpaceModel.ts (TeleportAnimation), drawn by
-   * effects/PortalSpaceRenderer.ts (the retail Setup 0x02000306 + Animation
-   * 0x030005AC CreatureMode viewport).
+   * acgl2's portal tunnel (the retail Setup 0x02000306 + Animation
+   * 0x030005AC CreatureMode viewport; UIHost.portalTunnel).
    *
    * - showPortalSpace() = BeginTeleportAnimation(TAS_TUNNEL) @ 004d6300: the
    *   tunnel replaces the world at once (SmartBox::Hide), Sound_UI_EnterPortal
@@ -6935,9 +6923,9 @@ export class GameUI {
     // BeginTeleportAnimation hides the SmartBox at once. With no world frame on the canvas (a login) the page's
     // #111 is all that shows until the loop's next pass mounts the overlay, so mount it now, once; that pass's
     // tunnelShown then skips its own mount. A pinned still mounts on its own pass, at the pinned time.
-    if (!this.pinningPortalSpace && this.portalSpaceOverlay === null && this.uiHost?.worldFramePresented?.() === false) {
+    if (!this.pinningPortalSpace && !this.tunnelMounted && this.uiHost?.worldFramePresented?.() === false) {
       this.mountPortalSpaceTunnel();
-      this.tunnelMountedAhead = this.portalSpaceOverlay !== null;
+      this.tunnelMountedAhead = this.tunnelMounted;
     }
   }
 
@@ -7071,15 +7059,17 @@ export class GameUI {
     }
     // PERF.firefox-cover-compile-stall - an arrival's tunnel waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the world's GPU warm; a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
-    const f = this.teleportAnim.update(now, this.portalSpaceRenderer?.animFrame ?? 0, holdForWarm);
+    const f = this.teleportAnim.update(now, this.tunnelMounted ? this.portalAnimClock.frame : 0, holdForWarm);
     if (f.tunnelShown) {
-      if (this.tunnelMountedAhead && this.portalSpaceOverlay !== null) this.tunnelMountedAhead = false;
+      if (this.tunnelMountedAhead && this.tunnelMounted) this.tunnelMountedAhead = false;
       else this.mountPortalSpaceTunnel();
     }
     if (f.postNotice) this.displayErrorText(PORTAL_SPACE_NOTICE);
-    if (this.portalSpaceRenderer && f.tunnelVisible) {
-      this.portalSpaceRenderer.setView(f.rollDeg, f.viewDistanceRatio);
-      this.portalSpaceRenderer.render();
+    if (this.tunnelMounted && f.tunnelVisible) {
+      const clock = this.portalAnimClock;
+      clock.anim ??= loadPortalAnimation(this.uiPortalDb); // a streamed dat that had not landed at the mount
+      clock.runHooks();
+      this.uiHost?.portalTunnel?.setView(clock.clock(), f.rollDeg, f.viewDistanceRatio, this.uiHost.gameFov);
     }
     // Outside the tunnel the override moves the WORLD view (SmartBox::
     // SetOverrideFovDistance): the world fade-in zoom. Under the fade-out the
@@ -7108,58 +7098,29 @@ export class GameUI {
    */
   private mountPortalSpaceTunnel(): void {
     this.unmountPortalSpaceTunnel();
-    const overlay = document.createElement('div');
-    overlay.id = 'portal-space-tunnel';
-    this.portalSpaceOverlay = overlay;
-    Object.assign(overlay.style, {
-      position: 'fixed', top: '0', left: '0', width: '100%', height: '100%',
-      background: '#000', zIndex: zLayer(ZLayer.PORTAL_TUNNEL),
-    });
-    document.body.appendChild(overlay);
-    try {
-      const psRenderer = createPortalSpaceTunnel(
-        window.innerWidth, window.innerHeight,
-        this.psSetupModelRenderer, this.uiPortalDb, this.uiHost?.gameFov,
-        { snapshot: () => this.teleportAnim.snapshot(), pinned: () => this.portalClockPinned },
-      );
-      this.portalSpaceRenderer = psRenderer;
-      Object.assign(psRenderer.domElement.style, {
-        position: 'absolute', top: '0', left: '0', width: '100%', height: '100%',
-      });
-      overlay.insertBefore(psRenderer.domElement, overlay.firstChild);
-      psRenderer.clock = () => this.portalClock() * 1000;
-      // The tunnel animation's sound hook is the portal-space drone (see
-      // PortalSpaceRenderer); an effect sound, from the teleport object.
-      psRenderer.onHook = (hook) => {
-        const snd = portalSpaceHookSound(hook, this.soundPlayer?.effectsVolume ?? 1);
-        if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
-      };
-      psRenderer.startAnimation();
-      // No world frame on the canvas yet (a login): nothing to freeze under the overlay, so it shows at once.
-      this.tunnelReveal.mount(overlay, psRenderer, this.uiHost?.worldFramePresented?.() ?? true);
-    } catch (err) {
-      this.tunnelReveal.unmount();
-      console.error('[AC] Portal space renderer failed:', err);
-    }
-    const onResize = () => this.portalSpaceRenderer?.resize(window.innerWidth, window.innerHeight);
-    window.addEventListener('resize', onResize);
-    (overlay as unknown as { _resizeCleanup?: () => void })._resizeCleanup = onResize;
+    this.tunnelMounted = true;
+    // The tunnel is drawn on acgl2's canvas (UIHost.portalTunnel, once per frame by main.ts), under the HUD; there is no overlay element. Without
+    // acgl2 it is absent and the world is blank behind the failure notice.
+    const clock = this.portalAnimClock;
+    clock.clock = () => this.portalClock() * 1000;
+    clock.anim = loadPortalAnimation(this.uiPortalDb);
+    // The tunnel animation's sound hook is the portal-space drone (see PortalSpaceClock); an effect sound, from the teleport object.
+    clock.onHook = (hook) => {
+      const snd = portalSpaceHookSound(hook, this.soundPlayer?.effectsVolume ?? 1);
+      if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
+    };
+    const now = clock.clock();
+    clock.start(now);
+    this.uiHost?.portalTunnel?.open(now);
   }
 
   private unmountPortalSpaceTunnel(): void {
     this.tunnelMountedAhead = false;
-    this.tunnelReveal.unmount();
-    if (this.portalSpaceRenderer) {
-      this.portalSpaceRenderer.dispose();
-      this.portalSpaceRenderer = null;
-    }
-    if (this.portalSpaceOverlay) {
-      const overlay = this.portalSpaceOverlay;
-      const onResize = (overlay as unknown as { _resizeCleanup?: () => void })._resizeCleanup;
-      if (onResize) window.removeEventListener('resize', onResize);
-      overlay.remove();
-      this.portalSpaceOverlay = null;
-    }
+    this.tunnelMounted = false;
+    this.portalAnimClock.stop();
+    this.portalAnimClock.anim = null;
+    this.portalAnimClock.onHook = null;
+    this.uiHost?.portalTunnel?.close();
   }
 
   /**
@@ -7180,7 +7141,7 @@ export class GameUI {
    * seeing no cover, had not started.
    */
   private get tunnelUp(): boolean {
-    if (this.portalSpaceOverlay !== null) return true;
+    if (this.tunnelMounted) return true;
     const s = this.teleportAnim.state;
     return s === TeleportAnimState.Tunnel || s === TeleportAnimState.TunnelContinue;
   }
@@ -7199,13 +7160,12 @@ export class GameUI {
   }
 
   /**
-   * The tunnel has begun but is not on screen yet: the overlay is not mounted,
-   * or is hidden until a worker-drawn tunnel's first frame
-   * (PortalTunnelReveal). The world canvas must keep its last frame meanwhile,
-   * so main.ts holds the renderer warm-up (its passes draw into that canvas).
+   * The tunnel has begun but is not mounted yet. The world canvas must keep
+   * its last frame meanwhile, so main.ts holds the renderer warm-up (its
+   * passes draw into that canvas).
    */
   get portalTunnelRevealPending(): boolean {
-    return this.tunnelUp && !(this.portalSpaceOverlay !== null && this.tunnelReveal.shown);
+    return this.tunnelUp && !this.tunnelMounted;
   }
 
   get worldHiddenByPortalSpace(): boolean {

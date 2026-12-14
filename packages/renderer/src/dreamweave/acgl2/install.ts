@@ -16,6 +16,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
+import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -70,6 +71,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
   readonly viewports?: Acgl2ViewportSetLike | null;
+  /** The portal tunnel on its own viewport over `rect` (C9; `Acgl2.createPortalTunnel`). Throws until the dats are attached. */
+  createPortalTunnel?(rect: { x: number; y: number; width: number; height: number }): PortalTunnelLike;
   /**
    * Default-animation statics (A4.3; optional: an older core lacks it: no looping static is drawn): `updateStatics(nowSec)` steps them (call
    * before `beginFrame`) and `statics` answers which one is held (drawn by acgl2).
@@ -200,6 +203,8 @@ export interface Acgl2Installation {
   readonly handle: Acgl2Handle;
   /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
   readonly creatureViews: Acgl2CreatureViews;
+  /** The portal tunnel, drawn on acgl2's canvas (C9): GameUI opens it and feeds its view, main.ts draws it once per frame. */
+  readonly portalTunnel: Acgl2PortalTunnel;
   /** three draws nothing in the world frame (acgl2's hook is the scene host's world draw). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off. */
   threeDrawsNothing(): boolean;
   /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a clear frame, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
@@ -303,6 +308,22 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     log,
   });
 
+  const bufferSize = { width: 0, height: 0 }; // reused: the tunnel asks every frame
+  const tunnel = new PortalTunnelHost({
+    instance: () => instance,
+    wanted: () => wanted,
+    contextLost: () => contextLost,
+    resetState: () => { host.renderer?.resetState(); },
+    drawingBufferSize: () => {
+      const r = host.renderer;
+      if (!r || r.getRenderTarget()) return null; // the tunnel covers the page canvas, never an off-screen target
+      const c = r.domElement; // the drawing buffer's size is the canvas's width and height attributes
+      bufferSize.width = c.width; bufferSize.height = c.height;
+      return bufferSize;
+    },
+    log,
+  });
+
   // The cell feed goes away: the instance forgets its last cell frame and viewer light (it would draw them again if it were ever asked to), and the hub stops feeding.
   const detachCells = (): void => {
     try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); }
@@ -356,6 +377,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     detachCells();
     detachObjects();
     views.closeAll(false); // their viewports die with the instance
+    tunnel.forget(); // ... and so does the tunnel's
     const dead = instance;
     instance = null;
     feedState = 'none';
@@ -630,6 +652,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       releaseAdopters();
       releaseShadowTakeover();
+      tunnel.release(); // the instance goes with the switch: so does its tunnel viewport (the next draw builds a new one)
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
       try { deps.objects?.feed.release(); } catch (err) { log('[acgl2] object feed release threw', err); } // frames stop: its objects are taken back out (the next enable builds them again)
@@ -687,6 +710,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   return {
     handle,
     creatureViews: views,
+    portalTunnel: tunnel,
     threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
     worldReady: {

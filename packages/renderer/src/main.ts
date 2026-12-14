@@ -9,7 +9,6 @@ import { outdoorGroundY, floorSearchFromY, dungeonBodyGroundY, outdoorBodyGround
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
-import { primePortalTunnelWorker } from './dreamweave/perf/portalTunnelFactory.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
@@ -200,6 +199,7 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
+import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
@@ -3567,6 +3567,8 @@ async function main() {
   let serverObjectManager: ServerObjectManager | null = null;
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
+  let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
+  let tunnelShowedCanvas = false; // C9: the tunnel un-hid the pre-play canvas (see frameStep)
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
   // CORE.17.k.b.b.a.g.b — retail's 3D-view selection feedback is the object's
   // own lighting (UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound
@@ -7727,13 +7729,6 @@ async function main() {
 
   // VISUAL.2 — portal space renders the real 0x526A EnvCells from cell.dat
   gameUI.setEnvCellRenderer(envCellRenderer);
-  // Portal space's teleport object comes from the interface's DidMapper, so
-  // it is built from the interface portal (the world's own renderer when one
-  // portal serves both).
-  gameUI.setSetupModelRenderer(sharedPortal ? setupModelRenderer
-    : new SetupModelRenderer(uiPortalDb, new ModelRenderer(uiPortalDb, new MaterialFactory(uiPortalDb, uiTextureManager))));
-  // DreamWeave perf: start the worker-drawn tunnel now (on by default, ?portalworker=0 turns it off), so the first login's is its.
-  primePortalTunnelWorker({ portalDb: uiPortalDb, highResDb: () => uiTextureManager.highRes });
 
   // CORE.10.d — the amount an inventory drag gesture carries: the selected
   // stack drags GenItemHolder::splitSize (set via the toolbar entry box /
@@ -24099,6 +24094,11 @@ async function main() {
           { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
       }
     }
+    // C9: before the world is entered the page canvas is visibility:hidden (the splash and char-select hide it), so a login tunnel is drawn into nothing:
+    // show the canvas while the tunnel is open, and hide it again when the tunnel closes before the world starts.
+    if (!gameStarted && acgl2PortalTunnel?.isOpen) { if (!tunnelShowedCanvas) { tunnelShowedCanvas = true; sceneManager.setWorldShown(true); } }
+    else if (tunnelShowedCanvas) { tunnelShowedCanvas = false; if (!gameStarted) sceneManager.setWorldShown(false); }
+    if (draw) acgl2PortalTunnel?.draw(); // C9: the portal tunnel is acgl2's second viewport on the page canvas, drawn after the world's pass (or its skip) while the teleport animation shows it
     });
     framePhases.mark(PHASE.render);
     compileTrace?.frameEnd({
@@ -24189,6 +24189,7 @@ async function main() {
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
+    get portalTunnel() { return acgl2PortalTunnel; },
     paperdollFigure,
     // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look; the local player has none, so its figure is the paperdoll's (the model's setup, scale and drawn look).
     examineFigureOf: createExamineFigureSource({
@@ -24538,6 +24539,7 @@ async function main() {
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;
+    acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
