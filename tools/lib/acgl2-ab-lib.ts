@@ -50,11 +50,28 @@ export interface ChunkOptions {
    * discarded (state settling), the second is the capture, the third the control.
    */
   readonly capture?: boolean;
+  /**
+   * With `capture`: after the base capture, render the SAME frozen state twice more inside the same task, once with the pinned clock shifted by `NOISE_CLOCK_SHIFT_MS` and once with the Math.random stream seeded differently,
+   * and report how many pixels each changed (`out.variants`: counts over the per-channel thresholds, no pixel data). Inside one task the world state is identical, so any difference is the clock's or the random stream's own reach
+   * into the frame: the way to tell a time-driven shader or a random-driven effect from state that drifts between logins (tools/acgl2-verify-ab.ts --mode noise).
+   */
+  readonly variants?: boolean;
+  /** With `capture`: the per-channel threshold of the repeat control's count (`out.capture.repeatOver`: pixels whose largest channel delta between the two consecutive renders of the frozen state exceeds it). Default 16. */
+  readonly repeatThreshold?: number;
+  /** Pin the frozen clock (performance.now) and wall clock (Date.now) to these values instead of the page's own readings at the task start (frozen time only). */
+  readonly clockMs?: number;
+  readonly dateMs?: number;
 }
+
+/** How far the clock variant shifts the pinned clock (ms): two minutes, enough to move any time-driven shader term by a whole period of the slow ones. */
+export const NOISE_CLOCK_SHIFT_MS = 123_457;
+/** Per-channel delta thresholds the in-page variant statistic counts over (a pixel counts when its largest RGBA channel delta exceeds the threshold). */
+export const NOISE_THRESHOLDS: readonly number[] = [0, 4, 8, 16, 32, 64];
 
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames of the acgl2 frame. Evaluated in the page; returns per-frame ms arrays. */
 export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOptions = {}): string {
   if (arm !== ACGL2_ARM) throw new Error(`unknown arm '${arm}' (the only arm is '${ACGL2_ARM}')`);
+  const repeatThr = opts.repeatThreshold ?? 16, variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
   const liveTime = opts.liveTime === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   return `(() => {
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
@@ -65,15 +82,15 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
   // live: the synthetic clock never goes back across chunks (FrameClock keeps its latest time); frozen: the clock is held at its start
   const adv = ${liveTime ? LIVE_FRAME_MS : 0};
-  const t0 = adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow(), d0 = Date.now();
+  const t0 = ${clockPin !== undefined && !liveTime ? String(clockPin) : 'null'} ?? (adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow()), d0 = ${datePin !== undefined && !liveTime ? String(datePin) : 'null'} ?? Date.now();
   let simNow = t0;
-  let seed = 0;
-  const reseed = () => { seed = 0x9e3779b9; };
+  let seed = 0, seedBase = 0x9e3779b9;
+  const reseed = () => { seed = seedBase; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
-  const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [], enabledSeen: null };
+  const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [] };
   const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
   if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
   const kn = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null;
@@ -104,7 +121,6 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     gl.finish();
     for (let i = 0; i < ${warm}; i++) one(false);
     for (let i = 0; i < ${n}; i++) one(true);
-    out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     if (${capturePx}) {
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
       const grab = () => { reseed(); window.requestAnimationFrame = () => 0; try { sm.render(); } finally { window.requestAnimationFrame = realRaf; } gl.finish(); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
@@ -112,7 +128,15 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       const a = grab(), b = grab();
       let same = true; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) { same = false; break; }
       let bin = ''; for (let i = 0; i < a.length; i += 0x8000) bin += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
-      out.capture = { w, h, same, b64: btoa(bin) };
+      let repeatOver = 0; for (let i = 0; i < a.length; i += 4) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]), Math.abs(a[i + 3] - b[i + 3])) > ${repeatThr}) repeatOver++;
+      out.capture = { w, h, same, repeatOver, b64: btoa(bin) };
+      if (${variantsPx}) {
+        // Same task, same world state: only the clock (shifted) or the Math.random stream changes between these renders.
+        const stat = (x) => { const ths = ${JSON.stringify(NOISE_THRESHOLDS)}, n = ths.map(() => 0); let maxD = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.max(Math.abs(a[i] - x[i]), Math.abs(a[i + 1] - x[i + 1]), Math.abs(a[i + 2] - x[i + 2]), Math.abs(a[i + 3] - x[i + 3])); if (d > maxD) maxD = d; for (let k = 0; k < ths.length; k++) if (d > ths[k]) n[k]++; } return { thresholds: ths, n, maxD }; };
+        simNow += ${NOISE_CLOCK_SHIFT_MS}; grab(); const bc = grab(); simNow -= ${NOISE_CLOCK_SHIFT_MS};
+        seedBase = 0x2545f491; grab(); const bs2 = grab(); seedBase = 0x9e3779b9;
+        out.variants = { w, h, clock: stat(bc), seed: stat(bs2) };
+      }
       return out;
     }
     if (${timedOnly}) return out;
