@@ -20,6 +20,7 @@ import { ServerObjectManager, type ServerObject } from '../packages/renderer/src
 import { TOOLS, TOOL_CALLER, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { FakeHost, HOLTBURG, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const OX = 0xa9 * 192, OY = 0xb4 * 192;
 
@@ -410,7 +411,7 @@ describe('5. line of fire: only objects in the world block, and the line says wh
     return som;
   };
   const put = (som: ServerObjectManager, guid: number, x: number, y: number, z: number, over: Partial<ServerObject> = {}): void => {
-    const o = { guid, name: 'Lich', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6, ...over } as unknown as ServerObject;
+    const o = { guid, name: 'Lich', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), record: new ObjectRecord(), worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6, ...over } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(guid, o);
   };
   it('a held item (out of the world) or one released out of range blocks nothing; a chest in the room does, by name', () => {
