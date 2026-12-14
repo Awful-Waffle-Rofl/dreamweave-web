@@ -115,6 +115,10 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
     three: `(() => { const m = window.__ac && window.__ac.skybox && window.__ac.skybox.skyObject; if (!m) return false; Object.defineProperty(m, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
     acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const o = i && i.skyGradient; if (!o) return false; Object.defineProperty(o, 'active', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
   },
+  veil: {
+    three: `(() => { const r = window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.scene.getObjectByName('dw_veil'); if (!r) return false; Object.defineProperty(r, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+    acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const v = i && i.sky && i.sky.veil; if (!v) return false; Object.defineProperty(v, 'active', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+  },
   objects: {
     three: `(() => { const g = window.__ac && window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (!g) return false; Object.defineProperty(g, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
     acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const s = i && i.sky; if (!s) return false; for (const k of ['veil', 'cloud', 'detail']) { if (s[k]) Object.defineProperty(s[k], 'active', { get() { return false; }, set() {}, configurable: true }); } return true; })()`,
