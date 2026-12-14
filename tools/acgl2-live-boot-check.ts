@@ -47,13 +47,16 @@ export async function main(argv: string[]): Promise<number> {
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
       // The cloud detail the sky pass drew with this frame: `active` is what SkyCloudAdopter.frame set on `taken` (C4-cl: the skyClouds record it mirrors).
       const clouds = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const c = i && i.sky && i.sky.cloud; return c ? { taken: c.active === true, hasNoise: c.hasNoise === true, uploads: c.uploads, strength: c.state[1], drift: [c.state[2], c.state[3]] } : null; })()`) as { taken: boolean } | null;
+      // The horizon ring acgl2 drew with this frame (C4-hz): `active` is what HorizonAdopter.frame set (the horizon record it mirrors), the stats are acgl2's own, and `gfx` is what the gfx `horizon` feature reported.
+      const horizon = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const h = i && i.horizon; const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; const r = g && g.horizon ? { reason: g.horizon.reason, sectors: g.horizon.sectors, tris: g.horizon.tris, ringOuterM: g.horizon.ringOuterM } : null; return h ? { active: h.active === true, stats: h.stats, gfx: r } : null; })()`) as { active: boolean; stats: { sectors: number; triangles: number; drawnTriangles: number; culledSectors: number }; gfx: { reason: string; sectors: number } | null } | null;
       const drawn = reading.info?.objects?.drawn ?? null;
       const draws = reading.stats?.draws ?? 0;
       const cloudsOk = !presetEffects(scenario.preset).clouds || clouds?.taken === true; // a preset that turns the clouds effect on (High, and Medium and Low) must have its skyClouds record taken by the sky pass
-      const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk;
-      const out = { scenario: scenarioName, clouds, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
+      const horizonOk = !presetEffects(scenario.preset).horizon || (horizon?.active === true && horizon.stats.sectors > 0); // a preset that turns the horizon effect on (Medium and High) must have its ring taken and drawn by acgl2
+      const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk && horizonOk;
+      const out = { scenario: scenarioName, clouds, horizon, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
-      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
+      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

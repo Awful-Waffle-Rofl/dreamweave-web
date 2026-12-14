@@ -28,7 +28,7 @@ import { Frustum, sphereVisibleIn } from './Frustum.js';
 /** Floats per vertex of the interleaved buffer: position, normal, colour. */
 const FLOATS = 9;
 const STRIDE = FLOATS * 4;
-/** Polygon offset of the three material (`createRingMaterial`): where the ring meets real terrain, the terrain wins the depth test. */
+/** Polygon offset of the ring's old three material: where the ring meets real terrain, the terrain wins the depth test. */
 export const RING_POLY_OFFSET_FACTOR = 1;
 export const RING_POLY_OFFSET_UNITS = 4;
 /** Frames the ring may sit inactive (handed back to three) before its GPU objects are freed. */

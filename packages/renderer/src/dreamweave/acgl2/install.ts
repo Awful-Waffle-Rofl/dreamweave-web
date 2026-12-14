@@ -147,7 +147,7 @@ export interface Acgl2InstallDeps {
   skyWeather?: SkyWeatherEmitters;
   /** The world emitters (A4.4c; optional): the three.js particle systems of statics, scenery, server objects and the player are DRAWN by acgl2 on every frame it draws. See worldParticles.ts. */
   worldParticles?: WorldParticleAdopter;
-  /** The horizon ring (M6; optional): the sectors three builds under `HORIZON_ROOT_NAME` are DRAWN by acgl2 on every frame it draws. See horizonAdopter.ts. */
+  /** The horizon ring (M6; optional): the sectors the gfx `horizon` feature writes to the horizon record are DRAWN by acgl2 on every frame it draws. See horizonAdopter.ts. */
   horizon?: HorizonAdopter;
   /** The world markers (M6; optional): the quest glyphs, pin and Nav beams with their pools and labels, and Patrol's rings and ribbon are DRAWN by acgl2 after its alpha pass. See markerAdopter.ts. */
   markers?: MarkerAdopter;
@@ -591,7 +591,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try { deps.worldParticles.release(); } catch { /* the adopter forgets its books regardless */ }
       }
     }
-    // The horizon ring: three's installer already ran its hook (the root's visibility is this frame's); acgl2 draws the sectors in `drawOpaque`.
+    // The horizon ring: the gfx horizon hook already ran (the record's `shown` is this frame's); acgl2 draws the sectors in `drawOpaque`.
     if (deps.horizon) {
       try { deps.horizon.frame(a.horizon ?? null); } catch (err) {
         log('[acgl2] horizon ring threw', err);
