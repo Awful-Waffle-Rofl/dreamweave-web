@@ -530,7 +530,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       ...env(), ...createGfxWorldEnv({
         skybox: { directionalLight: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
         // the one source main.ts hands the env (its scene manager): the backdrop question is read off it, with no separate wiring
-        sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, scene: { fog: null }, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
+        sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
       }),
     });
 

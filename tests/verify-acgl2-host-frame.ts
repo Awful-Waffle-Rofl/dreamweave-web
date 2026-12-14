@@ -8,6 +8,7 @@ import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 
 describe('acgl2 host frame: which targets are display-encoded', () => {
   it('outputSrgb follows three\'s own output encode: the canvas and the sRGB-tagged XR scene target (8-bit or HalfFloat) are display-encoded, an ordinary target is linear', () => {
@@ -30,14 +31,15 @@ describe('acgl2 host frame: which targets are display-encoded', () => {
 describe('FrameInputBuilder', () => {
   function world() {
     const scene = new THREE.Scene();
+    const fog = createSkyFogRecord();
     const camera = new THREE.PerspectiveCamera(60, 2, 0.1, 4000);
     camera.position.set(123456.789, 12.5, -98765.4321);
     camera.rotation.y = 0.7;
     camera.updateMatrixWorld();
     const sun = new THREE.DirectionalLight(); sun.position.set(0, 200, 0); sun.color.setRGB(0.5, 0.25, 1); sun.intensity = 0.8;
     const ambient = new THREE.AmbientLight(); ambient.color.setRGB(0.2, 0.4, 0.6); ambient.intensity = 0.5;
-    const b = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1 });
-    return { scene, camera, sun, ambient, b };
+    const b = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1, fog });
+    return { scene, camera, sun, ambient, b, fog };
   }
 
   it('the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform', () => {
@@ -104,7 +106,7 @@ describe('FrameInputBuilder', () => {
     mirrorCameraX(camera);
     const sun = new THREE.DirectionalLight(); scene.add(sun);
     let texScale = 0.5, aniso = 16;
-    const b = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => texScale, anisotropy: () => aniso });
+    const b = new FrameInputBuilder({ camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => texScale, anisotropy: () => aniso });
     let f = b.build(true);
     expect(f.landscapeTexScale).toBe(0.5);
     expect(f.anisotropy).toBe(16);
@@ -119,7 +121,7 @@ describe('FrameInputBuilder', () => {
     const camera = new THREE.PerspectiveCamera();
     mirrorCameraX(camera);
     const sun = new THREE.DirectionalLight(); scene.add(sun);
-    const base = { scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
+    const base = { camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
     const bare = new FrameInputBuilder(base).build(true);
     expect([bare.mipFilter, bare.mipBias, bare.environmentTextureShift, bare.farLodScheme, bare.detailTexturing, bare.landscapeDetailTextures, bare.multiPassAlpha])
       .toEqual(['linear', 0, 0, 'retail', false, true, false]); // detailTexturing false: what a host that never heard of the option draws
@@ -138,18 +140,16 @@ describe('FrameInputBuilder', () => {
       .toEqual(['none', 0, 3, 'medium', false, false, false]);
   });
 
-  it('fog is read back as the raw bytes SkyboxRenderer stored through sRGB, and is null when the scene has none', () => {
-    const { scene, b } = world();
-    expect(b.build(true).env.fog).toBeNull();
-    const fog = new THREE.Fog(0xffffff, 10, 900);
-    fog.color.setRGB(0.09, 0.09, 0.16, THREE.SRGBColorSpace); // what setSrgbFromRaw does with the raw byte colour
-    scene.fog = fog;
+  it('fog is the sky fog record\'s raw bytes, near and far, and null when the record says the fog is off', () => {
+    const { b, fog } = world();
+    expect(b.build(true).env.fog).toBeNull(); // a record nobody switched on
+    fog.on = true; fog.near = 10; fog.far = 900;
+    fog.color[0] = 0.09; fog.color[1] = 0.09; fog.color[2] = 0.16;
     const f = b.build(true);
     expect(f.env.fog!.near).toBe(10);
     expect(f.env.fog!.far).toBe(900);
-    // three's sRGB conversion is a 1e-5-accurate pair of functions, so the round trip is not bit-exact
-    [0.09, 0.09, 0.16].forEach((v, i) => expect(f.env.fog!.color[i]).toBeCloseTo(v, 4));
-    scene.fog = null;
+    [0.09, 0.09, 0.16].forEach((v, i) => expect(f.env.fog!.color[i]).toBeCloseTo(v, 7)); // no colour-space round trip any more
+    fog.on = false;
     expect(b.build(false).env.fog).toBeNull();
   });
 

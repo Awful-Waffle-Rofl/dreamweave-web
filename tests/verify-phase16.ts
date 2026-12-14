@@ -17,6 +17,7 @@ import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterIn
 import { ParticleSystem } from '@ac/renderer/effects/ParticleSystem.js';
 import { SkyboxRenderer } from '@ac/renderer/effects/SkyboxRenderer.js';
 import { SpellEffects } from '@ac/renderer/effects/SpellEffects.js';
+import { makeFog } from './_harness/skyFogRecord.js';
 import { openDat } from './_harness/dat.js';
 
 const hasPortalDat = fs.existsSync('dat/client_portal.dat');
@@ -255,17 +256,17 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
 
     it('should sync fog color with skybox', () => {
       const skybox = new SkyboxRenderer();
-      const fog = new THREE.Fog(0x000000, 10, 500);
+      const fog = makeFog(0x000000, 10, 500);
       skybox.setFog(fog);
 
       skybox.updateTimeOfDay(0.5); // noon
-      const noonFogColor = fog.color.clone();
+      const noonFogColor = Array.from(fog.color);
 
       skybox.updateTimeOfDay(0.0); // midnight
-      const midnightFogColor = fog.color.clone();
+      const midnightFogColor = Array.from(fog.color);
 
       // Fog should change with time
-      expect(noonFogColor.equals(midnightFogColor)).toBe(false);
+      expect(noonFogColor).not.toEqual(midnightFogColor);
 
       skybox.dispose();
     });
@@ -348,27 +349,6 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       for (let i = 0; i < 20; i++) effects.update(0.1);
       expect(effects.activeCount).toBe(0);
       expect(scene.getObjectByName('particles_32000001')).toBeUndefined();
-    });
-  });
-
-  // ============================================================
-  // Fog integration tests
-  // ============================================================
-  describe('Fog Integration', () => {
-    it('should create fog with configurable distance', () => {
-      const fog = new THREE.Fog(0x888888, 50, 500);
-      expect(fog.near).toBe(50);
-      expect(fog.far).toBe(500);
-    });
-
-    it('should have increasing density with distance (fog far > fog near)', () => {
-      const fog = new THREE.Fog(0x888888, 50, 500);
-      expect(fog.far).toBeGreaterThan(fog.near);
-
-      // Objects at near should be fully visible (no fog)
-      // Objects at far should be fully fogged
-      // The ratio represents the fog gradient
-      expect(fog.far - fog.near).toBeGreaterThan(0);
     });
   });
 });

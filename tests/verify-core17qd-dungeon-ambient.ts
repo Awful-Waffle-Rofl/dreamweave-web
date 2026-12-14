@@ -36,6 +36,7 @@ import {
   currentObjectAmbientScale,
   retailObjectAmbientScale,
 } from '../packages/renderer/src/models/RetailLighting.js';
+import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 
 // The real Dereth "Sunny" keyframes (tools/dump-region-lighting.ts, portal.dat
 // 0x13000000): midnight vs noon — the verify-core17q fixture.
@@ -113,7 +114,7 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
 
   it('the light tick idles while sealed: a whole day of clock ticks changes nothing', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
     sky.updateTimeOfDay(0.5);
     sky.noteLandscapeLoaded(); // entered from outdoors (a direct sealed login fogs with SetDefaultDeviceStates', verify-initial-sunlight.ts)
@@ -127,7 +128,7 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
       expect(currentObjectAmbientScale()).toBeCloseTo(1, 6);
       expect(sky.directionalLight.intensity).toBe(sunBefore);
       expect(sky.directionalLight.color.getHex()).toBe(sunColorBefore);
-      expect(bytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+      expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
       expect(fog.near).toBe(150);
       expect(fog.far).toBe(2400);
     }
@@ -137,7 +138,7 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
 
   it('a diagnostic time freeze (the capture harness) does not reach a sealed cell either', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
     sky.updateTimeOfDay(0.5);
     sky.noteLandscapeLoaded(); // entered from outdoors (a direct sealed login fogs with SetDefaultDeviceStates', verify-initial-sunlight.ts)
@@ -148,18 +149,18 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     expect(sky.currentTimeOfDay).toBe(0);
     expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
     expect(sky.ambient.color.getHex()).toBe(0xffffff);
-    expect(bytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
   });
 
   it('the fog freezes at the ENTRY tick: a midnight entry keeps the night fog through a noon clock', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
     sky.updateTimeOfDay(0.0);
     sky.noteLandscapeLoaded(); // entered from outdoors (a direct sealed login fogs with SetDefaultDeviceStates', verify-initial-sunlight.ts)
     sky.setSealedInterior(true);
     sky.updateTimeOfDay(0.5);
-    expect(bytes(fog.color)).toEqual([0x17, 0x17, 0x28]);
+    expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
     expect(fog.near).toBe(0);
     expect(fog.far).toBe(400);
     // …but the ambient is still the constant, not the night sky's
@@ -169,7 +170,7 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
 
   it('leaving re-lights from the running clock on the spot, sun back, object scale back', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
     sky.updateTimeOfDay(0.5);
     sky.setSealedInterior(true);
@@ -180,21 +181,21 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     expect(sky.ambient.intensity).toBeCloseTo(0.40, 6);
     expect(sky.ambient.color.g).toBeCloseTo(100 / 255, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo(retailObjectAmbientScale(0.25, 0.40), 6);
-    expect(bytes(fog.color)).toEqual([0x17, 0x17, 0x28]);
+    expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
     expect(fog.near).toBe(0);
     expect(fog.far).toBe(400);
   });
 
   it('setting sealed twice is idempotent and does not re-tick', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
     sky.updateTimeOfDay(0.5);
     sky.noteLandscapeLoaded(); // entered from outdoors (a direct sealed login fogs with SetDefaultDeviceStates', verify-initial-sunlight.ts)
     sky.setSealedInterior(true);
     sky.updateTimeOfDay(0.0);
     sky.setSealedInterior(true);
-    expect(bytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
     expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
   });
 });

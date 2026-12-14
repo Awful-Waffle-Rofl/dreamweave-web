@@ -244,7 +244,7 @@ export function sampleTwinTask(o: SampleOptions): string {
         m.traverse((n) => { const q = n.matrixWorld.elements; ps += q[12] * 1.3 + q[13] * 1.7 + q[14] * 1.9 + q[0] + q[5] * 2 + q[10] * 3; });
         o.roots.set(g, [e[12], e[13], e[14], ps, String(so.name || '')]);
       }
-      const f = sm.scene.fog; if (f) o.fog = [f.color && f.color.getHex(), f.near, f.far, f.density].join(',');
+      const f = window.__ac.skyFog; if (f && f.on) o.fog = [Array.from(f.color).join('/'), f.near, f.far].join(',');
       sm.scene.traverse((n) => { o.nodes++; const q = n.matrixWorld.elements; o.sum += q[12] + q[13] * 3 + q[14] * 7; if (n.isLight) o.lights.push([n.type, n.visible, n.intensity, n.color && n.color.getHex(), q[12], q[13], q[14]].join(',')); });
       return o;
     };

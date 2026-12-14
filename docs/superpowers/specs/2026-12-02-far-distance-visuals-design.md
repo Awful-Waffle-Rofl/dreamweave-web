@@ -1,5 +1,7 @@
 # Far-distance visuals: sky-matched haze, longer fog by tier, far-block shading, horizon ring (design)
 
+> **Superseded by C4-fg (2026-12-14):** `RetailFog` and three's `scene.fog` are deleted; fog is the three-free record `packages/world-geom/src/records/skyLight.ts` (`skyFog`), read by acgl2's frame input. Text below that names them describes the pre-acgl2 design.
+
 Status: design, 2026-12-02. Owner decisions are marked "(owner)". Everything marked "(my call)" is the
 orchestrator's proposal and can be corrected.
 

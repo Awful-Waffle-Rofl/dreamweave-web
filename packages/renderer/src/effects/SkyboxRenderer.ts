@@ -7,6 +7,7 @@ import {
   applyRetailLighting, setSkyDiffuse, lightColourRule,
 } from '../models/RetailLighting.js';
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
+import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';
@@ -167,8 +168,9 @@ interface SetupSkyEntry {
 export class SkyboxRenderer {
   private sunLight: THREE.DirectionalLight;
   private ambientLight: THREE.AmbientLight;
-  private fog: THREE.Fog | null = null;
   private sceneBackground: THREE.Color | null = null;
+  /** The fog record the fog tick writes (the shared one the frame reads unless `setFog` links another). */
+  private fogRec: SkyFogRecord = sharedFog;
   private timeOfDay = 0.5;
   /** The gradient's colours (linear, three's working space): the light tick writes them, `publishGradient` copies them into the record acgl2 draws from. */
   private readonly gradTop = new THREE.Color(0x87ceeb);
@@ -253,6 +255,7 @@ export class SkyboxRenderer {
   private readonly tmpDirColor = new THREE.Color();
   private readonly tmpAmbColor = new THREE.Color();
   private readonly tmpFogColor = new THREE.Color();
+  private readonly tmpFallbackFog = new THREE.Color();
 
   constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient) {
     // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
@@ -786,8 +789,9 @@ export class SkyboxRenderer {
     return this.pinnedDayGroup !== null;
   }
 
-  setFog(fog: THREE.Fog): void {
-    this.fog = fog;
+  /** Link the fog record the fog tick writes (tests; the host writes the shared one). */
+  setFog(rec: SkyFogRecord): void {
+    this.fogRec = rec;
   }
 
   /** Link scene background color so it updates with fog for seamless horizon. */
@@ -898,10 +902,10 @@ export class SkyboxRenderer {
    * fog toward white from 0 to 1000 m instead of the pre-world clock's fog.
    */
   private applyDefaultDeviceFog(): void {
-    if (!this.fog) return;
-    setSrgbFromRaw(this.fog.color, argbToColor(RETAIL_DEFAULT_DEVICE_FOG.color));
-    this.fog.near = RETAIL_DEFAULT_DEVICE_FOG.near;
-    this.fog.far = RETAIL_DEFAULT_DEVICE_FOG.far;
+    const c = skyArgbToRgb(RETAIL_DEFAULT_DEVICE_FOG.color);
+    this.setFogRaw(c.r, c.g, c.b);
+    this.fogRec.near = RETAIL_DEFAULT_DEVICE_FOG.near;
+    this.fogRec.far = RETAIL_DEFAULT_DEVICE_FOG.far;
   }
 
   get isSealedInterior(): boolean {
@@ -915,8 +919,10 @@ export class SkyboxRenderer {
       this.sceneBackground.setRGB(0, 0, 0);
     } else if (this.activeDayGroup && this.activeDayGroup.skyTime.length >= 2) {
       setSrgbFromRaw(this.sceneBackground, this.tmpFogColor);
-    } else if (this.fog) {
-      this.sceneBackground.copy(this.fog.color);
+    } else if (this.fogRec.far > 0) {
+      // No DAT sky: the backdrop is the fallback fog colour. A record nobody has written (far still 0) paints nothing, as a renderer with no linked fog never did.
+      const c = this.fogRec.color;
+      this.sceneBackground.setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
     }
   }
 
@@ -1099,10 +1105,10 @@ export class SkyboxRenderer {
   restoreRetailFog(): void {
     const s = this.lastRetailFog;
     this.lastRetailFog = null;
-    if (!s || !this.fog) return;
-    if (this.fog.near !== s.shownNear || this.fog.far !== s.shownFar) return;
-    this.fog.near = s.near;
-    this.fog.far = s.far;
+    if (!s) return;
+    if (this.fogRec.near !== s.shownNear || this.fogRec.far !== s.shownFar) return;
+    this.fogRec.near = s.near;
+    this.fogRec.far = s.far;
   }
 
   /**
@@ -1390,15 +1396,10 @@ export class SkyboxRenderer {
     // The retail result, kept alongside the extended one for restoreRetailFog.
     this.lastRetailFog = tick.extended ? { near: tick.retailNear, far: tick.retailFar, shownNear: fogNear, shownFar: fogFar } : null;
 
-    // The fog colour bytes are what D3D8 blended into the frame (gamma
-    // space). three.js converts fog.color from the working (linear) space to
-    // the output space before mixing, so store the bytes as sRGB — copying
-    // the raw value in as linear displayed night fog #171728 as ~#545470.
-    if (this.fog) {
-      setSrgbFromRaw(this.fog.color, this.tmpFogColor);
-      this.fog.near = fogNear;
-      this.fog.far = fogFar;
-    }
+    // The fog colour bytes are what D3D8 blended into the frame (gamma space): the record holds them raw, display-encoded, and acgl2 blends toward them as they are.
+    this.setFogRaw(this.tmpFogColor.r, this.tmpFogColor.g, this.tmpFogColor.b);
+    this.fogRec.near = fogNear;
+    this.fogRec.far = fogFar;
 
     // Scene background must match fog color — visible where no geometry renders
     this.publishBackground();
@@ -1569,10 +1570,16 @@ export class SkyboxRenderer {
     topColor.copy(night).lerp(day, brightness);
     bottomColor.copy(new THREE.Color(0x000411)).lerp(new THREE.Color(0x446688), brightness);
 
-    if (this.fog) {
-      this.fog.color.copy(bottomColor);
-    }
+    // The fallback fog colour is the gradient's bottom (a working-space colour), stored raw.
+    bottomColor.getRGB(this.tmpFallbackFog, THREE.SRGBColorSpace);
+    this.setFogRaw(this.tmpFallbackFog.r, this.tmpFallbackFog.g, this.tmpFallbackFog.b);
     this.publishGradient();
+  }
+
+  /** The fog record's colour, in place. */
+  private setFogRaw(r: number, g: number, b: number): void {
+    const c = this.fogRec.color;
+    c[0] = r; c[1] = g; c[2] = b;
   }
 
   /** Copy the gradient's two colours into the record (in place, no allocation). */

@@ -48,7 +48,7 @@ const probeJs = (): string => `(async () => {
   const gl2 = { surf: [], parts: [] };
   if (inst && inst.surfaces) { const sh = inst.surfaces.tex.shadow; for (let i = 0; i + 8 <= sh.length && gl2.surf.length < 12; i += 8) if (sh[i + 7] === 1 && sh[i + 4] > 0.5) gl2.surf.push({ slot: i / 8, alphaRef: sh[i + 2], luminosity: sh[i + 3], translucency: sh[i + 4], flags: sh[i + 7] }); }
   if (inst && inst.parts && inst.parts.tex) { const sh = inst.parts.tex.shadow; const stride = inst.parts.tex.floatsPerItem || 16; gl2.stride = stride; for (let i = 0; i + stride <= sh.length && gl2.parts.length < 8; i += stride) if (sh[i + 14] > 0.5) gl2.parts.push({ row: i / stride, partT: sh[i + 14], partLum: sh[i + 15] }); }
-  const fog = sm.scene.fog ? { type: sm.scene.fog.constructor.name, color: sm.scene.fog.color.getHex(), near: sm.scene.fog.near, far: sm.scene.fog.far, density: sm.scene.fog.density } : null;
+  const fr = window.__ac.skyFog; const fog = fr.on ? { color: Array.from(fr.color), near: fr.near, far: fr.far } : null;
   const lights = [];
   sm.scene.traverse((o) => { if (o.isLight) lights.push({ type: o.type, color: o.color.getHex(), intensity: o.intensity, pos: o.position ? [o.position.x, o.position.y, o.position.z] : null }); });
   const info = { toneMapping: sm.renderer.toneMapping, exposure: sm.renderer.toneMappingExposure, outputColorSpace: sm.renderer.outputColorSpace, camY: sm.camera.position.y, roots: roots.length, visible: roots.filter((r) => r.visible).length };

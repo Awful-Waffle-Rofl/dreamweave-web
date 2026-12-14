@@ -56,7 +56,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   const sun = new THREE.DirectionalLight();
   // The host's own source set, built from the real classes: what main.ts passes (acgl2FrameSources) is what is tested.
   const builder = new FrameInputBuilder({
-    scene: new THREE.Scene(), camera,
+    camera,
     ...acgl2FrameSources({
       sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
       farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
