@@ -1,4 +1,5 @@
 /**
+ * (C5a: the fog-on-Environs coverage of acgl2's sky particle layers is in verify-acgl2-sky-weather.ts; this file keeps the script player's sky-cell set.)
  * BUG.sky-emitters-fog-on-environs — GameSky::Draw @ 00506ff0 draws the sky
  * cell's objects (and their particle emitters) with
  * `RenderDeviceD3D::SetFFFogEnable(LScape::m_override_enabled != false)`:
@@ -60,25 +61,13 @@ function setup() {
   return { scene, effects, player, sky, ground };
 }
 
-describe('sky emitters and the Environs fog override (GameSky::Draw @ 00506ff0)', () => {
-  it('the override flag is kept; three builds no materials for it (C5a), so it changes no emitter', () => {
-    const { player, sky } = setup();
+describe('sky emitters the script player builds itself (the sink declined)', () => {
+  it('a sky-cell emitter is in skyEmitters; a world emitter is not', () => {
+    const { player, sky, ground } = setup();
     player.play(script(0x32000455), sky);
     expect(player.skyEmitters.size).toBe(1);
-    expect(player.skyFogOverrideActive).toBe(false);
-    player.setSkyFogOverride(true);
-    expect(player.skyFogOverrideActive).toBe(true);
-    expect(player.skyEmitters.size).toBe(1);
-    player.setSkyFogOverride(false);
-    expect(player.skyFogOverrideActive).toBe(false);
-  });
-
-  it('world emitters are not sky emitters: the set holds only the sky cell\'s', () => {
-    const { player, ground } = setup();
     player.play(script(0x32000457), ground);
-    expect(player.skyEmitters.size).toBe(0);
-    player.setSkyFogOverride(true);
-    expect(player.skyEmitters.size).toBe(0);
+    expect(player.skyEmitters.size).toBe(1);
   });
 
   it('a stopped sky emitter leaves the set', () => {

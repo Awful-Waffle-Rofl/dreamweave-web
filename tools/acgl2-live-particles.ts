@@ -8,6 +8,9 @@
  * Output: `<runs-dir>/<label>/particles.json` and `particles.png`. The verdict `ok`: acgl2 healthy, `--min-emitters` world emitters adopted (default 1), their instances laid out
  * (`--min-instances`, default 1), `--min-sky-instances` sky instances (default 0; a rain scenario passes 1), and zero three particle meshes. Exit 0 when ok, 4 when not, 3 when
  * the page did not load or has no acgl2 contract. Never reads `location.search`.
+ *
+ * The three-mesh checks (`threeMeshes`, `threeInstanced`) are regression guards only: three no longer builds particle meshes, so they read 0 on any healthy build. The live evidence
+ * that particles are drawn is acgl2's own books (`world`, `sky`).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

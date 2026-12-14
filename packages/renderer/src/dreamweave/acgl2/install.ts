@@ -649,7 +649,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       host.worldDrawHook = hook; // no three.js path: a switched-off acgl2 is a blank world (the hook clears every frame)
-      deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
+      deps.skyWeather?.release(); // its emitters live in the instance: the running ones wait and start again when acgl2 next draws the sky (the sink takes new ones the same way)
       releaseAdopters();
       releaseShadowTakeover();
       tunnel.release(); // the instance goes with the switch: so does its tunnel viewport (the next draw builds a new one)

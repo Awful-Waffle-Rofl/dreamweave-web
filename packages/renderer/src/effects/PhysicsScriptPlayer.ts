@@ -91,7 +91,7 @@ export interface PhysicsScriptDeps {
   /**
    * The sky cell's emitters (a SETUP sky object's CreateParticle hook, anchors tagged `skyTracked`): an owner that draws the sky itself (acgl2, A4.5b) builds the
    * emitter and returns a handle shaped like a ParticleSystem (`stop`, `isDone`, `isDisposed`, `object3D`, `rebindParent`, and `releaseAcgl2` which the player
-   * calls instead of SpellEffects.removeParticleSystem); null = not taken, three's own sky emitter is built. Asked once per emitter, at creation.
+   * calls instead of SpellEffects.removeParticleSystem); null = not taken (the owner builds none), and the player builds its own simulation-only emitter, which nothing draws. Asked once per emitter, at creation: an owner that cannot start it yet keeps it waiting itself.
    */
   skyEmitterSink?: (anchor: THREE.Object3D, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
   /**
@@ -354,13 +354,10 @@ export class PhysicsScriptPlayer {
    */
   private pendingEmitters: Map<THREE.Object3D, Map<number, { stopped: boolean; cancelled: boolean }>> = new Map();
   /**
-   * BUG.sky-emitters-fog-on-environs — the live emitters of the sky cell's
-   * objects, and whether an Environs fog override is up: GameSky::Draw
-   * @ 00506ff0 draws the sky with `SetFFFogEnable(LScape::m_override_enabled)`,
-   * so sky particles are unfogged normally and fogged under the override.
+   * The live three-built emitters of the sky cell's objects (the sink's, acgl2's, are not in it). The Environs fog override reaches acgl2's sky
+   * particle layers through the sky frame input (`FrameInput.sky.fogOverrideActive`), not through here.
    */
   private skySystems = new Set<ParticleSystem>();
-  private skyFogOverride = false;
   /** Per-object script manager / hook list / clock. */
   private states = new Map<THREE.Object3D, ObjState>();
   /**
@@ -859,19 +856,6 @@ export class PhysicsScriptPlayer {
     // fires its due hooks now, then the ramps run, as before.
     if (st?.requeued && this.states.get(anchor) === st) this.advance(anchor, st);
   }
-
-  /**
-   * BUG.sky-emitters-fog-on-environs — LScape::m_override_enabled changed
-   * (the AdminEnvirons fog set / cleared): sky emitters draw fogged while it
-   * is on (GameSky::Draw @ 00506ff0 → SetFFFogEnable(m_override_enabled)).
-   * Only the flag is kept here: the three.js emitter materials it used to switch are gone (C5a), and acgl2's sky particle layers do not read it yet.
-   */
-  setSkyFogOverride(active: boolean): void {
-    this.skyFogOverride = active;
-  }
-
-  /** Whether sky emitters currently draw fogged (probes / tests). */
-  get skyFogOverrideActive(): boolean { return this.skyFogOverride; }
 
   /** The live sky-cell emitters (probes / tests). */
   get skyEmitters(): ReadonlySet<ParticleSystem> {
