@@ -32,16 +32,14 @@ import {
   type ColorWheelAssets, type RgbaImage,
 } from './ChargenColorWheel.js';
 import {
-  viewButtonStateId, headingToModelYaw, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY,
+  viewButtonStateId, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY,
 } from './ChargenAppearanceView.js';
-import { buildCreatureModeCamera } from './CreatureViewCamera.js';
-import { buildCreatureModeScene, renderSceneToCanvas } from './CreatureViewRender.js';
 import type { UIHost } from './UIHost.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
 import { lookToFigure } from './CharacterLookFigure.js';
+import { blankViewCanvas } from '../dreamweave/acgl2/creatureViews.js';
 import type { CreatureView, CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 import type { CharacterLook, CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
-import type * as THREE from 'three';
 
 /** The UI state a hovered row arrow shows (0x100002c6 / c7: 1 normal, 2 rollover). */
 const STATE_HOVER = 2;
@@ -392,14 +390,13 @@ export class BarberPanel {
  * previewSetupId, the face over the rolled clothes — rebuilt when the face
  * changes, turned to m_fCurHeading, drawn at CreatureMode's π/4 FOV. The
  * page never calls StartAnimation: the figure keeps its placement pose.
- * No-op without the host's WebGL renderer (DOM tests).
+ * Drawn by acgl2's creature view only: a view acgl2 refuses is an empty canvas.
  */
 export function barberPreviewRenderer(
-  host: Pick<UIHost, 'characterModelBuilder' | 'renderer'> & { creatureViews?: UIHost['creatureViews'] } | null | undefined,
-  opts: { onMiss?: (model: BarberModel) => void; hold?: PreviewBuildHold<THREE.Group> } = {},
+  host: Pick<UIHost, 'characterModelBuilder'> & { creatureViews?: UIHost['creatureViews'] } | null | undefined,
+  opts: { onMiss?: (model: BarberModel) => void } = {},
 ): BarberPreviewRenderer {
-  let built: THREE.Group | null = null;
-  // A4.8c.5 - the acgl2 creature view of the page's canvas, its look (held like the three.js build) and whether the figure on it is the look's.
+  // A4.8c.5 - the acgl2 creature view of the page's canvas, its look (held while its streamed files land) and whether the figure on it is the look's.
   let view: CreatureView | null = null;
   let look: CharacterLook | null = null;
   let figure: CreatureFigure | null = null;
@@ -439,38 +436,10 @@ export function barberPreviewRenderer(
     view.setLight(CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
     return view.setPose(null, m.view.heading) && view.draw(canvas);
   };
-  let requestedRevision = -1;
-  // UX.chargen-preview-no-placeholder — a face whose streamed files aren't
-  // resident yet is built off-screen and swapped in once they are (or the
-  // hold's cap releases a stall); the last complete face stays meanwhile.
-  const hold = opts.hold ?? new PreviewBuildHold<THREE.Group>();
-  const draw = (canvas: HTMLCanvasElement, m: BarberModel): void => {
-    const renderer = host?.renderer;
-    if (!built || !renderer) return;
-    built.rotation.set(0, headingToModelYaw(m.view.heading), 0);
-    const scene = buildCreatureModeScene(built, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
-    renderSceneToCanvas(renderer, scene, buildCreatureModeCamera(m.camera, canvas.width, canvas.height), canvas);
-    scene.remove(built);
-  };
+  // A view acgl2 refuses (no view, no figure yet, a refused figure, a failed draw) leaves the canvas empty: there is no other draw.
   const render: BarberPreviewRenderer = (canvas: HTMLCanvasElement, m: BarberModel): void => {
-    const builder = host?.characterModelBuilder;
-    if (!builder) return;
-    if (drawAcgl2(canvas, m)) return;
-    if (!host?.renderer) return;
-    if (requestedRevision !== m.viewRevision) {
-      requestedRevision = m.viewRevision;
-      const heritage = m.heritage, gender = m.gender, info = m.appearanceInfo(), setupId = m.previewSetupId;
-      hold.request(
-        () => builder.buildCharacterModel(heritage, gender, info, setupId),
-        (model, sync) => {
-          built = model;
-          // Swapped in after its files landed: the panel only redraws on a change.
-          if (!sync && canvas.isConnected) draw(canvas, m);
-        },
-        { onMiss: () => opts.onMiss?.(m) },
-      );
-    }
-    draw(canvas, m);
+    if (!host?.characterModelBuilder) return;
+    if (!drawAcgl2(canvas, m)) blankViewCanvas(canvas);
   };
   render.close = (): void => {
     lookHold.cancel();

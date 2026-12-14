@@ -27,7 +27,9 @@ import { TextureManager } from '../../packages/renderer/src/models/TextureManage
 import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
-import { findsSelf, occluderIsNearer, selfHitUnderRay } from '../../packages/renderer/src/world/PickOcclusion.js';
+import { selfHitUnderRay } from '../../packages/renderer/src/world/PickOcclusion.js';
+import { ownBodyParts, pickRayOf } from '../../packages/renderer/src/world/OwnBodyPick.js';
+import { nearestPartHit, occluderNearer } from '@ac/world-geom/pickGeom.js';
 import { heldCopyGuidAt } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { setPickPrefilterOverride } from '../../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
 import { canon } from './worldGeomGolden.js';
@@ -381,12 +383,16 @@ export function oldAnswerLine(scene: PickScene, c: RayCase, selfVisible: boolean
   const a = off ? `${off.obj.guid}@${canon(off.distance)}` : 'none';
   const b = on ? `${on.obj.guid}@${canon(on.distance)}` : 'none';
   if (a !== b) throw new Error(`${c.name}: the pick pre-filter changed the answer (${a} vs ${b})`);
-  const selfHit = selfHitUnderRay(rc, scene.self, off?.distance);
-  const selfAlone = selfHitUnderRay(rc, scene.self, undefined);
-  const heldOnSelf = selfAlone ? heldCopyGuidAt(selfAlone.object, scene.self) : 0;
+  // The shipped own-body find: the player's model as plain parts (OwnBodyPick), cast with the pick's own distance as the comparison.
+  const selfParts = selfVisible ? ownBodyParts(scene.self, (n) => heldCopyGuidAt(n as THREE.Object3D, scene.self)) : null;
+  const pr = pickRayOf(rc);
+  const selfHit = selfHitUnderRay(pr, selfParts, off?.distance);
+  const selfAlone = selfHitUnderRay(pr, selfParts, undefined);
+  const heldOnSelf = selfAlone ? selfAlone.id : 0;
   const target = off ? scene.som.getObject(off.obj.guid)?.mesh : undefined;
-  const occ = occluderIsNearer(rc, scene.self, target);
-  const finds = findsSelf(rc, scene.self, target);
+  const targetDistance = target ? rc.intersectObject(target, true)[0]?.distance : undefined;
+  const occ = !!(selfParts && target && occluderNearer(nearestPartHit(pr, selfParts)?.distance, targetDistance));
+  const finds = !!selfHitUnderRay(pr, selfParts, targetDistance);
   return [
     a,
     `self:${selfHit ? canon(selfHit.distance) : 'none'}`,

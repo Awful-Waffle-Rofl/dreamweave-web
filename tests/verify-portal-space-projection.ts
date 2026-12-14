@@ -6,7 +6,7 @@
  * the throat to a pinhole.
  */
 import { describe, it, expect } from 'vitest';
-import { portalSpaceVerticalFovDeg } from '@ac/renderer/effects/PortalSpaceRenderer.js';
+import { portalSpaceVerticalFovDeg } from '@ac/renderer/effects/PortalSpaceClock.js';
 import { retailVerticalFovDeg } from '@ac/renderer/scene/RetailCamera.js';
 
 describe('VISUAL.portal-space-throat-black: portal space uses the game FOV', () => {

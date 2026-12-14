@@ -33,7 +33,7 @@ import type { LocalChainReader, LocalDatDirectory } from './types.js';
 
 /** The UI font every panel and the chat draw (GameUI.loadUiFontAsset; main.ts reads its sheets at init). */
 export const UI_FONT_ID = 0x40000000;
-/** The tunnel portal space draws (PortalSpaceRenderer): Setup, DidMapper, Animation. */
+/** The tunnel portal space draws (acgl2's PortalTunnel): Setup, DidMapper, Animation. */
 export const PORTAL_SPACE_IDS: readonly number[] = [0x02000306, 0x25000010, 0x030005ac];
 /** The UICURSOR DidMapper (CursorManager.UICURSOR_MAPPER_ID): its client table names every cursor bitmap. */
 const UICURSOR_MAPPER_ID = 0x2500000f;

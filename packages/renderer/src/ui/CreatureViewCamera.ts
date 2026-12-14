@@ -128,14 +128,6 @@ export function examineCameraPosition(
   return [cx, cy - (fit + sy * 0.5), cz];
 }
 
-/** A three.js Box3 of the (x,z,y)-built scene back in AC axes. */
-export function threeBoxToAc(box: THREE.Box3): { min: AcVec3; max: AcVec3 } {
-  return {
-    min: [box.min.x, box.min.z, box.min.y],
-    max: [box.max.x, box.max.z, box.max.y],
-  };
-}
-
 /**
  * VISUAL.paperdoll-doll-dark — linear byte → sRGB byte, for reading a UI
  * viewport's offscreen render back into a 2D canvas. The world draws to the

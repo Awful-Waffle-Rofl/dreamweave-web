@@ -1,6 +1,6 @@
 /**
  * Portal space as retail draws and times it (behavioural: drives the real
- * PortalSpaceModel / PortalSpaceRenderer helpers / GameUI).
+ * PortalSpaceModel / PortalSpaceClock helpers / GameUI).
  *
  * Ground truth, decompiled EoL client (acclient-decompiled.annotated.c):
  * - gmSmartBoxUI::PostInit @ 004d6b60 — teleportObj = makeObject(GetDIDByEnum
@@ -27,8 +27,9 @@ import {
 } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import {
   resolvePortalSpaceDids, portalAnimFrame, PORTAL_SETUP_ID, PORTAL_ANIMATION_ID, PORTAL_DID_MAPPER,
-  PORTAL_SETUP_ENUM, PORTAL_ANIMATION_ENUM, PORTAL_CAMERA_POSITION, PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY,
-} from '../packages/renderer/src/effects/PortalSpaceRenderer.js';
+  PORTAL_SETUP_ENUM, PORTAL_ANIMATION_ENUM,
+} from '../packages/renderer/src/effects/PortalSpaceClock.js';
+import { PORTAL_CAMERA_POSITION, PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY } from '../packages/acgl2/src/index.js';
 
 describe('UIGlobals::GetAnimLevel — the retail ease table', () => {
   it('100 levels rising from 0 to 1024: the cumulative-sine S-curve', () => {
@@ -180,7 +181,7 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
   });
 });
 
-describe('PortalSpaceRenderer helpers', () => {
+describe('PortalSpaceClock helpers', () => {
   it('resolves the DidMapper enums (shipped values without a mapper) and loops the 40 fps animation', () => {
     expect(resolvePortalSpaceDids(null)).toEqual({ setup: PORTAL_SETUP_ID, animation: PORTAL_ANIMATION_ID });
     const mapper = { client: { enumToId: new Map([[PORTAL_SETUP_ENUM, 0x02000999], [PORTAL_ANIMATION_ENUM, 0x03000999]]) } };
@@ -191,8 +192,8 @@ describe('PortalSpaceRenderer helpers', () => {
     expect(portalAnimFrame(3.026, 120)).toBe(1);
   });
   it('the CreatureMode constants are PostInit\'s', () => {
-    expect(PORTAL_CAMERA_POSITION).toEqual([0.24, -2.7, 0.88]);
-    expect(PORTAL_LIGHT_DIRECTION).toEqual([0.3, -1.9, 0.65]);
+    expect(Array.from(PORTAL_CAMERA_POSITION)).toEqual([0.24, -2.7, 0.88]);
+    expect(Array.from(PORTAL_LIGHT_DIRECTION)).toEqual([0.3, -1.9, 0.65]);
     expect(PORTAL_LIGHT_INTENSITY).toBe(2.0);
   });
 });

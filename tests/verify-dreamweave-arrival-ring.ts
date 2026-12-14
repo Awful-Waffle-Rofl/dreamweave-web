@@ -663,7 +663,7 @@ function realStreamer() {
     addToScene: () => {}, removeFromScene: () => {}, setTerrainVisible: () => {},
     sceneryPool: pool, staticsPool: pool, buildingsPool: pool,
     warn: { warn: (d: string) => { throw new Error(`unexpected streaming warning: ${d}`); } },
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: 1,
     budgetMs: 1e9,
     now: () => t,

@@ -34,6 +34,8 @@
  * carry collision).
  */
 import * as THREE from 'three';
+import { COLLISION_BUILDING, COLLISION_CELL, COLLISION_STATIC, collisionGroupKey, type CollisionPart } from '@ac/world-geom/records/collisionParts.js';
+import type { CellCollisionParts } from './CollisionPartBuilder.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
@@ -152,8 +154,14 @@ export interface LandblockObjectStreamerDeps {
   staticScripts?: { attach(root: THREE.Object3D): void; detach(root: THREE.Object3D): void };
   /** Streaming failures — counted, rate-limited, never chat. */
   warn: { warn(detail: string, err?: unknown): void };
-  /** The building / cell mesh lists changed — main.ts rebuilds the collision raycast lists. */
-  onCollisionMeshesChanged(): void;
+  /**
+   * The camera ray's render geometry (acgl2 C8a): builds the parts of a building shell and of an interior cell (EnvCellRenderer.createBuildingCollisionParts /
+   * createCellCollisionParts), which the streamer files in `collision.collisionParts` as blocks and cells load and unload. Absent (test fakes): no parts.
+   */
+  collisionBuild?: {
+    buildingParts(modelId: number, worldOffsetX: number, worldOffsetZ: number, origin: Frame['origin'], orientation: Frame['orientation']): CollisionPart[];
+    cellParts(cellId: number): CellCollisionParts | null;
+  };
   /** Initial Render.LandscapeDrawDistance, landblocks. */
   loadRadius: number;
   /**
@@ -755,10 +763,7 @@ export class LandblockObjectStreamer {
       block.demandCells.add(idx);
       built++;
     }
-    if (built > 0) {
-      this.applyVisibility(block);
-      this.deps.onCollisionMeshesChanged();
-    }
+    if (built > 0) this.applyVisibility(block);
     return built;
   }
 
@@ -782,7 +787,7 @@ export class LandblockObjectStreamer {
           block.cells.meshes.delete(idx);
           block.demandCells.delete(idx);
           this.dropObject(block, built);
-          this.deps.onCollisionMeshesChanged();
+          this.deleteCellCollision(block, idx);
         }
         this._surfaceCellGeneration++;
       }, () => { /* failed fetch: keep what was built */ });
@@ -804,11 +809,11 @@ export class LandblockObjectStreamer {
         if (!mesh) continue;
         block.cells.meshes.delete(idx);
         this.dropObject(block, mesh);
+        this.deleteCellCollision(block, idx);
         retired++;
       }
       block.demandCells.clear();
     }
-    if (retired > 0) this.deps.onCollisionMeshesChanged();
     return retired;
   }
 
@@ -826,6 +831,7 @@ export class LandblockObjectStreamer {
     block.objects.push(mesh);
     block.raycastMeshes.push(mesh);
     block.cells!.meshes.set(idx, mesh);
+    this.setCellCollision(block, cellId, idx);
     this._cellMeshesBuilt++;
     return mesh;
   }
@@ -953,7 +959,6 @@ export class LandblockObjectStreamer {
     // Files that landed while this block was still building were announced before it was listed: look once more.
     if (block.farPending?.length) this.retryFarInteriors();
     this.loadedBuildingMeshes.set(blockKey, block.raycastMeshes);
-    if (block.raycastMeshes.length > 0) d.onCollisionMeshesChanged();
     if (deferVisuals) {
       // DreamWeave collision-first: hidden (its per-object meshes suppressed) until the visual job.
       this.applyVisibility(block);
@@ -989,7 +994,6 @@ export class LandblockObjectStreamer {
       if (this.blocks.get(block.key) === block && block.visualsPending) {
         block.visualsPending = false;
         block.deferredCells = undefined;
-        if (added) this.deps.onCollisionMeshesChanged();
         this.setBlockShown(block, this.inRing(block.bx, block.by));
       }
     }
@@ -1203,6 +1207,7 @@ export class LandblockObjectStreamer {
     // templates, and the shell bbox is computed from the same templates +
     // matrices Box3.setFromObject measured. Sealed interiors hide the pool
     // wholesale (setLandscapeVisible).
+    const buildingCollision: CollisionPart[] = [];
     for (let bi = 0; bi < info.buildings.length; bi++) {
       const building = info.buildings[bi];
       if (!building.modelId) continue;
@@ -1212,6 +1217,7 @@ export class LandblockObjectStreamer {
       let obj: THREE.Group | null = null;
       let pooledBBox: THREE.Box3 | null = null;
       const bldgInstancer = d.buildingInstancer ?? d.instancer;
+      if (d.collisionBuild) buildingCollision.push(...d.collisionBuild.buildingParts(building.modelId, worldOffsetX, worldOffsetZ, pos, rot));
       if (bldgInstancer.hasModel(building.modelId)) {
         const worldMatrix = new THREE.Matrix4().compose(
           new THREE.Vector3(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y),
@@ -1276,6 +1282,25 @@ export class LandblockObjectStreamer {
       block.modelsPlaced++;
       yield;
     }
+    if (d.collisionBuild) d.collision.collisionParts.setGroup(blockKey, collisionGroupKey(COLLISION_BUILDING, blockKey), buildingCollision);
+  }
+
+  /** File one interior cell's render geometry (and its statics) for the camera ray, replacing what the cell held. */
+  private setCellCollision(block: ObjectBlock, cellId: number, idx: number): void {
+    const build = this.deps.collisionBuild;
+    if (!build) return;
+    let parts: CellCollisionParts | null = null;
+    try { parts = build.cellParts(cellId); } catch (err) { this.deps.warn.warn(`EnvCell 0x${cellId.toString(16)} collision parts failed`, err); }
+    const rec = this.deps.collision.collisionParts;
+    rec.setGroup(block.key, collisionGroupKey(COLLISION_CELL, block.key, idx), parts?.geometry ? [parts.geometry] : []);
+    rec.setGroup(block.key, collisionGroupKey(COLLISION_STATIC, block.key, idx), parts?.statics ?? []);
+  }
+
+  private deleteCellCollision(block: ObjectBlock, idx: number): void {
+    if (!this.deps.collisionBuild) return;
+    const rec = this.deps.collision.collisionParts;
+    rec.deleteGroup(block.key, collisionGroupKey(COLLISION_CELL, block.key, idx));
+    rec.deleteGroup(block.key, collisionGroupKey(COLLISION_STATIC, block.key, idx));
   }
 
   /** Blocks unloaded so far (PERF.browser-memory-crash — the resource sweep runs after unloads). */
@@ -1350,7 +1375,8 @@ export class LandblockObjectStreamer {
     // The far-interior retry listens only while some loaded block has a record pending: the last such block going away ends it.
     if (block.farPending?.length && ![...this.blocks.values()].some((b) => b.farPending?.length)) this.releaseFarArrival();
     this.unloadedBlockCount++;
-    if (this.loadedBuildingMeshes.delete(blockKey)) d.onCollisionMeshesChanged();
+    this.loadedBuildingMeshes.delete(blockKey);
+    d.collisionBuild && d.collision.collisionParts.deleteBlock(blockKey);
     this.loadedObjectBlocks.delete((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16) | 0xfffe) >>> 0);
     d.blockUnloaded?.(blockKey);
   }
