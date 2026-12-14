@@ -86,7 +86,7 @@ import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterIn
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
-import { syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
+import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
