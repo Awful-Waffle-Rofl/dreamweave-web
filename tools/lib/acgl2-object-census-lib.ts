@@ -126,7 +126,7 @@ export function zoneOf(cam: CensusCamera, p: { x: number | null; y: number | nul
 }
 
 export type Status = 'drawn' | 'expected' | 'MISSING';
-export interface ObjectRow { id: string; name: string; wcid: number | null; setupId: number | null; kind: CensusObject['kind']; zone: Zone; status: Status; reason: string }
+export interface ObjectRow { id: string; name: string; wcid: number | null; setupId: number | null; kind: CensusObject['kind']; zone: Zone; status: Status; reason: string; /** The env cell (low 16 bits) the census read, null when the record gave none; the feed's decline name; the offscreen decision's hold. */ cell: number | null; why: string | null; offscreen: boolean }
 
 export interface CensusOptions { edgeMargin?: number; rangeM?: number; minJudged?: number }
 
@@ -208,7 +208,7 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
       else if (holder.own) v = cap.player?.drawn ? heldVerdict(o, { status: 'drawn', reason: 'the own character root is drawn', zone: 'in-frustum' }) : { status: 'MISSING', reason: 'held by the own character, whose root is not drawn', zone: 'in-frustum' };
       else v = h ? heldVerdict(o, h) : { status: 'expected', reason: 'held: holder not judged', zone: 'no-position' };
     } else v = verdicts.get(o.guid)!;
-    rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason });
+    rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason, cell: o.cell ?? null, why: o.why, offscreen: o.offscreen });
   }
   const counts: Record<Status, number> = { drawn: 0, expected: 0, MISSING: 0 };
   const byZone: Record<string, number> = {};
@@ -236,7 +236,7 @@ export function formatCensus(scenario: string, report: CensusReport): string {
   lines.push(`zones: ${Object.entries(report.byZone).map(([k, v]) => `${k} ${v}`).join(', ')}`);
   if (!report.controls.ok) for (const f of report.controls.failures) lines.push(`CONTROL FAILED: ${f}`);
   const missing = report.rows.filter((r) => r.status === 'MISSING');
-  if (missing.length > 0) { lines.push('', '| object | kind | wcid | zone | reason |', '|---|---|---|---|---|'); for (const r of missing.slice(0, 40)) lines.push(`| ${r.id} (${r.name.replace(/\|/g, '/')}) | ${r.kind} | ${r.wcid ?? '-'} | ${r.zone} | ${r.reason} |`); }
+  if (missing.length > 0) { lines.push('', '| object | kind | wcid | zone | cell | offscreen hold | reason |', '|---|---|---|---|---|---|---|'); for (const r of missing.slice(0, 40)) lines.push(`| ${r.id} (${r.name.replace(/\|/g, '/')}) | ${r.kind} | ${r.wcid ?? '-'} | ${r.zone} | ${r.cell === null ? 'none' : '0x' + r.cell.toString(16)} | ${r.offscreen ? 'yes' : 'no'} | ${r.reason} |`); }
   const reasons = new Map<string, number>();
   for (const r of report.rows) if (r.status === 'expected') { const k = r.reason.replace(/\(.*$/, '').trim(); reasons.set(k, (reasons.get(k) ?? 0) + 1); }
   if (reasons.size > 0) lines.push('', 'expected-absent by reason:', ...[...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `- ${n} x ${k}`));
