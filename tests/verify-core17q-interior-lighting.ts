@@ -28,6 +28,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
+import { createSkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import {
   createViewerLight,
   updateViewerLight,
@@ -66,12 +67,16 @@ const NOON = {
 };
 const NIGHT_END = { ...NIGHT, begin: 0.999 };
 
+/** The gradient record of the sky makeSky built last (each sky writes its own, so a test never reads another's). */
+let gradient = createSkyGradientRecord();
+
 function makeSky(): SkyboxRenderer {
+  gradient = createSkyGradientRecord();
   const desc = {
     tickSize: 30, lightTickSize: 30,
     dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [NIGHT, NOON, NIGHT_END] }],
   } as any;
-  return new SkyboxRenderer(desc, null);
+  return new SkyboxRenderer(desc, null, gradient);
 }
 
 const bytes = (c: THREE.Color): [number, number, number] => {
@@ -93,7 +98,7 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.noteLandscapeLoaded(); // an outdoor arrival loaded the landscape (else SetDefaultDeviceStates' fog, verify-initial-sunlight.ts)
     sky.setSealedInterior(true);
     expect(sky.isSealedInterior).toBe(true);
-    expect(sky.skyObject.visible).toBe(false);
+    expect(gradient.on).toBe(false); // the gradient record: acgl2 draws no gradient in a sealed interior
     // VISUAL.sylsfear-tree-foliage — the sun stays active for the clip/alpha
     // batches FlushAlphaList draws after DrawCells restores useSunlightSet(1);
     // the env-cell and cell-object kinds compile its loop out.
@@ -148,7 +153,7 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.updateTimeOfDay(0.5);
     sky.setSealedInterior(true);
     sky.setSealedInterior(false);
-    expect(sky.skyObject.visible).toBe(true);
+    expect(gradient.on).toBe(true);
     expect(sky.directionalLight.visible).toBe(true);
     expect(bytes(bg)).toEqual([0xc3, 0xc8, 0xdc]);
     // a freshly linked backdrop is published immediately, not on the next tick
@@ -243,5 +248,26 @@ describe('CORE.17.q — point-light range + landscape immunity in the shader pat
     };
     expect(compile(land)).toContain(`#define ${LANDSCAPE_DEFINE}`);
     expect(compile(obj)).not.toContain(`#define ${LANDSCAPE_DEFINE}`);
+  });
+});
+
+describe('C4-gd — the gradient record at one known fog tick (noon of the Sunny keyframes)', () => {
+  it('the horizon colour is the raw fog colour and the zenith is that colour times 0.35 + 0.5 * the sun brightness; swapping the two, or the scale, fails here', () => {
+    const sky = makeSky();
+    sky.setFog(new THREE.Fog(0x000000, 1, 2));
+    sky.updateTimeOfDay(0.5);
+    // NOON: world fog 0xc3c8dc (raw bytes, no colour-space conversion: what the sky draws the terrain edge into), sun brightness 0.80
+    const fog = [0xc3 / 255, 0xc8 / 255, 0xdc / 255];
+    const k = 0.35 + 0.5 * NOON.dirBright;
+    expect(k).toBeCloseTo(0.75, 12);
+    expect(Array.from(gradient.bottom)).toEqual(fog);
+    expect(Array.from(gradient.top)).toEqual(fog.map((c) => c * k));
+    // the getters the fog env reads are the same two colours
+    expect([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]).toEqual(fog);
+    expect([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]).toEqual(fog.map((c) => c * k));
+    // midnight (fog 0x171728, brightness 0.25): the record follows the tick
+    sky.updateTimeOfDay(0.0);
+    expect(Array.from(gradient.bottom)).toEqual([0x17 / 255, 0x17 / 255, 0x28 / 255]);
+    expect(Array.from(gradient.top)).toEqual([0x17, 0x17, 0x28].map((c) => (c / 255) * (0.35 + 0.5 * NIGHT.dirBright)));
   });
 });

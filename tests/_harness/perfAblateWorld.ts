@@ -21,7 +21,7 @@
  *     way the real pass reveals them (shadows/pass.ts drawMaps -> drawCascade -> shadowMap.render). So there is ONE shadow model: no `shadows` in the spec
  *     (night, interior, a preset without shadows) or `classic` (no gfx hook, nothing calls shadowMap.render) means no caster pass, the held casters are drawn
  *     nowhere, and the `shadows.off` ablation, which stubs shadowMap.render, removes them too.
- *   - TerrainRenderer.poolMeshes() (terrain/TerrainRenderer.ts:1239), SkyboxRenderer.skyObject / skyObjectsGroup (effects/SkyboxRenderer.ts:908, :963),
+ *   - TerrainRenderer.poolMeshes() (terrain/TerrainRenderer.ts:1239), SkyboxRenderer.skyObjectsGroup (effects/SkyboxRenderer.ts:908, :963),
  *     LandblockObjectStreamer.loadedBuildingMeshes (a Map of arrays, world/LandblockObjectStreamer.ts:361), SceneryInstancePool meshes named
  *     `<prefix>_<gfxObjId hex8>` (terrain/SceneryInstancePool.ts:371) with the prefixes of main.ts:2528-2561.
  *
@@ -232,8 +232,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   for (let i = 0; i < (spec.cellMeshes ?? 0); i++) { const c = mesh(`envcell_${hex8(0xa8b40100 + i)}`); add(c); buildingFallbacks.push(c); }
   const terrainDraws: THREE.Mesh[] = [];
   for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainDraws.push(t); add(t); } // the fake is the page of the terrain.cull row, opened with ?terraincull=0 (culling is on by default in the game), so the pool meshes start with frustumCulled false
-  const skyObject = mesh('');
-  add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
   for (let i = 0; i < spec.particles; i++) { const g = new THREE.Group(); g.name = `particles_${i}`; g.add(mesh(`particle_gfx${i}`)); add(g); }
 
@@ -688,7 +686,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       ...(spec.acgl2 ? { acgl2: acgl2State } : {}),
       framePhases, sceneManager, datLightBudget, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
-      skybox: { skyObject, skyObjectsGroup },
+      skybox: { skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
       contentSize: { sceneChildren: scene.children.length },
     },

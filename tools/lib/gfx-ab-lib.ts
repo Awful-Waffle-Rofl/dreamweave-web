@@ -137,9 +137,7 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:skydetail-probe, fx:high-shed,
-
-                            fx:horizon-probe; any may add +<switch>=0|1
+                            fx:skydetail-probe, fx:high-shed; any may add +<switch>=0|1
                             (a debug switch, e.g. high+luminousClassicCeiling=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
@@ -300,8 +298,7 @@ export interface VariantSpec {
  * A numeric default marks a numeric debug value (`+<name>=<number>`); none is left since the water night look was dropped.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, forceDirect: false, skydetailProbe: false, horizonProbe: false,
-
+  forceRawLight: false, forceDirect: false, skydetailProbe: false,
   luminousClassicCeiling: true, clearNights: true,
 });
 
@@ -327,7 +324,6 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:skydetail-probe only skydetail, debug skydetailProbe on (every patched dome and moon-disc fragment draws flat magenta)
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
  *                      Its row against `medium` proves a shed High frame equals Medium
- *   fx:horizon-probe   only horizon, debug horizonProbe on (the horizon ring draws flat magenta, unfogged)
  * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+luminousClassicCeiling=0`; a numeric DEBUG_DEFAULTS key
  * takes a number instead (none is left today).
  * Throws on anything else.
@@ -357,14 +353,12 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
 
   if (c === 'fx:skydetail-probe') return { preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } };
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
-  if (c === 'fx:horizon-probe') return { preset: 'high', effects: { ...NO_EFFECTS, horizon: true }, debug: { horizonProbe: true } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:skydetail-probe, fx:high-shed, fx:horizon-probe or classic@end)`);
-
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:skydetail-probe, fx:high-shed or classic@end)`);
 }
 
 /**

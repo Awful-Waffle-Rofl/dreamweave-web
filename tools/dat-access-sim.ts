@@ -362,7 +362,6 @@ async function main(): Promise<void> {
   const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
   const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
   const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
-  const { SceneryInstancePool } = await import('../packages/renderer/src/terrain/SceneryInstancePool.js');
   const { LandblockObjectStreamer } = await import('../packages/renderer/src/world/LandblockObjectStreamer.js');
   const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
   const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
@@ -370,13 +369,10 @@ async function main(): Promise<void> {
   envCellRenderer.setInstancer(sceneryInstancer);
   envCellRenderer.setDegradeLod(degradeLod);
   const noop = () => {};
-  const pool = (n: string) => new SceneryInstancePool(sceneryInstancer, n, noop, noop, { lod: degradeLod } as never);
   const collision = new DungeonCollision();
   const warn = { warn: noop };
   const streamer = new LandblockObjectStreamer({
-    cellDb, addToScene: noop, removeFromScene: noop, setTerrainVisible: noop,
-    instancer: sceneryInstancer,
-    sceneryPool: pool('s'), staticsPool: pool('t'), buildingsPool: pool('b'),
+    cellDb, addToScene: noop, removeFromScene: noop,
     envCells: envCellRenderer, setupModels: setupModelRenderer, models: modelRenderer, degradeLod,
     collision, objectPhysics: () => null,
     buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: (id: number) => sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),

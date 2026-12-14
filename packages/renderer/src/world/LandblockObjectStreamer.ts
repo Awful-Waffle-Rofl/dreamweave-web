@@ -55,14 +55,14 @@ import {
 import { SurfaceCellRecord, type SurfaceBlockRecord, type SurfaceCellSlot } from '@ac/world-geom/records/cellVisibility.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
-import { placementFrameOf, PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
+import { placementFrameOf } from '../models/SetupModelGroup.js';
 import { recordAnchorParts } from '../models/SetupModelRenderer.js';
 import { createPortalPunch, retailPortalPunchDrawn } from './PortalPunch.js';
 import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
-import type { InstanceEntry } from '../terrain/SceneryInstancer.js';
+import type { StaticAnchorRecords } from './StaticAnchorRecords.js';
 
 /** Building exterior shells with bounding boxes. `wasInside` feeds the
  *  isIndoors HUD state (radar range) and gates when the surface
@@ -71,9 +71,8 @@ export interface BuildingShell {
   /** Owning landblock key — shells are retired per block on unload. */
   blockKey: number;
   /** PERF.1 — no live exterior reference: pooled exteriors render through
-   *  buildingsPool, and the bbox below is computed from the same instancer
-   *  templates + matrices Box3.setFromObject measured on the old
-   *  per-object mesh. */
+   *  mesh at all (C3-sc): the footprint is measured from the shell's camera-ray
+   *  parts (CollisionPartBuilder), the textured faces the building pass draws. */
   bbox: THREE.Box3;
   /** Expanded bbox for enter detection (hysteresis prevents flicker). */
   enterBbox: THREE.Box3;
@@ -81,16 +80,12 @@ export interface BuildingShell {
   wasInside: boolean;
 }
 
-/** A cross-landblock instancing pool (terrain/SceneryInstancePool). */
-export interface BlockInstancePool {
-  addBlock(blockKey: number, entries: InstanceEntry[]): void;
-  removeBlock(blockKey: number): void;
-  setVisible(visible: boolean): void;
-}
+/** One scenery placement: the object and its world matrix (the Setup's DefaultScript and DefaultAnimation are read per entry). */
+export interface SceneryPlacementEntry { objId: number; matrix: THREE.Matrix4 }
 
 /** One block's landscape scenery (world/LandblockScenery). */
 export interface BlockScenery {
-  entries: InstanceEntry[];
+  entries: SceneryPlacementEntry[];
   /** Collision keys already registered with the outdoor collision; retired with the block. */
   collisionKeys: CollisionKey[];
 }
@@ -102,26 +97,13 @@ export interface LandblockObjectStreamerDeps {
   addToScene(obj: THREE.Object3D): void;
   /** sceneManager.scene.remove. */
   removeFromScene(obj: THREE.Object3D): void;
-  /** Retired by C3-tr (the terrain meshes it toggled are gone; main.ts passes nothing). Kept optional for the tests that still pass one; C3-sc removes it with the pools. */
-  setTerrainVisible?(visible: boolean): void;
-  instancer: {
-    hasModel(objId: number): boolean;
-    getWorldBBox(objId: number, worldMatrix: THREE.Matrix4): THREE.Box3 | null;
-  };
   /**
-   * RENDER.untextured-skipped-in-buildings-and-cells — the instancer whose
-   * templates are built in the BUILDING pass (ModelRenderer.createMesh
-   * `buildingPass`): RenderDeviceD3D::DrawBuilding @ 0059f2a0 sets
-   * ObjBuildingOrBuildingPart, so D3DPolyRender::DrawMesh @ 0059d4a0 skips
-   * the building's untextured surfaces. Defaults to `instancer` (test fakes).
+   * C3-sc: the records the static and scenery script anchors ride (world/StaticAnchorRecords). Every anchor this streamer places is linked on placement and
+   * unlinked in `dropObject`, so an unload, a rebuild and a teleport free them. Absent (test fakes): anchors keep their node.
    */
-  buildingInstancer?: {
-    hasModel(objId: number): boolean;
-    getWorldBBox(objId: number, worldMatrix: THREE.Matrix4): THREE.Box3 | null;
-  };
-  sceneryPool: BlockInstancePool;
-  staticsPool: BlockInstancePool;
-  buildingsPool: BlockInstancePool;
+  anchorRecords?: Pick<StaticAnchorRecords, 'link' | 'unlink'>;
+  /** A block's objects were shown or hidden (the object ring): told to acgl2's world feed (dreamweave/acgl2/feed.ts), which loads the objects from the dats itself. */
+  objectsShown?(blockKey: number, shown: boolean): void;
   envCells: {
     createCellMesh(cellId: number): THREE.Object3D | null;
     getCellCollisionData(cellId: number): { cellStruct: CellStruct; position: Frame; outsidePortalPolygonIds?: readonly number[]; neighborCellIds?: readonly number[] } | null;
@@ -136,7 +118,7 @@ export interface LandblockObjectStreamerDeps {
     loadGfxObj(gfxObjId: number): GfxObj | null;
   };
   /** `chainFor` feeds the far-interior record (dreamweave/world/farBuildingInterior.ts); a deps object without it leaves the rule off. */
-  degradeLod: Pick<DegradeLod, 'attachPart'> & Partial<Pick<DegradeLod, 'chainFor'>>;
+  degradeLod: Partial<Pick<DegradeLod, 'chainFor'>>;
   /** The outdoor collision world (main.ts outdoorCollision). */
   collision: DungeonCollision;
   /** Scenery/static physics models, per object id (null = unresolvable; main.ts caches). */
@@ -212,9 +194,6 @@ interface ObjectBlock {
   suppressed: Set<THREE.Object3D>;
   /** Building fallbacks + cell meshes — the camera/collision raycast list (loadedBuildingMeshes). */
   raycastMeshes: THREE.Object3D[];
-  staticEntries: InstanceEntry[];
-  buildingEntries: InstanceEntry[];
-  sceneryEntries: InstanceEntry[] | null;
   collisionKeys: CollisionKey[];
   /** Interior cells: render meshes built so far + stab set + doorway gates (null: no cells). */
   cells: SurfaceCellBlock<THREE.Object3D> | null;
@@ -230,7 +209,7 @@ interface ObjectBlock {
   /** Cell indices built on PVS demand (not stab cells) — retired by retireSurfaceCells. */
   demandCells: Set<number>;
   numCells: number;
-  /** Statics + buildings this block placed (the per-block share of totalModelsPlaced; debug census only). */
+  /** Statics + buildings this block placed, mesh built or not (C3-sc: most statics have none), the per-block share of totalModelsPlaced; debug census and the start log only, no gate reads it. */
   modelsPlaced: number;
   /** DreamWeave collision-first (loadCollisionNow): stab cells whose render mesh waits for the visual job. */
   deferredCells?: number[];
@@ -360,6 +339,41 @@ export function resolveBuildingGatePolys(
  */
 export const MAX_PREFETCH_BLOCK_FETCHES = 4;
 
+/**
+ * The world-space box of a building shell's camera-ray parts, as the pooled exterior's templates gave it: each part's local box (the referenced vertices) through its
+ * world matrix by the eight corners of that box (three's `Box3.applyMatrix4`, which `Box3.setFromObject` used), the parts' boxes joined. Null for no part or no vertex:
+ * such a building has no footprint to enter.
+ */
+export function shellBoundsOf(parts: readonly CollisionPart[]): THREE.Box3 | null {
+  let any = false;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (const part of parts) {
+    const pos = part.positions, idx = part.indices;
+    const n = idx ? idx.length : Math.floor(pos.length / 3);
+    let lx0 = Infinity, ly0 = Infinity, lz0 = Infinity, lx1 = -Infinity, ly1 = -Infinity, lz1 = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const v = (idx ? idx[i] : i) * 3;
+      const px = pos[v], py = pos[v + 1], pz = pos[v + 2];
+      if (px < lx0) lx0 = px; if (px > lx1) lx1 = px;
+      if (py < ly0) ly0 = py; if (py > ly1) ly1 = py;
+      if (pz < lz0) lz0 = pz; if (pz > lz1) lz1 = pz;
+    }
+    if (!(lx0 <= lx1)) continue;
+    const m = part.world;
+    for (let c = 0; c < 8; c++) {
+      const px = c & 1 ? lx1 : lx0, py = c & 2 ? ly1 : ly0, pz = c & 4 ? lz1 : lz0;
+      const x = m[0] * px + m[4] * py + m[8] * pz + m[12];
+      const y = m[1] * px + m[5] * py + m[9] * pz + m[13];
+      const z = m[2] * px + m[6] * py + m[10] * pz + m[14];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+      any = true;
+    }
+  }
+  return any ? new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1)) : null;
+}
+
 function keyOf(blockX: number, blockY: number): number {
   return ((blockX & 0xff) << 8) | (blockY & 0xff);
 }
@@ -469,11 +483,6 @@ export class LandblockObjectStreamer {
   setLandscapeVisible(visible: boolean): void {
     if (this._landscapeVisible === visible) return;
     this._landscapeVisible = visible;
-    this.deps.setTerrainVisible?.(visible);
-    // PERF.1 — pooled scenery/statics/buildings live outside the per-block lists.
-    this.deps.sceneryPool.setVisible(visible);
-    this.deps.staticsPool.setVisible(visible);
-    this.deps.buildingsPool.setVisible(visible);
     for (const block of this.blocks.values()) this.applyVisibility(block);
   }
 
@@ -709,7 +718,7 @@ export class LandblockObjectStreamer {
     return Math.abs(bx - this.center.x) <= r && Math.abs(by - this.center.y) <= r;
   }
 
-  /** Show / hide a block's objects: pools, per-object meshes and its surface-cell registry entry. */
+  /** Show / hide a block's objects: the world feed's object signal, per-object meshes and its surface-cell registry entry. */
   private setBlockShown(block: ObjectBlock, shown: boolean): void {
     // DreamWeave collision-first: never shown half-built; the visual job shows it when it ends.
     if (block.visualsPending) return;
@@ -717,18 +726,14 @@ export class LandblockObjectStreamer {
       block.shown = shown;
       const d = this.deps;
       if (shown) {
-        d.staticsPool.addBlock(block.key, block.staticEntries);
-        d.buildingsPool.addBlock(block.key, block.buildingEntries);
-        if (block.sceneryEntries) d.sceneryPool.addBlock(block.key, block.sceneryEntries);
+        d.objectsShown?.(block.key, true);
         if (block.cells) {
           this.surfaceCellRegistry.set(block.key, block.cells);
           if (block.cellRecord) this.surfaceCellRecord.blocks.set(block.key, block.cellRecord);
           this._surfaceCellGeneration++;
         }
       } else {
-        d.staticsPool.removeBlock(block.key);
-        d.buildingsPool.removeBlock(block.key);
-        d.sceneryPool.removeBlock(block.key);
+        d.objectsShown?.(block.key, false);
         this.surfaceCellRecord.blocks.delete(block.key);
         if (this.surfaceCellRegistry.delete(block.key)) this._surfaceCellGeneration++;
       }
@@ -867,9 +872,11 @@ export class LandblockObjectStreamer {
   }
 
   /** Add one per-object mesh (or script anchor) a block owns to the scene. */
-  private placeScriptedObject(block: ObjectBlock, obj: THREE.Object3D): void {
+  private placeScriptedObject(block: ObjectBlock, obj: THREE.Object3D, setup: SetupModel | null): void {
     this.deps.addToScene(obj);
     block.objects.push(obj);
+    // C3-sc: the anchor's emitters ride its record (world/StaticAnchorRecords), linked before the script can start (attach queues it for the next sync).
+    this.deps.anchorRecords?.link(obj, setup);
     this.deps.staticScripts?.attach(obj);
   }
 
@@ -883,7 +890,7 @@ export class LandblockObjectStreamer {
    * instanced one gets a transform-only anchor at its frame (as the batched
    * LandBlockInfo statics do).
    */
-  private placeAnimatedScenery(block: ObjectBlock, entry: InstanceEntry): boolean {
+  private placeAnimatedScenery(block: ObjectBlock, entry: SceneryPlacementEntry): boolean {
     const d = this.deps;
     if (((entry.objId >> 24) & 0xff) !== PortalFileType.Setup) return false;
     const setup = d.setupModels.loadSetupModel(entry.objId);
@@ -896,7 +903,7 @@ export class LandblockObjectStreamer {
         entry.matrix.decompose(anchor.position, anchor.quaternion, anchor.scale);
         tagStaticScriptAnchor(anchor, entry.objId, scriptId);
         if (setup) recordAnchorParts(anchor, setup);
-        this.placeScriptedObject(block, anchor);
+        this.placeScriptedObject(block, anchor, setup);
       }
       return false;
     }
@@ -909,13 +916,14 @@ export class LandblockObjectStreamer {
     entry.matrix.decompose(obj.position, obj.quaternion, obj.scale);
     tagStaticDefaultAnimation(obj, entry.objId, animId);
     if (scriptId) tagStaticScriptAnchor(obj, entry.objId, scriptId);
-    this.placeScriptedObject(block, obj);
+    this.placeScriptedObject(block, obj, setup);
     return true;
   }
 
   /** Remove + dispose one per-object mesh a block owns. */
   private dropObject(block: ObjectBlock, obj: THREE.Object3D): void {
     this.deps.staticScripts?.detach(obj);
+    this.deps.anchorRecords?.unlink(obj);
     this.deps.removeFromScene(obj);
     // REND.shared-cached-material-disposed-faded — only owned materials go.
     disposeObjectTree(obj);
@@ -953,7 +961,6 @@ export class LandblockObjectStreamer {
     const block: ObjectBlock = {
       key: blockKey, bx: blockX, by: blockY, shown: false,
       objects: [], suppressed: new Set(), raycastMeshes: [],
-      staticEntries: [], buildingEntries: [], sceneryEntries: null,
       collisionKeys: [], cells: null, cellRecord: null, suppressedSlots: new Set(), demandCells: new Set(), numCells: 0, modelsPlaced: 0,
     };
 
@@ -977,7 +984,7 @@ export class LandblockObjectStreamer {
         if (scenery) {
           // SWEEP1006B — scenery whose Setup has a DefaultAnimation loops it
           // (get_land_scenes → makeObject → InitDefaults): per-object.
-          block.sceneryEntries = scenery.entries.filter(e => !this.placeAnimatedScenery(block, e));
+          for (const entry of scenery.entries) this.placeAnimatedScenery(block, entry);
           block.collisionKeys.push(...scenery.collisionKeys);
         }
       } catch (err) {
@@ -1055,58 +1062,48 @@ export class LandblockObjectStreamer {
       // move: per-object, never instanced (StaticAnimationDriver).
       const defaultAnim = highByte === PortalFileType.Setup
         ? (d.setupModels.loadSetupModel(stab.id)?.defaultAnimation ?? 0) : 0;
-      if (!defaultAnim && d.instancer.hasModel(stab.id)) {
-        // VISUAL.holtburg-roof-plank — at the exact DAT frame, as ACE's
-        // CLandBlock init_static_objs places it (and as collision does).
-        block.staticEntries.push({
-          objId: stab.id,
-          matrix: new THREE.Matrix4().compose(
-            new THREE.Vector3(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y),
-            new THREE.Quaternion(-rot.x, -rot.z, -rot.y, rot.w),
-            new THREE.Vector3(1, 1, 1),
-          ),
-        });
-        // VISUAL.dat-static-default-scripts — the batched static's DefaultScript
-        // plays on a transform-only anchor at its drawn frame.
+      if (!defaultAnim) {
+        // C3-sc: a static with no DefaultAnimation builds no three mesh (acgl2 draws it from the dats, dreamweave/acgl2/feed.ts). Only what its
+        // Setup's DefaultScript needs is made: a transform-only anchor at its frame, whose emitters ride its record.
+        // VISUAL.holtburg-roof-plank - at the exact DAT frame, as ACE's CLandBlock init_static_objs places it (and as collision does).
+        const matrix = new THREE.Matrix4().compose(
+          new THREE.Vector3(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y),
+          new THREE.Quaternion(-rot.x, -rot.z, -rot.y, rot.w),
+          new THREE.Vector3(1, 1, 1),
+        );
+        // VISUAL.dat-static-default-scripts - the static's DefaultScript plays on a transform-only anchor at its frame.
         if (highByte === PortalFileType.Setup) {
           const setup = d.setupModels.loadSetupModel(stab.id);
           const scriptId = setup?.defaultScript ?? 0;
           if (setup && scriptId) {
             const anchor = new THREE.Object3D();
             anchor.name = `static_script_${(stab.id >>> 0).toString(16)}`;
-            block.staticEntries[block.staticEntries.length - 1].matrix.decompose(anchor.position, anchor.quaternion, anchor.scale);
+            matrix.decompose(anchor.position, anchor.quaternion, anchor.scale);
             tagStaticScriptAnchor(anchor, stab.id, scriptId);
             recordAnchorParts(anchor, setup);
-            this.placeScriptedObject(block, anchor);
+            this.placeScriptedObject(block, anchor, setup);
           }
-          d.staticPlaced?.(blockKey, stab.id, block.staticEntries[block.staticEntries.length - 1].matrix);
+          d.staticPlaced?.(blockKey, stab.id, matrix);
         }
       } else {
-        // Fallback per-object path for models the instancer cannot resolve.
+        // SWEEP1006B - a Setup with a DefaultAnimation loops it, so its parts move: a per-object mesh, the host of the animation, its hooks and its emitters (StaticAnimationDriver).
         let obj: THREE.Group | null = null;
-        if (highByte === PortalFileType.Setup) {
-          try { obj = d.setupModels.createSetupMesh(stab.id); } catch (err) {
-            d.warn.warn(`static 0x${(stab.id >>> 0).toString(16)} in block 0x${blockKey.toString(16)} failed to build`, err);
-          }
-        } else if (highByte === PortalFileType.GraphicsObject) {
-          try { obj = d.models.createMesh(stab.id); } catch (err) {
-            d.warn.warn(`static 0x${(stab.id >>> 0).toString(16)} in block 0x${blockKey.toString(16)} failed to build`, err);
-          }
-          // CORE.17.h.g.c.c.a — a bare-GfxObj static is a one-part object.
-          if (obj) d.degradeLod.attachPart(obj, stab.id, id => d.models.createMesh(id), obj);
+        const setup = d.setupModels.loadSetupModel(stab.id);
+        try { obj = d.setupModels.createSetupMesh(stab.id); } catch (err) {
+          d.warn.warn(`static 0x${(stab.id >>> 0).toString(16)} in block 0x${blockKey.toString(16)} failed to build`, err);
         }
-        if (!obj) continue;
-        // CORE.17.h.g.c.c.c — a landblock stab lives in a land cell.
-        obj.userData[DegradeLod.LAND_CELL_KEY] = true;
-        obj.position.set(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y);
-        obj.quaternion.set(-rot.x, -rot.z, -rot.y, rot.w);
-        if (highByte === PortalFileType.Setup) {
-          const scriptId = d.setupModels.loadSetupModel(stab.id)?.defaultScript ?? 0;
+        // A mesh that failed to build costs the animation host only: the static is still placed and its collision (below) still registers, as retail's collision does not wait on a model.
+        if (obj) {
+          // CORE.17.h.g.c.c.c - a landblock stab lives in a land cell.
+          obj.userData[DegradeLod.LAND_CELL_KEY] = true;
+          obj.position.set(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y);
+          obj.quaternion.set(-rot.x, -rot.z, -rot.y, rot.w);
+          const scriptId = setup?.defaultScript ?? 0;
           if (scriptId) tagStaticScriptAnchor(obj, stab.id, scriptId);
-          if (defaultAnim) tagStaticDefaultAnimation(obj, stab.id, defaultAnim);
+          tagStaticDefaultAnimation(obj, stab.id, defaultAnim);
           d.staticPlaced?.(blockKey, stab.id, new THREE.Matrix4().compose(obj.position, obj.quaternion, obj.scale));
+          this.placeScriptedObject(block, obj, setup);
         }
-        this.placeScriptedObject(block, obj);
       }
       this._totalModelsPlaced++;
       block.modelsPlaced++;
@@ -1231,54 +1228,21 @@ export class LandblockObjectStreamer {
       }
     }
 
-    // PERF.1 (part-bucket slice) — building exteriors join the cross-landblock
-    // instancing pool: one InstancedMesh per distinct (GfxObj, submesh) across
-    // ALL shown buildings. The matrix is the exact position/quaternion the
-    // per-object path applied, geometry and materials are the same shared
-    // templates, and the shell bbox is computed from the same templates +
-    // matrices Box3.setFromObject measured. Sealed interiors hide the pool
-    // wholesale (setLandscapeVisible).
+    // C3-sc - building exteriors build no three mesh (acgl2 draws the shells from the dats). What the shell still gives the host is its footprint
+    // (the walk-in gate and the isIndoors state, `buildingShells`) and its camera-ray parts (the C8a collision record), both from the parts
+    // CollisionPartBuilder makes of the textured faces the building pass draws.
     const buildingCollision: CollisionPart[] = [];
     for (let bi = 0; bi < info.buildings.length; bi++) {
       const building = info.buildings[bi];
       if (!building.modelId) continue;
-      const highByte = (building.modelId >> 24) & 0xff;
       const pos = building.frame.origin;
       const rot = building.frame.orientation;
-      let obj: THREE.Group | null = null;
-      let pooledBBox: THREE.Box3 | null = null;
-      const bldgInstancer = d.buildingInstancer ?? d.instancer;
-      if (d.collisionBuild) buildingCollision.push(...d.collisionBuild.buildingParts(building.modelId, worldOffsetX, worldOffsetZ, pos, rot));
-      if (bldgInstancer.hasModel(building.modelId)) {
-        const worldMatrix = new THREE.Matrix4().compose(
-          new THREE.Vector3(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y),
-          new THREE.Quaternion(-rot.x, -rot.z, -rot.y, rot.w),
-          new THREE.Vector3(1, 1, 1),
-        );
-        pooledBBox = bldgInstancer.getWorldBBox(building.modelId, worldMatrix);
-        if (pooledBBox) block.buildingEntries.push({ objId: building.modelId, matrix: worldMatrix });
+      let parts: CollisionPart[] = [];
+      if (d.collisionBuild) {
+        parts = d.collisionBuild.buildingParts(building.modelId, worldOffsetX, worldOffsetZ, pos, rot);
+        buildingCollision.push(...parts);
       }
-      if (!pooledBBox) {
-        // Fallback per-object path for models the instancer cannot resolve.
-        if (highByte === PortalFileType.Setup) {
-          try { obj = d.setupModels.createSetupMesh(building.modelId, PLACEMENT_RESTING, true); } catch (err) {
-            d.warn.warn(`building 0x${(building.modelId >>> 0).toString(16)} in block 0x${blockKey.toString(16)} failed to build`, err);
-          }
-        } else if (highByte === PortalFileType.GraphicsObject) {
-          try { obj = d.models.createMesh(building.modelId, undefined, undefined, true); } catch (err) {
-            d.warn.warn(`building 0x${(building.modelId >>> 0).toString(16)} in block 0x${blockKey.toString(16)} failed to build`, err);
-          }
-          // CORE.17.h.g.c.c.a — a bare-GfxObj building is a one-part object.
-          if (obj) d.degradeLod.attachPart(obj, building.modelId, id => d.models.createMesh(id, undefined, undefined, true), obj);
-        }
-        if (!obj) continue;
-        obj.userData[DegradeLod.LAND_CELL_KEY] = true;
-        obj.position.set(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y);
-        obj.quaternion.set(-rot.x, -rot.z, -rot.y, rot.w);
-        d.addToScene(obj);
-        block.objects.push(obj);
-        block.raycastMeshes.push(obj);
-      }
+      const shellBox = shellBoundsOf(parts);
 
       // Add building exterior's GfxObj physics BSPs to outdoor collision
       // (BuildingObj.find_building_collisions); part frames are composed
@@ -1298,17 +1262,12 @@ export class LandblockObjectStreamer {
 
       // Track the building footprint for the walk-in gate + isIndoors HUD
       // state (the bbox only gates when the containment scan needs to run).
-      let bbox: THREE.Box3;
-      if (pooledBBox) {
-        bbox = pooledBBox;
-      } else {
-        obj!.updateMatrixWorld(true);
-        bbox = new THREE.Box3().setFromObject(obj!);
+      if (shellBox) {
+        // Expanded bbox for hysteresis: slightly larger for "enter" detection,
+        // actual bbox for "exit" detection. Prevents flickering at boundaries.
+        const enterBbox = shellBox.clone().expandByVector(new THREE.Vector3(1.5, 0, 1.5));
+        this.buildingShells.push({ blockKey, bbox: shellBox, enterBbox, wasInside: false });
       }
-      // Expanded bbox for hysteresis: slightly larger for "enter" detection,
-      // actual bbox for "exit" detection. Prevents flickering at boundaries.
-      const enterBbox = bbox.clone().expandByVector(new THREE.Vector3(1.5, 0, 1.5));
-      this.buildingShells.push({ blockKey, bbox, enterBbox, wasInside: false });
       this._totalModelsPlaced++;
       block.modelsPlaced++;
       yield;

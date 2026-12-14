@@ -33,7 +33,7 @@ import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitc
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
 import { GROUND_INTERIOR_BLOCKS } from '../packages/renderer/src/dreamweave/world/groundInteriorBlocks.js';
-import { LandblockObjectStreamer, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
+import { LandblockObjectStreamer, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 
 const GOLDEN_ORDER = [
   '39,39:0 39,39:1 39,39:2 39,39:3 39,40:0 39,40:1 39,40:2 39,41:0 39,41:1 40,39:0 40,39:1 40,39:2 40,40:0',
@@ -657,11 +657,9 @@ describe('(h) the switch', () => {
 /** The real LandblockObjectStreamer over empty blocks (no LandblockInfo, no scenery): each block builds in one step. */
 function realStreamer() {
   let t = 0;
-  const pool: BlockInstancePool = { addBlock: () => {}, removeBlock: () => {}, setVisible: () => {} };
   const deps = {
     cellDb: { getFileData: () => null },
-    addToScene: () => {}, removeFromScene: () => {}, setTerrainVisible: () => {},
-    sceneryPool: pool, staticsPool: pool, buildingsPool: pool,
+    addToScene: () => {}, removeFromScene: () => {},
     warn: { warn: (d: string) => { throw new Error(`unexpected streaming warning: ${d}`); } },
     
     loadRadius: 1,

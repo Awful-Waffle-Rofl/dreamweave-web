@@ -28,16 +28,14 @@ export function capturePose(world: CensusWorld, heading: number, yaw: number): C
 }
 
 /**
- * The landblocks the three.js row holds: every loaded terrain block (file id), and the set the three object pools hold instances for
- * (block key bx << 8 | by). The blocks carrying objects are a subset of the terrain blocks.
+ * The landblocks the three.js row holds: every loaded terrain block (file id), and the blocks whose objects are shown (block key bx << 8 | by -> file id).
+ * C3-sc: the three object pools this once read (statics, scenery, buildings) are retired - the streamer no longer feeds them, they stay empty in the census world - so
+ * the blocks carrying objects are the streamer's SHOWN blocks, the same fact `objectsShown` hands acgl2's hub in the host. The blocks carrying objects are a subset of the terrain blocks.
  */
 export function rowBlocks(world: CensusWorld): { terrain: number[]; objects: Set<number> } {
   const terrain = [...world.terrainManager.getLoadedMeshes().keys()].sort((a, b) => a - b);
   const objects = new Set<number>();
-  for (const pool of [world.staticsPool, world.sceneryPool, world.buildingsPool]) {
-    const fams = (pool as unknown as { families: Map<number, { blockCounts: Map<number, number> }> }).families;
-    for (const fam of fams.values()) for (const k of fam.blockCounts.keys()) objects.add(((k >> 8) << 24 | (k & 0xff) << 16 | 0xffff) >>> 0);
-  }
+  for (const id of terrain) if (world.landblockObjects.isBlockShown(id >>> 24, (id >>> 16) & 0xff)) objects.add(id);
   return { terrain, objects };
 }
 

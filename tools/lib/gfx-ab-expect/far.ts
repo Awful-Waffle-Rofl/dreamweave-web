@@ -1,5 +1,5 @@
 /**
- * gfx-ab rows owned by far haze and the horizon ring.
+ * gfx-ab rows owned by far haze and the horizon ring (the ring's probe rows went with its three material: the ring is drawn by acgl2 from a record now).
  *
  * Scenes: `far-hill` is the far-distance spike's vantage 1 (a hilltop looking east over a long valley) at noon; `far-hill-sunset`
  * is the same view near dusk with a non-Sunny day group pinned (DAY_GROUP_SUNSET below says which and why); `far-hill-night` is
@@ -31,37 +31,21 @@ export const FAR_HILL_SUNSET: SceneDef = { name: 'far-hill-sunset', teleport: FA
 /** Night on the hill (report only). */
 export const FAR_HILL_NIGHT: SceneDef = { name: 'far-hill-night', teleport: FAR_HILL_TELELOC, timeOfDay: 0.02, look: FAR_HILL_LOOK };
 
-/**
- * Horizon ring (PR 3, Medium and High). Measured 2026-12-02 on the RTX 4080 SUPER, far-hill, pct over 2/255:
- * - fx:horizon against fx:horizon-probe: 5.05 at draw distance 8 (t13-expect-dd8); 1.95 at 15, twice (the ring starts at the
- *   grid edge, so a longer draw distance leaves less of it in frame). Every Classic row 0.00, the dungeon rows identical.
- * - low against medium: 8.85 at 8; 6.39 and 12.41 at 15 (two runs).
- * The floors sit near a third of the lowest run, as skydetail.ts keeps its floors well under the measurement.
- */
-/** fx:horizon against fx:horizon-probe: the ring draws (a ring that never builds leaves these identical). */
-export const HORIZON_PROBE_MIN_PCT = 0.6;
-/**
- * low against medium: Medium moves the far frame. This does NOT isolate the ring (Medium also adds ao, bloom, lights and
- * waterdetail); the probe row above is the ring's own test.
- */
-export const MEDIUM_VS_LOW_MIN_PCT = 2;
+/** fx:horizon against fx:none: the ring alone draws past the grid edge (a ring that never builds, or never reaches the frame, leaves these identical). Measured live under acgl2 (job 20261214095914-f146a9, far-hill, High, midrange1): 1.62% of pixels over 2/255, max diff 105; the dungeon row is identical. The floor sits near a third of it. */
+export const HORIZON_VS_NONE_MIN_PCT = 0.5;
 
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',
   scenes: [FAR_HILL_NOON, FAR_HILL_SUNSET, FAR_HILL_NIGHT],
   rows: [
     {
-      scene: 'far-hill', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'differs', minPctOver: HORIZON_PROBE_MIN_PCT,
-      note: 'the horizon ring draws past the grid edge (a ring that never builds leaves these identical)',
+      scene: 'far-hill', a: 'fx:horizon', b: 'fx:none', expect: 'differs', minPctOver: HORIZON_VS_NONE_MIN_PCT,
+      note: 'the horizon ring alone draws past the grid edge (acgl2 draws it from the horizon record)',
     },
-    {
-      scene: 'far-hill', a: 'low', b: 'medium', expect: 'differs', minPctOver: MEDIUM_VS_LOW_MIN_PCT,
-      note: 'Medium moves the far frame (ring plus ao, bloom, lights, waterdetail: not a ring-only test; the probe row is)',
-    },
-    { scene: 'far-hill-sunset', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'any', note: 'the ring at dusk: report only' },
-    { scene: 'far-hill-night', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'any', note: 'the ring at night: report only' },
+    { scene: 'far-hill-sunset', a: 'fx:horizon', b: 'fx:none', expect: 'any', note: 'the ring at dusk: report only' },
+    { scene: 'far-hill-night', a: 'fx:horizon', b: 'fx:none', expect: 'any', note: 'the ring at night: report only' },
     // gfx-ab rows compare pixels only; it cannot assert on the debug report (horizon.reason === 'sealed') at a capture.
-    { scene: 'dungeon', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'identical', note: 'nothing leaks into a sealed interior' },
+    { scene: 'dungeon', a: 'fx:horizon', b: 'fx:none', expect: 'identical', note: 'nothing leaks into a sealed interior' },
     { scene: 'dungeon', b: 'fx:haze', expect: 'identical', note: 'a sealed interior has no haze' },
   ],
 };

@@ -269,7 +269,6 @@ describe.skipIf(!hasRequiredDat)('Phase 31 — Fix Rendering', () => {
 
     it('should instantiate SkyboxRenderer with day/night support', () => {
       const skybox = new SkyboxRenderer();
-      expect(skybox.skyObject).toBeInstanceOf(THREE.Mesh);
       expect(skybox.directionalLight).toBeInstanceOf(THREE.DirectionalLight);
 
       skybox.updateTimeOfDay(0.0); // midnight

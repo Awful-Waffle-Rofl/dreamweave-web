@@ -14,8 +14,8 @@
  * hysteresis of its own: the level is a pure function of the viewer distance and the bias (whose own history
  * damps its drift), so a stationary camera never flips.
  *
- * The building exterior (SceneryInstancePool with partDistanceOnly, main.ts buildingsPool) picks its level from the same distance, so shell and
- * doorway are one level as in retail's DrawBuilding; the record's centre and 1 / scale are Float32 rounded as the pool stores them. A building whose
+ * The building exterior picks its level from the same distance, so shell and doorway are one level as in retail's DrawBuilding. Since C3-sc the exterior is
+ * acgl2's (drawn from the dats; the three buildingsPool is gone), so only the doorway side lives here; the record's centre and 1 / scale stay Float32 rounded, as the pool stored them. A building whose
  * lower-level GfxObj was not resident (streamed DATs) is re-resolved by the streamer when the file lands.
  *
  * `?farinterior=` : on by default in the DreamWeave edition (retail-faithful, it only removes draws);

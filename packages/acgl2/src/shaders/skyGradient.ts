@@ -1,9 +1,9 @@
 /**
  * `skygrad` program (M6): the DreamWeave sky gradient sphere, the layer under every sky object. It is NOT a retail feature (retail clears to the fog colour
- * and draws the sky objects over it); three.js draws it as `SkyboxRenderer.skyMesh`, a 500-unit sphere centred on the camera, renderOrder -100, back faces
- * only, no depth write, a ShaderMaterial that writes its colour RAW (no tone map, no colour-space chunk), so this program writes raw too.
+ * and draws the sky objects over it); it is a 500-unit sphere centred on the camera, drawn first,
+ * back faces only, no depth write, its colour written RAW (no tone map, no colour-space chunk), as the three.js ShaderMaterial it replaced did, so this program writes raw too.
  *
- * Mirrored line for line from that material (`effects/SkyboxRenderer.ts`):
+ * Mirrored line for line from that material (the fragment `SkyboxRenderer` used to carry):
  *   h = normalize(vWorldPosition + offset).y;  colour = mix(bottomColor, topColor, max(pow(max(h, 0.0), exponent), 0.0))
  * where vWorldPosition is the vertex's WORLD position (the mesh's position plus the vertex), and `+ offset` adds the scalar to all three components.
  *

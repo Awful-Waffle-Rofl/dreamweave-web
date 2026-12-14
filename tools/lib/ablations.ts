@@ -290,10 +290,10 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup). The Veil belongs to acgl2 now (the skyVeil record): it has no three object to hide. */
+/** The retail sky objects (SkyboxRenderer.skyObjectsGroup). The gradient and the Veil belong to acgl2 now (the skyGradient and skyVeil records): they have no three object to hide. */
 export const SKY_ROOTS_JS = `() => {
   const sb = window.__ac.skybox; const out = [];
-  if (sb) { if (sb.skyObject) out.push(sb.skyObject); if (sb.skyObjectsGroup) out.push(sb.skyObjectsGroup); }
+  if (sb && sb.skyObjectsGroup) out.push(sb.skyObjectsGroup);
   return out;
 }`;
 
