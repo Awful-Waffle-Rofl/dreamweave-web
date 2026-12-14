@@ -480,7 +480,7 @@ describe('animLodDistance - the live lever', () => {
 
 /**
  * The matrix work a held (frozen) subtree costs the per-frame walk. Counted on Matrix4's own methods, so the test sees the work the walk
- * does, not a stand-in. Shape: the ml-fight Setup 0x02000A95 creature (tools/bench-creature-walk.ts --census: 49 nodes, 24 groups and 25
+ * does, not a stand-in. Shape: the ml-fight Setup 0x02000A95 creature (a census of its built tree: 49 nodes, 24 groups and 25
  * identity mesh leaves).
  */
 // ---- review F1 / F2: the engaged signals read from a REAL MotionManager --------------------------------------------------------

@@ -119,7 +119,11 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop'): string => `(() => {
       }
       if ('${mode}' === 'stop') { player.stopForAnchor(r); continue; }
       const systems = [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
-      const copyW = node.getWorldPosition(V()), hand = node.parent.getWorldPosition(V());
+      // C1b-3c: the holder's part nodes are not posed, so the hand is the holder RECORD's frame of the part the copy hangs on, the copy's part-0 the copy RECORD's.
+      const hp = { x: 0, y: 0, z: 0 }, hq = { x: 0, y: 0, z: 0, w: 1 }, pn = /^part_(\\d+)$/.exec(node.parent.name);
+      if (pn) rec.partWorldFrameInto(Number(pn[1]), hp, hq);
+      const hand = [hp.x, hp.y, hp.z];
+      const c0 = { x: 0, y: 0, z: 0 }; r.partWorldFrameInto(0, c0, { x: 0, y: 0, z: 0, w: 1 });
       const d = (a, b) => Math.hypot(a.x - b[0], a.y - b[1], a.z - b[2]);
       const frames = systems.map((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; const ok = s.frameSource.getFrame(p, q); return { kind: s.parentKind, ok, p }; });
       out.push({
@@ -127,9 +131,8 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop'): string => `(() => {
         kinds: frames.map((f) => f.kind), alive: frames.every((f) => f.ok),
         // the first emitter started is the root emitter (copy root = the record's pos), the second the part-0 emitter (the copy's part_0 node, the old read)
         emitterToRecord: frames.length > 0 ? d(frames[0].p, [r.pos[0], r.pos[1], r.pos[2]]) : -1,
-        partEmitterToPartNode: frames.length > 1 && node.getObjectByName('part_0') ? d(frames[1].p, (() => { const w = node.getObjectByName('part_0').getWorldPosition(V()); return [w.x, w.y, w.z]; })()) : -1,
-        recordToCopyNode: d(copyW, [r.pos[0], r.pos[1], r.pos[2]]),
-        recordToHandPart: d(hand, [r.pos[0], r.pos[1], r.pos[2]]),
+        partEmitterToPartNode: frames.length > 1 ? d(frames[1].p, [c0.x, c0.y, c0.z]) : -1,
+        recordToHandPart: d({ x: hand[0], y: hand[1], z: hand[2] }, [r.pos[0], r.pos[1], r.pos[2]]),
       });
     }
   };
@@ -217,15 +220,15 @@ export async function main(argv: string[]): Promise<number> {
       const p0 = await partsRead();
 
       // HELDEMIT (C1b-3d-2): emitters on the held copies ride the pose composed from records.
-      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartNode: number; recordToCopyNode: number; recordToHandPart: number }
+      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartNode: number; recordToHandPart: number }
       await page.evaluate(HELDEMIT_JS('start'));
       await page.waitForTimeout(1500);
       await shot('held-emitters');
       const emit = (await page.evaluate(HELDEMIT_JS('read')) as HeldEmit[] | null) ?? [];
       await page.evaluate(HELDEMIT_JS('stop'));
       verdicts.HELDEMIT = {
-        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartNode >= 0 && e.partEmitterToPartNode < 1e-3 && e.recordToCopyNode < 1e-3 && e.recordToHandPart < 0.6)),
-        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToPartNodeThree=${e.partEmitterToPartNode.toExponential(1)}m recordToCopyNodeThree=${e.recordToCopyNode.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
+        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartNode >= 0 && e.partEmitterToPartNode < 1e-3 && e.recordToHandPart < 0.6)),
+        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToCopyRecordPart0=${e.partEmitterToPartNode.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
       };
 
       // CREATURES: two reads 4 s apart, with a frame captured at each.

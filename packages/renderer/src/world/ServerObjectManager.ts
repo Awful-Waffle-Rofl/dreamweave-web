@@ -58,7 +58,7 @@ import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
 import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
-import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
+import { linkPartRecord, setPartFramePublisher, setRootFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
 import { dropHeldRecord, dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { HeldCopyPoses, type HeldBase } from './HeldCopyPose.js';
@@ -1708,6 +1708,7 @@ export class ServerObjectManager {
         rec.drawn = true; // a new root is visible (three's default) until the frame's applyVisibility says otherwise
         // C1a-2: the root's part state is mirrored into the record from here on (the part writers find it through the link); the parts the build made are filed first.
         linkPartRecord(obj.mesh, rec);
+        this.linkFramePublisher(obj, rec);
         refreshRecord(obj.mesh);
         this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
         // BUG.remote-anim-sound-hooks — the object's sound table is its wire
@@ -2274,7 +2275,7 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
-          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below. The held copies' records are linked to their own roots and listed on this record (C1b-3d-1): a rebuild leaves them, so a copy keeps its record instance and epoch and its scripts live on
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); this.linkFramePublisher(obj, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below. The held copies' records are linked to their own roots and listed on this record (C1b-3d-1): a rebuild leaves them, so a copy keeps its record instance and epoch and its scripts live on
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
@@ -3509,6 +3510,11 @@ export class ServerObjectManager {
     return frames;
   }
 
+  /** The object's root carries the writer of its record's part frames (C1b-3c: DegradeLod reads an animated object's part poses through it; nothing poses the object's part nodes). */
+  private linkFramePublisher(obj: ServerObject, rec: ObjectRecord): void {
+    if (obj.mesh) setRootFramePublisher(obj.mesh, () => { if (obj.record === rec) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING); });
+  }
+
   /** Write `rec`'s part frames from the animation's pose now (C5b; see PartFrameWriter). */
   private publishFrames(rec: ObjectRecord, guid: number, setupId: number, placement: number): void {
     writePartFrames(rec, this.partFramesOf(guid), this.restFramesOf(setupId, placement), this.animationFrame);
@@ -4286,6 +4292,64 @@ export class ServerObjectManager {
     if (!obj.wielderId) return obj.mesh ?? null;
     const holder = this.objects.get(obj.wielderId)?.mesh;
     return holder ? heldCopiesUnder(holder, obj.guid)[0] ?? null : null;
+  }
+
+  /**
+   * The record of the held copy that draws `obj` (a wielded item), its pose composed from the holder's current part frames now; undefined when nothing draws it (no holder, no
+   * copy, no holding location). Three-free: the copy's place is its record's, not the holder's `part_N` node, which nothing poses (C1b-3c).
+   */
+  private heldCopyRecordOf(obj: ServerObject): ObjectRecord | undefined {
+    const holder = this.objects.get(obj.wielderId)?.record;
+    if (holder === undefined) return undefined;
+    for (let i = 0; i < holder.held.length; i++) {
+      const copy = holder.held[i];
+      if (copy.heldGuid === obj.guid) return this.heldPoses.publishCopy(copy, this.heldStamp()) ? copy : undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * Where `obj` is drawn, as a world position in `out`: its mesh's position, or the pose of the copy it is held as (the holder's animated hand). False when nothing draws it.
+   * `drawnRoot(obj).getWorldPosition` read the holder's `part_N` node, which is at the rest pose now.
+   */
+  drawnPosition(obj: ServerObject, out: { x: number; y: number; z: number }): boolean {
+    if (!obj.wielderId) {
+      const m = obj.mesh;
+      if (!m) return false;
+      out.x = m.position.x; out.y = m.position.y; out.z = m.position.z;
+      return true;
+    }
+    const rec = this.heldCopyRecordOf(obj);
+    if (rec === undefined) return false;
+    out.x = rec.pos[0]; out.y = rec.pos[1]; out.z = rec.pos[2];
+    return true;
+  }
+
+  /**
+   * `local` (an offset in the drawn object's frame, three axes: the selection sphere's origin) as a world point in `out`: the mesh's own frame for a free object, the held copy's
+   * record frame (`pos + quat * (objScale * local)`, the way the copy's parts compose) for a held one. False when nothing draws it.
+   */
+  drawnPoint(obj: ServerObject, lx: number, ly: number, lz: number, out: { x: number; y: number; z: number }): boolean {
+    if (!obj.wielderId) {
+      const m = obj.mesh;
+      if (!m) return false;
+      m.updateWorldMatrix(true, false);
+      const e = m.matrixWorld.elements;
+      out.x = e[0] * lx + e[4] * ly + e[8] * lz + e[12];
+      out.y = e[1] * lx + e[5] * ly + e[9] * lz + e[13];
+      out.z = e[2] * lx + e[6] * ly + e[10] * lz + e[14];
+      return true;
+    }
+    const rec = this.heldCopyRecordOf(obj);
+    if (rec === undefined) return false;
+    const s = rec.objScale, x = lx * s, y = ly * s, z = lz * s;
+    const qx = rec.quat[0], qy = rec.quat[1], qz = rec.quat[2], qw = rec.quat[3];
+    // v' = q * v * q^-1 (three's Vector3.applyQuaternion)
+    const ix = qw * x + qy * z - qz * y, iy = qw * y + qz * x - qx * z, iz = qw * z + qx * y - qy * x, iw = -qx * x - qy * y - qz * z;
+    out.x = ix * qw + iw * -qx + iy * -qz - iz * -qy + rec.pos[0];
+    out.y = iy * qw + iw * -qy + iz * -qx - ix * -qz + rec.pos[1];
+    out.z = iz * qw + iw * -qz + ix * -qy - iy * -qx + rec.pos[2];
+    return true;
   }
 
   /** `CPhysicsObj::RestoreLighting @ 00511ab0` — the parts draw their own materials again. */

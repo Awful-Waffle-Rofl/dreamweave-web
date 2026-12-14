@@ -34,11 +34,9 @@ function poseSetupPart(part: THREE.Object3D, frame: { origin: { x: number; y: nu
  * up, its six candle hooks sit 1.33 m below the part). Retail's ParticleEmitter::SetParenting @ 0051c190 rides the
  * CPhysicsPart, which sits at the placement frame.
  *
- * Record the Setup's Resting placement of every part that is not at the object origin as a dormant part
- * (ElidedParts): only its index is recorded, so a part at the origin (every
- * one-part pine) records nothing and keeps the anchor as the frame. An anchor whose script names no part still records
- * its off-origin parts (a few small allocations at build, none per frame).
- * Returns how many parts were recorded.
+ * Mark every part whose Resting placement is off the object origin as a dormant part on the anchor (ElidedParts: its index and GfxObj, no pose, no node). The pose an
+ * emitter rides is the anchor RECORD's (StaticAnchorRecords writes the rest frames), so this mark only tells readers of the anchor which parts the Setup places away from the
+ * origin; a part at the origin (every one-part pine) is not marked. Returns how many parts were marked.
  */
 export function recordAnchorParts(anchor: THREE.Object3D, setup: Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex'>): number {
   let recorded = 0;

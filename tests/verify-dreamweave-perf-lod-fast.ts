@@ -187,9 +187,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
     }
     const viewer = new THREE.Vector3();
     const dt = 1 / 30;
-    const reachOf = (root: THREE.Object3D): number => {
-      const o = new THREE.Vector3().setFromMatrixPosition(root.matrixWorld);
-      let r = 0; root.traverse((n) => { if (/^part_/.test(n.name)) r = Math.max(r, new THREE.Vector3().setFromMatrixPosition(n.matrixWorld).distanceTo(o)); });
+    // How far a creature's parts reach from its origin, from the pose the animation wrote (nothing poses the part nodes: the record is written from these frames).
+    const reachOf = (i: number): number => {
+      let r = 0;
+      for (const fr of A.som.partFramesOf(guids[i]) ?? []) if (fr) r = Math.max(r, Math.hypot(fr.origin.x, fr.origin.y, fr.origin.z) * CREATURES[i % CREATURES.length].scale);
       return r;
     };
     const idleReach = new Map<number, number>(), maxReach = new Map<number, number>();
@@ -218,7 +219,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) expect(sb[i], `frame ${f}`).toBe(sa[i]);
       if (prev && prev.length === sa.length) for (let i = 0; i < sa.length; i++) if (sa[i] !== prev[i]) changes++;
       prev = sa;
-      rootsA.forEach((r, i) => { const x = reachOf(r); if (f === 50) idleReach.set(i, x); maxReach.set(i, Math.max(maxReach.get(i) ?? 0, x)); });
+      rootsA.forEach((_r, i) => { const x = reachOf(i); if (f === 50) idleReach.set(i, x); maxReach.set(i, Math.max(maxReach.get(i) ?? 0, x)); });
     }
     // Not vacuous: the motions reached farther than the idle pose did for some creature, levels changed, and the grouped path skipped work.
     expect([...maxReach].some(([i, r]) => r > (idleReach.get(i) ?? 0) * 1.15)).toBe(true);

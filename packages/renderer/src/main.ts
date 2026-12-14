@@ -2205,9 +2205,12 @@ async function main() {
       : (obj ? (obj.soundTableId || 0) : null);
     const r = resolveServerSound(table, soundType, volume, (id) => soundPlayer.loadSoundTable(id));
     if (r.played) {
-      const at = anchor
-        ? anchor.getWorldPosition(new THREE.Vector3())
-        : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
+      const heldAt = obj && obj.wielderId ? { x: 0, y: 0, z: 0 } : null;
+      // C1b-3c: a held item sounds where its copy's record is (the holder's animated hand), not at the holder's rest-pose part node.
+      const at = heldAt && serverObjectManager!.drawnPosition(obj!, heldAt) ? heldAt
+        : anchor
+          ? anchor.getWorldPosition(new THREE.Vector3())
+          : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
       soundPlayer.playPositionalSound(r.waveId, { x: at.x, y: at.y, z: at.z }, soundListener(),
         'effects', r.volume).catch(() => { /* decode failure */ });
     }
@@ -4126,10 +4129,12 @@ async function main() {
     if (!obj || !drawn) return null;
     // In another dungeon (or the landscape seen from one): retail's CObjectMaint has no such object.
     if (!obj.wielderId && inAnotherSpace(obj.position?.landblock, movementSync?.lastSentFrame?.cellId, (c) => !isCellSeenOutside(c))) return null;
-    const at = obj.wielderId ? drawn.getWorldPosition(rangeBodyScratch) : drawn.position;
+    // C1b-3c: a held item is where its copy's RECORD puts it (the holder's animated hand), not the holder's part node, which is at the rest pose.
+    if (!serverObjectManager!.drawnPosition(obj, rangeBodyScratch)) return null;
+    const at = rangeBodyScratch;
     return { x: at.x, y: at.y, z: at.z, radius: obj.collisionRadius, height: obj.collisionHeight };
   }
-  const rangeBodyScratch = new THREE.Vector3();
+  const rangeBodyScratch = { x: 0, y: 0, z: 0 };
   const rangeCheckInRange = (objectId: number, range: number, useRadii: boolean, ignoreZDelta: boolean): boolean =>
     objectsInRange(objectRangeBody(objectId), playerRangeBody(), range, useRadii, ignoreZDelta);
   let arrivalYaw: number | undefined;
@@ -7412,6 +7417,7 @@ async function main() {
   const vtiBlipInputs = { blipColor: 0, objectDescFlags: 0, itemType: 0, isFellow: false, isFellowshipLeader: false };
   /** VividTargetIndicator::OnDraw for this frame's selection (after the render, so matrices are current). */
   const vtiScale = new THREE.Vector3();
+  const vtiPointScratch = { x: 0, y: 0, z: 0 };
   function updateVividTargetIndicator(): void {
     const guid = gameStarted ? selectedObjectId() : 0;
     const obj = guid && gameUI.optionsSettings.vividTargetingIndicator ? serverObjectManager?.getObject(guid) : undefined;
@@ -7451,7 +7457,8 @@ async function main() {
     const sel = setup?.selectionSphere;
     vtiCenter.set(sel?.origin.x ?? 0, sel?.origin.z ?? 0, sel?.origin.y ?? 0);
     drawn.updateWorldMatrix(true, false);
-    drawn.localToWorld(vtiCenter);
+    // C1b-3c: the centre is placed by the object's own frame, or for a held item by its copy's record (the animated hand), not the holder's rest-pose part node.
+    if (serverObjectManager!.drawnPoint(obj, vtiCenter.x, vtiCenter.y, vtiCenter.z, vtiPointScratch)) vtiCenter.set(vtiPointScratch.x, vtiPointScratch.y, vtiPointScratch.z);
     const radius = sel ? sel.radius * drawn.getWorldScale(vtiScale).y : 0.1;
     const frame = vtiFrameInViewport(vtiCenter, radius, vtiCamera, canvasViewport);
     const fellowship = gameUI.fellowship;
@@ -8757,7 +8764,8 @@ async function main() {
     const obj = serverObjectManager?.getObject(guid);
     const drawn = obj ? serverObjectManager!.drawnRoot(obj) : null;
     if (!obj || !drawn || !drawnInScene(drawn)) return false;
-    const at = obj.wielderId ? drawn.getWorldPosition(rangeBodyScratch) : drawn.position;
+    if (!serverObjectManager!.drawnPosition(obj, rangeBodyScratch)) return false;
+    const at = rangeBodyScratch;
     const cam = sceneManager.camera;
     selectedViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     selectedViewFrustum.setFromProjectionMatrix(selectedViewProj);

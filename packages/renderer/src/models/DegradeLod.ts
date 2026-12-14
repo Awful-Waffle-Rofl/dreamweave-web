@@ -7,7 +7,7 @@ import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 import { LruMap } from '../utils/LruMap.js';
 import { inheritPartState } from './PartMaterialState.js';
-import { linkedRecord } from './PartRecordLink.js';
+import { linkedRecord, publishRootFrames } from './PartRecordLink.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
   DegradeMode, INVALID_DID, LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ,
@@ -304,6 +304,10 @@ const _pq = new THREE.Quaternion();
 const _pl = new THREE.Matrix4();
 const _pw = new THREE.Matrix4();
 
+/** One count per `updateParts` call, and the pass each root's record was last written in (negative: it has no writer): a record is written once per call. */
+let passId = 0;
+const published = new WeakMap<object, number>();
+
 /** `part_<n>`'s n, or -1. */
 function partSlotOf(name: string): number {
   if (!name.startsWith('part_')) return -1;
@@ -327,6 +331,10 @@ function partWorld(entry: PartEntry): THREE.Matrix4 {
   if (parent !== null) {
     const rec = linkedRecord(parent);
     if (rec !== undefined && rec.heldGuid === 0) {
+      // A server object's record is written from this step's pose once per updateParts call (not once per part); a root with no writer is read from its nodes.
+      let st = published.get(parent);
+      if (st !== passId && st !== -passId) { st = publishRootFrames(parent) ? passId : -passId; published.set(parent, st); }
+      if (st! < 0) return part.matrixWorld; // no writer: this root's nodes are its pose (a static anchor)
       let i = entry.slot;
       if (i === -2) i = entry.slot = partSlotOf(part.name);
       if (i >= 0 && i < rec.partFrameSet.length && rec.partFrameSet[i] !== 0) {
@@ -669,6 +677,7 @@ export class DegradeLod {
    * Without `worldScene` every scene counts (the old behaviour).
    */
   updateParts(viewerPos: THREE.Vector3, worldScene?: THREE.Object3D | null): void {
+    passId++;
     // REND.per-frame-allocations — the ancestor walk below is memoized per
     // PARENT for this call only: a setup's parts share one parent, so the
     // chain is walked once per object instead of once per part. Rebuilt
