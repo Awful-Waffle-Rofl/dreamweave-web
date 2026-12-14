@@ -840,7 +840,7 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     const sources: ParticleFrameSource[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
-        spawnParticleEffect: (info: ParticleEmitterInfo, _p: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _p: unknown, _c: unknown, _s: unknown, opts: { frameSource?: ParticleFrameSource }) => {
           sources.push(opts.frameSource!);
           return new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
         },
