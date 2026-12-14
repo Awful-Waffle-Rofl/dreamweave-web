@@ -3692,7 +3692,6 @@ async function main() {
   const playerLookGate = new PlayerLookGate({
     resident: (roots) => { const sd = worldStreamingDats; return !sd || roots.every((k) => sd.closure.isClosed(k)); },
     ensure: (roots) => worldStreamingDats?.closure.ensure(roots, FetchPriority.Critical) ?? Promise.resolve(),
-    now: () => performance.now(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   });
@@ -21028,6 +21027,7 @@ async function main() {
                   // ObjectVisualDesc sequence baseline (ACE re-registers
                   // sequences per session).
                   playerLastVisualDescSeq = -1;
+                  playerLookGate.cancel(); // a look held for the OLD model's sequence must not land over this fresh model, even when the Setup is the same
                   playerObjectDescFlags = obj.objectDescFlags ?? 0;
                   playerPeTableId = obj.peTableId ?? 0; // GAP.13 — own PScript table from the wire
                   // A fresh physics object starts at the ctor default: a
