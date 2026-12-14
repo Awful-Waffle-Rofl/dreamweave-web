@@ -1,0 +1,274 @@
+/**
+ * The milestone comparison against the pinned pre-acgl2 client (tools/lib/acgl2-reference-lib.ts, the driver plumbing in tools/lib/acgl2-verify-run.ts, the chunk task's pre-acgl2 and pin options
+ * in tools/lib/acgl2-ab-lib.ts). Fakes only: no browser, no server. The page task is run for real inside node:vm over a fake page, so the claims about the three driver (no acgl2 handle needed) and
+ * the clock pin are measured on the actual page string, not on a copy of it.
+ */
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
+import { chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
+import {
+  DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  type GalleryView,
+} from '../tools/lib/acgl2-reference-lib.ts';
+import { captureFrame, measureChunk, runNoise, runPerf, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
+
+// ---- a page string run over a fake page --------------------------------------------------------------------------------------------------------------
+
+/** Runs a chunk task in node:vm over a fake page. The fake frame carries the page clock (byte 0) and one Math.random draw (byte 1), so a clock pin or a seed shows in the pixels. */
+function runChunk(js: string, withAcgl2: boolean): { out: Record<string, any>; calls: string[] } {
+  const M = Object.create(Math) as Math, win: Record<string, any> = {};
+  const calls: string[] = [];
+  let tick = 0;
+  const gl = {
+    drawingBufferWidth: 4, drawingBufferHeight: 2, RGBA: 1, UNSIGNED_BYTE: 2, finish() { /* */ },
+    readPixels(_x: number, _y: number, w: number, h: number, _f: number, _t: number, buf: Uint8Array) {
+      const t = Math.floor(win.performance.now()) & 255, r = Math.floor(M.random() * 256);
+      for (let i = 0; i < w * h * 4; i += 4) { buf[i] = t; buf[i + 1] = r; buf[i + 2] = 7; buf[i + 3] = 255; }
+    },
+  };
+  const sm: Record<string, any> = { renderer: { getContext: () => gl, info: { render: { calls: 1, triangles: 2 }, programs: [] } }, camera: {}, render() { calls.push('render'); } };
+  win.__twin = { loop: () => { calls.push('loop'); sm.render(); } };
+  win.__ac = { sceneManager: sm, ...(withAcgl2 ? { acgl2: { enabled: true, knobs: {}, stats: null } } : {}) };
+  win.acDebug = withAcgl2 ? { setAcgl2: (on: boolean) => { calls.push(`setAcgl2(${on})`); win.__ac.acgl2.enabled = on; } } : {};
+  win.performance = { now: () => 1000 + tick++ };
+  win.requestAnimationFrame = () => 0;
+  win.window = win;
+  win.btoa = (s: string) => Buffer.from(s, 'binary').toString('base64');
+  const out = runInNewContext(js, { ...win, Uint8Array, String, Object, JSON, Math: M, Date: { now: () => 5 } }) as Record<string, any>;
+  return { out, calls };
+}
+
+describe('the chunk task on a build that predates acgl2 (the three reference)', () => {
+  it('the three arm runs on a page with no acDebug.setAcgl2 and no acgl2 handle, and reports acgl2 as not enabled (null)', () => {
+    const r = runChunk(chunkTaskJs('three', 1, 2, { timedOnly: true }), false);
+    expect(r.out.ok).toBe(true);
+    expect(r.out.enabledSeen).toBeNull();
+    expect(r.out.cpu).toHaveLength(2);
+    expect(r.calls.filter((c) => c === 'loop')).toHaveLength(3); // 1 warm + 2 measured: the existing three frame loop
+  });
+  it('negative control: an acgl2 arm on that page is refused with a reason, not a thrown TypeError', () => {
+    const r = runChunk(chunkTaskJs('acgl2-threeoff', 1, 2, { timedOnly: true }), false);
+    expect(r.out.ok).toBe(false);
+    expect(r.out.why).toMatch(/no acgl2/);
+  });
+  it('the three arm on an acgl2 build switches acgl2 off through the same call (an A/A of the reference can run on either)', () => {
+    const r = runChunk(chunkTaskJs('three', 0, 1, { timedOnly: true }), true);
+    expect(r.calls).toContain('setAcgl2(false)');
+    expect(r.out.enabledSeen).toBe(false);
+  });
+});
+
+describe('the capture pins and the in-task variants', () => {
+  it('pins the clock: a pinned capture carries the pinned clock in its pixels, and two pinned captures are byte-identical', () => {
+    const js = chunkTaskJs('three', 1, 1, { capture: true, clockMs: 600000, dateMs: 1_800_000_000_000 });
+    const a = Buffer.from(runChunk(js, false).out.capture.b64, 'base64'), b = Buffer.from(runChunk(js, false).out.capture.b64, 'base64');
+    expect(a[0]).toBe(600000 & 255);
+    expect(a.equals(b)).toBe(true);
+  });
+  it('negative control: without the pin the clock is the page reading, which is not the pinned constant', () => {
+    const a = Buffer.from(runChunk(chunkTaskJs('three', 1, 1, { capture: true }), false).out.capture.b64, 'base64');
+    expect(a[0]).not.toBe(600000 & 255);
+  });
+  it('the variants render the same state with a shifted clock and with another Math.random stream, and count the pixels each changed', () => {
+    const r = runChunk(chunkTaskJs('three', 1, 1, { capture: true, variants: true, clockMs: 600000 }), false).out;
+    expect(r.capture.same).toBe(true);
+    expect(r.variants.clock.thresholds).toEqual([0, 4, 8, 16, 32, 64]);
+    expect(r.variants.clock.n[0]).toBe(8); // all 8 pixels: byte 0 is the clock
+    expect(r.variants.clock.maxD).toBe(Math.abs(((600000 + NOISE_CLOCK_SHIFT_MS) & 255) - (600000 & 255)));
+    expect(r.variants.seed.n[0]).toBe(8); // byte 1 is a Math.random draw
+    expect(runChunk(chunkTaskJs('three', 1, 1, { capture: true }), false).out.variants).toBeUndefined();
+  });
+});
+
+// ---- drivers ------------------------------------------------------------------------------------------------------------------------------------------
+
+describe('drivers', () => {
+  it('armOfDriver and parseDriver', () => {
+    expect(armOfDriver('three')).toBe('three');
+    expect(armOfDriver('acgl2')).toBe('acgl2-threeoff');
+    expect(parseDriver('three', 'x')).toBe('three');
+    expect(() => parseDriver('webgpu', 'parent-driver')).toThrow(/--parent-driver is acgl2 or three/);
+  });
+  it('the enabled-acgl2 proof: an acgl2 driver needs it, a three driver must not have it', () => {
+    expect(enabledProofFailure('acgl2', true)).toBeNull();
+    expect(enabledProofFailure('acgl2', false)).toMatch(/not enabled/);
+    expect(enabledProofFailure('acgl2', null)).toMatch(/not enabled/);
+    expect(enabledProofFailure('three', null)).toBeNull();
+    expect(enabledProofFailure('three', false)).toBeNull();
+    expect(enabledProofFailure('three', true)).toMatch(/enabled in a build driven as the three reference/);
+  });
+  it('measureChunk with a three driver sends the three arm, skips the acgl2 proof, and refuses a build that has acgl2 on', async () => {
+    const seen: string[] = [];
+    const mk = (enabledSeen: boolean | null): BuildPage => ({ evaluate: async (js: string) => { seen.push(js); return { ok: true, cpu: [1, 1], total: [2, 2], enabledSeen }; }, waitForTimeout: async () => undefined, close: async () => undefined });
+    const m = await measureChunk(mk(null), 'parent', { chunk: 2, warm: 0, liveTime: false, driver: 'three' });
+    expect(m.cpu).toEqual([1, 1]);
+    expect(seen[0]).toMatch(/const on = false/);
+    expect(seen[0]).toContain('arm: "three"');
+    expect(seen[0]).not.toContain('acgl2-threeoff');
+    await expect(measureChunk(mk(true), 'parent', { chunk: 2, warm: 0, liveTime: false, driver: 'three' })).rejects.toThrow(/parent: acgl2 is enabled in a build driven as the three reference/);
+    await expect(measureChunk(mk(null), 'candidate', { chunk: 2, warm: 0, liveTime: false })).rejects.toThrow(/candidate: acgl2 was not enabled/);
+  });
+  it('captureFrame with a three driver sends the three arm and the pins through', async () => {
+    const seen: string[] = [];
+    const page: BuildPage = { evaluate: async (js: string) => { seen.push(js); return { ok: true, cpu: [1], total: [1], enabledSeen: null, capture: { w: 1, h: 1, same: true, b64: 'AAAA' } }; }, waitForTimeout: async () => undefined, close: async () => undefined };
+    const c = await captureFrame(page, 3, 'three', { clockMs: 42 });
+    expect(c.w).toBe(1);
+    expect(seen[0]).toMatch(/const on = false/);
+    expect(seen[0]).toContain('42');
+  });
+  it('runPerf with a three parent and an acgl2 candidate: each build is timed with its own arm, and the run completes', async () => {
+    const armSeen: Record<Build, Set<string>> = { parent: new Set(), candidate: new Set() };
+    const open = async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => ({
+      async evaluate(js: string) {
+        armSeen[build].add(/arm: "([^"]+)"/.exec(js)![1]);
+        return { ok: true, cpu: Array(10).fill(build === 'parent' ? 6 : 4), total: Array(10).fill(build === 'parent' ? 9 : 5), enabledSeen: build === 'parent' ? null : true };
+      },
+      async waitForTimeout() { /* */ }, async close() { /* */ },
+    });
+    const res = await runPerf(open, { reps: 8, chunk: 10, warm: 0, liveTime: false, rounds: 2, budgetMs: 1e9, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect([...armSeen.parent]).toEqual(['three']);
+    expect([...armSeen.candidate]).toEqual(['acgl2-threeoff']);
+    expect(res.records).toHaveLength(16);
+  });
+});
+
+// ---- the reference table -------------------------------------------------------------------------------------------------------------------------------
+
+function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
+function recs(reps: number, dCpu: number, dTotal: number, seed = 5): ChunkRecord[] {
+  const r = rng(seed), g = (): number => (r() - 0.5) * 0.2, out: ChunkRecord[] = [];
+  for (let rep = 0; rep < reps; rep++) for (const arm of ['parent', 'candidate'] as const) {
+    const cpu = 5 + g() + (arm === 'candidate' ? dCpu : 0), total = 8 + g() + (arm === 'candidate' ? dTotal : 0);
+    out.push({ rep, arm, cpu: Array(5).fill(cpu), total: Array(5).fill(total) });
+  }
+  return out;
+}
+
+describe('referenceReport', () => {
+  it('t quantile: the table, the first and last entries, and the normal limit', () => {
+    expect(tCritical975(1)).toBeCloseTo(12.7062, 4);
+    expect(tCritical975(30)).toBeCloseTo(2.0423, 4);
+    expect(tCritical975(120)).toBeCloseTo(1.9799, 3);
+    expect(tCritical975(1e6)).toBeCloseTo(1.96, 2);
+    expect(Number.isNaN(tCritical975(0))).toBe(true);
+  });
+  it('a candidate 2 ms cheaper on CPU and 3 ms cheaper in total: negative deltas, intervals that exclude 0, gpu = total - cpu', () => {
+    const r = referenceReport(recs(24, -2, -3));
+    expect(r.judged).toBe(true);
+    const by = Object.fromEntries(r.columns.map((c) => [c.column, c]));
+    expect(by.cpu.delta).toBeCloseTo(-2, 1); expect(by.cpu.hi95).toBeLessThan(-1.8);
+    expect(by.total.delta).toBeCloseTo(-3, 1);
+    expect(by.gpu.delta).toBeCloseTo(-1, 1); // (8-5) -> (5-3): a cheaper tail
+    expect(by.cpu.refMean).toBeCloseTo(5, 1); expect(by.cpu.candMean).toBeCloseTo(3, 1);
+    expect(by.cpu.lo95).toBeLessThan(by.cpu.delta); expect(by.cpu.hi95).toBeGreaterThan(by.cpu.delta);
+  });
+  it('negative control: identical builds give an interval that contains 0, and a slower candidate a positive one', () => {
+    const same = referenceReport(recs(24, 0, 0)).columns.find((c) => c.column === 'cpu')!;
+    expect(same.lo95).toBeLessThan(0); expect(same.hi95).toBeGreaterThan(0);
+    const slow = referenceReport(recs(24, 0.5, 0.5)).columns.find((c) => c.column === 'cpu')!;
+    expect(slow.lo95).toBeGreaterThan(0.3);
+  });
+  it('is not judged with too few reps, a missing arm or a non-finite timing, and the table says milestone reference, not pass or fail', () => {
+    expect(referenceReport(recs(3, 0, 0)).judged).toBe(false);
+    expect(referenceReport(recs(24, 0, 0).filter((r) => r.arm === 'parent')).judged).toBe(false);
+    const bad = recs(24, 0, 0); bad[0].cpu[0] = NaN;
+    expect(referenceReport(bad).reasons.join()).toMatch(/non-finite/);
+    const text = formatReferenceReport(referenceReport(recs(24, -1, -1)), 'lab');
+    expect(text).toMatch(/MILESTONE REFERENCE/);
+    expect(text).toMatch(/not a pass\/fail gate/);
+    expect(text).not.toMatch(/PASS|FAIL/);
+  });
+});
+
+// ---- the threshold diff and the gallery ---------------------------------------------------------------------------------------------------------------
+
+const px = (n: number, v: number): Uint8Array => { const b = new Uint8Array(n * 4); for (let i = 0; i < n; i++) { b[i * 4] = v; b[i * 4 + 1] = v; b[i * 4 + 2] = v; b[i * 4 + 3] = 255; } return b; };
+
+describe('diffThreshold', () => {
+  it('a pixel counts only when its largest channel delta EXCEEDS the threshold: 16 does not count at 16, 17 does', () => {
+    const a = px(8, 100), b = px(8, 100);
+    b[0] = 116; b[4 * 1 + 1] = 117; // pixel 0 differs by 16, pixel 1 by 17
+    const d = diffThreshold(a, b, 4, 2, 16);
+    expect(d.n).toBe(1);
+    expect(d.maxD).toBe(17);
+    expect(d.share).toBeCloseTo(1 / 8, 10);
+    expect(diffThreshold(a, b, 4, 2, 0).n).toBe(2);
+    expect(diffThreshold(a, b, 4, 2, 17).n).toBe(0);
+    expect(diffThreshold(a, b, 4, 2, 17).bbox).toBeNull();
+  });
+  it('a tiny shift below the threshold is not a difference (the point of replacing byte equality), a large one is, and the curve counts each threshold', () => {
+    const a = px(100, 100), b = px(100, 100);
+    for (let i = 0; i < 30; i++) b[i * 4 + 2] = 103; // 30 px by 3
+    for (let i = 30; i < 40; i++) b[i * 4] = 140; // 10 px by 40
+    const d = diffThreshold(a, b, 10, 10, DEFAULT_PIXEL_THRESHOLD);
+    expect(d.n).toBe(10);
+    expect(PIXEL_CURVE).toEqual([0, 4, 8, 16, 32, 64]);
+    expect(d.curve).toEqual([40, 10, 10, 10, 10, 0]);
+  });
+  it('the box is in screen orientation (y down) although the rows come from GL bottom first', () => {
+    const a = px(12, 0), b = px(12, 0); // 4 x 3, GL row 0 is the BOTTOM of the screen
+    b[(0 * 4 + 1) * 4] = 200; // GL row 0, x 1: the bottom row
+    b[(2 * 4 + 3) * 4] = 200; // GL row 2, x 3: the top row
+    expect(diffThreshold(a, b, 4, 3, 16).bbox).toEqual([1, 0, 3, 2]);
+  });
+  it('refuses buffers of the wrong size', () => { expect(() => diffThreshold(px(3, 0), px(4, 0), 2, 2, 16)).toThrow(/expected 16/); });
+  it('the diff image: red over the threshold, dim yellow for a smaller nonzero delta, the dimmed candidate where equal', () => {
+    const a = px(3, 100), b = px(3, 100);
+    b[0] = 200; b[4] = 105;
+    const im = diffImage(a, b, 16);
+    expect([...im.subarray(0, 4)]).toEqual([255, 0, 0, 255]);
+    expect(im[4]).toBeGreaterThanOrEqual(96); expect(im[6]).toBeLessThan(32);
+    expect([...im.subarray(8, 12)]).toEqual([25, 25, 25, 255]);
+  });
+});
+
+describe('galleryIndexHtml', () => {
+  const views: GalleryView[] = [
+    { scene: 'eastham-square', view: 0, yawRad: 0, trusted: true, why: [], diff: diffThreshold(px(4, 0), px(4, 90), 2, 2, 16) },
+    { scene: 'eastham-square', view: 1, yawRad: 1, trusted: false, why: ['reference: two renders of the frozen state differ <x>'], diff: null },
+  ];
+  const html = galleryIndexHtml(views, { title: 'ref vs cand', reference: 'fdf0e334 three', candidate: 'abc acgl2', threshold: 16, allowedShare: 0.01, summary: 's', notes: ['n1'] });
+  it('has the three images per view with relative links, the numbers, and the allowed share verdict', () => {
+    for (const k of ['parent', 'candidate', 'diff']) expect(html).toContain(`src="pixels-eastham-square-view0-${k}.png"`);
+    expect(html).toContain('100.000%');
+    expect(html).toContain('<b>OVER</b>');
+    expect(html).toContain('reference (fdf0e334 three)');
+  });
+  it('escapes text and names an untrusted view; carries no URL, query string or credential-shaped text', () => {
+    expect(html).toContain('untrusted: reference: two renders of the frozen state differ &lt;x&gt;');
+    expect(html).not.toMatch(/https?:|password|\?/i);
+  });
+});
+
+// ---- the noise probe ----------------------------------------------------------------------------------------------------------------------------------
+
+describe('runNoise', () => {
+  it('captures in the documented order, pins the clock only in the last pair, and reports one diff per pair', async () => {
+    const calls: string[] = [];
+    let n = 0;
+    const open = async (): Promise<BuildPage> => ({
+      async evaluate(js: string) {
+        if (!js.includes('const on =')) return true;
+        n++;
+        calls.push(/\bconst t0 = 600000/.test(js) ? 'P' : 'u');
+        const b = Buffer.alloc(4 * 4); b[0] = n;
+        return { ok: true, cpu: [1], total: [1], enabledSeen: null, capture: { w: 2, h: 2, same: true, b64: b.toString('base64') } };
+      },
+      async waitForTimeout() { /* */ }, async close() { /* */ },
+    });
+    const res = await runNoise(open, { drivers: { parent: 'three', candidate: 'three' }, scene: 's', warm: 0, holdMs: 0, gapS: 0, settleS: 0, builds: ['parent'] });
+    expect(res).toHaveLength(1);
+    expect(res[0].steps.map((s) => s.name)).toEqual(['S0 to S1 (default pins)', 'S2 to S3 (default pins, settled)', 'S4 to S5 (clock and Date pinned)']);
+    expect(calls).toEqual(['u', 'u', 'u', 'u', 'P', 'P']);
+    expect(res[0].steps.every((s) => s.diff.curve[0] === 1)).toBe(true); // byte 0 differs by one count per pair
+  });
+});
+
+describe('parseVerifyArgs: the reference options', () => {
+  it('defaults keep both builds on acgl2; the three reference, the threshold, the allowed share and the noise mode parse; bad values are refused', () => {
+    expect(parseVerifyArgs([])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: null, pinClock: false });
+    expect(parseVerifyArgs(['--parent-driver', 'three', '--pixel-threshold', '24', '--max-share', '0.02', '--pin-clock', '--mode', 'noise'])).toMatchObject({ parentDriver: 'three', pixelThreshold: 24, maxShare: 0.02, pinClock: true, mode: 'noise' });
+    for (const bad of [['--parent-driver', 'x'], ['--candidate-driver', 'x'], ['--max-share', '2'], ['--max-share', 'abc'], ['--pixel-threshold', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
+  });
+});

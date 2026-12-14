@@ -191,11 +191,26 @@ export interface ChunkOptions {
    * discarded (state settling), the second is the capture, the third the control. Needs `timedOnly`-style early return: the proofs below it are not run.
    */
   readonly capture?: boolean;
+  /**
+   * With `capture`: after the base capture, render the SAME frozen state twice more inside the same task, once with the pinned clock shifted by `NOISE_CLOCK_SHIFT_MS` and once with the Math.random stream seeded differently,
+   * and report how many pixels each changed (`out.variants`: counts over the per-channel thresholds, no pixel data). Inside one task the world state is identical, so any difference is the clock's or the random stream's own reach
+   * into the frame: the way to tell a time-driven shader or a random-driven effect from state that drifts between logins (tools/acgl2-verify-ab.ts --mode noise).
+   */
+  readonly variants?: boolean;
+  /** Pin the frozen clock (performance.now) and wall clock (Date.now) to these values instead of the page's own readings at the task start (frozen time only). */
+  readonly clockMs?: number;
+  readonly dateMs?: number;
 }
+
+/** How far the clock variant shifts the pinned clock (ms): two minutes, enough to move any time-driven shader term by a whole period of the slow ones. */
+export const NOISE_CLOCK_SHIFT_MS = 123_457;
+/** Per-channel delta thresholds the in-page variant statistic counts over (a pixel counts when its largest RGBA channel delta exceeds the threshold). */
+export const NOISE_THRESHOLDS: readonly number[] = [0, 4, 8, 16, 32, 64];
 
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
 export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOptions = {}): string {
   const s = armSpec(arm);
+  const variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
   const liveTime = opts.liveTime === true, sample = opts.sample === true, frameProof = opts.frames === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   return `(() => {
   const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, skyLayers = ${JSON.stringify(s.skyLayers ?? null)}, shadow = ${JSON.stringify(s.shadow === undefined ? null : s.shadow)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)}, threeOff = ${JSON.stringify(s.threeOff === true)}, frameProof = ${JSON.stringify(frameProof)};
@@ -207,16 +222,17 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
   // live: the synthetic clock never goes back across chunks (FrameClock keeps its latest time); frozen: the clock is held at its start
   const adv = ${liveTime ? LIVE_FRAME_MS : 0};
-  const t0 = adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow(), d0 = Date.now();
+  const t0 = ${clockPin !== undefined && !liveTime ? String(clockPin) : 'null'} ?? (adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow()), d0 = ${datePin !== undefined && !liveTime ? String(datePin) : 'null'} ?? Date.now();
   let simNow = t0;
-  let seed = 0;
-  const reseed = () => { seed = 0x9e3779b9; };
+  let seed = 0, seedBase = 0x9e3779b9;
+  const reseed = () => { seed = seedBase; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, worldParticles: null, split: null, particles: null, samples: [], acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
-  dbg.setAcgl2(on);
+  if (typeof dbg.setAcgl2 === 'function') dbg.setAcgl2(on);
+  else if (on) return { ok: false, why: 'this build has no acgl2 (acDebug.setAcgl2 is missing)' };
   const gfxApi = ac.gfx || null;
   let shadowsWas = null;
   if (noShadow && (!gfxApi || !gfxApi.get || !gfxApi.setEffects)) return { ok: false, why: 'no ac.gfx effect api (cannot switch shadows off)' };
@@ -309,6 +325,13 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       let same = true; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) { same = false; break; }
       let bin = ''; for (let i = 0; i < a.length; i += 0x8000) bin += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
       out.capture = { w, h, same, b64: btoa(bin) };
+      if (${variantsPx}) {
+        // Same task, same world state: only the clock (shifted) or the Math.random stream changes between these renders.
+        const stat = (x) => { const ths = ${JSON.stringify(NOISE_THRESHOLDS)}, n = ths.map(() => 0); let maxD = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.max(Math.abs(a[i] - x[i]), Math.abs(a[i + 1] - x[i + 1]), Math.abs(a[i + 2] - x[i + 2]), Math.abs(a[i + 3] - x[i + 3])); if (d > maxD) maxD = d; for (let k = 0; k < ths.length; k++) if (d > ths[k]) n[k]++; } return { thresholds: ths, n, maxD }; };
+        simNow += ${NOISE_CLOCK_SHIFT_MS}; grab(); const bc = grab(); simNow -= ${NOISE_CLOCK_SHIFT_MS};
+        seedBase = 0x2545f491; grab(); const bs2 = grab(); seedBase = 0x9e3779b9;
+        out.variants = { w, h, clock: stat(bc), seed: stat(bs2) };
+      }
       return out;
     }
     if (${timedOnly}) return out;

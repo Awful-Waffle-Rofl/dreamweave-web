@@ -1,0 +1,197 @@
+/**
+ * The milestone comparison against the pinned pre-acgl2 client (tools/acgl2-verify-ab.ts with `--parent-driver three`): pure parts.
+ *
+ * The reference build (dreamweave-web fdf0e334, the last main commit merged into acgl2) draws everything with three.js; the candidate is an acgl2 build with three switched off
+ * (`acgl2-threeoff`). The two draw with different shading code, so nothing here is a pass/fail identity test:
+ *   - perf: candidate - reference per rep, CPU, CPU+sync and GPU (CPU+sync - CPU) with two-sided 95% intervals. A milestone reference, not a not-worse verdict;
+ *   - pixels: a per-pixel channel-delta threshold, the share of pixels over it and their box per view, and a gallery (reference, candidate, diff PNGs and an index.html).
+ * Two builds of ONE renderer (an A/A pair) go through the same code, which is how the allowed pixel share is calibrated (docs/acgl2-verify.md).
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PNG } from 'pngjs';
+import { mean, pairedDelta, type ChunkRecord } from './acgl2-ab-lib.ts';
+import { COLUMNS, MEASURE_ARM, MIN_REPS, gpuRecords, type Column } from './acgl2-verify-lib.ts';
+
+/** Which frame loop a build is driven with: `three` times the existing three frame (no acgl2 handle exists), `acgl2` the acgl2-threeoff frame (and proves acgl2 was enabled). */
+export type Driver = 'acgl2' | 'three';
+
+/** The chunk-task arm of a driver (acgl2-ab-lib's ARM_SPECS names). */
+export function armOfDriver(d: Driver): string { return d === 'three' ? 'three' : MEASURE_ARM; }
+
+export function parseDriver(raw: string, flag: string): Driver {
+  if (raw !== 'acgl2' && raw !== 'three') throw new Error(`--${flag} is acgl2 or three`);
+  return raw;
+}
+
+/** The enabled-acgl2 proof of one chunk: an acgl2 driver needs acgl2 on after the chunk; a three driver needs it NOT on (a three reference that had acgl2 running would measure the wrong thing). Returns the refusal text or null. */
+export function enabledProofFailure(driver: Driver, enabledSeen: boolean | null): string | null {
+  if (driver === 'acgl2') return enabledSeen === true ? null : 'acgl2 was not enabled after the chunk (it switched itself off)';
+  return enabledSeen === true ? 'acgl2 is enabled in a build driven as the three reference' : null;
+}
+
+// ---- perf: reference table ------------------------------------------------------------------------------------------------------------------------------
+
+/** Two-sided 95% critical values of Student's t (one-sided 97.5%) for 1..30 degrees of freedom (standard table). */
+const T975 = [
+  12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.3060, 2.2622, 2.2281,
+  2.2010, 2.1788, 2.1604, 2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.0930, 2.0860,
+  2.0796, 2.0739, 2.0687, 2.0639, 2.0595, 2.0555, 2.0518, 2.0484, 2.0452, 2.0423,
+];
+
+/** The two-sided 95% t quantile for `df` degrees of freedom: the table up to 30, then the Cornish-Fisher expansion round the normal quantile 1.95996. NaN for df < 1. */
+export function tCritical975(df: number): number {
+  if (!(df >= 1)) return NaN;
+  const d = Math.floor(df);
+  if (d <= 30) return T975[d - 1];
+  const z = 1.959963984540054;
+  return z + (z ** 3 + z) / (4 * d) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * d * d);
+}
+
+export interface ReferenceColumn { column: Column; reps: number; refMean: number; candMean: number; delta: number; sd: number; lo95: number; hi95: number }
+export interface ReferenceReport { columns: ReferenceColumn[]; judged: boolean; reasons: string[] }
+
+/**
+ * Candidate against reference, three columns: the paired per-rep delta (candidate - reference) of the chunk means with its two-sided 95% interval. Not judged (no table) when an arm has no chunk, a
+ * timing is not finite, or fewer than `minReps` reps are paired. Nothing here says pass or fail: a different renderer is expected to differ, and the reader decides.
+ */
+export function referenceReport(records: readonly ChunkRecord[], minReps = MIN_REPS): ReferenceReport {
+  const reasons: string[] = [];
+  for (const arm of ['parent', 'candidate']) if (!records.some((r) => r.arm === arm)) reasons.push(`no chunk of ${arm === 'parent' ? 'reference' : 'candidate'}`);
+  if (records.some((r) => r.cpu.some((v) => !Number.isFinite(v)) || r.total.some((v) => !Number.isFinite(v)))) reasons.push('a chunk holds a non-finite timing');
+  const g = gpuRecords(records);
+  const columns = COLUMNS.map((column): ReferenceColumn => {
+    const set = column === 'gpu' ? g : records;
+    const field = column === 'total' ? 'total' : 'cpu';
+    const p = pairedDelta(set, 'parent', 'candidate', field);
+    const arm = (a: string): number => mean(set.filter((r) => r.arm === a).map((r) => mean(r[field])));
+    const half = p.reps >= 2 ? tCritical975(p.reps - 1) * p.sd / Math.sqrt(p.reps) : NaN;
+    return { column, reps: p.reps, refMean: arm('parent'), candMean: arm('candidate'), delta: p.mean, sd: p.sd, lo95: p.mean - half, hi95: p.mean + half };
+  });
+  const reps = Math.min(...columns.map((c) => c.reps));
+  if (reps < minReps) reasons.push(`${reps} paired reps, need at least ${minReps}`);
+  return { columns, judged: reasons.length === 0, reasons };
+}
+
+const sg = (x: number, d = 3): string => (Number.isNaN(x) ? 'n/a' : `${x >= 0 ? '+' : ''}${x.toFixed(d)}`);
+
+export function formatReferenceReport(r: ReferenceReport, label: string): string {
+  const lines = [
+    `MILESTONE REFERENCE (reference = pinned three.js client, candidate = acgl2): not a pass/fail gate. ${label}`,
+    '| column | reps | reference ms | candidate ms | delta ms (candidate - reference) | 95% interval | sd |', '|---|---|---|---|---|---|---|',
+  ];
+  for (const c of r.columns) lines.push(`| ${c.column} | ${c.reps} | ${c.refMean.toFixed(3)} | ${c.candMean.toFixed(3)} | ${sg(c.delta)} | [${sg(c.lo95)}, ${sg(c.hi95)}] | ${Number.isNaN(c.sd) ? 'n/a' : c.sd.toFixed(3)} |`);
+  lines.push('', 'delta < 0: the candidate is cheaper. gpu = CPU+sync - CPU per frame (a proxy, not a timer query). The interval is the two-sided 95% Student-t interval of the mean paired delta.');
+  lines.push(r.judged ? 'verdict: REPORTED (milestone reference)' : `verdict: NOT JUDGED (${r.reasons.join('; ')})`);
+  return lines.join('\n');
+}
+
+// ---- pixels: threshold, share, box ---------------------------------------------------------------------------------------------------------------------------
+
+/** The thresholds the per-view curve reports (a pixel counts when its largest RGBA channel delta exceeds the threshold). */
+export const PIXEL_CURVE: readonly number[] = [0, 4, 8, 16, 32, 64];
+/** The default per-pixel channel-delta threshold (of 255) a pixel must exceed to count as different. */
+export const DEFAULT_PIXEL_THRESHOLD = 16;
+
+export interface ThresholdDiff {
+  w: number; h: number;
+  /** Pixels whose largest channel delta exceeds `threshold`. */
+  n: number; share: number; threshold: number;
+  /** Box of those pixels, screen orientation (y down), inclusive; null when none. */
+  bbox: [number, number, number, number] | null;
+  maxD: number;
+  /** Counts over PIXEL_CURVE: `curve[i]` pixels exceed `PIXEL_CURVE[i]`. */
+  curve: number[];
+}
+
+/** Compares two RGBA buffers of one size (GL row order). RGB and alpha both count; the largest channel delta of a pixel is compared with the threshold. */
+export function diffThreshold(a: Uint8Array, b: Uint8Array, w: number, h: number, threshold: number): ThresholdDiff {
+  if (a.length !== w * h * 4 || b.length !== w * h * 4) throw new Error(`diffThreshold: buffers are ${a.length} and ${b.length} bytes, expected ${w * h * 4} for ${w}x${h}`);
+  const hist = new Uint32Array(256);
+  let n = 0, maxD = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let p = 0, i = 0, N = w * h; p < N; p++, i += 4) {
+    let d = Math.abs(a[i] - b[i]);
+    const d1 = Math.abs(a[i + 1] - b[i + 1]); if (d1 > d) d = d1;
+    const d2 = Math.abs(a[i + 2] - b[i + 2]); if (d2 > d) d = d2;
+    const d3 = Math.abs(a[i + 3] - b[i + 3]); if (d3 > d) d = d3;
+    hist[d]++;
+    if (d > maxD) maxD = d;
+    if (d <= threshold) continue;
+    n++;
+    const x = p % w, y = h - 1 - Math.floor(p / w);
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const curve = PIXEL_CURVE.map((t) => { let c = 0; for (let d = t + 1; d < 256; d++) c += hist[d]; return c; });
+  return { w, h, n, share: w * h > 0 ? n / (w * h) : 0, threshold, bbox: n ? [x0, y0, x1, y1] : null, maxD, curve };
+}
+
+/** A diff image: pixels over the threshold red, pixels with a smaller nonzero delta dim yellow, the rest the candidate dimmed. RGBA, GL row order like the inputs. */
+export function diffImage(a: Uint8Array, b: Uint8Array, threshold: number): Uint8Array {
+  const out = new Uint8Array(a.length);
+  for (let i = 0; i < a.length; i += 4) {
+    const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]), Math.abs(a[i + 3] - b[i + 3]));
+    if (d > threshold) { out[i] = 255; out[i + 1] = 0; out[i + 2] = 0; }
+    else if (d > 0) { out[i] = 96 + (b[i] >> 3); out[i + 1] = 96 + (b[i + 1] >> 3); out[i + 2] = b[i + 2] >> 3; }
+    else { out[i] = b[i] >> 2; out[i + 1] = b[i + 1] >> 2; out[i + 2] = b[i + 2] >> 2; }
+    out[i + 3] = 255;
+  }
+  return out;
+}
+
+export function pngOfRgba(rgba: Uint8Array, w: number, h: number): Buffer {
+  const img = new PNG({ width: w, height: h });
+  for (let y = 0; y < h; y++) img.data.set(rgba.subarray(y * w * 4, (y + 1) * w * 4), (h - 1 - y) * w * 4);
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  return PNG.sync.write(img);
+}
+
+// ---- gallery -------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface GalleryView { scene: string; view: number; yawRad: number; diff: ThresholdDiff | null; trusted: boolean; why: string[] }
+export interface GalleryMeta { title: string; reference: string; candidate: string; threshold: number; allowedShare: number | null; summary: string; notes: string[] }
+
+const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+export const galleryStem = (scene: string, view: number): string => `pixels-${scene}-view${view}`;
+
+/** The gallery's index.html: one row per view with the three images (reference, candidate, diff) and the numbers; relative links only, no account, URL or credential. */
+export function galleryIndexHtml(views: readonly GalleryView[], meta: GalleryMeta): string {
+  const rows = views.map((v) => {
+    const stem = galleryStem(v.scene, v.view);
+    const d = v.diff;
+    const stat = d
+      ? `share over ${meta.threshold}: <b>${(d.share * 100).toFixed(3)}%</b> (${d.n} px)<br>max channel delta ${d.maxD}<br>box ${d.bbox ? d.bbox.join(', ') : '-'}<br>curve ${PIXEL_CURVE.map((t, i) => `&gt;${t}: ${d.curve[i]}`).join(' | ')}${meta.allowedShare === null ? '' : `<br>allowed ${(meta.allowedShare * 100).toFixed(3)}%: ${d.share <= meta.allowedShare ? 'within' : '<b>OVER</b>'}`}`
+      : 'no comparison';
+    const notrust = v.trusted ? '' : `<br><b>untrusted: ${esc(v.why.join('; '))}</b>`;
+    return `<section><h2>${esc(v.scene)} view ${v.view} (yaw ${(v.yawRad * 180 / Math.PI).toFixed(0)} deg)</h2><p>${stat}${notrust}</p>`
+      + `<div class="row"><figure><img loading="lazy" src="${stem}-parent.png"><figcaption>reference (${esc(meta.reference)})</figcaption></figure>`
+      + `<figure><img loading="lazy" src="${stem}-candidate.png"><figcaption>candidate (${esc(meta.candidate)})</figcaption></figure>`
+      + `<figure><img loading="lazy" src="${stem}-diff.png"><figcaption>diff: red over ${meta.threshold}, yellow smaller</figcaption></figure></div></section>`;
+  }).join('\n');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(meta.title)}</title><style>body{font:14px system-ui,sans-serif;margin:16px;background:#111;color:#ddd}.row{display:flex;gap:8px}figure{margin:0;flex:1}img{width:100%;image-rendering:pixelated}figcaption{font-size:12px;color:#999}h2{font-size:15px;margin:18px 0 4px}</style></head><body><h1>${esc(meta.title)}</h1><p>${esc(meta.summary)}</p><ul>${meta.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>\n${rows}\n</body></html>\n`;
+}
+
+export function writeGallery(dir: string, views: readonly GalleryView[], meta: GalleryMeta, images: ReadonlyMap<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>): void {
+  mkdirSync(dir, { recursive: true });
+  for (const v of views) {
+    const im = images.get(galleryStem(v.scene, v.view));
+    if (!im) continue;
+    const stem = galleryStem(v.scene, v.view);
+    writeFileSync(join(dir, `${stem}-parent.png`), pngOfRgba(im.ref, im.w, im.h));
+    writeFileSync(join(dir, `${stem}-candidate.png`), pngOfRgba(im.cand, im.w, im.h));
+    writeFileSync(join(dir, `${stem}-diff.png`), pngOfRgba(diffImage(im.ref, im.cand, meta.threshold), im.w, im.h));
+  }
+  writeFileSync(join(dir, 'index.html'), galleryIndexHtml(views, meta));
+}
+
+// ---- noise probe ---------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface NoiseStep { name: string; a: string; b: string; gapS: number; diff: ThresholdDiff }
+
+export function formatNoise(build: string, driver: Driver, variants: { clock: { n: number[]; maxD: number; thresholds: number[] }; seed: { n: number[]; maxD: number } } | null, steps: readonly NoiseStep[]): string {
+  const lines = [`noise probe, ${build} (${driver}): pixels over each threshold (of ${steps[0]?.diff.w ?? 0}x${steps[0]?.diff.h ?? 0})`, `| comparison | gap s | ${PIXEL_CURVE.map((t) => `>${t}`).join(' | ')} | max delta | box (>${DEFAULT_PIXEL_THRESHOLD}) |`, `|---|---|${PIXEL_CURVE.map(() => '---').join('|')}|---|---|`];
+  if (variants) {
+    for (const k of ['clock', 'seed'] as const) lines.push(`| same task, ${k === 'clock' ? 'clock shifted' : 'Math.random seeded differently'} | 0 | ${variants[k].n.join(' | ')} | ${variants[k].maxD} | - |`);
+  }
+  for (const s of steps) lines.push(`| ${s.name} | ${s.gapS} | ${s.diff.curve.join(' | ')} | ${s.diff.maxD} | ${s.diff.bbox ? s.diff.bbox.join(',') : '-'} |`);
+  return lines.join('\n');
+}

@@ -14,26 +14,30 @@
  *   --tolerance-ms 0.2        per column; --tolerance-cpu-ms / --tolerance-total-ms / --tolerance-gpu-ms override one
  *   --time frozen|live        frozen (default): the clock, Math.random and camera held inside each chunk. live: the page clock runs (animation steps; the page is spent afterwards)
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
- *   --max-diff-px 0           pixels: a view passes with at most this many differing pixels (default 0: identical)
- *   --budget-min 40 --label L --runs-dir runs-acgl2
+ *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
+ *   --max-share F             pixels: a trusted view with a larger share than F fails (exit 4); absent: reported only. Calibrate F from an A/A run (docs/acgl2-verify.md)
+ *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
+ *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): it is timed and captured through the existing three frame, with no acgl2 handle and no acgl2-enabled proof
+ *   --candidate-driver acgl2  (default acgl2 for both); drivers that differ make perf a MILESTONE REFERENCE table (candidate - reference with 95% intervals, never a verdict) and pixels a gallery
+ *   --mode noise              where does an A/A pixel difference come from: per build, one login, captures at fixed gaps (--gap-s 5, --settle-s 30) plus in-task clock-shifted and reseeded renders *   --budget-min 40 --label L --runs-dir runs-acgl2
  *
  * Perf needs TWO accounts (`--account` twice on the sim job: AC_ACCOUNT and AC_ACCOUNT_2); pixels use the first only, one build after the other.
  * Exit: 0 pass, 4 the candidate is worse (a column's upper bound over its tolerance, or a trusted view differs), 3 not judged (too few reps, a control failed, the budget ran out), 2 usage.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { PNG } from 'pngjs';
 import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
 import { armMean, formatPerfVerdict, formatPixelPairs, perfExitCode, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
-import { runPerf, runPixels, type Build, type BuildPage } from './lib/acgl2-verify-run.ts';
+import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
+import { DEFAULT_PIXEL_THRESHOLD, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
-  mode: 'perf' | 'pixels' | 'both'; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
-  toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; maxDiffPx: number; budgetMin: number; label: string; runsDir: string;
+  mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; maxShare: number | null; pinClock: boolean; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
+  toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; budgetMin: number; label: string; runsDir: string;
 }
 
 /** Parses this tool's argv (pure, so a test pins the defaults and the refusals). Throws a one-line message on bad input. */
@@ -41,7 +45,11 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const get = (name: string, dflt: string): string => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt; };
   const num = (name: string, dflt: number, min: number): number => { const v = Number(get(name, String(dflt))); if (!Number.isFinite(v) || v < min) throw new Error(`--${name} must be a number >= ${min}`); return v; };
   const mode = get('mode', 'both');
-  if (mode !== 'perf' && mode !== 'pixels' && mode !== 'both') throw new Error('--mode is perf, pixels or both');
+  if (mode !== 'perf' && mode !== 'pixels' && mode !== 'both' && mode !== 'noise') throw new Error('--mode is perf, pixels, both or noise');
+  const parentDriver = parseDriver(get('parent-driver', 'acgl2'), 'parent-driver'), candidateDriver = parseDriver(get('candidate-driver', 'acgl2'), 'candidate-driver');
+  const maxShareRaw = get('max-share', '');
+  const maxShare = maxShareRaw === '' ? null : Number(maxShareRaw);
+  if (maxShare !== null && !(Number.isFinite(maxShare) && maxShare >= 0 && maxShare <= 1)) throw new Error('--max-share is a fraction between 0 and 1');
   const time = get('time', 'frozen');
   if (time !== 'frozen' && time !== 'live') throw new Error('--time is frozen or live');
   const rounds = num('rounds', 2, 1);
@@ -53,8 +61,8 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
   return {
-    mode, scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', 48, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
-    toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), maxDiffPx: num('max-diff-px', 0, 0), budgetMin: num('budget-min', 40, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
+    mode, parentDriver, candidateDriver, pixelThreshold: num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), maxShare, pinClock: argv.includes('--pin-clock'), gapS: num('gap-s', 5, 0), settleS: num('settle-s', 30, 0), scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', 48, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
+    toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), budgetMin: num('budget-min', 40, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
   };
 }
 
@@ -63,13 +71,6 @@ interface Account { name: string; password: string | undefined }
 function accountsOf(env: NodeJS.ProcessEnv): Record<Host, Account | null> {
   const pick = (nameKey: string, secretKey: string): Account | null => (env[nameKey] ? { name: env[nameKey], password: env[secretKey] } : null);
   return { A: pick('AC_ACCOUNT', 'AC_PASSWORD'), B: pick('AC_ACCOUNT_2', 'AC_PASSWORD_2') };
-}
-
-function pngOf(rgba: Buffer, w: number, h: number, flipRows: boolean): Buffer {
-  const img = new PNG({ width: w, height: h });
-  for (let y = 0; y < h; y++) rgba.copy(img.data, (flipRows ? h - 1 - y : y) * w * 4, y * w * 4, (y + 1) * w * 4);
-  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
-  return PNG.sync.write(img);
 }
 
 async function main(): Promise<number> {
@@ -96,6 +97,7 @@ async function main(): Promise<number> {
   const budgetMs = args.budgetMin * 60_000;
 
   /** One logged-in page of `build`, in `scenario`, as the pixel twin and the A/B prepare theirs: goto, settle, find the game loop, build acgl2. The URL carries the login: never logged. */
+  const drivers: Drivers = { parent: args.parentDriver, candidate: args.candidateDriver };
   const openBuild = async (scenario: PerfScenario, build: Build, host: Host): Promise<BuildPage> => {
     const acct = accounts[host]!;
     const env: NodeJS.ProcessEnv = { ...process.env, AC_BASE: bases[build], AC_ACCOUNT: acct.name };
@@ -117,41 +119,69 @@ async function main(): Promise<number> {
       const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
       if (!fin.found) throw new Error(`${build}: game loop not found`);
       const built = await prebuildAcgl2(pp, log);
-      if (built !== 'built') throw new Error(`${build}: acgl2 not built (the build predates acgl2, or it did not finish)`);
+      // An acgl2 build must have built acgl2; the pre-acgl2 reference (a three driver) has none to build, and 'skipped' is the proof it is the three client.
+      if (drivers[build] === 'acgl2' && built !== 'built') throw new Error(`${build}: acgl2 not built (the build predates acgl2, or it did not finish)`);
+      if (drivers[build] === 'three' && built !== 'skipped') throw new Error(`${build}: driven as the three reference but it has acgl2 (build result '${built}')`);
     } catch (e) { await bp.close(); throw e; }
     log(`[verify] ${build} ready on page ${host} (${build === 'parent' ? parentSha : candidateSha})`);
     return bp;
   };
 
+  const byNameOf = (scene: string): PerfScenario => { const f = pixelScenarios.find((x) => x.name === scene); if (!f) throw new Error(`scene ${scene} was not loaded`); return f; };
   return deps.runLive(async () => {
     let exit = 0;
     const note = (code: number): void => { if (code === 4 || (code === 3 && exit !== 4)) exit = code; };
     try {
+      const cross = drivers.parent !== drivers.candidate;
+      const refName = drivers.parent === 'three' ? 'three.js reference' : 'parent';
       if (args.mode === 'perf' || args.mode === 'both') {
-        const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs }, log);
-        const code = perfExitCode(res.verdict);
-        writeFileSync(join(dir, 'verify-perf.json'), JSON.stringify({ scenario: args.scenario, parent: parentSha, candidate: candidateSha, time: args.time, chunk: args.chunk, warm: args.warm, rounds: res.rounds, at: new Date().toISOString(), verdict: res.verdict, stopped: res.stopped, chunks: res.records }) + '\n');
-        console.log(`${args.scenario} (${args.label}, ${args.time} time): parent ${parentSha} vs candidate ${candidateSha}, acgl2-threeoff both, ${res.records.length / 2} paired reps x ${args.chunk} frames\n`);
-        console.log(`parent CPU ${armMean(res.records, 'parent', 'cpu').toFixed(2)} ms, CPU+sync ${armMean(res.records, 'parent', 'total').toFixed(2)} ms; candidate CPU ${armMean(res.records, 'candidate', 'cpu').toFixed(2)} ms, CPU+sync ${armMean(res.records, 'candidate', 'total').toFixed(2)} ms\n`);
-        console.log(formatPerfVerdict(res.verdict, `${args.scenario} ${args.time}`));
+        const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs, drivers }, log);
+        const report = referenceReport(res.records);
+        const code = cross ? (report.judged && !res.stopped ? 0 : 3) : perfExitCode(res.verdict);
+        writeFileSync(join(dir, 'verify-perf.json'), JSON.stringify({ scenario: args.scenario, parent: parentSha, candidate: candidateSha, drivers, time: args.time, chunk: args.chunk, warm: args.warm, rounds: res.rounds, at: new Date().toISOString(), verdict: cross ? undefined : res.verdict, reference: cross ? report : undefined, stopped: res.stopped, chunks: res.records }) + '\n');
+        console.log(`${args.scenario} (${args.label}, ${args.time} time): ${refName} ${parentSha} (${drivers.parent} frame) vs candidate ${candidateSha} (${drivers.candidate} frame), ${res.records.length / 2} paired reps x ${args.chunk} frames\n`);
+        console.log(`reference CPU ${armMean(res.records, 'parent', 'cpu').toFixed(2)} ms, CPU+sync ${armMean(res.records, 'parent', 'total').toFixed(2)} ms; candidate CPU ${armMean(res.records, 'candidate', 'cpu').toFixed(2)} ms, CPU+sync ${armMean(res.records, 'candidate', 'total').toFixed(2)} ms\n`);
+        console.log(cross ? formatReferenceReport(report, `${args.scenario} ${args.time}`) : formatPerfVerdict(res.verdict, `${args.scenario} ${args.time}`));
+        if (cross && res.stopped) console.log(`stopped: ${res.stopped}`);
         note(code);
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
-        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: args.maxDiffPx }, log);
-        const summaries = res.pairs.map((p) => ({ scene: p.scene, view: p.view, yawRad: p.yawRad, w: p.w, h: p.h, trusted: p.trusted, diffPx: p.diff.n, maxD: p.diff.maxD, bbox: p.diff.bbox, why: p.why }));
-        for (const p of res.pairs) if (p.diff.n > args.maxDiffPx) {
-          const a = res.shots.parent.find((s) => s.scene === p.scene && s.view === p.view)!.capture, b = res.shots.candidate.find((s) => s.scene === p.scene && s.view === p.view)?.capture;
-          if (!b || a.w !== b.w || a.h !== b.h) continue;
-          const ab = Buffer.from(a.b64, 'base64'), bb = Buffer.from(b.b64, 'base64'), db = Buffer.alloc(ab.length);
-          for (let i = 0; i < ab.length; i += 4) { const d = ab[i] !== bb[i] || ab[i + 1] !== bb[i + 1] || ab[i + 2] !== bb[i + 2] || ab[i + 3] !== bb[i + 3]; db[i] = d ? 255 : ab[i] >> 2; db[i + 1] = d ? 0 : ab[i + 1] >> 2; db[i + 2] = d ? 0 : ab[i + 2] >> 2; db[i + 3] = 255; }
-          const stem = `pixels-${p.scene}-view${p.view}`;
-          writeFileSync(join(dir, `${stem}-parent.png`), pngOf(ab, a.w, a.h, true)); writeFileSync(join(dir, `${stem}-candidate.png`), pngOf(bb, a.w, a.h, true)); writeFileSync(join(dir, `${stem}-diff.png`), pngOf(db, a.w, a.h, true));
+        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { drivers, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
+        // The per-pixel channel-delta threshold replaces byte equality: share of pixels over it, their box, a gallery of every view.
+        const thr = args.pixelThreshold;
+        const views: GalleryView[] = [], images = new Map<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>();
+        for (const p of res.pairs) {
+          const a = res.shots.parent.find((x) => x.scene === p.scene && x.view === p.view)!.capture, b = res.shots.candidate.find((x) => x.scene === p.scene && x.view === p.view)?.capture;
+          let diff: ThresholdDiff | null = null;
+          if (b && a.w === b.w && a.h === b.h) {
+            const ab = Buffer.from(a.b64, 'base64'), bb = Buffer.from(b.b64, 'base64');
+            diff = diffThreshold(ab, bb, a.w, a.h, thr);
+            images.set(galleryStem(p.scene, p.view), { ref: ab, cand: bb, w: a.w, h: a.h });
+          }
+          views.push({ scene: p.scene, view: p.view, yawRad: p.yawRad, diff, trusted: p.trusted && diff !== null, why: diff ? p.why : [...p.why, 'frame sizes differ or the candidate has no capture'] });
         }
-        writeFileSync(join(dir, 'verify-pixels.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, views: args.views, sweepDeg: args.sweepDeg, maxDiffPx: args.maxDiffPx, at: new Date().toISOString(), control: res.control, verdict: res.verdict, pairs: summaries }) + '\n');
-        console.log(`\npixels (${args.label}): parent ${parentSha} vs candidate ${candidateSha}, acgl2-threeoff both, clock and Math.random pinned in the frame\n\n${formatPixelPairs(res.pairs)}\n\n${res.verdict.summary}; verdict: ${res.verdict.pass ? 'PASS (identical frames)' : res.verdict.exitCode === 4 ? 'FAIL (a view differs)' : 'NOT JUDGED'}`);
-        note(res.verdict.exitCode);
-      } else if (args.mode !== 'perf') { log('[verify] pixels skipped: the wall-clock budget was spent by the perf half'); note(3); }
+        const controlObserved = res.control === null ? null : res.control.n > 0;
+        const over = views.filter((v) => v.trusted && v.diff && args.maxShare !== null && v.diff.share > args.maxShare);
+        const untrusted = views.filter((v) => !v.trusted).length;
+        const code = untrusted > 0 || views.length === 0 || controlObserved === false ? 3 : over.length > 0 ? 4 : 0;
+        const shares = views.filter((v) => v.diff).map((v) => v.diff!.share);
+        const summary = `${views.length} views, threshold ${thr}/255 per channel: share over it min ${(Math.min(...shares) * 100).toFixed(3)}% max ${(Math.max(...shares) * 100).toFixed(3)}%; ${untrusted} untrusted; positive control ${controlObserved === null ? 'not run' : controlObserved ? 'observed' : 'NOT observed (the comparison is blind)'}${args.maxShare === null ? '; no allowed share given: reported only' : `; ${over.length} over the allowed ${(args.maxShare * 100).toFixed(3)}%`}`;
+        writeGallery(dir, views, { title: `${args.label}: ${refName} vs candidate`, reference: `${parentSha} ${drivers.parent}`, candidate: `${candidateSha} ${drivers.candidate}`, threshold: thr, allowedShare: args.maxShare, summary, notes: [cross ? 'Different renderers: pixel differences are expected; read the images.' : 'Same renderer on both sides (an A/A pair when the trees are the same).', `time of day, weather and day group pinned; clock ${args.pinClock ? 'and Date pinned to constants' : 'frozen at the page reading'}`] }, images);
+        writeFileSync(join(dir, 'verify-pixels.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, views: args.views, sweepDeg: args.sweepDeg, threshold: thr, maxShare: args.maxShare, pinClock: args.pinClock, at: new Date().toISOString(), control: res.control, code, summary, pairs: views.map((v) => ({ scene: v.scene, view: v.view, yawRad: v.yawRad, trusted: v.trusted, why: v.why, diff: v.diff })) }) + '\n');
+        console.log(`\npixels (${args.label}): ${refName} ${parentSha} (${drivers.parent}) vs candidate ${candidateSha} (${drivers.candidate})\n\n| scene | view | share over ${thr} | px | max delta | box | trusted |\n|---|---|---|---|---|---|---|\n${views.map((v) => `| ${v.scene} | ${v.view} | ${v.diff ? (v.diff.share * 100).toFixed(3) + '%' : '-'} | ${v.diff?.n ?? '-'} | ${v.diff?.maxD ?? '-'} | ${v.diff?.bbox ? v.diff.bbox.join(',') : '-'} | ${v.trusted ? 'yes' : 'NO (' + v.why.join('; ') + ')'} |`).join('\n')}\n\n${summary}\ngallery: ${join(dir, 'index.html')}`);
+        note(code);
+      } else if (args.mode === 'both') { log('[verify] pixels skipped: the wall-clock budget was spent by the perf half'); note(3); }
+      if (args.mode === 'noise') {
+        const res = await runNoise((build, scene) => openBuild(byNameOf(scene), build, 'A'), { drivers, scene: args.scenarios[0], warm: args.warm, holdMs: args.holdMs, gapS: args.gapS, settleS: args.settleS }, log);
+        const report: unknown[] = [];
+        for (const r of res) {
+          console.log('\n' + formatNoise(r.build, r.driver, r.variants, r.steps));
+          for (const d of r.diffs) writeFileSync(join(dir, `${d.stem}-diff.png`), pngOfRgba(diffImage(d.ref, d.cand, args.pixelThreshold), d.w, d.h));
+          report.push({ build: r.build, driver: r.driver, variants: r.variants, steps: r.steps });
+        }
+        writeFileSync(join(dir, 'verify-noise.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, scene: args.scenarios[0], gapS: args.gapS, settleS: args.settleS, threshold: args.pixelThreshold, at: new Date().toISOString(), results: report }) + '\n');
+      }
     } finally { await deps.closeOwnPages(); }
     return exit;
   });

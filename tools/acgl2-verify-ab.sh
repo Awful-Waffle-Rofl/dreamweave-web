@@ -4,6 +4,7 @@
 #   bash tools/acgl2-verify-ab.sh --parent <rev> [--parent-dir <dir>] -- <tool args: --mode both --scenario eastham-square --label verify-eastham ...>
 #
 # The parent tree, first match wins:
+#   --candidate-is-parent  serve the parent tree on the second port too (an A/A of the parent: both sides identical, for calibrating the pixel and perf noise)
 #   --parent-dir <dir>   an existing tree of the parent with its package.json (its node_modules is used when present, else `npm ci` runs there)
 #   ab-parent.tgz        in this tree's root, staged by tools/acgl2-verify-stage.sh <rev> (with ab-parent.sha): the way a sim job on another PC gets it, because a synced tree has no .git
 #   --parent <rev>       `git archive` of the rev from this tree's .git (a sim job on the main PC runs in place, so .git is there)
@@ -16,10 +17,12 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 PARENT_REV=""
 PARENT_DIR=""
+CAND_IS_PARENT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --parent) PARENT_REV="${2:-}"; shift 2 ;;
     --parent-dir) PARENT_DIR="${2:-}"; shift 2 ;;
+    --candidate-is-parent) CAND_IS_PARENT=1; shift ;;
     --) shift; break ;;
     *) echo "unknown wrapper argument: $1 (wrapper options come first, then -- and the tool's)"; exit 2 ;;
   esac
@@ -54,9 +57,9 @@ else
     echo "no .git here and no staged ab-parent.tgz: stage the parent with tools/acgl2-verify-stage.sh <rev> before the job"; exit 2
   fi
 fi
-CAND_SHA="worktree"
-[ -e .git ] && CAND_SHA=$(git rev-parse HEAD 2>/dev/null || echo worktree)
-for T in "$PTREE" "."; do
+CAND_SHA="${ACGL2_VERIFY_CANDIDATE_SHA:-worktree}"
+if [ "$CAND_IS_PARENT" = 1 ]; then CTREE="$PTREE"; CAND_SHA="$PARENT_SHA"; else CTREE="."; [ -z "${ACGL2_VERIFY_CANDIDATE_SHA:-}" ] && [ -e .git ] && CAND_SHA=$(git rev-parse HEAD 2>/dev/null || echo worktree); fi
+for T in "$PTREE" "$CTREE"; do
   if [ ! -x "$T/node_modules/.bin/vite" ]; then
     if ! (cd "$T" && npm ci --no-audit --no-fund >"$WORK/npmci-$(basename "$T").log" 2>&1); then tail -n 20 "$WORK"/npmci-*.log; exit 6; fi
   fi
@@ -66,7 +69,7 @@ P1=$(free_port 3231)
 P2=$(free_port $((P1 + 1)))
 (cd "$PTREE" && ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION=dreamweave NODE_OPTIONS=--max-old-space-size=2048 exec node node_modules/.bin/vite --port "$P1" --strictPort) >"$WORK/vite-parent.log" 2>&1 &
 VP1=$!
-ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION=dreamweave NODE_OPTIONS=--max-old-space-size=2048 node node_modules/.bin/vite --port "$P2" --strictPort >"$WORK/vite-candidate.log" 2>&1 &
+(cd "$CTREE" && ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION=dreamweave NODE_OPTIONS=--max-old-space-size=2048 exec node node_modules/.bin/vite --port "$P2" --strictPort) >"$WORK/vite-candidate.log" 2>&1 &
 VP2=$!
 for pair in "$P1:$VP1:parent" "$P2:$VP2:candidate"; do
   port=${pair%%:*}; rest=${pair#*:}; pid=${rest%%:*}; name=${rest#*:}

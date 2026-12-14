@@ -309,7 +309,7 @@ describe('page tasks and the wrapper', () => {
   });
   it('parseVerifyArgs: the defaults, and the refusals', () => {
     const a = parseVerifyArgs([]);
-    expect(a).toMatchObject({ mode: 'both', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 48, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, maxDiffPx: 0, toleranceMs: { cpu: 0.2, total: 0.2, gpu: 0.2 } });
+    expect(a).toMatchObject({ mode: 'both', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 48, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, toleranceMs: { cpu: 0.2, total: 0.2, gpu: 0.2 } });
     expect(parseVerifyArgs(['--tolerance-ms', '0.5', '--tolerance-gpu-ms', '0.1']).toleranceMs).toEqual({ cpu: 0.5, total: 0.5, gpu: 0.1 });
     for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
   });
