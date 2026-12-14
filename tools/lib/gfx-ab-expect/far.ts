@@ -31,14 +31,13 @@ export const FAR_HILL_SUNSET: SceneDef = { name: 'far-hill-sunset', teleport: FA
 /** Night on the hill (report only). */
 export const FAR_HILL_NIGHT: SceneDef = { name: 'far-hill-night', teleport: FAR_HILL_TELELOC, timeOfDay: 0.02, look: FAR_HILL_LOOK };
 
-/** fx:horizon against fx:none: the ring alone draws past the grid edge (a ring that never builds, or never reaches the frame, leaves these identical). Floor: see the measurement note on the row. */
-export const HORIZON_VS_NONE_MIN_PCT = 0.6;
+/** fx:horizon against fx:none: the ring alone draws past the grid edge (a ring that never builds, or never reaches the frame, leaves these identical). Measured live under acgl2 (job 20261214095914-f146a9, far-hill, High, midrange1): 1.62% of pixels over 2/255, max diff 105; the dungeon row is identical. The floor sits near a third of it. */
+export const HORIZON_VS_NONE_MIN_PCT = 0.5;
 /**
- * low against medium: Medium moves the far frame. Measured 2026-12-02 on the RTX 4080 SUPER, far-hill, pct over 2/255: 8.85 at draw
- * distance 8; 6.39 and 12.41 at 15 (two runs). The floor sits near a third of the lowest run. This does NOT isolate the ring (Medium
- * also adds ao, bloom, lights and waterdetail).
+ * low against medium: Medium moves the far frame. Under acgl2 the ring is what separates them on this view (1.62% over 2/255 in the same live run as the ring row: the other Medium effects, ao, bloom, lights
+ * and waterdetail, are dropped Enhanced effects), so the floor equals the ring's. The three-era measurement was 8.85 at draw distance 8.
  */
-export const MEDIUM_VS_LOW_MIN_PCT = 2;
+export const MEDIUM_VS_LOW_MIN_PCT = 0.5;
 
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',
