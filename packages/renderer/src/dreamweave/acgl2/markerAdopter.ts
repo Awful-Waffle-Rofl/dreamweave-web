@@ -68,9 +68,9 @@ interface MeshRec { id: number; version: number; indexVersion: number; ok: boole
 interface TexRec { id: number; version: number }
 
 export class MarkerAdopter {
-  private target: MarkerWriter | null = null;
+  private target: MarkerTarget | null = null;
   /** The last target handed a frame: a dispose while released still frees its copy. */
-  private last: MarkerWriter | null = null;
+  private last: MarkerTarget | null = null;
   private readonly meshes = new Map<THREE.BufferGeometry, [MeshRec | undefined, MeshRec | undefined, MeshRec | undefined]>();
   private readonly textures = new Map<THREE.Texture, TexRec>();
   /** Geometries and textures this adopter already listens to for `dispose` (one listener each, however often a record is re-made after a dispose). */
@@ -89,7 +89,7 @@ export class MarkerAdopter {
   /**
    * Once per frame acgl2 draws, after the overlays moved their meshes (the frame loop) and before acgl2's `drawAlpha`. `target` null is `release()`. Returns how many items were queued.
    */
-  frame(target: MarkerWriter | null): number {
+  frame(target: MarkerTarget | null): number {
     if (target === null) { this.release(); return 0; }
     const rec = this.record;
     if (this.target !== target) {
@@ -111,7 +111,7 @@ export class MarkerAdopter {
   }
 
   /** The copy loop: removals, changed mesh and texture defs, then the item list, from the record into acgl2. The record's item list is cleared after (a frame nobody adopts cannot grow it). */
-  private copy(t: MarkerWriter): number {
+  private copy(t: MarkerTarget): number {
     const rec = this.record;
     this.flushRemovals(t);
     const meshes = rec.meshDefs;
@@ -142,7 +142,7 @@ export class MarkerAdopter {
     return n;
   }
 
-  private flushRemovals(t: MarkerWriter | null): void {
+  private flushRemovals(t: MarkerTarget | null): void {
     const rec = this.record;
     if (t === null) return;
     for (let id = rec.drainRemovedMesh(); id >= 0; id = rec.drainRemovedMesh()) t.removeMesh(id);
