@@ -18,6 +18,7 @@ import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { captureTask } from './acgl2-live-probe.ts';
 import { milestones, type HopRow as Row } from './lib/acgl2-hop-milestones.ts';
+import { WORLD_READY_CAP_MS } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 
 /** Installs window.__hop: one row per animation frame while the sampler runs. */
 const SAMPLER_JS = `(() => {
@@ -79,10 +80,13 @@ export async function main(argv: string[]): Promise<number> {
       if (m.armedAt === null) failures.push('the world-ready gate never armed');
       if (!after || !after.enabled) failures.push('acgl2 is not enabled after the hop');
       if (after && after.enabled && !(after.stats.draws > 0)) failures.push('acgl2 reports no draws after the arrival');
-      if (m.heldAfterArmMs !== null && m.heldAfterArmMs > 6000 + 4500 + 2000) failures.push(`the tunnel was held ${m.heldAfterArmMs} ms after the gate armed (cap 6000 ms + the arrival ring's deadline)`);
-      const out = { from, to, hopStartMs: hopStart, milestones: m, before, after, samples: rows.length, failures, rows: rows.filter((_, i) => i % 5 === 0 || rows[i]!.armed !== rows[Math.max(0, i - 1)]!.armed || rows[i]!.cover !== rows[Math.max(0, i - 1)]!.cover).slice(0, 400) };
+      // The gate must have been released by acgl2 reporting ready, not by its cap: a gate stuck to the cap on every hop (a debt that never reaches 0) fails here.
+      if (m.armedAt !== null && m.readyAt === null) failures.push('acgl2 never reported ready after the gate armed (the gate released by its cap, or never)');
+      if (m.armedAt !== null && m.readyAt !== null && m.readyAt >= m.armedAt + WORLD_READY_CAP_MS) failures.push(`acgl2 reported ready ${m.readyAt - m.armedAt} ms after the gate armed (cap ${WORLD_READY_CAP_MS} ms)`);
+      const releasedBy = m.armedAt === null ? 'never armed' : m.readyAt !== null && m.readyAt < m.armedAt + WORLD_READY_CAP_MS ? 'ready' : 'cap';
+      const out = { from, to, hopStartMs: hopStart, milestones: m, releasedBy, before, after, samples: rows.length, failures, rows: rows.filter((_, i) => i % 5 === 0 || rows[i]!.armed !== rows[Math.max(0, i - 1)]!.armed || rows[i]!.cover !== rows[Math.max(0, i - 1)]!.cover).slice(0, 400) };
       writeFileSync(join(dir, 'acgl2-hop.json'), JSON.stringify(out, null, 2) + '\n');
-      log(`[acgl2-hop] milestones ${JSON.stringify(m)} after ${JSON.stringify(after)}`);
+      log(`[acgl2-hop] gate released by ${releasedBy}; milestones ${JSON.stringify(m)} after ${JSON.stringify(after)}`);
       log(failures.length === 0 ? '[acgl2-hop] PASS' : `[acgl2-hop] FAIL: ${failures.join('; ')}`);
       return failures.length === 0 ? 0 : 1;
     } finally {

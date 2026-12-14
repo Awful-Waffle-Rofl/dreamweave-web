@@ -12,6 +12,8 @@ import { MeshArena, type MeshGeometryInput } from '../packages/acgl2/src/gl/Mesh
 import { TextureArrays } from '../packages/acgl2/src/gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from '../packages/acgl2/src/gl/DataTextures.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
+import { WorldLoader } from '../packages/acgl2/src/world/WorldLoader.js';
+import { CellLayerTexture } from '../packages/acgl2/src/world/Terrain.js';
 import { isWorldReady, type WorldReadiness } from '../packages/acgl2/src/world/Readiness.js';
 import { WORLD_READY_CAP_MS, createWorldReadyGate, type WorldReadySource } from '../packages/renderer/src/dreamweave/acgl2/worldReady.js';
 import { milestones } from '../tools/lib/acgl2-hop-milestones.ts';
@@ -27,6 +29,18 @@ function quad(): MeshGeometryInput {
 }
 
 describe('upload-debt counters (the real classes, the fake GL)', () => {
+  it('CellLayerTexture.pendingRows: the missing GL texture is debt, a written row is debt, flush() clears it', () => {
+    const fake = createFakeGl({ limits: FAKE_MINIMUMS });
+    const cells = new CellLayerTexture(fake.gl, new GlStateCache(fake.gl));
+    expect(cells.pendingRows).toBe(1);
+    cells.flush();
+    expect(cells.pendingRows).toBe(0);
+    cells.clearRow(0);
+    expect(cells.pendingRows).toBe(1);
+    cells.flush();
+    expect(cells.pendingRows).toBe(0);
+  });
+
   it('MeshArena.pendingUploads: a staged mesh and the missing GL buffers are debt; upload() clears it; a second mesh is debt again', () => {
     const fake = createFakeGl();
     const cache = new GlStateCache(fake.gl);
@@ -72,9 +86,9 @@ describe('upload-debt counters (the real classes, the fake GL)', () => {
 });
 
 /** A stub with only what `Acgl2.readiness` / `settleUploads` read. `order` records the flush order. */
-function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number; partRows?: number; surfaceRows?: number; waiting?: number; ok?: boolean; detail?: boolean }) {
+function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number; partRows?: number; surfaceRows?: number; waiting?: number; ok?: boolean; detail?: boolean; terrain?: { terr: number; alpha: number; cells: number } }) {
   const order: string[] = [];
-  const debt = { arena: o.arena ?? 0, layers: o.layers ?? 0, partRows: o.partRows ?? 0, surfaceRows: o.surfaceRows ?? 0 };
+  const debt = { arena: o.arena ?? 0, layers: o.layers ?? 0, partRows: o.partRows ?? 0, surfaceRows: o.surfaceRows ?? 0, terr: o.terrain?.terr ?? 0, alpha: o.terrain?.alpha ?? 0, cells: o.terrain?.cells ?? 0 };
   const stub = {
     healthState: { ok: o.ok ?? true },
     cache: {},
@@ -84,6 +98,11 @@ function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number
     parts: { tex: { get pendingRows() { return debt.partRows; } }, flush: () => { order.push('parts'); debt.partRows = 0; } },
     surfaces: { tex: { get pendingRows() { return debt.surfaceRows; } }, flush: () => { order.push('surfaces'); debt.surfaceRows = 0; } },
     detail: o.detail ? { flush: () => { order.push('detail'); } } : null,
+    world: o.terrain ? { cellTex: { get pendingRows() { return debt.cells; }, flush: () => { order.push('cells'); debt.cells = 0; } } } : null,
+    terrainArrays: o.terrain ? {
+      terr: { get pendingLayers() { return debt.terr; }, flush: () => { order.push('terr'); debt.terr = 0; } },
+      alpha: { get pendingLayers() { return debt.alpha; }, flush: () => { order.push('alpha'); debt.alpha = 0; } },
+    } : null,
     loader: { waitingBlocks: o.waiting ?? 0 },
     readiness(): WorldReadiness { return Acgl2.prototype.readiness.call(this as never); },
   };
@@ -106,6 +125,24 @@ describe('Acgl2.readiness / settleUploads on a stub world', () => {
     const { stub, order } = stubWorld({ arena: 1, ok: false });
     expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(0);
     expect(order).toEqual([]);
+  });
+
+  it('the landscape textures count as debt and are settled after the detail textures, as the draw prelude orders them (terrain array, alpha array, cell rows)', () => {
+    const { stub, order } = stubWorld({ arena: 1, terrain: { terr: 2, alpha: 3, cells: 4 } });
+    expect(Acgl2.prototype.readiness.call(stub as never)).toEqual({ programsReady: true, uploadDebt: 1 + 2 + 3 + 4, waitingBlocks: 0 });
+    expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(0);
+    expect(order).toEqual(['arena', 'textures', 'parts', 'surfaces', 'terr', 'alpha', 'cells']);
+  });
+
+  it('a world without its terrain arrays settles and counts nothing for the landscape', () => {
+    const { stub, order } = stubWorld({ arena: 1 });
+    expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(0);
+    expect(order).toEqual(['arena', 'textures', 'parts', 'surfaces']);
+  });
+
+  it('WorldLoader.waitingBlocks is the stub 0 today (TODO #587: it becomes pendingBlocks + incompleteBlocks; this pin must flip with that PR)', () => {
+    const loader = Object.create(WorldLoader.prototype) as WorldLoader;
+    expect(loader.waitingBlocks).toBe(0);
   });
 
   it('a world with no loader, arena or textures reads as debt-free and unwaiting (before attachDats)', () => {
@@ -146,6 +183,7 @@ describe('the tunnel gate (worldReady.ts)', () => {
     const { state, src } = fakeSource({ programsReady: true, uploadDebt: 0, waitingBlocks: 2 });
     const g = createWorldReadyGate(() => src);
     g.arm(1000);
+    g.tick(1050);
     expect(g.hold(1100)).toBe(true);
     expect(g.hold(2000)).toBe(true);
     state.r!.waitingBlocks = 0;
@@ -203,6 +241,40 @@ describe('the tunnel gate (worldReady.ts)', () => {
     g2.arm(0);
     g2.tick(1000);
     expect(again.state.settles).toBe(0); // past the cap
+  });
+
+  it('a reading of ready taken before the first tick since the arrival does not release the gate (nothing had been fed yet); one tick does', () => {
+    const { src } = fakeSource({ programsReady: true, uploadDebt: 0, waitingBlocks: 0 });
+    const g = createWorldReadyGate(() => src);
+    g.arm(0);
+    expect(g.hold(1)).toBe(true);
+    expect(g.hold(2)).toBe(true);
+    g.tick(3);
+    expect(g.hold(4)).toBe(false);
+    g.arm(10); // a new arrival needs its own tick
+    expect(g.hold(11)).toBe(true);
+  });
+
+  it('a tick with no live acgl2 does not count as the looking-at: only the cap or a null source releases', () => {
+    let src: WorldReadySource | null = null;
+    const g = createWorldReadyGate(() => src, 100);
+    g.arm(0);
+    g.tick(1);
+    src = fakeSource({ programsReady: true, uploadDebt: 0, waitingBlocks: 0 }).src;
+    expect(g.hold(2)).toBe(true);
+  });
+
+  it('tick releases the gate at the cap, so it cannot stay armed after a tunnel that never asked again', () => {
+    const { state, src } = fakeSource({ programsReady: true, uploadDebt: 4, waitingBlocks: 0 });
+    const g = createWorldReadyGate(() => src, 1000);
+    g.arm(0);
+    g.tick(999);
+    expect(g.armed).toBe(true);
+    g.tick(1000);
+    expect(g.armed).toBe(false);
+    expect(state.settles).toBe(1); // the one settle before the cap; none after
+    g.tick(1100);
+    expect(state.settles).toBe(1);
   });
 
   it('a gate over a source that appears later (acgl2 is built lazily) reads the source per call', () => {

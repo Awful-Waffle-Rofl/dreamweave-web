@@ -24099,7 +24099,7 @@ async function main() {
     // async compile + a 1x1 geometry-upload draw.
     framePhases.mark(PHASE.lod);
     // C0w: under the cover nothing draws, so acgl2's pending uploads are issued here (worldReady.ts); not while the tunnel is up but not yet on screen.
-    if (!gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
+    if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     framePhases.mark(PHASE.warmup);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while
@@ -24247,7 +24247,7 @@ async function main() {
     get gameFov() { return sceneManager.gameFov; },
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
     worldFramePresented: () => sceneManager.worldFramePresented,
-    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's world (programs linked, uploads issued, no block owed a file), capped (WORLD_READY_CAP_MS).
+    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's uploads of what it was fed (programs are linked at build; waitingBlocks is 0 until #587), capped (WORLD_READY_CAP_MS).
     portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || acgl2WorldReady.hold(performance.now()),
     setDegradePrefs,
     setDetailTexturing,

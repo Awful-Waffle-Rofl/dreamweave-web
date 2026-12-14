@@ -383,3 +383,124 @@ describe('callers that toggle the flag', () => {
     expect(tr.poolMeshes().every(m => m.frustumCulled)).toBe(true); // restored to what it found
   });
 });
+
+// ------------------------------------------------------------------------------------------------ the flag
+
+describe('terrainCull flag', () => {
+  const DW = { edition: 'dreamweave' as const, features: { automation: false } };
+  afterEach(() => resetEdition());
+
+  it('is ON by default in the DreamWeave edition, with no URL and no config; off in the upstream edition', () => {
+    expect(TERRAIN_CULL_DREAMWEAVE_DEFAULT).toBe(true);
+    setEdition({ ...DW });
+    expect(terrainCullOn('', false)).toBe(true);
+    expect(terrainCullOn('', true)).toBe(true);
+    expect(terrainCullOn('?x=1', true)).toBe(true);
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
+    expect(terrainCullOn('', true)).toBe(false);
+  });
+
+  it('config.json terrainCull: false is the kill switch; only exactly false, only in the DreamWeave edition (true is the default, so it is not carried)', () => {
+    expect(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: false }, '', false).terrainCull).toBe(false);
+    for (const bad of [true, 0, 'false', null, 'off', undefined]) {
+      expect(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: bad }, '', false), JSON.stringify(bad)).not.toHaveProperty('terrainCull');
+    }
+    expect(resolveRuntimeConfig({ edition: 'webac', terrainCull: false }, '', false)).not.toHaveProperty('terrainCull');
+    expect(resolveRuntimeConfig({ terrainCull: false }, '', false)).not.toHaveProperty('terrainCull');
+
+    // the chain main.ts runs: config.json -> resolveRuntimeConfig -> setEdition -> terrainCullOn
+    setEdition(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: false }, '', false));
+    expect(terrainCullConfigOff()).toBe(true);
+    expect(terrainCullOn('', false)).toBe(false);
+    expect(terrainCullOn('?terraincull=1', true)).toBe(false); // a deployment kill switch beats the URL, as the doorway cull's does
+  });
+
+  it('the kill switch is not read before setEdition, and resetEdition clears it', () => {
+    expect(terrainCullConfigOff()).toBe(false);
+    setEdition({ ...DW, terrainCull: false });
+    expect(terrainCullConfigOff()).toBe(true);
+    resetEdition();
+    expect(terrainCullConfigOff()).toBe(false);
+    setEdition({ ...DW });
+    expect(terrainCullOn('', false)).toBe(true);
+  });
+
+  it('the upstream edition never takes the config key, even if a caller hands it over', () => {
+    setEdition({ edition: 'webac', features: { automation: true }, terrainCull: false });
+    expect(terrainCullConfigOff()).toBe(false);
+    expect(terrainCullOn('?terraincull=1', true)).toBe(true); // not killed: the key was ignored
+  });
+
+  it('?terraincull=0 (and false/off/no) turns it off on every build', () => {
+    setEdition({ ...DW });
+    for (const v of ['0', 'false', 'off', 'no', 'OFF']) {
+      expect(terrainCullOn(`?terraincull=${v}`, false), v).toBe(false);
+      expect(terrainCullOn(`?terraincull=${v}`, true), v).toBe(false);
+    }
+  });
+
+  it('?terraincull=1 turns it on where URL overrides are honoured; the DreamWeave default is on anyway, the upstream edition needs the override', () => {
+    setEdition({ ...DW });
+    for (const v of ['1', 'true', 'on', 'yes']) {
+      expect(terrainCullOn(`?terraincull=${v}`, true), v).toBe(true);
+      expect(terrainCullOn(`?terraincull=${v}`, false), v).toBe(true); // the default
+    }
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
+    for (const v of ['1', 'true', 'on', 'yes']) {
+      expect(terrainCullOn(`?terraincull=${v}`, true), v).toBe(true);
+      expect(terrainCullOn(`?terraincull=${v}`, false), v).toBe(false); // a public page ignores it
+    }
+  });
+
+  it('the old camelCase ?terrainCull= is not a switch (URL names are lowercase, like ?doorwaycull)', () => {
+    setEdition({ ...DW });
+    expect(terrainCullOn('?terrainCull=0', true)).toBe(true); // ignored: the default stays
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
+    expect(terrainCullOn('?terrainCull=1', true)).toBe(false);
+  });
+
+  it('the release builder writes it only for a DreamWeave env file that says false', () => {
+    const base = readJson('deploy/web/env/dreamweave.json');
+    expect(buildConfig({ ...base, terrainCull: false }).terrainCull).toBe(false);
+    for (const v of [true, 'false', 0, null]) expect(buildConfig({ ...base, terrainCull: v }), JSON.stringify(v)).not.toHaveProperty('terrainCull');
+    expect(buildConfig(base)).not.toHaveProperty('terrainCull');
+    expect(buildConfig({ ...readJson('deploy/web/env/production.json'), terrainCull: false })).not.toHaveProperty('terrainCull');
+  });
+
+  it('no committed env file carries it: culling stays on in every deployment until an env file says false', () => {
+    for (const f of ['dreamweave', 'dreamweave-stage', 'production']) expect(readJson(`deploy/web/env/${f}.json`), f).not.toHaveProperty('terrainCull');
+  });
+
+  describe('entrypoint.sh (the Caddy image)', () => {
+    let dir: string;
+    beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'dw-terraincull-cfg-')); });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    const run = (extra: Record<string, string>, envDir = resolve(ROOT, 'deploy/web/env')) => {
+      const srv = mkdtempSync(join(dir, 'srv-'));
+      const script = readFileSync(resolve(ROOT, 'deploy/web/entrypoint.sh'), 'utf8')
+        .replaceAll('/srv/', `${srv}/`)
+        .replace(/^exec caddy.*$/m, `printf "%s" "$ACJS_CSP" > "${srv}/csp.txt"`);
+      const ep = join(srv, 'ep.sh');
+      writeFileSync(ep, script);
+      execFileSync('sh', [ep], { env: { PATH: process.env.PATH ?? '', ACJS_ENV_DIR: envDir, ...extra }, stdio: 'pipe' });
+      return { config: JSON.parse(readFileSync(join(srv, 'config.json'), 'utf8')), raw: readFileSync(join(srv, 'config.json'), 'utf8') };
+    };
+    const envDirWith = (name: string, patch: Record<string, unknown>): string => {
+      const d = mkdtempSync(join(dir, 'env-'));
+      writeFileSync(join(d, `${name}.json`), JSON.stringify({ ...readJson('deploy/web/env/dreamweave.json'), ...patch }, null, 2) + '\n');
+      return d;
+    };
+
+    it('an env file saying "terrainCull": false writes the kill switch, identical to the static release; the committed env files and an ambient variable never do', () => {
+      const off = run({ ACJS_ENV: 'dw-off' }, envDirWith('dw-off', { terrainCull: false }));
+      expect(off.config.terrainCull).toBe(false);
+      expect(off.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), terrainCull: false }));
+      expect(off.raw).toMatch(/,"terrainCull":false,"telemetry":true\}\n$/);
+      for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name }).config, name).not.toHaveProperty('terrainCull');
+      expect(run({ ACJS_ENV: 'dreamweave', TERRAIN_CULL: '0', ACJS_TERRAIN_CULL: '0' }).config).not.toHaveProperty('terrainCull');
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', TERRAIN_CULL_OFF: '1' }).config).not.toHaveProperty('terrainCull');
+      // true is the default, not a kill switch
+      expect(run({ ACJS_ENV: 'dw-true' }, envDirWith('dw-true', { terrainCull: true })).config).not.toHaveProperty('terrainCull');
+    });
+  });
+});

@@ -501,13 +501,14 @@ export class Acgl2 {
   readiness(): WorldReadiness {
     return {
       programsReady: this.programsReady(),
-      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0),
+      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
+        + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0),
       waitingBlocks: this.loader?.waitingBlocks ?? 0,
     };
   }
 
   /**
-   * Issue every pending upload (mesh arena, texture layers, part and surface rows, detail textures) WITHOUT drawing: the prelude `drawList` runs, on its own. For a host
+   * Issue every pending upload (mesh arena, texture layers, part and surface rows, detail textures, and the landscape's terrain / alpha arrays and cell-layer rows) WITHOUT drawing: the prelude `runWorldList` runs, on its own. For a host
    * whose world is covered (a portal-space tunnel) and so draws no frame, which would leave all of it for the first uncovered one. Call `invalidateGlState()` first and
    * reset the host's own GL state cache after (the host contract of any raw GL call). A no-op when unhealthy or before `attachDats`. Returns `readiness().uploadDebt` after.
    */
@@ -518,6 +519,11 @@ export class Acgl2 {
     this.parts.flush();
     this.surfaces.flush();
     this.detail?.flush();
+    if (this.world?.cellTex && this.terrainArrays) { // the landscape textures, the same guard and flushes as `runWorldList`'s prelude
+      this.terrainArrays.terr.flush();
+      this.terrainArrays.alpha.flush();
+      this.world.cellTex.flush();
+    }
     return this.readiness().uploadDebt;
   }
 
