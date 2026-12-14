@@ -408,17 +408,8 @@ export interface CompileTraceDetail {
   /** The material: class, name, and the inputs three.js keys programs on. */
   material: string;
   materialFlags: Record<string, unknown>;
-  /** Whether a RendererWarmup cover job compiled this material at some point (false: it arrived after, or never hung in the scene). */
-  warmed: boolean | null;
   /** The key fields that differ from the nearest live program of the same class: [index, theirs, ours]. */
   keyDiff: Array<[number, string, string]> | null;
-  /**
-   * PERF.p1-warm-timeline (debug pages, CompileTrace.materialInfo set): the
-   * material's RendererWarmup programSignature (fnv1a) and where its object
-   * hangs (server object, env cell, or static).
-   */
-  signature?: string;
-  ancestry?: string;
 }
 
 /** FNV-1a of a string, 8 hex digits (a program's cache key, short). */
@@ -444,12 +435,13 @@ export class CompileTrace {
   private inFrame = false;
   /** The draw three.js is in (wrapRenderer), so a program it creates names its object. */
   private draw: { object: unknown; material: unknown } | null = null;
-  /** Answers CompileTraceDetail.warmed (RendererWarmup.compiledMaterial). */
+  /**
+   * Answers whether a warm compiled a material (the `+w` / `+n` suffix of a program kind label). Nothing assigns it since C0w deleted the three warm, so the suffix is
+   * never emitted on a page; the label format is a telemetry contract (verify-first-minute-after-cover-programs pins it), so it goes with a deliberate format change.
+   */
   warmedMaterial: ((m: unknown) => boolean) | null = null;
   /** TELEM.first-minute-after-cover-programs — each program's kind, for the first_minute report (main.ts). */
   kinds: ProgramKindLog | null = null;
-  /** PERF.p1-warm-timeline - debug pages only: a created program's material signature and object ancestry (CompileTraceDetail). */
-  materialInfo: ((object: unknown, material: unknown) => { signature: string; ancestry: string }) | null = null;
 
   constructor(private readonly longFrameMs = 250, private readonly keep = 80) {}
 
@@ -542,14 +534,10 @@ export class CompileTrace {
         }
       }
     }
-    let warmed: boolean | null = null;
-    try { warmed = this.warmedMaterial && m ? this.warmedMaterial(m) : null; } catch { /* ignore */ }
-    let info: { signature: string; ancestry: string } | null = null;
-    try { info = this.materialInfo && o && m ? this.materialInfo(o, m) : null; } catch { /* ignore */ }
     return {
       program: label, object: nm(o), parents, objectFlags,
       material: `${(m?.type as string) ?? '?'}${m?.name ? `/${m.name as string}` : ''}`,
-      materialFlags, warmed, keyDiff, ...(info ? { signature: info.signature, ancestry: info.ancestry } : {}),
+      materialFlags, keyDiff,
     };
   }
 

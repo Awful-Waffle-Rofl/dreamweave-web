@@ -14,6 +14,7 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { createViewerLight, viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
 import { retailLightRange } from '../packages/renderer/src/models/RetailLighting.ts';
+import { legacyInstall } from './_harness/acgl2LegacyInstall.ts';
 
 const STATS: FrameStats = { draws: 7, glCalls: 9, programSwitches: 1, textureBinds: 1, triangles: 10, partsTested: 3, partsDrawn: 3, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 10, blocksRefused: 0, blocksEvicted: 0 };
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
@@ -111,7 +112,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   };
   const state = { outdoors };
   const inst = installAcgl2({
-    host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
+    host, search: '', ...legacyInstall(''), debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { sky: () => [sky], ported: () => [land] },
     sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => state.outdoors,

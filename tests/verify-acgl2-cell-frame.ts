@@ -876,3 +876,33 @@ describe('acgl2 cell frame: per-frame cost', () => {
     }
   }, 60_000);
 });
+
+describe('acgl2 census counters: env cells and their statics (WorldStats.envCellsDrawn / envStaticsDrawn)', () => {
+  it('count the cells the frame names and the stabs the cell walk found in view; 0 with no cell frame (positive control) and in a frame that names none', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    // Control: the cells are loaded but no cell frame is set, so nothing counts.
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(0);
+    expect(r.w.stats.envStaticsDrawn).toBe(0);
+    // Expected from the definitions: A holds a cube and a lamp (2 stabs), B holds a cube (1 stab).
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(1);
+    expect(r.w.stats.envStaticsDrawn).toBe(2);
+    expect(r.w.stats.blocksDrawn + r.w.stats.cellsWalked).toBe(0); // a dungeon view: the landscape counters stay 0, which is why these exist
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A, CELL_B]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(2);
+    expect(r.w.stats.envStaticsDrawn).toBe(3);
+    // C holds no stab: walked, but no static; a frame naming no cell drops back to 0 (reset per frame).
+    r.a.setCellFrame(cellFrame(2, false, [CELL_C]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(1);
+    expect(r.w.stats.envStaticsDrawn).toBe(0);
+    r.a.setCellFrame(cellFrame(2, false, []));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(0);
+    expect(r.w.stats.envStaticsDrawn).toBe(0);
+  });
+});

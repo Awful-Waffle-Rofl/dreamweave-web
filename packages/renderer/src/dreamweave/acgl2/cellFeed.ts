@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
  * The host's env-cell feed for acgl2 (M2, Option C): the HOST decides what is visible and how a cell looks from the same objects three
@@ -152,8 +153,12 @@ export interface CellFrameSources {
   landscape(camera: THREE.Camera): boolean;
 }
 
-/** Frames before a cell acgl2 refused (or whose load threw) is asked again; counted per cell from its own last attempt. */
+/** Frames before a cell acgl2 refused (or whose load threw) is asked again for the first time; counted per cell from its own last attempt. */
 export const CELL_REFUSED_RETRY_FRAMES = 30;
+/** The second and later retries of a cell that keeps being refused wait this long (a file that never arrives, a store that failed: no cell is re-read and re-parsed twice a second forever). */
+export const CELL_REFUSED_BACKOFF_FRAMES = [CELL_REFUSED_RETRY_FRAMES, 300, 1800] as const;
+/** Frames before refusal number `tries` (1 = the first) is asked again. */
+export function cellRetryDelay(tries: number): number { return CELL_REFUSED_BACKOFF_FRAMES[Math.min(tries, CELL_REFUSED_BACKOFF_FRAMES.length) - 1]; }
 
 /** `loads` counts loadCell calls acgl2 ACCEPTED; `loadCalls` every call (retries included); `unloads` the unloadCell calls made. */
 export interface CellFeedCounts { loaded: number; refused: number; loads: number; loadCalls: number; unloads: number }
@@ -184,6 +189,10 @@ export class Acgl2CellFeedHub {
   /** Bumped whenever the set of cells acgl2 holds changes (`holds` answers can only change when this does): lets a per-frame reader cache its answer. */
   version = 0;
   private readonly refused = new Map<number, number>();
+  /** Refusals so far of each refused cell (its backoff step). Reset to 1 when a streamed file arrives or a cell unloads (room may have been freed): the retry is then due again in 30 frames. */
+  private readonly refusedTries = new Map<number, number>();
+  private resetBackoff = false;
+  private offArrival: (() => void) | null = null;
   private gen = 0;
   private tick = 0;
   private loads = 0;
@@ -208,12 +217,20 @@ export class Acgl2CellFeedHub {
   attach(target: Acgl2CellFeed): void {
     this.target = target;
     this.forgetAll();
+    // A streamed file that arrived may be what a refused cell waited for: its backoff starts over (the cell is then asked again within CELL_REFUSED_RETRY_FRAMES).
+    this.offArrival?.();
+    this.offArrival = onDatMissResolved(this.noteArrival);
   }
 
   detach(): void {
     this.target = null;
+    this.offArrival?.();
+    this.offArrival = null;
     this.forgetAll();
   }
+
+  /** A streamed dat file arrived (public so a test can drive it): every refused cell's backoff starts over at the next `update`. */
+  readonly noteArrival = (): void => { this.resetBackoff = true; };
 
   private forgetAll(): void {
     this.seen.forEach(this.forgetStamp);
@@ -221,6 +238,7 @@ export class Acgl2CellFeedHub {
     this.told.clear();
     this.version++;
     this.refused.clear();
+    this.refusedTries.clear();
   }
 
   get attached(): boolean { return this.target !== null; }
@@ -261,8 +279,11 @@ export class Acgl2CellFeedHub {
     sources.surface().forEach(this.visitBlock);
     if (sources.dungeon.active()) sources.dungeon.cells().forEach(this.visitDungeonCell);
     this.seen.forEach(this.dropStale);              // deleting during Map.forEach is defined
+    if (this.resetBackoff) { this.resetBackoff = false; this.refusedTries.forEach(this.restartBackoff); }
     this.refused.forEach(this.retryRefused);
   }
+
+  private readonly restartBackoff = (_n: number, id: number): void => { this.refusedTries.set(id, 1); };
 
   private readonly visitBlock = (block: SurfaceBlockLike, blockKey: number): void => {
     this.curPrefix = ((blockKey & 0xffff) << 16) >>> 0;
@@ -285,21 +306,23 @@ export class Acgl2CellFeedHub {
     this.loadCalls++;
     let ok = false;
     try { ok = t.loadCell(id); } catch (err) { this.onError('loadCell', err); }
-    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); } else this.refused.set(id, this.tick);
+    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); this.refusedTries.delete(id); } else { this.refused.set(id, this.tick); this.refusedTries.set(id, (this.refusedTries.get(id) ?? 0) + 1); }
   }
 
   private readonly retryRefused = (at: number, id: number): void => {
-    if (this.tick - at >= CELL_REFUSED_RETRY_FRAMES) this.request(id);
+    if (this.tick - at >= cellRetryDelay(this.refusedTries.get(id) ?? 1)) this.request(id);
   };
 
   private readonly dropStale = (gen: number, id: number): void => {
     if (gen === this.curGen) return;
     this.seen.delete(id);
     this.refused.delete(id);
+    this.refusedTries.delete(id);
     this.frame.drawn.forget(id); this.frame.openGate.forget(id); this.frame.pool.forget(id); this.frame.rects.forget(id);
     if (this.told.delete(id)) {
       this.version++;
       this.unloads++;
+      this.resetBackoff = true; // acgl2 may have room for a cell it refused for want of it
       try { this.target?.unloadCell(id); } catch (err) { this.onError('unloadCell', err); }
     }
   };

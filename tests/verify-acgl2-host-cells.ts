@@ -225,6 +225,49 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(ref.deref()).toBeUndefined();
   });
 
+  it('PIN: a cell that is refused for good is asked about a handful of times over 1000 frames (30, then 300, then 1800 frames apart), not every 30', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x100));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    for (let i = 1; i <= 1000; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.loadCalls).toBe(3);                                  // ticks 1, 31, 331
+    for (let i = 1001; i <= 4000; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.loadCalls).toBe(5);                                  // 2131, 3931
+  });
+
+  it('an arrival resets the backoff (the cell is asked again within 30 frames), and so does a cell unloading (room may have been freed)', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x101));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    const asks = (): number => fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length;
+    for (let i = 1; i <= 400; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(3);                                                // ticks 1, 31, 331: now 1800 apart
+    fake.refuse.clear();
+    for (let i = 401; i <= 500; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(3);                                                // nothing told it
+    hub.noteArrival();
+    for (let i = 501; i <= 540; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(4);
+    expect(hub.counts.refused).toBe(0);
+    // An unload resets it too.
+    fake.refuse.add(full(BLOCK_A, 0x102));
+    w.registry.get(BLOCK_A)!.meshes.set(0x102, { visible: false });
+    for (let i = 541; i <= 900; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.refused).toBe(1);
+    const before = fake.log.filter((l) => l === `+${full(BLOCK_A, 0x102).toString(16)}`).length;
+    fake.refuse.clear();
+    w.registry.get(BLOCK_A)!.meshes.delete(0x101);                         // another cell goes away
+    for (let i = 901; i <= 960; i++) hub.update(w.sources(), CAMERA, i);
+    expect(fake.log.filter((l) => l === `+${full(BLOCK_A, 0x102).toString(16)}`).length).toBe(before + 1);
+    expect(hub.counts.refused).toBe(0);
+  });
+
   it('a refused cell is not counted as loaded, is retried 30 frames after ITS OWN last attempt, and is never unloaded if acgl2 never took it', () => {
     const w = new World();
     w.block(BLOCK_A, [0x100], [0x100, 0x101]);
@@ -248,6 +291,9 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(asks(full(BLOCK_A, 0x102))).toBe(2);
     fake.refuse.clear();
     for (let i = 42; i <= 80; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts).toMatchObject({ loaded: 1, refused: 2 }); // the second retry of each waits CELL_REFUSED_BACKOFF_FRAMES[1] frames: the cause is gone but nothing says so
+    hub.noteArrival();                                                     // ... a streamed file arrived: the backoff starts over, each is due 30 frames after its last attempt (31, 41)
+    for (let i = 81; i <= 120; i++) hub.update(w.sources(), CAMERA, i);
     expect(hub.counts).toMatchObject({ loaded: 3, refused: 0 });
     expect(hub.counts.loadCalls).toBeGreaterThan(hub.counts.loads);       // loads = accepted only
     // A refused cell the host drops meanwhile is forgotten without an unload.

@@ -24,6 +24,7 @@ import type { CellLib, CellRec, CellSource } from './CellLib.js';
 import type { ModelLib } from './ModelLib.js';
 import { BLOCK_SIZE, PART_CELL, PART_CELL_MESH, type World } from './World.js';
 import { CELL_LIGHT_FLOATS, type CellLightStore } from './CellLights.js';
+import { structuralMisses } from './MissGate.js';
 
 interface V3 { x: number; y: number; z: number }
 interface Q4 { w: number; x: number; y: number; z: number }
@@ -124,6 +125,8 @@ export class CellLoader {
     if ((id & 0xffff) < 0x100 || (id & 0xffff) === 0xffff) { this.stats.noData++; return false; }
     const data = this.read(id);
     if (!data) { this.stats.noData++; this.dropBlockCaches(id); return false; }
+    // A Surface of the cell has not arrived (streaming): the cell's mesh would bind the magenta missing layer for good. Not taken now; the host asks again.
+    if (this.lib.surfacesPending(data.source.surfaces)) { this.stats.noData++; this.dropBlockCaches(id); return false; }
     const slot = this.slots.slotForCell(id);
     if (slot < 0) { this.stats.refused++; this.dropBlockCaches(id); return false; }
     this.lib.beginLoad();
@@ -143,13 +146,18 @@ export class CellLoader {
       if (part >= 0) { entry.parts++; entry.punchId = rec.punchId; }
     }
 
-    // Its stabs.
+    // Its stabs. A stab whose model (Setup, GfxObj, a mesh Surface) is still on its way (streaming) must not be dropped for the cell's lifetime: the cell is undone after the loop and
+    // refused, and the host's retry (`CELL_REFUSED_RETRY_FRAMES`) builds it again when the file is here. A model the dat does not hold at all moves no counter and stays a final noModel.
     const lights: number[] = [];
     const stabList = data.source.staticObjects;
+    const stats = this.stats, before = { stabs: stats.stabs, animatedSkipped: stats.animatedSkipped, scriptedSkipped: stats.scriptedSkipped, spilled: stats.spilled };
+    let stabMissed = false;
     for (let si = 0; si < stabList.length; si++) {
       const stab = stabList[si];
       if (!stab.id) continue;
+      let m = structuralMisses();
       const info = this.stabInfo(stab.id);
+      if (structuralMisses() !== m) stabMissed = true;
       if (!info) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       // A stab's DAT lights join the cell's pool whether or not acgl2 files the stab: an animated or scripted stab stays on three, but its LightInfo still counts in the
       // cell's light pool there (and a stab with no drawable geometry can still carry a light), so the bake and the objects must see it too.
@@ -165,7 +173,9 @@ export class CellLoader {
       }
       if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'animated' }); continue; }
       if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
+      m = structuralMisses();
       const orec = this.lib.objectFor(stab.id, false);
+      if (structuralMisses() !== m) stabMissed = true;
       if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       const spill = this.spillOf(id, stab, info, data);
       const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
@@ -173,6 +183,15 @@ export class CellLoader {
         entry.parts += n; entry.stabs++; this.stats.stabs++; entry.filed.push(si);
         if (spill.length > 0) this.stats.spilled++;
       } else entry.unfiled.push({ index: si, id: stab.id, reason: 'noGeometry' });
+    }
+    if (stabMissed) {
+      // Undo exactly what this call did (as `unloadCell` does for a held cell) and count nothing: the retry counts the stabs once.
+      this.world.removeCell(id);
+      this.cells.release(rec);
+      stats.stabs = before.stabs; stats.animatedSkipped = before.animatedSkipped; stats.scriptedSkipped = before.scriptedSkipped; stats.spilled = before.spilled;
+      stats.noData++;
+      this.dropBlockCaches(id);
+      return false;
     }
     this.lightStore?.set(id, lights.length > 0 ? Float64Array.from(lights) : null);
     this.loaded.set(id, entry);
@@ -221,8 +240,9 @@ export class CellLoader {
     const have = cache.get(id);
     if (have !== undefined) return have;
     let d: CellData | null = null;
+    const missed = structuralMisses();
     try { d = this.reader.read(id); } catch { d = null; }
-    cache.set(id, d);
+    if (structuralMisses() === missed) cache.set(id, d); // a cell (or its Environment) still on its way is not cached as absent
     return d;
   }
 
@@ -252,6 +272,7 @@ export class CellLoader {
     const cache = this.blockCache(id).boxes;
     const have = cache.get(id);
     if (have !== undefined) return have;
+    const missed = structuralMisses();
     const d = this.read(id);
     let box: Box | null = null;
     if (d) {
@@ -266,13 +287,14 @@ export class CellLoader {
       }
       if (b.minX <= b.maxX) box = b;
     }
-    cache.set(id, box);
+    if (structuralMisses() === missed) cache.set(id, box); // a neighbour still on its way: no box cached as absent (the stab's spill would skip it for good)
     return box;
   }
 
   private gfxBox(gfxId: number): Box | null {
     const have = this.gfxBoxCache.get(gfxId);
     if (have !== undefined) return have;
+    const missed = structuralMisses();
     const g = this.lib.gfxObj(gfxId);
     let box: Box | null = null;
     if (g?.vertexArray && g.vertexArray.vertices.size > 0) {
@@ -284,7 +306,7 @@ export class CellLoader {
         if (o.z < box.minZ) box.minZ = o.z; if (o.z > box.maxZ) box.maxZ = o.z;
       }
     }
-    return remember(this.gfxBoxCache, gfxId, box);
+    return structuralMisses() === missed ? remember(this.gfxBoxCache, gfxId, box) : box; // a GfxObj still on its way is not cached as absent
   }
 
   /** What a stab's model is: whether its Setup animates or scripts, and the boxes of its parts (a part with no geometry has none). Null: the id names neither a Setup nor a GfxObj. */
@@ -292,6 +314,7 @@ export class CellLoader {
     const have = this.stabCache.get(stabId);
     if (have !== undefined) return have;
     const hi = (stabId >>> 24) & 0xff;
+    const missed = structuralMisses();
     let info: StabInfo | null = null;
     if (hi === PortalFileType.GraphicsObject) {
       const box = this.gfxBox(stabId);
@@ -307,7 +330,7 @@ export class CellLoader {
         info = { animated: setup.defaultAnimation !== 0, scripted: setup.defaultScript !== 0, lights: setupLights(setup), parts };
       }
     }
-    return remember(this.stabCache, stabId, info);
+    return structuralMisses() === missed ? remember(this.stabCache, stabId, info) : info; // a model still on its way: not cached (its boxes would be missing parts for good)
   }
 }
 
