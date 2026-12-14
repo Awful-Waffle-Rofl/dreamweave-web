@@ -121,7 +121,7 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
 });
 
 describe('the install reads the renderer choice, never the URL (rendererChoice, switch.ts)', () => {
-  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true, reason: 'default' };
+  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true };
 
   it('a handed choice turns acgl2 on and starts the handle three-off, whatever the search says', async () => {
     const r = rig({ search: '', choice: ACGL2 });
@@ -132,25 +132,24 @@ describe('the install reads the renderer choice, never the URL (rendererChoice, 
   });
   it('the page choice is what decides, not a URL spelling in the search: no `?acgl2=1` is needed, and `?acgl2=0` or `?renderer=three` change nothing', async () => {
     for (const search of ['', '?acgl2=0', '?renderer=three', '?acgl2=off&renderer=three']) {
-      const r = rig({ search, choice: rendererChoice(search) });
+      const r = rig({ search, choice: rendererChoice() });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       expect(r.inst.handle.knobs.threeOff).toBe(true);
     }
   });
-  it('the diagnostics hybrid choice starts three in the frame beside acgl2, and the install follows it', async () => {
-    const choice = rendererChoice('?acgl2threeoff=0');
-    expect(choice).toEqual({ renderer: 'acgl2', threeOff: false, reason: 'diag-hybrid' });
-    const r = rig({ search: '?acgl2threeoff=0', choice });
-    await r.settle();
-    expect(r.inst.handle.enabled).toBe(true);
-    expect(r.inst.handle.knobs.threeOff).toBe(false);
+  it('no search spelling asks for three back: `?acgl2threeoff=0` starts the handle three-off like any other page', async () => {
+    for (const search of ['?acgl2threeoff=0', '?acgl2threeoff=off&renderer=three']) {
+      const r = rig({ search, choice: rendererChoice() });
+      await r.settle();
+      expect(r.inst.handle.enabled).toBe(true);
+      expect(r.inst.handle.knobs.threeOff).toBe(true);
+    }
   });
 });
 
 describe('acgl2 failure: a blank world and a notice, never a three.js frame', () => {
-  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true, reason: 'default' };
-  const HYBRID: RendererChoice = { renderer: 'acgl2', threeOff: false, reason: 'diag-hybrid' };
+  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true };
   afterEach(() => { threeOffGate.active = null; });
 
   it('the notice text is short and plain', () => {
@@ -173,8 +172,8 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   it.each([
     ['an unhealthy device', { health: { ok: false, reason: 'self-check failed' } as Acgl2Health }],
     ['a program link failure', { linkFail: 'fragment shader: link error' }],
-  ])('%s: the world is blank and the player is told, on the player path and in the diagnostics hybrid', async (_name, opts) => {
-    for (const choice of [ACGL2, HYBRID]) {
+  ])('%s: the world is blank and the player is told, on the player path', async (_name, opts) => {
+    for (const choice of [ACGL2]) {
       const notices: Array<string | null> = [];
       const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2(opts) });
       await r.settle();
@@ -199,7 +198,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   });
 
   it('a throw while drawing: the failed frame is not redrawn by three, every frame after is a clear, the player is told once', async () => {
-    for (const choice of [ACGL2, HYBRID]) {
+    for (const choice of [ACGL2]) {
       const notices: Array<string | null> = [];
       const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
       await r.settle();
@@ -212,7 +211,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   });
 
   it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
-    for (const choice of [ACGL2, HYBRID]) {
+    for (const choice of [ACGL2]) {
       const notices: Array<string | null> = [];
       const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ restoreThrows: true }) });
       await r.settle();
@@ -250,14 +249,14 @@ describe('acgl2 in a release build', () => {
     const search = '?acgl2=1&acgl2threeoff=0&acgl2particles=0&acgl2skip=creature&acgl2sky=0&acgl2skyveil=0&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
     const rel = acgl2SearchFor(search, false);
     expect(rel).toBe('');
-    expect(rendererChoice(rel)).toEqual({ renderer: 'acgl2', threeOff: true, reason: 'default' });
+    expect(rendererChoice()).toEqual({ renderer: 'acgl2', threeOff: true });
     expect(createAcgl2Handle(rel).knobs).toEqual(createAcgl2Handle().knobs);
     expect(acgl2ExecFromSearch(rel)).toEqual(ACGL2_EXEC_DEFAULT);
     expect(acgl2FilterSpace(rel)).toBe('gamma');
     expect(acgl2TextureBudgetBytes(rel)).toBeUndefined();
     // discriminates: the unfiltered search does carry the knobs
     expect(createAcgl2Handle(search).knobs.particles).toBe(false);
-    expect(createAcgl2Handle(search).knobs.threeOff).toBe(false); // the diagnostics hybrid
+    expect(createAcgl2Handle(search).knobs.threeOff).toBe(true); // even the unfiltered search cannot turn three back on
     // the sky layers' opt-outs are debug knobs too: a release page keeps them ON
     expect(createAcgl2Handle(search).knobs).toMatchObject({ sky: false, skyVeil: false });
     expect(createAcgl2Handle(rel).knobs).toMatchObject({ sky: true, skyClouds: true, skyDetail: true, skyVeil: true });
@@ -821,14 +820,14 @@ describe('acgl2 sky wiring through the install (roots.skyPivots, knobs.threeSky,
   });
 });
 
-describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world frame alone', () => {
+describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
   afterEach(() => { threeOffGate.active = null; });
 
   it.each([
     ['', true], ['?acgl2=1', true], ['?acgl2threeoff=', true], ['?acgl2threeoff=2', true], ['?acgl2threeoff=1', true], ['?acgl2=1&acgl2threeoff=TRUE', true],
-    ['?acgl2threeoff=0', false], ['?acgl2threeoff=off', false], ['?acgl2=1&acgl2threeoff=no', false],
-  ])('%s -> knobs.threeOff %s (default on; only the diagnostics hybrid spelling turns it off)', (search, want) => { expect(createAcgl2Handle(search).knobs.threeOff).toBe(want); });
+    ['?acgl2threeoff=0', true], ['?acgl2threeoff=off', true], ['?acgl2=1&acgl2threeoff=no', true], // no spelling turns it off
+  ])('%s -> knobs.threeOff %s (always on: the page handle has no off spelling)', (search, want) => { expect(createAcgl2Handle(search).knobs.threeOff).toBe(want); });
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
@@ -1197,7 +1196,7 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     r.frame();
     expect(r.renders).toEqual([]);
     expect(r.glCalls.filter((c) => c.startsWith('clear ')).length).toBe(1);
-    // The same failure in the diagnostics hybrid (three in the frame) is blank too: there is no fallback to three.
+    // The same failure in a test rig that started three in the frame (the install-test seam, no page can ask for it) is blank too: there is no fallback to three.
     const ctl = rig({ search: '?acgl2=1', acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
     await ctl.enable();
     ctl.frame();

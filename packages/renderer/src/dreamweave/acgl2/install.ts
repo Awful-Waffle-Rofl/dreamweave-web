@@ -596,7 +596,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         } catch (err) { log('[acgl2] threeOff clear threw', err); }
         return;
       }
-      plain(); // reached only in the diagnostics hybrid with acgl2 switched off by hand (`acDebug.setAcgl2(false)`): the player path never gets here
+      plain(); // reached only with acgl2 switched off by hand (`acDebug.setAcgl2(false)`) on a handle that started three-in-the-frame, which only a test rig builds: the page's handle starts three off
       return;
     }
     // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).

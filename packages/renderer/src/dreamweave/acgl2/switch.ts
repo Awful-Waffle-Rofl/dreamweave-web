@@ -1,32 +1,19 @@
 import { viewKnobsFromSearch, type Acgl2ViewKnobs } from './creatureViews.js';
 
-const ON_WORD = /^(1|true|on|yes)$/i;
-const OFF_WORD = /^(0|false|off|no)$/i;
-
-/** Why `rendererChoice` answered what it did. */
-export type RendererReason =
-  /** The player path: acgl2 draws the world frame alone. */
-  | 'default'
-  /** A diagnostics build asked for the hybrid frame (`?acgl2threeoff=0`: three stays in the frame beside acgl2) to A/B against. Goes with the three removal. */
-  | 'diag-hybrid';
-
 export interface RendererChoice {
   /** acgl2 is the only renderer a player gets: there is no opt-out, no stored choice and no fallback (a failure is a blank world and a notice, install.ts). */
   renderer: 'acgl2';
-  /** acgl2 is the only drawer of the world frame (the handle's `knobs.threeOff` start value). True for every player. */
+  /** acgl2 is the only drawer of the world frame (the handle's `knobs.threeOff` start value). Always true from `rendererChoice`; the field stays so the install tests can hand a rig a three-in-the-frame start (tests/_harness/acgl2LegacyInstall.ts) until the three code is deleted. */
   threeOff: boolean;
-  reason: RendererReason;
 }
 
 /**
  * THE renderer decision: the one place that answers "who draws the world frame". Main's streaming check, the page setup, the install and the handle's threeOff default all
- * read it, and none of them looks at the URL. The answer is acgl2 with three off. The one exception is a diagnostics build (`acgl2SearchFor` passes the search through only
- * there): `?acgl2threeoff=0` keeps three in the frame beside acgl2, the hybrid the A/B tools compare against. It is deleted with the three removal.
+ * read it, and none of them looks at the URL. The answer is acgl2 with three off, for every page of every build: there is no parameter, diagnostics or otherwise, that brings three
+ * back into the frame (the A/B tools compare a parent build with a candidate build, never three with acgl2).
  */
-export function rendererChoice(search: string): RendererChoice {
-  const raw = new URLSearchParams(search).get('acgl2threeoff');
-  if (raw !== null && OFF_WORD.test(raw.trim())) return { renderer: 'acgl2', threeOff: false, reason: 'diag-hybrid' };
-  return { renderer: 'acgl2', threeOff: true, reason: 'default' };
+export function rendererChoice(): RendererChoice {
+  return { renderer: 'acgl2', threeOff: true };
 }
 
 /**
@@ -50,7 +37,7 @@ export interface PageRenderer {
 
 export function pageRenderer(rawSearch: string, diagTools: boolean): PageRenderer {
   const search = acgl2SearchFor(rawSearch, diagTools);
-  const choice = rendererChoice(search);
+  const choice = rendererChoice();
   return { search, choice, drawsWorld: choice.renderer === 'acgl2', page: true };
 }
 
@@ -264,7 +251,7 @@ export interface Acgl2Knobs {
    */
   skyVeil: boolean;
   /**
-   * M6 step 5: three.js renders NOTHING in the world frame (default OFF). `?acgl2threeoff=1` (also `on`, `true`, `yes`) turns it on; read every frame. The frame is the matrix walk, an acgl2 clear
+   * M6 step 5: three.js renders NOTHING in the world frame (default ON from the page's renderer choice, no URL parameter sets it; a test rig may start it off); read every frame. The frame is the matrix walk, an acgl2 clear
    * to the fog colour, the sky, the world and the overlay hook; what acgl2 cannot draw is absent that frame and is never handed to three (no `plain()` hand-back, no hide lists, no pre-pass,
    * no Enhanced scene target or composite). `threeSky` and `legacyPrepass` have no meaning under it.
    */
@@ -328,7 +315,7 @@ export function zeroStats(): Acgl2HandleStats {
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
-export function createAcgl2Handle(search = '', choice: RendererChoice = rendererChoice(search)): Acgl2Handle {
+export function createAcgl2Handle(search = '', choice: RendererChoice = rendererChoice()): Acgl2Handle {
   return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: choice.threeOff, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 

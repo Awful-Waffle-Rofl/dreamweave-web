@@ -531,9 +531,9 @@ DreamWeave's `sky` effect (the Veil, the night sky) is a base gradient plus a ba
 
 The knob is `?acgl2skyveil=0` to opt out (default on, forced on under threeOff). A Veil acgl2 draws is also taken out of three's pre-pass roots (`skyThreeLeft`), so with all three layers ported (the defaults) the takeover (`skyDrawnByAcgl2`) holds at High.
 
-### Three off (M6 step 5, `?acgl2threeoff=1`)
+### Three off (M6 step 5; the player path since the renderer selector)
 
-`knobs.threeOff` (default off, read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
+`knobs.threeOff` (default on for every page of every build; `?acgl2threeoff=` is read by nothing, so there is no URL spelling that puts three back; read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
 two calls `SceneManager.skipDraw` makes for a hidden world), a clear of colour, depth and stencil to the fog colour (raw GL in the host: acgl2 forgets its GL state right after), then `beginFrame`, sky pass 0, `drawOpaque`,
 sky pass 1, `drawAlpha`, and an overlay hook (a no-op until M6 step 8). What acgl2 cannot draw is absent that frame and never handed back: no `plain()`, no hide lists, no sky pre-pass, no MSAA resolve render.
 
