@@ -96,7 +96,7 @@ describe('createOwnFind: the one composition the host\'s three callers share', (
   const hit = (guid: number, distance: number): OwnPickHit => ({ guid, distance });
   const host = (o: { self?: number; findable?: boolean } = {}) => ({ selfGuid: () => o.self ?? SELF, findable: () => o.findable ?? true, holds });
   it('reads the player guid, findable and holds at call time, in the order ownFindUnderRay takes them', () => {
-    let self = 0, findable = false;
+    let self = 0, findable = true; // findable from the start: only the missing player guid may be the reason for the nulls below
     const h = hit(SELF, 3);
     const find = createOwnFind({ selfGuid: () => self, findable: () => findable, holds }, h);
     expect(find(undefined)).toBeNull(); // no player guid yet (before entering the world)
@@ -104,6 +104,7 @@ describe('createOwnFind: the one composition the host\'s three callers share', (
     expect(find(undefined)).toBeNull();
     h.guid = SELF;
     self = SELF;
+    findable = false;
     expect(find(undefined)).toBeNull(); // the model is faded out or not built
     findable = true;
     expect(find(undefined)).toEqual({ id: 0, distance: 3 });
