@@ -26,7 +26,7 @@ function run(name: string, prefix: number, statics: boolean): void {
   const d = cellDb.getFileData((prefix | 0xfffe) >>> 0);
   const info = d ? new LandblockInfo(new DatReader(d)) : null;
   const n = info ? info.numCells : 0;
-  let meshMs = 0, partsMs = 0, cells = 0, partCount = 0;
+  let meshMs = 0, partsMs = 0, cells = 0, partCount = 0, same = 0;
   const per: Array<[number, number]> = [];
   for (let i = 0x100; i < 0x100 + n; i++) {
     const id = (prefix | i) >>> 0;
@@ -36,12 +36,16 @@ function run(name: string, prefix: number, statics: boolean): void {
     const c = env.createCellCollisionParts(id, statics);
     const t2 = performance.now();
     if (!m) continue;
+    // The part built from the mesh's own geometry data must be the part a fresh build gives (createCellCollisionParts took the data above, so this one is fresh).
+    const fresh = env.createCellCollisionParts(id, statics);
+    const g = c?.geometry, h = fresh?.geometry;
+    if ((!g && !h) || (g && h && g.indices!.length === h.indices!.length && g.positions.length === h.positions.length && g.indices!.every((v, k) => v === h.indices![k]) && Array.from(g.positions).every((v, k) => v === h.positions[k]))) same++;
     cells++; meshMs += t1 - t0; partsMs += t2 - t1; partCount += (c?.statics.length ?? 0) + (c?.geometry ? 1 : 0);
     per.push([t1 - t0, t2 - t1]);
   }
   per.sort((a, b) => a[1] - b[1]);
   const p = (q: number): number => per.length ? per[Math.min(per.length - 1, Math.floor(per.length * q))][1] : 0;
-  console.log(`${name}: ${cells} cells, createCellMesh ${(meshMs / cells).toFixed(3)} ms/cell, createCellCollisionParts ${(partsMs / cells).toFixed(3)} ms/cell (p50 ${p(0.5).toFixed(3)}, p95 ${p(0.95).toFixed(3)}, max ${p(1).toFixed(3)}), ${partCount} parts`);
+  console.log(`${name}: ${cells} cells, createCellMesh ${(meshMs / cells).toFixed(3)} ms/cell, createCellCollisionParts ${(partsMs / cells).toFixed(3)} ms/cell (p50 ${p(0.5).toFixed(3)}, p95 ${p(0.95).toFixed(3)}, max ${p(1).toFixed(3)}), ${partCount} parts; geometry from the mesh's data equals a fresh build on ${same}/${cells} cells`);
 }
 
 run('holtburg-a9b4 (statics on)', ((0xa9 << 24) | (0xb4 << 16)) >>> 0, true);

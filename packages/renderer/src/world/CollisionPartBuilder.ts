@@ -1,7 +1,7 @@
 import { mat4, quat, vec3 } from '@ac/world-geom/math/index.js';
 import { acFrameMatrix } from '@ac/world-geom/acFrame.js';
 import { getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
-import { buildCellGeometryData } from '@ac/world-geom/cellGeometry.js';
+import { buildCellGeometryData, type CellGeometryData } from '@ac/world-geom/cellGeometry.js';
 import { computePickSphere, PICK_DOUBLE_SIDE, type PickSphere } from '@ac/world-geom/pickGeom.js';
 import type { CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
@@ -92,7 +92,7 @@ export class CollisionPartBuilder {
    * the landblock offset + the cell frame, each static at its exact DAT frame with the group's rotation undone, so a static's world frame is its own.
    * `isTextured` is the cell pass's own (surface ids of the cell's list).
    */
-  cellParts(cellId: number, cell: CellFacts, cellStruct: CellStruct, isTextured: (surfaceId: number) => boolean, statics: boolean): CellCollisionParts {
+  cellParts(cellId: number, cell: CellFacts, cellStruct: CellStruct, isTextured: (surfaceId: number) => boolean, statics: boolean, built?: CellGeometryData): CellCollisionParts {
     const envCellId = cellId >>> 0;
     const offX = landblockX(cellId) * 192, offZ = landblockY(cellId) * 192;
     const pos = cell.position;
@@ -100,7 +100,8 @@ export class CollisionPartBuilder {
     const group = mat4.compose(new Float64Array(16), [offX + pos.origin.x, pos.origin.z, offZ + pos.origin.y], q, ONE);
     const out: CellCollisionParts = { geometry: null, statics: [] };
 
-    const data = buildCellGeometryData(cellStruct, cell.surfaces, isTextured, new Set(cell.cellPortals.map((p) => p.polygonId)));
+    // `built`: the cell mesh's own geometry data for this cell when the renderer just built it (same cell, same textured test and portal polygons).
+    const data = built ?? buildCellGeometryData(cellStruct, cell.surfaces, isTextured, new Set(cell.cellPortals.map((p) => p.polygonId)));
     let n = 0;
     for (const b of data.batches) n += b.indices.length;
     if (n > 0) {
