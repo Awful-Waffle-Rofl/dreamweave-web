@@ -23,19 +23,11 @@
  * the mesh reference is nulled out.
  */
 import { describe, it, expect } from 'vitest';
-import { Group } from 'three';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 async function makeSOM() {
-  const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-  const scene = { add: () => {}, remove: () => {} };
-  const setupModelRenderer = {
-    createSetupMeshWithOverrides: () => new Group(),
-    loadSetupModel: () => null,
-  };
-  const appearanceManager = { loadPaletteColors: () => null };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+  const { makeSom } = await import('./_harness/somFixture.js');
+  return makeSom({ setup: null, meshes: 'create', appearance: 'palette', scene: 'noop' }).som;
 }
 
 function baseData(overrides: Record<string, unknown> = {}) {
