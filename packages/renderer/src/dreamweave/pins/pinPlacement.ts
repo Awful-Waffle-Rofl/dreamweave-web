@@ -30,17 +30,23 @@ export function beamVisible(e: PinEntry, viewerIndoors: boolean): boolean {
  * beyond it the point sits on that limit along the horizontal bearing and keeps the pin's own Y.
  * `distance` is always the true 3D distance, for the label.
  */
-export function beamPlacement(
-  viewer: Vec3, pin: Vec3, cameraFar: number,
-): { x: number; y: number; z: number; distance: number; far: boolean } {
+export interface BeamPlace { x: number; y: number; z: number; distance: number; far: boolean }
+
+/** `beamPlacement` writing into a caller's scratch (allocation-free: the per-frame overlays keep one scratch each). Returns `out`. */
+export function beamPlacementInto(out: BeamPlace, viewer: Vec3, pin: Vec3, cameraFar: number): BeamPlace {
   const dx = pin.x - viewer.x;
   const dz = pin.z - viewer.z;
   const horiz = Math.hypot(dx, dz);
-  const distance = Math.hypot(dx, pin.y - viewer.y, dz);
+  out.distance = Math.hypot(dx, pin.y - viewer.y, dz);
   const limit = Math.min(PIN_FAR_DISTANCE, 0.8 * cameraFar);
-  if (horiz <= limit) return { x: pin.x, y: pin.y, z: pin.z, distance, far: false };
+  if (horiz <= limit) { out.x = pin.x; out.y = pin.y; out.z = pin.z; out.far = false; return out; }
   const k = limit / horiz;
-  return { x: viewer.x + dx * k, y: pin.y, z: viewer.z + dz * k, distance, far: true };
+  out.x = viewer.x + dx * k; out.y = pin.y; out.z = viewer.z + dz * k; out.far = true;
+  return out;
+}
+
+export function beamPlacement(viewer: Vec3, pin: Vec3, cameraFar: number): BeamPlace {
+  return beamPlacementInto({ x: 0, y: 0, z: 0, distance: 0, far: false }, viewer, pin, cameraFar);
 }
 
 /** `312 m` under 1000, else `1.4 km`. */

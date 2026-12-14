@@ -9,13 +9,13 @@
  * THREE-FREE: the beam and pool meshes (shared by every slot) and each slot's label canvas are defined in the marker record (packages/world-geom/src/records/markers.ts) and `emit()`
  * writes the frame's items into it (beam, pool, label per slot). Beams never draw while the viewer is indoors. A FAR beam (beamPlacement clamps it to <= 1500 m) is flagged `far` on its item,
  * which acgl2 draws at far-plane depth. Label canvases are redrawn only when their text changes (distance rounded to 10 m) and the pin's world position
- * is cached per entry. The one per-frame allocation left in `update` is beamPlacement's small result object: up to 5 a frame; `emit` allocates nothing.
+ * is cached per entry. `update` and `emit` allocate nothing in a steady frame (each slot keeps its own placement scratch for `beamPlacementInto`).
  */
 import { nametagTextCanvas } from '../../scene/Nametags.js';
 import type { PinEntry } from './pinWire.js';
 import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
-import { PIN_COLORS, beamPlacement, beamVisible, formatPinDistance, pinWorld, type Vec3 } from './pinPlacement.js';
+import { PIN_COLORS, beamPlacementInto, beamVisible, type BeamPlace, formatPinDistance, pinWorld, type Vec3 } from './pinPlacement.js';
 import { flatRing, linearOfHex } from '../markerGeometry.js';
 import {
   BLEND_ADDITIVE, BLEND_NORMAL, CULL_NONE, MARKER_QUAD, SHADE_COLOR, SHADE_SPRITE, type MarkerRecord, type MarkerTextureSourceRec,
@@ -182,6 +182,8 @@ export interface PinSlot {
   /** Label inputs of the last build, compared as numbers so a steady frame builds no strings. */
   labelDist10: number;
   labelName: string;
+  /** This slot's placement scratch (`beamPlacementInto` writes it each update: no per-frame object). */
+  readonly place: BeamPlace;
 }
 
 export class PinBeamOverlay {
@@ -210,7 +212,7 @@ export class PinBeamOverlay {
     return {
       css, rgb: linearOfHex(css), isQuest, tex: this.record.allocTextureId(),
       beamOn: false, poolOn: false, labelOn: false, bx: 0, by: 0, bz: 0, radius: PIN_BEAM_RADIUS, far: false, beamK: 1, px: 0, py: 0, pz: 0, lx: 0, ly: 0, lz: 0, lsx: 1, lsy: 1,
-      entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '',
+      entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '', place: { x: 0, y: 0, z: 0, distance: 0, far: false },
     };
   }
 
@@ -266,7 +268,7 @@ export class PinBeamOverlay {
   /** The pool at an indoor pin: always shown (no range gate), never far; the beam is hidden. */
   private placeIndoor(s: PinSlot, e: PinPoint, viewer: Vec3, camera: CameraLike): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
-    const p = beamPlacement(viewer, s.world, camera.far);
+    const p = beamPlacementInto(s.place, viewer, s.world, camera.far);
     s.beamOn = false;
     s.px = p.x; s.py = p.y + POOL_LIFT; s.pz = p.z;
     s.poolOn = true;
@@ -275,7 +277,7 @@ export class PinBeamOverlay {
 
   private place(s: PinSlot, e: PinPoint, viewer: Vec3, camera: CameraLike): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
-    const p = beamPlacement(viewer, s.world, camera.far);
+    const p = beamPlacementInto(s.place, viewer, s.world, camera.far);
     const cp = camera.position;
     const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
     // Constant on-screen width where the beam is far: the radius grows with the camera's distance.
@@ -297,7 +299,7 @@ export class PinBeamOverlay {
   }
 
   /** A player pin's "<label> <distance>" sprite (the quest pin has none). */
-  private label(s: PinSlot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number): void {
+  private label(s: PinSlot, e: PinPoint, p: BeamPlace, camDist: number): void {
     const dist10 = Math.round(p.distance / 10) * 10;
     if (dist10 !== s.labelDist10 || e.label !== s.labelName) {
       s.labelDist10 = dist10;
