@@ -52,8 +52,8 @@ export interface ExaminationView {
   /** The spell page (SpellExamineUI::ExamineSpell — a local notice, no appraisal). */
   spell?: import('./SpellExamine.js').SpellExamineModel;
   creature?: import('./CreatureAppraisalText.js').CreaturePageModel | import('./CreatureAppraisalText.js').CharacterPageModel;
-  /** The live world model to clone into the creature page's viewport. */
-  previewMesh?: import('three').Group | null;
+  /** The creature page's viewport shows the examined figure (acgl2 draws it from the host's figure source for `guid`). */
+  showFigure?: boolean;
 }
 
 /** SetAppraiseInfo @ 004adae0's page choice. */

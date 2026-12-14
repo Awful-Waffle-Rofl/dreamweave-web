@@ -30,6 +30,7 @@ export * from './cameraMatrices.js';
 export * from './cameraBoom.js';
 export * from './retailDrawOrder.js';
 export * from './billboard.js';
+export * from './figureBounds.js';
 export * from './AnimationPlayer.js';
 export * from './SequenceFrame.js';
 export * from './staticAnimation.js';

@@ -28,7 +28,7 @@ const FRAMES = [
   { origin: { x: 0.1, y: 0.2, z: 0.3 }, orientation: { x: 0, y: 0, z: 0.7071, w: 0.7071 } },
 ];
 
-/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them). */
+/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them; GameUI still holds it for the portrait canvas). */
 function playerModel(nParts = 17): THREE.Group {
   const g = new THREE.Group();
   g.scale.setScalar(1.1);
@@ -132,10 +132,14 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUI(container);
+    // The Setup the figure is built from has `parts` parts (the blink lights only the Setup's own: resolveSetupParts over `UIHost.loadSetup`).
+    const nParts = opts.parts ?? 17;
+    const fakeSetup = { parts: Array.from({ length: nParts }, (_, i) => 0x01000100 + i), placementFrames: new Map(), defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map() };
     ui.setUIHost({
       playerModel: playerModel(opts.parts),
       ...(opts.views === false ? {} : { creatureViews: r.host }),
       paperdollFigure: () => look,
+      loadSetup: (id: number) => (id === look.setupId ? fakeSetup : null),
     } as never);
     // The poser's dat read is not under test: it answers the held doll frame, or none (the animation not resident).
     ui.paperdollPoser = { framesFor: () => (opts.frames === false ? null : FRAMES), pose: () => false };
@@ -427,6 +431,16 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([
       `luminosity 7 2 ${LIGHT_HIGH.luminosity}`, `diffuse 7 2 ${LIGHT_HIGH.diffuse}`, 'luminosity 7 2 0', 'diffuse 7 2 1',
     ]);
+    expect(blanks.n).toBe(0);
+  });
+
+  it('a Setup the host cannot read now (a streamed file not resident) lights nothing, and the step still draws with acgl2', () => {
+    const { r, ui, draw, blanks } = setup();
+    draw();
+    ui.uiHost.loadSetup = () => null;
+    r.log.length = 0;
+    draw({ parts: [1, 2], levels: LIGHT_HIGH });
+    expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([]);
     expect(blanks.n).toBe(0);
   });
 

@@ -17,7 +17,6 @@
  * contract (canvas inside the viewport, sized to it) is what's pinned.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import * as THREE from 'three';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { EXAMINATION_WINDOW, type ExaminationView } from '../packages/renderer/src/ui/examine/ExaminationWindow.js';
 import { buildCreaturePage, CREATURE_EXAMINE_ELEMENTS } from '../packages/renderer/src/ui/examine/CreatureAppraisalText.js';
@@ -71,14 +70,14 @@ describe('GAP.24 — examine window 3D model viewport (real showExaminationWindo
     propertiesInt: new Map([[25, 8], [2, 3]]),
     creatureProfile: { profileFlags: 0, health: 40, healthMax: 40 },
   };
-  const creatureView = (previewMesh: THREE.Group | null | undefined): ExaminationView => ({
+  const creatureView = (showFigure: boolean | undefined): ExaminationView => ({
     guid: drudge.guid, title: 'Drudge Prowler', page: 'creature', creature: buildCreaturePage(drudge, { success: true }),
-    ...(previewMesh !== undefined ? { previewMesh } : {}),
+    ...(showFigure !== undefined ? { showFigure } : {}),
   });
   const viewportEl = (): HTMLElement | null => H.ui.examinePanelHandle?.elements.get(CREATURE_EXAMINE_ELEMENTS.paperDoll) ?? null;
 
   it('creature examine with a model draws a canvas into viewport 0x10000148, sized to its DAT rect', () => {
-    H.ui.showExaminationWindow(creatureView(new THREE.Group()));
+    H.ui.showExaminationWindow(creatureView(true));
     const canvases = (H.ui.examinePanel as HTMLElement).querySelectorAll('canvas.ac-examine-preview');
     expect(canvases.length).toBe(1);
     const canvas = canvases[0] as HTMLCanvasElement;
@@ -91,21 +90,21 @@ describe('GAP.24 — examine window 3D model viewport (real showExaminationWindo
 
   it('item examine never draws a model canvas', () => {
     const item = buildItemAppraisalText({ guid: 0x8000abce, flags: 0, propertiesInt: new Map([[19, 250], [5, 10]]) });
-    H.ui.showExaminationWindow({ guid: 0x8000abce, title: 'Rusted Dirk', page: 'item', item, previewMesh: new THREE.Group() });
+    H.ui.showExaminationWindow({ guid: 0x8000abce, title: 'Rusted Dirk', page: 'item', item, showFigure: true });
     expect((H.ui.examinePanel as HTMLElement).querySelector('canvas.ac-examine-preview')).toBeNull();
     expect((H.ui.examinePanel as HTMLElement).querySelector('[data-examine-body]')!.textContent).toContain('Value: 250');
   });
 
-  it('previewMesh null or omitted draws no canvas', () => {
-    H.ui.showExaminationWindow(creatureView(null));
+  it('showFigure false or omitted draws no canvas', () => {
+    H.ui.showExaminationWindow(creatureView(false));
     expect((H.ui.examinePanel as HTMLElement).querySelector('canvas.ac-examine-preview')).toBeNull();
     H.ui.showExaminationWindow(creatureView(undefined));
     expect((H.ui.examinePanel as HTMLElement).querySelector('canvas.ac-examine-preview')).toBeNull();
   });
 
   it('a re-examine replaces the window, leaving exactly one canvas', () => {
-    H.ui.showExaminationWindow(creatureView(new THREE.Group()));
-    H.ui.showExaminationWindow(creatureView(new THREE.Group()));
+    H.ui.showExaminationWindow(creatureView(true));
+    H.ui.showExaminationWindow(creatureView(true));
     expect(H.win.document.querySelectorAll('canvas.ac-examine-preview').length).toBe(1);
   });
 });

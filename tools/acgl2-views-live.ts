@@ -1,7 +1,7 @@
 /**
  * acgl2-views-live - the live check for the creature views (C10): the paperdoll, an examined creature, self-examine and the barber, each drawn by acgl2's creature
  * views and nothing else. Screenshots go to <out>/ (default verification/acgl2-views); each view's canvas is also read back for a non-blank check, so a blank
- * view is a failure, not a pretty picture.
+ * view is a failure, not a pretty picture. After the self-examine it wields an item (an ObjDescEvent) with the window open and reads the portrait again.
  *
  * Run it through the sim queue (it serves its own Vite page): see tools/acgl2-live-twin.sh, which sets AC_BASE:
  *   sim submit --class batch --no-page --account simb01 --mem 5 --budget 25m --source worktree:<path> --pull verification/acgl2-views --label c10-views-live \
@@ -83,6 +83,16 @@ async function world(): Promise<void> {
   results.selfExamineGuid = await page.evaluate(`(() => { const u = window.__ac.gameUI; return { cur: u.examineCurrentGuid, self: window.__ac.charGuid }; })()`);
   await shot(page, `${OUT}/2b-self-examine.png`);
 
+  // Equip while the self-examine window is open (C1b-2b): an ObjDescEvent changes the own look; the portrait must stay drawn (its box is read from the Setup, not from a clone).
+  const selfInkBefore = results.selfExamineInk;
+  await adminCommand(page, '@ci 25638');
+  await page.waitForTimeout(3500);
+  results.equipWielded = await page.evaluate(`window.acDebug.wieldByName('Leather Vest')`);
+  await page.waitForTimeout(5000);
+  results.selfExamineInkBeforeEquip = selfInkBefore;
+  results.selfExamineInkAfterEquip = await inkOf(page, 'canvas.ac-examine-preview');
+  await shot(page, `${OUT}/2c-self-examine-equipped.png`);
+
   // Barber.
   await adminCommand(page, '@barbershop');
   await page.waitForTimeout(5000);
@@ -101,9 +111,10 @@ async function main(): Promise<void> {
   const blank = ['paperdollInk', 'examineInk', 'selfExamineInk'].filter((k) => !Array.isArray(results[k]) || !(results[k] as number[]).some((n) => n > 0));
   const g = results.selfExamineGuid as { cur: number; self: number } | undefined;
   const selfOk = !!g && g.self !== undefined && g.cur === g.self; // the self-examine really examined the local player
+  const afterEquip = Array.isArray(results.selfExamineInkAfterEquip) && (results.selfExamineInkAfterEquip as number[]).some((n) => n > 0); // a closed window has no canvas: a blank read is a failure only when the window is still open
   const barberInk = Array.isArray(results.barberInk) && (results.barberInk as number[]).some((n) => n > 0);
-  if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk) {
-    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target');
+  if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk || !afterEquip) {
+    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target', afterEquip ? '' : 'self-examine-blank-after-equip');
     process.exit(4);
   }
 }

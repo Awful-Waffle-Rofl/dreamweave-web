@@ -27,8 +27,6 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import { elidePart, partOrMaterialize } from '../packages/renderer/src/models/ElidedParts.js';
-import { EXAMINE_HEADING_DEG, examineCameraPosition, headingToModelYaw } from '../packages/renderer/src/ui/CreatureViewCamera.js';
-import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const HUMAN = 0x02000001;
@@ -257,35 +255,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     expect(node.position.x).toBeCloseTo(frame(15).origin.x, 5);
     expect(node.position.y).toBeCloseTo(frame(15).origin.z, 5);
   });
-
-  describe('examine framing (CPartArray::GetBoundingBox @ 00518ef0 grows the box over every part)', () => {
-    /** GameUI's examine figure: rotate the clone to the examine heading, box it seeded at the origin, fit the camera. */
-    function examineCamera(figure: THREE.Group): [number, number, number] {
-      figure.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
-      figure.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(figure).expandByPoint(new THREE.Vector3(0, 0, 0));
-      const min: [number, number, number] = [box.min.x, box.min.z, box.min.y], max: [number, number, number] = [box.max.x, box.max.z, box.max.y];
-      return examineCameraPosition(min, max, 300, 265);
-    }
-    // 0x02000d7d moves 1.57 m, 0x02000be5 0.83 m, 0x02000f2f 0.64 m without the dormant parts; the human does not move.
-    for (const setup of [HUMAN, 0x02000be5, 0x02000d7d, 0x02000f2f, 0x020015b3]) {
-      it(`setup 0x${setup.toString(16)}: the figure cloned from an elided mesh frames like the old build's`, () => {
-        const on = arm(portal), off = arm(portal);
-        const lazy = on.smr.createSetupMeshWithOverrides(setup, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, true)!;
-        const full = off.smr.createSetupMeshWithOverrides(setup, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, false)!;
-        expect(elidedPartIndices(lazy).length, 'the setup has dormant parts').toBeGreaterThan(0);
-        const want = examineCamera(full.clone(true));
-        const bare = examineCamera(lazy.clone(true));
-        const n = elidedPartIndices(lazy).length;
-        const restored = cloneForExamine(lazy, on.smr);
-        expect(restored.children.length).toBe(lazy.children.length + n);
-        const got = examineCamera(restored);
-        for (let i = 0; i < 3; i++) expect(Math.abs(got[i] - want[i]), `axis ${i}`).toBeLessThan(0.01);
-        if (setup !== HUMAN) {
-          // positive control: without the restore the camera is somewhere else, so the equality above can fail
-          expect(Math.max(...bare.map((v, i) => Math.abs(v - want[i])))).toBeGreaterThan(0.05);
-        }
-      });
-    }
-  });
+  // The examine framing over the dormant parts (retail's CPartArray::GetBoundingBox @ 00518ef0 boxes every part) moved with the clone it served: tests/verify-examine-figure-bounds.ts pins the box of
+  // 0x02000d7d, 0x02000be5, 0x02000f2f and 0x020015b3 (dormant parts counted) against goldens frozen from this build's old clone path.
 });

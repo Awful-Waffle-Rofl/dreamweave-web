@@ -642,24 +642,23 @@ describe('GameUI: chat font that missed is applied on arrival; arrival repaint r
     }
   });
 
-  it('replaceExaminePreview redraws only the open figure of that object', () => {
+  it('redrawExaminePreview redraws only the open figure of that object', () => {
     const ui = newUI();
     const canvas = domWindow.document.createElement('canvas');
     canvas.className = 'ac-examine-preview';
     const viewport = domWindow.document.createElement('div');
     viewport.appendChild(canvas);
     const drawn: unknown[] = [];
-    ui.renderExaminePreview = (_c: unknown, mesh: unknown) => { drawn.push(mesh); };
-    const mesh = new THREE.Group();
-    expect(ui.replaceExaminePreview(0x50000001, mesh)).toBe(false); // nothing open
+    ui.renderExaminePreview = (c: unknown) => { drawn.push(c); };
+    expect(ui.redrawExaminePreview(0x50000001)).toBe(false); // nothing open
     ui.examinePanelHandle = { elements: new Map([[0x10000148, viewport]]) };
     ui.examineCurrentGuid = 0x50000001;
     ui.examineCurrentPage = 'creature';
     expect(ui.isExaminingFigure(0x50000001)).toBe(true);
-    expect(ui.replaceExaminePreview(0x50000002, mesh)).toBe(false);
-    expect(ui.replaceExaminePreview(0x50000001, mesh)).toBe(true);
-    expect(drawn).toEqual([mesh]);
+    expect(ui.redrawExaminePreview(0x50000002)).toBe(false);
+    expect(ui.redrawExaminePreview(0x50000001)).toBe(true);
+    expect(drawn).toEqual([canvas]);
     ui.examineCurrentPage = 'item';
-    expect(ui.replaceExaminePreview(0x50000001, mesh)).toBe(false);
+    expect(ui.redrawExaminePreview(0x50000001)).toBe(false);
   });
 });
