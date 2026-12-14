@@ -9755,7 +9755,7 @@ export class GameUI {
   private syncChargenViewAnimation(rebuilt: boolean, anim: ChargenViewAnim): void {
     if (anim.view === 'summary') { this.syncChargenSummaryAnimation(rebuilt); return; }
     const animator = (this.chargenViewAnimator ??= new ChargenViewAnimator(this.portalDb, this.uiPortalDb));
-    if (rebuilt) animator.bind(this.wizard.heritage);
+    if (rebuilt) animator.bindHeritage(this.wizard.heritage);
     if (anim.key !== this.chargenViewAnimKey || animator.currentMode === null) {
       this.chargenViewAnimKey = anim.key;
       if (anim.idle) animator.start(); else animator.stop();
@@ -9780,7 +9780,7 @@ export class GameUI {
       animator.clear();
       return;
     }
-    if (rebuilt) animator.bind(this.wizard.heritage);
+    if (rebuilt) animator.bindHeritage(this.wizard.heritage);
     if (animator.currentMode !== 'idle') animator.start();
     if (animator.playing) this.startChargenViewTicks();
   }

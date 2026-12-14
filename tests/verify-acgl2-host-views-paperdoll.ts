@@ -3,7 +3,7 @@
  *
  * A recording fake stands in for the acgl2 viewport behind the real view seam, so the assertions are on what the core would receive: the figure's setup, scale and
  * dressing, the held doll frames and heading, the camera and light, the selection blink's levels on the right parts, and the restore. The other half is the
- * fallback: whenever acgl2 draws nothing (no view, a failed draw, no animation), the existing three.js draw runs, unchanged.
+ * fallback: whenever acgl2 draws nothing (no view, a failed draw, no animation), the portrait area is left empty.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
@@ -102,7 +102,7 @@ function rig(): Rig {
   return r;
 }
 
-describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording fake viewport, fake three renderer)', () => {
+describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording fake viewport)', () => {
   const saved: Record<string, unknown> = {};
   let savedGetContext: unknown;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -130,18 +130,11 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
 
   function setup(opts: { views?: boolean; frames?: boolean; parts?: number } = {}) {
     const r = rig();
-    const threeDraws = { n: 0 };
-    const renderer = {
-      getRenderTarget: () => null, setRenderTarget: () => {}, getClearAlpha: () => 1, setClearAlpha: () => {},
-      clear: () => {}, readRenderTargetPixels: () => {},
-      info: { programs: [] },
-      render: () => { threeDraws.n++; },
-    };
+    const blanks = { n: 0 };
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUI(container);
     ui.setUIHost({
-      renderer: renderer as never,
       playerModel: playerModel(opts.parts),
       ...(opts.views === false ? {} : { creatureViews: r.host }),
       paperdollFigure: () => look,
@@ -151,14 +144,18 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const el = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(el);
     ui.paperdollPortraitEl = el;
-    const draw = (partLighting?: unknown) => ui.renderPaperdollToElement(el, W, H, partLighting);
-    return { r, ui, el, draw, threeDraws };
+    // A draw acgl2 refused leaves the portrait area empty: no canvas in the element.
+    const draw = (partLighting?: unknown) => {
+      ui.renderPaperdollToElement(el, W, H, partLighting);
+      if (!el.querySelector('canvas[data-paperdoll-portrait]')) blanks.n++;
+    };
+    return { r, ui, el, draw, blanks };
   }
 
   it('hands the viewport the player\'s setup and scale, its appearance, the held doll frames at the retail heading, the heritage camera and the doll light', () => {
-    const { r, draw, threeDraws, el } = setup();
+    const { r, draw, blanks, el } = setup();
     draw();
-    expect(threeDraws.n).toBe(0); // acgl2 drew it
+    expect(blanks.n).toBe(0); // acgl2 drew it
     expect(r.viewportsMade).toBe(1);
     expect(r.created).toHaveLength(1); // the one object
     const obj = r.created[0] as Record<string, unknown>;
@@ -223,7 +220,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
 
   it('the selection blink is HIGH, then LOW, then the restore, on the selected regions\' parts only, drawn each step', () => {
     vi.useFakeTimers();
-    const { r, ui, draw, threeDraws } = setup();
+    const { r, ui, draw, blanks } = setup();
     draw();
     r.log.length = 0;
     // The blink of the chest region (mask 0x404 -> part 0), as beginPaperdollPartSelection arms it.
@@ -240,7 +237,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(LIGHT_HIGH).toEqual({ luminosity: 0.99, diffuse: 1.0 });
     expect(LIGHT_LOW).toEqual({ luminosity: 0.0, diffuse: 0.35 });
     expect(r.created).toHaveLength(1); // the blink never rebuilt the figure
-    expect(threeDraws.n).toBe(0);
+    expect(blanks.n).toBe(0);
     expect(ui.paperdollBlink).toBeNull();
   });
 
@@ -255,62 +252,62 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     ]);
   });
 
-  describe('every way acgl2 does not draw leaves three.js to draw, unchanged', () => {
-    it('no creatureViews on the host: three draws, no viewport', () => {
-      const { r, draw, threeDraws } = setup({ views: false });
+  describe('every way acgl2 does not draw leaves the portrait area empty', () => {
+    it('no creatureViews on the host: the portrait is empty, no viewport', () => {
+      const { r, draw, blanks } = setup({ views: false });
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
       expect(r.viewportsMade).toBe(0);
     });
 
-    it('open answers null (the switch is off): three draws and no viewport is made', () => {
-      const { r, draw, threeDraws } = setup();
+    it('open answers null (the switch is off): the portrait is empty and no viewport is made', () => {
+      const { r, draw, blanks } = setup();
       r.state.wanted = false;
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
       expect(r.viewportsMade).toBe(0);
       expect(r.created).toEqual([]);
     });
 
-    it('draw answers false (a lost context reads nothing): three draws', () => {
-      const { r, draw, threeDraws } = setup();
+    it('draw answers false (a lost context reads nothing): the portrait is empty', () => {
+      const { r, draw, blanks } = setup();
       r.state.readOk = false;
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
     });
 
-    it('a partly dressed figure is never shown undressed: three draws it, and the half-made figure is removed', () => {
-      const { r, draw, threeDraws } = setup();
+    it('a partly dressed figure is never shown undressed: the portrait is empty, and the half-made figure is removed', () => {
+      const { r, draw, blanks } = setup();
       r.state.complete = false;
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
       expect(r.log).toContain('remove 7');
       expect(r.log).not.toContain('render');
     });
 
-    it('the doll animation is not resident: three draws, and no viewport is made', () => {
-      const { r, draw, threeDraws } = setup({ frames: false });
+    it('the doll animation is not resident: the portrait is empty, and no viewport is made', () => {
+      const { r, draw, blanks } = setup({ frames: false });
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
       expect(r.viewportsMade).toBe(0);
     });
 
-    it('a throw in the core turns the views off for the session: that draw and every later one are three.js, and the view is not re-opened', () => {
-      const { r, draw, threeDraws } = setup();
+    it('a throw in the core turns the views off for the session: that draw and every later one are empty, and the view is not re-opened', () => {
+      const { r, draw, blanks } = setup();
       r.state.throwIn = 'render';
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
       r.state.throwIn = null;
       draw(); draw();
-      expect(threeDraws.n).toBe(3);
+      expect(blanks.n).toBe(3);
       expect(r.viewportsMade).toBe(1);
     });
 
-    it('the host has no figure yet (the model is not built): three draws', () => {
-      const { r, ui, draw, threeDraws } = setup();
+    it('the host has no figure yet (the model is not built): the portrait is empty', () => {
+      const { r, ui, draw, blanks } = setup();
       ui.uiHost.paperdollFigure = () => null;
       draw();
-      expect(threeDraws.n).toBe(1);
+      expect(blanks.n).toBe(1);
       expect(r.viewportsMade).toBe(0);
     });
   });
@@ -330,14 +327,14 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
   });
 
   it('a view the host closed under the caller (the switch went off and on) is asked for again on the next draw', () => {
-    const { r, draw, threeDraws } = setup();
+    const { r, draw, blanks } = setup();
     draw();
     r.host.closeAll(true); // what setEnabled(false) does to every open view
     expect(r.host.openCount).toBe(0);
     draw();
     expect(r.viewportsMade).toBe(2);
     expect(r.host.openCount).toBe(1);
-    expect(threeDraws.n).toBe(0);
+    expect(blanks.n).toBe(0);
     expect(r.created).toHaveLength(2); // the figure was made again on the new view
   });
 
@@ -391,7 +388,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
   });
 
   it('a blink on parts the Setup does not have lights only the ones it has, and the step still draws with acgl2', () => {
-    const { r, draw, threeDraws } = setup({ parts: 3 }); // part_0 .. part_2
+    const { r, draw, blanks } = setup({ parts: 3 }); // part_0 .. part_2
     draw();
     r.log.length = 0;
     draw({ parts: [2, 6], levels: LIGHT_HIGH }); // the arms: parts 2 and 6; this Setup has no part 6
@@ -399,16 +396,16 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([
       `luminosity 7 2 ${LIGHT_HIGH.luminosity}`, `diffuse 7 2 ${LIGHT_HIGH.diffuse}`, 'luminosity 7 2 0', 'diffuse 7 2 1',
     ]);
-    expect(threeDraws.n).toBe(0);
+    expect(blanks.n).toBe(0);
   });
 
   it('a blink on parts the Setup has none of lights nothing and still draws with acgl2', () => {
-    const { r, draw, threeDraws } = setup({ parts: 3 });
+    const { r, draw, blanks } = setup({ parts: 3 });
     draw();
     r.log.length = 0;
     draw({ parts: [10, 13], levels: LIGHT_HIGH });
     expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([]);
-    expect(threeDraws.n).toBe(0);
+    expect(blanks.n).toBe(0);
   });
 });
 

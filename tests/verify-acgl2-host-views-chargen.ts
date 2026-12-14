@@ -1,6 +1,6 @@
 /**
  * The chargen appearance and summary views and the barber draw through acgl2's creature views (A4.8c.5): what the viewport receives (the look, the pose, the
- * camera, the light), the frames per animator tick, every way the caller keeps its three.js draw, and the allocation of the 30 fps loop. The real `GameUI`
+ * camera, the light), the frames per animator tick, every way a refused view leaves its canvas empty (there is no other draw), and the allocation of the 30 fps loop. The real `GameUI`
  * chargen draw and the real `barberPreviewRenderer` run over the real `CreatureViewsHost`; only the viewport behind it is a recording fake.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -72,7 +72,7 @@ function rig(quiet = false): Rig {
     resetState: () => {},
     log: () => {},
   };
-  const ctx = { createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => { if (!quiet) log.push('put'); } };
+  const ctx = { createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => { if (!quiet) log.push('put'); }, clearRect: () => { if (!quiet) log.push('clear'); } };
   const canvas = (): HTMLCanvasElement => ({ width: 32, height: 24, isConnected: true, getContext: () => ctx }) as unknown as HTMLCanvasElement;
   return { host: new CreatureViewsHost(deps), log, state, created, dressed, framesSeen, canvas };
 }
@@ -104,18 +104,18 @@ describe('GameUI chargen views through acgl2', () => {
       buildCharacterModel: () => { calls.model++; return null; },
       getSexCG: () => null,
     };
-    ui.uiHost = { characterModelBuilder: builder, renderer: {}, creatureViews: r.host };
+    ui.uiHost = { characterModelBuilder: builder, creatureViews: r.host };
     const frames = opts.frames ?? POSE;
     const binds: unknown[] = [];
     const bindHeritages: unknown[] = [];
-    const animator = { bind(g: unknown, h: unknown) { binds.push(g); bindHeritages.push(h); }, clear() {}, dispose() {}, start: () => true, stop: () => true, update: () => true, frames: () => frames, currentMode: 'idle', playing: false };
+    const animator = { bindHeritage(h: unknown) { binds.push(h); bindHeritages.push(h); }, clear() {}, dispose() {}, start: () => true, stop: () => true, update: () => true, frames: () => frames, currentMode: 'idle', playing: false };
     ui.chargenViewAnimator = animator;
     ui.chargenSummaryAnimator = animator;
     return { ui, calls, animator, binds, bindHeritages };
   }
   const anim = { view: 'appearance' as const, idle: true, key: 'appearance:0' };
 
-  it('the figure that reaches the viewport is buildCharacterLook\'s output, with the camera, light and heading of the page, and nothing is built for three.js', () => {
+  it('the figure that reaches the viewport is buildCharacterLook\'s output, with the camera, light and heading of the page, and no three.js model is built', () => {
     const r = rig();
     const { ui, calls } = makeUI(r);
     ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
@@ -166,7 +166,7 @@ describe('GameUI chargen views through acgl2', () => {
     expect(r.log.filter((x) => x === 'dispose')).toHaveLength(2);
   });
 
-  describe('the caller keeps its three.js draw, unchanged', () => {
+  describe('a refused view leaves the canvas empty (no other draw)', () => {
     it.each([
       ['the knob is off (open answers null)', (r: Rig) => { r.state.knobs.chargen = false; }],
       ['the figure dresses only in part', (r: Rig) => { r.state.complete = false; }],
@@ -176,16 +176,18 @@ describe('GameUI chargen views through acgl2', () => {
       apply(r);
       const { ui, calls } = makeUI(r);
       ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
-      expect(calls.model).toBe(1); // three.js built its model
+      expect(calls.model).toBe(0); // no three.js model is built
+      expect(r.log).toContain('clear'); // the canvas was emptied
       if (r.state.knobs.chargen === false) expect(r.state.opens).toBe(0);
     });
 
-    it('no creature views on the host: the three.js path runs and nothing else', () => {
+    it('no creature views on the host: the canvas is emptied and nothing else happens', () => {
       const r = rig();
       const { ui, calls } = makeUI(r);
       ui.uiHost.creatureViews = undefined;
       ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
-      expect(calls).toEqual({ look: 0, model: 1 });
+      expect(calls).toEqual({ look: 0, model: 0 });
+      expect(r.log).toContain('clear');
       expect(r.state.opens).toBe(0);
     });
 
@@ -212,7 +214,7 @@ describe('GameUI chargen views through acgl2', () => {
       expect(offers).toBeGreaterThanOrEqual(3); // offered again, not once for ever
       expect(offers).toBeLessThanOrEqual(4); // 90 ticks: the first, then one per 31
       expect(calls.look).toBe(1);
-      expect(calls.model).toBe(90); // three.js drew every one of them
+      expect(calls.model).toBe(0); // nothing is ever built for three.js
       r.state.complete = true;
       r.log.length = 0;
       for (let i = 0; i < 31 && !r.log.includes('put'); i++) ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
@@ -220,12 +222,11 @@ describe('GameUI chargen views through acgl2', () => {
       expect(r.state.opens).toBe(1);
     });
 
-    it('the animator binds once to an empty group when acgl2 takes the figure, and a failed pose and its recovery do not bind again', () => {
+    it('the animator binds its heritage once when acgl2 takes the figure, and a failed pose and its recovery do not bind again', () => {
       const r = rig();
       const { ui, binds } = makeUI(r);
       ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
       expect(binds).toHaveLength(1);
-      expect((binds[0] as { children: unknown[] }).children).toHaveLength(0);
       r.state.placeOk = false;
       ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
       r.state.placeOk = true;
@@ -299,7 +300,7 @@ describe('GameUI chargen views through acgl2', () => {
       for (const leave of ['closeAllPanels', 'showCharacterSelect'] as const) {
         const r = rig();
         const { ui } = makeUI(r);
-        const draw = barberPreviewRenderer({ characterModelBuilder: ui.uiHost.characterModelBuilder, renderer: {}, creatureViews: r.host } as never);
+        const draw = barberPreviewRenderer({ characterModelBuilder: ui.uiHost.characterModelBuilder, creatureViews: r.host } as never);
         draw(r.canvas(), { viewRevision: 1, view: { heading: 180 }, heritage: 1, gender: 1, appearanceInfo: () => ({}), previewSetupId: 0, camera: [0, -0.65, 1.7] } as never);
         expect(r.host.openCount).toBe(1);
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -345,18 +346,20 @@ describe('GameUI chargen views through acgl2', () => {
       expect(r.host.openCount).toBe(0);
     });
 
-    it('a setPose that answers false is the three.js draw for that call only: the next call uses the view again, with no new viewport', () => {
+    it('a setPose that answers false empties the canvas for that call only: the next call uses the view again, with no new viewport', () => {
       const r = rig();
       const { ui, calls } = makeUI(r);
       ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
-      expect(calls.model).toBe(0);
+      expect(r.log).not.toContain('clear');
       r.state.placeOk = false;
+      r.log.length = 0;
       ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
-      expect(calls.model).toBe(1); // three.js drew this call
+      expect(r.log).toContain('clear'); // this call left the canvas empty
+      expect(calls.model).toBe(0);
       r.state.placeOk = true;
       r.log.length = 0;
       ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
-      expect(calls.model).toBe(1);
+      expect(r.log).not.toContain('clear');
       expect(r.log).toContain('put'); // acgl2 again
       expect(r.state.opens).toBe(1);
     });
@@ -387,13 +390,12 @@ describe('the barber through acgl2', () => {
     const { barberPreviewRenderer } = await import('../packages/renderer/src/ui/BarberPanel.js');
     const host = {
       characterModelBuilder: { buildCharacterLook: () => { calls.look++; return getLook(); }, buildCharacterModel: () => { calls.model++; return null; } },
-      renderer: {},
       creatureViews: r.host,
     } as never;
     return barberPreviewRenderer(host);
   }
 
-  it('the look reaches the viewport over the page\'s alternate setup, with the page\'s camera and heading, and three.js builds nothing', async () => {
+  it('the look reaches the viewport over the page\'s alternate setup, with the page\'s camera and heading, and no three.js model is built', async () => {
     const r = rig();
     const calls = { look: 0, model: 0 };
     const draw = await renderer(r, calls);
@@ -408,7 +410,7 @@ describe('the barber through acgl2', () => {
     expect(r.log.filter((x) => x === 'create')).toHaveLength(1);
   });
 
-  it('closing the page gives the viewport back; a refusal keeps the three.js draw', async () => {
+  it('closing the page gives the viewport back; a refusal leaves the canvas empty', async () => {
     const r = rig();
     const calls = { look: 0, model: 0 };
     const draw = await renderer(r, calls) as ((c: HTMLCanvasElement, m: never) => void) & { close(): void };
@@ -421,8 +423,10 @@ describe('the barber through acgl2', () => {
     r2.state.complete = false;
     const calls2 = { look: 0, model: 0 };
     const draw2 = await renderer(r2, calls2);
+    r2.log.length = 0;
     draw2(r2.canvas(), model());
-    expect(calls2.model).toBe(1);
+    expect(calls2.model).toBe(0);
+    expect(r2.log).toContain('clear');
   });
 
   it('a view closed under the page (closeAll(true)) is reopened by the next draw, with its figure', async () => {
@@ -469,14 +473,16 @@ describe('the barber through acgl2', () => {
     expect(r.log).toContain('put');
   });
 
-  it('a setPose that answers false is the three.js draw for that call only', async () => {
+  it('a setPose that answers false empties the canvas for that call only', async () => {
     const r = rig();
     const calls = { look: 0, model: 0 };
     const draw = await renderer(r, calls);
     draw(r.canvas(), model());
     r.state.placeOk = false;
+    r.log.length = 0;
     draw(r.canvas(), model());
-    expect(calls.model).toBe(1);
+    expect(calls.model).toBe(0);
+    expect(r.log).toContain('clear');
     r.state.placeOk = true;
     r.log.length = 0;
     draw(r.canvas(), model());
