@@ -55,7 +55,10 @@ async function main(): Promise<number> {
       if (!fin.found) { log('[object-census] game loop not found'); return 3; }
       const built = await prebuildAcgl2(page, log);
       if (built !== 'built') { log('[object-census] acgl2 not built'); return 3; }
-      const cap = await page.evaluate(objectCensusJs({ itemTypeCreature: ItemType.Creature as number, descFlagPlayer: ObjectDescriptionFlag.Player as number }, warm)) as CensusCapture;
+      const capture = async (): Promise<CensusCapture> => await page.evaluate(objectCensusJs({ itemTypeCreature: ItemType.Creature as number, descFlagPlayer: ObjectDescriptionFlag.Player as number }, warm)) as CensusCapture;
+      let cap = await capture();
+      // Right after a realm change the host may not have streamed the landblock in yet: one retry of an empty first sample, a few seconds later.
+      if (cap.objectsTotal === 0) { log('[object-census] first sample saw 0 server objects; sampling once more in 8 s'); await page.waitForTimeout(8000); cap = await capture(); }
       const report = judgeCensus(cap, { edgeMargin, rangeM, minJudged });
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });

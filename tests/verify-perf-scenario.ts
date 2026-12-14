@@ -13,7 +13,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, waitForRealmArrival, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
@@ -998,6 +998,24 @@ describe('gotoScenarioTask: realm and prep', () => {
     const r = realmWorld({ start: 1 });
     await gotoScenarioTask(r.page, realmScenario({ realm: 1 }));
     expect(r.saw.filter((l) => l.startsWith('[REALM]')).length).toBeGreaterThanOrEqual(2); // the real sink saw both replies, so the tap swallows nothing
+  });
+  it('waitForRealmArrival polls the server position until it is back at the spot (same cell, within the arrival tolerance), and gives up at the deadline', async () => {
+    const spot = { cellId: 0xA8B5000B, x: 36.5, y: 60.5 };
+    const seq: any[] = [null, { cellId: 0x00010001, x: 1, y: 1 }, { cellId: 0xA8B5000B, x: 36.5, y: 60.5 }];
+    let reads = 0, waits = 0;
+    const page = { evaluate: async () => ({ position: seq[Math.min(reads++, seq.length - 1)] }), waitForTimeout: async () => { waits++; } };
+    expect(await waitForRealmArrival(page as any, spot, 60_000)).toBe(true);
+    expect(reads).toBe(3); expect(waits).toBe(3);
+    let t = 0;
+    const never = { evaluate: async () => ({ position: null }), waitForTimeout: async () => undefined };
+    expect(await waitForRealmArrival(never as any, spot, 5000, () => (t += 2000))).toBe(false);
+  });
+  it('a no-realm scenario returning from realm 121 waits for the server to report the character back at its spot before the teleport', async () => {
+    const r = realmWorld({ start: 121 });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    const out = sends(r.calls);
+    expect(out.indexOf(realmScenario().teleport)).toBeGreaterThan(out.indexOf('@telerealm 0'));
   });
   it('parseRealmLine reads ACE\'s RealmLine.Format and nothing else', () => {
     expect(parseRealmLine('[REALM] id=1 inst=0 eph=0 name=Weave')).toEqual({ id: 1, inst: 0, eph: false, name: 'Weave', line: '[REALM] id=1 inst=0 eph=0 name=Weave' });

@@ -725,6 +725,18 @@ export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
 /** Frames pass between the last write and the judging read. */
 export const GOTO_FRAMES_MS = 500;
 
+/** After a realm switch (a teleport to the same coordinates): poll the server position until it is at `spot` again (the same arrival test goto uses), bounded by `timeoutMs`. Returns whether it arrived; a miss is not an error (the scenario's own teleport and arrival check follow). */
+export async function waitForRealmArrival(page: PerfPage, spot: NonNullable<PinState['position']>, timeoutMs: number, now: () => number = Date.now): Promise<boolean> {
+  const target = `@teleloc 0x${(spot.cellId >>> 0).toString(16).padStart(8, '0')} [${spot.x} ${spot.y} 0] 1 0 0 0`;
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    await page.waitForTimeout(1000);
+    const st = (await page.evaluate(readPinsJs())) as PinState;
+    if (atTeleportTarget(target, st.position)) return true;
+    if (now() >= deadline) return false;
+  }
+}
+
 /** What to print when goto did not arrive: a refusal after the arrival (its own text), the realm that could not be entered, or the teleport that never landed. One copy for every caller (four had drifted). */
 export function gotoFailureText(went: Pick<GotoResult, 'refusal' | 'realmError'>): string {
   return went.refusal ?? (went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position');
@@ -893,7 +905,10 @@ async function gotoScenarioInner(
       const have = await readRealmTask(page);
       if (have && have.id !== 0) {
         (opts.log ?? console.log)(`[realm] account left in realm ${have.id}, returning it to realm 0`);
+        const before = ((await page.evaluate(readPinsJs())) as PinState).position;
         await enterRealmTask(page, 0, opts.realm);
+        // `@telerealm 0` is a teleport to the CURRENT coordinates: wait for the server to report the character there again before the scenario's own @teleloc.
+        if (before) await waitForRealmArrival(page, before, opts.arriveTimeoutMs ?? GOTO_ARRIVE_TIMEOUT_MS);
       }
     } catch (e) {
       if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
