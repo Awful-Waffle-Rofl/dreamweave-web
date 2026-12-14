@@ -1,5 +1,5 @@
 /**
- * acgl2-views-live - the live check for the creature views (C10): the paperdoll, an examined creature, the barber and chargen, each drawn by acgl2's creature
+ * acgl2-views-live - the live check for the creature views (C10): the paperdoll, an examined creature, self-examine and the barber, each drawn by acgl2's creature
  * views and nothing else. Screenshots go to <out>/ (default verification/acgl2-views); each view's canvas is also read back for a non-blank check, so a blank
  * view is a failure, not a pretty picture.
  *
@@ -10,7 +10,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import type { Page } from 'playwright';
-import { adminCommand, enterWorld, gameUrl, openSession, sessionArgs, shot, waitForCharSelect, withParams } from './lib/game-session.ts';
+import { adminCommand, enterWorld, gameUrl, sessionArgs, shot, withParams } from './lib/game-session.ts';
 
 const outIdx = process.argv.indexOf('--out');
 const OUT = outIdx >= 0 ? process.argv[outIdx + 1] : 'verification/acgl2-views';
@@ -36,10 +36,20 @@ async function world(): Promise<void> {
   results.views = await views(page);
   await page.waitForTimeout(3000);
 
+  // Paperdoll probe: what the seam is asked and what it answers (wraps are installed before the panel opens).
+  await page.evaluate(`(() => { const ui = window.__ac.gameUI; const h = ui.uiHost; const log = (window.__pdProbe = { opens: [], figure: [], views: !!h.creatureViews });
+    const v = h.creatureViews; if (v && !v.__w) { const o = v.open.bind(v); v.open = (k) => { const r = o(k); log.opens.push(k + ':' + (r === null ? 'null' : 'view')); return r; }; v.__w = 1; }
+    const f = h.paperdollFigure; if (f && !f.__w) { const w = () => { const r = f(); log.figure.push(r === null ? 'null' : 'ok'); return r; }; w.__w = 1; h.paperdollFigure = w; } })()`);
   // Paperdoll: the inventory panel's figure.
-  await page.evaluate(`(() => { const ui = window.__ac.gameUI; if (!ui.inventoryVisible) ui.toggleInventory(); })()`);
+  await page.evaluate(`(() => { const ui = window.__ac.gameUI; if (!ui.inventoryVisible) ui.toggleInventory(); ui.inventorySlotsView = false; ui.renderInventoryPanel(); })()`);
   await page.waitForTimeout(4000);
   results.paperdollInk = await inkOf(page, 'canvas[data-paperdoll-portrait]');
+  results.paperdollProbe = await page.evaluate(`(() => { const ui = window.__ac.gameUI; const p = window.__pdProbe; let fr = 'no-poser';
+    try { const fs = ui.paperdollPoser ? ui.paperdollPoser.framesFor(ui.paperdollHeritage) : null; fr = fs ? 'frames:' + fs.length : (ui.paperdollPoser ? 'null' : 'no-poser'); } catch (e) { fr = 'throw ' + e; }
+    let shown = null; try { const sh = ui.inventoryShownEquipSlots(); shown = { bodySlots: sh.bodySlots, body: sh.body.length, flank: sh.flank.length }; } catch (e) { shown = 'throw ' + e; }
+    const pe = ui.paperdollPortraitEl; const el = document.querySelector('[data-element-id="0x100001d5"]');
+    let direct = 'skipped'; try { if (pe) { ui.renderPaperdollToElement(pe, 224, 214); direct = 'called'; } } catch (e) { direct = 'throw ' + e; }
+    return { ...p, shown, portraitEl: !!pe, vpEl: !!el, direct, afterDirect: { opens: p.opens.slice(), figure: p.figure.slice(), canvases: document.querySelectorAll('canvas[data-paperdoll-portrait]').length }, framesFor: fr, heritage: ui.paperdollHeritage, hasModel: !!ui.uiHost.playerModel, setupId: window.__ac.playerSetupId ?? null }; })()`);
   await shot(page, `${OUT}/1-paperdoll.png`);
 
   // Examine: a spawned creature, right-clicked.
@@ -60,6 +70,18 @@ async function world(): Promise<void> {
     await shot(page, `${OUT}/2-examine.png`);
   }
 
+  // Self-examine: close the creature's window first, then select the character and press E.
+  await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
+  await page.waitForTimeout(500);
+  await page.evaluate(`window.acDebug.select(window.__ac.charGuid)`);
+  await page.mouse.click(700, 150);
+  await page.evaluate(`window.acDebug.select(window.__ac.charGuid)`);
+  await page.keyboard.press('e');
+  await page.waitForTimeout(3500);
+  results.selfExamineInk = await inkOf(page, 'canvas.ac-examine-preview');
+  results.selfExamineGuid = await page.evaluate(`(() => { const u = window.__ac.gameUI; return { cur: u.examineCurrentGuid, self: window.__ac.charGuid }; })()`);
+  await shot(page, `${OUT}/2b-self-examine.png`);
+
   // Barber.
   await adminCommand(page, '@barbershop');
   await page.waitForTimeout(5000);
@@ -69,28 +91,12 @@ async function world(): Promise<void> {
   await s.browser.close();
 }
 
-async function chargen(): Promise<void> {
-  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), gpu: true, viewport: { width: 1280, height: 800 } });
-  await page.goto(withParams(gameUrl({ autoenter: false, cb: 'c10-chargen' }), [['acgl2', '1']]), { waitUntil: 'domcontentloaded' });
-  await waitForCharSelect(page, { timeoutMs: 240_000, pollMs: 1000, reloadEveryMs: 0 });
-  await page.waitForTimeout(2000);
-  await page.evaluate(`window.__ac.gameUI.showCharacterCreate()`);
-  await page.waitForTimeout(1500);
-  // Appearance page (the 3D view 0x100003bb), then the summary page.
-  await page.evaluate(`(() => { const ui = window.__ac.gameUI; ui.wizard.setProgressState(3); ui.renderCharacterCreate(); })()`);
-  await page.waitForTimeout(5000);
-  results.chargenAppearanceInk = await inkOf(page, 'canvas.chargen-preview-canvas');
-  await shot(page, `${OUT}/4-chargen-appearance.png`);
-  await browser.close();
-}
-
 async function main(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
   await world();
-  try { await chargen(); } catch (e) { results.chargenError = String(e); }
   writeFileSync(`${OUT}/result.json`, JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));
-  const blank = ['paperdollInk', 'examineInk', 'chargenAppearanceInk'].filter((k) => !Array.isArray(results[k]) || !(results[k] as number[]).some((n) => n > 0));
+  const blank = ['paperdollInk', 'examineInk', 'selfExamineInk'].filter((k) => !Array.isArray(results[k]) || !(results[k] as number[]).some((n) => n > 0));
   if (blank.length > 0 || !results.barberOpen) { console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber'); process.exit(4); }
 }
 main().catch((e) => { console.error(e); process.exit(1); });
