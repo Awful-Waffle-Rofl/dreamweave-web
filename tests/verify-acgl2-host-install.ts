@@ -207,7 +207,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     ['a throw in the host before the frame (the sky root list)', { skyPivotsFn: () => { throw new Error('sky roots broke'); } }],
   ])('%s: one notice, a blank world, no three frame and no throw on any later frame', async (_name, extra) => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, ...extra });
+    const r = rig({ search: '', notices, ...extra });
     await r.settle();
     expect(r.inst.handle.enabled).toBe(true);
     expect(() => r.frame()).not.toThrow(); // the frame that threw is absorbed, not rethrown into the render loop
