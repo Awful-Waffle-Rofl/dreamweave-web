@@ -29,8 +29,8 @@ export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario
       getFrame(pos, quat) {
         if (step >= sc.goneAt) return false;
         const f = framePose(step);
-        pos.set(...f.pos);
-        quat.set(...f.quat);
+        pos.x = f.pos[0]; pos.y = f.pos[1]; pos.z = f.pos[2];
+        quat.x = f.quat[0]; quat.y = f.quat[1]; quat.z = f.quat[2]; quat.w = f.quat[3];
         return true;
       },
       offset: HOOK_OFFSET,

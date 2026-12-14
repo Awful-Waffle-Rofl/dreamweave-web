@@ -59,8 +59,10 @@ import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLi
 import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from './HiddenDraw.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
-import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
+import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
@@ -1136,6 +1138,7 @@ export class ServerObjectManager {
     this.setupModelRenderer = setupModelRenderer;
     this.appearanceManager = appearanceManager;
     this.scene = scene;
+    setPartFramePublisher(this.publishFor);
   }
 
   /** Set the portal DAT database for animation loading. */
@@ -1733,6 +1736,9 @@ export class ServerObjectManager {
         obj.record = rec;
         rec.cellId = (obj.objCellId ?? 0) | 0;
         rec.drawn = true; // a new root is visible (three's default) until the frame's applyVisibility says otherwise
+        // C1a-2: the root's part state is mirrored into the record from here on (the part writers find it through the link); the parts the build made are filed first.
+        linkPartRecord(obj.mesh, rec);
+        refreshRecord(obj.mesh);
         this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
         // BUG.remote-anim-sound-hooks — the object's sound table is its wire
         // stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the
@@ -2021,6 +2027,7 @@ export class ServerObjectManager {
       }
       this.scene.remove(obj.mesh);
       this.disposeMesh(obj);
+      unlinkPartRecord(obj.mesh); // before the record goes back to the pool: a stale root (a script anchor) must not write the next object's record
       obj.mesh = null;
     }
 
@@ -2063,6 +2070,7 @@ export class ServerObjectManager {
       }
       this.scene.remove(obj.mesh);
       this.disposeMesh(obj);
+      unlinkPartRecord(obj.mesh);
       obj.mesh = null;
     }
     this.objects.delete(guid);
@@ -2242,6 +2250,7 @@ export class ServerObjectManager {
       const oldTranslucencyOriginal = (oldMesh.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0;
       this.scene.remove(oldMesh);
       this.disposeMesh(obj); // the lighting copies die with the old parts
+      unlinkPartRecord(oldMesh); // the new mesh takes the record below
 
       try {
         const createData: CreateObjectData = {
@@ -2295,6 +2304,7 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
@@ -2330,6 +2340,7 @@ export class ServerObjectManager {
           }
         }
       } catch (err) {
+        if (obj.mesh) unlinkPartRecord(obj.mesh);
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).
@@ -3538,6 +3549,53 @@ export class ServerObjectManager {
    * 00515d10 only resets update_time, so no sequence frames are stepped and
    * none of their hooks (footsteps, swing sounds) replay at once on return.
    */
+  /** The local player's Setup and placement (main installs it): the player has no ServerObject, and its part frames need them. */
+  selfPartHost: { setupId(): number; placement(): number } | null = null;
+  /** setupId -> placement -> the Setup's part placement frames by part index (built once per pair). */
+  private readonly restFrameCache = new Map<number, Map<number, Frame[]>>();
+
+  /** The Setup's part frames at `placement` by Setup part index (the pose its part nodes start at); null when the Setup does not load. */
+  private restFramesOf(setupId: number, placement: number): readonly Frame[] | null {
+    let byPlacement = this.restFrameCache.get(setupId);
+    const hit = byPlacement?.get(placement);
+    if (hit !== undefined) return hit;
+    if (byPlacement === undefined) { byPlacement = new Map(); this.restFrameCache.set(setupId, byPlacement); }
+    const frames: Frame[] = []; // stays empty when the Setup does not load: cached all the same, so a failing Setup is not reloaded every frame
+    let setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null = null;
+    try { setup = this.setupModelRenderer.loadSetupModel(setupId); } catch { setup = null; }
+    if (setup) {
+      try { for (const p of getPartPlacements(setup, placement)) frames[p.partIndex] = p.frame; } catch { frames.length = 0; } // a Setup without part data: no rest pose (the animation frames still publish)
+    }
+    byPlacement.set(placement, frames);
+    return frames;
+  }
+
+  /** Write `rec`'s part frames from the animation's pose now (C5b; see PartFrameWriter). */
+  private publishFrames(rec: ObjectRecord, guid: number, setupId: number, placement: number): void {
+    writePartFrames(rec, this.partFramesOf(guid), this.restFramesOf(setupId, placement), this.animationFrame);
+  }
+
+  /** Every object that has a live part emitter (`wantPartFrames`) gets its part frames written; run once per frame, after the animation step and before the particles. */
+  private publishWantedPartFrames(): void {
+    for (const obj of this.objects.values()) {
+      const rec = obj.record;
+      if (rec !== undefined && rec.wantPartFrames > 0 && obj.mesh) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+    }
+    const self = this.records.self, host = this.selfPartHost;
+    if (self.wantPartFrames > 0 && host !== null && this.localPlayerGuid !== 0) this.publishFrames(self, this.localPlayerGuid, host.setupId(), host.placement());
+  }
+
+  /** An emitter just started riding a part of `root`'s object: write its part frames for this frame now (the animation step has already run). */
+  private readonly publishFor = (root: object, rec: ObjectRecord): void => {
+    if (rec === this.records.self) {
+      const host = this.selfPartHost;
+      if (host !== null && this.localPlayerGuid !== 0) this.publishFrames(rec, this.localPlayerGuid, host.setupId(), host.placement());
+      return;
+    }
+    const obj = this.objectForMesh(root as THREE.Object3D);
+    if (obj !== undefined && obj.record === rec) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+  };
+
   updateAnimations(deltaTime: number): void {
     this.animationFrame++;
     this.animationFrameDt = Math.max(0, deltaTime);
@@ -3647,6 +3705,7 @@ export class ServerObjectManager {
     this.inactiveLastFrame = inactive;
     animLodStats.frozenCreatures = lodFrozen;
     animLodStats.animatedCreatures = lodAnimated;
+    this.publishWantedPartFrames();
   }
 
   /**

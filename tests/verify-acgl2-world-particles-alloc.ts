@@ -39,7 +39,7 @@ describe('WorldParticleAdopter.frame and the layout of adopted emitters allocate
     const adopter = new WorldParticleAdopter(fx);
     const src: ParticleFrameSource = {
       offset: { x: 0.1, y: 0, z: 0.5 },
-      getFrame(pos, quat) { pos.set(40, 2, 55); quat.set(0, 0, 0, 1); return true; },
+      getFrame(pos, quat) { pos.x = 40; pos.y = 2; pos.z = 55; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
       inLandCell: () => true,
     };
     for (let i = 0; i < 4; i++) fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: src });
