@@ -15,6 +15,7 @@ import { acFrameMatrixInto, mul4Into } from '@ac/world-geom';
 import { writePartFrames } from '../packages/renderer/src/world/PartFrameWriter.js';
 import { NO_PART, makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
 import { setPartFramePublisher } from '../packages/renderer/src/models/PartRecordLink.js';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { GOLDEN_CASES, GOLDEN_REST, GOLDEN_SETUP_SCALE } from './_harness/recordEmitterGolden.js';
 
 const EPS = 1e-9;
@@ -188,19 +189,17 @@ describe('the record frame source', () => {
     expect(src.inCell!()).toBe(false);
   });
 
-  it('getFrame allocates nothing: a part emitter read for 20000 frames stays inside a small heap band', () => {
+  it('the per-frame read allocates nothing: the part-frame write and getFrame, through the allocation probe (with its positive control)', () => {
     const c = GOLDEN_CASES[0];
     const rec = recordFor(c);
     writePartFrames(rec, c.frames, GOLDEN_REST, 1);
     const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, 1);
     const p = P(), q = Q();
-    for (let i = 0; i < 2000; i++) src.getFrame(p, q); // warm
-    const g = (globalThis as { gc?: () => void }).gc;
-    if (g) g();
-    const before = process.memoryUsage().heapUsed;
-    for (let i = 0; i < 20000; i++) { writePartFrames(rec, c.frames, GOLDEN_REST, i); src.getFrame(p, q); }
-    const grew = process.memoryUsage().heapUsed - before;
-    expect(grew).toBeLessThan(2_000_000);
+    let n = 0;
+    const step = (): void => { writePartFrames(rec, c.frames, GOLDEN_REST, ++n); src.getFrame(p, q); };
+    const r = allocPerFrame(step, {});
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeLessThanOrEqual(r.noiseFloor + 0.5);
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
 });
 
