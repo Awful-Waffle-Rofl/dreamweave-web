@@ -521,7 +521,7 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     const seen: Array<{ build: string; js: string }> = [];
     const wrap = (open: Parameters<typeof runPixels>[0]): Parameters<typeof runPixels>[0] => async (build, scene) => {
       const page = await open(build, scene);
-      return { ...page, async evaluate(js: string) { if (/defineProperty/.test(js) && !js.includes('kn.stopAfter')) seen.push({ build, js }); return page.evaluate(js); } } as BuildPage;
+      return { ...page, async evaluate(js: string) { if (/defineProperty/.test(js) && !js.includes('kn.stopAfter')) { seen.push({ build, js }); return true; } return page.evaluate(js); } } as BuildPage;
     };
     const logs: string[] = [];
     await runPixels(wrap(pixelRig(() => false).open), { ...PIXELS, probes: { parent: 'gradient' }, drivers: { parent: 'three', candidate: 'acgl2' } }, (m: string) => logs.push(m));
@@ -533,6 +533,10 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     expect(seen.map((x) => x.build)).toEqual(['candidate']);
     expect(seen[0].js).toMatch(/\['veil', 'cloud', 'detail'\]/); // the acgl2 family: every sky layer target
     await expect(runPixels(wrap(pixelRig(() => false).open), { ...PIXELS, probes: { parent: 'nope' } })).rejects.toThrow(/unknown sky probe nope/);
+    // a name that is on Object.prototype is not a probe either (a plain `SKY_PROBES[name]` lookup would find the Object constructor and run `undefined` through the page)
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      await expect(runPixels(wrap(pixelRig(() => false).open), { ...PIXELS, probes: { parent: name } })).rejects.toThrow(/unknown sky probe/);
+    }
     seen.length = 0;
     await runPixels(wrap(pixelRig(() => false).open), PIXELS);
     expect(seen).toEqual([]); // no probe asked, none applied
@@ -541,6 +545,11 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     const { SKY_PROBES } = await import('../tools/lib/acgl2-verify-run.ts');
     for (const [name, fam] of Object.entries(SKY_PROBES)) for (const [f, js] of Object.entries(fam)) expect(() => new Function(`return ${js}`), `${name}/${f}`).not.toThrow();
     expect(Object.keys(SKY_PROBES)).toContain('veildump');
+  it('a probe name is validated while the arguments are parsed, before any browser opens', () => {
+    for (const flag of ['--probe-parent', '--probe-candidate']) {
+      for (const name of ['nope', 'constructor']) expect(() => parseVerifyArgs(['--mode', 'pixels', flag, name])).toThrow(/unknown sky probe/);
+      for (const name of ['gradient', 'objects', 'veil']) expect(() => parseVerifyArgs(['--mode', 'pixels', flag, name])).not.toThrow();
+    }
   });
   it('--views 1: the positive control is the fixed 0.2 rad nudge, not a whole sweep back onto view 0', async () => {
     const rig = pixelRig(() => false);

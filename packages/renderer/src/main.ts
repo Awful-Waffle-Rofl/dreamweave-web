@@ -214,7 +214,6 @@ import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
 import { SkyVeilAdopter } from './dreamweave/acgl2/skyVeilAdopter.js';
-import { horizonShared } from './dreamweave/gfx/horizon/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -2972,7 +2971,6 @@ async function main() {
   // first TimeSync header (sent within seconds of connecting) replaces this
   // with the server's PortalYearTicks clock via skybox.syncGameClock().
   skybox.updateTimeOfDay(0.35);
-  sceneManager.scene.add(skybox.skyObject);
   sceneManager.scene.add(skybox.directionalLight);
   sceneManager.scene.add(skybox.ambient);
   // CORE.17.q — the retail "player light" (SmartBox::viewer_light): white,
@@ -24490,14 +24488,12 @@ async function main() {
       onRestored: () => gameUI.redrawRendererViews(),
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
-      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three).
-      horizon: new HorizonAdopter({
-        root: () => horizonShared.root,
-      }),
+      // M6: acgl2 draws the Enhanced horizon ring the gfx `horizon` feature writes to the three-free horizon record.
+      horizon: new HorizonAdopter(),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
       markers: new MarkerAdopter(markerRecord),
-      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
-      skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
+      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
+      skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
       skyVeil: new SkyVeilAdopter(),

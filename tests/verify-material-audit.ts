@@ -164,7 +164,7 @@ describe('subsystem classification: the nearest recognisable name up the chain',
     const cases: Array<[string[], string]> = [
       [['server_1234_Drudge', 'setup_02000001', 'part_3'], 'server-object'], [['sceneryinst_01000abc'], 'scenery'], [['staticinst_01000abc'], 'statics'], [['bldginst_01000abc'], 'buildings'],
       [['terrainpool'], 'terrain-base'], [['blendmerge'], 'terrain-overlay'], [['roadmerge'], 'terrain-overlay'], [['envcell_a9b40105'], 'env-cell'], [['physcoll_a9b40105'], 'env-cell'],
-      [['dw-horizon-sector'], 'horizon'], [['sky_objects', 'sky_obj_0_0x01'], 'sky'], [['particles_0000001'], 'particles'], [['player_Bob', 'player_character'], 'player'],
+      [['sky_objects', 'sky_obj_0_0x01'], 'sky'], [['particles_0000001'], 'particles'], [['player_Bob', 'player_character'], 'player'],
       [['dw_veil_sky'], 'sky'], [['portal_punch'], 'portal-punch'], [['ub-nametags'], 'nametags'],
     ];
     for (const [names, want] of cases) expect(subsystemOf(chain(names)), names.join('/')).toBe(want);

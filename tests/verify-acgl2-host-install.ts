@@ -1353,7 +1353,7 @@ describe('acgl2 Enhanced sky layers on the installation: each adopter gets its t
   const mk = (opts: { throws?: boolean; verdict?: 'taken' | 'refused' } = {}) => {
     const seen = { grad: [] as unknown[], cloud: [] as unknown[], veil: [] as unknown[], detail: [] as unknown[] };
     const v = (k: 'cloud' | 'veil' | 'detail') => (t: unknown) => { seen[k].push(t); if (opts.throws) throw new Error(`${k} adopter broke`); return t === null ? 'off' : opts.verdict ?? 'taken'; };
-    const grad = { frame: (t: unknown) => { seen.grad.push(t); return t === null ? null : new THREE.Mesh(); }, release: () => {} } as unknown as SkyGradientAdopter;
+    const grad = { frame: (t: unknown) => { seen.grad.push(t); return t === null ? 'off' : 'taken'; }, release: () => {} } as unknown as SkyGradientAdopter;
     const cloud = { frame: v('cloud'), release: () => {} } as unknown as SkyCloudAdopter;
     const veil = { frame: v('veil'), release: () => {} } as unknown as SkyVeilAdopter;
     const detail = { frame: v('detail'), release: () => {} } as unknown as SkyDetailAdopter;
