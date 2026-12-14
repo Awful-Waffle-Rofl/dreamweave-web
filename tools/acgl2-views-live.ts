@@ -30,6 +30,36 @@ const inkOf = (page: Page, selector: string): Promise<number[]> => page.evaluate
 
 const views = (page: Page): Promise<unknown> => page.evaluate(`(() => { const v = window.__ac && window.__ac.acgl2CreatureViews; return v ? 'present' : 'absent'; })()`);
 
+/** The window's state, for a log line that says why an attempt did not open it. */
+const examineState = (page: Page): Promise<unknown> => page.evaluate(`(() => { const u = window.__ac.gameUI, a = document.activeElement;
+  return { open: !!u.examinePanelHandle, cur: u.examineCurrentGuid, page: u.examineCurrentPage, selected: (u.hudState && u.hudState.target && u.hudState.target.id) ?? null, focus: a ? a.tagName + (a.id ? '#' + a.id : '') : null }; })()`);
+
+/**
+ * Open the examination window on `guid` and wait for its figure: close any window first (closing keeps the old guid, so "the guid matches" alone proves nothing, the window must be open),
+ * then try, in order, select + the E key, a right-click on the object's screen position, and select + E again. Each failed attempt logs the window state to `results.examineAttempts`.
+ */
+async function examineFigure(page: Page, guid: number, label: string): Promise<boolean> {
+  const log = ((results.examineAttempts as unknown[] | undefined) ??= []) as unknown[];
+  const shown = (): Promise<boolean> => page.evaluate(`window.__ac.gameUI.isExaminingFigure(${guid})`) as Promise<boolean>;
+  const attempts: Array<[string, () => Promise<void>]> = [
+    ['select+E', async () => { await page.evaluate(`window.acDebug.select(${guid})`); await page.keyboard.press('e'); }],
+    ['right-click', async () => {
+      const at = await page.evaluate(`window.acDebug.screenPosOf(${guid})`) as { x: number; y: number } | null;
+      if (at) { await page.mouse.move(at.x, at.y); await page.mouse.down({ button: 'right' }); await page.mouse.up({ button: 'right' }); }
+    }],
+    ['select+E again', async () => { await page.evaluate(`window.acDebug.select(${guid})`); await page.waitForTimeout(500); await page.keyboard.press('e'); }],
+  ];
+  for (const [name, act] of attempts) {
+    await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
+    await page.waitForTimeout(500);
+    await act();
+    for (let i = 0; i < 12 && !(await shown()); i++) await page.waitForTimeout(500);
+    if (await shown()) { log.push({ label, attempt: name, ok: true }); return true; }
+    log.push({ label, attempt: name, ok: false, state: await examineState(page) });
+  }
+  return false;
+}
+
 async function world(): Promise<void> {
   const s = await enterWorld({ url: withParams(gameUrl({ cb: 'c10-views' }), [['acgl2', '1']]), settleMs: 6000, ...sessionArgs(), gpu: true });
   const page = s.page;
@@ -66,20 +96,8 @@ async function world(): Promise<void> {
     out.sort((a, b) => a.d - b.d); return out[0] || null; })()`) as { guid: number; name: string; at: { x: number; y: number } } | null;
   results.examineTarget = target ? target.name : null;
   if (target) {
-    await page.mouse.move(target.at.x, target.at.y);
-    await page.mouse.down({ button: 'right' });
-    await page.mouse.up({ button: 'right' });
-    await page.waitForTimeout(3500);
-    // The right-click can land on the own avatar (the creature is near it): examine the creature by selection and the E key when the window is not the creature's.
-    const cur = (): Promise<number | null> => page.evaluate(`window.__ac.gameUI.examineCurrentGuid ?? null`) as Promise<number | null>;
-    if ((await cur()) !== target.guid) {
-      await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
-      await page.waitForTimeout(500);
-      await page.evaluate(`window.acDebug.select(${target.guid})`);
-      await page.keyboard.press('e');
-      await page.waitForTimeout(3500);
-    }
-    results.examineGuid = { cur: await cur(), target: target.guid };
+    await examineFigure(page, target.guid, 'creature');
+    results.examineGuid = { cur: await page.evaluate(`window.__ac.gameUI.isExaminingFigure(${target.guid}) ? ${target.guid} : null`), target: target.guid };
     results.examineInk = await inkOf(page, 'canvas.ac-examine-preview');
     await shot(page, `${OUT}/2-examine.png`);
   }
@@ -87,16 +105,10 @@ async function world(): Promise<void> {
   results.paperdollInk = [(results.paperdollProbe as { afterDirect: { ink: number } }).afterDirect.ink];
   await shot(page, `${OUT}/1-paperdoll.png`);
 
-  // Self-examine: close the creature's window first, then select the character and press E.
-  await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
-  await page.waitForTimeout(500);
-  await page.evaluate(`window.acDebug.select(window.__ac.charGuid)`);
-  await page.mouse.click(700, 150);
-  await page.evaluate(`window.acDebug.select(window.__ac.charGuid)`);
-  await page.keyboard.press('e');
-  await page.waitForTimeout(3500);
+  // Self-examine: the same helper on the character's own guid (it closes the creature's window first).
+  await examineFigure(page, await page.evaluate(`window.__ac.charGuid`) as number, 'self');
   results.selfExamineInk = await inkOf(page, 'canvas.ac-examine-preview');
-  results.selfExamineGuid = await page.evaluate(`(() => { const u = window.__ac.gameUI; return { cur: u.examineCurrentGuid, self: window.__ac.charGuid }; })()`);
+  results.selfExamineGuid = await page.evaluate(`(() => { const u = window.__ac.gameUI; return { cur: u.isExaminingFigure(window.__ac.charGuid) ? window.__ac.charGuid : null, self: window.__ac.charGuid }; })()`);
   await shot(page, `${OUT}/2b-self-examine.png`);
 
   // Equip while the self-examine window is open (C1b-2b): an ObjDescEvent changes the own look; the portrait must stay drawn (its box is read from the Setup, not from a clone).
