@@ -25,7 +25,7 @@ import type { ServerObject } from '../packages/renderer/src/world/ServerObjectMa
 import { summarizeObjects, type ObjsendObject } from '../packages/renderer/src/telemetry/ObjsendReporter.js';
 import { hintCandidates } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 
-const A = 0x7a9b4001, B = 0x7a9b4002, M = 0x7a9b4003, PLAYER = 0x50000001;
+const A = 0x7a9b4001, B = 0x7a9b4002, M = 0x7a9b4003, M2 = 0x7a9b4004, PLAYER = 0x50000001;
 const CELL = 0xa9b40017;
 const WCID_A = 412, WCID_B = 413;
 
@@ -62,8 +62,8 @@ function answers(som: MadeSom['som'], at: { x: number; z: number }): Record<stri
   const pos = { x: 0, y: 0, z: 0 };
   return {
     // Raw state (what each reader used to ask and now asks).
-    mesh: { A: has(A, (o) => !!o.mesh), B: has(B, (o) => !!o.mesh), M: has(M, (o) => !!o.mesh) },
-    record: { A: has(A, (o) => o.record !== undefined), B: has(B, (o) => o.record !== undefined), M: has(M, (o) => o.record !== undefined) },
+    mesh: { A: has(A, (o) => !!o.mesh), B: has(B, (o) => !!o.mesh), M: has(M, (o) => !!o.mesh), M2: has(M2, (o) => !!o.mesh) },
+    record: { A: has(A, (o) => o.record !== undefined), B: has(B, (o) => o.record !== undefined), M: has(M, (o) => o.record !== undefined), M2: has(M2, (o) => o.record !== undefined) },
     // The collision queries.
     blockers: ids(som.getBlockersNear(at.x, at.z, 60)),
     viewerBlockers: ids(som.getViewerBlockersNear(at.x, at.z, 60)),
@@ -93,11 +93,15 @@ function script(): Array<[string, Record<string, unknown>]> {
   ctl.build = false;
   const dataB = create(B);
   som.createObject(dataB);
+  // M2: a missile whose build gives no mesh (flown locally once it has a model).
+  const dataM2 = create(M2, { physicsState: PhysicsState.Missile, velocityX: 1, velocityY: 0, velocityZ: 0, name: 'Bolt2' });
+  som.createObject(dataM2);
   ctl.build = true;
   snap('created');
 
   // late: B's Setup arrives, the streamed rebuild builds the parts for the object it holds.
   som.rebuildMesh(B, dataB);
+  som.rebuildMesh(M2, dataM2);
   snap('late');
 
   // objdesc: A's appearance changes and the rebuild works.
@@ -128,13 +132,13 @@ function script(): Array<[string, Record<string, unknown>]> {
 /** Generated at 998e8f07 (the base of this change) by `C1B3A1_GOLDEN=1 vitest run tests/verify-acgl2-record-existence.ts`. */
 const GOLDEN: Record<string, Record<string, unknown>> = {
   created: {
-    mesh: { A: true, B: false, M: true },
-    record: { A: true, B: false, M: true },
+    mesh: { A: true, B: false, M: true, M2: false },
+    record: { A: true, B: false, M: true, M2: false },
     blockers: [A],
     viewerBlockers: [A],
     floorBlockers: [],
     projectiles: [M],
-    objsend: { placed: 3, unrendered: 1, noMesh: 1, detached: 0, invisible: 0 },
+    objsend: { placed: 4, unrendered: 2, noMesh: 2, detached: 0, invisible: 0 },
     hintA: [A, M],
     hintB: [],
     poseA: true,
@@ -142,78 +146,78 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   late: {
-    mesh: { A: true, B: true, M: true },
-    record: { A: true, B: true, M: true },
+    mesh: { A: true, B: true, M: true, M2: true },
+    record: { A: true, B: true, M: true, M2: true },
     blockers: [A, B],
     viewerBlockers: [A, B],
     floorBlockers: [],
-    projectiles: [M],
-    objsend: { placed: 3, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
-    hintA: [A, M],
+    projectiles: [M, M2],
+    objsend: { placed: 4, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
+    hintA: [A, M, M2],
     hintB: [B],
     poseA: true,
     poseB: true,
     poseM: true,
   },
   objdesc: {
-    mesh: { A: true, B: true, M: true },
-    record: { A: true, B: true, M: true },
+    mesh: { A: true, B: true, M: true, M2: true },
+    record: { A: true, B: true, M: true, M2: true },
     blockers: [A, B],
     viewerBlockers: [A, B],
     floorBlockers: [],
-    projectiles: [M],
-    objsend: { placed: 3, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
-    hintA: [A, M],
+    projectiles: [M, M2],
+    objsend: { placed: 4, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
+    hintA: [A, M, M2],
     hintB: [B],
     poseA: true,
     poseB: true,
     poseM: true,
   },
   objfail: {
-    mesh: { A: false, B: true, M: true },
-    record: { A: true, B: true, M: true },
+    mesh: { A: false, B: true, M: true, M2: true },
+    record: { A: true, B: true, M: true, M2: true },
     blockers: [B],
     viewerBlockers: [B],
     floorBlockers: [],
-    projectiles: [M],
-    objsend: { placed: 3, unrendered: 1, noMesh: 1, detached: 0, invisible: 0 },
-    hintA: [M],
+    projectiles: [M, M2],
+    objsend: { placed: 4, unrendered: 1, noMesh: 1, detached: 0, invisible: 0 },
+    hintA: [M, M2],
     hintB: [B],
     poseA: true,
     poseB: true,
     poseM: true,
   },
   recover: {
-    mesh: { A: true, B: true, M: true },
-    record: { A: true, B: true, M: true },
+    mesh: { A: true, B: true, M: true, M2: true },
+    record: { A: true, B: true, M: true, M2: true },
     blockers: [A, B],
     viewerBlockers: [A, B],
     floorBlockers: [],
-    projectiles: [M],
-    objsend: { placed: 3, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
-    hintA: [A, M],
+    projectiles: [M, M2],
+    objsend: { placed: 4, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
+    hintA: [A, M, M2],
     hintB: [B],
     poseA: true,
     poseB: true,
     poseM: true,
   },
   despawn: {
-    mesh: { A: false, B: true, M: true },
-    record: { A: false, B: true, M: true },
+    mesh: { A: false, B: true, M: true, M2: true },
+    record: { A: false, B: true, M: true, M2: true },
     blockers: [B],
     viewerBlockers: [B],
     floorBlockers: [],
-    projectiles: [M],
-    objsend: { placed: 2, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
-    hintA: [M],
+    projectiles: [M, M2],
+    objsend: { placed: 3, unrendered: 0, noMesh: 0, detached: 0, invisible: 0 },
+    hintA: [M, M2],
     hintB: [B],
     poseA: false,
     poseB: true,
     poseM: true,
   },
   relog: {
-    mesh: { A: false, B: false, M: false },
-    record: { A: false, B: false, M: false },
+    mesh: { A: false, B: false, M: false, M2: false },
+    record: { A: false, B: false, M: false, M2: false },
     blockers: [],
     viewerBlockers: [],
     floorBlockers: [],
@@ -229,8 +233,8 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
 
 /** What differs on purpose: an object that has a model and no mesh now answers from its record. */
 const DIVERGE: Record<string, Record<string, unknown>> = {
-  // B has a Setup id and its build gave no mesh: it has a record, it blocks, and its pose answers (the old readers saw no object).
-  created: { record: { A: true, B: true, M: true }, blockers: [A, B], viewerBlockers: [A, B], poseB: true },
+  // B and M2 have a Setup id and their build gave no mesh: each has a record, B blocks and its pose answers, and the missile M2 is flown (the old readers saw no object).
+  created: { record: { A: true, B: true, M: true, M2: true }, blockers: [A, B], viewerBlockers: [A, B], projectiles: [M, M2], poseB: true },
   // A's rebuild gave no mesh but its record was kept: the old readers (the mesh) dropped it from the collision queries, the record readers keep it.
   objfail: { blockers: [A, B], viewerBlockers: [A, B] },
 };
@@ -256,7 +260,7 @@ describe('C1b-3a-1: the record exists when the Setup id is known, and the reader
   it('the answers that differ are exactly those about an object with a record and no mesh', () => {
     for (const [label, got] of run) {
       const mesh = got.mesh as Record<string, boolean>, rec = got.record as Record<string, boolean>;
-      const meshlessWithRecord = ['A', 'B', 'M'].some((k) => rec[k] && !mesh[k]);
+      const meshlessWithRecord = ['A', 'B', 'M', 'M2'].some((k) => rec[k] && !mesh[k]);
       expect(Object.keys(DIVERGE[label] ?? {}).length > 0, label).toBe(meshlessWithRecord);
     }
   });
@@ -277,6 +281,18 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect([r.pos[0], r.pos[1], r.pos[2]]).toEqual([o.worldX, o.worldY, o.worldZ]);
     expect([r.quat[0], r.quat[1], r.quat[2], r.quat[3]]).toEqual([-0.1, -0.3, -0.2, 0.5]);
     expect(r.objScale).toBe(2);
+  });
+
+  it('a record with no mesh follows the object\'s cell (updateInteriorVisibility writes it without a root)', () => {
+    const { made: { som }, ctl } = rig();
+    ctl.build = false;
+    const o = som.createObject(create(B))!;
+    const moved = 0xa9b50019;
+    som.applyPublicLocationUpdate(B, moved, 100, 120, 12, 1, 0, 0, 0);
+    som.updateInteriorVisibility(() => undefined);
+    expect(o.mesh).toBeNull();
+    expect(o.record!.cellId).toBe(moved | 0);
+    expect(o.record!.drawn).toBe(false); // still not drawn: nothing built
   });
 
   it('the streamed rebuild builds the parts for the record it holds (same instance and epoch), drawn, and the root mirrors the record', () => {

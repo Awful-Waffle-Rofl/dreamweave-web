@@ -46,6 +46,17 @@ function table(): ObjsendObject[] {
   ];
 }
 
+describe('summarizeObjects: an object has a model when it has a record', () => {
+  it('a Setup id with no record is unrendered noMesh even though a mesh object is attached; a record with no mesh is noMesh too; neither is drawn', () => {
+    const c = summarizeObjects([
+      obj({ guid: 1, record: undefined }), // a Setup id, no record: the object has no model to the host, whatever a stray mesh says
+      obj({ guid: 2, record: {}, mesh: null }), // a record, no mesh: the build gave none
+      obj({ guid: 3 }), // a record and a mesh in the scene: drawn
+    ], { x: 0, z: 0, guid: PLAYER });
+    expect(c).toMatchObject({ inView: 3, unrendered: 2, noMesh: 2, detached: 0, invisible: 0 });
+  });
+});
+
 function snapshotOf(objects: ObjsendObject[]): ObjsendSnapshot {
   return {
     ...summarizeObjects(objects, { x: 0, z: 0, guid: PLAYER }),
