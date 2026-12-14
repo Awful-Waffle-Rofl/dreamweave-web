@@ -252,8 +252,8 @@ describe('acgl2 cell filing (synthetic dungeon)', () => {
     for (const cell of [CELL_A, CELL_B]) {
       for (let n = w.cellListHead(cell); n >= 0; n = w.nodeNextAt(n)) { seen++; const i = w.nodePartAt(n); if (w.claimPart(i)) claimed.push(i); }
     }
-    expect(seen).toBe(4 + 3);          // A's four nodes and B's three: the long stab is in both lists
-    expect(claimed.length).toBe(4 + 3 - 1); // ...and claimed once
+    expect(seen).toBe(5 + 3);          // A's five nodes (the animated cube is filed at rest in this rig) and B's three: the long stab is in both lists
+    expect(claimed.length).toBe(5 + 3 - 1); // ...and claimed once
     expect(new Set(claimed).size).toBe(claimed.length);
     const long = w.cellOwnedParts(CELL_A).find((i) => (w.objOf[i] >>> 0) === 0x02000001)!;
     expect(claimed.filter((i) => i === long)).toEqual([long]);
@@ -269,7 +269,7 @@ describe('acgl2 cell filing (synthetic dungeon)', () => {
     r.cl.loadCell(CELL_A);
     expect(listModels(r, CELL_B)).toEqual([]);
     expect(r.cl.stats.spillUnknown).toBeGreaterThan(0);
-    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000003, 0x02000004]));
   });
 });
 
@@ -299,7 +299,7 @@ describe('acgl2 cell filing: lifecycle', () => {
     r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
     r.cl.unloadCell(CELL_B);
     expect(listModels(r, CELL_B)).toEqual([0x02000001]); // B's list still holds A's long stab: A is loaded, the node is A's
-    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000003, 0x02000004]));
     r.cl.loadCell(CELL_B);
     r.cl.unloadCell(CELL_A);
     expect(listModels(r, CELL_B)).toEqual(sorted(['mesh', 0x02000002])); // A's long stab left B's list with A

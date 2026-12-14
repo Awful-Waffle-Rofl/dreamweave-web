@@ -376,7 +376,7 @@ describe('acgl2 animated cell stabs: allocation', () => {
     expect(sa.stats.held).toBe(3);
     const clock = new Float64Array(1);
     const step = (): void => { clock[0] += 0.0161; sa.update(clock[0]); };
-    for (let i = 0; i < 100; i++) step();
+    for (let i = 0; i < 20000; i++) step(); // tier up first (README "Allocation rules": a path that has not tiered up reads tens of bytes a frame)
     const res = allocPerFrame(step, { frames: 2000 });
     expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
     const control = positiveControl();

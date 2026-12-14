@@ -16,7 +16,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PNG } from 'pngjs';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
-import { gotoFailureText, validateScenario, type PerfScenario } from './lib/perf-scenario.ts';
+import { gotoFailureText, readPinsJs, validateScenario, type PerfScenario, type PinState } from './lib/perf-scenario.ts';
 import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
 
 const decode = (url: string): Buffer => Buffer.from(url.slice(22), 'base64');
@@ -73,6 +73,7 @@ export async function main(argv: string[]): Promise<number> {
       if (!info || !info.built || !info.healthOk) { log('[cell-stab-anim] acgl2 did not build (or the page is a player build without acDebug)'); return 3; }
       await page.waitForTimeout(4000);
       const read1 = await page.evaluate(INFO_JS) as Info;
+      log(`[cell-stab-anim] POSITION ${JSON.stringify(((await page.evaluate(readPinsJs())) as PinState).position)} (asked for ${scenario.teleport})`);
       const a = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       await page.waitForTimeout(gapMs);
       const b = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
