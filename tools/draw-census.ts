@@ -262,7 +262,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     // `--far-lod`: the tier's far-terrain LOD scheme, as main.ts applies it (the Classic preset stays on retail's bands); before the first stream.
     if (censusFarLod) {
       const { effectiveFarLodScheme } = await import('../packages/renderer/src/terrain/farLod.js');
-      world.terrainRenderer.setFarLodScheme(effectiveFarLodScheme(spec.preset !== 'classic', TIER_ROWS[spec.preset].farTerrainDetail));
+      world.landblockEvents.setFarLodScheme(effectiveFarLodScheme(spec.preset !== 'classic', TIER_ROWS[spec.preset].farTerrainDetail));
     }
     streamSettled(world, spot.x, spot.z, 0);
     const feetY = terrainHeightAt(world, spot.x, spot.z);

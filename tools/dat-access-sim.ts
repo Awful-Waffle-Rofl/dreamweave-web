@@ -338,18 +338,13 @@ async function main(): Promise<void> {
   // Phase: world-init — terrain materials etc. (main() does these at boot today).
   rec.setPhase('world-init');
   const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
-  const { TerrainRenderer } = await import('../packages/renderer/src/terrain/TerrainRenderer.js');
   const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
   const scene = new THREE.Scene();
   const rd = regionDesc as RegionDesc | null;
   const terrainManager = new TerrainManager({ loadRadius: 8, landHeightTable: rd?.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (r: DatReader) => CellLandblock.read(r) });
-  const terrainRenderer = new TerrainRenderer(scene, terrainManager);
   tryRun('terrain materials', () => {
     const texMerge = rd!.terrainInfo.landSurfaces.texMerge!;
-    terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-    terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-    terrainRenderer.buildRoadOverlays(texMerge, textureManager);
     detailTexturing.loadSurfaces(texMerge, textureManager);
   });
 

@@ -120,18 +120,10 @@ export const COLLISION_FIRST_DREAMWEAVE_DEFAULT = true;
  */
 export const collisionFirstOn: () => boolean = pagePerfSwitch('collisionfirst', COLLISION_FIRST_DREAMWEAVE_DEFAULT);
 
-/** Release-frame split, candidate 3 (`?terrainslice=`): the DreamWeave default, on in DreamWeave since the 2026-12-02 world-only GPU run (L4 worst login frame -28%, PR #112). `?terrainslice=0` is the kill switch. */
-export const TERRAIN_SLICE_DREAMWEAVE_DEFAULT = true;
-/**
- * `?terrainslice=`: a held arrival's terrain visuals (TerrainRenderer meshes, overlays, the pool flush)
- * build in budgeted slices under the tunnel; heights (and so terrain collision) stay synchronous. The
- * hold also waits for them, and the deadline flush finishes them. Acts only with the ring on.
- */
-export const terrainSliceOn: () => boolean = pagePerfSwitch('terrainslice', TERRAIN_SLICE_DREAMWEAVE_DEFAULT);
 /** Per-pump budget for deferred terrain visuals, ms (est; tuned in measurement). */
 export const TERRAIN_SLICE_BUDGET_MS = 24;
 
-/** The deferred terrain visuals the ring waits for (TerrainRenderer through createArrivalRing; tests pass fakes). */
+/** The deferred terrain visuals the ring waits for (C3-tr: nothing in the game provides one now, the terrain meshes it waited for are gone; tests pass fakes). */
 export interface ArrivalTerrain {
   /** Deferred blocks (or their pool flush) remain. */
   pending(): boolean;
@@ -139,13 +131,6 @@ export interface ArrivalTerrain {
   pump(budgetMs: number): void;
   /** Build the rest now, then flush. */
   finish(): void;
-}
-
-/** The TerrainRenderer surface createArrivalRing adapts. */
-export interface DeferredTerrainRenderer {
-  readonly pendingVisualCount: number;
-  pumpDeferredVisuals(budgetMs: number): void;
-  finishDeferredVisuals(): void;
 }
 
 /** The release-frame split's per-arrival switches (each asked at every arrival; createArrivalRing passes the page's). */
@@ -566,9 +551,9 @@ export class ArrivalRing {
 
 /**
  * main.ts's one constructor call: the real switch (URL, edition, URL-override gate), read once and kept,
- * the release-frame split's page switches, and the TerrainRenderer for `?terrainslice=`.
+ * and the release-frame split's page switches (C3-tr: no deferred-terrain dependency: the terrain meshes it waited for are gone).
  */
-export function createArrivalRing(streamer: ArrivalRingStreamer, terrain?: DeferredTerrainRenderer): ArrivalRing {
+export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
   let on: boolean | null = null;
   return new ArrivalRing(streamer, () => {
     on ??= arrivalSliceOn({
@@ -580,16 +565,5 @@ export function createArrivalRing(streamer: ArrivalRingStreamer, terrain?: Defer
   }, {
     firstPumpSkip: firstPumpSkipOn,
     collisionFirst: collisionFirstOn,
-    terrainSlice: terrainSliceOn,
-    ...(terrain ? { terrain: arrivalTerrainFrom(terrain) } : {}),
   });
-}
-
-/** The ring's view of a TerrainRenderer's deferred visuals (createArrivalRing's adapter). */
-export function arrivalTerrainFrom(t: DeferredTerrainRenderer): ArrivalTerrain {
-  return {
-    pending: () => t.pendingVisualCount > 0,
-    pump: (ms: number) => t.pumpDeferredVisuals(ms),
-    finish: () => t.finishDeferredVisuals(),
-  };
 }

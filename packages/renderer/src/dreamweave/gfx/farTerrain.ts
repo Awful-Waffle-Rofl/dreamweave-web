@@ -19,7 +19,7 @@ export const FAR_TERRAIN_RETAIL_LABEL = 'Retail';
 /** The option key in the saved Config blob and in the tier rows. */
 export const FAR_TERRAIN_DETAIL_KEY = 'farTerrainDetail';
 
-/** The terrain host's side of the contract (TerrainRenderer). */
+/** The terrain host's side of the contract: the landblock events record (world-geom records/landblockEvents.ts), which the frame input reads. */
 export interface FarTerrainHost { setFarLodScheme(scheme: FarLodScheme): void }
 
 /**

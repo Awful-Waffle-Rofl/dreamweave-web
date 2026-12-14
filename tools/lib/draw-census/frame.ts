@@ -83,7 +83,6 @@ export function terrainHeightAt(world: CensusWorld, x: number, z: number): numbe
  */
 export function streamSettled(world: CensusWorld, x: number, z: number, yaw: number): void {
   world.terrainRenderer.update(x, z);
-  world.terrainRenderer.finishDeferredVisuals();
   const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(x, z);
   world.landblockObjects.streamAround(bx, by);
   const viewer = { x, z, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) };

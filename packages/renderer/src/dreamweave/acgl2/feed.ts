@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import type { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 
 /**
  * The calls the host makes into acgl2's world model. acgl2 reads statics, buildings and scenery from the client dats ITSELF, so
@@ -46,10 +47,24 @@ export class Acgl2FeedHub {
   /** Blocks whose last loadBlock the target refused (terrain missing in acgl2 until a later request succeeds or the block unloads). */
   private readonly refusedIds = new Set<number>();
 
-  constructor(private readonly onError: (where: string, err: unknown) => void = () => {}) {}
+  constructor(
+    private readonly onError: (where: string, err: unknown) => void = () => {},
+    /** The terrain streamer's load / unload log (C3-tr): `sync` drains it into this hub. Absent: terrain reaches the hub only through terrainLoaded / terrainUnloaded. */
+    private readonly landblocks: LandblockEvents | null = null,
+  ) {}
+
+  /**
+   * Follow the landblock events record: every block the terrain streamer loaded or unloaded since the last call reaches `terrainLoaded` / `terrainUnloaded`, in order.
+   * Called once per frame and before `attach` replays, so the hub's state is current when the world is first fed. A target that throws is reported through `onError`
+   * (terrainLoaded / terrainUnloaded guard it) and never stops the drain.
+   */
+  sync(): void {
+    this.landblocks?.drain((fileId, loaded) => { if (loaded) this.terrainLoaded(fileId); else this.terrainUnloaded(fileId); });
+  }
 
   /** Replay everything loaded so far into `target`, then forward live. A second attach replaces the target (no second replay of the old one). */
   attach(target: Acgl2WorldFeed): void {
+    this.sync();
     this.target = target;
     for (const id of this.terrain) this.guard('replay', () => this.request(id));
   }
@@ -109,15 +124,5 @@ export function teeObjectsSignal(pool: BlockPoolLike, hub: Acgl2FeedHub): BlockP
     addBlock(blockKey, entries) { pool.addBlock(blockKey, entries); hub.objectsShown(fileIdOfBlockKey(blockKey), true); },
     removeBlock(blockKey) { pool.removeBlock(blockKey); hub.objectsShown(fileIdOfBlockKey(blockKey), false); },
     setVisible(visible) { pool.setVisible(visible); },
-  };
-}
-
-/** What TerrainRenderer reports after TerrainManager.update (terrain/TerrainRenderer.ts `setLandblockObserver`). */
-export type LandblockObserver = (loaded: readonly number[], unloaded: readonly number[]) => void;
-
-export function landblockObserverFor(hub: Acgl2FeedHub): LandblockObserver {
-  return (loaded, unloaded) => {
-    for (const id of unloaded) hub.terrainUnloaded(id);
-    for (const id of loaded) hub.terrainLoaded(id);
   };
 }

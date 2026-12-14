@@ -19,7 +19,6 @@ import {
   alphaPick, findTerrainAlpha, findRoadAlpha, CORNER_SW, CORNER_SE, CORNER_NE, CORNER_NW,
 } from '../packages/renderer/src/terrain/TexMergeCodes.js';
 import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Texture } from '../packages/dat-parser/src/file-types/Texture.js';
 import { SurfaceTexture } from '../packages/dat-parser/src/file-types/SurfaceTexture.js';
@@ -62,11 +61,6 @@ describe('alpha maps land on the corner their code names (land_uvs + MergeTextur
     expect(cornersWhere(0, (_u, v) => v === 0)).toBe(CORNER_NW | CORNER_NE);
   });
 
-  it('appendOverlayQuad writes those UVs', () => {
-    const bucket = { verts: [] as number[], uvs: [] as number[], indices: [] as number[], quadCount: 0, material: null as never, layer: 0 };
-    TerrainRenderer.appendOverlayQuad(bucket, 0, 0, 24, 0, 0, 0, 0, 3, true);
-    expect(bucket.uvs).toEqual(cellAlphaUVs(3));
-  });
 });
 
 describe('TexMerge::GetTerrain base and overlays', () => {

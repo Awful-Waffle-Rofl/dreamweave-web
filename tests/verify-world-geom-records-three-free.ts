@@ -9,6 +9,7 @@ vi.mock('three', () => { throw new Error('@ac/world-geom/records must not import
 
 import { COLLISION_BUILDING, collisionGroupKey, CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 
 describe('world-geom records: three-free', () => {
   it('a record resolves by deep path without three', () => {
@@ -16,6 +17,7 @@ describe('world-geom records: three-free', () => {
     expect(rec.count).toBe(0);
     expect(collisionGroupKey(COLLISION_BUILDING, 0xa9b4)).toBeGreaterThan(0);
     expect(new ObjectRecordStore().acquire(7)).toBeInstanceOf(ObjectRecord);
+    expect(new LandblockEvents().pending).toBe(0);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {
     // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).

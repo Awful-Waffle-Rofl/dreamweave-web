@@ -12,7 +12,7 @@
  *  - SceneManager carrying no undriven world light (the sealed-interior
  *    placeholder toggle was removed by CORE.17.q — see
  *    verify-core17q-interior-lighting.ts);
- *  - MaterialFactory / TerrainRenderer / EnvCell clone paths all shipping the
+ *  - MaterialFactory / EnvCell clone paths all shipping the
  *    patch.
  */
 import { describe, it, expect } from 'vitest';
@@ -36,7 +36,6 @@ import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureS
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 
 // The real Dereth "Sunny" keyframes (tools/dump-region-lighting.ts, portal.dat
 // 0x13000000): midnight vs noon.
@@ -309,10 +308,5 @@ describe('CORE.17.e — world material producers ship the patch', () => {
     const uniq = mf.getMaterial(0x08000001, undefined, new Map(), undefined);
     expect(uniq).not.toBe(mat);
     expect(isRetailLit(uniq)).toBe(true);
-  });
-
-  it('TerrainRenderer default material is retail-lit (landscape kind)', () => {
-    const tr = new TerrainRenderer(new THREE.Scene(), {} as any);
-    expect(isRetailLit((tr as any).material)).toBe(true);
   });
 });
