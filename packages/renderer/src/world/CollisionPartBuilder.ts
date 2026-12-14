@@ -59,7 +59,7 @@ export class CollisionPartBuilder {
 
   constructor(private readonly src: CollisionSources) {}
 
-  /** The parts of one Setup / GfxObj placed at `entry`: `entry` x each part's local frame, then `parent` x that when given (a cell's group matrix). */
+  /** The parts of one Setup / GfxObj placed at `entry`: `parent` x `entry` x each part's local frame (a cell's group matrix, when given), multiplied left to right. */
   objectParts(
     objId: number, entry: ArrayLike<number>, opts: { buildingPass: boolean; landMesh: boolean; envCellId: number; parent?: ArrayLike<number> },
     out: CollisionPart[] = [],
@@ -69,8 +69,10 @@ export class CollisionPartBuilder {
     for (const part of parts) {
       const tpl = this.template(part.gfxObjId, opts.buildingPass);
       if (!tpl) continue;
-      const world = mat4.multiply(new Float64Array(16), entry, part.local);
-      if (opts.parent) mat4.multiply(world, opts.parent, world);
+      // Left to right, as three's matrixWorld chain multiplies a node under its parents: ((parent x entry) x part), so the rounding is the scene graph's.
+      const world = new Float64Array(16);
+      if (opts.parent) mat4.multiply(world, mat4.multiply(new Float64Array(16), opts.parent, entry), part.local);
+      else mat4.multiply(world, entry, part.local);
       out.push({
         id: 0, world, positions: tpl.positions, indices: tpl.indices, side: PICK_DOUBLE_SIDE, sphere: tpl.sphere,
         landMesh: opts.landMesh, envCellId: opts.envCellId,

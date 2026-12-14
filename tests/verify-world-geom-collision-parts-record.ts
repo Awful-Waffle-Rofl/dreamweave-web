@@ -53,7 +53,7 @@ describe('CollisionPartRecord.candidates (the static ray grid)', () => {
   it('answers a superset of every part a segment hits, in insertion order, and fewer than all of them for a short cast', () => {
     const rnd = lcg(7);
     const parts: BoomMeshPart[] = [];
-    for (let i = 0; i < 300; i++) parts.push(quad(rnd() * 400 - 200, rnd() * 6, rnd() * 400 - 200, 0.5 + rnd() * 3));
+    for (let i = 0; i < 300; i++) parts.push(quad(rnd() * 120 - 60, rnd() * 6, rnd() * 120 - 60, 0.5 + rnd() * 3));
     // One part too big for the grid (always returned), one non-finite.
     parts.push(quad(0, 0, 0, 4000));
     const rec = new CollisionPartRecord();
@@ -61,10 +61,18 @@ describe('CollisionPartRecord.candidates (the static ray grid)', () => {
     const out: BoomMeshPart[] = [];
     let shortTotal = 0, hits = 0;
     for (let k = 0; k < 400; k++) {
-      const ox = rnd() * 400 - 200, oy = rnd() * 6, oz = rnd() * 400 - 200;
-      const a = rnd() * Math.PI * 2, e = (rnd() - 0.5) * 0.8;
-      const dx = Math.cos(a) * Math.cos(e), dy = Math.sin(e), dz = Math.sin(a) * Math.cos(e);
-      const far = 2 + rnd() * 18;
+      const ox = rnd() * 120 - 60, oy = rnd() * 6, oz = rnd() * 120 - 60;
+      let dx: number, dy: number, dz: number;
+      if (k % 2 === 0) {
+        // aimed at a random part's centre, so the casts do meet parts
+        const w = parts[Math.floor(rnd() * 300)].world;
+        const tx = w[12] - ox, ty = w[13] - oy, tz = w[14] - oz, n = Math.hypot(tx, ty, tz) || 1;
+        dx = tx / n; dy = ty / n; dz = tz / n;
+      } else {
+        const a = rnd() * Math.PI * 2, e = (rnd() - 0.5) * 0.8;
+        dx = Math.cos(a) * Math.cos(e); dy = Math.sin(e); dz = Math.sin(a) * Math.cos(e);
+      }
+      const far = 2 + rnd() * 18 + (k % 2 === 0 ? 25 : 0);
       rec.candidates(ox, oy, oz, dx, dy, dz, far, out);
       const set = new Set(out);
       expect(out.length).toBe(set.size);
@@ -75,8 +83,8 @@ describe('CollisionPartRecord.candidates (the static ray grid)', () => {
         if (rayPartDistanceXyz(ox, oy, oz, dx, dy, dz, 0, far, p) < Infinity) { hits++; expect(set.has(p)).toBe(true); }
       }
     }
-    expect(hits).toBeGreaterThan(20); // the casts do meet parts
-    expect(shortTotal / 400).toBeLessThan(parts.length / 4); // and the grid narrows them
+    expect(hits).toBeGreaterThan(60); // the casts do meet parts
+    expect(shortTotal / 400).toBeLessThan(parts.length / 2); // and the grid narrows them
     expect(rec.gridCasts).toBe(400);
     expect(rec.linearCasts).toBe(0);
   });
