@@ -1,13 +1,11 @@
 /**
- * Real-GL smoke test for the acgl2 HOST bridge (packages/renderer/src/dreamweave/acgl2/frame.ts): bundles
- * tools/lib/acgl2-horizon-smoke-page.ts with esbuild and runs it in a headless browser (SwiftShader), like tools/acgl2-gl-smoke.ts.
- * The page runs the real three.js renderer and the real Acgl2 core on one context, with a stand-in for the world model that
- * stamps rectangles and then dirties the GL state, and reads pixels back: the frame order, that the target is re-set after every
- * resetState, that off restores three exactly, and that a multisampled scene target receives the alpha pass.
+ * Real-GL smoke test for the acgl2 horizon ring (M6, C4-hz): bundles tools/lib/acgl2-horizon-smoke-page.ts with esbuild and runs it in a headless browser (SwiftShader), like
+ * tools/acgl2-gl-smoke.ts. The page fills the three-free horizon record with real ring sectors, lets `HorizonAdopter` mirror it into the real Acgl2 core and reads pixels back: the ring
+ * is lit and fogged on screen, a repeat frame is identical, a hidden record leaves the ring out, the record cleared and refilled draws the same frame, and the haze colour.
  *
  * Usage: timeout -k 30 300 npx tsx tools/acgl2-horizon-gl-smoke.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--json]
  * Exit 0 all checks passed; 1 a check failed or the core was unhealthy; 2 no browser or the run failed.
- * It needs a browser, so it runs on the main PC, not through the sim queue.
+ * It needs a browser, so it runs through the sim queue as a batch job (`--class batch --no-page`), not as a direct local run.
  */
 import { existsSync } from 'node:fs';
 import { build } from 'esbuild';

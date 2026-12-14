@@ -1,19 +1,19 @@
 /**
- * acgl2 horizon ring (M6): the DreamWeave Enhanced horizon ring that three.js builds (`dreamweave/gfx/horizon`) is DRAWN by acgl2.
+ * acgl2 horizon ring (M6, C4-hz): the DreamWeave Enhanced horizon ring (`dreamweave/gfx/horizon`) drawn by acgl2.
  *
- * The three-side installer keeps everything but the draw: which sectors exist, when each is (re)built, the retry for pending blocks, the fog reach it
- * publishes to haze, the preset gate (Medium and up), the hide in map view, sealed interiors and arrivals. Its sectors are three Meshes under one plain root
- * (`HORIZON_ROOT_NAME`) that is visible only between the hook's `before` and `after`. There is no second simulation: once per acgl2 frame this adopter walks
- * that root and mirrors its meshes into acgl2's `HorizonRing` - a mesh seen for the first time, or one whose geometry object was replaced (a rebuilt sector),
- * is copied across; a mesh that left the root is dropped - and tells acgl2 to draw them (`active`).
+ * Nothing of the ring is a three object. The gfx `horizon` feature keeps everything but the draw: which sectors exist, when each is (re)built, the retry for pending blocks, the fog reach it
+ * publishes to haze, the preset gate (Medium and up), the hide in map view, sealed interiors and arrivals. It writes the sectors and whether the ring is shown this frame to the
+ * three-free record `@ac/world-geom/records/horizonRing.js`. There is no second simulation: once per acgl2 frame this adopter reads the record and mirrors it into acgl2's `HorizonRing`: a sector
+ * seen for the first time, or one whose version changed (a rebuilt sector), is copied across; a sector that left the record is dropped; and `active` tells acgl2 to draw them. The
+ * record's `version` says nothing changed since the last frame, so a steady frame does no work and allocates nothing.
  *
- * A frame this adopter does not take (acgl2 off, a lost context, an indoor view with no cell feed, the root hidden by the installer, the `horizonProbe` debug material, a
- * sector acgl2 cannot take) leaves `active` false: the ring is absent that frame.
+ * A frame this adopter does not take (acgl2 off, a lost context, an indoor view with no cell feed, the record not shown, a sector acgl2 cannot take) leaves `active` false: the ring is absent that
+ * frame (there is no other renderer to hand it to).
  *
- * Differences from three's draw (README "Horizon ring"): acgl2's lighting is the landscape sum only (no hemisphere tint, HDR ceiling or light set, none of
- * which acgl2's terrain takes either), and the fog is the plain fog colour (the haze colour tint and its sky probe are dropped, docs/acgl2-dropped-enhanced.md section 14).
+ * Differences from the pre-acgl2 draw (README "Horizon ring"): acgl2's lighting is the landscape sum only (no hemisphere tint, HDR ceiling or light set, none of which acgl2's terrain
+ * takes either), and the fog is the plain fog colour (the haze colour tint and its sky probe are dropped, docs/acgl2-dropped-enhanced.md section 14).
  */
-import type * as THREE from 'three';
+import { horizonRing as sharedRecord, type HorizonRingRecord } from '@ac/world-geom/records/horizonRing.js';
 
 /** The slice of acgl2's `HorizonRing` this reads (checked by shape: the instance comes from a dynamic import). */
 export interface HorizonRingTarget {
@@ -23,96 +23,63 @@ export interface HorizonRingTarget {
   setHaze(cube: WebGLTexture | null, kOn: number, probe: boolean): void;
 }
 
-/** Where the live ring comes from. */
-export interface HorizonSource {
-  /** The ring's root Object3D (`HORIZON_ROOT_NAME`), or null before the installer made it. */
-  root(): THREE.Object3D | null;
-}
-
-interface Entry { mesh: THREE.Mesh; key: number; geo: THREE.BufferGeometry | null; seen: number }
-
 export class HorizonAdopter {
   private target: HorizonRingTarget | null = null;
-  /** The target whose copies `entries` describes: a hand-back keeps them, so the same target resuming skips the full re-copy (its idle GPU objects are its own to free). */
+  /** The target whose copies `held` describes: a release keeps them, so the same target resuming skips the full re-copy (its idle GPU objects are its own to free). */
   private mirroredInto: HorizonRingTarget | null = null;
-  private readonly entries: Entry[] = [];
-  private readonly byMesh = new Map<THREE.Object3D, Entry>();
-  private epoch = 0;
-  private nextKey = 1;
-  /** Sectors acgl2 refused (a shape it cannot take): while any exists three keeps the whole ring. */
+  /** The sector version each key holds in `mirroredInto`. */
+  private readonly held = new Map<number, number>();
+  /** The record version `held` was last brought up to (-1: none). */
+  private seenVersion = -1;
+  /** Sectors acgl2 refused (a shape it cannot take) at the last sync: while any exists the ring is absent. */
   private bad = 0;
-  /** Debug: sectors mirrored and uploads made, cumulative. */
+  /** Debug: sectors mirrored, cumulative. */
   mirrored = 0;
   uploads = 0;
 
-  constructor(private readonly source: HorizonSource) {}
+  constructor(private readonly record: HorizonRingRecord = sharedRecord) {}
 
   /** Number of sectors acgl2 holds for the ring now. */
-  get sectors(): number { return this.entries.length; }
+  get sectors(): number { return this.held.size; }
 
   /**
-   * Once per frame acgl2 draws, after three's horizon hook ran (the root's visibility is this frame's) and before acgl2's `drawOpaque`. `target` null (acgl2
-   * has no ring) is `release()`.
+   * Once per frame acgl2 draws, after the gfx horizon hook ran (the record's `shown` is this frame's) and before acgl2's `drawOpaque`. `target` null (acgl2 has no ring) is `release()`.
    */
   frame(target: HorizonRingTarget | null): void {
     if (target === null) { this.release(); return; }
     if (this.target !== target) {
       if (this.target) this.target.active = false;
-      if (this.mirroredInto !== target) this.forget(); // a different instance starts empty: copy everything again
+      if (this.mirroredInto !== target) { this.held.clear(); this.seenVersion = -1; } // a different instance starts empty: copy everything again
       this.target = target; this.mirroredInto = target;
     }
-    const root = this.source.root();
-    if (root === null || root.parent === null || !root.visible) { target.active = false; return; }
-    const kids = root.children;
-    this.epoch++;
+    const r = this.record;
+    // Sync first: a ring that is cleared or shed while hidden frees acgl2's CPU copies now, not when it shows again.
+    if (this.seenVersion !== r.version) this.sync(target, r);
+    if (!r.shown) { target.active = false; return; }
+    if (this.bad > 0) { target.active = false; return; }
+    target.setHaze(null, 0, false); // the haze colour tint is dropped (docs/acgl2-dropped-enhanced.md section 14): the ring fogs to the plain fog colour
+    target.active = r.sectors.size > 0;
+  }
+
+  /** Bring the target's sectors up to the record: copy new or rebuilt ones, drop the ones that left. */
+  private sync(target: HorizonRingTarget, r: HorizonRingRecord): void {
     let bad = 0;
-    for (let i = 0; i < kids.length; i++) {
-      const mesh = kids[i] as THREE.Mesh;
-      // The `horizonProbe` debug switch swaps in a flat magenta MeshBasicMaterial: that is three's to draw.
-      if ((mesh.material as THREE.Material).type === 'MeshBasicMaterial') { bad++; continue; }
-      let e = this.byMesh.get(mesh);
-      if (e === undefined) {
-        e = { mesh, key: this.nextKey++, geo: null, seen: 0 };
-        this.byMesh.set(mesh, e);
-        this.entries.push(e);
-      }
-      e.seen = this.epoch;
-      const geo = mesh.geometry;
-      if (e.geo !== geo) {
-        if (!this.mirror(e, geo)) bad++;
-        else e.geo = geo;
-      }
+    for (const s of r.sectors.values()) {
+      if (this.held.get(s.key) === s.version) continue;
+      if (target.set(s.key, s.positions, s.normals, s.colors, s.indices)) { this.held.set(s.key, s.version); this.mirrored++; this.uploads++; } else { this.held.delete(s.key); bad++; }
     }
-    for (let i = this.entries.length - 1; i >= 0; i--) {
-      const e = this.entries[i];
-      if (e.seen === this.epoch) continue;
-      target.remove(e.key);
-      this.byMesh.delete(e.mesh);
-      this.entries[i] = this.entries[this.entries.length - 1];
-      this.entries.pop();
+    for (const key of this.held.keys()) {
+      if (r.sectors.has(key)) continue;
+      target.remove(key);
+      this.held.delete(key);
     }
     this.bad = bad;
-    if (bad > 0) { target.active = false; return; }
-    target.setHaze(null, 0, false); // the haze colour tint is dropped (docs/acgl2-dropped-enhanced.md section 14): the ring fogs to the plain fog colour
-    target.active = kids.length > 0;
+    this.seenVersion = r.version;
   }
 
-  private mirror(e: Entry, geo: THREE.BufferGeometry): boolean {
-    const pos = geo.getAttribute('position'), nrm = geo.getAttribute('normal'), col = geo.getAttribute('color'), idx = geo.index;
-    if (!pos || !nrm || !col || !idx || pos.itemSize !== 3 || nrm.itemSize !== 3 || col.itemSize !== 3) return false;
-    const ok = this.target!.set(e.key, pos.array, nrm.array, col.array, idx.array);
-    if (ok) { this.mirrored++; this.uploads++; }
-    return ok;
-  }
-
-  /** acgl2 stops drawing the ring. Its copies stay (the next adopting frame checks each sector's geometry identity; a sector that left the root meanwhile is removed then). */
+  /** acgl2 stops drawing the ring. Its copies stay (the next adopting frame checks each sector's version; a sector that left the record meanwhile is removed then). */
   release(): void {
     if (this.target) this.target.active = false;
     this.target = null;
-  }
-
-  /** Forget what was mirrored (the next target has none of it). */
-  private forget(): void {
-    for (let i = 0; i < this.entries.length; i++) this.entries[i].geo = null;
   }
 }
