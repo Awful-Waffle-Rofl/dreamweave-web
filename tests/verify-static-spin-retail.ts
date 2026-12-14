@@ -16,6 +16,7 @@ import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { AnimationHookType, type AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { StaticAnimationDriver, tagStaticDefaultAnimation, STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 type V3 = { x: number; y: number; z: number };
 
@@ -49,7 +50,7 @@ const OMEGA: V3 = { x: 0.03, y: -0.02, z: 0.05 };
 describe('SetOmega on a looping DAT static: retail step rate, angle and direction', () => {
   it('spins |omega| radians per STEP, once per MIN_QUANTUM (every second 0.02 s frame), about the AC axis mapped as an orientation is', () => {
     const p = player(), a = staticAnchor();
-    p.executeHook(setOmega(OMEGA), a);
+    p.executeHook(setOmega(OMEGA), scriptAnchor(a));
     expect(a.userData[STATIC_ANIM_KEY]).toBeDefined();
     for (let f = 1; f <= 40; f++) {
       p.update(0.02);
@@ -59,7 +60,7 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
 
   it('turns the way retail does: omega.z < 0 gives a positive scene-Y component (the old un-negated map gave a negative one)', () => {
     const p = player(), a = staticAnchor();
-    p.executeHook(setOmega({ x: 0, y: 0, z: -0.0384 }), a);
+    p.executeHook(setOmega({ x: 0, y: 0, z: -0.0384 }), scriptAnchor(a));
     p.update(0.04);
     expect(a.quaternion.y).toBeGreaterThan(0);
     expect(a.quaternion.y).toBeCloseTo(Math.sin(0.0384 / 2), 9);
@@ -70,7 +71,7 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
   it('is fast: a one-second run at 60 Hz turns about 30 steps of |omega|, not |omega| * 1 s', () => {
     const p = player(), a = staticAnchor();
     const o = { x: 0, y: 0, z: -0.0384 };
-    p.executeHook(setOmega(o), a);
+    p.executeHook(setOmega(o), scriptAnchor(a));
     for (let f = 0; f < 60; f++) p.update(1 / 60);
     expect(angleOf(a.quaternion)).toBeCloseTo(30 * 0.0384, 6);
     expect(angleOf(a.quaternion)).toBeGreaterThan(10 * 0.0384);
@@ -78,7 +79,7 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
 
   it('a span over HUGE_QUANTUM only resets the clock (no spin), and the next quantum spins again', () => {
     const p = player(), a = staticAnchor();
-    p.executeHook(setOmega(OMEGA), a);
+    p.executeHook(setOmega(OMEGA), scriptAnchor(a));
     p.update(3);
     same(a.quaternion, new THREE.Quaternion());
     p.update(0.05);
@@ -87,20 +88,20 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
 
   it('a vector shorter than F_EPSILON turns nothing; a zero axis stops the spin', () => {
     const p = player(), a = staticAnchor();
-    p.executeHook(setOmega({ x: 0.0001, y: 0, z: 0 }), a);
+    p.executeHook(setOmega({ x: 0.0001, y: 0, z: 0 }), scriptAnchor(a));
     for (let f = 0; f < 10; f++) p.update(0.05);
     same(a.quaternion, new THREE.Quaternion());
-    p.executeHook(setOmega(OMEGA), a);
+    p.executeHook(setOmega(OMEGA), scriptAnchor(a));
     p.update(0.05);
     const turned = a.quaternion.clone();
-    p.executeHook(setOmega({ x: 0, y: 0, z: 0 }), a);
+    p.executeHook(setOmega({ x: 0, y: 0, z: 0 }), scriptAnchor(a));
     for (let f = 0; f < 10; f++) p.update(0.05);
     same(a.quaternion, turned);
   });
 
   it('a long frame is ONE step, not a catch-up: update(1.5) turns exactly one |omega|', () => {
     const p = player(), a = staticAnchor();
-    p.executeHook(setOmega(OMEGA), a);
+    p.executeHook(setOmega(OMEGA), scriptAnchor(a));
     p.update(1.5); // 45 quanta have passed, but animate_static_object runs once and sets update_time = now
     same(a.quaternion, spunAfter(1, OMEGA));
     p.update(0.5);
@@ -109,7 +110,7 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
 
   it('at 144 Hz a step needs five frames (5/144 s >= 1/30 s, four are 0.0278 s): 28 steps in a second, not 144', () => {
     const p = player(), a = staticAnchor();
-    p.executeHook(setOmega(OMEGA), a);
+    p.executeHook(setOmega(OMEGA), scriptAnchor(a));
     for (let f = 0; f < 144; f++) p.update(1 / 144);
     same(a.quaternion, spunAfter(28, OMEGA)); // frames 5, 10, ... 140
   });
@@ -117,16 +118,16 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
   it('what counts as a static is the driver\'s own test (a truthy animation id): a tag of 0 is a mover', () => {
     const p = player(), a = new THREE.Group();
     a.userData[STATIC_ANIM_KEY] = 0; // tagStaticDefaultAnimation never writes it for no animation, and the driver ignores such a node
-    p.executeHook(setOmega({ x: 0, y: 0, z: 0.5 }), a);
+    p.executeHook(setOmega({ x: 0, y: 0, z: 0.5 }), scriptAnchor(a));
     p.update(0.001);
     expect(angleOf(a.quaternion)).toBeCloseTo(0.5 * 0.001, 9); // omega * dt, no quantum gate
   });
 
   it('two statics keep their own clocks', () => {
     const p = player(), a = staticAnchor(), b = staticAnchor();
-    p.executeHook(setOmega(OMEGA), a);
+    p.executeHook(setOmega(OMEGA), scriptAnchor(a));
     p.update(0.02);
-    p.executeHook(setOmega(OMEGA), b); // b starts a frame later
+    p.executeHook(setOmega(OMEGA), scriptAnchor(b)); // b starts a frame later
     p.update(0.02); // a: 0.04 -> a step; b: 0.02 -> not yet
     same(a.quaternion, spunAfter(1, OMEGA));
     same(b.quaternion, new THREE.Quaternion());
@@ -138,7 +139,7 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
   it('a MOVER keeps omega * dt every update with the old axis map (UpdatePhysicsInternal @ 00510700 is not changed here)', () => {
     const p = player(), m = new THREE.Group(); // no STATIC_ANIM_KEY
     const o = { x: 0, y: 0, z: 0.5 };
-    p.executeHook(setOmega(o), m);
+    p.executeHook(setOmega(o), scriptAnchor(m));
     p.update(0.001); // no quantum gate for a mover
     expect(angleOf(m.quaternion)).toBeCloseTo(0.5 * 0.001, 9);
     p.update(0.5);
@@ -155,7 +156,7 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
       partFrames: Array.from({ length: 8 }, (_, f) => ({ frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }], hooks: f === 1 ? [setOmega({ x: 0, y: 0, z: -0.0384 })] : [] })),
     } as unknown as Animation;
     const p = player();
-    const driver = new StaticAnimationDriver({ loadAnimation: (id) => (id === 0x03000751 ? anim : null), onHook: (h, anchor) => p.executeHook(h, anchor) });
+    const driver = new StaticAnimationDriver({ loadAnimation: (id) => (id === 0x03000751 ? anim : null), onHook: (h, anchor) => p.executeHook(h, scriptAnchor(anchor)) });
     const g = new THREE.Group(), part = new THREE.Group(); part.name = 'part_0'; g.add(part);
     tagStaticDefaultAnimation(g, 0x020005ac, 0x03000751);
     driver.attach(g);

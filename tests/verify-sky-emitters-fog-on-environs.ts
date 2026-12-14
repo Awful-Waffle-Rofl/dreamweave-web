@@ -21,6 +21,7 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function emitterInfo(id: number): ParticleEmitterInfo {
   return {
@@ -64,17 +65,17 @@ function setup() {
 describe('sky emitters the script player builds itself (the sink declined)', () => {
   it('a sky-cell emitter is in skyEmitters; a world emitter is not', () => {
     const { player, sky, ground } = setup();
-    player.play(script(0x32000455), sky);
+    player.play(script(0x32000455), scriptAnchor(sky));
     expect(player.skyEmitters.size).toBe(1);
-    player.play(script(0x32000457), ground);
+    player.play(script(0x32000457), scriptAnchor(ground));
     expect(player.skyEmitters.size).toBe(1);
   });
 
   it('a stopped sky emitter leaves the set', () => {
     const { player, sky } = setup();
-    player.play(script(0x32000455), sky);
+    player.play(script(0x32000455), scriptAnchor(sky));
     expect(player.skyEmitters.size).toBe(1);
-    player.stopForAnchor(sky);
+    player.stopForAnchor(scriptAnchor(sky));
     expect(player.skyEmitters.size).toBe(0);
   });
 });

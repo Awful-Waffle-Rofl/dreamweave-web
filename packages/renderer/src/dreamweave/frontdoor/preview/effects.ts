@@ -25,6 +25,7 @@ import { resolveEmitterSprite } from '../../../effects/EmitterSprite.js';
 import type { ParticleSpriteOptions } from '../../../effects/ParticleSystem.js';
 import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { playCreationDefaultScript } from '../../../effects/PlayScriptResolve.js';
+import { scriptAnchor } from '../../../effects/ScriptAnchors.js';
 import type { SoundPlayer } from '../../../audio/SoundPlayer.js';
 import type { TextureManager } from '../../../models/TextureManager.js';
 
@@ -105,10 +106,10 @@ export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSour
       // The world's own InitDefaults step (LocalPlayerObject initSetupDefaults).
       // play runs the script's time-zero hooks at once, so its emitters are already live (liveRoots) when the
       // controller releases what the old figure drew, right after showing this one.
-      return playCreationDefaultScript(figure, src.setupDefaultScript(setupId), loadScript, (script, a) => player.play(script, a)) !== undefined;
+      return playCreationDefaultScript(scriptAnchor(figure), src.setupDefaultScript(setupId), loadScript, (script, a) => player.play(script, a)) !== undefined;
     },
     detach(figure) {
-      player.stopForAnchor(figure);
+      player.stopForNode(figure);
     },
     update(dt) {
       if (disposed) return false;

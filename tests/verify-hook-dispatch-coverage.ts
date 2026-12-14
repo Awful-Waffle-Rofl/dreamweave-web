@@ -18,12 +18,14 @@ import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function rig() {
   const playPositionalSound = vi.fn().mockResolvedValue(undefined);
-  const playSoundTableSound = vi.fn((_a: THREE.Object3D, _t: number, _p: unknown) => {});
-  const setLights = vi.fn((_a: THREE.Object3D, _on: boolean) => {});
-  const setNoDraw = vi.fn((_a: THREE.Object3D, _on: boolean) => true);
+  const playSoundTableSound = vi.fn((_a: ObjectRecord, _t: number, _p: unknown) => {});
+  const setLights = vi.fn((_a: ObjectRecord, _on: boolean) => {});
+  const setNoDraw = vi.fn((_a: ObjectRecord, _on: boolean) => true);
   const removed: unknown[] = [];
   const stopped: unknown[] = [];
   const spawnParticleEffect = vi.fn(() => {
@@ -32,7 +34,7 @@ function rig() {
   });
   const nested = { id: 0x33000077, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.NoOp, direction: 0 } }] };
   const loadScript = vi.fn((_id: number) => nested as never);
-  const resolveDefaultScript = vi.fn((_a: THREE.Object3D) => nested as never);
+  const resolveDefaultScript = vi.fn((_a: ObjectRecord) => nested as never);
   const player = new PhysicsScriptPlayer({
     spellEffects: { spawnParticleEffect, removeParticleSystem: (s: unknown) => { removed.push(s); } } as never,
     soundPlayer: { playPositionalSound } as never,
@@ -103,8 +105,8 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     TransparentPart: (r) => (r.part.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.opacity === 0.5,
     Ethereal: (r) => r.anchor.userData.ethereal === true,
     ReplaceObject: (r) => r.part.userData.replacePartId === 0x01000999,
-    DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.anchor,
-    DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.held,
+    DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
+    DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.held),
     CallPES: (r) => r.loadScript.mock.calls[0]?.[0] === 0x33000077,
     SetOmega: (r) => { r.player.update(0.5); return Math.abs(r.anchor.quaternion.y) > 0.1; },
     TextureVelocity: (r) => r.player.gfxVelocityOf(r.part)?.u === 0.5,
@@ -120,9 +122,9 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       const r = rig();
       // Destroy / Stop address an emitter the object already owns under the hook's id.
       if (name === 'DestroyParticle' || name === 'StopParticle') {
-        r.player.executeHook(hookOf(AnimationHookType.CreateParticle), r.anchor);
+        r.player.executeHook(hookOf(AnimationHookType.CreateParticle), scriptAnchor(r.anchor));
       }
-      r.player.executeHook(hookOf(type), r.anchor);
+      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
       expect(effects[name]?.(r)).toBe(true);
     });
   }
@@ -130,7 +132,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
   it('NoOp, Attack and AnimationDone draw and play nothing', () => {
     for (const type of [AnimationHookType.NoOp, AnimationHookType.Attack, AnimationHookType.AnimationDone]) {
       const r = rig();
-      r.player.executeHook(hookOf(type), r.anchor);
+      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
       expect(r.playPositionalSound).not.toHaveBeenCalled();
       expect(r.playSoundTableSound).not.toHaveBeenCalled();
       expect(r.spawnParticleEffect).not.toHaveBeenCalled();

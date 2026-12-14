@@ -31,6 +31,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 
@@ -168,7 +169,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
         // (2) three's spin (PhysicsScriptPlayer on a tagged looping-static anchor, #491), driven through the same SetOmega hook, matches: after n steps
         // three's anchor quaternion in front of the entry's scene quaternion is the same rotation as acgl2's (one spin per step, same angle, same sense).
         // The hook fires in step 1 and spins from step 2 in retail; three's player spins in the update that follows the hook, so n updates after it.
-        if (j === 1) { tp.executeHook({ hookType: AnimationHookType.SetOmega, direction: 0, axis: m.omega } as unknown as AnimationHook, anchor); }
+        if (j === 1) { tp.executeHook({ hookType: AnimationHookType.SetOmega, direction: 0, axis: m.omega } as unknown as AnimationHook, scriptAnchor(anchor)); }
         else tp.update(1 / 30 + 1e-6); // one quantum: exactly one step
         const tq = anchor.quaternion.clone().multiply(new THREE.Quaternion(-q0[0], -q0[2], -q0[1], q0[3]));
         const aq = new THREE.Quaternion(-q[0], -q[2], -q[1], q[3]);

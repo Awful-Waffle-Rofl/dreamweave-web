@@ -12,6 +12,8 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { applyTranslucency, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 type Step = { t: number; hook: Record<string, unknown> };
 const script = (id: number, steps: Step[]) =>
@@ -54,27 +56,27 @@ describe('E2 DECOMP.scripts-not-queued — ScriptManager plays an object\'s scri
   it('a second script starts when the first one\'s length has run (AddScriptInternal @ 0051b310)', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 0, hook: sound(1) }, { t: 2, hook: sound(2) }]), obj);
-    player.play(script(2, [{ t: 0, hook: sound(3) }, { t: 0.5, hook: sound(4) }]), obj);
+    player.play(script(1, [{ t: 0, hook: sound(1) }, { t: 2, hook: sound(2) }]), scriptAnchor(obj));
+    player.play(script(2, [{ t: 0, hook: sound(3) }, { t: 0.5, hook: sound(4) }]), scriptAnchor(obj));
     // Only the first script's t=0 hook has fired; the second waits.
     expect(sounds).toEqual([1]);
-    expect(player.queuedScripts(obj)).toHaveLength(2);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(2);
     player.update(1.9);
     expect(sounds).toEqual([1]);
     player.update(0.1); // t = 2: the first ends, the second starts
     expect(sounds).toEqual([1, 2, 3]);
     player.update(0.5);
     expect(sounds).toEqual([1, 2, 3, 4]);
-    expect(player.queuedScripts(obj)).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(0);
   });
 
   it('a third script queues after the second (start = prev.start + prev.length), not after "now"', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), obj);
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(obj));
     player.update(0.5);
-    player.play(script(2, [{ t: 1, hook: sound(2) }]), obj); // starts at 1
-    player.play(script(3, [{ t: 1, hook: sound(3) }]), obj); // starts at 2
+    player.play(script(2, [{ t: 1, hook: sound(2) }]), scriptAnchor(obj)); // starts at 1
+    player.play(script(3, [{ t: 1, hook: sound(3) }]), scriptAnchor(obj)); // starts at 2
     player.update(0.5); // t = 1
     expect(sounds).toEqual([1]);
     player.update(1.0); // t = 2
@@ -87,8 +89,8 @@ describe('E2 DECOMP.scripts-not-queued — ScriptManager plays an object\'s scri
     const { player, sounds } = makePlayer();
     const a = new THREE.Object3D();
     const b = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), a);
-    player.play(script(2, [{ t: 1, hook: sound(2) }]), b);
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(a));
+    player.play(script(2, [{ t: 1, hook: sound(2) }]), scriptAnchor(b));
     player.update(1);
     expect(sounds.sort()).toEqual([1, 2]);
   });
@@ -96,9 +98,9 @@ describe('E2 DECOMP.scripts-not-queued — ScriptManager plays an object\'s scri
   it('an idle object starts a new script now', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 0.5, hook: sound(1) }]), obj);
+    player.play(script(1, [{ t: 0.5, hook: sound(1) }]), scriptAnchor(obj));
     player.update(10);
-    player.play(script(2, [{ t: 0, hook: sound(2) }]), obj);
+    player.play(script(2, [{ t: 0, hook: sound(2) }]), scriptAnchor(obj));
     expect(sounds).toEqual([1, 2]);
   });
 });
@@ -111,7 +113,7 @@ describe('E3 DECOMP.callpes-random-pause — CallPES waits RollDice(0, pause) on
       const rollDice = vi.fn(() => 0.25);
       const { player, sounds } = makePlayer({ loadScript: () => nested, rollDice });
       const obj = new THREE.Object3D();
-      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 2.7 } }]), obj);
+      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 2.7 } }]), scriptAnchor(obj));
       expect(rollDice).toHaveBeenCalledWith(0, 2.7);
       vi.advanceTimersByTime(10_000); // wall-clock time does nothing
       expect(sounds).toEqual([]);
@@ -126,12 +128,12 @@ describe('E3 DECOMP.callpes-random-pause — CallPES waits RollDice(0, pause) on
     const nested = script(9, [{ t: 0, hook: sound(9) }]);
     const { player, sounds } = makePlayer({ loadScript: () => nested, rollDice: (_a: number, m: number) => m });
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 1 } }]), obj);
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 1 } }]), scriptAnchor(obj));
     player.update(0.5);
-    player.setAnchorSuspended(obj, true);
+    player.setAnchorSuspended(scriptAnchor(obj), true);
     player.update(5);
     expect(sounds).toEqual([]);
-    player.setAnchorSuspended(obj, false);
+    player.setAnchorSuspended(scriptAnchor(obj), false);
     player.update(0.4);
     expect(sounds).toEqual([]);
     player.update(0.1);
@@ -153,7 +155,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — translucency keeps each mater
   it('an UnHide fade (1 → 0) leaves a translucent surface translucent (RestoreMaterial at the default)', () => {
     const { player } = makePlayer();
     const { root, mat } = object(0.5, true);
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), root);
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
     // SWEEP1006 part no-draw — the part's mesh is not drawn; the material stays visible (it may be shared).
     expect((root.children[0].children[0] as THREE.Mesh).visible).toBe(false);
     expect(mat().visible).toBe(true);
@@ -169,7 +171,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — translucency keeps each mater
   it('an opaque surface ends opaque and not transparent', () => {
     const { player } = makePlayer();
     const { root, mat } = object(1, false);
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), root);
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
     player.update(1);
     expect(mat().opacity).toBe(1);
     expect(mat().transparent).toBe(false);
@@ -180,7 +182,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — translucency keeps each mater
     const { root, mat } = object(1, false);
     applyTranslucency(root, 0.4); // the PhysicsDesc Translucency
     expect(mat().opacity).toBeCloseTo(0.6, 6);
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), root);
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
     player.update(1);
     expect(mat().opacity).toBeCloseTo(0.6, 6);
     expect(mat().transparent).toBe(true);
@@ -194,7 +196,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — translucency keeps each mater
     const heldMat = new THREE.MeshBasicMaterial();
     held.add(new THREE.Mesh(new THREE.BufferGeometry(), heldMat));
     part.add(held);
-    player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0.5, end: 0.5, time: 0 } as never, root);
+    player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(root));
     expect(mat().opacity).toBeCloseTo(0.5, 6);
     expect(heldMat.opacity).toBe(1);
   });
@@ -214,7 +216,7 @@ describe('E5 DECOMP.texture-velocity-shared — texture velocity is per GfxObj, 
       return { root, part };
     });
     for (const o of objs) {
-      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, uSpeed: 0.2, vSpeed: 0 } }]), o.root);
+      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, uSpeed: 0.2, vSpeed: 0 } }]), scriptAnchor(o.root));
     }
     player.update(1);
     for (const o of objs) {
@@ -232,9 +234,9 @@ describe('E5 DECOMP.texture-velocity-shared — texture velocity is per GfxObj, 
     part.name = 'part_0';
     part.userData.gfxObjId = 0x01000778;
     root.add(part);
-    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1, vSpeed: 0 } as never, root);
+    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1, vSpeed: 0 } as never, scriptAnchor(root));
     expect(player.gfxVelocityOf(part)).not.toBeNull();
-    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } as never, root);
+    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } as never, scriptAnchor(root));
     expect(player.gfxVelocityOf(part)).toBeNull();
   });
 });
@@ -248,21 +250,21 @@ describe('E6 DECOMP.blocking-emitter-restarts — CreateBlockingParticle does no
   it('a live emitter holding the id blocks it; a done one does not (CreateBlockingParticleEmitter @ 0051b8a0)', () => {
     const { player, spawned } = makePlayer();
     const obj = new THREE.Object3D();
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), obj);
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(1);
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), obj);
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(1);
     expect(spawned[0].isDisposed).toBe(false); // not restarted
     spawned[0].isDone = true;
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), obj);
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(2);
   });
 
   it('a plain CreateParticle still replaces the emitter holding its id', () => {
     const { player, spawned } = makePlayer();
     const obj = new THREE.Object3D();
-    player.executeHook(hook(AnimationHookType.CreateParticle), obj);
-    player.executeHook(hook(AnimationHookType.CreateParticle), obj);
+    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(2);
     expect(spawned[0].isDisposed).toBe(true);
   });
@@ -272,22 +274,22 @@ describe('E7 DECOMP.scripts-replayed-on-reentry — play_script drops scripts on
   it('a script played while suspended never plays, not even on re-entry', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.setAnchorSuspended(obj, true);
-    player.play(script(1, [{ t: 0, hook: sound(1) }]), obj);
-    player.setAnchorSuspended(obj, false);
+    player.setAnchorSuspended(scriptAnchor(obj), true);
+    player.play(script(1, [{ t: 0, hook: sound(1) }]), scriptAnchor(obj));
+    player.setAnchorSuspended(scriptAnchor(obj), false);
     player.update(1);
     expect(sounds).toEqual([]);
-    expect(player.queuedScripts(obj)).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(0);
   });
 
   it('a script already running stays frozen while suspended and carries on after', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), obj);
-    player.setAnchorSuspended(obj, true);
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(obj));
+    player.setAnchorSuspended(scriptAnchor(obj), true);
     player.update(5);
     expect(sounds).toEqual([]);
-    player.setAnchorSuspended(obj, false);
+    player.setAnchorSuspended(scriptAnchor(obj), false);
     player.update(1);
     expect(sounds).toEqual([1]);
   });
@@ -381,7 +383,7 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
   it('TransparentPart 1 fades the owner\'s part_1, not the wielded item\'s part_1 (found first depth-first)', () => {
     const { player } = makePlayer();
     const o = owner();
-    player.executeHook({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0.5, end: 0.5, time: 0 } as never, o.root);
+    player.executeHook({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(o.root));
     expect(o.ownMat().opacity).toBeCloseTo(0.5, 6);
     expect(o.heldMat.opacity).toBe(1);
   });
@@ -390,20 +392,20 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
     const o = owner();
     const ownScript = script(0x33000001, [{ t: 0, hook: sound(1) }]);
     const childScript = script(0x33000002, [{ t: 0, hook: sound(2) }]);
-    const resolveDefaultScript = vi.fn((a: THREE.Object3D) => (a === o.root ? ownScript : a === o.held ? childScript : null));
+    const resolveDefaultScript = vi.fn((a: ObjectRecord) => (a === scriptAnchor(o.root) ? ownScript : a === scriptAnchor(o.held) ? childScript : null));
     const { player, sounds } = makePlayer({ resolveDefaultScript });
-    player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, o.root);
-    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 0 } as never, o.root);
+    player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, scriptAnchor(o.root));
+    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 0 } as never, scriptAnchor(o.root));
     expect(sounds).toEqual([1, 2]);
-    expect(player.queuedScripts(o.held)).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(o.held))).toHaveLength(0);
     // A part with nothing held plays nothing.
-    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 1 } as never, o.root);
+    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 1 } as never, scriptAnchor(o.root));
     expect(resolveDefaultScript).toHaveBeenCalledTimes(2);
   });
 });
 
-describe('ServerObjectManager.objectForAnchor — the object behind a hook anchor', () => {
-  it('resolves an object mesh, an animated group and a wielded item\'s held copy', () => {
+describe('ServerObjectManager.objectForRecord — the object behind a hook anchor', () => {
+  it('resolves an object record, the local player\'s own record and a wielded item\'s held copy record (its own, never the holder\'s)', () => {
     const scene = new THREE.Scene();
     const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -420,14 +422,16 @@ describe('ServerObjectManager.objectForAnchor — the object behind a hook ancho
     } as any);
     const a = som.createObject(data(0x50000011))!;
     const item = som.createObject(data(0x50000012))!;
-    expect(som.objectForAnchor(a.mesh!)).toBe(a);
-    const group = new THREE.Group();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    som.registerAnimatedEntity(0x50000011, { group } as any);
-    expect(som.objectForAnchor(group)).toBe(a);
-    const heldCopy = new THREE.Group();
-    heldCopy.userData.wieldedGuid = 0x50000012;
-    expect(som.objectForAnchor(heldCopy)).toBe(item);
-    expect(som.objectForAnchor(new THREE.Group())).toBeUndefined();
+    expect(som.objectForRecord(a.record!)).toBe(a);
+    expect(som.objectForRecord(item.record!)).toBe(item);
+    // A held copy's record carries the ITEM's guid: it resolves to the item's object, not to the holder `a`.
+    const heldCopy = new ObjectRecord();
+    heldCopy.heldGuid = 0x50000012;
+    expect(som.objectForRecord(heldCopy)).toBe(item);
+    // A record of no object (a loose anchor, a pooled record) has none, even when it carries a live object's guid.
+    const stranger = new ObjectRecord();
+    stranger.guid = 0x50000011;
+    expect(som.objectForRecord(stranger)).toBeUndefined();
+    expect(som.objectForRecord(new ObjectRecord())).toBeUndefined();
   });
 });

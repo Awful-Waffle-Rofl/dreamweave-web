@@ -41,6 +41,7 @@ import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const PORTAL_DAT = 'dat/client_portal.dat';
 const hasPortalDat = fs.existsSync(PORTAL_DAT);
@@ -98,7 +99,7 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     const player = new PhysicsScriptPlayer(deps as never);
     const anchor = new Object3D();
     anchor.position.set(100, 50, 200);
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), anchor);
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), scriptAnchor(anchor));
 
     expect(spawned).toHaveLength(1);
     expect(spawned[0].sprite).toBe(spriteOpts);
@@ -111,7 +112,7 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     const anchor = new Object3D();
     anchor.position.set(100, 50, 200);
     // AC offset z=0.15 (up) must land on THREE y.
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), anchor);
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), scriptAnchor(anchor));
     expect(spawned[0].pos).toEqual({ x: 100, y: 50.15, z: 200 });
   });
 
@@ -120,14 +121,14 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     const { deps, spawned, removed } = makeDeps({ 0x320002CD: bounded });
     const player = new PhysicsScriptPlayer(deps as never);
     const anchor = new Object3D();
-    player.play(makeScript(0x33000001, [{ t: 0, hook: createParticleHook(0x320002CD) }]), anchor);
+    player.play(makeScript(0x33000001, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(anchor));
 
     expect(spawned).toHaveLength(1);
     // spawnParticleEffect(info, pos, color, sprite, parent, opts) — no maxAge slot.
     const call = (deps.spellEffects as unknown as { spawnParticleEffect: { mock: { calls: unknown[][] } } }).spawnParticleEffect.mock.calls[0];
     expect(call).toHaveLength(6);
     // ~CPhysicsObj deletes its ParticleManager: every emitter goes with the object.
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toEqual([spawned[0].token]);
   });
 
@@ -136,16 +137,16 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     const player = new PhysicsScriptPlayer(deps as never);
     const anchor = new Object3D();
     const otherAnchor = new Object3D();
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), anchor);
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), otherAnchor);
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(anchor));
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(otherAnchor));
     expect(spawned).toHaveLength(2);
 
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toHaveLength(1);
     expect(removed[0]).toBe(spawned[0].token);
 
     // Idempotent — a second stop must not double-dispose.
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toHaveLength(1);
   });
 });

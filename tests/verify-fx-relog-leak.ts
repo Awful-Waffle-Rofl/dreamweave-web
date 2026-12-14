@@ -40,6 +40,7 @@ import type { AnimationHook } from '../packages/dat-parser/src/file-types/Animat
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/file-types/PhysicsScript.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function emitterInfo(over: Partial<ParticleEmitterInfo> = {}): ParticleEmitterInfo {
   return {
@@ -113,8 +114,8 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     const wand = model('wand', 2);
     attachHeldChild(player.root, player.root.children[1], wand.root, 1, 0x80001234);
     // InitDefaults on the held copy (main.ts heldCopyScripts.start) and on the model.
-    r.player.play(GLOW, wand.root);
-    r.player.play(GLOW, player.root);
+    r.player.play(GLOW, scriptAnchor(wand.root));
+    r.player.play(GLOW, scriptAnchor(player.root));
     r.player.update(0.5);
     return { scene: r.scene, effects: r.effects, psp: r.player, model: player.root, wand: wand.root, geos: [...player.geometries, ...wand.geometries] };
   }
@@ -122,13 +123,13 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
   it('the old teardown (stopForAnchor on the model, then remove) left the wand\'s loop running on a tree nothing draws', () => {
     const { psp, effects, model: player, wand } = playerWithWand();
     expect(effects.activeCount).toBe(2);
-    psp.stopForAnchor(player);
+    psp.stopForAnchor(scriptAnchor(player));
     player.removeFromParent();
     // The leak's signature, as the new first_minute fxDetached counter reports it.
     expect(psp.detachedAnchorCount()).toBe(1);
-    expect(psp.queuedScripts(wand)).toHaveLength(1);
+    expect(psp.queuedScripts(scriptAnchor(wand))).toHaveLength(1);
     for (let i = 0; i < 30; i++) psp.update(0.5); // the loop keeps re-queuing itself
-    expect(psp.queuedScripts(wand)).toHaveLength(1);
+    expect(psp.queuedScripts(scriptAnchor(wand))).toHaveLength(1);
     expect(psp.fxState().scripts).toBeGreaterThan(0);
   });
 
@@ -136,23 +137,23 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     const { psp, effects, scene, model: player, wand, geos } = playerWithWand();
     const other = model('npc', 1);
     scene.add(other.root);
-    psp.play(GLOW, other.root); // a live object beside us keeps its effects
+    psp.play(GLOW, scriptAnchor(other.root)); // a live object beside us keeps its effects
     expect(effects.activeCount).toBe(3);
     const disposed = disposedCount(geos);
     const releaseLights = vi.fn();
-    const stop = vi.fn((a: THREE.Object3D) => psp.stopForAnchor(a));
+    const stop = vi.fn((a: THREE.Object3D) => psp.stopForAnchor(scriptAnchor(a)));
     destroyDrawnTree(player, { stop, releaseLights });
     expect(player.parent).toBeNull();
     expect(disposed()).toBe(geos.length); // 6: the +N geometries a relog leaked
     expect(releaseLights).toHaveBeenCalledWith(player);
     expect(stop.mock.calls.map((c) => c[0])).toEqual([wand, player]);
-    expect(psp.queuedScripts(wand)).toHaveLength(0);
-    expect(psp.queuedScripts(player)).toHaveLength(0);
+    expect(psp.queuedScripts(scriptAnchor(wand))).toHaveLength(0);
+    expect(psp.queuedScripts(scriptAnchor(player))).toHaveLength(0);
     expect(psp.detachedAnchorCount()).toBe(0);
     expect(effects.activeCount).toBe(1); // only the NPC's glow
     for (let i = 0; i < 30; i++) psp.update(0.5);
     expect(effects.activeCount).toBe(1);
-    expect(psp.queuedScripts(other.root)).toHaveLength(1);
+    expect(psp.queuedScripts(scriptAnchor(other.root))).toHaveLength(1);
   });
 
   it('relog after relog comes back to the same counts', () => {
@@ -163,10 +164,10 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
       scene.add(p.root);
       const wand = model('wand', 2);
       attachHeldChild(p.root, p.root.children[1], wand.root, 1, 0x80001234);
-      psp.play(GLOW, wand.root);
+      psp.play(GLOW, scriptAnchor(wand.root));
       for (let i = 0; i < 10; i++) { psp.update(0.5); effects.update(0.5); }
       counts.push(psp.fxState());
-      destroyDrawnTree(p.root, { stop: (a) => psp.stopForAnchor(a) });
+      destroyDrawnTree(p.root, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
     }
     expect(counts.every((c) => c.emitters === counts[0].emitters && c.scripts === counts[0].scripts)).toBe(true);
     expect(counts[0].detached).toBe(0);
@@ -183,8 +184,8 @@ describe('FX.relog-leak 2 — a held copy taken off its holder frees its geometr
     attachHeldChild(creature.root, creature.root.children[0], atlatl.root, 1, 0x800000aa);
     const dart = model('dart', 1);
     attachHeldChild(creature.root, atlatl.root.children[0], dart.root, 1, 0x800000bb);
-    psp.play(GLOW, atlatl.root);
-    psp.play(GLOW, dart.root);
+    psp.play(GLOW, scriptAnchor(atlatl.root));
+    psp.play(GLOW, scriptAnchor(dart.root));
     expect(effects.activeCount).toBe(2);
     const disposed = disposedCount([...atlatl.geometries, ...dart.geometries]);
     const kept = disposedCount(creature.geometries);
@@ -192,7 +193,7 @@ describe('FX.relog-leak 2 — a held copy taken off its holder frees its geometr
     const fresh = model('atlatl2', 2);
     const priors = attachHeldChild(creature.root, creature.root.children[0], fresh.root, 1, 0x800000aa);
     expect(priors).toEqual([atlatl.root]);
-    for (const prior of priors) destroyDrawnTree(prior, { stop: (a) => psp.stopForAnchor(a) });
+    for (const prior of priors) destroyDrawnTree(prior, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
     expect(disposed()).toBe(3);
     expect(kept()).toBe(0);
     expect(effects.activeCount).toBe(0);
@@ -208,7 +209,7 @@ describe('FX.relog-leak 2 — a held copy taken off its holder frees its geometr
     attachHeldChild(creature.root, creature.root.children[2], club.root, 1, 0x800000cc);
     const disposed = disposedCount(club.geometries);
     const kept = disposedCount(creature.geometries);
-    for (const m of heldCopiesUnder(creature.root, 0x800000cc)) destroyDrawnTree(m, { stop: (a) => psp.stopForAnchor(a) });
+    for (const m of heldCopiesUnder(creature.root, 0x800000cc)) destroyDrawnTree(m, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
     expect(disposed()).toBe(2);
     expect(kept()).toBe(0);
     expect(heldCopiesUnder(creature.root)).toHaveLength(0);
@@ -239,10 +240,10 @@ describe('FX.relog-leak 3 — an animated-only DAT static is stopped when its tr
 
   function drivers(anim: Animation) {
     const r = rig();
-    const anims = new StaticAnimationDriver({ loadAnimation: () => anim, onHook: (h, a) => r.player.executeHook(h, a) });
-    const stop = vi.fn((a: THREE.Object3D) => r.player.stopForAnchor(a));
+    const anims = new StaticAnimationDriver({ loadAnimation: () => anim, onHook: (h, a) => r.player.executeHook(h, scriptAnchor(a)) });
+    const stop = vi.fn((a: THREE.Object3D) => r.player.stopForAnchor(scriptAnchor(a)));
     const scripts = new StaticScriptDriver({
-      play: (_id, a) => r.player.play(GLOW, a), stop, setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(a, v),
+      play: (_id, a) => r.player.play(GLOW, scriptAnchor(a)), stop, setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(scriptAnchor(a), v),
     });
     scripts.animations = anims;
     return { ...r, anims, scripts, stop };
@@ -385,9 +386,9 @@ describe('FX.relog-leak telemetry — first_minute carries the fx counts', () =>
     const { scene, player: psp } = rig();
     const obj = new THREE.Object3D();
     scene.add(obj);
-    psp.play(GLOW, obj);
+    psp.play(GLOW, scriptAnchor(obj));
     expect(psp.fxState()).toEqual({ emitters: 1, scripts: 1, detached: 0 });
-    psp.stopForAnchor(obj);
+    psp.stopForAnchor(scriptAnchor(obj));
     expect(psp.fxState()).toEqual({ emitters: 0, scripts: 0, detached: 0 });
   });
 });
