@@ -105,7 +105,29 @@ export async function runPerf(
 
 // ---- pixels -------------------------------------------------------------------------------------------------------------------------------------------
 
+/**
+ * Sky layer probes for a gallery run (`--probe-parent <name>` / `--probe-candidate <name>`): a named layer reports hidden on one build's page, so a night view can be compared with and without
+ * it. Each probe has a script per renderer family; a layer the family has no object for is not probed (the script returns false and the run says so). The hide is a constant property on the
+ * instance, because the sky code rewrites `visible` and `active` every frame.
+ */
+export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
+  gradient: {
+    three: `(() => { const m = window.__ac && window.__ac.skybox && window.__ac.skybox.skyObject; if (!m) return false; Object.defineProperty(m, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+    acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const o = i && i.skyGradient; if (!o) return false; Object.defineProperty(o, 'active', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+  },
+  veil: {
+    three: `(() => { const r = window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.scene.getObjectByName('dw_veil'); if (!r) return false; Object.defineProperty(r, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+    acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const v = i && i.sky && i.sky.veil; if (!v) return false; Object.defineProperty(v, 'active', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+  },
+  objects: {
+    three: `(() => { const g = window.__ac && window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (!g) return false; Object.defineProperty(g, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; })()`,
+    acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const s = i && i.sky; if (!s) return false; for (const k of ['veil', 'cloud', 'detail']) { if (s[k]) Object.defineProperty(s[k], 'active', { get() { return false; }, set() {}, configurable: true }); } return true; })()`,
+  },
+};
+
 export interface PixelRunOptions {
+  /** Named sky probes per build (SKY_PROBES); a probe that finds nothing to hide is logged. */
+  probes?: Partial<Record<Build, string>>;
   /** Wait this long after the world look is pinned, before the first capture: textures and models stream in for a while after the scene loads, and a capture taken during that differs from one taken after it (the noise probe: the first pair after login differed by 4677 px over 16, a settled pair by 3550, of which the player alone is most). */
   settleMs?: number;
   /** Visit every yaw once, this long each, before the captures, so what each view looks at has streamed in when its capture is taken. */
@@ -195,6 +217,13 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           const ok = await page.evaluate(HIDE_SKY_PARTICLES_JS) === true;
           hidden[build] = (hidden[build] ?? true) && ok;
           log(ok ? `[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}` : `[verify] ${build}: the sky particles could NOT be hidden (the pair will be untrusted)`);
+        }
+        const probe = o.probes?.[build];
+        if (probe) {
+          const spec = SKY_PROBES[probe];
+          if (!Object.hasOwn(SKY_PROBES, probe)) throw new Error(`unknown sky probe ${probe} (${Object.keys(SKY_PROBES).join(', ')})`);
+          const hid = await page.evaluate(spec[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']) === true;
+          log(`[verify] ${build}: sky probe ${probe} ${hid ? 'applied' : 'found nothing to hide'}`);
         }
         if (o.settleMs) await page.waitForTimeout(o.settleMs);
         if (o.preloadMs) for (let v = 0; v < o.views; v++) { await page.evaluate(`window.acDebug.setPlayerYaw(${step * v})`); await page.waitForTimeout(o.preloadMs); }

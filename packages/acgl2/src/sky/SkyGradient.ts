@@ -1,10 +1,9 @@
 /**
  * The sky gradient sphere (M6): DreamWeave's own layer under the retail sky objects, drawn by acgl2 instead of three.js while acgl2 draws the sky.
  *
- * It is NOT retail (retail clears to the fog colour and draws the sky objects over it). three.js builds it (`SkyboxRenderer.skyMesh`: a 500-unit sphere
- * on the camera, back faces, no depth write, a ShaderMaterial written raw) and keeps its colours current; the host (dreamweave/acgl2/skyGradientAdopter.ts)
- * hands over its geometry once (`setGeometry`, mirrored, no second copy of the rules) and its state every frame (`setState`), and `active` says whether
- * `draw` draws this frame. The program (`shaders/skyGradient.ts`) is the material's own two lines.
+ * It is NOT retail (retail clears to the fog colour and draws the sky objects over it). `SkyboxRenderer` writes its state into a record (`records/skyGradient.ts`: the sphere
+ * is a constant, 500 units on the camera, back faces, no depth write); the host (dreamweave/acgl2/skyGradientAdopter.ts) hands over the sphere once (`setGeometry`, copied) and
+ * the state every frame (`setState`), and `active` says whether `draw` draws this frame. The program (`shaders/skyGradient.ts`) is the original material's two lines.
  *
  * Every GL call happens inside `draw` (which `Acgl2.drawSky(t, 0)` runs first, before the sky objects): `setGeometry` and `setState` only touch CPU memory.
  *

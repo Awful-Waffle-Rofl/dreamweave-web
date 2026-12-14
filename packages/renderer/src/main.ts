@@ -2971,7 +2971,6 @@ async function main() {
   // first TimeSync header (sent within seconds of connecting) replaces this
   // with the server's PortalYearTicks clock via skybox.syncGameClock().
   skybox.updateTimeOfDay(0.35);
-  sceneManager.scene.add(skybox.skyObject);
   sceneManager.scene.add(skybox.directionalLight);
   sceneManager.scene.add(skybox.ambient);
   // CORE.17.q — the retail "player light" (SmartBox::viewer_light): white,
@@ -24493,8 +24492,8 @@ async function main() {
       horizon: new HorizonAdopter(),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
       markers: new MarkerAdopter(markerRecord),
-      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
-      skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
+      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
+      skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
       skyVeil: new SkyVeilAdopter(),
