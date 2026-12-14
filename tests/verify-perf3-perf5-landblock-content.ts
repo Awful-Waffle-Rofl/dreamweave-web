@@ -51,8 +51,6 @@ describe.skipIf(!HAS_DATS)('PERF.3 / PERF.5 — landblock content over the real 
     expect(stabCells).toBeGreaterThan(100);
     expect(c.cellMeshesBuilt).toBe(stabCells);
     expect(c.cellCollisionRegistered).toBeGreaterThanOrEqual(stabCells);
-    expect(c.buildingInstancesDrawn).toBeGreaterThan(0);
-    expect(c.sceneryInstancesDrawn).toBeGreaterThan(0);
   });
 
   it('the sparring-golem dungeon area builds no interior cell mesh and no cell collision on the surface', () => {

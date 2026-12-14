@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
-import { Acgl2FeedHub, fileIdOfBlockKey, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -617,35 +617,6 @@ describe('acgl2 world feed', () => {
     expect(fileIdOfBlockKey((0xa9 << 8) | 0xb4)).toBe(0xa9b4ffff);
     expect(fileIdOfBlockKey(0)).toBe(0x0000ffff);
     expect(fileIdOfBlockKey(0xffff)).toBe(0xffffffff);
-  });
-
-  it('teeObjectsSignal runs the real pool first, tells the hub the file id and the on / off, and forwards visibility', () => {
-    const log: string[] = [];
-    const pool = {
-      addBlock: (k: number, e: unknown[]) => { log.push(`pool add ${k} ${e.length}`); },
-      removeBlock: (k: number) => { log.push(`pool remove ${k}`); },
-      setVisible: (v: boolean) => { log.push(`pool visible ${v}`); },
-    };
-    const hub = new Acgl2FeedHub();
-    hub.terrainLoaded(0xa9b4ffff);
-    hub.attach({
-      loadBlock() { return true; },
-      setObjectsLoaded: (id, on) => { log.push(`feed objects ${id.toString(16)} ${on}`); },
-      unloadBlock() {},
-    });
-    const tee = teeObjectsSignal(pool, hub);
-    tee.addBlock((0xa9 << 8) | 0xb4, []);
-    tee.removeBlock((0xa9 << 8) | 0xb4);
-    tee.setVisible(false);
-    expect(log).toEqual(['pool add 43444 0', 'feed objects a9b4ffff true', 'pool remove 43444', 'feed objects a9b4ffff false', 'pool visible false']);
-  });
-
-  it('a throwing real pool is not hidden by the tee and tells the hub nothing', () => {
-    const hub = new Acgl2FeedHub();
-    hub.terrainLoaded(0xa9b4ffff);
-    const tee = teeObjectsSignal({ addBlock() { throw new Error('pool'); }, removeBlock() {}, setVisible() {} }, hub);
-    expect(() => tee.addBlock((0xa9 << 8) | 0xb4, [])).toThrow('pool');
-    expect(hub.counts.objects).toBe(0);
   });
 
   it('the landblock events record unloads before it loads (as the streamer appends them), so a reloaded id ends loaded', () => {

@@ -54,7 +54,7 @@ change in what is culled (for example the H12 `listFix` reuse of a static part's
 Found on the way, done in the stacked PR (#586): `SceneryInstancePool.updateLod` (scenery, statics and buildings pools) costs 0.26 to 0.33 ms per frame at eastham
 (`selectLevel` 0.21 to 0.26 self) and exists only for three's instanced meshes. acgl2 does not read pool state (`feed.ts` uses only `addBlock`,
 `removeBlock`, `setVisible`; its own degrade pick is `World.cull`), so the scenery and statics passes are skipped under threeOff. The
-buildings pass keeps running: its meshes feed the camera-collision raycast list (`main.ts` pool comment near `buildingsPool`). Measured there: `updateLod`
+buildings pass kept running (its meshes fed the camera-collision raycast list); C3-sc deleted all three world pools, and the raycast list now comes from the C8a collision parts. Measured there, before the deletion: `updateLod`
 inclusive 0.264 -> 0.063 ms per frame.
 
 ## Live A/B (acgl2-threeoff, High, midrange1, paired against three, 24 reps x 100 frames, `--verdict-gpu --time live`)
