@@ -129,7 +129,7 @@ When the two drivers differ the perf output is a **milestone reference** table, 
 
 Byte equality is replaced for every pixel comparison. A pixel counts when its largest RGBA channel delta exceeds `--pixel-threshold` (default 16 of 255). Per view the output has the share of pixels over it, their count, the box, the largest delta and a count curve over 0, 4, 8, 16, 32, 64. A gallery is ALWAYS written to `<runs-dir>/<label>/`: for every view `pixels-<scene>-view<N>-{parent,candidate,diff}.png` (parent = the reference side; diff: red over the threshold, dim yellow for a smaller nonzero delta, the dimmed candidate elsewhere) and `index.html` with the three images and the numbers per view (relative links only; open it from the pulled artifacts). The positive control stays: the reference's first view captured again one yaw step further must differ, or the comparison is blind (exit 3).
 
-`--max-share F` turns the share into a verdict (a trusted view over F is exit 4); without it the share is reported only, which is the right reading for a cross-renderer pair (acgl2 and three do not shade identically). A view is untrusted when its determinism control fails: the two consecutive renders of one frozen state differ over the threshold in more than `--repeat-share` (default 0.05%) of the frame, counted in the page.
+`--max-share F` turns the share into a verdict (a trusted view over F is exit 4) for a SAME-renderer pair: the default is the calibrated `CALIBRATED_MAX_SHARE` of the driver. A cross-renderer pair (acgl2 and three do not shade identically) has no gate: the share is reported, the exit code is unchanged, and `--max-share` is ignored. A view is untrusted when its determinism control fails: the two consecutive renders of one frozen state differ over the threshold in more than `--repeat-share` (default 0.05%) of the frame, counted in the page.
 
 ### Where the A/A pixel noise comes from, and what is pinned
 
@@ -145,12 +145,22 @@ Byte equality is replaced for every pixel comparison. A pixel counts when its la
 
 So: (1) nothing in the frame reads the clock or `Math.random` at render time, so those pins change little; `--pin-clock` stays available (it pins `performance.now` and `Date.now` to constants in the capture task) and was used for the runs below. (2) The first captures after login differ over the whole frame, the signature of streaming (textures and models still arriving): the pixel path now waits `--settle-s` (default 30) after the world look is pinned and visits every yaw once (2 s each) before capturing. (3) What remains in the settled pairs is the player character: its skin shows as speckle with red outlines on the arms and the held item (the pose differs between captures; the ground, buildings and sky are static), plus, in the three reference only, a ground patch round the character's feet. The diff images of the probe show this (`noise-<build>-*-diff.png`). The pose is not pinned: no debug call freezes the player's animation, and hiding the player would drop the most important object from the comparison. The residual is measured instead.
 
-A/A residual with the pins (settle 30 s, preload, `--pin-clock`, threshold 16, two logins of the same tree): see "A/A residual" below (pending the live A/A runs when this section was first committed). Allowed share for a same-renderer comparison: max over the A/A views, rounded up (`--max-share`).
+A/A residual with the pins (settle 30 s, yaw preload, `--pin-clock`, threshold 16, two logins of the same tree, six yaws, player in the frame): acgl2 against itself 0.144, 0.174, 0.214, 0.207, 0.232, 0.187% of the frame over the threshold (1755 to 2820 px of 1.2M), 0 untrusted views, positive control observed. The three reference against itself: 0.212, 0.276, 0.232, 0.344, 0.042, 0.430% (the run predates the threshold-based determinism control, so 2 views were marked untrusted; the shares are valid). The calibrated allowed shares are `CALIBRATED_MAX_SHARE` in `tools/lib/acgl2-reference-lib.ts`: 0.3% for two acgl2 builds, 0.6% for two three builds, each the observed maximum rounded up with a margin. They hold for this scene, threshold, settle, frame size and a character standing in view; recalibrate with an A/A run (`--parent-is-candidate` or `--candidate-is-parent`) when any of those change.
 
 
-## A/A residual and the first reference run
+## First reference run (eastham-square)
 
-Pending: the settled, pinned A/A (acgl2 against itself, two logins) and the first reference-vs-acgl2 run (eastham-square, perf and gallery) were queued on the sim when this was committed; their numbers are added to this section and to the PR description. The first settled A/A of the three reference, run with the code of this commit's parent, gave (threshold 16, two logins, six yaws): 0.212, 0.276, 0.232, 0.344, 0.042 and 0.430% of the frame over the threshold (512 to 5221 px), against 89k to 152k pixels differing by byte equality before the settle and the threshold. Two of those six views were marked untrusted by the old byte-strict determinism control, which is why the control is now threshold-based.
+Sim job 20261214012916-623f64 on midrange1: the three reference `fdf0e334` against `acgl2` at `95ea11c5` (the candidate tree's `packages/` is byte-identical to origin/acgl2 at that commit), 48 paired reps x 100 frames, two rounds, frozen time, 1568x775, `--pin-clock`.
+
+| column | reference (three) ms | candidate (acgl2) ms | delta candidate - reference | 95% interval |
+|---|---|---|---|---|
+| cpu | 20.190 | 7.270 | -12.921 | [-13.539, -12.302] |
+| total (CPU+sync) | 27.263 | 14.693 | -12.569 | [-13.028, -12.110] |
+| gpu (total - cpu, proxy) | 7.072 | 7.424 | +0.351 | [+0.099, +0.604] |
+
+The CPU and the finished-frame time are far lower on acgl2. The GPU proxy is slightly higher (+0.35 ms, interval above 0): a plausible reading (a hypothesis, not tested here) is that with the CPU time that much shorter, more of the frame is still finishing when the CPU returns, so the proxy is not a clean GPU measurement; read it with the other two columns. A GPU timer query would settle it.
+
+Pixels, same job, six yaws, threshold 16: 11.9 to 17.1% of the frame over the threshold per view (145k to 207k px), 0 untrusted, positive control observed. That is 50 to 100 times the A/A residual, as expected for two renderers; it is a gallery for a human, not a gate. In view 0 the gallery shows (a) the clouds differ by more than the threshold over most of the sky, (b) tree, palm and tent edges differ, (c) the reference draws the character's shadow on the ground at its feet and the acgl2 candidate does not (`pixels-eastham-square-view0-diff.png`: the red patch round the feet). The gallery is `<runs-dir>/v-ref-eastham/index.html` with the 18 PNGs beside it.
 
 ## Tests
 
