@@ -61,7 +61,7 @@ function arrays(p: Pose): CellCamera {
 
 function record(): IndoorViewRecord {
   const r = new IndoorViewRecord();
-  r.set(0x5a40, new Set([1, 2, 3, 4]), 1, graph());
+  r.set(0x5a40, new Set([1, 2, 3, 4]), 1, graph(), null, () => 0);
   return r;
 }
 

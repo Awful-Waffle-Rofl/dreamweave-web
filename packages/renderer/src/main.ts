@@ -59,7 +59,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -202,7 +202,7 @@ import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
-import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
+import { IndoorViewRecord, floodIndoorClips, backdropVisible as recordBackdropVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -374,9 +374,8 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
-import { setCellStencilClip } from './world/PortalPunch.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -3128,6 +3127,8 @@ async function main() {
   // whole under-terrain dungeon complexes (e.g. 0xACB5: 238 cells) —
   // rendered permanently while the player stood outdoors.
   const surfaceCellRegistry = landblockObjects.surfaceCellRegistry; // blockKey → cells (streamer-owned)
+  /** The same cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
+  const surfaceCellRecord = landblockObjects.surfaceCellRecord;
   let appliedSurfaceCellGeneration = -1;  // last generation the rule was applied to
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
   let currentSurfaceCellId = 0;           // full 32-bit cell id; 0 = outdoors
@@ -3137,7 +3138,6 @@ async function main() {
   // BUG.cell-floor-terrain-fight - building cells seen from outdoors draw only inside their punched
   // doorway (buildingCells.SurfaceCellClip); acDebug.setDoorwayClip is the A/B toggle.
   let surfaceCellClipEnabled = true;
-  const surfaceCellClip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
   // DreamWeave perf - clipped cell walls whose box misses every open punch skip their draw (dreamweave/world/doorwayRectCull.ts).
   const doorwayRectCull = new DoorwayRectCull();
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
@@ -3205,10 +3205,6 @@ async function main() {
       },
     }, surfaceCellRegistry, sceneManager.camera);
   }
-  /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
-  function releaseSurfaceCellClips(): void {
-    for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
-  }
   const surfaceCamPos = new THREE.Vector3();
   /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
   const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
@@ -3235,7 +3231,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) { releaseSurfaceCellClips(); return; }
+    if (!landblockObjects.landscapeVisible) return;
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3289,9 +3285,7 @@ async function main() {
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
-    surfaceCellClip.enabled = surfaceCellClipEnabled;
-    applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
-      surfacePortalGatingEnabled ? surfaceView : undefined, surfaceCellClip);
+    applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
   }
   // BUG.bunker-terrain-over-stairs — retail keys its indoor draw on the
   // VIEWER's cell (SmartBox::RenderNormalMode @ 00453aa0): with the camera in
@@ -3301,6 +3295,8 @@ async function main() {
   // (scene/IndoorView.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
+  // The cell lookup both indoor-view records use: one closure for the session (it reads indoorViewCellId when called), not one per frame.
+  const indoorViewCellAt = (x: number, y: number, z: number): number => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId);
   /** A cell read for the viewer's PVS missed a streamed file: read again at the next frame after it arrives (cellResidency.readRetryingOnArrival). */
   let indoorViewReread = false;
   let indoorViewPvs = new Set<number>();
@@ -3344,7 +3340,7 @@ async function main() {
     // ...and show them this frame (the surface rule ran from the player's cell): the flood picks
     // the ones the cell pass draws, the rest draw with the landscape, depth-tested.
     if (indoorViewPvs.size > 0) {
-      const meshes = surfaceCellRegistry.get(indoorViewCellId >>> 16)?.meshes;
+      const meshes = surfaceCellRecord.blocks.get(indoorViewCellId >>> 16)?.meshes;
       if (meshes) for (const c of indoorViewPvs) { const m = meshes.get(c); if (m) m.visible = true; }
     }
     if (indoorViewPvs.size > 0 && (!indoorViewPortals || !indoorViewGraph) && --indoorViewPortalRetry <= 0) {
@@ -3359,7 +3355,7 @@ async function main() {
       blockKey: indoorViewCellId >>> 16,
       cells: indoorViewPvs,
       playerCellId: currentSurfaceCellId,
-      cellAt: (x, y, z) => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId),
+      cellAt: indoorViewCellAt,
       outsidePortals: indoorViewPortals ?? undefined,
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
@@ -3369,7 +3365,10 @@ async function main() {
     } : null;
     // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
     // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
-    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
+    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
+      indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
+      indoorViewCellAt,
+    );
     else acgl2IndoorViewRecord.clear();
   }
 
@@ -3653,7 +3652,7 @@ async function main() {
    */
   const dungeonCellDrawnForObjects = (cellId: number): boolean | undefined => cellDrawnWithFlood(dungeonRenderer.isCellDrawn(cellId), dungeonCellFlood.lastReached(cellId));
   const objectCellDrawnNow = (cellId: number): boolean | undefined =>
-    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRegistry);
+    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRecord.blocks);
   // DreamWeave perf (perf/cull-unreached-emitters, dreamweave/perf/unreachedEmitters.ts, `?unreachedemitters=0` off): an emitter draws only with its parent's cell (retail PView::DrawCells draws the
   // particle object with the cell it is in), so the emitters of a room the PVS or the camera flood does not draw are hidden for the world draw, as their objects already are.
   const unreachedEmitters = new UnreachedEmitters({
@@ -18382,11 +18381,13 @@ async function main() {
         /** The motion interp is off the ground (Falling holds: sliding or in the air). */
         animAirborne: animController?.airborne ?? false,
       }),
+      /** The surface cell record's drawn flag for one env cell id (true / false; undefined when no record holds its block). The object census reads it. */
+      surfaceCellDrawn: (cellId: number): boolean | undefined => surfaceCellDrawn(surfaceCellRecord.blocks, cellId >>> 0),
       /** CORE.14.b — live surface interior-cell visibility state. */
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
         let gateCount = 0, alwaysOpenGates = 0;
-        for (const block of surfaceCellRegistry.values()) {
+        for (const block of surfaceCellRecord.blocks.values()) {
           stabCells += block.stabSet.size;
           for (const mesh of block.meshes.values()) {
             if (mesh.visible) visibleCells++; else hiddenCells++;
@@ -18398,7 +18399,7 @@ async function main() {
         }
         return {
           currentCellId: currentSurfaceCellId,
-          blocks: surfaceCellRegistry.size,
+          blocks: surfaceCellRecord.blocks.size,
           visibleCells, hiddenCells, stabCells,
           // CORE.14.b.1 — per-portal doorway gates
           gateCount, alwaysOpenGates,
@@ -18436,8 +18437,8 @@ async function main() {
             const sign = p && !p.requirePositive ? -1 : 1;
             let drawn = 0, clipped = 0;
             for (const c of gate.cells) {
+              if (surfaceCellRecord.blocks.get(blockKey)?.meshes.get(c)?.visible) drawn++;
               const m = block.meshes.get(c);
-              if (m?.visible) drawn++;
               if (m && m.userData.portalPunchClip === true) clipped++;
             }
             out.push({
@@ -22647,17 +22648,53 @@ async function main() {
   const questMarkers = new QuestMarkerOverlay(markerRecord);
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
-  const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  const pinBeams = new PinBeamOverlay(markerRecord);
   // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
   const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
-  const navBeam = new NavWaypointOverlay(sceneManager.scene);
+  const navBeam = new NavWaypointOverlay(markerRecord);
   const pinViewer = { x: 0, y: 0, z: 0 };
   /** Diagnostics only (`acDebug.overlayProbe`): a synthetic quest pin in the viewer's own cell, so a live run shows the quest direction marker and beam without a quest. */
   let questPinProbe: TrackerPin | null = null;
   const pinGateIn: PinWorldGateInput = { isDreamWeave: false, playerPinsOn: false, gameStarted: false, hasObjects: false, worldHiddenByPortalSpace: false, teleportBusy: false };
   const pinViewerTmp = new THREE.Vector3();
+  /** Diagnostics only (`acDebug.markerProbe('pin' | 'nav')`): two player-pin beams, or a Nav waypoint beam, ahead of the player, so a live run can show them without server data. */
+  let pinProbe: 'pin' | 'nav' | null = null;
+  /** The landblock-local (x, y) whose pin world position is (`wx`, `wz`) in the player's cell: the pin map is linear in the cell, so solve it from its unit steps. */
+  function pinLocalOf(cellId: number, wx: number, wz: number): { x: number; y: number } {
+    const o = pinWorld({ cellId, x: 0, y: 0, z: 0 }), ex = pinWorld({ cellId, x: 1, y: 0, z: 0 }), ey = pinWorld({ cellId, x: 0, y: 1, z: 0 });
+    const a = ex.x - o.x, b = ey.x - o.x, c = ex.z - o.z, d = ey.z - o.z, det = a * d - b * c;
+    const rx = wx - o.x, rz = wz - o.z;
+    return { x: (rx * d - b * rz) / det, y: (a * rz - c * rx) / det };
+  }
+  function updatePinProbe(): void {
+    // The landblock with an OUTDOOR cell number: a building cell number would make the Nav step an indoor one (hidden while the viewer is outdoors).
+    const cell = (((currentSurfaceCellId & 0xffff0000) | 0x0001) >>> 0), cam = sceneManager.camera;
+    pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ;
+    const at = (dx: number, dz: number) => pinLocalOf(cell, playerWorldX + dx, playerWorldZ + dz);
+    if (pinProbe === 'pin') {
+      const a = at(0, 14), b = at(6, 18);
+      const entry = (slot: number, p: { x: number; y: number }, label: string) => ({ slot, flags: 0, cellId: cell, x: p.x, y: p.y, z: playerFeetY, realmId: 0, label, place: '' });
+      pinBeams.update([entry(1, a, 'Probe'), entry(2, b, 'Camp')], pinViewer, false, cam);
+      navBeam.clear();
+    } else {
+      // 12 m ahead and 5 m to the side, on open ground: 24 m straight ahead is behind the Eastham square's building (the beam's lower part is hidden, its top is above the frame).
+      const p = at(-5, 12);
+      const step = { kind: 0, flags: 0, cell, x: p.x, y: p.y, z: playerFeetY, realm: 0, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Probe waypoint' };
+      navBeam.update({ kind: 'route', indicator: 2, current: 0, steps: [step] }, pinViewer, false, cell, null, cam);
+      pinBeams.clear();
+    }
+  }
+  /** Each drawn frame: place the pin and Nav beams, then write their items into the marker record. */
+  /** Diagnostics only: what the Nav overlay did with the probe state (frames it saw it, frames it decided to show a marker, items its emit wrote last frame, and its mode). */
+  const navProbeStats = { saw: 0, visible: 0, items: 0, mode: 'none' as string };
   function updatePinBeams(): void {
+    if (DW_DIAG_BUILD && pinProbe) { updatePinProbe(); if (pinProbe === 'nav') { navProbeStats.saw++; navProbeStats.mode = navBeam.mode; if (navBeam.mode !== 'none') navProbeStats.visible++; } } else updatePinBeamsTick();
+    pinBeams.emit();
+    if (DW_DIAG_BUILD && pinProbe === 'nav') { const before = markerRecord.itemCount; navBeam.emit(); navProbeStats.items = markerRecord.itemCount - before; return; }
+    navBeam.emit();
+  }
+  function updatePinBeamsTick(): void {
     const store = pinsSession?.store;
     const g = pinGateIn;
     g.isDreamWeave = isDreamWeave(); g.playerPinsOn = !!store && store.enabled; g.gameStarted = gameStarted; g.hasObjects = !!serverObjectManager;
@@ -24464,8 +24501,8 @@ async function main() {
       horizon: new HorizonAdopter({
         root: () => horizonShared.root,
       }),
-      // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ pins: () => pinBeams, nav: () => navBeam }, markerRecord),
+      // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
+      markers: new MarkerAdopter(markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter(),
@@ -24493,7 +24530,7 @@ async function main() {
       cells: {
         hub: acgl2CellHub,
         sources: {
-          surface: () => landblockObjects.surfaceCellRegistry,
+          surface: () => surfaceCellRecord.blocks,
           indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
           indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
@@ -24502,7 +24539,7 @@ async function main() {
             drawnCells: () => dungeonCellFlood.drawnCells(sceneManager.camera),
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
-          landscape: () => (sceneManager.indoorView ? backdropVisible(sceneManager.camera, sceneManager.indoorView) : landblockObjects.landscapeVisible),
+          landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
@@ -24538,10 +24575,13 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
-      /** `acDebug.markerProbe('quest' | 'patrol')` draws six quest glyphs, or Patrol's rings and ribbon, round the player (null clears them). */
+      /** `acDebug.markerProbe('quest' | 'patrol' | 'pin' | 'nav')` draws six quest glyphs, Patrol's rings and ribbon, two pin beams or a Nav beam, round the player (null clears them). */
+      /** Diagnostics only: the Nav probe counters (`navProbeStats`). */
+      dbg.navProbeStats = () => ({ ...navProbeStats });
       dbg.markerProbe = (kind: string | null) => {
-        const wasQuest = questProbe, wasPatrol = patrolProbe;
-        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol';
+        const wasQuest = questProbe, wasPatrol = patrolProbe, wasPin = pinProbe;
+        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol'; pinProbe = kind === 'pin' || kind === 'nav' ? kind : null;
+        if (wasPin && !pinProbe) { pinBeams.clear(); navBeam.clear(); }
         if (wasQuest && !questProbe) { questMarkers.clear(); questMarkersAt = 0; }
         if (wasPatrol && !patrolProbe) { patrolMarkers.clear(); patrolMarkersAt = -Infinity; }
       };

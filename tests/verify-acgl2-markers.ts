@@ -5,7 +5,7 @@
  * so what is asserted is what acgl2 RECEIVES (item fields, mesh data), not the records the adopter keeps. The pixels are tools/acgl2-markers-gl-smoke.ts's job.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { linearOfHex } from '../packages/renderer/src/dreamweave/markerGeometry.js';
 import * as Acgl2Markers from '../packages/acgl2/src/world/Markers.ts';
 import * as Adopter from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
@@ -49,11 +49,7 @@ class FakeTarget implements MarkerTarget {
   }
 }
 
-const labelTexture = (w: number, h: number): { texture: THREE.Texture; width: number; height: number } => {
-  const t = new THREE.Texture({ width: w, height: h } as unknown as HTMLCanvasElement);
-  t.needsUpdate = true;
-  return { texture: t, width: w, height: h };
-};
+const labelTexture = (w: number, h: number): { width: number; height: number } => ({ width: w, height: h });
 
 const CELL = 0xa9b4001c;
 const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
@@ -62,20 +58,20 @@ const pinEntry = (slot: number, dx: number, dz: number, label: string) => ({ slo
 const navStep = (dx: number, dz: number): NavStep => ({ kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realm: 1, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' });
 
 function world() {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(60, 1.5, 0.1, 6000);
-  camera.position.set(viewer.x, viewer.y, viewer.z);
-  camera.updateMatrixWorld(true);
+  const camera = { far: 6000, position: { x: viewer.x, y: viewer.y, z: viewer.z } };
   const record = new MarkerRecord();
   const quest = new QuestMarkerOverlay(record, () => ({ width: 8, height: 8 }));
-  const pins = new PinBeamOverlay(scene, (text) => labelTexture(10 + text.length * 6, 16));
-  const nav = new NavWaypointOverlay(scene, (text) => labelTexture(10 + text.length * 6, 16));
+  const pins = new PinBeamOverlay(record, (text) => labelTexture(10 + text.length * 6, 16));
+  const nav = new NavWaypointOverlay(record, (text) => labelTexture(10 + text.length * 6, 16));
   const patrol = new PatrolMarkerOverlay(record);
-  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav }, record);
+  const adopter = new MarkerAdopter(record);
   const target = new FakeTarget();
-  return { scene, camera, quest, pins, nav, patrol, adopter, target, record };
+  return { camera, quest, pins, nav, patrol, adopter, target, record };
 }
-const linear = (css: string): { r: number; g: number; b: number } => { const c = new THREE.Color(css); return { r: c.r, g: c.g, b: c.b }; };
+const linear = (css: string): { r: number; g: number; b: number } => { const [r, g, b] = linearOfHex(css); return { r, g, b }; };
+
+/** One frame: the pin and Nav overlays write their items, then the adopter copies the record to the target. */
+const frame = (w: ReturnType<typeof world>, target: MarkerTarget | null = w.target): number => { w.pins.emit(); w.nav.emit(); return w.adopter.frame(target); };
 
 describe('acgl2 world markers: the host contract', () => {
   it('repeats acgl2\'s MarkerPass constants (the module is loaded lazily, so the adopter holds copies)', () => {
@@ -144,7 +140,7 @@ describe('acgl2 world markers: the host contract', () => {
   it('pins: an additive double-sided beam and pool, a far beam at far-plane depth, a label sprite on a texture, and the three meshes handed to the frame', () => {
     const w = world();
     w.pins.update([pinEntry(1, -2, 14, 'Home'), pinEntry(2, 0, 2900, 'Far one')], viewer, false, w.camera);
-    const n = w.adopter.frame(w.target);
+    const n = frame(w);
     // slot 1 near: beam + pool + label; slot 2 far: the beam only (no pool or label beyond the range)
     expect(n).toBe(4);
     const [beam, pool, label, far] = w.target.items;
@@ -167,71 +163,50 @@ describe('acgl2 world markers: the host contract', () => {
     expect(label.blend).toBe(Adopter.BLEND_NORMAL);
     expect(label.order).toBe(11);
     expect(w.target.textures.has(label.tex)).toBe(true);
-    const sprite = w.pins.labelOf(1)!;
-    expect([label.x, label.y, label.z]).toEqual([sprite.position.x, sprite.position.y, sprite.position.z]);
-    expect([label.sx, label.sy]).toEqual([sprite.scale.x, sprite.scale.y]);
+    const slot = w.pins.slotOf(1)!;
+    expect([label.x, label.y, label.z]).toEqual([slot.lx, slot.ly, slot.lz]);
+    expect([label.sx, label.sy]).toEqual([slot.lsx, slot.lsy]);
   });
 
-  it('pins: a label whose text changed replaces its texture (the old one is removed when three disposes it)', () => {
+  it('pins: a label whose text changed redefines its texture in place (same id, one texture)', () => {
     const w = world();
     w.pins.update([pinEntry(1, 0, 14, 'Home')], viewer, false, w.camera);
-    w.adopter.frame(w.target);
+    frame(w);
     const first = w.target.items.find((i) => i.shade === Adopter.SHADE_SPRITE)!.tex;
     expect(w.target.textures.has(first)).toBe(true);
-    w.pins.update([pinEntry(1, 0, 14, 'Elsewhere')], viewer, false, w.camera); // new text -> new texture, the old one disposed by the overlay
-    w.adopter.frame(w.target);
+    w.pins.update([pinEntry(1, 0, 14, 'Elsewhere')], viewer, false, w.camera);
+    frame(w);
     const second = w.target.items.find((i) => i.shade === Adopter.SHADE_SPRITE)!.tex;
-    expect(second).not.toBe(first);
-    expect(w.target.textures.has(first)).toBe(false);
-    expect(w.target.textures.has(second)).toBe(true);
+    expect(second).toBe(first);
+    expect(w.target.textures.size).toBe(1);
   });
 
-  it('a label disposed while the adopter is released (a frame three draws) still frees acgl2\'s copy of it', () => {
+  it('disposing the overlay frees acgl2\'s copies of its meshes and label texture, also when the adopter was released meanwhile', () => {
     const w = world();
     w.pins.update([pinEntry(1, 0, 14, 'Home')], viewer, false, w.camera);
-    w.adopter.frame(w.target);
-    const first = w.target.items.find((i) => i.shade === Adopter.SHADE_SPRITE)!.tex;
-    expect(w.target.textures.has(first)).toBe(true);
+    frame(w);
+    const tex = w.target.items.find((i) => i.shade === Adopter.SHADE_SPRITE)!.tex;
     const beamMesh = w.target.items.find((i) => i.mesh >= 0 && i.shade !== Adopter.SHADE_SPRITE)!.mesh;
+    expect(w.target.textures.has(tex)).toBe(true);
     expect(w.target.meshes.has(beamMesh)).toBe(true);
-    w.adopter.frame(null); // ?acgl2markers=0 flipped, or acgl2 off: the adopter is released, acgl2 keeps its copies
-    w.pins.update([pinEntry(1, 0, 14, 'Elsewhere')], viewer, false, w.camera); // the overlay disposes the old label texture now
-    expect(w.target.textures.has(first)).toBe(false);
-    w.pins.beamOf(1)!.geometry.dispose(); // and a geometry disposed in the same window
+    frame(w, null); // acgl2 stopped drawing (or is off): the adopter is released, acgl2 keeps its copies
+    w.pins.dispose();
+    frame(w);
+    expect(w.target.textures.has(tex)).toBe(false);
     expect(w.target.meshes.has(beamMesh)).toBe(false);
-  });
-
-  it('a geometry or texture disposed and then used again is listened to once: one removal per dispose', () => {
-    const w = world();
-    w.pins.update([pinEntry(1, 0, 14, 'Home')], viewer, false, w.camera);
-    w.adopter.frame(w.target);
-    const label = w.pins.labelOf(1)!;
-    const tex = label.material.map!;
-    const beamGeo = w.pins.beamOf(1)!.geometry;
-    const listeners = (o: THREE.EventDispatcher<{ dispose: object }>): number => ((o as unknown as { _listeners?: { dispose?: unknown[] } })._listeners?.dispose?.length ?? 0); // three's own list
-    let texListeners = -1, geoListeners = -1;
-    for (let round = 0; round < 3; round++) {
-      w.target.removed.textures = 0; w.target.removed.meshes = 0;
-      tex.dispose(); beamGeo.dispose(); // the adopter's records go, and the next frame defines them again
-      expect(w.target.removed.textures).toBe(1);
-      expect(w.target.removed.meshes).toBe(1);
-      w.adopter.frame(w.target);
-      if (round === 0) { texListeners = listeners(tex as never); geoListeners = listeners(beamGeo as never); expect(texListeners).toBeGreaterThan(0); expect(geoListeners).toBeGreaterThan(0); }
-      else { expect(listeners(tex as never)).toBe(texListeners); expect(listeners(beamGeo as never)).toBe(geoListeners); } // no listener piles up per dispose
-    }
   });
 
   it('nav: the beam, the ground ring and the label, in the Nav colour, with the indoor column scaled by the overlay', () => {
     const w = world();
     w.nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 80)] }, viewer, false, CELL, null, w.camera);
-    expect(w.adopter.frame(w.target)).toBe(2); // beam + label; the ring shows only within NAV_RING_RANGE (60 m)
+    expect(frame(w)).toBe(2); // beam + label; the ring shows only within NAV_RING_RANGE (60 m)
     const nc = linear(NAV_COLOR);
     expect(w.target.items[0].r).toBeCloseTo(nc.r, 6);
     expect(w.target.items[0].blend).toBe(Adopter.BLEND_ADDITIVE);
     w.nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(1, 8)] }, viewer, false, CELL, null, w.camera);
-    expect(w.adopter.frame(w.target)).toBe(3);
+    expect(frame(w)).toBe(3);
     const ring = w.target.items[1];
-    expect(ring.sx).toBeCloseTo(w.nav.ringMesh.scale.x, 6);
+    expect(ring.sx).toBeCloseTo(w.nav.ring.sx, 6);
     expect(ring.mesh).not.toBe(w.target.items[0].mesh);
     void NAV_COLUMN_RADIUS;
   });
@@ -244,7 +219,7 @@ describe('acgl2 world markers: the host contract', () => {
     for (let i = 0; i < 3; i++) { b.position.set([i, 0, 5, i + 1, 0, 5], i * 6); b.color.set([1, 1, 1, 1, 1, 1], i * 6); }
     w.patrol.showRibbon(6);
     w.patrol.emit();
-    expect(w.adopter.frame(w.target)).toBe(4); // ribbon + 3 rings
+    expect(frame(w)).toBe(4); // ribbon + 3 rings
     const [ribbon, next, later1] = w.target.items;
     expect(ribbon.count).toBe(((6 >> 1) - 1) * 6); // the overlay's drawn count
     expect(w.target.meshes.get(ribbon.mesh)!.dynamic).toBe(true);
@@ -269,12 +244,12 @@ describe('acgl2 world markers: the host contract', () => {
     // the ribbon's buffers are re-sent when the overlay marks them updated (and only then)
     const before = w.target.defines;
     w.patrol.emit();
-    w.adopter.frame(w.target);
+    frame(w);
     expect(w.target.defines).toBe(before);
     b.position[0] = 9;
     w.patrol.showRibbon(6);
     w.patrol.emit();
-    w.adopter.frame(w.target);
+    frame(w);
     expect(w.target.defines).toBe(before + 1);
     expect(w.target.meshes.get(ribbon.mesh)!.positions[0]).toBe(9);
   });
@@ -284,32 +259,22 @@ describe('acgl2 world markers: the host contract', () => {
     w.patrol.setPoints([{ x: 1, y: 2, z: 3 }], 0);
     w.patrol.showRibbon(2);
     w.patrol.emit();
-    expect(w.adopter.frame(w.target)).toBe(1); // the one ring
+    expect(frame(w)).toBe(1); // the one ring
     w.patrol.clear();
     w.patrol.emit();
-    expect(w.adopter.frame(w.target)).toBe(0);
-  });
-
-  it('a geometry acgl2 cannot take (no index) is not queued', () => {
-    const w = world();
-    w.pins.update([pinEntry(1, 0, 14, 'Home')], viewer, false, w.camera);
-    const beam = w.pins.beamOf(1)!;
-    beam.geometry = new THREE.BufferGeometry();
-    beam.geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3)); // no index
-    w.adopter.frame(w.target);
-    expect(w.target.items.some((i) => i.mesh < 0 && i.shade !== Adopter.SHADE_SPRITE)).toBe(false);
+    expect(frame(w)).toBe(0);
   });
 
   it('hands everything back on a null target (acgl2 stopped drawing), and again when the target changes', () => {
     const w = world();
     w.pins.update([pinEntry(1, 0, 14, 'Home')], viewer, false, w.camera);
-    expect(w.adopter.frame(w.target)).toBeGreaterThan(0);
+    expect(frame(w)).toBeGreaterThan(0);
     expect(w.target.active).toBe(true);
     expect(w.adopter.frame(null)).toBe(0);
     expect(w.target.active).toBe(false);
     // a different instance starts empty: everything is defined again for it
     const other = new FakeTarget();
-    w.adopter.frame(w.target);
+    w.pins.emit();
     w.adopter.frame(other);
     expect(w.target.active).toBe(false);
     expect(other.active).toBe(true);
@@ -319,7 +284,7 @@ describe('acgl2 world markers: the host contract', () => {
 
   it('draws nothing and keeps the pass inactive when no overlay has a visible marker', () => {
     const w = world();
-    expect(w.adopter.frame(w.target)).toBe(0);
+    expect(frame(w)).toBe(0);
     expect(w.target.active).toBe(false);
     expect(PIN_SLOT_COUNT).toBeGreaterThan(0);
   });

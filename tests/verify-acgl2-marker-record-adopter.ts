@@ -27,12 +27,11 @@ class Target implements MarkerTarget {
   }
 }
 
-const none = { quest: () => null, pins: () => null, nav: () => null, patrol: () => null };
 const TRI = [0, 0, 0, 1, 0, 0, 0, 1, 0];
 
 function setup() {
   const rec = new MarkerRecord();
-  const adopter = new MarkerAdopter(none, rec);
+  const adopter = new MarkerAdopter(rec);
   const mesh = rec.allocMeshId(), tex = rec.allocTextureId();
   rec.defineMesh(mesh, TRI, [0, 1, 2]);
   rec.defineTexture(tex, { width: 4, height: 4 });
