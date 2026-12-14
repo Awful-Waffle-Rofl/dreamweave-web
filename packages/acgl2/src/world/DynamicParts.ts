@@ -633,6 +633,18 @@ export class DynamicParts {
   }
 
   /**
+   * Zero the shadow-caster bits of every row of THIS object (C3-an): a part filed in an env cell casts nothing into the sun's cascades, as a static cell part
+   * (`PART_CELL`, `World.addPart`) does not. Do not call `setObjectCharacter` on the same handle afterwards (it recomputes the bits). Allocates nothing. False for a dead handle.
+   */
+  setObjectNoCast(h: number): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x], cf = this.w.casterFlags;
+    for (let k = 0; k < n; k++) cf[first + k] = 0;
+    return true;
+  }
+
+  /**
    * Mark the object a character (a creature or the player) or not (M6 S1): the shadow-caster bits of its rows are recomputed, a character's parts casting into the
    * near cascade only whatever their size. The host's rule marks the objects that are creatures and the player, and what they hold (a held item is its own object,
    * so the host marks it too). Allocates nothing. False for a dead handle.
