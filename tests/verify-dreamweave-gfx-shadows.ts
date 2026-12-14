@@ -11,6 +11,7 @@ import {
   casterClassOf, casterSwitches, clearNearOnly, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters, pendingCasters, pruneNearOnly, resolveCasters,
   type CharacterSource,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
+import { groupMaterial, shadowAlphaTestFor } from '../packages/renderer/src/dreamweave/gfx/foliage/a2c.js';
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
@@ -1844,5 +1845,34 @@ describe('F2: SceneManager.render counts frames and gives the counter to renderI
     passes = 0;
     sm.render(); // serial 3: the serial-2 memo is stale, the real answer again
     expect([sm.renderSerial, passes]).toEqual([3, 1]);
+  });
+});
+
+describe('clip-map casters keep the retail alpha ref (foliage/a2c.ts)', () => {
+  const clipSource = (ref: number, a2c: boolean): THREE.MeshLambertMaterial => { const m = new THREE.MeshLambertMaterial(); m.alphaTest = ref; m.alphaToCoverage = a2c; return m; };
+
+  it('three\'s fixed 0.5 for an alpha-to-coverage source is put back to the source\'s ref; other sources are untouched', () => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), clipSource(100 / 255, true));
+    const depth = new THREE.MeshDepthMaterial();
+    depth.alphaTest = 0.5; // what WebGLShadowMap.getDepthMaterial writes for alphaToCoverage
+    CLIP_SHADOW_HOOK(null as never, mesh, null as never, null as never, null as never, depth, null);
+    expect(depth.alphaTest).toBe(100 / 255);
+
+    const d2 = new THREE.MeshDepthMaterial();
+    d2.alphaTest = 0.3;
+    CLIP_SHADOW_HOOK(null as never, new THREE.Mesh(new THREE.BoxGeometry(), clipSource(100 / 255, false)), null as never, null as never, null as never, d2, null);
+    expect(d2.alphaTest).toBe(0.3);
+  });
+
+  it('a multi-material mesh reads the group\'s material', () => {
+    const a = clipSource(0.4, false);
+    const b = clipSource(200 / 255, true);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), [a, b]);
+    expect([groupMaterial(mesh, { materialIndex: 1 }), groupMaterial(mesh, null)]).toEqual([b, null]);
+    const depth = new THREE.MeshDepthMaterial();
+    depth.alphaTest = 0.5;
+    CLIP_SHADOW_HOOK(null as never, mesh, null as never, null as never, null as never, depth, { materialIndex: 1 });
+    expect(depth.alphaTest).toBe(200 / 255);
+    expect([shadowAlphaTestFor(a), shadowAlphaTestFor(null)]).toEqual([null, null]);
   });
 });

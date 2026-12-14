@@ -1397,8 +1397,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     load: () => Promise.resolve((init) => { factoryInits.push(init); return inst; }), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    const plainDraw = () => { renders.push('plain'); };
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera, plainDraw); else plainDraw();
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
   };
   const enable = async (): Promise<boolean> => { install.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return install.handle.enabled; };
   return { install, frame, enable, layer, calls, a, b, feed, world, renders, errors, factoryInits };

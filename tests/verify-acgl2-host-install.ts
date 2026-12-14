@@ -415,8 +415,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   });
   /** What SceneManager.drawWorld does with the hook. */
   const frame = () => {
-    const plain = () => { renders.push('plain'); };
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera, plain); else plain();
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
   };
   const settle = () => new Promise<void>((r) => setTimeout(r, 0));
   /** Turn the switch on and wait for the (lazy) module load; true when it is drawing. */

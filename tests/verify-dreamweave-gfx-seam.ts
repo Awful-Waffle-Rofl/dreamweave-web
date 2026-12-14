@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
-import { GfxPipeline, compositeFragment, type GfxCompositeStage, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
+import { GfxPipeline, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -15,7 +15,7 @@ import {
   createRetailShaderRegistry, ceilingFor, MAIN_ANCHOR, RETAIL_LIGHT_ASSIGN, SCAFFOLD_CACHE_KEY,
   VERTEX_BACK_ANCHOR, VERTEX_FRONT_ANCHOR, type RetailShaderStep,
 } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
-import { DW_LIGHT_CEILING_HDR, DW_SOURCE_RAMP, SCAFFOLD_DEFAULTS, STAGE_ORDER, STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
+import { DW_LIGHT_CEILING_HDR, SCAFFOLD_DEFAULTS, STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { createGfxWorldEnv, NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import {
@@ -73,11 +73,6 @@ function frameCtx(effects: Readonly<GfxEffects> = NO_EFFECTS, env: GfxWorldEnv =
 }
 
 describe('Wave B seam: the identity (empty registry = Classic)', () => {
-  it('the HDR ceiling sits below the light-source ramp (a lit surface is never restored as a flame)', () => {
-    expect(DW_SOURCE_RAMP[0]).toBeGreaterThan(DW_LIGHT_CEILING_HDR);
-    expect(DW_SOURCE_RAMP[1]).toBeGreaterThan(DW_SOURCE_RAMP[0]);
-  });
-
   it('the Classic branch is the retail light line itself, as an assignment', () => {
     expect(RETAIL_LIGHT_LINE.startsWith('vec3 acLight = ')).toBe(true);
     expect(RETAIL_LIGHT_ASSIGN).toBe(RETAIL_LIGHT_LINE.slice('vec3 '.length));
@@ -137,12 +132,10 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     expect(shader.uniforms.dwRawLight).toBeUndefined();
   });
 
-  it('with no phase installed (features: []), install registers no step, pass or stage: only the scaffold hook', () => {
+  it('with no phase installed (features: []), install registers no step: only the scaffold hook', () => {
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [] });
     expect(inst.shader.ids).toEqual([]);
     expect(inst.shader.cacheKey()).toBe(SCAFFOLD_CACHE_KEY);
-    expect(inst.pipeline.passIds).toEqual([]);
-    expect(inst.pipeline.stageIds).toEqual([]);
     expect(inst.pipeline.frameHookIds).toEqual(['scaffold']);
     inst.uninstall();
   });
@@ -151,7 +144,6 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('high'), setShaderExtension: () => {}, features: [] });
     const r = fakeRenderer();
-    const quad = captureQuad(r);
     h.frameHook!(asRenderer(r), () => r.render(h.scene, h.camera));
     expect(inst.shader.scaffold.dwRawLight.value).toBe(0);
     expect(inst.shader.scaffold.dwCeiling.value).toBe(1);
@@ -407,24 +399,12 @@ function fakeRenderer(): FakeRenderer {
 }
 const asRenderer = (r: FakeRenderer) => r as unknown as THREE.WebGLRenderer;
 
-/** The last composite quad drawn. */
-function captureQuad(r: FakeRenderer): () => THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null {
-  let last: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
-  const render = r.render.bind(r);
-  r.render = (o, c) => { if (!(o as THREE.Scene).isScene) last = o as never; render(o, c); };
-  return () => last;
-}
-
 function pipeline(effects: () => Readonly<GfxEffects> = () => NO_EFFECTS, env: GfxWorldEnv = NULL_ENV) {
   return new GfxPipeline({
     scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(),
     state: () => ({ chosen: 'high', active: 'high', effects: effects(), chosenEffects: effects() }), env: () => env,
   });
 }
-
-const stage = (id: string, order: number, extra: Partial<GfxCompositeStage> = {}): GfxCompositeStage => ({
-  id, order, enabled: () => true, body: `\t\tc = c; // BODY_${id}`, ...extra,
-});
 
 describe('Wave B seam: frame hooks', () => {
   it('before runs in registration order ahead of the world draw; after runs in reverse once the frame is done', () => {
@@ -436,7 +416,7 @@ describe('Wave B seam: frame hooks', () => {
     p.addFrameHook({ id: 'a', before: (ctx) => log.push(`a.before:${ctx.frame}`), after: () => log.push('a.after') });
     p.addFrameHook({ id: 'b', before: () => log.push('b.before'), after: () => log.push('b.after') });
     p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
-    expect(log).toEqual(['a.before:1', 'b.before', 'world', 'composite', 'b.after', 'a.after']);
+    expect(log).toEqual(['a.before:1', 'b.before', 'world', 'b.after', 'a.after']);
     expect(() => p.addFrameHook({ id: 'a' })).toThrow(/duplicate frame hook/);
     expect(p.frameHookIds).toEqual(['a', 'b']);
   });
@@ -455,7 +435,7 @@ describe('Wave B seam: frame hooks', () => {
     expect(r.target).toBe(outer);
   });
 
-  it('before B throws: B is logged once, C\'s before and after never run, A and B unwind, and the world still draws and composites once', () => {
+  it('before B throws: B is logged once, C\'s before and after never run, A and B unwind, and the world still draws once', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const p = pipeline();
     const r = fakeRenderer();
@@ -463,11 +443,9 @@ describe('Wave B seam: frame hooks', () => {
     p.addFrameHook({ id: 'a', before: () => log.push('a.before'), after: () => log.push('a.after') });
     p.addFrameHook({ id: 'b', before: () => { throw new Error('b'); }, after: () => log.push('b.after') });
     p.addFrameHook({ id: 'c', before: () => log.push('c.before'), after: () => log.push('c.after') });
-    const quad = captureQuad(r);
     let draws = 0;
     p.renderFrame(asRenderer(r), () => { draws++; });
     expect(draws).toBe(1);
-    expect(quad()).not.toBeNull();
     expect(log).toEqual(['a.before', 'b.after', 'a.after']);
     p.renderFrame(asRenderer(r), () => { draws++; });
     expect(draws).toBe(2);
@@ -498,144 +476,7 @@ describe('Wave B seam: frame hooks', () => {
     expect(seen[0].env).toBe(env);
     expect(seen[0].effects).toEqual(presetEffects('medium'));
   });
-
-  it('passes get the env in enabled() and in their context', () => {
-    const env = { ...NULL_ENV, sealedInterior: () => true };
-    const p = pipeline(() => presetEffects('medium'), env);
-    const enabled = vi.fn((_e: Readonly<GfxEffects>, en: GfxWorldEnv) => !en.sealedInterior());
-    p.addPass({ id: 'bloom', order: 1, enabled, render: () => { throw new Error('must not run sealed'); } });
-    p.renderFrame(asRenderer(fakeRenderer()), () => {});
-    expect(enabled).toHaveBeenCalledWith(presetEffects('medium'), env);
-  });
 });
-
-describe('Wave B seam: composite stages', () => {
-  it('no stage: the copied colour is only written by the restore, which is gated on dwSourceRestore and wSrc; tScene is fetched only under the gate', () => {
-    const fs = compositeFragment([]);
-    expect(fs).toContain('vec3 c = texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb;');
-    expect(fs).toContain('float wSrc = 0.0;');
-    expect(fs).toContain('if ( dwSourceRestore > 0.5 ) { s0 = texelFetch( tScene, ivec2( gl_FragCoord.xy ), 0 ).rgb; wSrc = smoothstep( 1.32, 1.6, max( max( s0.r, s0.g ), s0.b ) ); }');
-    expect(count(fs, 'texelFetch( tScene')).toBe(1);
-    expect(fs).not.toContain('dwUv');
-    expect(fs).toContain('if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );');
-    expect(fs).toContain('pc_fragColor = vec4( c, 1.0 );');
-    // `c =` appears exactly in the copy and the gated restore.
-    expect(fs.match(/\bc = /g)).toHaveLength(2);
-    expect(fs).not.toMatch(/texture2?D?\s*\(/);
-  });
-
-  it('stages are spliced lowest order first (ties by registration), each behind its own enable uniform', () => {
-    const p = pipeline();
-    p.addCompositeStage(stage('late', 300));
-    p.addCompositeStage(stage('grade', STAGE_ORDER.grade));
-    p.addCompositeStage(stage('gradeb', STAGE_ORDER.grade));
-    expect(p.stageIds).toEqual(['grade', 'gradeb', 'late']);
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    p.renderFrame(asRenderer(r), () => {});
-    const fs = quad()!.material.fragmentShader;
-    const at = (id: string) => fs.indexOf(`BODY_${id}`);
-    expect(at('grade')).toBeLessThan(at('gradeb'));
-    expect(at('gradeb')).toBeLessThan(at('late'));
-    expect(fs.indexOf('if ( dwStage_grade > 0.5 ) {')).toBeLessThan(at('grade'));
-    // Every stage runs before the restore; with stages, s0 and dwUv are set before the first body.
-    expect(at('late')).toBeLessThan(fs.indexOf('if ( wSrc > 0.0 )'));
-    expect(fs.indexOf('vec3 s0 = texelFetch( tScene')).toBeLessThan(at('grade'));
-    expect(fs.indexOf('vec2 dwUv = ')).toBeLessThan(at('grade'));
-  });
-
-  it('enabled() decides each stage\'s uniform per frame, with the env; adding a stage rebuilds the composite once', () => {
-    let on = false;
-    const env = { ...NULL_ENV };
-    const enabled = vi.fn(() => on);
-    const p = pipeline(() => presetEffects('low'), env);
-    p.addCompositeStage(stage('grade', 1, { enabled }));
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    p.renderFrame(asRenderer(r), () => {});
-    const q1 = quad()!;
-    expect(q1.material.uniforms.dwStage_grade.value).toBe(0);
-    expect(enabled).toHaveBeenLastCalledWith(presetEffects('low'), env);
-    on = true;
-    p.renderFrame(asRenderer(r), () => {});
-    expect(quad()).toBe(q1); // no rebuild between frames
-    expect(q1.material.uniforms.dwStage_grade.value).toBe(1);
-    const dispose = vi.spyOn(q1.material, 'dispose');
-    const remove = p.addCompositeStage(stage('vig', 2));
-    p.renderFrame(asRenderer(r), () => {});
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(quad()).not.toBe(q1);
-    expect(quad()!.material.fragmentShader).toContain('BODY_vig');
-    remove();
-    p.renderFrame(asRenderer(r), () => {});
-    expect(quad()!.material.fragmentShader).not.toContain('BODY_vig');
-    expect(p.stageIds).toEqual(['grade']);
-  });
-
-  it('stage uniforms reach the material; bad or duplicate ids and uniform names throw', () => {
-    const p = pipeline();
-    const dwGExposure = { value: 1 };
-    p.addCompositeStage(stage('grade', 1, { uniforms: { dwGExposure } }));
-    expect(() => p.addCompositeStage(stage('grade', 2))).toThrow(/duplicate composite stage/);
-    expect(() => p.addCompositeStage(stage('Bad', 2))).toThrow(/bad composite stage id/);
-    expect(() => p.addCompositeStage(stage('a', 2, { uniforms: { exposure: { value: 1 } } }))).toThrow(/must start with 'dw'/);
-    expect(() => p.addCompositeStage(stage('b', 2, { uniforms: { dwGExposure: { value: 1 } } }))).toThrow(/already taken/);
-    expect(() => p.addCompositeStage(stage('c', 2, { uniforms: { dwSourceRestore: { value: 1 } } }))).toThrow(/already taken/);
-    expect(() => p.addCompositeStage(stage('d', 2, { uniforms: { dwStage_grade: { value: 1 } } }))).toThrow(/already taken/);
-    expect(() => p.addCompositeStage(stage('e', 2, { uniforms: { dwUv: { value: 1 } } }))).toThrow(/already taken/);
-    expect(p.stageIds).toEqual(['grade']);
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    p.renderFrame(asRenderer(r), () => {});
-    expect(quad()!.material.uniforms.dwGExposure).toBe(dwGExposure);
-  });
-
-  it('the source restore is on only while the scene target is HDR (an enabled hdr pass or stage)', () => {
-    const p = pipeline();
-    let passOn = false, stageOn = false;
-    p.addPass({ id: 'bloom', order: 1, hdr: true, enabled: () => passOn, render: () => {} });
-    p.addCompositeStage(stage('grade', 1, { hdr: true, enabled: () => stageOn }));
-    p.addCompositeStage(stage('ldr', 2)); // enabled, not hdr
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    const run = () => {
-      let target: THREE.WebGLRenderTarget | null = null;
-      p.renderFrame(asRenderer(r), () => { target = r.target; });
-      const u = quad()!.material.uniforms;
-      return { hdr: (target as unknown as THREE.WebGLRenderTarget).texture.type === THREE.HalfFloatType, restore: u.dwSourceRestore.value, scene: u.tScene.value === (target as unknown as THREE.WebGLRenderTarget).texture };
-    };
-    expect(run()).toEqual({ hdr: false, restore: 0, scene: true });
-    passOn = true;
-    expect(run()).toEqual({ hdr: true, restore: 1, scene: true });
-    passOn = false; stageOn = true;
-    expect(run()).toEqual({ hdr: true, restore: 1, scene: true });
-    stageOn = false;
-    expect(run()).toEqual({ hdr: false, restore: 0, scene: true });
-  });
-});
-
-// ---------------------------------------------------------------- install: runtime and effects fan-out
-
-function fakeController(chosen: GfxPreset = 'classic'): GfxController & { subs: number; setActive(p: GfxPreset): void } {
-  const fx = (p: GfxPreset) => (p === 'classic' ? NO_EFFECTS : presetEffects(p));
-  let state: GfxState = { chosen, active: chosen, effects: fx(chosen), chosenEffects: fx(chosen) };
-  const subs = new Set<(s: GfxState) => void>();
-  const set = (s: GfxState) => { state = s; for (const f of [...subs]) f(state); };
-  return {
-    get subs() { return subs.size; },
-    get: () => state,
-    subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
-    setPreset: (p) => set({ chosen: p, active: p, effects: fx(p), chosenEffects: fx(p) }),
-    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch }, chosenEffects: { ...state.chosenEffects, ...patch } }),
-    setActive: (p) => set({ ...state, active: p, effects: fx(p) }),
-    shed: () => false,
-    restore: () => false,
-  };
-}
-
-function host(): GfxSceneHost & { scene: THREE.Scene } {
-  return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
-}
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
   it('the default features are shadows, the sun aim, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze, each called once with the runtime', () => {
@@ -1263,8 +1104,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(GFX_FEATURES).toEqual([installShadows, installSunAim, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows] });
     try {
-      expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
-        .toEqual([['shadows'], [], [], ['scaffold', 'shadows']]);
+      expect([inst.shader.ids, inst.pipeline.frameHookIds])
+        .toEqual([['shadows'], ['scaffold', 'shadows']]);
     } finally {
       inst.uninstall(); // a failed assertion must not leak a phase's upstream hook into later tests
     }

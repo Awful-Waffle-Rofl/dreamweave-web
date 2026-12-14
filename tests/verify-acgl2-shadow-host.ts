@@ -189,7 +189,7 @@ function installRig(calls: string[], search = '') {
     rec.valid = true; rec.target = target; rec.size = 2048; rec.strength = 0.6; rec.offset = 0.1; rec.bias = 0.002;
     rec.sx = 0; rec.sy = 1; rec.sz = 0; rec.map.fill(0); rec.map[0] = rec.map[5] = rec.map[10] = rec.map[15] = 1;
   };
-  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene, host.camera, () => undefined); };
+  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene, host.camera); };
   const enable = async (): Promise<void> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); };
   return { inst, calls, publish, frame, enable };
 }

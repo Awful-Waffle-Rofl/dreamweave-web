@@ -38,7 +38,7 @@ export interface GfxEffects {
   smoothing: boolean;
   /** The Veil night sky in place of the retail star dome (sky/index.ts). */
   sky: boolean;
-  /** Antialiased cut-out edges: alpha-to-coverage on alpha-tested surfaces, leaves and fences (foliage/a2c.ts). */
+  /** Antialiased cut-out edges: alpha-to-coverage on alpha-tested surfaces, leaves and fences (dropped by acgl2, docs/acgl2-dropped-enhanced.md). */
   foliage: boolean;
   /** Cloud detail on the retail cloud layers: smooth sampling, wispy edges, a faint sun glow (clouds/index.ts). */
   clouds: boolean;

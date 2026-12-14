@@ -4,7 +4,7 @@ import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { ProgramRetention, type RetainableProgram } from './ProgramRetention.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
-import { renderIndoorView, type IndoorViewContext } from './IndoorView.js';
+import type { IndoorViewContext } from './IndoorView.js';
 import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
@@ -368,16 +368,12 @@ export class SceneManager {
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   /**
-   * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then the
-   * plain draw below is what runs). The hook never calls `plain`: a frame acgl2 cannot draw is a clear, not a three draw (the parameter is the seam's old shape, kept so the host type is unchanged).
+   * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then
+   * nothing is drawn). A frame acgl2 cannot draw is a clear, not a three draw: three.js never renders the world.
    */
-  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void) => void) | null = null;
-  private readonly plainDraw = (): void => { this.renderer?.render(this.scene, this.camera); };
-  private readonly indoorDraw = (): void => { if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial); };
+  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => void) | null = null;
   private readonly drawWorld = (): void => {
-    if (this.worldDrawHook && this.renderer) this.worldDrawHook(this.renderer, this.scene, this.camera, this.indoorView ? this.indoorDraw : this.plainDraw);
-    else if (this.indoorView) this.indoorDraw();
-    else this.plainDraw();
+    if (this.worldDrawHook && this.renderer) this.worldDrawHook(this.renderer, this.scene, this.camera);
   };
 
   private framePresented = false;
