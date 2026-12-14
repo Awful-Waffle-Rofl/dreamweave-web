@@ -16,7 +16,7 @@ import { DungeonViewRecord, type CellCamera } from '@ac/world-geom/records/cellV
 import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 import { Acgl2CellFeedHub } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { DungeonCellFlood, setDungeonCellFloodOverride } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
-import { UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
+import { UnreachedFlood, createDungeonCameraCell } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { cameraArraysAt, type CameraPose } from './_harness/cellCameraArrays.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -29,7 +29,7 @@ const hash = (xs: readonly number[]): string => {
 const NO_CAMERA: CellCamera = cameraArraysAt({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
 
 beforeEach(() => { setDungeonCellFloodOverride(true); });
-afterEach(() => { setDungeonCellFloodOverride(null); setUnreachedObjectsOverride(null); });
+afterEach(() => { setDungeonCellFloodOverride(null); });
 
 /** A whole frame as the page runs it: the flood (camera cell, camera arrays), the rule's settle over the record, the feed's frame. */
 interface Frame { reached: ReadonlySet<number> | null; drawn: ReadonlySet<number> | null; feed: number[] }

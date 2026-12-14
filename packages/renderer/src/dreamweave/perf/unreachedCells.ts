@@ -1,38 +1,24 @@
 /**
- * DreamWeave perf (perf/indoor-unreached-hide, `?unreachedobjects=`, default on in DreamWeave): the dungeon draw shows every server object whose env cell
- * is in the viewer cell's PVS (DungeonRenderer.applyPortalVisibility + ServerObjectManager.updateInteriorVisibility), so a room full of NPCs behind a wall
- * is submitted, matrix-walked and depth-tested away every frame. Retail draws a cell's contents only when the cell is REACHED through portals that are on
- * screen (PView::ConstructView (CEnvCell) @ 005a57b0), which is what scene/IndoorView.ts floodIndoorView already answers for surface-building interiors.
+ * DreamWeave perf (perf/indoor-unreached-hide): the portal flood from the CAMERA's cell, which decides what a dungeon draws. The dungeon draw shows every streamed env cell in the viewer
+ * cell's PVS (DungeonRenderer.applyPortalVisibility), so a room full of NPCs behind a wall is submitted every frame. Retail draws a cell's contents only when the cell is REACHED
+ * through portals that are on screen (PView::ConstructView (CEnvCell) @ 005a57b0), which is what scene/IndoorView.ts floodIndoorView already answers for surface-building interiors.
  *
- * This module answers it for a dungeon: the cells the flood from the CAMERA's cell reaches (retail's viewer is the camera, not the player: the third-person
- * boom can stand in another cell). dreamweave/perf/offscreenObjects.ts consumes the set (`floodCells`) and suppresses a root standing in an unreached env cell
- * for the draw only, with its existing exemptions and wake-up; nothing else changes (animation, hooks, sounds, nameplates, radar, selection read state, not
- * the draw hide; `mesh.visible` stays true).
+ * This module answers it for a dungeon: the cells the flood from the CAMERA's cell reaches (retail's viewer is the camera, not the player: the third-person boom can stand in
+ * another cell). Its consumers are dreamweave/perf/dungeonCellFlood.ts (the cell groups' drawn set, the objects' cull and the emitters' gate all read that one answer);
+ * a root standing in an unreached env cell is not drawn through ServerObjectManager.applyFloodCull (the object's record), with the three-era exemptions the cull keeps.
  *
- * Safe by construction: any missing input answers null, which means "judge by the frustum alone" (the old behaviour): outdoors, the camera outside every
- * cell, a cell's data not loaded yet, the switch off.
+ * Safe by construction: any missing input answers null, which means "no flood answer" (the PVS rule alone): outdoors, the camera outside every cell, a cell's data not loaded yet,
+ * the switch off.
  *
  * Cost: the portal graph of a camera cell's PVS is built once per camera cell (cached, bounded, oldest dropped first); the flood re-runs only when the camera
  * cell or the view matrix changed since the last frame, into one reused Set. A cell whose data is not loaded is not retried every frame (RETRY_FRAMES).
- * The first visit of a camera cell parses its whole PVS on the frame thread: `buildMs` / `maxBuildMs` / `portalVerts` count it (acDebug.setUnreachedObjects).
+ * The first visit of a camera cell parses its whole PVS on the frame thread: `buildMs` / `maxBuildMs` / `portalVerts` count it (acDebug.setDungeonCellFlood).
  */
 import { cellPortalGraph, type CellPortalData, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { floodIndoorClips, type CellCamera } from '@ac/world-geom/records/cellVisibility.js';
-import { pagePerfSwitch } from './perfSwitch.js';
-
-/** DreamWeave default: on (measured at the Drift hub wall pose, perf/indoor-unreached-hide). `?unreachedobjects=0` turns it off on every build. */
-export const UNREACHED_OBJECTS_DREAMWEAVE_DEFAULT = true;
-const unreachedPage: () => boolean = pagePerfSwitch('unreachedobjects', UNREACHED_OBJECTS_DREAMWEAVE_DEFAULT);
-let override: boolean | null = null;
-
-/** acDebug live toggle: true / false force the switch, null hands it back to the page switch. */
-export function setUnreachedObjectsOverride(on: boolean | null): void { override = on; }
-export function unreachedObjectsOverride(): boolean | null { return override; }
-export function unreachedObjectsOn(): boolean { return override ?? unreachedPage(); }
-
 /**
  * Graphs kept per camera cell (a dungeon walk touches a few dozen cells); the oldest is dropped first. A graph holds one plain vertex object per portal vertex of every PVS cell, so it is
- * tens of KB to a few hundred KB, not a few KB: measured live (acDebug.setUnreachedObjects) a first visit to the Drift hub builds a graph of 183 PVS cells and 1760 portal vertices
+ * tens of KB to a few hundred KB, not a few KB: measured live (acDebug.setDungeonCellFlood) a first visit to the Drift hub builds a graph of 183 PVS cells and 1760 portal vertices
  * in 0.8 ms, a first visit to a small dungeon one of 44 cells and 712 vertices in 1.0 ms (at an estimated 50-60 B per vertex object that is about 100 KB and 40 KB).
  */
 export const GRAPH_CACHE_MAX = 64;
@@ -40,11 +26,6 @@ export const GRAPH_CACHE_MAX = 64;
 export const RETRY_FRAMES = 30;
 /** Frames the camera cell is held at the last resolved one when the camera stands in no cell (the boom ended in a wall's thickness), before the old rule takes over. */
 export const HOLD_CAMERA_CELL_FRAMES = 30;
-
-/** The env cell an object stands in, as the flood knows it (low 16 bits): ServerObjectManager.updateInteriorVisibility stamps `objCellId` on the root every frame. */
-export function envCellOf(root: { userData: Record<string, unknown> }): number {
-  return ((root.userData.objCellId as number | undefined) ?? 0) & 0xffff;
-}
 
 export interface DungeonCameraDeps {
   inDungeon: () => boolean;
@@ -79,6 +60,8 @@ export function createDungeonCameraCell(d: DungeonCameraDeps): ((camera: CellCam
   return cell;
 }
 
+const alwaysOn = (): boolean => true;
+
 export interface UnreachedDeps {
   /** The env cell (full id) the camera stands in, or 0 when it is in none (or not in a dungeon). */
   cameraCell: (camera: CellCamera) => number;
@@ -86,7 +69,7 @@ export interface UnreachedDeps {
   visibleCells: (cellId: number) => readonly number[] | null;
   /** A cell's collision / portal data (EnvCellRenderer.getCellCollisionData); null while it is not loaded. */
   cellData: (cellId: number) => CellPortalData | null;
-  /** Whether the flood runs at all this frame; default `unreachedObjectsOn` (the objects switch). The page passes "objects or dungeon cells on": two consumers share one flood. */
+  /** Whether the flood runs at all this frame; default always. The page passes "dungeon cells or emitters on": the consumers share one flood. */
   enabled?: () => boolean;
 }
 
@@ -120,7 +103,7 @@ export class UnreachedFlood {
 
   /** The cells (low 16 bits) the flood from the camera's cell reaches, or null (see the file header). */
   reachedCells(camera: CellCamera): ReadonlySet<number> | null {
-    if (!(this.deps.enabled ?? unreachedObjectsOn)()) return null;
+    if (!(this.deps.enabled ?? alwaysOn)()) return null;
     this.frame++;
     const cell = this.deps.cameraCell(camera) >>> 0;
     if ((cell & 0xffff) < 0x100) {

@@ -41,8 +41,6 @@ export interface CensusObject {
   hasMesh: boolean; drawn: boolean; why: string | null;
   /** The host's own liveness: false when the record says lostCell or outOfWorld. */
   live: boolean;
-  /** The offscreen-objects decision holds the root suppressed. */
-  offscreen: boolean;
   /** The host's cell rule hides the object: its interior env cell is not drawn this frame (ServerObject._culledByCell, set by updateInteriorVisibility from the surface / dungeon cell answer). Absent = not captured. */
   culledByCell?: boolean;
   /** The dungeon drawn set (acDebug.dungeonCellDrawn: the DungeonViewRecord's drawn cells, else the PVS slot) says the object's interior env cell is NOT drawn. surfaceCellDrawn answers undefined for a dungeon cell, so this is the dungeon's own answer. Absent = not in a dungeon, or not captured. */
@@ -123,7 +121,6 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
     const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
     let max = -1;
     for (const root of sm.scene.children) { const v = stampOf(root); if (v !== undefined && v > max) max = v; }
-    const suppressedBy = (r) => { for (const sym of Object.getOwnPropertySymbols(r)) { if (String(sym.description) === 'dwOffscreenSuppressed') return r[sym] === true; } return false; };
     const dungeonDrawn = (o) => { const c = typeof o.objCellId === 'number' ? o.objCellId : 0; if ((c & 0xffff) < 0x100 || !window.acDebug || typeof window.acDebug.dungeonCellDrawn !== 'function') return undefined; const v = window.acDebug.dungeonCellDrawn(c >>> 0); return typeof v === 'boolean' ? v : undefined; };
     const som = ac.serverObjectManager, all = som && som.getAllObjects ? som.getAllObjects() : new Map();
     const own = new Set(som && typeof som.ownGuids === 'function' ? Array.from(som.ownGuids()) : []);
@@ -138,7 +135,7 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
       const stamp = root ? stampOf(root) : undefined;
       out.objects.push({ guid, wcid: num(o.weenieClassId), name: String(o.name || ''), setupId: num(o.setupId), kind, wielderId: o.wielderId || 0, physicsState: typeof o.physicsState === 'number' ? o.physicsState : 0,
         x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasMesh: !!root, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
-        live: !(o.lostCell === true || o.outOfWorld === true), offscreen: root ? suppressedBy(root) : false, culledByCell: o._culledByCell === true,
+        live: !(o.lostCell === true || o.outOfWorld === true), culledByCell: o._culledByCell === true,
         cellDrawn: dungeonDrawn(o),
         cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (root && root.userData && typeof root.userData.objCellId === 'number' ? root.userData.objCellId : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
         cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (root && root.userData && typeof root.userData.objCellId === 'number' && root.userData.objCellId !== 0 ? (root.userData.objCellId & 0xffff) : undefined), own: own.has(guid) });
@@ -188,7 +185,7 @@ export function zoneOf(cam: CensusCamera, p: { x: number | null; y: number | nul
 }
 
 export type Status = 'drawn' | 'expected' | 'MISSING';
-export interface ObjectRow { id: string; name: string; wcid: number | null; setupId: number | null; kind: CensusObject['kind']; zone: Zone; status: Status; reason: string; /** The env cell (low 16 bits) the census read, null when the record gave none; the feed's decline name; the offscreen decision's hold. */ cell: number | null; why: string | null; offscreen: boolean }
+export interface ObjectRow { id: string; name: string; wcid: number | null; setupId: number | null; kind: CensusObject['kind']; zone: Zone; status: Status; reason: string; /** The env cell (low 16 bits) the census read, null when the record gave none; the feed's decline name. */ cell: number | null; why: string | null }
 
 export interface CensusOptions { edgeMargin?: number; rangeM?: number; minJudged?: number }
 
@@ -209,9 +206,8 @@ export function judgeObject(o: CensusObject, zone: Zone): { status: Status; reas
   if (interior && (o.why === 'cell-not-held' || o.why === 'cell-unknown')) return { status: 'expected', reason: `culled by cell: the feed declines it (${o.why}) because its interior env cell is not held` };
   if (o.why === 'not-live' && o.cellDrawn === false && interior) return { status: 'expected', reason: 'culled by cell: the dungeon drawn set does not hold its interior env cell' };
   if (o.why === 'not-live' && o.culledByCell === true && o.cellSlotVisible === false && interior) return { status: 'expected', reason: 'culled by cell: the host cell rule culls it and the surface cell record shows the cell undrawn at census time (a far building past its degrade level, or a doorway seen from its closed side)' };
-  if (o.why === 'not-live' && o.offscreen && interior) return { status: 'expected', reason: 'culled by cell: the offscreen decision holds an interior root the cell flood does not reach' };
   const why = o.why !== null && KNOWN_FEED_WHY.has(o.why) ? o.why : (o.hasMesh ? 'no feed verdict' : 'no mesh');
-  return { status: 'MISSING', reason: `in the frustum and live, but not drawn: ${why}${o.why === 'not-live' && o.offscreen ? ' (the offscreen decision holds an in-frustum land-cell root)' : ''}` };
+  return { status: 'MISSING', reason: `in the frustum and live, but not drawn: ${why}` };
 }
 
 export interface CensusControls { ok: boolean; failures: string[] }
@@ -271,7 +267,7 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
       else if (holder.own) v = cap.player?.drawn ? heldVerdict(o, { status: 'drawn', reason: 'the own character root is drawn', zone: 'in-frustum' }) : { status: 'MISSING', reason: 'held by the own character, whose root is not drawn', zone: 'in-frustum' };
       else v = h ? heldVerdict(o, h) : { status: 'expected', reason: 'held: holder not judged', zone: 'no-position' };
     } else v = verdicts.get(o.guid)!;
-    rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason, cell: o.cell ?? null, why: o.why, offscreen: o.offscreen });
+    rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason, cell: o.cell ?? null, why: o.why });
   }
   const counts: Record<Status, number> = { drawn: 0, expected: 0, MISSING: 0 };
   const byZone: Record<string, number> = {};
@@ -302,7 +298,7 @@ export function formatCensus(scenario: string, report: CensusReport): string {
   lines.push(`zones: ${Object.entries(report.byZone).map(([k, v]) => `${k} ${v}`).join(', ')}`);
   if (!report.controls.ok) for (const f of report.controls.failures) lines.push(`CONTROL FAILED: ${f}`);
   const missing = report.rows.filter((r) => r.status === 'MISSING');
-  if (missing.length > 0) { lines.push('', '| object | kind | wcid | zone | cell | offscreen hold | reason |', '|---|---|---|---|---|---|---|'); for (const r of missing.slice(0, 40)) lines.push(`| ${r.id} (${r.name.replace(/\|/g, '/')}) | ${r.kind} | ${r.wcid ?? '-'} | ${r.zone} | ${r.cell === null ? 'none' : '0x' + r.cell.toString(16)} | ${r.offscreen ? 'yes' : 'no'} | ${r.reason} |`); }
+  if (missing.length > 0) { lines.push('', '| object | kind | wcid | zone | cell | reason |', '|---|---|---|---|---|---|'); for (const r of missing.slice(0, 40)) lines.push(`| ${r.id} (${r.name.replace(/\|/g, '/')}) | ${r.kind} | ${r.wcid ?? '-'} | ${r.zone} | ${r.cell === null ? 'none' : '0x' + r.cell.toString(16)} | ${r.reason} |`); }
   const reasons = new Map<string, number>();
   for (const r of report.rows) if (r.status === 'expected') { const k = r.reason.replace(/\(.*$/, '').trim(); reasons.set(k, (reasons.get(k) ?? 0) + 1); }
   if (reasons.size > 0) lines.push('', 'expected-absent by reason:', ...[...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `- ${n} x ${k}`));

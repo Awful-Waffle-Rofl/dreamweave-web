@@ -6,9 +6,9 @@
  * C2-dg: the answer is a three-free record (`DungeonViewRecord`, @ac/world-geom records/cellVisibility.ts) computed on the camera arrays (`CellCamera`). This module only decides WHEN
  * it is computed and keeps the page's counters; it writes no three group's `visible` any more (the cell feed reads the record).
  *
- * One answer for "which cells draw this frame": `drawnCells(camera)`. The cell feed, the server objects (offscreenObjects' unreached-cell rule) and the particle emitters
- * (unreachedEmitters) all read that same set, so a cell's contents draw exactly when its cell draws. It is computed once per frame on first ask (the objects' decide runs before `settle`, the
- * emitters after it) and no later than the objects' decide: no frame lag. `lastReached` is the separate one-frame-late answer for a cell the PVS hid (objects' `updateInteriorVisibility`,
+ * One answer for "which cells draw this frame": `drawnCells(camera)`. The cell feed, the server objects (ServerObjectManager.applyFloodCull, the unreached-cell rule) and the particle emitters
+ * (unreachedEmitters) all read that same set, so a cell's contents draw exactly when its cell draws. It is computed once per frame on first ask (the objects' cull runs before `settle`, the
+ * emitters after it) and no later than the objects' cull: no frame lag. `lastReached` is the separate one-frame-late answer for a cell the PVS hid (objects' `updateInteriorVisibility`,
  * which runs before the camera is final). One exception to "exactly when its cell draws": when `settle` stands down (the black-frame guard: no streamed cell is in the set), the feed draws
  * every cell the PVS left visible but the consumers keep the same set, so the contents of cells outside it stay hidden as they were before this rule existed.
  */
