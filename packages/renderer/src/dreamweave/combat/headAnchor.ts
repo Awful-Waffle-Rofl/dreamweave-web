@@ -1,5 +1,5 @@
 /** Where a combat overlay hangs: the world point over a creature's head, and its place on the screen. */
-import type * as THREE from 'three';
+import { worldToNdcInto, type CameraMatrices, type PointOut } from '@ac/world-geom/cameraMatrices.js';
 import { nametagHeight, nametagObjectHeight } from '../../scene/Nametags.js';
 import { FIRST_PERSON_ANCHOR_Y } from './constants.js';
 import type { Vec3Like } from './types.js';
@@ -18,9 +18,9 @@ const NDC_LIMIT = 1.1;
  * matrices must be current. False, with `out.visible` false, when the point is behind the camera or well off screen.
  */
 export function projectToScreen(
-  world: Vec3Like, camera: THREE.Camera, vw: number, vh: number, scratch: THREE.Vector3, out: ScreenPoint,
+  world: Vec3Like, camera: CameraMatrices, vw: number, vh: number, scratch: PointOut, out: ScreenPoint,
 ): boolean {
-  scratch.set(world.x, world.y, world.z).project(camera);
+  worldToNdcInto(scratch, camera, world.x, world.y, world.z);
   const ok = scratch.z <= 1 && Math.abs(scratch.x) <= NDC_LIMIT && Math.abs(scratch.y) <= NDC_LIMIT
     && Number.isFinite(scratch.x) && Number.isFinite(scratch.y);
   out.visible = ok;
