@@ -18375,9 +18375,9 @@ async function main() {
         /** The motion interp is off the ground (Falling holds: sliding or in the air). */
         animAirborne: animController?.airborne ?? false,
       }),
-      /** CORE.14.b — live surface interior-cell visibility state. */
       /** The surface cell record's drawn flag for one env cell id (true / false; undefined when no record holds its block). The object census reads it. */
       surfaceCellDrawn: (cellId: number): boolean | undefined => surfaceCellDrawn(surfaceCellRecord.blocks, cellId >>> 0),
+      /** CORE.14.b — live surface interior-cell visibility state. */
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
         let gateCount = 0, alwaysOpenGates = 0;
