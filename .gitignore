@@ -49,3 +49,7 @@ runs-acgl2/
 
 # tools/dw-local-stream-sweep.ts runs (misses.json + screenshots)
 verification/local-stream-sweep/
+
+# acgl2-verify staging (tools/acgl2-verify-stage.sh): the parent tree for a live A/B job, never committed
+ab-parent.tgz
+ab-parent.sha
