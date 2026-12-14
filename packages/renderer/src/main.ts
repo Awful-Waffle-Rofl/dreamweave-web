@@ -282,7 +282,7 @@ import { createUbHost } from './agent/ub/ubHost.js';
 import { MagToolsRuntime, mtSenderClass } from './agent/magtools/magToolsRuntime.js';
 import { decalObjectClass } from './agent/decalObjectClass.js';
 import { GoArrowRuntime } from './ui/goarrow/goArrowRuntime.js';
-import { UbStore } from './agent/ub/ubSettings.js';
+import { UB_SETTING_DEFAULTS, UbStore } from './agent/ub/ubSettings.js';
 import { UbMaps } from './ui/maps/UbMaps.js';
 import { createUbMapHost } from './ui/maps/ubMapHost.js';
 import { createDungeonMapBuilder, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
@@ -358,7 +358,7 @@ import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { parseListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
-import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
+import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, drawnWorldPos, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
@@ -22540,10 +22540,8 @@ async function main() {
 
   // UtilityBelt's Nametags (scene/Nametags.ts): off unless /ub opt set Nametags.Enabled true. The setting is
   // read four times a second (nothing else runs while off); on, tags are chosen then and only follow their objects per frame.
-  const nametags = new NametagOverlay(sceneManager.scene, (text, css) => {
-    const canvas = nametagTextCanvas(text, css);
-    return canvas ? nametagTextureFromCanvas(canvas) : null;
-  });
+  // The tags are items in the marker record (acgl2 draws them); updateNavLines clears the record's item list each drawn frame, before this writes.
+  const nametags = new NametagOverlay(markerRecord, nametagTextRaster);
   const nametagAssess = new NametagAssessQueue();
   // The object's drawn height, measured once: the tag goes over whichever is higher, it or the physics height.
   // A Sparring Golem's physics cylinder is lower than its trunk, and the tag hung inside it, hidden (2026-10-12).
@@ -22561,33 +22559,41 @@ async function main() {
     return h;
   };
   let nametagsAt = 0;
+  /** Diagnostics only (`acDebug.nametagsProbe(true)`): UB's default settings with Nametags on, so a live run shows the tags without the plugin windows. */
+  let nametagsProbe = false;
   let nametagsOn = false;
   // World positions: the tags hang in the scene's root, and an object's mesh may sit under an offset parent
   // (a dungeon's group), so its .position is not where it is drawn (no tag showed in the training hall, 2026-10-12).
   const nametagTmp = new THREE.Vector3();
-  const nametagPos = (guid: number): { x: number; y: number; z: number } | null => {
-    const m = serverObjectManager?.getObject(guid)?.mesh;
-    return m && m.visible ? m.getWorldPosition(nametagTmp) : null;
+  /**
+   * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
+   * object's mesh in the scene graph today; C1a-1 retargets it to the object record, and nothing else here changes. False: the object is not drawn this frame (`requireVisible` false
+   * skips that gate: the player's own position stays known with the own mesh hidden, as in first person).
+   */
+  const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }, requireVisible = true): boolean => {
+    return drawnWorldPos(serverObjectManager?.getObject(guid)?.mesh, nametagTmp, out, requireVisible);
   };
+  const nametagOut = { x: 0, y: 0, z: 0 };
+  const nametagPos = (guid: number): { x: number; y: number; z: number } | null => (objectWorldPos(guid, nametagOut) ? nametagOut : null);
   function updateNametags(now: number): void {
     if (now - nametagsAt >= 250) {
       nametagsAt = now;
       const store = gameUI.automationAvailable ? ubRuntime?.store : null;
-      const settings = store && store.get('Nametags.Enabled') === true ? readNametagSettings((n) => store.get(n)) : null;
+      const settings = store && store.get('Nametags.Enabled') === true ? readNametagSettings((n) => store.get(n))
+        : DW_DIAG_BUILD && nametagsProbe ? readNametagSettings((n) => (n === 'Nametags.Enabled' ? true : UB_SETTING_DEFAULTS[n] ?? false)) : null;
       nametagsOn = !!settings && !!serverObjectManager && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value;
       if (!nametagsOn || !settings || !serverObjectManager) { nametags.clear(); if (!settings) nametagAssess.clear(); return; }
       const sources: NametagSource[] = [];
       for (const o of serverObjectManager.getAllObjects().values()) {
-        if (!o.mesh?.visible || o.wielderId) continue;
+        if (!o.mesh || o.wielderId) continue;
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
-        if (!base) continue;
-        const p = o.mesh.getWorldPosition(nametagTmp);
+        if (!base || !objectWorldPos(o.guid, nametagOut)) continue; // not drawn: no tag
+        const p = nametagOut;
         sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
-      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
-      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
-      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const selfPos = { x: 0, y: 0, z: 0 };
+      const me = objectWorldPos(aceCharGuid ?? myPlayerGuid ?? 0, selfPos, false) ? selfPos : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const chosen = chooseNametags(sources, settings, me, aceCharGuid ?? myPlayerGuid ?? 0, nametagAllegiance(gameUI['allegianceInfo']));
       // UB's Assessor: what lacks a level or a destination is appraised quietly (no Examine window), paced per object.
       for (const e of chosen) {
@@ -22599,9 +22605,8 @@ async function main() {
         sendIdentifyAction?.(e.guid, true);
       }
       nametags.setTags(chosen);
-      nametags.follow(nametagPos); // new tags go to their objects now, not a frame at the origin
     }
-    if (nametagsOn) nametags.follow(nametagPos);
+    if (nametagsOn) nametags.emit(objectWorldPos);
   }
 
   /**
@@ -22797,8 +22802,7 @@ async function main() {
         const p = o.mesh.getWorldPosition(nametagTmp);
         const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
-        const tag = nametags.spritesOf(guid);
-        const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+        const nametagStack = nametags.stackHeightOf(guid);
         if (hintWcid !== null) hintable.push([guid, o.weenieClassId]);
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
@@ -22809,8 +22813,7 @@ async function main() {
           const p = o.mesh.getWorldPosition(nametagTmp);
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
-          const tag = nametags.spritesOf(o.guid);
-          const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+          const nametagStack = nametags.stackHeightOf(o.guid);
           const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), nametagStack };
           hinted.set(o.guid, ob);
           hintable.push([o.guid, o.weenieClassId]);
@@ -24566,6 +24569,10 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      /** `acDebug.nametagsProbe(true)` turns the Nametags on with UB's default settings (false: back to the player's setting). */
+      dbg.nametagsProbe = (on: boolean) => { nametagsProbe = !!on; nametagsAt = 0; };
+      /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
+      dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**
        * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with

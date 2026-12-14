@@ -14,7 +14,8 @@
  * is cached per entry. The one per-frame allocation left is beamPlacement's small result object: up to 5 a frame.
  */
 import * as THREE from 'three';
-import { nametagTextCanvas, nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/Nametags.js';
+import { nametagTextCanvas } from '../../scene/Nametags.js';
+import { nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/nametagTexture.js';
 import type { PinEntry } from './pinWire.js';
 import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
