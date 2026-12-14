@@ -23,6 +23,7 @@ export * from './portalViews.js';
 export * from './cellStaticSpill.js';
 export * from './setupParts.js';
 export * from './heldItem.js';
+export * from './appearance.js';
 export * from './skyState.js';
 export * from './skyFrame.js';
 export * from './pickGeom.js';

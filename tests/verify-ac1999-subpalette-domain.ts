@@ -24,10 +24,10 @@ import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import {
   buildAppearanceOverrides, subPaletteScale, FACE_SUBPALETTE_RANGES,
-} from '../packages/renderer/src/models/AppearanceOverrides.js';
+} from '../packages/world-geom/src/appearance.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { CharacterModelBuilder } from '../packages/renderer/src/models/CharacterModelBuilder.js';
-import { ClothingRenderer } from '../packages/renderer/src/models/ClothingRenderer.js';
+import { ClothingTables } from '../packages/renderer/src/models/ClothingTables.js';
 
 const BASE = 1, SKIN = 2, SHIRT = 3;
 const palettes = (len: number): Map<number, number[]> => new Map([
@@ -93,7 +93,7 @@ describe.skipIf(!existsSync(PORTAL_1999))('the 1999 retail portal: the default A
     const world = new DatDatabase(new FileDatBytes(PORTAL_1999));
     world.setOverlay(ac1999PortalOverlay());
     am = new AppearanceManager(world);
-    builder = new CharacterModelBuilder(world, null as never, new ClothingRenderer(world, null as never, null as never, null as never), am);
+    builder = new CharacterModelBuilder(world, null as never, new ClothingTables(world), am);
     sex = builder.getSexCG(Heritage.Aluvian, Gender.Male)!;
   });
 

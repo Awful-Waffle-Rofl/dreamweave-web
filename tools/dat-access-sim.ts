@@ -313,7 +313,8 @@ async function main(): Promise<void> {
   const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
-  const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+  const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+  const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
   const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const { MotionManager } = await import('../packages/renderer/src/animation/MotionManager.js');
@@ -322,12 +323,12 @@ async function main(): Promise<void> {
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
   const degradeLod = new DegradeLod(portalDb);
   setupModelRenderer.setDegradeLod(degradeLod);
-  const clothingRenderer = new ClothingRenderer(portalDb, setupModelRenderer, modelRenderer, materialFactory);
+  const clothingRenderer = new ClothingTables(portalDb);
   const characterModelBuilder = new CharacterModelBuilder(portalDb, setupModelRenderer, clothingRenderer, new AppearanceManager(portalDb));
   const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
   tryRun('showCharacterCreate', () => ui?.showCharacterCreate());
   const buildChar = (h: number, g: number): void => tryRun(`char ${h}/${g}`, () => {
-    characterModelBuilder.buildCharacterModel(h, g, appearance as never);
+    buildCharacterModel(characterModelBuilder, setupModelRenderer, h, g, appearance as never);
     const mt = characterModelBuilder.getMotionTableId(h, g);
     if (mt) { const mm = new MotionManager(portalDb); const t = mm.loadMotionTable(mt); if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); } }
   });

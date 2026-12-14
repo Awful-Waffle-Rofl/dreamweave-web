@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
-import { buildAppearanceOverrides, type AppearanceData } from './AppearanceOverrides.js';
+import { buildAppearanceOverrides, type AppearanceData } from '@ac/world-geom/appearance.js';
 import { disposeObjectTree } from './MaterialOwnership.js';
 import { refreshHeld, setServerTranslucency } from './ObjectTranslucency.js';
 import { dropHeldRecord } from './HeldRecords.js';
