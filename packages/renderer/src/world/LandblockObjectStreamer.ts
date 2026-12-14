@@ -200,6 +200,8 @@ interface ObjectBlock {
   cellRecord: SurfaceBlockRecord | null;
   /** The script-anchor group of each built cell (by cell index): what `objects` holds for a cell, kept to retire it by index. */
   cellAnchors: Map<number, THREE.Object3D>;
+  /** The cells that carry script anchors: (slot, group) pairs, so the group's `visible` can follow the slot's without a lookup per frame (`syncCellAnchorVisibility`). */
+  anchorLinks: Array<{ slot: SurfaceCellSlot; group: THREE.Object3D }>;
   /** Slots THIS streamer hid (ring or sealed interior), as `suppressed` does for meshes. */
   suppressedSlots: Set<SurfaceCellSlot>;
   /**
@@ -838,10 +840,23 @@ export class LandblockObjectStreamer {
     return retired;
   }
 
+  /**
+   * Make each cell's script-anchor group visible exactly when the cell's slot is drawn (the surface rule writes the slot, not the group), so the static script driver's
+   * emitter visibility (`effectivelyVisible`) follows the cell: a demand-shown non-stab cell's torch shows, a culled cell's hides. Call it after the surface rule each frame;
+   * it allocates nothing (an array walk per block, and only cells that carry anchors are listed).
+   */
+  syncCellAnchorVisibility(): void { this.blocks.forEach(this.syncBlockAnchors); }
+  private readonly syncBlockAnchors = (block: ObjectBlock): void => {
+    const links = block.anchorLinks;
+    for (let i = 0; i < links.length; i++) { const l = links[i]; if (l.group.visible !== l.slot.visible) l.group.visible = l.slot.visible; }
+  };
+
   /** Drop a retired cell's slot (and its suppression mark) from the record. */
   private dropCellSlot(block: ObjectBlock, idx: number): void {
+    const group = block.cellAnchors.get(idx);
     block.cellAnchors.delete(idx);
     const slot = block.cellRecord?.meshes.get(idx);
+    if (group) { const at = block.anchorLinks.findIndex((l) => l.group === group); if (at >= 0) block.anchorLinks.splice(at, 1); }
     if (!slot || !block.cellRecord) return;
     block.cellRecord.meshes.delete(idx);
     block.suppressedSlots.delete(slot);
@@ -864,7 +879,9 @@ export class LandblockObjectStreamer {
     this.deps.staticScripts?.attach(anchors);
     block.objects.push(anchors);
     block.cellAnchors.set(idx, anchors);
-    block.cellRecord!.meshes.set(idx, { visible: inStabSet });
+    const slot: SurfaceCellSlot = { visible: inStabSet };
+    block.cellRecord!.meshes.set(idx, slot);
+    if (anchors.children.length > 0) block.anchorLinks.push({ slot, group: anchors });
     this.setCellCollision(block, cellId, idx);
     this._cellMeshesBuilt++;
     return true;
@@ -962,7 +979,7 @@ export class LandblockObjectStreamer {
     const block: ObjectBlock = {
       key: blockKey, bx: blockX, by: blockY, shown: false,
       objects: [], suppressed: new Set(), raycastMeshes: [],
-      collisionKeys: [], cellRecord: null, cellAnchors: new Map(), suppressedSlots: new Set(), demandCells: new Set(), numCells: 0, modelsPlaced: 0,
+      collisionKeys: [], cellRecord: null, cellAnchors: new Map(), anchorLinks: [], suppressedSlots: new Set(), demandCells: new Set(), numCells: 0, modelsPlaced: 0,
     };
 
     // A block without a LandblockInfo (CLandBlock::lbi_exists == 0) still

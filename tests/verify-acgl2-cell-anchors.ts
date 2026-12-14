@@ -6,7 +6,9 @@
  *    does not load, and that `onAnchor` runs for each anchor made.
  *  - On the real dats (needs DAT files): the anchors of every cell of Holtburg's interiors (0xA9B4), the dungeon 0x5950 and 0x01F6 equal the world frames the OLD
  *    three build gave the same cells (tests/_harness/cellAnchorsGolden.json, captured from origin/acgl2 + #637 + #640 + #638 before this change: each tagged node's
- *    matrixWorld through the cell group, the per-object animated stabs included), and every cell's group is the old group's anchor set, no more and no fewer.
+ *    matrixWorld through the cell group), and every cell's group is the old group's anchor set, no more and no fewer. The golden cells hold NO animated stab (the golden records
+ *    animatedSetups 0), so animated cell stabs are not covered here: a dat scan in the #647 review found 3689 of them (59 Setups, 147 landblocks, including 0x0007). Neither renderer
+ *    draws them now (acgl2's CellLoader policy fileAnimated is false and three builds no cell stab): tracked unit C3-an.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';

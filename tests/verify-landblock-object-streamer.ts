@@ -38,7 +38,7 @@ import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCo
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { STATIC_SCRIPT_KEY, StaticScriptDriver } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
@@ -150,7 +150,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
     envCells: {
       createCellAnchors: (cellId, onAnchor) => {
         cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; g.userData.envCellId = cellId; cellGroups.set(cellId, g);
-        if (opts.cellAnchors) { const a = new THREE.Object3D(); a.name = 'static_script_cell'; g.add(a); onAnchor?.(a, { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never); }
+        if (opts.cellAnchors) { const a = new THREE.Object3D(); a.name = 'static_script_cell'; a.userData[STATIC_SCRIPT_KEY] = 0x3300000b; g.add(a); onAnchor?.(a, { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never); }
         return g;
       },
       getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
@@ -557,6 +557,35 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
     h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
     expect(h.anchors.size).toBe(0);
+  });
+
+  it('C3-cl: a cell\'s torch emitter follows the cell\'s slot - shown when the surface rule shows a demand cell, hidden when it hides it', () => {
+    const vis = new Map<THREE.Object3D, boolean>();
+    const driver = new StaticScriptDriver({ play: vi.fn(), stop: vi.fn(), setParticlesVisible: (a, v) => { vis.set(a, v); } });
+    const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+    const h = makeStreamer({
+      loadRadius: 8, numCells: 6, portals, cellPortals: { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] }, cellAnchors: true,
+      extra: { staticScripts: { attach: (o) => { driver.attach(o); }, detach: (o) => { driver.detach(o); } } },
+    });
+    h.streamer.loadNow(0x20, 0x30);
+    const BK = (0x20 << 8) | 0x30;
+    expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
+    const group = h.cellGroups.get(0x20300102)!;
+    const torch = group.children[0];
+    const scene = new THREE.Scene();
+    scene.add(group);
+    driver.sync();
+    expect(vis.get(torch)).toBe(false); // a demand cell starts undrawn: its emitter is hidden with it
+    const slot = h.streamer.surfaceCellRecord.blocks.get(BK)!.meshes.get(0x102)!;
+    slot.visible = true; // what the surface rule writes when the player's PVS reaches the cell
+    h.streamer.syncCellAnchorVisibility();
+    driver.sync();
+    expect(group.visible).toBe(true);
+    expect(vis.get(torch)).toBe(true);
+    slot.visible = false;
+    h.streamer.syncCellAnchorVisibility();
+    driver.sync();
+    expect(vis.get(torch)).toBe(false);
   });
 
   it('statics without a DefaultScript get no anchor; unloading the block detaches every tree it attached', () => {
