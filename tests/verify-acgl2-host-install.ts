@@ -420,7 +420,7 @@ describe('acgl2 install / switch', () => {
     expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
     expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'gl:clear', 'invalidate', 'begin', 'opaque', 'alpha']);
-    expect(r.inst.handle.frameMs).toBe(1.0); // two timed spans (beginFrame+drawOpaque, drawAlpha) of 0.5 ms each on the fake clock
+    expect(r.inst.handle.frameMs).toBe(0.5); // one timed span (beginFrame through drawAlpha): two reads of the 0.5 ms fake clock
     expect(r.inst.handle.stats).toEqual(STATS);
     expect(r.inst.handle.stats).not.toBe(STATS); // a copy: the page holds this object
   });
