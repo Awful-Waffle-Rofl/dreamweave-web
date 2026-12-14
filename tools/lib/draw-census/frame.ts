@@ -134,8 +134,7 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
   world.skybox.setPlayerOutside(true);
   world.skybox.update(dt);
   world.skybox.updateSkyObjectPositions(viewerPos);
-  // main.ts:22210-22211 - the viewer light is active only inside a cell.
-  world.viewerLight.visible = false;
+  // main.ts - the viewer light (records/skyLight.ts skyLights.viewerOn) stays off outdoors, its default.
 
   // main.ts:2945-2981 updateSurfaceCellVisibility, outdoors.
   if (lbo.landscapeVisible) {

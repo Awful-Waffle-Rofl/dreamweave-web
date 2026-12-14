@@ -213,8 +213,8 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
   describe('SkyboxRenderer', () => {
     it('should create the sun and ambient lights', () => {
       const skybox = new SkyboxRenderer();
-      expect(skybox.directionalLight).toBeInstanceOf(THREE.DirectionalLight);
-      expect(skybox.ambient).toBeInstanceOf(THREE.AmbientLight);
+      expect(skybox.lights.sunDir).toBeInstanceOf(Float64Array);
+      expect(skybox.lights.ambientColor).toBeInstanceOf(Float64Array);
       skybox.dispose();
     });
 
@@ -275,16 +275,16 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       const skybox = new SkyboxRenderer();
 
       skybox.updateTimeOfDay(0.25); // sunrise
-      const sunrisePos = skybox.directionalLight.position.clone();
+      const sunrisePos = Array.from(skybox.lights.sunDir);
 
       skybox.updateTimeOfDay(0.5); // noon
-      const noonPos = skybox.directionalLight.position.clone();
+      const noonPos = Array.from(skybox.lights.sunDir);
 
       // Sun position should change
-      expect(sunrisePos.equals(noonPos)).toBe(false);
+      expect(sunrisePos).not.toEqual(noonPos);
 
       // At noon, sun should be higher
-      expect(noonPos.y).toBeGreaterThan(sunrisePos.y);
+      expect(noonPos[1]).toBeGreaterThan(sunrisePos[1]);
 
       skybox.dispose();
     });
@@ -307,10 +307,10 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       const skybox = new SkyboxRenderer();
 
       skybox.updateTimeOfDay(0.5); // noon
-      const noonIntensity = skybox.directionalLight.intensity;
+      const noonIntensity = skybox.lights.sunIntensity;
 
       skybox.updateTimeOfDay(0.0); // midnight
-      const midnightIntensity = skybox.directionalLight.intensity;
+      const midnightIntensity = skybox.lights.sunIntensity;
 
       expect(noonIntensity).toBeGreaterThan(midnightIntensity);
 

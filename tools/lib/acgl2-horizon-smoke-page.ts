@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2FrameThreeOff } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
-import { skyFog } from '../../packages/world-geom/src/records/skyLight.js';
+import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 import { clearHorizonRing, createHorizonRingRecord, setHorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
@@ -106,8 +106,7 @@ try {
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
 
   const scene = new THREE.Scene();
-  const sun = new THREE.DirectionalLight(0xffffff, 1); sun.color.setRGB(0.8, 0.72, 0.6); sun.position.set(300, 500, 200); scene.add(sun);
-  const ambient = new THREE.AmbientLight(0xffffff, 1); ambient.color.setRGB(0.3, 0.32, 0.38); scene.add(ambient);
+  const lights = createSkyLightsRecord(); setSunDir(lights, 300, 500, 200); lights.sunColor.set([0.8, 0.72, 0.6]); lights.sunIntensity = 1; lights.ambientColor.set([0.3, 0.32, 0.38]); lights.ambientIntensity = 1;
   const fog = skyFog; fog.on = true; fog.color[0] = 0.55; fog.color[1] = 0.62; fog.color[2] = 0.72; fog.near = 1e6; fog.far = 2e6;
   renderer.setClearColor(new THREE.Color().setRGB(0.55, 0.62, 0.72, THREE.SRGBColorSpace), 1); // three's clear must equal the three-off clear (the fog colour) for the twin comparison outside the ring
   const camera = new THREE.PerspectiveCamera(60, W / H, 1, 6000);
@@ -138,7 +137,7 @@ try {
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
-  const builder = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const builder = new FrameInputBuilder({ camera, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   let adopter = new HorizonAdopter(rec);
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   /** One acgl2 frame: the adopter, then the three-off host frame (three draws nothing). */

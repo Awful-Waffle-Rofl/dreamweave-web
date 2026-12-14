@@ -105,7 +105,7 @@ describe('clean (F2)', () => {
     'profile-at.ts': 1, 'probe-era-switch.ts': 1, 'ac1999-playthrough.ts': 1, 'probe-classic-academy-portal.ts': 1,
     'probe-client-suspend.ts': 1, 'probe-sweepb-preworld.ts': 1, 'probe-first-hour.ts': 2, 'probe-sweep1006-tier1.ts': 1, 'probe-chargen-context-loss.ts': 2,
     'probe-beforeunload-chargen.ts': 1, 'probe-chargen-eyes.ts': 2, 'gdle/probe-flow.ts': 1, 'probe-ui-fidelity-2026-10-04.ts': 2,
-    'probe-press-sounds-combat-text-sky-fog.ts': 1, 'probe-effects.ts': 1, 'sidebyside.ts': 1, 'probe-allegiance-login.ts': 3,
+    'probe-press-sounds-combat-text-sky-fog.ts': 1, 'sidebyside.ts': 1, 'probe-allegiance-login.ts': 3,
     'probe-proven-login-retry.ts': 1, 'probe-relog-leak.ts': 1, 'movement-era-check.ts': 1,
     'probe-dat-streaming.ts': 1, 'probe-stream-miss-sweep.ts': 1, 'probe-warm-boot-cache.ts': 1, 'probe-webgl-crash-block.ts': 1, 'probe-world-access.ts': 1, 'probe-era-prod-smoke.ts': 1,
   };

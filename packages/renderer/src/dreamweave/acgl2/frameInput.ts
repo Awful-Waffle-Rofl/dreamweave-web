@@ -4,17 +4,15 @@ import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
 import { readCameraFrame } from './cameraFrame.js';
-import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
+import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
-/** What the frame input reads from the world (SkyboxRenderer owns the lights; the fog is the sky fog record's). */
+/** What the frame input reads from the world (the sun, ambient and object ambient scale are the sky lights record's, the fog the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
   camera: THREE.Camera;
   /** The sky fog record (`records/skyLight`). Absent: the shared one SkyboxRenderer and SceneManager write. */
   fog?: SkyFogRecord;
-  sun: THREE.DirectionalLight;
-  ambient: THREE.AmbientLight;
-  /** RetailLighting.currentObjectAmbientScale: objects multiply the landscape ambient by it. */
-  objectAmbientScale(): number;
+  /** The sky lights record (`records/skyLight`). Absent: the shared one SkyboxRenderer writes. */
+  lights?: SkyLightsRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -41,8 +39,6 @@ export interface FrameInputSources extends Partial<OptionSources> {
   sky?(): SkyFrameInput;
 }
 
-const SUN_DIR = new THREE.Vector3();
-
 /** The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. One instance, reused; valid until the next `write`. */
 export class CellCameraArrays {
   private readonly view = new Float64Array(16);
@@ -55,8 +51,7 @@ export class CellCameraArrays {
 /**
  * The FrameInput for the world camera. Reused buffers: the object is valid until the next call, which is how acgl2 reads it
  * (beginFrame copies what it keeps). Every colour is RETAIL's raw gamma-space value, as acgl2's Frame block wants:
- *   - sun colour = the sun light's colour * intensity (SkyboxRenderer stores dir_color there verbatim and the level as intensity);
- *   - ambient = the ambient light's colour * intensity (the LANDSCAPE value; `objectAmbientScale` is the object factor);
+ *   - sun direction, colour * intensity, ambient colour * intensity and `objectAmbientScale` = the sky lights record (SkyboxRenderer writes dir_color and the level verbatim; the ambient is the LANDSCAPE value, `objectAmbientScale` the object factor);
  *   - fog = the sky fog record's raw display bytes, near and far, or null when the record says the fog is off (the DisableDistanceFog option, Map View).
  * `view` and `cameraPos` come from the camera's world matrix in f64 (a Float32 camera position loses metres far from the origin).
  *
@@ -77,12 +72,14 @@ export class FrameInputBuilder {
   private readonly ambient = new Float32Array(3);
   private readonly fogColor = new Float32Array(3);
   private readonly fogRec: SkyFogRecord;
+  private readonly lightsRec: SkyLightsRecord;
   private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.cameraPos };
   private readonly out: FrameInput;
   private frameNo = 0;
 
   constructor(private readonly src: FrameInputSources) {
     this.fogRec = src.fog ?? sharedFog;
+    this.lightsRec = src.lights ?? sharedLights;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -106,17 +103,16 @@ export class FrameInputBuilder {
 
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
-    const { sun, ambient } = this.src;
+    const lights = this.lightsRec;
     this.writeCamera();
 
-    SUN_DIR.copy(sun.position).sub(sun.target.position);
-    if (SUN_DIR.lengthSq() > 0) SUN_DIR.normalize(); else SUN_DIR.set(0, 1, 0);
-    this.sunDir[0] = SUN_DIR.x; this.sunDir[1] = SUN_DIR.y; this.sunDir[2] = SUN_DIR.z;
-    this.sunColor[0] = sun.color.r * sun.intensity; this.sunColor[1] = sun.color.g * sun.intensity; this.sunColor[2] = sun.color.b * sun.intensity;
-    this.ambient[0] = ambient.color.r * ambient.intensity; this.ambient[1] = ambient.color.g * ambient.intensity; this.ambient[2] = ambient.color.b * ambient.intensity;
+    this.sunDir[0] = lights.sunDir[0]; this.sunDir[1] = lights.sunDir[1]; this.sunDir[2] = lights.sunDir[2];
+    const si = lights.sunIntensity, ai = lights.ambientIntensity;
+    this.sunColor[0] = lights.sunColor[0] * si; this.sunColor[1] = lights.sunColor[1] * si; this.sunColor[2] = lights.sunColor[2] * si;
+    this.ambient[0] = lights.ambientColor[0] * ai; this.ambient[1] = lights.ambientColor[1] * ai; this.ambient[2] = lights.ambientColor[2] * ai;
 
     const env = this.out.env;
-    env.objectAmbientScale = this.src.objectAmbientScale();
+    env.objectAmbientScale = lights.objectAmbientScale;
     const fog = this.fogRec;
     if (fog.on) {
       this.fogColor[0] = fog.color[0]; this.fogColor[1] = fog.color[1]; this.fogColor[2] = fog.color[2];

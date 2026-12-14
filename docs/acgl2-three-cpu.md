@@ -28,7 +28,6 @@ Note the probe ran on a different machine than the profile (which is why the wal
 | doorway rect cull (`applyDoorwayRectCull`) | 1.69 | 0.12 | no: output is read by acgl2 feeds |
 | `ServerObjectManager.updateAnimations` | 0.58 | 0.79 | no: poses acgl2 reads |
 | spell / particle update | 0.49 | 0.29 | no: acgl2 draws the particles |
-| `DatLightBudget.update` | 0.08 | 0.05 | unproven |
 | three leftovers (`WebGLRenderer.resetState`, `info.reset`, shadow carrier hooks, `ObjectLights` sync) | under 0.1 each | under 0.1 each | yes, but tiny |
 
 ## The candidates, and why none is shipped
@@ -50,5 +49,5 @@ Per frame at eastham, in the same units: acgl2 `beginFrame` 0.86, acgl2 `cull` 0
 ## Open items
 
 - Matrix-walk read audit (above), then a per-class skip with a test that pins each consumer.
-- `DatLightBudget` under threeOff: its outputs (the enabled-light lists and `census()`) have consumers outside three (the light census, `viewerLight`); not audited.
+- `DatLightBudget` is deleted (C4-lt): acgl2 builds and pools its own object and cell lights.
 - The live A/B (`--verdict-gpu`, before and after) has no "after" because nothing was skipped.

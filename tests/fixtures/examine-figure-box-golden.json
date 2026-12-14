@@ -1,0 +1,339 @@
+{
+ "source": "Frozen from the OLD examine path at origin/acgl2 932bb731, over the end-of-retail portal dat: the figure is cloneForExamine of a SetupModelRenderer mesh (elideNeverDrawn, oneProgram, DegradeLod attached, root scale = objScale), posed by ExamineFigurePoser.pose with the motion table's default-state frame, rotation.y = headingToModelYaw(191.3679), Box3.setFromObject, min/max seeded at the origin and written in AC axes [x, z-as-y, y-as-z] as GameUI.drawExamineWithAcgl2 did. A fresh mesh: degrade levels below 0 not built. frames=false: the motion table is absent (the clone keeps its placement pose).",
+ "headingDeg": 191.3679,
+ "cases": [
+  {
+   "label": "human male",
+   "setupId": 33554433,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.3902172799231133,
+    -0.2940947803519134,
+    -0.009712696308649335
+   ],
+   "max": [
+    0.4356477049890919,
+    0.42051683122415384,
+    1.8201415360097346
+   ]
+  },
+  {
+   "label": "human male scale 1.25",
+   "setupId": 33554433,
+   "objScale": 1.25,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.4877715999038916,
+    -0.3676184754398917,
+    -0.012140870385811672
+   ],
+   "max": [
+    0.5445596312363647,
+    0.5256460390301924,
+    2.2751769200121683
+   ]
+  },
+  {
+   "label": "human male scale 0.8",
+   "setupId": 33554433,
+   "objScale": 0.8,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.31217382393849064,
+    -0.2352758242815307,
+    -0.007770157046919482
+   ],
+   "max": [
+    0.34851816399127356,
+    0.3364134649793231,
+    1.4561132288077878
+   ]
+  },
+  {
+   "label": "human female",
+   "setupId": 33554510,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.3476853069814404,
+    -0.2940947803519134,
+    -0.008884145909568722
+   ],
+   "max": [
+    0.39908421819367335,
+    0.42051683122415384,
+    1.8201415360097346
+   ]
+  },
+  {
+   "label": "human male, placeholder 18 made a real part, real part 2 made a placeholder",
+   "setupId": 33554433,
+   "objScale": 1,
+   "partChanges": [
+    [
+     18,
+     16777294
+    ],
+    [
+     2,
+     16777708
+    ]
+   ],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.3902172799231133,
+    -0.2940947803519134,
+    -0.009712696308649335
+   ],
+   "max": [
+    0.4356477049890919,
+    0.42051683122415384,
+    1.8201415360097346
+   ]
+  },
+  {
+   "label": "umbraen male (alternate setup, invisible legs)",
+   "setupId": 33560943,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.3902172799231133,
+    -0.2940947803519134,
+    0
+   ],
+   "max": [
+    0.4356477049890919,
+    0.42051683122415384,
+    1.8178653460055574
+   ]
+  },
+  {
+   "label": "undead male skeleton (alternate setup)",
+   "setupId": 33561244,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.32802658020246134,
+    -0.2933859224096621,
+    -0.011725274252363083
+   ],
+   "max": [
+    0.35597317085589175,
+    0.42051683122415384,
+    1.8215473115189873
+   ]
+  },
+  {
+   "label": "skeleton warrior",
+   "setupId": 33554521,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994951,
+   "frames": true,
+   "min": [
+    -0.6304887673321005,
+    -0.6868291918354221,
+    -0.2956791445149411
+   ],
+   "max": [
+    0.4239357843679934,
+    0.4255146176607867,
+    1.417827707557184
+   ]
+  },
+  {
+   "label": "tusker",
+   "setupId": 33556836,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994946,
+   "frames": true,
+   "min": [
+    -0.7732125595985748,
+    -1.14685089830532,
+    0
+   ],
+   "max": [
+    0.8506340935528443,
+    0.736162385353134,
+    3.023830463247096
+   ]
+  },
+  {
+   "label": "setup 0x02000d7d",
+   "setupId": 33557885,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994971,
+   "frames": true,
+   "min": [
+    -0.7945521418661803,
+    -1.0792522003011162,
+    0
+   ],
+   "max": [
+    0.7546114750398663,
+    1.3354098507475156,
+    1.294518472742712
+   ]
+  },
+  {
+   "label": "setup 0x02000d7d scale 1.5",
+   "setupId": 33557885,
+   "objScale": 1.5,
+   "partChanges": [],
+   "motionTableId": 150994971,
+   "frames": true,
+   "min": [
+    -1.1918282127992705,
+    -1.6188783004516742,
+    0
+   ],
+   "max": [
+    1.1319172125597996,
+    2.0031147761212735,
+    1.9417777091140678
+   ]
+  },
+  {
+   "label": "setup 0x02000be5",
+   "setupId": 33557477,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.3902172799231133,
+    -0.2940947803519134,
+    -0.009712696308649335
+   ],
+   "max": [
+    0.4356477049890919,
+    0.42051683122415384,
+    1.8201415360097346
+   ]
+  },
+  {
+   "label": "setup 0x02000f2f",
+   "setupId": 33558319,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.37373651832367816,
+    -0.2940947803519134,
+    -0.008884145909568722
+   ],
+   "max": [
+    0.4181044509319506,
+    0.42051683122415384,
+    1.8201415360097346
+   ]
+  },
+  {
+   "label": "setup 0x020015b3",
+   "setupId": 33559987,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994971,
+   "frames": true,
+   "min": [
+    -0.7945521418661803,
+    -1.0792522003011162,
+    0
+   ],
+   "max": [
+    0.7546114750398663,
+    1.3354098507475156,
+    1.294518472742712
+   ]
+  },
+  {
+   "label": "setup 0x02000004",
+   "setupId": 33554436,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 150994972,
+   "frames": true,
+   "min": [
+    -0.6108620605271424,
+    -1.2004230209664015,
+    0
+   ],
+   "max": [
+    0.6418116900880326,
+    2.6160447946430083,
+    1.000576339110521
+   ]
+  },
+  {
+   "label": "skeleton warrior scale 1.1",
+   "setupId": 33554521,
+   "objScale": 1.1,
+   "partChanges": [],
+   "motionTableId": 150994951,
+   "frames": true,
+   "min": [
+    -0.6935376440653106,
+    -0.7555121110189644,
+    -0.32524705896643524
+   ],
+   "max": [
+    0.46632936280479276,
+    0.4680660794268654,
+    1.5596104783129023
+   ]
+  },
+  {
+   "label": "setup 0x02000be5 scale 0.7",
+   "setupId": 33557477,
+   "objScale": 0.7,
+   "partChanges": [],
+   "motionTableId": 150994945,
+   "frames": true,
+   "min": [
+    -0.2731520959461793,
+    -0.20586634624633937,
+    -0.0067988874160545346
+   ],
+   "max": [
+    0.3049533934923643,
+    0.2943617818569077,
+    1.2740990752068142
+   ]
+  },
+  {
+   "label": "no frames (motion table 0) human",
+   "setupId": 33554433,
+   "objScale": 1,
+   "partChanges": [],
+   "motionTableId": 0,
+   "frames": false,
+   "min": [
+    -0.4057900454853852,
+    -0.30233678701900996,
+    -0.001348462182366339
+   ],
+   "max": [
+    0.4282571115749256,
+    0.5411532419716958,
+    1.818837313007518
+   ]
+  }
+ ]
+}

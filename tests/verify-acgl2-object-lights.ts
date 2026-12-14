@@ -204,6 +204,8 @@ describe('the lights of a server object (collectLights)', () => {
     expect(collect().d.count).toBe(0);
   });
 
+  // Retail CPhysicsObj::set_hidden keeps an object's Setup lights; the feed's unfile/hide takes them out (above). Tracked in slice C1b-3f-4.
+  it.todo('hidden object keeps its lights (retail set_hidden)');
   it('hide takes the lights out until the next pose; remove takes them out for good; an unposed object has none', () => {
     const { so, collect } = lights();
     const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });

@@ -30,18 +30,16 @@ import { isOffscreenHidden } from '../dreamweave/perf/offscreenObjects.js';
  *    `add_static_to_global_lights` from the same table) — an object standing
  *    in a LAND cell never lights anything. The draw-pass flag
  *    `setCellLighting` already records the object's cell kind on its root
- *    (`userData.acInCell`), and DatLightBudget skips a light under a root
+ *    (`userData.acInCell`), and a pool skips a light under a root
  *    marked `false`.
  *
  * Ours: one THREE.PointLight per LightInfo, created DISABLED and handed to
- * the light sink (DatLightBudget.track), which enables the nearest
- * `max_dynamic_lights` / `max_static_lights` like every other DAT light. The
- * scene's point-light COUNT never changes (fixedLightCount): an enabled
- * object light takes the place of a zero-intensity filler, so no lit program
- * recompiles when a torch-bearer or a Flame Bolt appears.
+ * an optional light sink (none in production since C4-lt: acgl2 builds
+ * and pools its own lights from the cell and object records, so these three
+ * point lights are never enabled and nothing reads them).
  */
 
-/** The light pool that enables object lights (DatLightBudget). */
+/** A light pool that enables object lights (the retired DatLightBudget was the only one; tests wire their own). */
 export interface ObjectLightSink {
   track(light: THREE.Object3D): void;
   untrack(light: THREE.Object3D): void;
@@ -88,7 +86,7 @@ export function setObjectNoDraw(root: THREE.Object3D, noDraw: boolean): void {
  * `LIGHTLIST::set_frame` keeps them) and is visible while the owner is in
  * the scene and every node from the owner up is either visible or merely
  * not drawn ({@link NO_DRAW_KEY}). It mirrors the owner's cell-pass flag so
- * DatLightBudget's land-cell rule still applies.
+ * a pool's land-cell rule still applies.
  */
 export class ObjectLightCarrier extends THREE.Object3D {
   readonly isObjectLightCarrier = true;
@@ -139,7 +137,7 @@ export class ObjectLightCarrier extends THREE.Object3D {
 /**
  * Object root → the carrier its lights hang off (when the sink gives a light
  * parent). A symbol-keyed property, not userData (Object3D.clone JSON-copies
- * userData) and not a WeakMap: DatLightBudget's gather walks the scene for
+ * userData) and not a WeakMap: a pool's gather walks the scene for
  * owners whose carrier must be re-attached after the owner came back.
  */
 export const OBJECT_LIGHT_CARRIER: unique symbol = Symbol('objectLightCarrier');
@@ -152,7 +150,7 @@ export function objectLightCarrierOf(root: THREE.Object3D): ObjectLightCarrier |
 
 let defaultSink: ObjectLightSink | null = null;
 
-/** Wire the scene's light pool (main.ts: the DatLightBudget). null detaches. */
+/** Wire the scene's light pool (none in production since C4-lt; tests wire their own sink). null detaches. */
 export function setObjectLightSink(sink: ObjectLightSink | null): void {
   defaultSink = sink;
 }
@@ -286,11 +284,4 @@ export function releaseObjectLightsIn(root: THREE.Object3D, sink: ObjectLightSin
   const roots: THREE.Object3D[] = [];
   root.traverse((o) => { if (objectLights.has(o)) roots.push(o); });
   for (const r of roots) destroyObjectLights(r, sink);
-}
-
-/** Strip object lights from a CLONE (paperdoll / examine viewports render their own light rig). */
-export function stripClonedObjectLights(root: THREE.Object3D): void {
-  const drop: THREE.Object3D[] = [];
-  root.traverse((o) => { if (o.userData?.datLightTracked) drop.push(o); });
-  for (const o of drop) o.parent?.remove(o);
 }
