@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { MARKER_BLEND_ADDITIVE, MARKER_BLEND_NORMAL, MARKER_BLEND_OPAQUE, MARKER_QUAD, MARKER_SHADE_SPRITE } from '../packages/acgl2/src/world/Markers.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
-import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
+import { QuestMarkerOverlay, type QuestMatcapFactory } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { PinBeamOverlay } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
@@ -54,7 +54,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     r.fake.setQuiet(false);
   });
 
-  it('MarkerAdopter.frame over a quest marker pair, two pins, the Nav beam and the Patrol rings, steady: under the probe ceiling', () => {
+  it('MarkerAdopter.frame over two pins, the Nav beam and the Patrol rings, steady: under the probe ceiling', () => {
     const CELL = 0xa9b4001c;
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
     const viewer = { x: base.x, y: base.y + 1.7, z: base.z };
@@ -63,13 +63,9 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     camera.position.set(viewer.x, viewer.y, viewer.z);
     camera.updateMatrixWorld(true);
     const label = (text: string) => { const t = new THREE.Texture({ width: 10 + text.length * 6, height: 16 } as unknown as HTMLCanvasElement); t.needsUpdate = true; return { texture: t, width: 10 + text.length * 6, height: 16 }; };
-    const quest = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture({ width: 8, height: 8 } as unknown as HTMLCanvasElement); t.needsUpdate = true; return t; });
     const pins = new PinBeamOverlay(scene, label);
     const nav = new NavWaypointOverlay(scene, label);
     const patrol = new PatrolMarkerOverlay(scene);
-    quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.5, dist: 8 }], new Set([2]));
-    const places: Record<number, { x: number; y: number; z: number }> = { 1: { x: base.x - 1, y: base.y, z: base.z + 6 }, 2: { x: base.x + 2, y: base.y, z: base.z + 4 } };
-    quest.follow((g) => places[g] ?? null, camera);
     const pinEntry = (slot: number, dx: number, dz: number, text: string) => ({ slot, flags: 0, cellId: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realmId: 1, label: text, place: '' });
     pins.update([pinEntry(1, 0, 14, 'Home'), pinEntry(2, 6, 18, 'Away')], viewer, false, camera);
     const step: NavStep = { kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 60 + 1, y: 60 + 8, z: base.y, realm: 1, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' };
@@ -89,15 +85,15 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol });
+    const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav, patrol: () => patrol });
     // The adopter only pushes to its list. A real array reset with `length = 0` frees its backing store, so the next push allocates a new one: that is the host list's cost
     // (install.ts resets `hidden` the same way), not the adopter's, so the probe counts the pushes instead.
     const sink = { n: 0, push(_o: THREE.Object3D): number { return ++this.n; } };
     const list = sink as unknown as THREE.Object3D[];
     const stepList = (): void => { sink.n = adopter.frame(target); };
     for (let i = 0; i < 8; i++) stepList();
-    expect(adopter.adopted).toBeGreaterThanOrEqual(8); // 2 quest markers (4 items), 2 pins (beam + pool + label each) and the patrol rings are all in
-    expect(sink.n).toBeGreaterThanOrEqual(5); // quest roots, pin beams, pools and labels, the Nav beam and ring, the Patrol group
+    expect(adopter.adopted).toBeGreaterThanOrEqual(6); // 2 pins (beam + pool + label each) and the patrol rings are all in
+    expect(sink.n).toBeGreaterThanOrEqual(5); // pin beams, pools and labels, the Nav beam and ring, the Patrol group
     const got = allocPerFrame(stepList, { frames: 2000, warmup: 20000 });
     console.log(`MarkerAdopter.frame: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
@@ -105,8 +101,37 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     // the positive control: the probe is sighted here (a closure and a fresh array per frame read far above the limit)
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; quest.forEachMarker(() => visit()); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
+    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; [1].forEach(() => visit()); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
     expect(leaky.bytesPerFrame, describeAlloc(leaky)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+  it('Quest markers: QuestMarkerOverlay.follow + emit + the adopter copy loop over two glyphs, steady: under the probe ceiling', () => {
+    const rec = new MarkerRecord();
+    const quest = new QuestMarkerOverlay(rec, (() => ({ width: 8, height: 8 })) as QuestMatcapFactory);
+    quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.5, dist: 8 }], new Set([2]));
+    const places: Record<number, { x: number; y: number; z: number }> = { 1: { x: -1, y: 0, z: 6 }, 2: { x: 2, y: 0, z: 4 } };
+    const posOf = (g: number) => places[g] ?? null;
+    const items: MarkerItemShape[] = [];
+    let n = 0;
+    const target: MarkerTarget = {
+      active: false,
+      defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
+      begin: () => { n = 0; },
+      next: () => {
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        return items[n++];
+      },
+    };
+    const adopter = new MarkerAdopter({ pins: () => null, nav: () => null, patrol: () => null }, rec);
+    let queued = 0;
+    const step = (): void => { rec.begin(); quest.follow(posOf, 0, 0); quest.emit(); queued = adopter.frame(target); };
+    for (let i = 0; i < 8; i++) step();
+    expect(queued).toBe(4); // two markers, body + outline shell each
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`QuestMarkers follow + emit + copy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
   it('Nav Lines: NavLinesOverlay.emit + the adopter copy loop over a shown route, steady (the mesh already copied): under the probe ceiling', () => {
     const rec = new MarkerRecord();
@@ -124,7 +149,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ quest: () => null, pins: () => null, nav: () => null, patrol: () => null }, rec);
+    const adopter = new MarkerAdopter({ pins: () => null, nav: () => null, patrol: () => null }, rec);
     let queued = 0;
     const step = (): void => { rec.begin(); lines.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();

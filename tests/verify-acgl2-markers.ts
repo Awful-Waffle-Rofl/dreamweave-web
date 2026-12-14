@@ -12,7 +12,8 @@ import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packa
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { QUEST_MARKER_HINT_SCALE, QUEST_MARKER_SIZE } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
-import { GLYPH_HEIGHT } from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
+import { GLYPH_HEIGHT, askGeometry, mirrorX } from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { PIN_POOL_RADIUS, PIN_SLOT_COUNT, PLAYER_POOL_INTENSITY, PinBeamOverlay } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import { NAV_COLOR } from '../packages/renderer/src/dreamweave/nav/navWaypoint.js';
@@ -52,7 +53,6 @@ const labelTexture = (w: number, h: number): { texture: THREE.Texture; width: nu
   t.needsUpdate = true;
   return { texture: t, width: w, height: h };
 };
-const matcapTexture = (): THREE.Texture => { const t = new THREE.Texture({ width: 8, height: 8 } as unknown as HTMLCanvasElement); t.needsUpdate = true; return t; };
 
 const CELL = 0xa9b4001c;
 const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
@@ -65,13 +65,14 @@ function world() {
   const camera = new THREE.PerspectiveCamera(60, 1.5, 0.1, 6000);
   camera.position.set(viewer.x, viewer.y, viewer.z);
   camera.updateMatrixWorld(true);
-  const quest = new QuestMarkerOverlay(scene, () => matcapTexture());
+  const record = new MarkerRecord();
+  const quest = new QuestMarkerOverlay(record, () => ({ width: 8, height: 8 }));
   const pins = new PinBeamOverlay(scene, (text) => labelTexture(10 + text.length * 6, 16));
   const nav = new NavWaypointOverlay(scene, (text) => labelTexture(10 + text.length * 6, 16));
   const patrol = new PatrolMarkerOverlay(scene);
-  const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol });
+  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
   const target = new FakeTarget();
-  return { scene, camera, quest, pins, nav, patrol, adopter, target };
+  return { scene, camera, quest, pins, nav, patrol, adopter, target, record };
 }
 const linear = (css: string): { r: number; g: number; b: number } => { const c = new THREE.Color(css); return { r: c.r, g: c.g, b: c.b }; };
 
@@ -87,7 +88,8 @@ describe('acgl2 world markers: the host contract', () => {
     const w = world();
     w.quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.5, dist: 8 }], new Set([2]));
     const places: Record<number, { x: number; y: number; z: number }> = { 1: { x: base.x - 1, y: base.y, z: base.z + 6 }, 2: { x: base.x + 2, y: base.y, z: base.z + 4 } };
-    w.quest.follow((g) => places[g] ?? null, w.camera);
+    w.quest.follow((g) => places[g] ?? null, w.camera.position.x, w.camera.position.z);
+    w.quest.emit();
     expect(w.adopter.frame(w.target)).toBe(4);
     expect(w.target.active).toBe(true);
     const [body1, outline1, body2, outline2] = w.target.items;
@@ -112,21 +114,19 @@ describe('acgl2 world markers: the host contract', () => {
     expect(outline2.mesh).not.toBe(outline1.mesh); // the ask and the bang glyph have their own outline shells
     expect(body1.mesh).not.toBe(body2.mesh); // ask and bang are different glyphs
     // the mesh acgl2 holds is the glyph MIRRORED in x with the winding reversed
-    let src: THREE.BufferGeometry | null = null;
-    w.quest.forEachMarker((m) => { if (m.root === w.quest.markerOf(1)) src = m.bodyGeometry; });
-    const geo = src as unknown as THREE.BufferGeometry;
+    const src = askGeometry(0), want = mirrorX(src);
     const held = w.target.meshes.get(body1.mesh)!;
-    const px = geo.getAttribute('position').array;
-    expect(held.positions.slice(0, 9)).toEqual([-px[0], px[1], px[2], -px[3], px[4], px[5], -px[6], px[7], px[8]].map((v) => Math.fround(v)));
-    const idx = geo.index!.array;
-    expect(held.indices.slice(0, 3)).toEqual([idx[0], idx[2], idx[1]]);
-    expect(held.normals![0]).toBeCloseTo(-geo.getAttribute('normal').array[0], 6);
+    expect(held.positions).toEqual(Array.from(want.positions));
+    expect(held.indices).toEqual(Array.from(want.indices));
+    expect(held.normals).toEqual(Array.from(want.normals));
+    expect(held.positions[0]).toBe(-src.positions[0]);
   });
 
   it('a quest marker follow() hid this frame is not queued', () => {
     const w = world();
     w.quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1, dist: 5 }], undefined);
-    w.quest.follow(() => null, w.camera);
+    w.quest.follow(() => null, w.camera.position.x, w.camera.position.z);
+    w.quest.emit();
     expect(w.adopter.frame(w.target)).toBe(0);
     expect(w.target.active).toBe(false);
   });

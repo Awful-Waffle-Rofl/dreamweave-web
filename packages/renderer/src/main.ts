@@ -22669,7 +22669,7 @@ async function main() {
 
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
   // times a second like the nametags, then each frame only the chosen markers follow their objects.
-  const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
+  const questMarkers = new QuestMarkerOverlay(markerRecord);
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
@@ -22739,7 +22739,21 @@ async function main() {
   }
   let questMarkersAt = 0;
   let questMarkersOn = false;
+  /** Diagnostics only (`acDebug.markerProbe('quest')`): six quest glyphs (all three statuses, one hinted) in a ring round the player, so a live run can show them without quest data. */
+  let questProbe = false;
+  const questProbeChoices = Array.from({ length: 6 }, (_, i) => ({ guid: i + 1, status: (i % 3) + 1, lift: 1.4, dist: 3 }));
+  const questProbeHint = new Set([2]);
+  const questProbePos = (guid: number): { x: number; y: number; z: number } => {
+    const a = guid * (Math.PI / 3);
+    return { x: playerWorldX + 3 * Math.sin(a), y: playerFeetY, z: playerWorldZ + 3 * Math.cos(a) };
+  };
   function updateQuestMarkers(now: number): void {
+    if (DW_DIAG_BUILD && questProbe) {
+      if (now - questMarkersAt >= 250) { questMarkersAt = now; questMarkers.setMarkers(questProbeChoices, questProbeHint); }
+      questMarkers.follow(questProbePos, sceneManager.camera.position.x, sceneManager.camera.position.z);
+      questMarkers.emit();
+      return;
+    }
     if (now - questMarkersAt >= 250) {
       questMarkersAt = now;
       const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
@@ -22778,9 +22792,9 @@ async function main() {
         }
       }
       questMarkers.setMarkers(addHintMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()), hinted, me), npcHintGuids(hintWcid, hintable));
-      questMarkers.follow(nametagPos, sceneManager.camera);
+      questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z);
     }
-    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera);
+    if (questMarkersOn) { questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z); questMarkers.emit(); }
   }
 
   /**
@@ -24461,7 +24475,7 @@ async function main() {
         root: () => horizonShared.root,
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
+      markers: new MarkerAdopter({ pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
@@ -24532,6 +24546,8 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      /** `acDebug.markerProbe('quest')` draws six quest glyphs round the player (null clears them). */
+      dbg.markerProbe = (kind: string | null) => { const was = questProbe; questProbe = kind === 'quest'; if (was && !questProbe) { questMarkers.clear(); questMarkersAt = 0; } };
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
     }
   }
