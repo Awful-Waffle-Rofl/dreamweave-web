@@ -7110,7 +7110,7 @@ async function main() {
       localPlayerDefaults.reset();
       objectRecords.self.clearParts(); // no model: the self record holds no parts, so the feed and the own-body find see no player
     }
-    playerLookGate.cancel(); // a look still held for its files belongs to the session that ended
+    applyPlayerAppearance.reset(); // a look still held for its files belongs to the session that ended
     playerAnimated = null;
     animController = null;
     // Player-bound containers so a different character doesn't inherit the
@@ -21059,8 +21059,7 @@ async function main() {
                   // BUG.own-objdescevent-dropped — fresh model, fresh
                   // ObjectVisualDesc sequence baseline (ACE re-registers
                   // sequences per session).
-                  playerLastVisualDescSeq = -1;
-                  playerLookGate.cancel(); // a look held for the OLD model's sequence must not land over this fresh model, even when the Setup is the same
+                  applyPlayerAppearance.reset(); // sequence baseline -1, and a look held for the OLD model is dropped (even when the Setup is the same): PlayerLookGate.createOwnLookApplier
                   playerObjectDescFlags = obj.objectDescFlags ?? 0;
                   playerPeTableId = obj.peTableId ?? 0; // GAP.13 — own PScript table from the wire
                   // A fresh physics object starts at the ctor default: a
@@ -23885,7 +23884,9 @@ async function main() {
     get animController() { return animController; },
     /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
     get combatOverlay() { return combatOverlay; },
-    serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
+    /** A getter, not a captured value: the object census (tools/lib/acgl2-object-census-lib.ts) must walk the manager the host holds now, never the one that existed when this global was built. */
+    get serverObjectManager() { return serverObjectManager; },
+    selectionLighting, movementSync, layoutRenderer, skybox,
     /** C4-fg: the sky fog record (colour, range, on) the frame reads; live probes read the fog here. */
     skyFog,
     get playerModel() { return playerModel; },
