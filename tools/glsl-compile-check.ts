@@ -24,11 +24,10 @@ import {
   BROWSER_FLAGS, chooseBrowser, parseDumpedDom, RESULT_ELEMENT_ID, runCheck,
   type BrowserChoice, type GlslPageResult, type GlslProgramProvider,
 } from './lib/glsl-check.ts';
-import { OBJBATCH_PROVIDER } from './lib/glsl-check-objbatch.ts';
 import { ACGL2_PROVIDER } from './lib/glsl-check-acgl2.ts';
 
 /** Every program provider. A new Enhanced patch adds its own here. */
-export const PROVIDERS: readonly GlslProgramProvider[] = [OBJBATCH_PROVIDER, ACGL2_PROVIDER];
+export const PROVIDERS: readonly GlslProgramProvider[] = [ACGL2_PROVIDER];
 
 export function isWsl(): boolean {
   try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }

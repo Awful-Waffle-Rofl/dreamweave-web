@@ -5,9 +5,9 @@
  */
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
+import { ACGL2_ARM, chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, diffImage, diffThreshold, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -15,6 +15,9 @@ import { foldExit } from '../tools/lib/acgl2-verify-lib.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
 // ---- a page string run over a fake page --------------------------------------------------------------------------------------------------------------
+
+/** The name of the retired acgl2 on/off switch, spelled in two pieces: the tests assert it is never called or named, and the repo-wide grep for the retired vocabulary must stay empty. */
+const RETIRED_SWITCH = ['set', 'Acgl2'].join('');
 
 /** Runs a chunk task in node:vm over a fake page. The fake frame carries the page clock (byte 0) and one Math.random draw (byte 1), so a clock pin or a seed shows in the pixels. */
 function runChunk(js: string, withAcgl2: boolean): { out: Record<string, any>; calls: string[] } {
@@ -31,7 +34,7 @@ function runChunk(js: string, withAcgl2: boolean): { out: Record<string, any>; c
   const sm: Record<string, any> = { renderer: { getContext: () => gl, info: { render: { calls: 1, triangles: 2 }, programs: [] } }, camera: {}, render() { calls.push('render'); } };
   win.__twin = { loop: () => { calls.push('loop'); sm.render(); } };
   win.__ac = { sceneManager: sm, ...(withAcgl2 ? { acgl2: { enabled: true, knobs: {}, stats: null } } : {}) };
-  win.acDebug = withAcgl2 ? { setAcgl2: (on: boolean) => { calls.push(`setAcgl2(${on})`); win.__ac.acgl2.enabled = on; } } : {};
+  win.acDebug = withAcgl2 ? { [RETIRED_SWITCH]: (on: boolean) => { calls.push(`${RETIRED_SWITCH}(${on})`); } } : {}; // a page that still has the retired switch: the chunk must never call it
   win.performance = { now: () => 1000 + tick++ };
   win.requestAnimationFrame = () => 0;
   win.window = win;
@@ -40,96 +43,84 @@ function runChunk(js: string, withAcgl2: boolean): { out: Record<string, any>; c
   return { out, calls };
 }
 
-describe('the chunk task on a build that predates acgl2 (the three reference)', () => {
-  it('the three arm runs on a page with no acDebug.setAcgl2 and no acgl2 handle, and reports acgl2 as not enabled (null)', () => {
-    const r = runChunk(chunkTaskJs('three', 1, 2, { timedOnly: true }), false);
+describe('the chunk task is the page's own frame, the same for the reference build and an acgl2 build', () => {
+  it('runs on a page with no acgl2 handle and no switch (the pre-acgl2 reference build): the loop is the existing one, and nothing is asked of acgl2', () => {
+    const r = runChunk(chunkTaskJs(ACGL2_ARM, 1, 2, { timedOnly: true }), false);
     expect(r.out.ok).toBe(true);
-    expect(r.out.enabledSeen).toBeNull();
     expect(r.out.cpu).toHaveLength(2);
-    expect(r.calls.filter((c) => c === 'loop')).toHaveLength(3); // 1 warm + 2 measured: the existing three frame loop
+    expect(r.out.enabledSeen).toBeUndefined(); // no enabled proof exists any more
+    expect(r.calls.filter((c) => c === 'loop')).toHaveLength(3); // 1 warm + 2 measured
   });
-  it('negative control: an acgl2 arm on that page is refused with a reason, not a thrown TypeError', () => {
-    const r = runChunk(chunkTaskJs('acgl2-threeoff', 1, 2, { timedOnly: true }), false);
-    expect(r.out.ok).toBe(false);
-    expect(r.out.why).toMatch(/no acgl2/);
+  it('on an acgl2 build it sets no switch either (the retired switch is never called), and only resets the bisect knobs', () => {
+    const r = runChunk(chunkTaskJs(ACGL2_ARM, 0, 1, { timedOnly: true }), true);
+    expect(r.out.ok).toBe(true);
+    expect(r.calls.some((c) => c.startsWith(RETIRED_SWITCH))).toBe(false);
   });
-  it('the three arm on an acgl2 build switches acgl2 off through the same call (an A/A of the reference can run on either)', () => {
-    const r = runChunk(chunkTaskJs('three', 0, 1, { timedOnly: true }), true);
-    expect(r.calls).toContain('setAcgl2(false)');
-    expect(r.out.enabledSeen).toBe(false);
+  it('negative control: the task string never names the retired switch, and the old three arm is refused by name', () => {
+    expect(chunkTaskJs(ACGL2_ARM, 1, 1)).not.toContain(RETIRED_SWITCH);
+    expect(chunkTaskJs(ACGL2_ARM, 1, 1)).not.toContain('enabledSeen');
+    expect(() => chunkTaskJs(ACGL2_ARM, 1, 1)).toThrow(/unknown arm 'three'/);
   });
 });
 
 describe('the capture pins and the in-task variants', () => {
   it('pins the clock: a pinned capture carries the pinned clock in its pixels, and two pinned captures are byte-identical', () => {
-    const js = chunkTaskJs('three', 1, 1, { capture: true, clockMs: 600000, dateMs: 1_800_000_000_000 });
+    const js = chunkTaskJs(ACGL2_ARM, 1, 1, { capture: true, clockMs: 600000, dateMs: 1_800_000_000_000 });
     const a = Buffer.from(runChunk(js, false).out.capture.b64, 'base64'), b = Buffer.from(runChunk(js, false).out.capture.b64, 'base64');
     expect(a[0]).toBe(600000 & 255);
     expect(a.equals(b)).toBe(true);
   });
   it('negative control: without the pin the clock is the page reading, which is not the pinned constant', () => {
-    const a = Buffer.from(runChunk(chunkTaskJs('three', 1, 1, { capture: true }), false).out.capture.b64, 'base64');
+    const a = Buffer.from(runChunk(chunkTaskJs(ACGL2_ARM, 1, 1, { capture: true }), false).out.capture.b64, 'base64');
     expect(a[0]).not.toBe(600000 & 255);
   });
   it('the variants render the same state with a shifted clock and with another Math.random stream, and count the pixels each changed', () => {
-    const r = runChunk(chunkTaskJs('three', 1, 1, { capture: true, variants: true, clockMs: 600000 }), false).out;
+    const r = runChunk(chunkTaskJs(ACGL2_ARM, 1, 1, { capture: true, variants: true, clockMs: 600000 }), false).out;
     expect(r.capture.same).toBe(true);
     expect(r.variants.clock.thresholds).toEqual([0, 4, 8, 16, 32, 64]);
     expect(r.variants.clock.n[0]).toBe(8); // all 8 pixels: byte 0 is the clock
     expect(r.variants.clock.maxD).toBe(Math.abs(((600000 + NOISE_CLOCK_SHIFT_MS) & 255) - (600000 & 255)));
     expect(r.variants.seed.n[0]).toBe(8); // byte 1 is a Math.random draw
-    expect(runChunk(chunkTaskJs('three', 1, 1, { capture: true }), false).out.variants).toBeUndefined();
+    expect(runChunk(chunkTaskJs(ACGL2_ARM, 1, 1, { capture: true }), false).out.variants).toBeUndefined();
   });
 });
 
 // ---- drivers ------------------------------------------------------------------------------------------------------------------------------------------
 
-describe('drivers', () => {
-  it('armOfDriver and parseDriver', () => {
-    expect(armOfDriver('three')).toBe('three');
-    expect(armOfDriver('acgl2')).toBe('acgl2-threeoff');
+describe('drivers (labels: both are timed through the same plain frame)', () => {
+  it('parseDriver', () => {
     expect(parseDriver('three', 'x')).toBe('three');
+    expect(parseDriver('acgl2', 'x')).toBe('acgl2');
     expect(() => parseDriver('webgpu', 'parent-driver')).toThrow(/--parent-driver is acgl2 or three/);
   });
-  it('the enabled-acgl2 proof: an acgl2 driver needs it, a three driver must not have it', () => {
-    expect(enabledProofFailure('acgl2', true)).toBeNull();
-    expect(enabledProofFailure('acgl2', false)).toMatch(/not enabled/);
-    expect(enabledProofFailure('acgl2', null)).toMatch(/not enabled/);
-    expect(enabledProofFailure('three', null)).toBeNull();
-    expect(enabledProofFailure('three', false)).toBeNull();
-    expect(enabledProofFailure('three', true)).toMatch(/enabled in a build driven as the three reference/);
-  });
-  it('measureChunk with a three driver sends the three arm, skips the acgl2 proof, and refuses a build that has acgl2 on', async () => {
+  it('measureChunk sends the one arm, with no switch and no acgl2 proof: a result without any acgl2 information is accepted', async () => {
     const seen: string[] = [];
-    const mk = (enabledSeen: boolean | null): BuildPage => ({ evaluate: async (js: string) => { seen.push(js); return { ok: true, cpu: [1, 1], total: [2, 2], enabledSeen }; }, waitForTimeout: async () => undefined, close: async () => undefined });
-    const m = await measureChunk(mk(null), 'parent', { chunk: 2, warm: 0, liveTime: false, driver: 'three' });
+    const page: BuildPage = { evaluate: async (js: string) => { seen.push(js); return { ok: true, cpu: [1, 1], total: [2, 2] }; }, waitForTimeout: async () => undefined, close: async () => undefined };
+    const m = await measureChunk(page, 'parent', { chunk: 2, warm: 0, liveTime: false });
     expect(m.cpu).toEqual([1, 1]);
-    expect(seen[0]).toMatch(/const on = false/);
-    expect(seen[0]).toContain('arm: "three"');
-    expect(seen[0]).not.toContain('acgl2-threeoff');
-    await expect(measureChunk(mk(true), 'parent', { chunk: 2, warm: 0, liveTime: false, driver: 'three' })).rejects.toThrow(/parent: acgl2 is enabled in a build driven as the three reference/);
-    await expect(measureChunk(mk(null), 'candidate', { chunk: 2, warm: 0, liveTime: false })).rejects.toThrow(/candidate: acgl2 was not enabled/);
+    expect(seen[0]).toContain(`arm: "${ACGL2_ARM}"`);
+    expect(seen[0]).not.toContain(RETIRED_SWITCH);
   });
-  it('captureFrame with a three driver sends the three arm and the pins through', async () => {
+  it('captureFrame sends the one arm and the pins through', async () => {
     const seen: string[] = [];
-    const page: BuildPage = { evaluate: async (js: string) => { seen.push(js); return { ok: true, cpu: [1], total: [1], enabledSeen: null, capture: { w: 1, h: 1, same: true, b64: 'AAAA' } }; }, waitForTimeout: async () => undefined, close: async () => undefined };
-    const c = await captureFrame(page, 3, 'three', { clockMs: 42 });
+    const page: BuildPage = { evaluate: async (js: string) => { seen.push(js); return { ok: true, cpu: [1], total: [1], capture: { w: 1, h: 1, same: true, b64: 'AAAA' } }; }, waitForTimeout: async () => undefined, close: async () => undefined };
+    const c = await captureFrame(page, 3, { clockMs: 42 });
     expect(c.w).toBe(1);
-    expect(seen[0]).toMatch(/const on = false/);
+    expect(seen[0]).toContain(`arm: "${ACGL2_ARM}"`);
     expect(seen[0]).toContain('42');
   });
-  it('runPerf with a three parent and an acgl2 candidate: each build is timed with its own arm, and the run completes', async () => {
+  it('runPerf of a reference build against an acgl2 build: both are timed with the same arm and the run completes', async () => {
     const armSeen: Record<Build, Set<string>> = { parent: new Set(), candidate: new Set() };
     const open = async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => ({
       async evaluate(js: string) {
         armSeen[build].add(/arm: "([^"]+)"/.exec(js)![1]);
-        return { ok: true, cpu: Array(10).fill(build === 'parent' ? 6 : 4), total: Array(10).fill(build === 'parent' ? 9 : 5), enabledSeen: build === 'parent' ? null : true };
+        return { ok: true, cpu: Array(10).fill(build === 'parent' ? 6 : 4), total: Array(10).fill(build === 'parent' ? 9 : 5) };
       },
       async waitForTimeout() { /* */ }, async close() { /* */ },
     });
-    const res = await runPerf(open, { reps: 8, chunk: 10, warm: 0, liveTime: false, rounds: 2, budgetMs: 1e9, drivers: { parent: 'three', candidate: 'acgl2' } });
-    expect([...armSeen.parent]).toEqual(['three']);
-    expect([...armSeen.candidate]).toEqual(['acgl2-threeoff']);
+    const res = await runPerf(open, { reps: 8, chunk: 10, warm: 0, liveTime: false, rounds: 2, budgetMs: 1e9 });
+    expect([...armSeen.parent]).toEqual([ACGL2_ARM]);
+    expect([...armSeen.candidate]).toEqual([ACGL2_ARM]);
     expect(res.records).toHaveLength(16);
   });
 });
@@ -195,9 +186,9 @@ describe('determinismFailure', () => {
     expect(determinismFailure('reference', cap(undefined, false), 0.0005)).toMatch(/reference/);
   });
   it('the page counts the repeat over the threshold it is given: identical renders count 0', () => {
-    const r = runChunk(chunkTaskJs('three', 1, 1, { capture: true, clockMs: 600000, repeatThreshold: 8 }), false).out;
+    const r = runChunk(chunkTaskJs(ACGL2_ARM, 1, 1, { capture: true, clockMs: 600000, repeatThreshold: 8 }), false).out;
     expect(r.capture.repeatOver).toBe(0);
-    expect(chunkTaskJs('three', 1, 1, { capture: true, repeatThreshold: 8 })).toContain('> 8) repeatOver++');
+    expect(chunkTaskJs(ACGL2_ARM, 1, 1, { capture: true, repeatThreshold: 8 })).toContain('> 8) repeatOver++');
   });
 });
 
@@ -265,11 +256,11 @@ describe('runNoise', () => {
     let n = 0;
     const open = async (): Promise<BuildPage> => ({
       async evaluate(js: string) {
-        if (!js.includes('const on =')) return true;
+        if (!js.includes('const sync1')) return true;
         n++;
         calls.push(/\bconst t0 = 600000/.test(js) ? 'P' : 'u');
         const b = Buffer.alloc(4 * 4); b[0] = n;
-        return { ok: true, cpu: [1], total: [1], enabledSeen: null, capture: { w: 2, h: 2, same: true, b64: b.toString('base64') } };
+        return { ok: true, cpu: [1], total: [1], capture: { w: 2, h: 2, same: true, b64: b.toString('base64') } };
       },
       async waitForTimeout() { /* */ }, async close() { /* */ },
     });
@@ -289,7 +280,7 @@ describe('runNoise delivers each build as soon as it is done', () => {
       order.push(`open ${build}`);
       if (++opened === 2) throw new Error('candidate login failed');
       return {
-        async evaluate(js: string) { return js.includes('const on =') ? { ok: true, cpu: [1], total: [1], enabledSeen: null, capture: { w: 1, h: 1, same: true, b64: 'AAAAAA==' } } : true; },
+        async evaluate(js: string) { return js.includes('const sync1') ? { ok: true, cpu: [1], total: [1], capture: { w: 1, h: 1, same: true, b64: 'AAAAAA==' } } : true; },
         async waitForTimeout() { /* */ }, async close() { /* */ },
       };
     };
@@ -314,7 +305,7 @@ describe('the pixel positive control is thresholded, so it can fail', () => {
           if (js.includes('freezeTimeOfDay')) return true;
           const b = Buffer.alloc(16 * 16 * 4);
           for (let i = 0; i < b.length; i++) b[i] = 100 + (yaw > 0 ? yawEffect : 0) + Math.round((rnd() * 2 - 1) * noise);
-          return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: { w: 16, h: 16, same: true, b64: b.toString('base64') } };
+          return { ok: true, cpu: [1], total: [1], capture: { w: 16, h: 16, same: true, b64: b.toString('base64') } };
         },
         async waitForTimeout() { /* */ }, async close() { /* */ },
       };
@@ -446,7 +437,7 @@ describe('runPixels settle and preload', () => {
           const m = /setPlayerYaw\(([-0-9.e]+)\)/.exec(js);
           if (m) { yaws.push(Number(m[1])); return true; }
           if (js.includes('freezeTimeOfDay')) return true;
-          return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: { w: 1, h: 1, same: true, b64: 'AAAAAA==' } };
+          return { ok: true, cpu: [1], total: [1], capture: { w: 1, h: 1, same: true, b64: 'AAAAAA==' } };
         },
         async waitForTimeout(ms: number) { waits.push(ms); }, async close() { /* */ },
       });

@@ -25,7 +25,6 @@ import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleS
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
 import { threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
-import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
 import { drawAcgl2FrameThreeOff } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
 
 afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
@@ -495,25 +494,6 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
   });
 
-  it('the object batch hook: under the gate the first frame releases every part once and the walk stops; off again it walks from scratch, and each toggle releases once', () => {
-    const w = { scene: new THREE.Scene(), indoorView: null, preDrawHook: null as (() => void) | null };
-    const registry = installObjectBatch(w, () => []);
-    const begin = vi.spyOn(registry, 'beginFrame');
-    const release = vi.spyOn(registry, 'releaseAll');
-    w.preDrawHook!();
-    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([1, 0]);
-    threeOffGate.active = () => true;
-    w.preDrawHook!(); w.preDrawHook!();
-    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([1, 1]);
-    threeOffGate.active = () => false;
-    w.preDrawHook!();
-    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([2, 1]);
-    threeOffGate.active = () => true;
-    w.preDrawHook!();
-    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([2, 2]);
-    registry.dispose();
-  });
-
   it('F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included; the Veil build it starts goes straight to ready without compileAsync', async () => {
     const h = host();
     const ctrl = fakeController('classic', presetEffects('high')); // the effects High carries (the fake controller does not derive them from the preset), so every feature's hooks are live
@@ -561,16 +541,4 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze']));
   });
 
-  it('SceneManager.render calls the pre-draw hook with the gate on or off (the object batch stands itself down)', () => {
-    const sm = new SceneManager();
-    const calls: string[] = [];
-    sm.renderer = { domElement: { style: {} }, render: () => calls.push('render'), info: {} } as never;
-    sm.preDrawHook = () => { calls.push('batch'); };
-    sm.render();
-    expect(calls).toEqual(['batch', 'render']);
-    calls.length = 0;
-    threeOffGate.active = () => true;
-    sm.render();
-    expect(calls).toEqual(['batch', 'render']); // the hook still runs: the object batch owns the decision (perf/objectBatch/index.ts)
-  });
 });

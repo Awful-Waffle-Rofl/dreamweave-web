@@ -152,7 +152,7 @@ import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
-import { pageRenderer } from './dreamweave/acgl2/switch.js';
+import { acgl2SearchFor } from './dreamweave/acgl2/switch.js';
 import type { BootNoticeHandle } from './boot/BootNotice.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -195,7 +195,6 @@ import { setOverlayArrayMaxLayers } from './terrain/OverlayArrayMerge.js';
 import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
-import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
@@ -206,8 +205,7 @@ import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
 import { acgl2FindUnderRay } from './dreamweave/acgl2/pick.js';
-import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables } from './dreamweave/acgl2/roots.js';
-import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
+import { skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
 import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
@@ -222,7 +220,6 @@ import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './
 import {
   BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
 } from './dreamweave/perf/particleCull.js';
-import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
@@ -1903,17 +1900,16 @@ async function main() {
   }
   // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
-  // The renderer choice (dreamweave/acgl2/switch.ts `pageRenderer` / `rendererChoice`) is the ONE answer to "who draws the world frame": acgl2, with three off. The streaming check,
-  // the page setup and the install below all read it.
+  // acgl2 draws the world frame on every boot (three off): the streaming check, the page setup and the install below all assume it. Its `?acgl2*` knobs come from the release-filtered search.
   const acgl2DiagTools = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
-  const acgl2Renderer = pageRenderer(window.location.search, acgl2DiagTools);
+  const acgl2Search = acgl2SearchFor(window.location.search, acgl2DiagTools);
   const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
   // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
   const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);
   if (!streamed && localStreamApplies({
     search: window.location.search, flags: localStreamFlags,
     hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
-    acgl2Enabled: acgl2Renderer.drawsWorld,
+    acgl2Enabled: true,
   }, localStreamPhase)) {
     streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
       phase: localStreamPhase,
@@ -2757,23 +2753,21 @@ async function main() {
   // is placed after the mesh exists).
   // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
-  // The renderer is acgl2 with three off in every build (`acgl2Renderer`); every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
+  // The renderer is acgl2 with three off in every build; every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
-  const { search: acgl2Search, choice: acgl2Choice, page: acgl2Page } = acgl2Renderer;
-  const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
+  const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err));
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
-  // M6: three draws nothing (`knobs.threeOff` while acgl2 is on), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
+  // M6: three draws nothing (always: the hook stays installed), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
   let acgl2ThreeOff: () => boolean = () => false;
   let acgl2DrewFrame: () => boolean = () => true;
-  const acgl2CellHub = acgl2Page ? new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err)) : null;
+  const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
-  const acgl2PortedMeshes = new Set<THREE.Object3D>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
-  if (acgl2Hub) terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
-  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); if (acgl2Page) acgl2PortedMeshes.add(m); };
-  const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); if (acgl2Page) acgl2PortedMeshes.delete(m); };
+  terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
+  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
+  const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); };
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
   const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
   // PERF.1 (part-bucket slice) — building exteriors pool. Separate from
@@ -2912,15 +2906,15 @@ async function main() {
   };
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: o => { sceneManager.add(o); if (acgl2Page && o.name === 'portal_punch') acgl2PortedMeshes.add(o); },
-    removeFromScene: o => { sceneManager.scene.remove(o); if (acgl2Page) acgl2PortedMeshes.delete(o); },
+    addToScene: o => { sceneManager.add(o); },
+    removeFromScene: o => { sceneManager.scene.remove(o); },
     setTerrainVisible: v => terrainRenderer.setLandscapeVisible(v),
     instancer: sceneryInstancer,
     buildingInstancer,
     // Debug builds: a block's objects being shown / hidden is also told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the
     // objects from the dats itself). The three pools of a block are added and removed together, so the statics pool stands for all.
     sceneryPool,
-    staticsPool: acgl2Hub ? teeObjectsSignal(staticsPool, acgl2Hub) : staticsPool,
+    staticsPool: teeObjectsSignal(staticsPool, acgl2Hub),
     buildingsPool,
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
@@ -3572,14 +3566,9 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
-  let objectBatchRegistry: ObjectBatchRegistry | null = null;
-  /** `?acgl2detach=1`: whether acgl2 draws a root so the object batch leaves it out (set once acgl2 is installed; null until then). */
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
-  let acgl2DetachGate: ((root: THREE.Object3D) => boolean) | null = null;
-  let acgl2DetachOpen: (() => boolean) | null = null;
-  let acgl2HideEmptyBatches: (() => boolean) | null = null;
   // CORE.17.k.b.b.a.g.b — retail's 3D-view selection feedback is the object's
   // own lighting (UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound
   // @ 004e5ad0 → CPhysicsObj::SetLighting(LIGHT_HIGH), Global_Loop @ 004e5620's
@@ -10689,19 +10678,6 @@ async function main() {
     installActivityGate(serverObjectManager);
     // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
     installAnimLodExempt(serverObjectManager, () => selectedObjectId(), () => currentTargetGuid);
-    // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
-    if (objectBatchOn()) {
-      const som = serverObjectManager;
-      const localCharacterRoots: THREE.Object3D[] = []; // one array reused every frame
-      (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();
-      // A character's order-dependent clip-band parts (a translucent cloak, a fade) draw after the clip batch instead of suspending it:
-      // remote players (server objects with the Player bit) and our own model, which is not a server object.
-      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values(), {
-        isCharacterRoot: (r) => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0,
-        localRoots: () => { localCharacterRoots.length = 0; if (playerModel) localCharacterRoots.push(playerModel); return localCharacterRoots; },
-      }, (root) => acgl2DetachGate !== null && acgl2DetachGate(root), () => acgl2DetachOpen !== null && acgl2DetachOpen(), () => acgl2HideEmptyBatches !== null && acgl2HideEmptyBatches());
-      (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
-    }
     {
       const som = serverObjectManager;
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
@@ -18745,35 +18721,6 @@ async function main() {
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
       },
-      /**
-       * DreamWeave perf - A/B: the cut-out batch (dreamweave/perf/cutoutBatch.ts; `?cutoutbatch=0` is the page switch, and with it off at
-       * install nothing is wired, `wired: false`). true / false force it, null hands it back to the page switch, no argument reports only;
-       * the flip takes effect on the next drawn frame. `instances` (clip + plain), `clipInstances`, `plainInstances`, `clipDrawingFrames`
-       * and `frames` count since the last report (the perf-lab `cutout.batch.off` control reads instances per frame; the pixel twin
-       * reads clip and plain apart).
-       */
-      setCutoutBatch: (on?: boolean | null) => {
-        if (on !== undefined) setCutoutBatchOverride(on === null ? null : !!on);
-        // Counters since the last call: instances = clip + plain parts shown in a drawing batch, summed over frames (the ablation
-        // control reads instances / frames); clipDrawingFraction = the share of frames the clip classes drew (guards and gate).
-        const { clipInstances, plainInstances, clipDrawingFrames, frames } = takeCutoutBatchStats();
-        const reg = objectBatchRegistry as ObjectBatchRegistry | null;
-        const st = reg ? reg.stats() : null;
-        return {
-          on: cutoutBatchOn(), override: cutoutBatchOverride(), wired: reg?.materialBatchWired === true, exact: cutoutBatchExact(undefined, sceneManager.renderer),
-          instances: clipInstances + plainInstances, clipInstances, plainInstances, clipDrawingFrames, frames,
-          clipDrawingFraction: frames > 0 ? clipDrawingFrames / frames : null,
-          stats: st ? {
-            clipDrawing: st.clipDrawing, clipClasses: st.clipClasses, clipBatched: st.clipBatched, clipBatchedVisible: st.clipBatchedVisible,
-            plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible, clipConflictFrames: st.clipConflictFrames,
-            clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched,
-            tracked: st.clipForeignTracked,
-            // The foreign guard's last frame and totals: foreign meshes in the frustum, how many could share a pixel with a shown clip
-            // member, the cost (workMs, instanceTests), and the culprit that last suspended the clip batch (named, with the reason).
-            foreign: st.clipForeign, characterParts: st.clipCharacterParts, characterAfter: st.clipCharacterAfter,
-          } : null,
-        };
-      },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -24466,9 +24413,8 @@ async function main() {
     });
   }
 
-  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame with the three-free @ac/acgl2 core sharing this renderer's GL context
-  // (three draws nothing in it; a failure is a blank world and a notice). `acDebug.setAcgl2(bool)` stays a diagnostics-build console hook. After __ac exists (it is replaced above), like __ac.gfx.
-  if (acgl2Hub && acgl2CellHub) {
+  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame (acgl2 alone, three renders nothing; a failure is a blank world and a notice) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
+  {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
     const selfSource = new SelfFeedSource(createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,
@@ -24486,7 +24432,7 @@ async function main() {
     acgl2Self = selfSource;
     let acgl2FailurePlate: BootNoticeHandle | null = null;
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: acgl2Search, choice: acgl2Choice,
+      host: sceneManager, search: acgl2Search,
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
@@ -24503,19 +24449,8 @@ async function main() {
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
       skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
-      setVisible: setVisibleQuiet,
-      // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
-      // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).
-      roots: createAcgl2Roots({
-        skyObject: () => skybox.skyObject,
-        skyObjectsGroup: () => skybox.skyObjectsGroup ?? null,
-        veil: () => veilRootIn(sceneManager.scene),
-        // A4.5: acgl2 draws the retail sky objects while no Enhanced sky layer is on (those work in place on three's sky meshes, so they keep three's draw).
-        skyPivots: (ported) => (skyDrawnByAcgl2(gfxForBlackFrame?.get().effects, ported) ? skybox.skyPivots : null),
-        appendTerrainMeshes: (out) => terrainRenderer.appendPoolMeshes(out),
-        buildingMeshes: () => pooledBuildingMeshes,
-        portedMeshes: () => acgl2PortedMeshes,
-      }),
+      // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
+      roots: { skyPivots: () => skybox.skyPivots },
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
       sources: {
         ...acgl2FrameSources({
@@ -24547,11 +24482,6 @@ async function main() {
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
           landscape: (cam) => (sceneManager.indoorView ? backdropVisible(cam, sceneManager.indoorView) : landblockObjects.landscapeVisible),
         },
-        drawables: createAcgl2CellDrawables({
-          surface: (blockKey, index) => landblockObjects.surfaceCellRegistry.get(blockKey)?.meshes.get(index),
-          dungeon: (id) => dungeonRenderer.cellGroups.get(id),
-          holds: (id) => acgl2CellHub.holds(id),
-        }),
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
       },
@@ -24567,11 +24497,9 @@ async function main() {
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
           player: selfSource.read,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
-        holdsLight: offscreenHoldsLight,
-        batchReveal: (keep) => (objectBatchRegistry as ObjectBatchRegistry | null)?.revealSkipped(keep),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.
-      statics: { drawables: createAcgl2StaticDrawables(staticAnimations) },
+      statics: true,
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
       // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.
       outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible,
@@ -24581,13 +24509,8 @@ async function main() {
     acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
-    acgl2DetachGate = (root) => acgl2Install.skipsBatchRoot(root);
-    acgl2DetachOpen = () => acgl2Install.skipsBatchOpen();
-    acgl2HideEmptyBatches = () => acgl2Install.hidesEmptyBatches();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg && acgl2DiagTools) {
-      /** DreamWeave acgl2: `acDebug.setAcgl2(true|false)` switches the acgl2 world draw live (false = three.js exactly); returns whether it is on. */
-      dbg.setAcgl2 = (on: boolean) => acgl2Install.setEnabled(on === true);
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
     }

@@ -91,14 +91,14 @@ export interface GfxFrameContext {
   readonly env: GfxWorldEnv;
   /** Counts Enhanced frames from 1 (this pipeline's own counter). */
   readonly frame: number;
-  /** acgl2 `knobs.threeOff`: this frame renders nothing with three.js (no scene target, passes or composite). A hook that would still ask three to render checks it. */
+  /** the acgl2 three-off frame: this frame renders nothing with three.js (no scene target, passes or composite). A hook that would still ask three to render checks it. */
   readonly threeOff?: boolean;
 }
 
 /** Per-frame work around the world draw. Hooks run in registration order; `after` in reverse. */
 export interface GfxFrameHook {
   readonly id: string;
-  /** The hook's work IS three.js rendering (the water mirror and sky capture): it does not run, `before` or `after`, in a frame acgl2 draws alone (`knobs.threeOff`). A hook that is only partly three rendering (the shadows hook: its cascade fit is data acgl2 reads) is not flagged and checks `ctx.threeOff` itself. */
+  /** The hook's work IS three.js rendering (the water mirror and sky capture): it does not run, `before` or `after`, in a frame acgl2 draws alone (the three-off frame). A hook that is only partly three rendering (the shadows hook: its cascade fit is data acgl2 reads) is not flagged and checks `ctx.threeOff` itself. */
   readonly rendersWithThree?: boolean;
   /** Before the scene target is chosen and the world is drawn (inside the frame's try). */
   before?(ctx: GfxFrameContext): void;
@@ -453,7 +453,7 @@ export class GfxPipeline {
   }
 
   /**
-   * `knobs.threeOff` (dreamweave/acgl2/install.ts): acgl2 draws the world straight to the canvas, so there is no scene target, no pass and no composite (the post effects have nothing to read),
+   * the three-off frame (dreamweave/acgl2/install.ts): acgl2 draws the world straight to the canvas, so there is no scene target, no pass and no composite (the post effects have nothing to read),
    * and nothing here may call `renderer.render`. What stays is every hook that feeds data acgl2 reads from the scene (the sky layers' uniforms, the horizon ring's build, the haze fog reach,
    * the sun aim) and the world draw itself, which is acgl2's hook. A hook flagged `rendersWithThree` is skipped whole, so its `after` never undoes what its `before` never did. The pipeline's
    * GPU targets are not touched (a frame that returns to three allocates them as before).

@@ -138,9 +138,8 @@ async function main(): Promise<number> {
       const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
       if (!fin.found) throw new Error(`${build}: game loop not found`);
       const built = await prebuildAcgl2(pp, log);
-      // An acgl2 build must have built acgl2; the pre-acgl2 reference (a three driver) has none to build, and 'skipped' is the proof it is the three client.
+      // An acgl2 build must have built acgl2 (readiness, not a proof of the frame); the pre-acgl2 reference has none to build.
       if (drivers[build] === 'acgl2' && built !== 'built') throw new Error(`${build}: acgl2 not built (the build predates acgl2, or it did not finish)`);
-      if (drivers[build] === 'three' && built !== 'skipped') throw new Error(`${build}: driven as the three reference but it has acgl2 (build result '${built}')`);
     } catch (e) { await bp.close(); throw e; }
     log(`[verify] ${build} ready on page ${host} (${build === 'parent' ? parentSha : candidateSha})`);
     return bp;
@@ -154,7 +153,7 @@ async function main(): Promise<number> {
       const cross = drivers.parent !== drivers.candidate;
       const refName = drivers.parent === 'three' ? 'three.js reference' : 'parent';
       if (args.mode === 'perf' || args.mode === 'both') {
-        const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs, drivers }, log);
+        const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs }, log);
         const report = referenceReport(res.records, undefined, args.rounds >= 2 ? res.rounds[0].reps : undefined);
         const code = cross ? (report.judged && !res.stopped ? 0 : 3) : perfExitCode(res.verdict);
         writeFileSync(join(dir, 'verify-perf.json'), JSON.stringify({ scenario: args.scenario, parent: parentSha, candidate: candidateSha, drivers, time: args.time, chunk: args.chunk, warm: args.warm, rounds: res.rounds, at: new Date().toISOString(), verdict: cross ? undefined : res.verdict, reference: cross ? report : undefined, stopped: res.stopped, chunks: res.records }) + '\n');
@@ -166,7 +165,7 @@ async function main(): Promise<number> {
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
-        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { drivers, settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
+        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
         // The per-pixel channel-delta threshold replaces byte equality: share of pixels over it, their box, a gallery of every view.
         const thr = args.pixelThreshold;
         const views: GalleryView[] = [], images = new Map<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>();

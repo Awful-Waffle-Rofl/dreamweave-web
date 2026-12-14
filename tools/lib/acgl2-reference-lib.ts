@@ -11,23 +11,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { mean, type ChunkRecord } from './acgl2-ab-lib.ts';
-import { COLUMNS, MEASURE_ARM, MIN_REPS, crossoverEstimate, deltasByRep, gpuRecords, type Column } from './acgl2-verify-lib.ts';
+import { COLUMNS, MIN_REPS, crossoverEstimate, deltasByRep, gpuRecords, type Column } from './acgl2-verify-lib.ts';
 
-/** Which frame loop a build is driven with: `three` times the existing three frame (no acgl2 handle exists), `acgl2` the acgl2-threeoff frame (and proves acgl2 was enabled). */
+/** Which renderer family a build is: `three` the pinned pre-acgl2 reference client, `acgl2` an acgl2 build. A LABEL only: every build is timed and captured through the same plain page frame (no switch is set, no acgl2 handle is asked for); drivers that differ make the perf output a milestone reference and the pixels a gallery. */
 export type Driver = 'acgl2' | 'three';
-
-/** The chunk-task arm of a driver (acgl2-ab-lib's ARM_SPECS names). */
-export function armOfDriver(d: Driver): string { return d === 'three' ? 'three' : MEASURE_ARM; }
 
 export function parseDriver(raw: string, flag: string): Driver {
   if (raw !== 'acgl2' && raw !== 'three') throw new Error(`--${flag} is acgl2 or three`);
   return raw;
-}
-
-/** The enabled-acgl2 proof of one chunk: an acgl2 driver needs acgl2 on after the chunk; a three driver needs it NOT on (a three reference that had acgl2 running would measure the wrong thing). Returns the refusal text or null. */
-export function enabledProofFailure(driver: Driver, enabledSeen: boolean | null): string | null {
-  if (driver === 'acgl2') return enabledSeen === true ? null : 'acgl2 was not enabled after the chunk (it switched itself off)';
-  return enabledSeen === true ? 'acgl2 is enabled in a build driven as the three reference' : null;
 }
 
 // ---- perf: reference table ------------------------------------------------------------------------------------------------------------------------------

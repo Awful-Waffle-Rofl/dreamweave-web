@@ -322,11 +322,12 @@ function perfRig(o: FakeOpts): { open: (host: 'A' | 'B', build: Build) => Promis
       opened.push(`${build}@${host}`);
       return {
         async evaluate(js: string) {
-          expect(js).toContain('threeOff = true');
+          expect(js).toContain("kn.stopAfter = 'none'");
+          expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
           log.push(`${build}@${host}`);
           const base = 5 + o.bias[host] + (o.slow[build] ?? 0);
           const n = 20;
-          return { ok: true, cpu: Array.from({ length: n }, () => base + noise(r, 0.03)), total: Array.from({ length: n }, () => base + 3 + noise(r, 0.03)), enabledSeen: true };
+          return { ok: true, cpu: Array.from({ length: n }, () => base + noise(r, 0.03)), total: Array.from({ length: n }, () => base + 3 + noise(r, 0.03)) };
         },
         async waitForTimeout() { /* no time passes */ },
         async close() { closed.push(`${build}@${host}`); },
@@ -372,19 +373,19 @@ describe('runPerf: two pages, interleaved, builds swapped between pages', () => 
     expect(perfExitCode(res.verdict)).toBe(EXIT_UNTRUSTED);
     expect(rig.closed.length).toBeGreaterThanOrEqual(2);
   });
-  it('a chunk where acgl2 switched itself off is refused, and a page that throws still closes', async () => {
+  it('a page whose chunk fails is reported by build, and both pages still close', async () => {
     const closed: string[] = [];
     const open = async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => ({
-      async evaluate() { return { ok: true, cpu: Array(20).fill(5), total: Array(20).fill(8), enabledSeen: build === 'parent' }; },
+      async evaluate() { return build === 'parent' ? { ok: true, cpu: Array(20).fill(5), total: Array(20).fill(8) } : { ok: false, why: 'no game loop hook' }; },
       async waitForTimeout() { /* */ }, async close() { closed.push(build); },
     });
-    await expect(runPerf(open, { ...PERF, rounds: 1 })).rejects.toThrow(/candidate: acgl2 was not enabled/);
+    await expect(runPerf(open, { ...PERF, rounds: 1 })).rejects.toThrow(/candidate: no game loop hook/);
     expect(closed.sort()).toEqual(['candidate', 'parent']);
   });
   it('measureChunk refuses a short chunk and a failed one', async () => {
     const mk = (r: unknown): BuildPage => ({ evaluate: async () => r, waitForTimeout: async () => undefined, close: async () => undefined });
     await expect(measureChunk(mk({ ok: false, why: 'no game loop hook' }), 'parent', { chunk: 3, warm: 0, liveTime: false })).rejects.toThrow('no game loop hook');
-    await expect(measureChunk(mk({ ok: true, cpu: [1], total: [1], enabledSeen: true }), 'parent', { chunk: 3, warm: 0, liveTime: false })).rejects.toThrow('expected 3');
+    await expect(measureChunk(mk({ ok: true, cpu: [1], total: [1] }), 'parent', { chunk: 3, warm: 0, liveTime: false })).rejects.toThrow('expected 3');
   });
 });
 
@@ -453,9 +454,10 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean) {
         if (m) { yaw = Number(m[1]); (yaws[`${build}:${scene}`] ??= []).push(yaw); return true; }
         if (js.includes('freezeTimeOfDay')) { log.push(`${build}:pin`); return true; }
         log.push(`${build}:capture`);
-        expect(js).toContain('threeOff = true');
+        expect(js).toContain("kn.stopAfter = 'none'");
+        expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
         const c = frame(Math.round((yaw + 1) * 1000) + scene.length, (b) => { if (changed(build, yaw)) b[7] ^= 0x10; });
-        return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: c };
+        return { ok: true, cpu: [1], total: [1], capture: c };
       },
       async waitForTimeout() { /* */ }, async close() { /* */ },
     };
