@@ -43,6 +43,8 @@ export interface PreviewEffects {
    * disposes their sprite textures under them.
    */
   liveRoots(): THREE.Object3D[];
+  /** How many emitters are live now (C5c: an emitter is no scene node, so `liveRoots` has none to count). Optional: a recording fake need not answer it. */
+  emitterCount?(): number;
   dispose(): void;
 }
 
@@ -121,6 +123,7 @@ export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSour
     liveRoots() {
       return []; // C5c: an emitter is no scene node, so there is nothing for the controller to release
     },
+    emitterCount() { return spellEffects.activeCount; },
     dispose() {
       if (disposed) return;
       disposed = true;

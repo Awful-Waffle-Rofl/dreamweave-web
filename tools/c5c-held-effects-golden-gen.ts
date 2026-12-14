@@ -15,11 +15,14 @@
 import * as THREE from 'three';
 import { AnimationHookType } from '@ac/dat-parser';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { holdCopyRecord } from '../packages/renderer/src/models/HeldRecords.js';
+import * as HeldRecords from '../packages/renderer/src/models/HeldRecords.js';
 import { refreshRecord, setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { effectiveOf, ITEM_FLOOR, ITEM_PART_COUNT, SCENARIOS, type EffectiveState } from '../tests/_harness/heldEffectsScenarios.js';
+
+// `holdCopyRecord` exists only at the generation sha (C1b-3d-3 replaced it with fileHeldCopy), so it is read off the namespace: this tool still type-checks on the current tree.
+const holdCopyRecord = (HeldRecords as unknown as { holdCopyRecord: (holder: ObjectRecord, copy: object, guid: number, loc: number, placement: number, info?: object) => ObjectRecord }).holdCopyRecord;
 
 const arg = (n: string, d: string): string => (process.argv.find((a) => a.startsWith(`--${n}=`)) ?? `--${n}=${d}`).slice(n.length + 3);
 const sha = arg('sha', '');

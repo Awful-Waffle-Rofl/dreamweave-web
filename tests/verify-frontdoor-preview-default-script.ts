@@ -210,18 +210,16 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
   });
 
   it('attaching plays its five emitters into the scene; they last, and detaching removes them', () => {
-    const before = scene.children.length;
     expect(effects.attach(figure, setupId)).toBe(true);
-    expect(effects.liveRoots()).toHaveLength(5); // started by attach itself, before any update
+    expect(effects.emitterCount!()).toBe(5); // started by attach itself, before any update
     for (let i = 0; i < 30; i++) expect(effects.update(1 / 30)).toBe(true);
-    const added = scene.children.length - before;
-    expect(added).toBe(5); // 2 x 0x320009CF, 2 x 0x320009CE (eyes), 1 x 0x320009D0 (pelvis smoke)
-    expect(effects.liveRoots()).toHaveLength(5);
+    expect(effects.emitterCount!()).toBe(5); // 2 x 0x320009CF, 2 x 0x320009CE (eyes), 1 x 0x320009D0 (pelvis smoke)
+    expect(effects.liveRoots()).toHaveLength(0); // an emitter is no scene node (C5c)
     // Still live seconds later: the smoke is a standing emitter, not a burst.
     for (let i = 0; i < 90; i++) effects.update(1 / 30);
-    expect(scene.children.length - before).toBe(5);
+    expect(effects.emitterCount!()).toBe(5);
     effects.detach(figure);
-    expect(scene.children.length).toBe(before);
+    expect(effects.emitterCount!()).toBe(0);
     expect(effects.update(1 / 30)).toBe(false);
     expect(effects.liveRoots()).toEqual([]);
   });
@@ -235,8 +233,10 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     for (let round = 0; round < 100; round++) {
       expect(fx.attach(f, setupId)).toBe(true);
       for (let i = 0; i < 5; i++) fx.update(1 / 30);
-      expect(s.children.length - baseline, `round ${round}`).toBe(5);
+      expect(fx.emitterCount!(), `round ${round}`).toBe(5);
+      expect(s.children.length - baseline, `round ${round}`).toBe(0); // an emitter is no scene child (C5c)
       fx.detach(f);
+      expect(fx.emitterCount!(), `round ${round}`).toBe(0);
       expect(s.children.length, `round ${round}`).toBe(baseline);
       expect(fx.update(1 / 30)).toBe(false);
     }

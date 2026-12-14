@@ -32,7 +32,7 @@
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import { Object3D, Scene } from 'three';
+import { Object3D } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '@ac/renderer/effects/SpellEffects.js';
 import { ParticleSystem } from '@ac/renderer/effects/ParticleSystem.js';
@@ -163,17 +163,16 @@ describe('SpellEffects — sprite plumbing + removeParticleSystem', () => {
   } as never as ParticleEmitterInfo;
 
   it('endless systems survive long update() spans until removeParticleSystem', () => {
-    const scene = new Scene();
     const effects = new SpellEffects();
     const system = effects.spawnParticleEffect(emitterInfo, { x: 1, y: 2, z: 3 });
-    expect(scene.children).toContain(system.object3D);
+    expect(effects.activeCount).toBe(1);
 
     // Far past any bounded lifetime — endless system must still be live.
     for (let i = 0; i < 100; i++) effects.update(1.0);
-    expect(scene.children).toContain(system.object3D);
+    expect(effects.activeCount).toBe(1);
 
     effects.removeParticleSystem(system);
-    expect(scene.children).not.toContain(system.object3D);
+    expect(effects.activeCount).toBe(0);
     // Removing again is a no-op.
     effects.removeParticleSystem(system);
   });

@@ -22,8 +22,9 @@ import type { Page } from 'playwright';
 
 /**
  * Particle objects by name: the particle half of the census's calibration exclusion
- * (tools/lib/draw-census-lib.ts CALIBRATION_EXCLUDE): `particles_<id>` emitter groups (effects/SpellEffects.ts) and
- * `particle_gfx<n>` meshes (effects/ParticleSystem.ts).
+ * (tools/lib/draw-census-lib.ts CALIBRATION_EXCLUDE): `particles_<id>` emitter groups and
+ * `particle_gfx<n>` meshes. Neither is a scene node any more (C5c: the emitters are the handles of `spellEffects.forEachSystem`,
+ * which the tasks below walk as well), the names still catch an older build.
  */
 export const PARTICLE_NAME_SOURCE = '^(particles?_|particle_gfx)';
 
@@ -37,6 +38,9 @@ export function hideParticlesTask(): string {
     const held = window.__abParticlesHidden ??= new Set();
     let n = 0;
     window.__ac.sceneManager.scene.traverse((o) => { if (o.visible && re.test(o.name)) { o.visible = false; held.add(o); n++; } });
+    // C5c: an emitter is no scene node; the handle SpellEffects lists is what acgl2's world particle pass gates on (visible).
+    const fx = window.__ac.spellEffects;
+    if (fx && fx.forEachSystem) fx.forEachSystem((_s, o) => { if (o.visible) { o.visible = false; held.add(o); n++; } });
     return n;
   })()`;
 }

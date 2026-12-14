@@ -408,18 +408,20 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // SpellEffects (effects/SpellEffects.ts:33): `activeParticleSystems` (private) and the PROTOTYPE method update(dt), which advances each ParticleSystem (a prototype update).
   const particleLife = fight.particleLifeFrames ?? 0, particleSpawnEvery = fight.particleSpawnEvery ?? 0;
   // isDone as ParticleSystem's: true once the emitter has run its life (it only advances inside update, so a stubbed update never ends one).
-  class FakeParticleSystem { updates = 0; get isDone(): boolean { return particleLife > 0 && this.updates >= particleLife; } update(_dt: number): void { this.updates++; advance(particleMs); } dispose(): void { disposed++; } }
-  // The emitter's scene node: the game's is a `particles_<id>` scene child at the origin whose `userData.indoorAnchor(out)` answers where the emitter stands (effects/ParticleSystem.ts anchorWorldPosition);
+  class FakeParticleSystem { constructor(readonly anchorX = 0) {} updates = 0; anchorWorldPosition<T extends { x: number; y: number; z: number }>(out: T): T { out.x = this.anchorX; out.y = 0; out.z = 0; return out; } get isDone(): boolean { return particleLife > 0 && this.updates >= particleLife; } update(_dt: number): void { this.updates++; advance(particleMs); } dispose(): void { disposed++; } }
+  // The emitter's handle: the game's is a plain ParticleNode (effects/SpellEffects.ts forEachSystem) and the SYSTEM answers where the emitter stands (effects/ParticleSystem.ts anchorWorldPosition);
   // here emitter i stands at x = 10 * i, and the fake dungeon's cell lookup puts x < 10 in the cell the fake flood reaches (0x133) and the rest in one it does not (0x140).
   const emitterNode = (i: number): THREE.Object3D => {
     const own = scene.children.find((c) => c.name === `particles_${i}`);
-    const n = own ?? new THREE.Group();
-    n.userData.indoorAnchor = (out: THREE.Vector3): THREE.Vector3 => out.set(10 * i, 0, 0);
-    return n;
+    return own ?? new THREE.Group();
   };
   class FakeSpellEffects {
     calls = 0;
-    activeParticleSystems: Array<{ system: FakeParticleSystem; parent: unknown }> = Array.from({ length: fightIdle ? 0 : fight.particleSystems ?? 3 }, (_, i) => ({ system: new FakeParticleSystem(), parent: emitterNode(i) }));
+    activeParticleSystems: Array<{ system: FakeParticleSystem; parent: unknown }> = Array.from({ length: fightIdle ? 0 : fight.particleSystems ?? 3 }, (_, i) => ({ system: new FakeParticleSystem(10 * i), parent: emitterNode(i) }));
+    /** SpellEffects.forEachSystem: each system with its handle (a node with `visible` and `userData`; the page's census and gates read those). */
+    forEachSystem(visit: (system: FakeParticleSystem, node: { visible: boolean; userData: Record<string, unknown> }) => void): void {
+      for (const ps of this.activeParticleSystems) visit(ps.system, (ps.parent as { visible: boolean; userData: Record<string, unknown> } | null) ?? { visible: true, userData: {} });
+    }
     // SpellEffects.update (effects/SpellEffects.ts:125-139): advance every emitter, and REAP the ones that are done (removeFromParent, dispose, splice).
     update(dt: number): void {
       this.calls++;

@@ -248,11 +248,10 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
   });
 
   it('closing the window removes the endless system', () => {
-    const { scene, effects, player, sky, script } = world();
+    const { effects, player, sky, script } = world();
     sky.setSetupScriptEngine({ start: (a) => player.play(script, scriptAnchor(a)), stop: (a) => player.stopForAnchor(scriptAnchor(a)) });
-    expect(scene.getObjectByName('particles_32000455')).toBeTruthy();
+    expect(effects.activeCount).toBe(1);
     sky.setSetupScriptEngine(null);
-    expect(scene.getObjectByName('particles_32000455')).toBeUndefined();
     expect(effects.activeCount).toBe(0);
   });
 });
