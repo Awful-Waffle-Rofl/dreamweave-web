@@ -333,6 +333,9 @@ function nextRetryDelay(delay: number, character: boolean, refusals = 0): number
 const MARK_REFS = new WeakMap<THREE.Object3D, number>();
 
 const PART_PREFIX = 'part_';
+/** The frame number the feed last posed a root in (written on the root; `drewRoot` compares it with the feed's own frame). tools/acgl2-object-census reads it by the symbol's description. */
+const DRAWN_FRAME: unique symbol = Symbol('acgl2DrawnFrame');
+type DrawnStamped = THREE.Object3D & { [DRAWN_FRAME]?: number };
 const WIELDED_PREFIX = 'wielded_';
 
 /** The Setup part index of a `part_<n>` node name, or -1. Reads the characters; allocates nothing. */
@@ -593,6 +596,14 @@ export class Acgl2ObjectFeed {
     }
   }
 
+  /**
+   * Whether the last `update` filed and posed the object whose root is `root` (not the local player). Reads the stamp the pose wrote on the root, so it costs no map lookup; the object
+   * census (tools/acgl2-object-census) reads the same stamp from the page to judge "drawn by acgl2".
+   */
+  drewRoot(root: THREE.Object3D): boolean {
+    return this.target !== null && (root as DrawnStamped)[DRAWN_FRAME] === this.frame;
+  }
+
   // ---- the walk ------------------------------------------------------------------------------------------------------------------
 
   private readonly visit = (obj: FeedObject, guid: number): void => {
@@ -697,6 +708,7 @@ export class Acgl2ObjectFeed {
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch, mixed, mesh);
     rec.posed = true;
+    (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
     this.drawnRecs[this.drawnN++] = rec;
     if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
   }

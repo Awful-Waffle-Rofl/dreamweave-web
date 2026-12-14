@@ -2143,3 +2143,34 @@ describe('the local player (A4.7b)', () => {
     });
   });
 });
+
+describe('acgl2 object feed: the drawn stamp (read by tools/acgl2-object-census)', () => {
+  const withMesh = recordedCreateObjects().filter((d) => d.name !== '+TestChar').map(fromCreate).filter((o) => o.mesh && !o.wielderId);
+  const stampOf = (root: THREE.Object3D): number | undefined => {
+    for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return (root as unknown as Record<symbol, number>)[sym];
+    return undefined;
+  };
+  it('a posed root carries the frame number under the symbol the census reads, and drewRoot names last frame\'s drawn roots', () => {
+    const [a, b] = withMesh.filter((o) => !recoloured(o));
+    const r = rig([a, b]);
+    expect(r.feed.drewRoot(a.mesh)).toBe(false); // nothing posed yet
+    expect(stampOf(a.mesh)).toBeUndefined();
+    r.run(2);
+    expect(r.feed.drewRoot(a.mesh)).toBe(true);
+    expect(r.feed.drewRoot(b.mesh)).toBe(true);
+    expect(stampOf(a.mesh)).toBe(stampOf(b.mesh));
+    expect(stampOf(a.mesh)).toBeGreaterThan(0);
+  });
+  it('an object acgl2 stopped drawing (its root hidden by the host) is no longer a drawn root after the next update', () => {
+    const [a] = withMesh.filter((o) => !recoloured(o));
+    const r = rig([a]);
+    r.run(2);
+    const before = stampOf(a.mesh)!;
+    expect(r.feed.drewRoot(a.mesh)).toBe(true);
+    a.mesh.visible = false;
+    r.run(1);
+    expect(r.feed.drewRoot(a.mesh)).toBe(false);
+    expect(stampOf(a.mesh)).toBe(before); // the stale stamp stays behind the live frame, which is what the census compares against
+    a.mesh.visible = true;
+  });
+});
