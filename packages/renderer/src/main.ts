@@ -24105,8 +24105,6 @@ async function main() {
     // BUG.scenery-pop-in-order probes read the pools' per-instance LOD state.
     sceneryPool, staticsPool, buildingsPool,
     lodCensus: () => ({
-      scenery: sceneryPool.lodCensus(),
-      statics: staticsPool.lodCensus(),
       buildings: buildingsPool.lodCensus(),
       /** CORE.17.h.g.c.c.a — the per-cell furniture pools. */
       cells: envCellRenderer.furnitureLodCensus(),

@@ -79,12 +79,17 @@ export async function main(argv: string[]): Promise<number> {
       const draws = reading.stats?.draws ?? 0;
       const cloudsOk = !presetEffects(scenario.preset).clouds || clouds?.taken === true; // a preset that turns the clouds effect on (High, and Medium and Low) must have its skyClouds record taken by the sky pass
       const horizonOk = !presetEffects(scenario.preset).horizon || (horizon?.active === true && horizon.stats.sectors > 0); // a preset that turns the horizon effect on (Medium and High) must have its ring taken and drawn by acgl2
-      const shadowsOk = !presetEffects(scenario.preset).shadows || (shadows?.active === true && shadows.strength > 0 && shadows.fitted === true); // a preset that turns the shadows effect on (High) must have the host gate open and the near cascade fitted (the scenario pins noon)
+      // A preset that turns the shadows effect on (High) must keep the host's invariant, at any hour and in any cell: the near cascade is fitted exactly when the gate is open (`fitted === active`), and the gate is open only
+      // with a sun strength above 0 (it is also shut in a sealed interior and on an indoor-skipped frame, which this check cannot tell from night, so it does not demand `active`). `active` without `fitted` means acgl2 did not take over the
+      // shadow this frame: the takeover knob (`acgl2shadow=0`) is off, or the frame was not acgl2's. The report is written to the JSON either way.
+      const shadowsWant = presetEffects(scenario.preset).shadows;
+      const shadowsOk = !shadowsWant || (shadows !== null && shadows.fitted === shadows.active && (!shadows.active || shadows.strength > 0));
+      const shadowsWhy = shadowsOk ? '' : shadows === null ? 'no gfx shadows report' : shadows.active && !shadows.fitted ? 'the gate is open but no near cascade was fitted (takeover knob acgl2shadow=0, or not an acgl2 frame)' : !shadows.active && shadows.fitted ? 'a cascade was fitted with the gate shut' : 'the gate is open with a sun strength of 0';
       const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk && horizonOk && shadowsOk;
       const out = { scenario: scenarioName, switches: switchResults, clouds, sky, horizon, shadows, shadowsOk, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} veil=${sky ? (sky.veilOn ? 'on' : 'off') + '(' + sky.skyReason + ')' : 'n/a'} clearNights=${sky?.clearNights ? sky.clearNights.reason + ' scale=' + sky.clearNights.scale : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
-      log(`[boot-check] shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk}`);
+      log(`[boot-check] shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk}${shadowsWhy ? ` (${shadowsWhy})` : ''}`);
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
