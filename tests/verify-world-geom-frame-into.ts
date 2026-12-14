@@ -77,7 +77,7 @@ describe('mul4Into', () => {
     return out;
   }
 
-  it('equals the reference multiply (bit-identical to three's Matrix4.multiplyMatrices, checked before the three cutover) for every ordered pair of grid matrices', () => {
+  it('equals the reference multiply (bit-identical to the three.js Matrix4.multiplyMatrices, checked before the three cutover) for every ordered pair of grid matrices', () => {
     expect(mats.length).toBeGreaterThan(40);
     const out = new Float64Array(16);
     for (let i = 0; i < mats.length; i++) {
