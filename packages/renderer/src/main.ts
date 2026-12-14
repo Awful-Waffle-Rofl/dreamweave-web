@@ -374,7 +374,7 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
@@ -3314,6 +3314,8 @@ async function main() {
   // (scene/IndoorView.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
+  // The cell lookup both indoor-view records use: one closure for the session (it reads indoorViewCellId when called), not one per frame.
+  const indoorViewCellAt = (x: number, y: number, z: number): number => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId);
   /** A cell read for the viewer's PVS missed a streamed file: read again at the next frame after it arrives (cellResidency.readRetryingOnArrival). */
   let indoorViewReread = false;
   let indoorViewPvs = new Set<number>();
@@ -3372,7 +3374,7 @@ async function main() {
       blockKey: indoorViewCellId >>> 16,
       cells: indoorViewPvs,
       playerCellId: currentSurfaceCellId,
-      cellAt: (x, y, z) => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId),
+      cellAt: indoorViewCellAt,
       outsidePortals: indoorViewPortals ?? undefined,
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
@@ -3384,7 +3386,7 @@ async function main() {
     // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
     if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
       indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
-      (x, y, z) => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId),
+      indoorViewCellAt,
     );
     else acgl2IndoorViewRecord.clear();
   }
@@ -18395,6 +18397,8 @@ async function main() {
         animAirborne: animController?.airborne ?? false,
       }),
       /** CORE.14.b — live surface interior-cell visibility state. */
+      /** The surface cell record's drawn flag for one env cell id (true / false; undefined when no record holds its block). The object census reads it. */
+      surfaceCellDrawn: (cellId: number): boolean | undefined => surfaceCellDrawn(surfaceCellRecord.blocks, cellId >>> 0),
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
         let gateCount = 0, alwaysOpenGates = 0;

@@ -179,16 +179,17 @@ const vp = new Float64Array(16);
 /** Five frustum planes (right, left, bottom, top, far; the near plane is left out) as nx, ny, nz, constant, normalised: three's Frustum.setFromProjectionMatrix. */
 const planes = new Float64Array(20);
 
+const rawPlanes = new Float64Array(20);
+
 function writeFrustum(m: Float64Array): void {
   const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
   const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11], m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
-  const raw = [
-    m3 - m0, m7 - m4, m11 - m8, m15 - m12,
-    m3 + m0, m7 + m4, m11 + m8, m15 + m12,
-    m3 + m1, m7 + m5, m11 + m9, m15 + m13,
-    m3 - m1, m7 - m5, m11 - m9, m15 - m13,
-    m3 - m2, m7 - m6, m11 - m10, m15 - m14,
-  ];
+  const raw = rawPlanes;
+  raw[0] = m3 - m0; raw[1] = m7 - m4; raw[2] = m11 - m8; raw[3] = m15 - m12;
+  raw[4] = m3 + m0; raw[5] = m7 + m4; raw[6] = m11 + m8; raw[7] = m15 + m12;
+  raw[8] = m3 + m1; raw[9] = m7 + m5; raw[10] = m11 + m9; raw[11] = m15 + m13;
+  raw[12] = m3 - m1; raw[13] = m7 - m5; raw[14] = m11 - m9; raw[15] = m15 - m13;
+  raw[16] = m3 - m2; raw[17] = m7 - m6; raw[18] = m11 - m10; raw[19] = m15 - m14;
   for (let i = 0; i < 5; i++) {
     const x = raw[i * 4], y = raw[i * 4 + 1], z = raw[i * 4 + 2], d = raw[i * 4 + 3];
     const inv = 1 / Math.hypot(x, y, z);

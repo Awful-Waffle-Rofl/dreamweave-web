@@ -71,7 +71,9 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       ['behind', { z: 10 }, { z: -10 }],
       ['frustum edge', { x: 9.9 }, { x: 0 }],
       ['culled by cell (interior, cell not held)', { why: 'cell-not-held', cell: 0x105 }, { why: 'part-state', cell: 0x105 }],
-      ['culled by cell (interior, the host cell rule: _culledByCell)', { why: 'not-live', culledByCell: true, cell: 0x136 }, { why: 'not-live', culledByCell: true, cell: 0x0021 }],
+      ['culled by cell (interior, the host cell rule: _culledByCell)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: true, cell: 0x136 }],
+      ['culled by cell (interior, _culledByCell, a land-cell object)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x0021 }],
+      ['culled by cell (interior, _culledByCell, no record answer)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: undefined, cell: 0x136 }],
       ['culled by cell (interior, offscreen decision)', { why: 'not-live', offscreen: true, cell: 0x105 }, { why: 'not-live', offscreen: true, cell: 0x0021 }],
     ];
     for (const [name, excused, notExcused] of cases) {
