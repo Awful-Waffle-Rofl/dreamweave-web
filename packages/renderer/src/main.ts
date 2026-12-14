@@ -18178,42 +18178,40 @@ async function main() {
       },
       /**
        * acgl2 C8a - the own-body find the mouse pick uses, aimed from the camera at the player's chest: the hit's distance and id (0: the body), null when the model is not drawn or missed.
-       * `aimHeld`: aimed instead at the first item in the player's hand (C1b-3e-2 review F), from outside the body (the ray starts 1.5 m beyond the item, away from the chest) so the
-       * body is not in the way; the id is then the held item's guid.
+       * `aimHeld` (C1b-3e-2 review F): scans for the first item in the player's hand with parallel rays from the four sides and answers with the held item's guid as `id`.
        */
       ownBodyPickProbe: (aimHeld = false) => {
         // The own-body find as the mouse find makes it (acgl2's layer pick, then the retail own-body rule).
         if (!selfFindable() || !acgl2PickFeed || !aceCharGuid) return null;
         const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
-        let origin = sceneManager.camera.position.clone();
-        let target = chest;
-        let heldGuid = 0;
-        if (aimHeld) {
-          const rec = objectRecords.self.held[0];
-          if (!rec) return null;
-          heldGuid = rec.heldGuid;
-          target = new THREE.Vector3(rec.pos[0], rec.pos[1], rec.pos[2]);
-          origin = target.clone().add(target.clone().sub(chest).setY(0).normalize().multiplyScalar(1.5));
-        }
-        const dir = target.clone().sub(origin).normalize();
-        const run = (o: THREE.Vector3): { readonly id: number; readonly distance: number } | null => {
-          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, new THREE.Raycaster(o.clone(), dir.clone()), acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
-          return ownFindOf(undefined);
-        };
+        const cam = sceneManager.camera.position;
         if (!aimHeld) {
-          const hit = run(origin);
-          return hit ? { distance: hit.distance, id: hit.id, toChest: origin.distanceTo(target), heldGuid } : null;
+          const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
+          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
+          const hit = ownFindOf(undefined);
+          return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest), heldGuid: 0 } : null;
         }
-        // A held item is slender (a wand, a sword): one ray at its centre can pass beside it, so a 5x5 bundle 4 cm apart is cast and the first that finds the item is the answer.
-        const right = dir.clone().cross(new THREE.Vector3(0, 1, 0)).normalize(), up = right.clone().cross(dir).normalize();
-        let rays = 0, bodyHits = 0, otherOwn = 0;
-        for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
-          rays++;
-          const hit = run(origin.clone().addScaledVector(right, i * 0.04).addScaledVector(up, j * 0.04));
-          if (hit && hit.id === heldGuid) return { distance: hit.distance, id: hit.id, toChest: origin.distanceTo(target), heldGuid, rays };
-          if (hit && hit.id === 0) bodyHits++; else if (ownPickHit.guid !== 0) otherOwn++;
+        // The held copy's world position is not on its record (it hangs on the holder's part chain in the layer), so the item is found by SCANNING: parallel rays in a 1.2 m square
+        // around the chest, from the four horizontal sides, at 4 cm. The first ray whose own find is the held item's guid is the answer; what the scan saw otherwise is reported.
+        const heldGuid = objectRecords.self.held[0]?.heldGuid ?? 0;
+        if (heldGuid === 0) return null;
+        const seen = new Set<number>();
+        let rays = 0;
+        for (let side = 0; side < 4; side++) {
+          const out = new THREE.Vector3(side === 0 ? 1 : side === 1 ? -1 : 0, 0, side === 2 ? 1 : side === 3 ? -1 : 0);
+          const across = new THREE.Vector3(-out.z, 0, out.x);
+          for (let i = -15; i <= 15; i++) for (let j = -15; j <= 15; j++) {
+            rays++;
+            const o = chest.clone().addScaledVector(out, 2.5).addScaledVector(across, i * 0.04);
+            o.y += j * 0.04;
+            const rc = new THREE.Raycaster(o, out.clone().negate());
+            acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
+            if (ownPickHit.guid !== 0) seen.add(ownPickHit.guid);
+            const hit = ownFindOf(undefined);
+            if (hit && hit.id === heldGuid) return { distance: hit.distance, id: hit.id, toChest: 2.5, heldGuid, rays };
+          }
         }
-        return { distance: -1, id: -1, toChest: origin.distanceTo(target), heldGuid, rays, bodyHits, otherOwn, heldCount: objectRecords.self.held.length };
+        return { distance: -1, id: -1, toChest: 2.5, heldGuid, rays, ownGuidsSeen: [...seen] };
       },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
