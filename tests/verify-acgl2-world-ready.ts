@@ -86,16 +86,16 @@ describe('upload-debt counters (the real classes, the fake GL)', () => {
 });
 
 /** A stub with only what `Acgl2.readiness` / `settleUploads` read. `order` records the flush order. */
-function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number; partRows?: number; surfaceRows?: number; waiting?: number; ok?: boolean; detail?: boolean; terrain?: { terr: number; alpha: number; cells: number } }) {
+function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number; partRows?: number; uvRows?: number; surfaceRows?: number; waiting?: number; ok?: boolean; detail?: boolean; terrain?: { terr: number; alpha: number; cells: number } }) {
   const order: string[] = [];
-  const debt = { arena: o.arena ?? 0, layers: o.layers ?? 0, partRows: o.partRows ?? 0, surfaceRows: o.surfaceRows ?? 0, terr: o.terrain?.terr ?? 0, alpha: o.terrain?.alpha ?? 0, cells: o.terrain?.cells ?? 0 };
+  const debt = { arena: o.arena ?? 0, layers: o.layers ?? 0, partRows: o.partRows ?? 0, uvRows: o.uvRows ?? 0, surfaceRows: o.surfaceRows ?? 0, terr: o.terrain?.terr ?? 0, alpha: o.terrain?.alpha ?? 0, cells: o.terrain?.cells ?? 0 };
   const stub = {
     healthState: { ok: o.ok ?? true },
     cache: {},
     programsReady: () => o.programsReady ?? true,
     arena: { get pendingUploads() { return debt.arena; }, upload: () => { order.push('arena'); debt.arena = 0; } },
     textures: { get pendingLayers() { return debt.layers; }, flush: () => { order.push('textures'); debt.layers = 0; } },
-    parts: { tex: { get pendingRows() { return debt.partRows; } }, uv: { pendingRows: 0 }, flush: () => { order.push('parts'); debt.partRows = 0; } },
+    parts: { tex: { get pendingRows() { return debt.partRows; } }, uv: { get pendingRows() { return debt.uvRows; } }, flush: () => { order.push('parts'); debt.partRows = 0; debt.uvRows = 0; } },
     surfaces: { tex: { get pendingRows() { return debt.surfaceRows; } }, flush: () => { order.push('surfaces'); debt.surfaceRows = 0; } },
     detail: o.detail ? { flush: () => { order.push('detail'); } } : null,
     world: o.terrain ? { cellTex: { get pendingRows() { return debt.cells; }, flush: () => { order.push('cells'); debt.cells = 0; } } } : null,
@@ -113,6 +113,12 @@ describe('Acgl2.readiness / settleUploads on a stub world', () => {
   it('readiness sums the four debts and carries programs and waiting blocks', () => {
     const { stub } = stubWorld({ arena: 2, layers: 3, partRows: 4, surfaceRows: 1, waiting: 5, programsReady: false });
     expect(Acgl2.prototype.readiness.call(stub as never)).toEqual({ programsReady: false, uploadDebt: 10, waitingBlocks: 5 });
+  });
+
+  it('the per-part scroll velocity rows count as debt on their own, and settleUploads clears them with the parts', () => {
+    const { stub } = stubWorld({ uvRows: 3 });
+    expect(Acgl2.prototype.readiness.call(stub as never)).toEqual({ programsReady: true, uploadDebt: 3, waitingBlocks: 0 });
+    expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(0);
   });
 
   it('settleUploads issues the draw prelude in its order (arena, textures, parts, surfaces, detail) and returns the debt left (0)', () => {

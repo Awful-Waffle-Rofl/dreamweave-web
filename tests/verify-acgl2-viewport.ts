@@ -394,6 +394,15 @@ describe('what the GL receives for a viewport', () => {
     expect(callsOf(log, 'bindTexture').some((c) => c.args[1] === a.ubos!.blocksTexture)).toBe(true);
   });
 
+  it('a viewport pass binds the per-part scroll velocity texture beside the part matrices (the mesh sampler must not read another pass\'s texture)', () => {
+    const { v, vp } = posed();
+    const a = v.r.a;
+    const from = v.r.fake.log.length;
+    vp.render(TARGET);
+    const log = v.r.fake.since(from);
+    expect(callsOf(log, 'bindTexture').some((c) => c.args[1] === a.parts!.uv.texture)).toBe(true);
+  });
+
   it('setRect refuses an empty rect (a minimised window) as create does, and keeps the last good one', () => {
     const { vp } = posed();
     expect(() => vp.setRect({ x: 0, y: 0, width: 300, height: 0 })).toThrow(/positive width and height/);

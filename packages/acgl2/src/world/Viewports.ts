@@ -52,7 +52,7 @@ import type { TextureArrays } from '../gl/TextureArrays.js';
 import type { DetailTextures } from '../gl/DetailTextures.js';
 import type { LightUbo } from '../gl/Lights.js';
 import { FrameUbos, type FrameUboInput } from '../gl/Ubo.js';
-import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from '../gl/Units.js';
+import { TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { REC_INTS, type ExecContext, type ExecPipeline, type Executor } from '../draw/Executor.js';
 import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE } from '../draw/Pipelines.js';
 import { PART_FADED, PART_UNDRAWN, fadedPipeline } from './PartFade.js';
@@ -692,6 +692,7 @@ export class Viewport {
     const f = this.lastFrame, o = this.origins;
     this.ubos.update(this.frameIn, o, 1, f.cameraPos);
     cache.bindTexture2D(TEX_UNIT_PARTS, h.parts.tex.texture);
+    cache.bindTexture2D(TEX_UNIT_PART_UV, h.parts.uv.texture); // read behind the part's scroll flag; a viewport row is never flagged today, but the sampler must not read another pass's texture
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
     this.ubos.bind();
     h.lights?.bind();

@@ -361,7 +361,8 @@ describe('PartMatrices: the scroll flag shares texel 3 x with the diffuse field 
     p.setUvVelocityFast(9, 0.3, 0.3);
     expect(flagOf(r, 9)).not.toBe(0);
     p.release(9);
-    p.set(9, ID16, [0, 0, 0], 1); // the row is reused by the next part
+    expect(flagOf(r, 9)).toBe(0); // cleared by the release itself, before any reuse (a dead row is never drawn; this keeps it clean and its row from being read as live)
+    p.set(9, ID16, [0, 0, 0], 1); // and a reused row starts without it (set() resets the field)
     expect(flagOf(r, 9)).toBe(0);
   });
 });
