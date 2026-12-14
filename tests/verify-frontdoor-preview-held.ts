@@ -104,7 +104,7 @@ function rig(local: LocalPortalLike | null, figOpts: Omit<PreviewFiguresOptions,
   const figures = new StubHeldFigures(fetcher, { local, ...figOpts });
   const env: ControllerEnv = { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), intentAllowed: () => false };
   const shown: ShownFigure[] = [];
-  const c = new PreviewController(figures, (f) => shown.push(f), env);
+  const c = new PreviewController(figures, (f) => { shown.push(f); }, env);
   const statuses: PreviewStatus[] = [];
   c.onStatus((s) => statuses.push(s));
   const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('no request outside chargen/v1/'); });
@@ -265,7 +265,7 @@ describe('heldFigureOf', () => {
     }, (id) => { asked.push(id); return [10, 20, 30, 40]; });
     expect(f).toMatchObject({ setupId: 0x02000201, objScale: 1.5, desc: { animPartChanges: [{ partIndex: 1, partId: 0x01000009 }] } });
     expect(asked).toContain(0x04000202);
-    expect(f!.appearance!.perPartTextureOverrides.get(0)?.get(0x05000001)).toBe(0x05000002);
+    expect(f!.appearance!.perPartTextureOverrides!.get(0)?.get(0x05000001)).toBe(0x05000002);
     expect(f!.appearance!.paletteColors).toBeDefined();
   });
 

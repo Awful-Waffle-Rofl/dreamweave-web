@@ -106,7 +106,7 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
         expect(f.setupId, `style ${style} setup`).toBe(worldSetup);
         expect(f.figure.setupId >>> 0, `style ${style} figure setup`).toBe(worldSetup);
         // The same parts: the figure's part changes are the look's.
-        expect([...f.figure.desc!.animPartChanges].map((p) => [p.partIndex, p.partId]).sort((x, y) => x[0] - y[0]))
+        expect([...(f.figure.desc!.animPartChanges ?? [])].map((p) => [p.partIndex, p.partId]).sort((x, y) => x[0] - y[0]))
           .toEqual([...worldLook.partChanges].sort((x: number[], y: number[]) => x[0] - y[0]));
         const starts: number[] = [];
         const view = { startEmitter: (id: number) => { starts.push(id); return starts.length; }, stopEmitter: () => true, destroyEmitter: () => true, emitterLive: () => true };

@@ -106,7 +106,7 @@ describe.skipIf(!present)('select doll draws the close-range meshes (real portal
     const b = figures.buildLook(prepared.look);
     expect(b.misses).toEqual([]);
     // The figure's part 9 is the Smock chest base; the viewport object draws its level 0, which acgl2 reads through the chain.
-    expect(b.figure?.desc?.animPartChanges.find((a) => a.partIndex === 9)?.partId).toBe(0x010004b9);
+    expect(b.figure?.desc?.animPartChanges?.find((a) => a.partIndex === 9)?.partId).toBe(0x010004b9);
     const reads = new Set<number>();
     const real0 = figures.db.getFileData.bind(figures.db);
     figures.db.getFileData = (id: number) => { reads.add(id >>> 0); return real0(id); };

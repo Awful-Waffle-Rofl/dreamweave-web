@@ -149,7 +149,7 @@ describe.skipIf(!present)('front door preview: held items from the player\'s own
     };
     const look: CharacterLook = { ...body, held };
     const hShown: ShownFigure[] = [];
-    const hc = new PreviewController(hostedFigures, (f) => hShown.push(f), env);
+    const hc = new PreviewController(hostedFigures, (f) => { hShown.push(f); }, env);
     const hStatuses: PreviewStatus[] = [];
     hc.onStatus((s) => hStatuses.push(s));
     await hc.setLook(look, owner, { useLocal: true });
@@ -176,7 +176,7 @@ describe.skipIf(!present)('front door preview: held items from the player\'s own
     expect(figures.setups.loadSetupModel(sex.setupId)?.holdingLocations.get(SWORD.loc)?.partId).toBe(hand.partId);
 
     const shown: ShownFigure[] = [];
-    const c = new PreviewController(figures, (f) => shown.push(f), env);
+    const c = new PreviewController(figures, (f) => { shown.push(f); }, env);
     const statuses: PreviewStatus[] = [];
     c.onStatus((x) => statuses.push(x));
     await c.setLook(look, owner, { useLocal: true });
