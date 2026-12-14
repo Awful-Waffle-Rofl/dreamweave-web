@@ -18366,6 +18366,24 @@ async function main() {
           { itemTypes: 0xFFFFFFFF, minValue: -1, maxValue: -1 }, // debug vendor: takes anything with value
         );
       },
+      /** acgl2 C8a - the camera ray's render parts: counts per collision world and the centres of the building shells nearest the player (render axes), for the live collision probe. */
+      collisionPartsInfo: (nearest = 6) => {
+        const rec = (playerInDungeon && dungeonCollision ? dungeonCollision : outdoorCollision).collisionParts;
+        const all = rec.all();
+        const shells = all.filter((p) => p.landMesh).map((p) => ({ x: p.world[12], y: p.world[13], z: p.world[14], d: Math.hypot(p.world[12] - playerWorldX, p.world[14] - playerWorldZ) }));
+        shells.sort((m, n) => m.d - n.d);
+        return { count: rec.count, land: shells.length, cells: all.filter((p) => p.envCellId >= 0).length, gridCasts: rec.gridCasts, linearCasts: rec.linearCasts, player: { x: playerWorldX, y: playerWorldY, z: playerWorldZ }, nearest: shells.slice(0, nearest) };
+      },
+      /** acgl2 C8a - the own-body find the mouse pick uses, aimed from the camera at the player's chest: the hit's distance and id (0: the body), null when the model is not drawn or missed. */
+      ownBodyPickProbe: () => {
+        if (!playerModel || !playerModel.visible) return null;
+        playerModel.updateMatrixWorld(true);
+        const cam = sceneManager.camera.position;
+        const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
+        const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
+        const hit = selfHitUnderRay(pickRayOf(rc), ownBodyParts(playerModel, heldGuidOfNode, []), undefined);
+        return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest) } : null;
+      },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
         loginComplete: !loginCompleteOutstanding,
