@@ -166,7 +166,7 @@ export class CollisionPartBuilder {
           if (ok === undefined) { ok = this.src.textured(surfaceId); keep.set(surfaceId, ok); }
           if (ok) kept.push(g.indices[t * 3], g.indices[t * 3 + 1], g.indices[t * 3 + 2]);
         }
-        indices = kept.length === g.indices.length ? g.indices : new Uint16Array(kept);
+        indices = kept.length === g.indices.length ? g.indices : g.indices instanceof Uint32Array ? new Uint32Array(kept) : new Uint16Array(kept);
       }
       if (indices.length > 0) tpl = { positions: g.positions, indices, sphere: computePickSphere(g.positions) };
     }

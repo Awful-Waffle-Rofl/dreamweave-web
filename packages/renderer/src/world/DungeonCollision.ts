@@ -132,6 +132,8 @@ function scaleVec(v: { x: number; y: number; z: number }, k: number) {
  * every polygon of the tree).
  */
 const FLOOR_QUERY_PAD = 0.5;
+/** castMovement's two ray heights above the pose (0 and -0.3 m, as it always cast), hoisted so the call allocates nothing. */
+const CAST_Y_OFFSETS: readonly number[] = [0, -0.3];
 
 // ── Cell collision data ─────────────────────────────────────
 
@@ -2946,6 +2948,7 @@ export class DungeonCollision {
       const ux = behindX / len, uy = behindY / len, uz = behindZ / len;
       const cands = this.collisionParts.candidates(playerPos.x, playerPos.y, playerPos.z, ux, uy, uz, reach, this.partCandidates);
       bestDist = boomMeshDistanceXyz(cands, playerPos.x, playerPos.y, playerPos.z, ux, uy, uz, reach, landFrom, this.apartTester);
+      cands.length = 0; // the last cast's parts must not stay reachable after their block unloads
     }
 
     // FAITHFUL.205 — cylinder obstacles (scenery: trees/rocks/etc). The
@@ -3092,6 +3095,8 @@ export class DungeonCollision {
   // ── Render-part fallbacks (no BSP loaded) ────────────────
 
   /** The part-cast scratch: one ray, the nearest accepted wall hit (its distance and horizontal face normal), the floor search's best. */
+  /** castMovement's three lateral offsets (0, -r, r); [1] and [2] are set per call. */
+  private readonly castSides = new Float64Array(3);
   private readonly castRay: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 }, near: 0, far: 0 };
   private readonly castCands: CollisionPart[] = [];
   private castHitDist = Infinity;
@@ -3162,8 +3167,12 @@ export class DungeonCollision {
     const perpX = -dirZ, perpZ = dirX;
     const r = this.playerRadius;
     const ray = this.castRay;
-    for (const yOff of [0, -0.3]) {
-      for (const side of [0, -r, r]) {
+    const sides = this.castSides;
+    sides[1] = -r; sides[2] = r;
+    for (let yi = 0; yi < CAST_Y_OFFSETS.length; yi++) {
+      const yOff = CAST_Y_OFFSETS[yi];
+      for (let si = 0; si < 3; si++) {
+        const side = sides[si];
         ray.origin.x = pos.x + perpX * side; ray.origin.y = pos.y + yOff; ray.origin.z = pos.z + perpZ * side;
         ray.direction.x = dirX; ray.direction.y = 0; ray.direction.z = dirZ;
         ray.far = reach;

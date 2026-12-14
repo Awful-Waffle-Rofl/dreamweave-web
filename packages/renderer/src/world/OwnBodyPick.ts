@@ -24,25 +24,40 @@ export interface PickNode {
 /** Raycaster's default layer set (layer 0): a mesh off it is not visited. */
 const DEFAULT_LAYER_MASK = 1;
 
+/** One part object per mesh node, refreshed on every read: the own-body find runs on each mouse-hover find, so it allocates nothing once a node was seen. */
+const PART_OF = new WeakMap<object, PickPart & { box: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } | null }>();
+
+function collect(n: PickNode, idOf: (node: PickNode) => number, out: PickPart[]): void {
+  if (n.isMesh && !n.isInstancedMesh && !n.isSkinnedMesh && n.geometry && n.matrixWorld && !Array.isArray(n.material) && ((n.layers?.mask ?? 1) & DEFAULT_LAYER_MASK) !== 0) {
+    const g = n.geometry;
+    if (g.drawRange.start === 0 && g.drawRange.count === Infinity) {
+      let part = PART_OF.get(n);
+      if (!part) {
+        part = { id: 0, world: n.matrixWorld.elements, positions: g.attributes.position.array, indices: null, side: 0, box: null };
+        PART_OF.set(n, part);
+      }
+      part.id = idOf(n);
+      part.world = n.matrixWorld.elements;
+      part.positions = g.attributes.position.array;
+      part.indices = g.index ? g.index.array : null;
+      part.side = (n.material as { side: number }).side;
+      const bb = g.boundingBox;
+      if (!bb) part.box = null;
+      else if (part.box) { part.box.min = bb.min; part.box.max = bb.max; }
+      else part.box = { min: bb.min, max: bb.max };
+      out.push(part);
+    }
+  }
+  for (let i = 0; i < n.children.length; i++) collect(n.children[i], idOf, out);
+}
+
 /**
  * `root`'s meshes as pick parts, in the raycast's preorder, into `out` (cleared first). `idOf(node)` is what a hit on the mesh resolves to (a held copy's item
- * guid, else 0). Parts are built per call from the nodes' arrays; nothing is cached across calls.
+ * guid, else 0). The part objects are cached per mesh node and refreshed here (the matrices stay the nodes' own arrays, by reference).
  */
 export function ownBodyParts(root: PickNode, idOf: (node: PickNode) => number, out: PickPart[] = []): PickPart[] {
   out.length = 0;
-  const visit = (n: PickNode): void => {
-    if (n.isMesh && !n.isInstancedMesh && !n.isSkinnedMesh && n.geometry && n.matrixWorld && !Array.isArray(n.material) && ((n.layers?.mask ?? 1) & DEFAULT_LAYER_MASK) !== 0) {
-      const g = n.geometry;
-      if (g.drawRange.start === 0 && g.drawRange.count === Infinity) {
-        out.push({
-          id: idOf(n), world: n.matrixWorld.elements, positions: g.attributes.position.array, indices: g.index ? g.index.array : null,
-          side: (n.material as { side: number }).side, box: g.boundingBox ? { min: g.boundingBox.min, max: g.boundingBox.max } : null,
-        });
-      }
-    }
-    for (const c of n.children) visit(c);
-  };
-  visit(root);
+  collect(root, idOf, out);
   return out;
 }
 

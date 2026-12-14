@@ -39,6 +39,22 @@ const CELL = 16;
 export const COLLISION_GRID_MAX_CELLS = 256;
 const key = (x: number, z: number): number => (x + 0x8000) * 0x10000 + (z + 0x8000);
 
+/** Gaps of a shell sort (Ciura): in place, no allocation, close to insertion sort on the short lists a cast picks and not quadratic on a long one. */
+const SORT_GAPS = [57, 23, 10, 4, 1];
+/** Sort `a[0..n)` ascending in place, without a typed-array view (a `subarray` allocates per cast). */
+function sortHead(a: Int32Array, n: number): void {
+  for (let g = 0; g < SORT_GAPS.length; g++) {
+    const gap = SORT_GAPS[g];
+    if (gap >= n) continue;
+    for (let i = gap; i < n; i++) {
+      const v = a[i];
+      let j = i;
+      while (j >= gap && a[j - gap] > v) { a[j] = a[j - gap]; j -= gap; }
+      a[j] = v;
+    }
+  }
+}
+
 export class CollisionPartRecord {
   private readonly groups = new Map<number, readonly CollisionPart[]>();
   /** The blocks' group keys, so a block's groups go together. */
@@ -122,7 +138,7 @@ export class CollisionPartRecord {
       if (!list) continue;
       for (let k = 0; k < list.length; k++) { const i = list[k]; if (stamp[i] !== e) { stamp[i] = e; picked[n++] = i; } }
     }
-    picked.subarray(0, n).sort();
+    sortHead(picked, n);
     for (let k = 0; k < n; k++) out.push(parts[picked[k]]);
     return out;
   }

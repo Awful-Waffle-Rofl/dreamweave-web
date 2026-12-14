@@ -59,10 +59,3 @@ export function rayMayHit(o: THREE.Object3D, raycaster: THREE.Raycaster): boolea
   }
   return true;
 }
-
-/** The objects of `objects` rayMayHit keeps, in order, into `out` (cleared first). */
-export function rayCandidates<T extends THREE.Object3D>(objects: readonly T[], raycaster: THREE.Raycaster, out: T[]): T[] {
-  out.length = 0;
-  for (let i = 0; i < objects.length; i++) if (rayMayHit(objects[i], raycaster)) out.push(objects[i]);
-  return out;
-}

@@ -3385,7 +3385,6 @@ async function main() {
       backdropClip: backdropClipHook(backdropClip),
     } : null;
   }
-  /** Building + cell meshes per block (streamer-owned; the camera/collision raycast rebuild reads them). */
 
   /**
    * The registered surface interior cell holding a body whose feet are at
