@@ -88,7 +88,7 @@ import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
-import { cloneForExamine } from './ui/examineFigureBase.js';
+import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -542,7 +542,7 @@ import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPub
 import { type AppearanceData, buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
 import { transplantPartChildren } from './models/PartTransplant.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
-import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
+import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
@@ -10553,31 +10553,9 @@ async function main() {
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
       radarFeedCtx.holderOf = (guid) => som.getObject(guid);
     }
-    /** The examination viewport's figure: a clone of the live world mesh, normalized and posed. */
-    const examineFigureClone = (mesh: THREE.Object3D, motionTableId: number): THREE.Group => {
-      const previewMesh = cloneForExamine(mesh, setupModelRenderer);
-      // CPhysicsObj::makeObject @ 005144b0 → MorphToExistingObject @ 0050fab0
-      // copies the part array only: the figure holds no weapon, shield or
-      // torch (as the paperdoll, stripHeldCopies).
-      stripHeldCopies(previewMesh);
-      // The viewport has its own light rig; the object's own lights
-      // (a held torch) stay with the live object.
-      stripClonedObjectLights(previewMesh);
-      previewMesh.position.set(0, 0, 0);
-      // A fresh makeObject is not Hidden: a player portaling in (the
-      // world mesh not drawn) still shows in the viewport.
-      previewMesh.visible = true;
-      // BUG.examine-copies-live-pose — the clone carries the live pose
-      // (mid-run, an attack, an emote). Retail's figure is a fresh
-      // makeObject standing in its motion table's default state
-      // (BasicCreatureExamineUI::Init @ 004ab9c0; ExamineFigurePose.ts).
-      (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).pose(previewMesh, motionTableId);
-      return previewMesh;
-    };
+    // The examination viewport's figure is the host's figure source (examineFigureOf), read at each draw: a rebuilt look (an ObjDesc change, a streamed rebuild) only needs the redraw.
     refreshSelfExamineFigure = () => {
-      if (playerModel && aceCharGuid !== null && gameUI.isExaminingFigure(aceCharGuid)) {
-        gameUI.replaceExaminePreview(aceCharGuid, examineFigureClone(playerModel, playerMotionTableId));
-      }
+      if (aceCharGuid !== null && gameUI.isExaminingFigure(aceCharGuid)) gameUI.redrawExaminePreview(aceCharGuid);
     };
     serverObjectManager.setTerrainCollision(terrainCollision);
     // BUG.gravity-item-placed-midair — a Gravity item the server places over
@@ -10960,11 +10938,8 @@ async function main() {
     serverObjectManager.onMeshReplaced = (obj, oldMesh) => {
       if (obj.mesh) physicsScriptPlayer.transferAnchor(oldMesh, obj.mesh);
       else physicsScriptPlayer.stopForAnchor(oldMesh);
-      // An open examination of this creature keeps the old look otherwise
-      // (its figure is a clone taken when the appraisal arrived).
-      if (obj.mesh && (obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) {
-        gameUI.replaceExaminePreview(obj.guid, examineFigureClone(obj.mesh, obj.motionTableId));
-      }
+      // An open examination of this creature redraws its figure with the new look.
+      if (obj.mesh && (obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) gameUI.redrawExaminePreview(obj.guid);
     };
     // BUG.spellcast-effects / BUG.remote-anim-sound-hooks — CSequence::
     // execute_hooks runs an animation frame's hooks on the object
@@ -13877,16 +13852,13 @@ async function main() {
         const name = header.name;
         const iconId = header.iconId;
         // GAP.24 — persons/monsters get a 3D model preview in the examine
-        // panel instead of the icon (ToD patch note, era-correct). Clone
-        // the live world mesh (appearance/clothing already applied) and
-        // normalize it to origin for the panel's framing camera.
-        let previewMesh: THREE.Group | null = null;
-        // Our own character has no ServerObject; its figure is playerModel.
-        const figure = obj?.mesh && (obj.itemType & ItemType.Creature) !== 0
-          ? { mesh: obj.mesh, motionTableId: obj.motionTableId }
-          : isSelf && playerModel ? { mesh: playerModel, motionTableId: playerMotionTableId } : null;
+        // panel instead of the icon (ToD patch note, era-correct): acgl2 draws
+        // the figure (appearance/clothing applied) from the host's figure
+        // source for this guid (examineFigureOf). Our own character has no
+        // ServerObject; its figure is the paperdoll's.
+        const hasFigure = !!(obj?.mesh && (obj.itemType & ItemType.Creature) !== 0) || (isSelf && !!playerModel);
         // A re-appraisal refreshes the open page in place and keeps its viewport figure.
-        if (figure && awaitedAppraisals.has(data.guid >>> 0)) previewMesh = examineFigureClone(figure.mesh, figure.motionTableId);
+        const showFigure = hasFigure && awaitedAppraisals.has(data.guid >>> 0);
         // VISUAL.examine-panel-layout-2100001c — retail's gmFloatyExaminationUI:
         // SetAppraiseInfo @ 004adae0 picks the page, SetTitleText the title,
         // ItemExamineUI / CreatureExamineUI / CharExamineUI fill it
@@ -13901,7 +13873,7 @@ async function main() {
         // the client holds the object: a shop ware's are its merchandise row's, a ground item's valid
         // locations its CreateObject record's (ui/examine/appraisedWeenie.ts).
         const itemCtx = itemAppraisalContext(data, { obj, held, stock });
-        const view: ExaminationView = { guid: data.guid, title, page, previewMesh };
+        const view: ExaminationView = { guid: data.guid, title, page, showFigure };
         if (page === 'item') {
           // The 1999 client.exe builds its own lines (ItemExaminePanel::SetAppraiseInfo @ 0x0050b6c0).
           view.item = (eraRules.appraisalText === 'ac1999' ? buildItemAppraisalText1999 : buildItemAppraisalText)(data, itemCtx);
@@ -19060,9 +19032,11 @@ async function main() {
        */
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
-        if (!obj?.mesh || !sceneManager.renderer) return null;
-        const p = new THREE.Vector3().fromArray(obj.record!.pos);
-        p.y += Math.max(obj.collisionHeight, 1) * 0.6;
+        // The local player is no ServerObject: its chest (the point ownBodyPickProbe aims at), so a probe can right-click the own avatar.
+        const own = !obj && guid === myPlayerGuid && !!playerModel; // visible or not: acgl2 draws the avatar and the three model may be hidden
+        if (!(own || obj?.mesh) || !sceneManager.renderer) return null;
+        const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
+        if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
         if (p.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
@@ -23801,7 +23775,7 @@ async function main() {
   // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
   const paperdollFigure = createPaperdollFigureSource({
     setupId: () => playerSetupId,
-    modelScale: () => (playerModel ? playerModel.scale.x : null),
+    modelScale: () => (playerModel ? objectRecords.self.objScale : null), // the record the own CreateObject's ObjScale lands in (initLocalPlayerObject); still null until the model exists (C1b-3e drops the model gate)
     drawn: () => playerAppearanceDrawn,
     rebuilds: () => playerModelRebuilds,
     appearanceOf: (desc) => serverObjectManager?.appearanceOf(desc) ?? null,
@@ -23811,6 +23785,13 @@ async function main() {
     get creatureViews() { return acgl2CreatureViews; },
     get portalTunnel() { return acgl2PortalTunnel; },
     paperdollFigure,
+    // C1b-2b - the examine portrait's framing box from the figure itself (figureBoundsAc): the Setup, the ObjDesc part changes, the pose frames and the GfxObj vertex boxes (no clone, no Box3).
+    figureBoundsOf: createFigureBoundsSource({
+      loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
+      geometryOf: (id) => modelRenderer.getGeometry(id),
+      degrade: degradeLod,
+    }),
+    loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
     // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look; the local player has none, so its figure is the paperdoll's (the model's setup, scale and drawn look).
     examineFigureOf: createExamineFigureSource({
       selfGuid: () => aceCharGuid,
@@ -23821,11 +23802,10 @@ async function main() {
         const som = serverObjectManager;
         const obj = som?.getObject(guid);
         if (!som || !obj || !obj.setupId) return null;
-        // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
-        const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
         return {
           figure: { setupId: obj.setupId, objScale: obj.record?.objScale ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
-          frames,
+          motionTableId: obj.motionTableId,
+          liveFrames: som.partFramesOf(guid),
         };
       },
     }),

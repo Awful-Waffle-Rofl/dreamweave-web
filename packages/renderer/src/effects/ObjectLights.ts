@@ -285,10 +285,3 @@ export function releaseObjectLightsIn(root: THREE.Object3D, sink: ObjectLightSin
   root.traverse((o) => { if (objectLights.has(o)) roots.push(o); });
   for (const r of roots) destroyObjectLights(r, sink);
 }
-
-/** Strip object lights from a CLONE (paperdoll / examine viewports render their own light rig). */
-export function stripClonedObjectLights(root: THREE.Object3D): void {
-  const drop: THREE.Object3D[] = [];
-  root.traverse((o) => { if (o.userData?.datLightTracked) drop.push(o); });
-  for (const o of drop) o.parent?.remove(o);
-}

@@ -4,12 +4,11 @@
  * the next use reads again and finds it. A file that is genuinely absent
  * (no miss recorded) is still cached as absent.
  *   - PaperdollPoser: else the paperdoll shows the live pose all session;
- *   - ExamineFigurePoser: else every examine of that creature shows its live pose;
+ *   - ExamineFigurePoser: else every examine of that creature is posed with the live frames;
  *   - GameUI.paperdollClickMap: else drops onto the paperdoll do nothing all session.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { PaperdollPoser } from '../packages/renderer/src/ui/ChargenViewAnimation.js';
 import { ExamineFigurePoser } from '../packages/renderer/src/ui/ExamineFigurePose.js';
@@ -43,12 +42,12 @@ describe('posers don\'t cache a streamed miss', () => {
   it('ExamineFigurePoser reads the motion table again after a miss; a real absence is cached', () => {
     const state = { streamingMiss: true, reads: [] as number[] };
     const poser = new ExamineFigurePoser(fakeDb(state));
-    poser.pose(new THREE.Group(), 0x09000001);
-    poser.pose(new THREE.Group(), 0x09000001);
+    poser.restFrames(0x09000001);
+    poser.restFrames(0x09000001);
     expect(state.reads.filter((r) => r === 0x09000001)).toHaveLength(2);
     state.streamingMiss = false;
-    poser.pose(new THREE.Group(), 0x09000001);
-    poser.pose(new THREE.Group(), 0x09000001);
+    poser.restFrames(0x09000001);
+    poser.restFrames(0x09000001);
     expect(state.reads.filter((r) => r === 0x09000001)).toHaveLength(3);
   });
 });
