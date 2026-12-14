@@ -18,6 +18,8 @@ export const EXIT_UNTRUSTED = 3;
 export const DEFAULT_EDGE_MARGIN = 0.1;
 /** PhysicsState.NoDraw (packages/shared ace-enums.ts); passed to the page and used by the pure judge. */
 export const PHYSICS_NO_DRAW = 0x20;
+/** Env cells at or above this (low 16 bits) are interior cells. */
+export const INTERIOR_CELL = 0x100;
 
 export interface CensusObject {
   guid: number; wcid: number | null; name: string; setupId: number | null; kind: 'player' | 'creature' | 'item'; wielderId: number; physicsState: number;
@@ -142,7 +144,7 @@ export function judgeObject(o: CensusObject, zone: Zone): { status: Status; reas
   if (zone === 'outside' || zone === 'behind' || zone === 'beyond-far') return { status: 'expected', reason: `outside the frustum (${zone}): centre not on screen` };
   if (zone === 'edge') return { status: 'expected', reason: 'on the frustum edge: its box may straddle the screen side (not judged)' };
   // In the frustum, live, drawable: a decline is a missing draw unless the cell explains it.
-  const interior = o.cell !== undefined && o.cell >= 0x100;
+  const interior = o.cell !== undefined && o.cell >= INTERIOR_CELL;
   // A cell decline excuses only an INTERIOR object (env cell 0x100 and above): an exterior object (a land cell, or a cell the record does not give) is never behind a cell wall, so a decline there is a missing draw.
   if (interior && (o.why === 'cell-not-held' || o.why === 'cell-unknown')) return { status: 'expected', reason: `culled by cell: the feed declines it (${o.why}) because its interior env cell is not held` };
   if (o.why === 'not-live' && o.offscreen && interior) return { status: 'expected', reason: 'culled by cell: the offscreen decision holds an interior root the cell flood does not reach' };
@@ -220,6 +222,9 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
   const othersDrawn = cap.objects.filter((o) => !o.own && o.drawn).length;
   if (othersDrawn === 0) failures.push('no object other than the own character carries a drawn stamp: a feed that drew nothing cannot pass');
   if (cap.feed && cap.feed.drawn === 0) failures.push('the feed reports 0 drawn objects');
+  // An interior scene (the own player in env cell 0x100 or above) is not judged: the plain frustum test and the cell flood do not bind there, so a MISSING row would be a finding about the test, not about the feed. Exit 3, never 4.
+  const ownCell = cap.objects.find((o) => o.own)?.cell;
+  if (ownCell !== undefined && ownCell >= INTERIOR_CELL) failures.push(`interior scene: not judged (the own player is in cell 0x${ownCell.toString(16)}, an interior cell; the census judges exterior scenes)`);
   if (judged < minJudged) failures.push(`only ${judged} objects were judged (in the frustum, live, drawable); at least ${minJudged} needed: a census of nothing is not a pass`);
   const controls = { ok: failures.length === 0, failures };
   const exitCode = !controls.ok ? EXIT_UNTRUSTED : counts.MISSING > 0 ? EXIT_MISSING : EXIT_PASS;

@@ -192,6 +192,57 @@ function identicalPair(z: () => number, reps: number): ChunkRecord[] {
   return out;
 }
 
+/**
+ * Identical builds over `rounds` logins: the same per-rep spreads as `identicalPair`, a page offset of 0.4 ms on cpu and total that changes sign each round (the builds swap pages), plus a per-LOGIN offset
+ * change of sd `loginSd` (the page offset is not the same in two logins). gpu = total - cpu carries none of it. Reps per round = ceil(reps / rounds).
+ */
+function identicalRounds(z: () => number, reps: number, rounds: number, loginSd: number): { records: ChunkRecord[]; perRound: number } {
+  const SD = { cpu: 0.326, total: 0.733, gpu: 0.458 }, RHO = (SD.total ** 2 - SD.cpu ** 2 - SD.gpu ** 2) / (2 * SD.cpu * SD.gpu), OFFSET = 0.4;
+  const perRound = Math.ceil(reps / rounds), offsets: number[] = [];
+  for (let r = 0; r < rounds; r++) offsets.push((r % 2 === 0 ? 1 : -1) * (OFFSET + loginSd * z()));
+  const records: ChunkRecord[] = [];
+  for (let rep = 0; rep < perRound * rounds; rep++) {
+    const o = offsets[Math.floor(rep / perRound)], z1 = z(), z2 = z();
+    const dCpu = SD.cpu * z1 + o, dGpu = SD.gpu * (RHO * z1 + Math.sqrt(1 - RHO * RHO) * z2);
+    records.push({ rep, arm: 'parent', cpu: [5], total: [8] }, { rep, arm: 'candidate', cpu: [5 + dCpu], total: [8 + dCpu + dGpu] });
+  }
+  return { records, perRound };
+}
+const identicalFailRate = (rounds: number, loginSd: number, trials = 2000): number => {
+  const z = gauss(20261214);
+  let fails = 0;
+  for (let i = 0; i < trials; i++) { const { records, perRound } = identicalRounds(z, DEFAULT_REPS, rounds, loginSd); if (!perfVerdict(records, { perRound }).pass) fails++; }
+  return fails / trials;
+};
+
+describe('the false-FAIL rate of identical builds at --rounds 2, 4, 6, 8 (seeded, 2000 trials each, 96 reps, 0.3 ms)', () => {
+  // Measured with this seed (tsx probe, 2000 trials of identicalRounds): the numbers in docs/acgl2-verify.md come from here. The bands are +-3 points around them.
+  it('page offset the same in every login (loginSd 0): 2 rounds 1.2%, 4 rounds 42.8%, 6 rounds 11.9%, 8 rounds 4.9%', () => {
+    expect(Math.abs(identicalFailRate(2, 0) - 0.012)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(4, 0) - 0.428)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(6, 0) - 0.119)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(8, 0) - 0.049)).toBeLessThan(0.03);
+  });
+  it('page offset moving 0.2 ms (sd) between logins: 2 rounds 13.8%, 4 rounds 88.7%, 6 rounds 41.0%, 8 rounds 24.0%', () => {
+    expect(Math.abs(identicalFailRate(2, 0.2) - 0.138)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(4, 0.2) - 0.887)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(6, 0.2) - 0.41)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(8, 0.2) - 0.24)).toBeLessThan(0.03);
+  });
+  it('control: a real +0.5 ms regression on every column still FAILs every one of 100 trials at 6 and at 8 rounds, with the login spread', () => {
+    for (const rounds of [6, 8]) {
+      const z = gauss(99 + rounds);
+      let caught = 0;
+      for (let i = 0; i < 100; i++) {
+        const { records, perRound } = identicalRounds(z, DEFAULT_REPS, rounds, 0.2);
+        const slow = records.map((r) => (r.arm === 'candidate' ? { ...r, cpu: r.cpu.map((v) => v + 0.5), total: r.total.map((v) => v + 0.5) } : r));
+        if (!perfVerdict(slow, { perRound }).pass) caught++;
+      }
+      expect(caught).toBe(100);
+    }
+  });
+});
+
 describe('the false-FAIL rate of two identical builds', () => {
   it('at the default reps and tolerance, identical builds with the demo spreads FAIL in at most 5% of 2000 seeded trials', () => {
     const z = gauss(20261214), perRound = DEFAULT_REPS / 2;

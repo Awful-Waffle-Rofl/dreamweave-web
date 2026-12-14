@@ -103,9 +103,9 @@ export const PIXEL_CURVE: readonly number[] = [0, 4, 8, 16, 32, 64];
  * pair's own noise outside what those pairs showed can still cross it; re-run the A/A (docs/acgl2-verify.md) before trusting a new failure. Each constant is the pooled max rounded up with a margin.
  * A cross-renderer pair has no allowed share: it is gallery only.
  */
-export const CALIBRATED_MAX_SHARE: Readonly<Record<Driver, number>> = { acgl2: 0.003, three: 0.006 };
+export const CALIBRATED_MAX_SHARE: Readonly<Record<Driver, number>> = { acgl2: 0.005, three: 0.006 };
 /** How many A/A login pairs (six yaw views each) back each constant, and the largest view share seen in them (a fraction). */
-export const CALIBRATION_RUNS: Readonly<Record<Driver, { pairs: number; maxSeen: number }>> = { acgl2: { pairs: 1, maxSeen: 0.00232 }, three: { pairs: 1, maxSeen: 0.0043 } };
+export const CALIBRATION_RUNS: Readonly<Record<Driver, { pairs: number; maxSeen: number }>> = { acgl2: { pairs: 4, maxSeen: 0.00364 }, three: { pairs: 1, maxSeen: 0.0043 } };
 
 /**
  * The conditions the constants were measured under. Outside them the calibration says nothing, so the tool gates on no share unless `--max-share` is given explicitly.

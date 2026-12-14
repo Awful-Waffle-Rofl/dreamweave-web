@@ -107,6 +107,20 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
     expect(int.exitCode).toBe(EXIT_UNTRUSTED);
     expect(int.controls.failures.join(' ')).toMatch(/drawn/);
   });
+  it('the own player in an interior cell (0x100 and above) is exit 3 "interior scene: not judged", never 4, even with a MISSING object; an exterior cell, or none, keeps the 4', () => {
+    const missing = (): CensusObject => obj({ drawn: false, why: 'part-state' });
+    for (const cell of [0x100, 0x105, 0xffff]) {
+      const r = judgeCensus(capture([OWN(), obj(), missing()].map((o) => (o.own ? { ...o, cell } : o))));
+      expect(r.counts.MISSING).toBe(1); // the object IS missing; the scene is just not judgeable
+      expect(r.exitCode).toBe(EXIT_UNTRUSTED);
+      expect(r.controls.failures.join(' ')).toMatch(/interior scene: not judged/);
+    }
+    for (const cell of [0xff, 0x21, 0x0, undefined]) {
+      const r = judgeCensus(capture([OWN(), obj(), missing()].map((o) => (o.own ? { ...o, cell } : o))));
+      expect(r.exitCode).toBe(EXIT_MISSING);
+      expect(r.controls.failures.join(' ')).not.toMatch(/interior scene/);
+    }
+  });
   it('zero drawn is not a pass: no non-own object drawn, or feed.drawn === 0, is exit 3 even with minJudged 0', () => {
     const none = judgeCensus(capture([OWN(), obj({ x: 900, drawn: false })]), { minJudged: 0 });
     expect(none.exitCode).toBe(EXIT_UNTRUSTED);

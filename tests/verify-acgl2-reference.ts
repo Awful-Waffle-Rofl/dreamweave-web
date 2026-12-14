@@ -411,7 +411,7 @@ describe('the reference table carries the caveat about what the candidate does n
 
 describe('parseVerifyArgs: the reference options', () => {
   it('defaults keep both builds on acgl2; the three reference, the threshold, the allowed share and the noise mode parse; bad values are refused', () => {
-    expect(parseVerifyArgs(['--pin-clock'])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: 0.003, maxShareSource: 'calibrated', pinClock: true });
+    expect(parseVerifyArgs(['--pin-clock'])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: CALIBRATED_MAX_SHARE.acgl2, maxShareSource: 'calibrated', pinClock: true });
     expect(parseVerifyArgs(['--pin-clock', '--parent-driver', 'three', '--candidate-driver', 'three']).maxShare).toBe(0.006);
     expect(parseVerifyArgs(['--max-share', '0.01']).maxShare).toBe(0.01);
     // a cross-renderer pair is gallery only, with or without the flag
