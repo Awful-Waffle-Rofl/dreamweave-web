@@ -362,10 +362,12 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     const data = create(B);
     const o = som.createObject(data)!;
     const cell0 = o.record!.cellId;
+    const pos0 = [o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]];
     som.applyPublicLocationUpdate(B, 0xa9b50019, 110, 125, 12, 1, 0, 0, 0);
     som.updateInteriorVisibility(() => undefined);
     expect(o.mesh).toBeNull();
     expect(o.record!.cellId).toBe(cell0);
+    expect([o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]]).toEqual(pos0); // the update moved the object, not its record
     ctl.build = true;
     som.rebuildMesh(B, data);
     expect([o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]]).toEqual([o.worldX, o.worldY, o.worldZ]);
@@ -436,6 +438,24 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     som.updateAnimations(1 / 30);
     som.updateAnimations(1 / 30);
     expect(o.record!.pos[0]).toBe(before);
+  });
+
+  it('a missile that has no parts is never registered, and one that loses its parts is out of the live list and dropped by the projectile step', () => {
+    const { made: { som }, ctl } = rig();
+    const flying = (): Set<number> => new Set((som as unknown as { projectiles: Map<number, unknown> }).projectiles.keys());
+    ctl.build = false;
+    som.createObject(create(M2, { physicsState: PhysicsState.Missile, velocityX: 5, velocityY: 0, velocityZ: 0 }));
+    expect(flying().has(M2)).toBe(false); // not registered at create: the body waits for parts
+    ctl.build = true;
+    const m = som.createObject(create(M, { physicsState: PhysicsState.Missile, velocityX: 5, velocityY: 0, velocityZ: 0 }))!;
+    expect(flying().has(M)).toBe(true);
+    ctl.build = false;
+    som.updateAppearance({ guid: M, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], instanceSequence: 0, visualDescSequence: 1 } as never);
+    expect(m.mesh).toBeNull();
+    expect(m.record!.geometry).toBe(false);
+    expect(som.liveProjectileObjects()).toEqual([]); // before the step: the list asks the parts, not the body map
+    som.updateAnimations(1 / 30);
+    expect(flying().has(M)).toBe(false); // the step drops the body of an object with no parts
   });
 
   it('part frames are not published for a record with no parts', () => {
