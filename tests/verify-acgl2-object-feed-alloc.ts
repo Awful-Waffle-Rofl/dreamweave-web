@@ -1,7 +1,7 @@
 /**
  * acgl2 host: what the server-object feed's `update` allocates per frame, measured on its own (the driver writes poses from precomputed arrays, so no
  * `Math.sin` or Quaternion setter is in the measured window). The numbers are printed (`ALLOC ...`) so a regression is visible; the assertions are loose
- * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31, every mesh stamped with `objCellId` as the host does) and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
+ * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31, every object's record carrying its int32 `cellId`) and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +11,8 @@ import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { drawnParts } from './_harness/drawnParts.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { SelfFeedSource } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -51,20 +53,20 @@ class PickTarget extends NullTarget {
 
 function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, target: Acgl2ObjectTarget = new NullTarget()): { step(): void; read(): number; drawn(): number; feed: Acgl2ObjectFeed; world: Map<number, FeedObject> } {
   const world = new Map<number, FeedObject>();
-  const meshes: THREE.Group[] = [];
+  const records: ObjectRecord[] = [];
   for (let i = 0; i < N; i++) {
     const g = new THREE.Group();
     for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
-    // Every mesh carries the key, as the host stamps it (ServerObjectManager.updateInteriorVisibility, every frame): an env cell for the indoor variant (`low`: the same id below 2^31),
-    // a land cell (isEnvCell false, so cell 0) for the rest. Without it the feed's one load site sees meshes with and without the key and boxes the double (16 B): a fixture artefact.
-    g.userData.objCellId = variant === 'cells' ? ((low ? 0x29b40100 : 0xa9b40100) + i) >>> 0 : (0xa9b40000 + i) >>> 0;
+    // Every object has a record, as the host makes one with the mesh: its cell is an int32 (an env cell for the indoor variant, `low`: the same id below 2^31), a land cell
+    // (isEnvCell false, so cell 0) for the rest. The record holds the int32 itself, so the feed's one load site never meets an id above 2^31 as a heap number.
+    const record = recordFromRoot(g, variant === 'cells' ? ((low ? 0x29b40100 : 0xa9b40100) + i) : (0xa9b40000 + i));
     if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
       g.children[1].add(copy);
     }
-    meshes.push(g);
+    records.push(record);
     world.set(0x80000100 + i, {
-      guid: 0x80000100 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+      guid: 0x80000100 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
     } as unknown as FeedObject);
   }
@@ -87,8 +89,8 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, ta
   let t = 0;
   for (let i = 0; i < 6; i++) feed.update(++t, K);
   return {
-    step(): void { const x = xs[t & 63]; for (let i = 0; i < N; i++) meshes[i].position.x = x; feed.update(++t, K); },
-    read(): number { let s = 0; for (let i = 0; i < N; i++) s = (s + ((meshes[i].userData.objCellId as number | undefined) ?? 0)) | 0; return s; },
+    step(): void { const x = xs[t & 63]; for (let i = 0; i < N; i++) records[i].pos[0] = x; feed.update(++t, K); },
+    read(): number { let s = 0; for (let i = 0; i < N; i++) s = (s + records[i].cellId) | 0; return s; },
     drawn(): number { sink.length = 0; drawnParts(feed, world.values(), sink); return sink.length; },
     feed, world,
   };
@@ -113,10 +115,10 @@ describe('server-object feed: bytes per update, isolated', () => {
       per[v] = a / (N * FRAMES);
       out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
     }
-    // A bare read of the host's `userData.objCellId` in this loop (reference: costs ~0).
+    // A bare read of the record's `cellId` in this loop (reference: costs ~0).
     const cellRead = build('cells');
     const readOnly = worst(() => { cellRead.read(); });
-    out.push(`bare read of objCellId ${readOnly} (${(readOnly / (N * FRAMES)).toFixed(2)} B/object/frame)`);
+    out.push(`bare read of cellId ${readOnly} (${(readOnly / (N * FRAMES)).toFixed(2)} B/object/frame)`);
     // Probes (printed, not asserted): the same loops with the id below 2^31 (a Smi): the reference for what a number above 2^31 costs.
     for (const v of ['cells', 'held'] as const) {
       const lo = build(v, true);
@@ -152,19 +154,21 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     const visual = { setupId: 0x02000011, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
     const app = { basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
     let n = 0;
-    const src = new SelfFeedSource({
+    const record = recordFromRoot(model);
+    record.noDegrade = true;
+    const src = new SelfFeedSource(record, {
       guid: () => 0x50000001, model: () => model, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
       frames: () => arrays[n & 1], cell: () => (indoor ? 0xa9b40155 | 0 : 0), heldVisual: () => visual,
     });
     src.setLevels(LIGHT_HIGH); src.setHeldLevels(0x80000011, LIGHT_HIGH);
-    if (fade > 0) applyViewerFade(model, fade);
+    if (fade > 0) applyViewerFade(record, model, fade);
     const read = allocatingSource ? (): ReturnType<typeof src.read> => { const p = src.read(); return p ? { ...p } : p; } : src.read;
     const noWorld = new Map<number, FeedObject>(); // one empty world for every frame: a `new Map()` in the source is the test's own 184 B
     const feed = new Acgl2ObjectFeed({ objects: () => noWorld, frames: () => null, cellHeld: () => true, cellVersion: () => 1, player: read }, () => {});
     feed.attach(new NullTarget());
     const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
     const sink: THREE.Object3D[] = [];
-    const step = (): void => { n++; model.position.x = xs[n & 63]; feed.update(n, K); };
+    const step = (): void => { n++; record.pos[0] = xs[n & 63]; feed.update(n, K); };
     for (let i = 0; i < 6; i++) step();
     sink.length = 0; drawnParts(feed, [], sink, { guid: 0x50000001, mesh: model });
     return { step, drawn: sink.length };

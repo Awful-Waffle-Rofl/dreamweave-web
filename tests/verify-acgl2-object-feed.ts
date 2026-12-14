@@ -26,7 +26,7 @@ import {
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { applyViewerFade, viewerFadeLevelQ, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { applyViewerFade, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -35,13 +35,14 @@ import { buildAppearanceOverrides } from '../packages/renderer/src/models/Appear
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
-import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
 import { drawnParts } from './_harness/drawnParts.ts';
 
@@ -76,15 +77,17 @@ function rootOf(name: string, x: number, y: number, z: number, scale = 1): THREE
   return g;
 }
 
-type Fed = FeedObject & { mesh: THREE.Group };
+/** A fixture root and its record (what the host's manager makes together). */
+function withRecord(mesh: THREE.Group): { mesh: THREE.Group; record: ObjectRecord } { return { mesh, record: recordFromRoot(mesh) }; }
+
+type Fed = FeedObject & { mesh: THREE.Group; record: ObjectRecord };
 
 /** A host ServerObject for a CreateObject, with a mesh unless it is carried (no position and no wielder). */
 function fromCreate(d: CreateObjectData): Fed {
   const interior = d.position ? ((d.position.landblock >>> 0) & 0xffff) >= 0x100 : false;
   const mesh = d.position || d.wielderId ? rootOf(`server_${d.guid.toString(16)}`, d.position ? d.position.x : 0, 1, d.position ? d.position.y : 0, d.objScale || 1) : null;
-  if (mesh && interior) mesh.userData.objCellId = d.position!.landblock >>> 0;
   return {
-    guid: d.guid, setupId: d.setupId, itemType: d.itemType, objectDescFlags: d.objectDescFlags, mesh,
+    guid: d.guid, setupId: d.setupId, itemType: d.itemType, objectDescFlags: d.objectDescFlags, mesh, record: mesh ? recordFromRoot(mesh, interior ? d.position!.landblock >>> 0 : 0) : undefined,
     basePalette: d.basePalette, subPalettes: d.subPalettes, textureChanges: d.textureChanges, animPartChanges: d.animPartChanges,
     wielderId: d.wielderId, placement: createObjectPlacement(d), translucency: d.translucency,
     physics: { scale: d.objScale || 1 } as unknown as FeedObject['physics'],
@@ -233,13 +236,13 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
 /** A plain world object: a creature or an item with no appearance changes. */
 function plain(guid: number, setupId: number, itemType: number, x = 100, scale = 1): Fed {
   return {
-    guid, setupId, itemType, objectDescFlags: 0, mesh: rootOf(`server_${guid.toString(16)}`, x, 1, 200, scale),
+    guid, setupId, itemType, objectDescFlags: 0, ...withRecord(rootOf(`server_${guid.toString(16)}`, x, 1, 200, scale)),
     basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], wielderId: 0, placement: undefined, translucency: 0,
     physics: undefined,
   } as unknown as Fed;
 }
 
-const matrixOf = (m: THREE.Object3D): number[] => { const e = new THREE.Matrix4().compose(m.position, m.quaternion, new THREE.Vector3(1, 1, 1)).elements; return Array.from(e); };
+const matrixOf = (o: { record: ObjectRecord }): number[] => { const r = o.record; const e = new THREE.Matrix4().compose(new THREE.Vector3(r.pos[0], r.pos[1], r.pos[2]), new THREE.Quaternion(r.quat[0], r.quat[1], r.quat[2], r.quat[3]), new THREE.Vector3(1, 1, 1)).elements; return Array.from(e); };
 
 // ---------------------------------------------------------------------------------------------------------------- tests
 
@@ -304,13 +307,13 @@ describe('the recorded session', () => {
       expect(h, o.guid.toString(16)).toBeGreaterThan(0);
       const rec = r.layer.live.get(h)!;
       expect(rec.setupId).toBe(o.setupId);
-      expect(rec.scale).toBe(o.mesh.scale.x);
+      expect(rec.scale).toBe(o.record.objScale);
       const p = r.layer.posed.get(h)!;
       expect(p.frames).toBe(fr); // the player's own array, as it is
-      const want = matrixOf(o.mesh);
+      const want = matrixOf(o);
       for (let i = 0; i < 16; i++) expect(Math.abs(p.entry[i] - want[i])).toBeLessThan(1e-12);
-      const id = o.mesh.userData.objCellId as number | undefined;
-      expect(p.cells).toEqual(id !== undefined ? [id | 0] : []);
+      const id = o.record.cellId;
+      expect(p.cells).toEqual(id !== 0 ? [id | 0] : []);
     }
     for (const o of withMesh.filter((x) => recoloured(x))) expect(r.feed.handleOf(o.guid)).toBe(-1);
     expect(r.layer.poses).toBe(plainOnes.length * 5); // once per frame each, no pose skipped and none repeated
@@ -318,6 +321,44 @@ describe('the recorded session', () => {
     const hide = r.parts();
     expect(hide.length).toBe(plainOnes.length * PARTS);
     expect(new Set(hide)).toEqual(new Set(plainOnes.flatMap((o) => o.mesh.children)));
+  });
+
+  it('the record is the feed\'s only source (C1a-1): scribbling on the three root changes nothing acgl2 receives, and every record write reaches the layer the frame it is made', () => {
+    const o = withMesh.find((x) => !recoloured(x) && x.record.cellId === 0)!;
+    const r = rig([o]);
+    r.run(2, KNOBS({ recolour: false }));
+    const h = r.feed.handleOf(o.guid);
+    expect(h).toBeGreaterThan(0);
+    const entry0 = Array.from(r.layer.posed.get(h)!.entry);
+    const cells0 = [...r.layer.posed.get(h)!.cells];
+    // The old three fields: moved, rotated, rescaled, hidden and re-celled on the root, with the record untouched.
+    o.mesh.position.set(999, 999, 999); o.mesh.quaternion.set(0, 1, 0, 0); o.mesh.scale.setScalar(7); o.mesh.visible = false; o.mesh.userData.objCellId = 0xa9b40155;
+    r.run(2, KNOBS({ recolour: false }));
+    expect(r.feed.isDrawn(o.guid)).toBe(true);
+    expect(r.layer.live.get(h)!.scale).toBe(o.record.objScale);
+    expect(Array.from(r.layer.posed.get(h)!.entry)).toEqual(entry0);
+    expect([...r.layer.posed.get(h)!.cells]).toEqual(cells0);
+    expect(r.layer.creates).toBe(1);
+    // The record: pose, cell, drawn.
+    o.record.pos[0] = 12.5; o.record.pos[1] = -3; o.record.pos[2] = 40;
+    o.record.quat[0] = 0; o.record.quat[1] = Math.SQRT1_2; o.record.quat[2] = 0; o.record.quat[3] = Math.SQRT1_2;
+    o.record.cellId = 0xa9b40155 | 0;
+    r.run(1, KNOBS({ recolour: false }));
+    const want = matrixOf(o);
+    const p = r.layer.posed.get(h)!;
+    for (let i = 0; i < 16; i++) expect(Math.abs(p.entry[i] - want[i])).toBeLessThan(1e-12);
+    expect(p.cells).toEqual([0xa9b40155 | 0]);
+    o.record.drawn = false;
+    r.run(1, KNOBS({ recolour: false }));
+    expect(r.feed.isDrawn(o.guid)).toBe(false);
+    o.record.drawn = true;
+    r.run(1, KNOBS({ recolour: false }));
+    expect(r.feed.isDrawn(o.guid)).toBe(true);
+    // The viewer fade and noDegrade are the record's too: a fade written to the record (with no three root involved) reaches the layer as translucency.
+    const writes = r.layer.matCalls.length;
+    o.record.viewerFadeQ = 500000;
+    r.run(2, KNOBS({ recolour: false }));
+    expect(r.layer.matCalls.slice(writes).filter((c) => c[0] === 't' && c[1] === h).map((c) => c[3])).toEqual([0.5]);
   });
 
   it('by default the recoloured NPCs are taken too and dressed: each recoloured object gets exactly one appearance.set with the converted texture overrides and palette; plain ones none', () => {
@@ -433,9 +474,9 @@ describe('the recorded session', () => {
 });
 
 describe('the player\'s own model never degrades (A5.4)', () => {
-  it('an object whose mesh carries DegradeLod.NO_DEGRADE_KEY (the local player\'s model, LocalPlayerObject) is created with noDegrade; an ordinary object is not', () => {
+  it('an object whose record carries noDegrade (the local player\'s record, LocalPlayerObject) is created with noDegrade; an ordinary object is not', () => {
     const me = plain(0x50000001, 0x02000001, ItemType.Creature, 10), other = plain(0x50000002, 0x02000002, ItemType.Creature, 20);
-    me.mesh.userData[DegradeLod.NO_DEGRADE_KEY] = true;
+    me.record.noDegrade = true;
     const r = rig([me, other]);
     r.run(1);
     expect(r.layer.noDegrade.get(r.feed.handleOf(me.guid))).toBe(true);
@@ -467,7 +508,7 @@ describe('refusals leave the object on three', () => {
     const r = rig([a, b, c]);
     r.feed.traceWhy(true);
     r.layer.refuseSetups.add(0x02000002);
-    c.mesh.visible = false; // the host hides it (a cell or offscreen rule): not a decline of acgl2's own
+    c.record.drawn = false; // the host hides it (a cell or offscreen rule): not a decline of acgl2's own
     r.run(1);
     const tally = r.feed.counts.declined;
     expect(FEED_WHY_NAMES.length).toBe(tally.length);
@@ -478,7 +519,7 @@ describe('refusals leave the object on three', () => {
     expect(r.feed.whyOf(c.guid)).toBe(FeedWhy.NotLive);
     expect(tally[FeedWhy.NotLive]).toBe(1);
     r.layer.refuseSetups.delete(0x02000002);
-    c.mesh.visible = true;
+    c.record.drawn = true;
     r.layer.unfiled.add(1); // a's handle: the pose files nothing
     r.run(OBJECT_REFUSED_RETRY_FRAMES + 1);
     expect(r.feed.whyOf(a.guid)).toBe(FeedWhy.NotFiled);
@@ -489,7 +530,7 @@ describe('refusals leave the object on three', () => {
 
   it('an object acgl2 cannot file (nothing loaded under it) stays on three until it can; an object in a cell acgl2 does not hold likewise', () => {
     const a = plain(0x80000001, 0x02000001, ItemType.Creature), b = plain(0x80000002, 0x02000002, ItemType.Misc);
-    b.mesh.userData.objCellId = 0xa9b40155;
+    b.record.cellId = 0xa9b40155 | 0;
     const r = rig([a, b]);
     r.layer.unfiled.add(1);
     r.heldCells = new Set();
@@ -617,9 +658,8 @@ describe('held copies', () => {
       expect(r.feed.counts.copiesRefused, how).toBe(0);
       const ch = [...r.layer.attached.keys()][0];
       if (how === 'translucent') expect(r.layer.matCalls.filter((c) => c[1] === ch && c[0] === 't')).toEqual([['t', ch, -1, 0.5]]); // the copy's own fade reaches the layer
-      // the light's carrier stays lit under the part three hides for its main pass: that part is "in the world, not drawn"
-      if (how === 'light') expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBe(true);
-      else expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBeUndefined();
+      // nothing hides the holder's part for three any more, so no part is marked NO_DRAW for the light's carrier (the mark died with the main-pass hide)
+      expect(holder.mesh.getObjectByName('part_1')!.userData['acNoDraw'], how).toBeUndefined();
     }
   });
 });
@@ -681,106 +721,12 @@ describe('held copies are re-evaluated every frame', () => {
     r.run(1, KNOBS());
     back(r, holder);
   });
-  it('a light added to the copy after the attach: the copy stays attached, and its part is marked NO_DRAW so the carrier stays lit under the part three hides', () => {
+  it('a light added to the copy after the attach: the copy stays attached and the holder stays drawn', () => {
     const { holder, copy, r } = attached();
     initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
     r.run(2);
     expect(r.layer.attached.size).toBe(1);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
-    expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBe(true);
-  });
-  /** A held torch the way the world has it: the light hangs off a carrier at the scene root (a real ObjectLightCarrier), as the sink gives it. */
-  function torch() {
-    const { holder, item, copy, r } = attached();
-    const scene = new THREE.Scene();
-    scene.add(holder.mesh);
-    const sink = { track() { /* the pool is not under test */ }, untrack() { /* the pool is not under test */ }, lightParent: scene };
-    initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, sink);
-    const carrier = objectLightCarrierOf(copy)!;
-    const part = holder.mesh.getObjectByName('part_1')!;
-    return { holder, item, copy, r, scene, sink, carrier, part };
-  }
-  it('the consumer: with the holder drawn by acgl2 the host hides the holder\'s part, and the REAL ObjectLightCarrier of the torch under it stays lit; without the mark it would go dark', () => {
-    const { holder, r, carrier, part } = torch();
-    r.run(2);
-    expect(r.feed.isDrawn(holder.guid)).toBe(true);
-    part.visible = false; // the host\'s main-pass hide of the parts acgl2 draws
-    carrier.sync();
-    expect(carrier.visible).toBe(true);
-    // the control: the same chain with the mark taken off is exactly what ObjectLightCarrier treats as hidden
-    setObjectNoDraw(part, false);
-    carrier.sync();
-    expect(carrier.visible).toBe(false);
-  });
-  it('the NO_DRAW mark is taken back when the copy stops carrying a light, leaves, or the holder is unfiled or gone', () => {
-    const t = torch();
-    t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
-    // the light is destroyed
-    destroyObjectLights(t.copy, t.sink);
-    t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
-    // a light again, then the item leaves (the host has no desc): the copy goes, the mark goes with it
-    initObjectLights(t.copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, t.sink);
-    t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
-    t.r.world.delete(t.item.guid); t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
-    t.r.world.set(t.item.guid, t.item); t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
-    // the holder is unfiled (the host culls it): three draws it again, so nothing is hidden and nothing is marked
-    t.holder.mesh.visible = false; t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
-    t.holder.mesh.visible = true; t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
-    // the holder leaves the world
-    t.r.world.delete(t.holder.guid); t.r.run(3);
-    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
-  });
-  it('the NO_DRAW mark is taken back when the host drops the copy node itself (the item is unwielded)', () => {
-    const t = torch();
-    t.r.run(2);
-    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
-    t.copy.removeFromParent();
-    t.r.run(2);
-    expect(t.r.layer.attached.size).toBe(0);
-    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
-  });
-  it('two lit copies under one part: letting go of one keeps the mark the other still needs; the last one clears it', () => {
-    const holder = plain(0x80000c01, 0x02000010, ItemType.Creature, 50);
-    const scene = new THREE.Scene(); scene.add(holder.mesh);
-    const sink = { track() { /* not under test */ }, untrack() { /* not under test */ }, lightParent: scene };
-    const part = holder.mesh.getObjectByName('part_1')!;
-    const items: Fed[] = [], copies: THREE.Group[] = [];
-    for (let i = 0; i < 2; i++) {
-      const item = plain(0x80000c10 + i, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
-      (item as { physics: unknown }).physics = { scale: 1 };
-      const copy = new THREE.Group(); copy.name = `wielded_${3 + i}`; copy.userData.wieldedGuid = item.guid;
-      part.add(copy);
-      initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, sink);
-      items.push(item); copies.push(copy);
-    }
-    const r = rig([holder, ...items]);
-    r.run(2);
-    expect(r.layer.attached.size).toBe(2);
-    expect(part.userData[NO_DRAW_KEY]).toBe(true);
-    const dels: string[] = [];
-    part.userData = new Proxy(part.userData, { deleteProperty(t, k) { dels.push(String(k)); return Reflect.deleteProperty(t, k); } }); // the mark must never come off in between, not just be back by the next look
-    copies[0].removeFromParent(); r.run(2);
-    expect(r.layer.attached.size).toBe(1);
-    expect(dels).toEqual([]);
-    expect(part.userData[NO_DRAW_KEY]).toBe(true); // the other copy's light still needs it
-    destroyObjectLights(copies[1], sink); r.run(2);
-    expect(part.userData[NO_DRAW_KEY]).toBeUndefined();
-  });
-  it('the NO_DRAW mark is taken back when the feed releases every object (the switch goes off) and on detach', () => {
-    for (const how of ['release', 'detach'] as const) {
-      const t = torch();
-      t.r.run(2);
-      expect(t.part.userData[NO_DRAW_KEY], how).toBe(true);
-      if (how === 'release') t.r.feed.release(); else t.r.feed.detach();
-      expect(t.part.userData[NO_DRAW_KEY], how).toBeUndefined();
-    }
   });
   it('a recoloured held item is dressed and kept; the appearance kill switch flipped live takes it out, and back', () => {
     const { holder, item, r } = attached();
@@ -941,7 +887,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const h = r.feed.handleOf(a.guid);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(effective(r.layer, 't', h, 0)).toEqual([0, 0.25, 0, 0, 0.5, 0]);
-    applyViewerFade(a.mesh, 0.5); r.run(2);
+    applyViewerFade(a.record, a.mesh, 0.5); r.run(2);
     expect(effective(r.layer, 't', h, 0)).toEqual([0.5, 0.625, 0.5, 0.5, 0.75, 0.5]);
     set(1, 0); set(4, 0); r.run(2); // uniform again: the one whole-object write
     expect(effective(r.layer, 't', h, 0)).toEqual(Array(PARTS).fill(0.5));
@@ -1164,21 +1110,21 @@ describe('a scale ramp and the cell cache', () => {
     const r = rig([a]);
     r.run(1);
     const h = r.feed.handleOf(a.guid);
-    for (let f = 0; f < 30; f++) { a.mesh.scale.setScalar(2 + f * 0.1); r.run(1); }
+    for (let f = 0; f < 30; f++) { a.record.objScale = 2 + f * 0.1; r.run(1); }
     expect(r.layer.creates).toBe(1);
     expect(r.layer.removes).toEqual([]);
     expect(r.feed.handleOf(a.guid)).toBe(h);
     const e = r.layer.posed.get(h)!.entry;
-    const unit = matrixOf(a.mesh);
+    const unit = matrixOf(a);
     for (let i = 0; i < 16; i++) expect(Math.abs(e[i] - unit[i]), String(i)).toBeLessThan(1e-12); // the pose carries no scale: the layer multiplies its own
     expect(r.layer.scaleCalls.length).toBe(29); // once per change (the first step keeps the creation scale)
-    expect(r.layer.live.get(h)!.scale).toBe(a.mesh.scale.x);
+    expect(r.layer.live.get(h)!.scale).toBe(a.record.objScale);
     r.run(5);
     expect(r.layer.scaleCalls.length).toBe(29); // none while it stays
   });
   it('with a cell version the hub is asked once per object per change, not every frame; a version bump asks again, a new cell asks again', () => {
     const a = plain(0x80000090, 0x02000001, ItemType.Creature), b = plain(0x80000091, 0x02000002, ItemType.Creature, 30);
-    a.mesh.userData.objCellId = 0xa9b40155; b.mesh.userData.objCellId = 0xa9b40156;
+    a.record.cellId = 0xa9b40155 | 0; b.record.cellId = 0xa9b40156 | 0;
     const r = rig([a, b]);
     r.cellVer = 1; r.heldCells = new Set([0xa9b40155, 0xa9b40156]);
     r.run(10);
@@ -1188,14 +1134,14 @@ describe('a scale ramp and the cell cache', () => {
     r.run(5);
     expect(r.cellCalls).toBe(4);
     expect(new Set(r.parts())).toEqual(new Set(b.mesh.children));
-    a.mesh.userData.objCellId = 0xa9b40156; // it walked into a held cell
+    a.record.cellId = 0xa9b40156 | 0; // it walked into a held cell
     r.run(3);
     expect(r.cellCalls).toBe(5);
     expect(r.parts().length).toBe(2 * PARTS);
   });
   it('without a cell version the hub is asked every frame (the cache never serves a stale answer)', () => {
     const a = plain(0x80000092, 0x02000001, ItemType.Creature);
-    a.mesh.userData.objCellId = 0xa9b40155;
+    a.record.cellId = 0xa9b40155 | 0;
     const r = rig([a]);
     r.heldCells = new Set([0xa9b40155]);
     r.run(4);
@@ -1245,14 +1191,14 @@ describe('what stays on three on purpose', () => {
     const r = rig([a, b]);
     r.run(1);
     expect(r.parts().length).toBe(2 * PARTS);
-    a.mesh.visible = false;
+    a.record.drawn = false;
     r.run(1);
     expect(new Set(r.parts())).toEqual(new Set(b.mesh.children));
     expect(r.layer.posed.has(r.feed.handleOf(a.guid))).toBe(false); // unfiled
     const hides = r.layer.hides;
     r.run(3);
     expect(r.layer.hides).toBe(hides); // once, not every frame
-    a.mesh.visible = true;
+    a.record.drawn = true;
     (b as { outOfWorld?: boolean }).outOfWorld = true;
     r.run(1);
     expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
@@ -1298,13 +1244,13 @@ describe('steady state', () => {
     const objs: Fed[] = [];
     for (let i = 0; i < 80; i++) {
       const o = plain(0x80000100 + i, 0x02000001 + (i % 7), i % 3 ? ItemType.Creature : ItemType.Misc, 5 + i * 3, 1 + (i % 4) * 0.1);
-      if (i % 5 === 0) o.mesh.userData.objCellId = (0xa9b40100 + i) >>> 0;
+      if (i % 5 === 0) o.record.cellId = (0xa9b40100 + i) | 0;
       objs.push(o);
     }
     // The real cell hub answers `cellHeld`, so an id above 2^31 going through `holds` is measured too (a Set lookup of an unsigned id can box).
     const hub = new Acgl2CellFeedHub();
     const cells = new Map<number, { visible: boolean }>();
-    for (const o of objs) { const id = o.mesh.userData.objCellId as number | undefined; if (id !== undefined) cells.set(id, { visible: true }); }
+    for (const o of objs) { const id = o.record.cellId >>> 0; if (id !== 0) cells.set(id, { visible: true }); }
     const srcs: CellFrameSources = { surface: () => new Map(), indoorView: () => null, indoorClip: () => null, landscape: () => false, dungeon: { active: () => true, cells: () => cells, drawnCells: () => null } };
     hub.attach({ loadCell: () => true, unloadCell: () => {}, setCellFrame: () => {} });
     hub.update(srcs, { view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array(3) }, 1);
@@ -1323,7 +1269,7 @@ describe('steady state', () => {
     let t = 0;
     const once = (): void => {
       t++;
-      for (let i = 0; i < objs.length; i++) { const m = objs[i].mesh; m.position.x = 5 + i * 3 + (t % 50) * 0.1; m.quaternion.y = Math.sin(t * 0.01 + i); m.quaternion.w = Math.cos(t * 0.01 + i); m.quaternion.x = 0; m.quaternion.z = 0; }
+      for (let i = 0; i < objs.length; i++) { const m = objs[i].record; m.pos[0] = 5 + i * 3 + (t % 50) * 0.1; m.quat[1] = Math.sin(t * 0.01 + i); m.quat[3] = Math.cos(t * 0.01 + i); m.quat[0] = 0; m.quat[2] = 0; }
       r.feed.update(1000 + t, K);
       hidden.length = 0;
       drawnParts<THREE.Object3D>(r.feed, r.world.values(), hidden);
@@ -1338,7 +1284,7 @@ describe('steady state', () => {
     // bound would flake; the finding is reported with the PR instead of pinned here.
     const moveOnly = (): void => {
       t++;
-      for (let i = 0; i < objs.length; i++) { const m = objs[i].mesh; m.position.x = 5 + i * 3 + (t % 50) * 0.1; m.quaternion.y = Math.sin(t * 0.01 + i); m.quaternion.w = Math.cos(t * 0.01 + i); m.quaternion.x = 0; m.quaternion.z = 0; }
+      for (let i = 0; i < objs.length; i++) { const m = objs[i].record; m.pos[0] = 5 + i * 3 + (t % 50) * 0.1; m.quat[1] = Math.sin(t * 0.01 + i); m.quat[3] = Math.cos(t * 0.01 + i); m.quat[0] = 0; m.quat[2] = 0; }
     };
     const created = r.layer.creates, removed = r.layer.removes.length, posesBefore = r.layer.poses;
     for (let f = 0; f < 1000; f++) { moveOnly(); r.feed.update(1000 + t, K); }
@@ -1346,7 +1292,7 @@ describe('steady state', () => {
     expect(r.layer.removes.length).toBe(removed);
     expect(r.layer.poses - posesBefore).toBe(80 * 1000); // every object posed every frame
     expect(r.feed.counts).toMatchObject({ drawn: 80, refused: 0, faults: 0, copies: 8 });
-    const sink = drawnParts(r.feed, r.world.values());
+    const sink = drawnParts<THREE.Object3D>(r.feed, r.world.values());
     expect(sink.length).toBe(80 * PARTS);
   }, 120_000);
 });
@@ -1487,7 +1433,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const h = r.feed.handleOf(holder.guid);
     expect(r.layer.attached.size).toBe(1);
     const creates = r.layer.creates;
-    holder.mesh.scale.setScalar(3);
+    holder.record.objScale = 3;
     r.run(3);
     expect(r.layer.creates).toBe(creates);
     expect(r.layer.removes).toEqual([]);
@@ -1530,7 +1476,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     r.run(2);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     r.layer.refuseScale = true;
-    a.mesh.scale.setScalar(2);
+    a.record.objScale = 2;
     r.run(1);
     expect(r.feed.isDrawn(a.guid)).toBe(false);
     expect(r.parts().length).toBe(0);
@@ -1696,15 +1642,19 @@ describe('the local player (A4.7b)', () => {
   const PLAYER_SETUP = 0x02000001;
   const NO_APP: NonNullable<SelfWorld['app']> = { basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
   interface SelfWorld {
-    model: THREE.Group | null; guid: number | null;
+    model: THREE.Group | null; guid: number | null; record: ObjectRecord;
     app: { basePalette: number; subPalettes: Array<{ paletteId: number; offset: number; length: number }>; textureChanges: Array<{ partIndex: number; oldTexture: number; newTexture: number }>; animPartChanges: Array<{ partIndex: number; partId: number }> } | null;
     placement: number | undefined; ps: number; frames: FeedFrame[] | null; cell: number; visuals: Map<number, SelfHeldVisual>;
   }
   const FR = (z: number): FeedFrame[] => [{ origin: { x: 0, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
 
   function selfRig(opts: { dress?: boolean; objs?: FeedObject[] } = {}) {
-    const w: SelfWorld = { model: rootOf('player_model', 100, 1, 200), guid: GUID, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
-    const src = new SelfFeedSource({
+    const model = rootOf('player_model', 100, 1, 200);
+    // The host's own record of the player (main.ts writes its pose, scale and fade; LocalPlayerObject its noDegrade): the model's place, never degraded.
+    const record = recordFromRoot(model);
+    record.noDegrade = true;
+    const w: SelfWorld = { model, guid: GUID, record, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
+    const src = new SelfFeedSource(record, {
       guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
     });
@@ -1728,7 +1678,7 @@ describe('the local player (A4.7b)', () => {
     expect(h).toBeGreaterThan(0);
     expect(r.layer.live.get(h)!.setupId).toBe(PLAYER_SETUP);
     expect(r.layer.posed.get(h)!.frames).toBe(f1);
-    w.frames = f2; w.model!.position.x = 140; r.run(1);
+    w.frames = f2; w.record.pos[0] = 140; r.run(1);
     const p = r.layer.posed.get(h)!;
     expect(p.frames).toBe(f2); // this frame's array, not the first one
     expect(p.entry[12]).toBe(140);
@@ -1805,28 +1755,28 @@ describe('the local player (A4.7b)', () => {
     const h = r.feed.handleOf(GUID);
     expect(tWrites(r, h)).toEqual([]); // opaque: the layer's default stands
     expect(fadeBitsOf(0)).toBe(0);
-    applyViewerFade(model, cameraPlayerTranslucency(false, 0.325)); // retail: 0.5 at 0.325 m from the pivot
+    applyViewerFade(w.record, model, cameraPlayerTranslucency(false, 0.325)); // retail: 0.5 at 0.325 m from the pivot
     r.run(6);
     expect(tWrites(r, h).length).toBe(1);
     expect(tWrites(r, h)[0]).toBeCloseTo(0.5, 12);
     expect(fadeBitsOf(tWrites(r, h)[0])).toBe(PART_FADED);
     expect(model.visible).toBe(true);
-    applyViewerFade(model, cameraPlayerTranslucency(true, 3)); // first person / in the head: 1
+    applyViewerFade(w.record, model, cameraPlayerTranslucency(true, 3)); // first person / in the head: 1
     r.run(6);
     expect(model.visible).toBe(false); // three's own answer
     expect(r.feed.isDrawn(GUID)).toBe(true); // acgl2 keeps it filed and draws it as translucency 1
     expect(r.layer.hides).toBe(0);
     expect(tWrites(r, h).length).toBe(2);
     expect(fadeBitsOf(tWrites(r, h)[1])).toBe(PART_UNDRAWN);
-    applyViewerFade(model, 0); r.run(6);
+    applyViewerFade(w.record, model, 0); r.run(6);
     expect(tWrites(r, h)).toEqual([tWrites(r, h)[0], 1, 0]);
     expect(model.visible).toBe(true);
     // the integer mirror the feed compares (no boxed double per frame) follows every level applyViewerFade writes, the lift of withoutViewerFade included
-    for (const t of [0.5, 1, 0.123457, 0]) { applyViewerFade(model, t); expect(viewerFadeLevelQ(model)).toBe(Math.round(t * 1e6)); }
-    applyViewerFade(model, 0.5);
-    withoutViewerFade(model, () => { expect(viewerFadeLevelQ(model)).toBe(0); });
-    expect(viewerFadeLevelQ(model)).toBe(500000);
-    applyViewerFade(model, 0); r.run(2);
+    for (const t of [0.5, 1, 0.123457, 0]) { applyViewerFade(w.record, model, t); expect(w.record.viewerFadeQ).toBe(Math.round(t * 1e6)); }
+    applyViewerFade(w.record, model, 0.5);
+    withoutViewerFade(w.record, model, () => { expect(w.record.viewerFadeQ).toBe(0); });
+    expect(w.record.viewerFadeQ).toBe(500000);
+    applyViewerFade(w.record, model, 0); r.run(2);
     expect(r.layer.creates).toBe(1);
   });
 
@@ -1835,7 +1785,7 @@ describe('the local player (A4.7b)', () => {
     const other = plain(0x80000077, 0x02000020, ItemType.Creature, 70);
     r.world.set(other.guid, other);
     r.run(2);
-    applyViewerFade(w.model!, 0.5); r.run(3);
+    applyViewerFade(w.record, w.model!, 0.5); r.run(3);
     expect(tWrites(r, r.feed.handleOf(other.guid))).toEqual([]);
     expect(tWrites(r, r.feed.handleOf(GUID))).toEqual([0.5]);
   });
@@ -1866,10 +1816,10 @@ describe('the local player (A4.7b)', () => {
     expect(r.layer.chars.get(itemH)).toBe(true);
   });
 
-  it('the player\'s own object is created with noDegrade (retail: the own character is never lowered), with or without the model\'s NO_DEGRADE_KEY; the item it holds is not (it degrades as usual)', () => {
-    for (const key of [false, true]) {
+  it('the player\'s own object is created with the record\'s noDegrade (retail: the own character is never lowered; LocalPlayerObject sets it); the item it holds is not (it degrades as usual)', () => {
+    for (const key of [true]) {
       const { r, w } = selfRig();
-      if (key) w.model!.userData[DegradeLod.NO_DEGRADE_KEY] = true; else expect(w.model!.userData[DegradeLod.NO_DEGRADE_KEY]).toBeUndefined();
+      expect(w.record.noDegrade).toBe(key);
       addCopy(w, 0x80000011);
       r.run(4);
       const h = r.feed.handleOf(GUID);
@@ -1947,7 +1897,7 @@ describe('the local player (A4.7b)', () => {
       expect(r.layer.live.get(itemH)!.setupId).toBe(0x02000011);
       expect(r.feed.counts).toMatchObject({ copies: 1, copiesRefused: 0 });
       expect(r.feed.isDrawn(GUID)).toBe(true);
-      applyViewerFade(w.model!, 0.5); r.run(2); // SetTranslucencyHierarchical fades the children too
+      applyViewerFade(w.record, w.model!, 0.5); r.run(2); // SetTranslucencyHierarchical fades the children too
       expect(tWrites(r, itemH)).toEqual([0.5]);
       expect(tWrites(r, h)).toEqual([0.5]);
       src.setHeldLevels(0x80000011, LIGHT_HIGH); r.run(2);
@@ -1974,7 +1924,7 @@ describe('the local player (A4.7b)', () => {
         expect(r.feed.isDrawn(GUID), how).toBe(false);
         expect(r.parts(), how).toEqual([]);
         expect(r.layer.posedHandles(), how).toEqual([]);
-        applyViewerFade(w.model!, 0.5); r.run(2, KNOBS({ skipHeld: true })); // three runs the fade then, on its own
+        applyViewerFade(w.record, w.model!, 0.5); r.run(2, KNOBS({ skipHeld: true })); // three runs the fade then, on its own
         expect(r.parts(), how).toEqual([]);
       }
       // the control: the same copy, plain, is drawn; so is the player holding a torch or a translucent item
@@ -2049,9 +1999,8 @@ describe('the local player (A4.7b)', () => {
   });
 
   describe('where it stands', () => {
-    it('an env cell comes from the source (the model carries no objCellId), is filed in it, and an indoor player in a cell acgl2 does not hold stays on three', () => {
+    it('an env cell comes from the source (written to the record), is filed in it, and an indoor player in a cell acgl2 does not hold stays on three', () => {
       const { r, w } = selfRig();
-      expect(w.model!.userData.objCellId).toBeUndefined();
       w.cell = 0xa9b40155 | 0;
       r.heldCells = new Set([0xa9b40155]);
       r.run(2);
@@ -2089,7 +2038,7 @@ describe('the local player (A4.7b)', () => {
       expect(r.feed.isDrawn(GUID)).toBe(false);
       w.ps = PhysicsState.Hidden; r.run(2);
       expect(r.feed.isDrawn(GUID)).toBe(true);
-      applyViewerFade(w.model!, 1); r.run(2);
+      applyViewerFade(w.record, w.model!, 1); r.run(2);
       expect(r.feed.isDrawn(GUID)).toBe(true);
       expect(fadeBitsOf(tWrites(r, r.feed.handleOf(GUID)).at(-1)!)).toBe(PART_UNDRAWN);
     });
@@ -2100,11 +2049,11 @@ describe('the local player (A4.7b)', () => {
       for (const t of [0.5, 1]) {
         const { r, w } = selfRig();
         const model = w.model!;
-        applyViewerFade(model, t); r.run(3);
+        applyViewerFade(w.record, model, t); r.run(3);
         const h = r.feed.handleOf(GUID);
         const writes = r.layer.matCalls.length;
         let clone!: THREE.Group;
-        withoutViewerFade(model, () => { clone = model.clone(true); });
+        withoutViewerFade(w.record, model, () => { clone = model.clone(true); });
         expect(clone.visible, `t=${t}`).toBe(true); // the doll is blank when the camera's fade rides along (Coldeve 2026-10-10)
         expect(clone.children.every((c) => c.visible)).toBe(true);
         expect(model.visible).toBe(t < 1); // lifted and put back
@@ -2127,7 +2076,8 @@ describe('the local player (A4.7b)', () => {
       expect(a.guid).toBe(GUID);
       expect(a.obj.mesh).toBe(w.model);
       expect(a.obj.objectDescFlags & ObjectDescriptionFlag.Player).not.toBe(0);
-      expect(a.cell).toBe(0);
+      expect(w.record.cellId).toBe(0);
+      expect(a.record).toBe(w.record);
       src.setHeldLevels(0x80000011, LIGHT_HIGH);
       addCopy(w, 0x80000011);
       const item = a.heldItem(0x80000011)!;
@@ -2177,10 +2127,10 @@ describe('acgl2 object feed: the drawn stamp (read by tools/acgl2-object-census)
     r.run(2);
     const before = stampOf(a.mesh)!;
     expect(r.feed.drewRoot(a.mesh)).toBe(true);
-    a.mesh.visible = false;
+    a.record.drawn = false;
     r.run(1);
     expect(r.feed.drewRoot(a.mesh)).toBe(false);
     expect(stampOf(a.mesh)).toBe(before); // the stale stamp stays behind the live frame, which is what the census compares against
-    a.mesh.visible = true;
+    a.record.drawn = true;
   });
 });
