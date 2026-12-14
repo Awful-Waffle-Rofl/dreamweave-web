@@ -92,8 +92,10 @@ export async function main(argv: string[]): Promise<number> {
       const shadows = await page.evaluate(`(() => { const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; const s = g && g.shadows; return s ? { active: s.active === true, strength: s.strength, fitted: s.fitted, indoorSkip: s.indoorSkip === true, indoorSkipped: s.indoorSkipped } : null; })()`) as { active: boolean; strength: number; fitted: boolean } | null;
       const drawn = reading.info?.objects?.drawn ?? null;
       const draws = reading.stats?.draws ?? 0;
-      const cloudsOk = !presetEffects(scenario.preset).clouds || clouds?.taken === true; // a preset that turns the clouds effect on (High, and Medium and Low) must have its skyClouds record taken by the sky pass
-      const horizonOk = !presetEffects(scenario.preset).horizon || (horizon?.active === true && horizon.stats.sectors > 0); // a preset that turns the horizon effect on (Medium and High) must have its ring taken and drawn by acgl2
+      // A sealed interior (a dungeon: `skybox.isSealedInterior`) draws no sky and no horizon ring, so neither is required there; both reports stay in the JSON and the log line.
+      const sealed = await page.evaluate(`!!(window.__ac.skybox && window.__ac.skybox.isSealedInterior)`) as boolean;
+      const cloudsOk = sealed || !presetEffects(scenario.preset).clouds || clouds?.taken === true; // a preset that turns the clouds effect on (High, and Medium and Low) must have its skyClouds record taken by the sky pass
+      const horizonOk = sealed || !presetEffects(scenario.preset).horizon || (horizon?.active === true && horizon.stats.sectors > 0); // a preset that turns the horizon effect on (Medium and High) must have its ring taken and drawn by acgl2
       // A preset that turns the shadows effect on (High) must keep the host's invariant, at any hour and in any cell: the near cascade is fitted exactly when the gate is open (`fitted === active`), and the gate is open only
       // with a sun strength above 0 (it is also shut in a sealed interior and on an indoor-skipped frame, which this check cannot tell from night, so it does not demand `active`). `active` without `fitted` means acgl2 did not take over the
       // shadow this frame: the takeover knob (`acgl2shadow=0`) is off, or the frame was not acgl2's. The report is written to the JSON either way.
@@ -101,10 +103,10 @@ export async function main(argv: string[]): Promise<number> {
       const shadowsOk = !shadowsWant || (shadows !== null && shadows.fitted === shadows.active && (!shadows.active || shadows.strength > 0));
       const shadowsWhy = shadowsOk ? '' : shadows === null ? 'no gfx shadows report' : shadows.active && !shadows.fitted ? 'the gate is open but no near cascade was fitted (takeover knob acgl2shadow=0, or not an acgl2 frame)' : !shadows.active && shadows.fitted ? 'a cascade was fitted with the gate shut' : 'the gate is open with a sun strength of 0';
       const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk && horizonOk && shadowsOk;
-      const out = { scenario: scenarioName, switches: switchResults, clouds, sky, horizon, shadows, shadowsOk, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
+      const out = { scenario: scenarioName, sealed, switches: switchResults, clouds, sky, horizon, shadows, shadowsOk, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} veil=${sky ? (sky.veilOn ? 'on' : 'off') + '(' + sky.skyReason + ')' : 'n/a'} clearNights=${sky?.clearNights ? sky.clearNights.reason + ' scale=' + sky.clearNights.scale : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
-      log(`[boot-check] shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk}${shadowsWhy ? ` (${shadowsWhy})` : ''}`);
+      log(`[boot-check] sealed=${sealed} shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk}${shadowsWhy ? ` (${shadowsWhy})` : ''}`);
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
