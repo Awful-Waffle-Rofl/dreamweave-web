@@ -8,9 +8,10 @@ import { DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, set
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, resetSkyLightsToStart, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { skyDiscs as sharedDiscs, skyDiscKind, setSkyDiscs, type SkyDisc, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
-import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
+import { skyLayers as sharedLayers, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
+import { SkyObjectsFrame, skyCloudScroll } from '@ac/world-geom/skyFrame.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
-import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
+import { followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';
 import {
   retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, findTimeSlot, skyArgbToRgb, skyLightTick, skyFogTick, skySunDirection,
@@ -257,7 +258,7 @@ export class SkyboxRenderer {
   private readonly tmpFogColor = new THREE.Color();
   private readonly tmpFallbackFog = new THREE.Color();
 
-  constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient, private readonly discRec: SkyDiscRecord = sharedDiscs) {
+  constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient, private readonly discRec: SkyDiscRecord = sharedDiscs, private readonly layerRec: SkyLayersRecord = sharedLayers) {
     // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
     this.publishGradient();
     resetSkyLightsToStart(this.lightsRec); // a new renderer starts from the pre-tick lights, as its own three lights did
@@ -378,6 +379,8 @@ export class SkyboxRenderer {
     this.skyObjectGroup = new THREE.Group();
     this.skyObjectGroup.name = 'sky_objects';
     const discs: SkyDisc[] = [];
+    const layers: SkyLayer[] = [];
+    this.layerRec.fogOverride = this.fogOverrideActive;
     const drawable = new Uint8Array(this.activeDayGroup.skyObjects.length);
 
     for (let i = 0; i < this.activeDayGroup.skyObjects.length; i++) {
@@ -450,19 +453,28 @@ export class SkyboxRenderer {
         continue;
       }
 
-      let mesh: THREE.Group | null = null;
-      try {
-        mesh = modelRenderer.createMesh(gfxId);
-      } catch { continue; }
-
-      if (!mesh) continue;
-
       // CORE.9.d — a transparent=-1 replace marks the base sky object (the
       // day group's sky box, e.g. Sunny 0x10015ee): always visible, drawn
       // opaque as THE sky (retail GameSky before_sky_cell; the old code
       // misread it as a star field and drew it additive+inverted).
       const flags = skyObjectFlags(skyObj, this.activeDayGroup?.skyTime ?? [], i);
       const { isBaseSky, isArc, isCloud } = flags;
+
+      // C4-sk layer 2: a cloud layer (a scrolling object that is not weather) is acgl2's draw and the record's data, not a three pivot (no mesh, no material, no scroll offset): the cloud
+      // detail reads its surfaces from the sky layer record. A model renderer without `skyLayer` (a test's stub) or a GfxObj with no geometry leaves the layer out of the record.
+      if (isCloud && !flags.isWeather) {
+        let parts: ReturnType<NonNullable<ModelRenderer['skyLayer']>> = null;
+        try { parts = modelRenderer.skyLayer?.(gfxId) ?? null; } catch { parts = null; }
+        if (parts) layers.push({ index: i, gfxId, cloud: true, parts });
+        continue;
+      }
+
+      let mesh: THREE.Group | null = null;
+      try {
+        mesh = modelRenderer.createMesh(gfxId);
+      } catch { continue; }
+
+      if (!mesh) continue;
       // CORE.9 — SkyObject.properties bits (decomp GameSky::MakeObject/Draw):
       //   0x1 = after-sky object: retail adds it to after_sky_cell and draws
       //         it AFTER the landscape with DEPTHTEST_ALWAYS (rain in front
@@ -522,7 +534,7 @@ export class SkyboxRenderer {
             map.wrapT = THREE.ClampToEdgeWrapping;
             map.needsUpdate = true;
           }
-          if (map && (isCloud || isWeather)) {
+          if (map && isWeather) {
             map = map.clone();
             // Scrolling UVs sample outside [0,1] immediately — the wrap
             // mode must be set BEFORE first upload or the edge texels
@@ -610,8 +622,6 @@ export class SkyboxRenderer {
       // Enhanced night sky (dreamweave/gfx/sky/dome.ts) finds the star dome by these tags.
       pivot.userData.skyStaticOverlay = isStaticOverlay;
       pivot.userData.skyGfxId = gfxId;
-      // Enhanced cloud detail (dreamweave/gfx/clouds) finds the cloud layers by this tag.
-      pivot.userData.skyCloud = isCloud && !isWeather;
       // Enhanced clear nights (dreamweave/gfx/sky/clearNights.ts) keeps retail cover on a day group with weather.
       pivot.userData.skyWeather = isWeather;
       // Enhanced sky detail (dreamweave/gfx/skydetail) finds the base sky box by this tag.
@@ -647,8 +657,14 @@ export class SkyboxRenderer {
     this.discIndex = discs.map((d) => d.index);
     this.discFrame = discs.length > 0 ? new SkyObjectsFrame(this.activeDayGroup.skyObjects, this.activeDayGroup.skyTime, drawable) : null;
     setSkyDiscs(this.discRec, discs);
+    setSkyLayers(this.layerRec, layers, true);
 
     console.log(`[Sky] Initialized ${this.skyObjectEntries.length} sky objects`);
+  }
+
+  /** The sky layers of the sky in force (records/skyLayers.ts): the cloud layers' surfaces and the server fog override flag. */
+  get layers(): SkyLayersRecord {
+    return this.layerRec;
   }
 
   /** The sun and moon discs of the sky in force (records/skyDisc.ts): the data their readers need, the state the sky evaluated this frame. */
@@ -740,7 +756,6 @@ export class SkyboxRenderer {
       if (frame) skyObjectFrame(props, cameraPosition, frame);
       if (frame && dw) followViewerFrame(props, cameraPosition, frame);
     }
-    if (dw) applyCloudParallax(this.skyObjectEntries, this.cloudUvTime, cameraPosition, SKY_OBJ_SCALE);
     const df = this.discFrame;
     if (df) {
       df.place(cameraPosition.x, cameraPosition.y, cameraPosition.z, dw);
@@ -1201,6 +1216,7 @@ export class SkyboxRenderer {
   private setFogOverrideActive(active: boolean): void {
     if (this.fogOverrideActive === active) return;
     this.fogOverrideActive = active;
+    this.layerRec.fogOverride = active;
     // BUG.sky-emitters-fog-on-environs — the sky draws with fog =
     // m_override_enabled (GameSky::Draw @ 00506ff0); Additive surfaces stay
     // unfogged (SetSurface @ 0059c4d0).
@@ -1580,16 +1596,13 @@ export class SkyboxRenderer {
         for (const lit of entry.litMaterials) {
           const map = lit.material.map;
           if (!map) continue;
-          map.offset.x = cloudScroll(this.cloudUvTime, skyObj.texVelocityX);
-          map.offset.y = cloudScroll(this.cloudUvTime, skyObj.texVelocityY);
+          map.offset.x = skyCloudScroll(this.cloudUvTime, skyObj.texVelocityX);
+          map.offset.y = skyCloudScroll(this.cloudUvTime, skyObj.texVelocityY);
           map.wrapS = THREE.RepeatWrapping;
           map.wrapT = THREE.RepeatWrapping;
         }
       }
     }
-    // DreamWeave: the cloud layers' parallax on top of the scroll, for the
-    // last viewer (dreamweave/world/skyFollow.ts).
-    if (isDreamWeave()) applyCloudParallax(this.skyObjectEntries, this.cloudUvTime, this.skyViewer, SKY_OBJ_SCALE);
   }
 
   /**
@@ -1662,6 +1675,7 @@ export class SkyboxRenderer {
     this.discFrame = null;
     this.discIndex = [];
     setSkyDiscs(this.discRec, []);
+    setSkyLayers(this.layerRec, [], false);
     // CORE.9.a — stop active SETUP script playbacks (cancels CallPES loop
     // timers + endless particle systems) before dropping the slots; retail
     // destroys the physics objects the same way on group rebuild/teardown.
