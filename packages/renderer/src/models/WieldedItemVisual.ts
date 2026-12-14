@@ -222,7 +222,7 @@ export function attachHeldChild(
   root.traverse((o) => {
     if (o !== itemMesh && o.name?.startsWith('wielded_') && o.userData?.wieldedGuid === wieldedGuid) prior.push(o);
   });
-  for (const o of prior) { o.parent?.remove(o); dropHeldRecord(o); }
+  for (const o of prior) o.parent?.remove(o); // their records go back with the refresh below (refreshHeld prunes what left the tree)
   itemMesh.name = `wielded_${parentLocation}`;
   itemMesh.userData.wieldedGuid = wieldedGuid;
   part.add(itemMesh);

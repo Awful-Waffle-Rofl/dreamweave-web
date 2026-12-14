@@ -1144,6 +1144,19 @@ describe('the feed reads a held copy\'s record', () => {
     expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.25]);
   });
 
+  it('the held item\'s OWN record (its mesh is out of the world and keeps a stale place and state) is never read for the copy: only the copy\'s record counts', () => {
+    const { holder, item } = holderWith(2);
+    const own = new ObjectRecord(); // what the item's ServerObject holds: stale, and it says everything is hidden and faded
+    own.pos[0] = 999; own.drawn = false; own.liveTranslucency = 1; own.setPartCount(2); own.partLive.fill(1, 0, 2); own.partHidden.fill(1, 0, 2); own.translucencyQ.fill(1000000, 0, 2); own.touchParts();
+    (item as { record: unknown }).record = own;
+    const r = rig([holder, item]);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(1);
+    const ch = attachedHandle(r);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch && e[3] !== 0)).toEqual([]); // the copy is drawn at its own value (0), never the stale 1
+    expect(own.pos[0]).toBe(999); // and the feed wrote nothing back into it
+  });
+
   it('a copy replaced by a copy of the same item (a new record) is attached again; the old one leaves acgl2', () => {
     const { holder, item, copy } = holderWith(2);
     const r = rig([holder, item]);
