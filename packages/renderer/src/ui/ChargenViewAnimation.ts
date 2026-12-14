@@ -200,7 +200,7 @@ export type ChargenAnimationMode = 'idle' | 'rest';
  * (StopAnimation — the rest animation held at frame 0), `update(dt)`
  * advancing the loop, `frames()` the part frames to pose the figure with, `bindHeritage`
  * re-targeting the heritage after the model is rebuilt without touching the clock
- * (gmCG3DView::Update keeps the same CPhysicsObj — and its running sequence — through
+ * (gmCG3DView::Update keeps the same CPhysicsObj, and its running sequence, through
  * an appearance change).
  */
 export class ChargenViewAnimator {
