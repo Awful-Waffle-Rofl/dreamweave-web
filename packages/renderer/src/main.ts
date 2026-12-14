@@ -173,7 +173,6 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
-import { sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';

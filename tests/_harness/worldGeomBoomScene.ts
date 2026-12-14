@@ -20,8 +20,11 @@
  * This file imports nothing from the extraction: it must run at the pre-extraction commit.
  */
 import * as THREE from 'three';
-import { makePlane, TerrainCollision, type PhysicsPolygon } from '@ac/shared';
+import { makePlane, TerrainCollision, landblockX, landblockY, type PhysicsPolygon } from '@ac/shared';
 import { PICK_DOUBLE_SIDE } from '@ac/world-geom/pickGeom.js';
+import { buildCellGeometryData } from '@ac/world-geom/cellGeometry.js';
+import { surfaceIsTextured } from '../../packages/renderer/src/models/ModelRenderer.js';
+import type { EnvCellRenderer } from '../../packages/renderer/src/world/EnvCellRenderer.js';
 import type { BoomMeshPart } from '@ac/world-geom/cameraBoom.js';
 import { COLLISION_BUILDING, COLLISION_CELL, collisionGroupKey } from '@ac/world-geom/records/collisionParts.js';
 import { DungeonCollision, collisionKey } from '../../packages/renderer/src/world/DungeonCollision.js';
@@ -124,27 +127,39 @@ export function partsOfRoots(roots: readonly THREE.Object3D[], mode: 'meshes' | 
 }
 
 /**
- * An env cell's geometry as the three group the camera tests measured and cast against before C3-cl (the renderer no longer builds one): the cell frame as the group's
- * position / rotation, one `cellGeometry` mesh at identity, `userData.envCellId` set. Built from the renderer's own `createCellCollisionParts` geometry (the same
- * `buildCellGeometryData` batches and textured test the cell mesh used), so a test measures the same triangles it always did. Null when the cell does not load; a cell
- * with no drawable polygon gives a group with no mesh. These tests exist for the camera and collision rules, which still take their geometry from three meshes in
- * the test; production reads plain parts.
+ * An env cell's drawn geometry as the old three cell mesh held it (EnvCellRenderer.createCellMesh before C3-cl): the cell's vertex buffer with one material group per surface
+ * batch (front-face or both-face), the hole boxes on `userData`, the group at the cell's frame. The tests that measure the camera against drawn walls and the cell-centre
+ * rules need it as three geometry; the renderer itself builds none now (acgl2 draws the cell), so it is rebuilt here from the same three-free data (`buildCellGeometryData`).
  */
-export function cellGeometryGroup(env: { createCellCollisionParts(cellId: number, statics: boolean): { geometry: { world: ArrayLike<number>; positions: ArrayLike<number>; indices: ArrayLike<number> | null } | null } | null }, cellId: number): THREE.Group | null {
-  const parts = env.createCellCollisionParts(cellId, false);
-  if (!parts) return null;
+export function cellGeometryGroup(env: EnvCellRenderer, cellId: number): THREE.Group | null {
+  const envCell = env.loadEnvCell(cellId);
+  if (!envCell) return null;
+  const cellStruct = env.getCellStruct(envCell);
+  if (!cellStruct) return null;
+  const factory = (env as unknown as { materialFactory: { getSurface(id: number): unknown } }).materialFactory;
+  const data = buildCellGeometryData(cellStruct, envCell.surfaces, (id) => surfaceIsTextured(factory.getSurface(id) as never), new Set(envCell.cellPortals.map((p) => p.polygonId)));
   const group = new THREE.Group();
   group.name = `envcell_${(cellId >>> 0).toString(16).padStart(8, '0')}`;
   group.userData.envCellId = cellId >>> 0;
-  const g = parts.geometry;
-  if (!g) return group;
-  new THREE.Matrix4().fromArray(Array.from(g.world)).decompose(group.position, group.quaternion, group.scale);
+  const index: number[] = [];
+  const materials: THREE.Material[] = [];
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(g.positions), 3));
-  if (g.indices) geometry.setIndex(new THREE.BufferAttribute(g.indices instanceof Uint32Array || g.indices instanceof Uint16Array ? g.indices : Uint32Array.from(g.indices), 1));
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  data.batches.forEach((b, i) => {
+    geometry.addGroup(index.length, b.indices.length, i);
+    for (const k of b.indices) index.push(k);
+    materials.push(new THREE.MeshBasicMaterial({ side: b.bothFaces ? THREE.DoubleSide : THREE.FrontSide }));
+  });
+  geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(index), 1));
+  const mesh = new THREE.Mesh(geometry, materials);
   mesh.userData.cellGeometry = true;
   group.add(mesh);
+  if (data.holeBoxes) group.userData.holeBoxes = data.holeBoxes;
+  const pos = envCell.position;
+  group.position.set(landblockX(cellId) * 192 + pos.origin.x, pos.origin.z, landblockY(cellId) * 192 + pos.origin.y);
+  group.quaternion.set(-pos.orientation.x, -pos.orientation.z, -pos.orientation.y, pos.orientation.w);
   group.updateMatrixWorld(true);
   return group;
 }

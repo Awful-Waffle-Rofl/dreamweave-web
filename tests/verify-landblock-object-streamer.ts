@@ -391,7 +391,7 @@ describe('PERF.3 — lazy interior cells', () => {
     expect([...h.cellKeys].sort()).toEqual([id(0x100), id(0x101), id(0x102)]);
     // Stab cells start visible (the outdoor rule), exactly as before.
     for (const m of cellsOf(h, BK)!.values()) expect(m.visible).toBe(true);
-    expect(h.streamer.loadedBuildingMeshes.get(BK)).toHaveLength(2);
+    expect(h.streamer.loadedBuildingMeshes.get(BK)).toHaveLength(0); // C3-cl: the cells are not in the raycast list any more (the camera ray reads the C8a collision parts)
   });
 
   it("the player's cell + PVS build on demand, retire when the player's cell leaves the block, and rebuild on re-entry", () => {
