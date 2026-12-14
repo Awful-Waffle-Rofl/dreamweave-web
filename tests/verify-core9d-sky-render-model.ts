@@ -203,15 +203,12 @@ describe('CORE.9.d — star dome overlay (previously never rendered)', () => {
 });
 
 describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws the gradient from)', () => {
-  it('centres the sphere exactly on the camera (unlike the sky set, which is offset) and carries the light tick\'s two colours, linear', () => {
+  it('centres the sphere exactly on the camera (unlike the sky set, which is offset); the no-DAT fallback sky carries its two colours, and they follow the clock', () => {
     const day = createSkyGradientRecord();
     const sky = makeSunnySky(day);
     const cam = new THREE.Vector3(1000, 50, 2000);
     sky.updateSkyObjectPositions(cam);
     expect([day.x, day.y, day.z]).toEqual([1000, 50, 2000]);
-    sky.updateTimeOfDay(0.5);
-    expect(Array.from(day.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
-    expect(Array.from(day.bottom)).toEqual([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]);
     // the no-DAT fallback sky writes the record too, and its colours follow the clock (noon against midnight)
     const noon = createSkyGradientRecord(), midnight = createSkyGradientRecord();
     const noonSky = new SkyboxRenderer(null, null, noon), midnightSky = new SkyboxRenderer(null, null, midnight);

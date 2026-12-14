@@ -16,10 +16,8 @@ export type GfxEffectName = keyof GfxEffects;
  * Debug switches go through `__ac.gfxDebug.set(name, on)`. `fx:direct` is `fx:none` with `forceDirect`: the direct-light share compiled
  * and on, no step contributing (it must equal Classic).
  * `fx:high-shed` is High chosen and then shed one step: the ACTIVE preset is Medium while High's programs are compiled (chosen effects stay High's).
- * `fx:horizon-probe` is `fx:horizon` with `horizonProbe` on: the horizon ring draws flat magenta, unfogged.
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:high-shed'
-  | 'fx:horizon-probe';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:high-shed';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+luminousClassicCeiling=0`; the names are

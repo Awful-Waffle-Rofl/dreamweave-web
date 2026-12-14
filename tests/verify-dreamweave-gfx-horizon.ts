@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { RING_SAMPLE_CELLS, RING_SINK_M, RING_SKIRT_M, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorInput } from '../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
 import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
 import * as THREE from 'three';
+import { createHorizonRingRecord, type HorizonRingRecord, type HorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -13,15 +14,10 @@ import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/
 import { MARGIN_M, farState } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
 import { createHazeInstaller } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import {
-  HORIZON_DEBUG_INFO, HORIZON_DEBUG_SWITCH, HORIZON_FRAME_BUDGET_MS, HORIZON_HOOK_ID, HORIZON_HYSTERESIS_BLOCKS, HORIZON_MAX_SECTORS_PER_FRAME,
-  HORIZON_REACH_INFLATE_M, HORIZON_RETRY_MS, HORIZON_ROOT_NAME, HORIZON_SECTOR_BLOCKS, HORIZON_SHED_HIDE_S, RING_COLOR_ANCHOR, RING_COLOR_CLAMP,
-  RING_COLOR_CLAMP_KEY, clampRingVertexColour, createHorizonInstaller, createRingMaterial, horizonOuterM,
+  HORIZON_DEBUG_INFO, HORIZON_FRAME_BUDGET_MS, HORIZON_HOOK_ID, HORIZON_HYSTERESIS_BLOCKS, HORIZON_MAX_SECTORS_PER_FRAME,
+  HORIZON_REACH_INFLATE_M, HORIZON_RETRY_MS, HORIZON_SECTOR_BLOCKS, HORIZON_SHED_HIDE_S, createHorizonInstaller, horizonOuterM,
 } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { HORIZON_FALLBACK_COLOR, LAND_PENDING, averageRgbaLinear, createLandHeights } from '../packages/renderer/src/dreamweave/gfx/horizon/landHeights.js';
-import { LANDSCAPE_DEFINE, applyRetailLighting, retailLightingCacheKey, retailLightingKindOf, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
-import { LAND_DETAIL_CACHE_KEY, detailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
-import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
-import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
@@ -233,7 +229,7 @@ type Listener = (e: Readonly<GfxEffects>, env: GfxWorldEnv, chosen: Readonly<Gfx
 interface RigOpts { tier?: Tier; eff?: number; loaded?: number; cost?: number; withHaze?: boolean; tickMs?: number }
 
 function horizonRig(o: RigOpts = {}) {
-  const scene = new THREE.Scene();
+  const rec = createHorizonRingRecord();
   const w = {
     centre: { x: 100, y: 100 } as { x: number; y: number } | null, eff: o.eff ?? 8, loaded: o.loaded ?? o.eff ?? 8,
     map: false, sealed: false, fog: true, tier: (o.tier ?? 'medium') as Tier | 'classic',
@@ -270,11 +266,14 @@ function horizonRig(o: RigOpts = {}) {
   const builtSectors: Array<RingSectorInput['sector']> = [];
   const cost = o.cost ?? 1;
   // GFX_FEATURES order: the ring, then haze.
-  createHorizonInstaller({ now: () => t, build: (i) => { t += cost; builds++; builtSectors.push(i.sector); return buildRingSector(i); } })(rt as never);
+  createHorizonInstaller({ record: rec, now: () => t, build: (i) => { t += cost; builds++; builtSectors.push(i.sector); return buildRingSector(i); } })(rt as never);
   if (o.withHaze) createHazeInstaller(() => t / 1000)(rt as never);
-  const ctx = { scene, env, frame: 0 };
-  const root = (): THREE.Object3D | undefined => scene.getObjectByName(HORIZON_ROOT_NAME);
-  const meshes = (): THREE.Mesh[] => [...(root()?.children ?? [])] as THREE.Mesh[]; // a copy: the root's own array changes
+  const ctx = { env, frame: 0 };
+  /** The ring is shown this instant (true only inside an Enhanced frame). */
+  const shown = (): boolean => rec.shown;
+  /** Nothing of the ring is held any more: no sectors, not shown. */
+  const gone = (): boolean => rec.sectors.size === 0 && !rec.shown;
+  const sectors = (): HorizonSector[] => [...rec.sectors.values()]; // a copy: the record's own map changes
   /** One Enhanced frame (then, with haze, one sky fog tick at retail 150 / 2400): returns the sectors built this frame. */
   const frame = (inFrame?: () => void, dtMs = 16): number => {
     t += dtMs;
@@ -290,19 +289,19 @@ function horizonRig(o: RigOpts = {}) {
   const settle = (max = 400): number => { let n = 0; do { frame(); n++; } while (info().pending === true && n < max); return n; };
   const effects = (e: Readonly<GfxEffects>) => { for (const l of listeners) l(e, env, e); };
   return {
-    scene, w, hooks, switches, infos, info, frame, settle, root, meshes, readLog, builtSectors, effects,
+    rec, w, hooks, switches, infos, info, frame, settle, shown, gone, sectors, readLog, builtSectors, effects,
     builds: () => builds, colourCalls: () => colourCalls, now: () => t, advance: (ms: number) => { t += ms; },
     enable: (tier: Tier = 'medium') => { w.tier = tier; effects(presetEffects(tier)); },
   };
 }
 
 /** The blocks that have a ring vertex strictly inside them (a vertex on a block edge belongs to two blocks). */
-function coveredBlocks(meshes: THREE.Mesh[]): Set<number> {
+function coveredBlocks(meshes: HorizonSector[]): Set<number> {
   const out = new Set<number>();
   for (const m of meshes) {
-    const p = m.geometry.getAttribute('position');
-    for (let k = 0; k < p.count; k++) {
-      const x = p.getX(k) / 192, z = p.getZ(k) / 192;
+    const p = m.positions;
+    for (let k = 0; k < p.length; k += 3) {
+      const x = p[k] / 192, z = p[k + 2] / 192;
       if (Number.isInteger(x) || Number.isInteger(z)) continue;
       out.add(Math.floor(x) * 256 + Math.floor(z));
     }
@@ -311,7 +310,7 @@ function coveredBlocks(meshes: THREE.Mesh[]): Set<number> {
 }
 
 /** Every block in the circle (centre, radiusM) outside the hole that has no ring vertex. */
-function uncovered(meshes: THREE.Mesh[], c: { x: number; y: number }, inner: number, radiusM: number): number[] {
+function uncovered(meshes: HorizonSector[], c: { x: number; y: number }, inner: number, radiusM: number): number[] {
   const got = coveredBlocks(meshes);
   const miss: number[] = [];
   const span = Math.ceil(radiusM / 192) + 1;
@@ -323,11 +322,11 @@ function uncovered(meshes: THREE.Mesh[], c: { x: number; y: number }, inner: num
   return miss;
 }
 
-function vertexBlocks(meshes: THREE.Mesh[]): Array<[number, number]> {
+function vertexBlocks(meshes: HorizonSector[]): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   for (const m of meshes) {
-    const p = m.geometry.getAttribute('position');
-    for (let k = 0; k < p.count; k++) out.push([p.getX(k) / 192, p.getZ(k) / 192]);
+    const p = m.positions;
+    for (let k = 0; k < p.length; k += 3) out.push([p[k] / 192, p[k + 2] / 192]);
   }
   return out;
 }
@@ -340,16 +339,16 @@ describe('horizon installer', () => {
   afterEach(resetFar);
 
   it('pins its names and constants: published outer = tier fog target + 2 margins; reach inflated by the hysteresis', () => {
-    expect([HORIZON_HOOK_ID, HORIZON_DEBUG_SWITCH, HORIZON_DEBUG_INFO]).toEqual(['horizon', 'horizonProbe', 'horizon']);
+    expect([HORIZON_HOOK_ID, HORIZON_DEBUG_INFO]).toEqual(['horizon', 'horizon']);
     expect([HORIZON_SECTOR_BLOCKS, HORIZON_FRAME_BUDGET_MS, HORIZON_HYSTERESIS_BLOCKS, HORIZON_REACH_INFLATE_M, HORIZON_SHED_HIDE_S]).toEqual([8, 2, 2, 384, 5]);
     expect([horizonOuterM('low'), horizonOuterM('medium'), horizonOuterM('high')]).toEqual([3000 + 384, 4884, 6384]);
     expect(MARGIN_M).toBe(192);
   });
 
-  it('registers one frame hook, the horizonProbe switch and the horizon report', () => {
+  it('registers one frame hook and the horizon report (no debug switch: there is no three material to probe)', () => {
     const r = horizonRig();
     expect(r.hooks.map((h) => h.id)).toEqual(['horizon']);
-    expect(Object.keys(r.switches)).toEqual(['horizonProbe']);
+    expect(Object.keys(r.switches)).toEqual([]);
     expect(Object.keys(r.infos)).toEqual(['horizon']);
   });
 
@@ -364,7 +363,7 @@ describe('horizon installer', () => {
     expect(frames).toBeGreaterThan(3); // never in one frame
     expect(r.info().pending).toBe(false);
     expect(farState.ringOuterM).toBe(4884);
-    expect(r.meshes().length).toBeGreaterThan(0);
+    expect(r.sectors().length).toBeGreaterThan(0);
   });
 
   it('High: 6384', () => {
@@ -374,30 +373,47 @@ describe('horizon installer', () => {
     expect(farState.ringOuterM).toBe(6384);
   });
 
-  it('the ring is visible only inside an Enhanced frame, under a plain Object3D root (not a Group)', () => {
+  it('the ring is shown only inside an Enhanced frame (the record is not shown between frames)', () => {
     const r = horizonRig();
     r.enable(); r.settle();
     let seen = false;
-    r.frame(() => { seen = r.root()!.visible; });
+    r.frame(() => { seen = r.shown(); });
     expect(seen).toBe(true);
-    expect(r.root()!.visible).toBe(false);
-    expect((r.root() as THREE.Group).isGroup).toBeUndefined();
+    expect(r.shown()).toBe(false);
   });
 
-  it('NO_EFFECTS: ringOuterM null, the root leaves the scene, geometries and material disposed, synchronously', () => {
+  it('the record holds typed, matching position / normal / colour / index arrays per sector, and counts the triangles', () => {
+    const r = horizonRig();
+    r.enable(); r.settle();
+    const got = r.sectors();
+    expect(got.length).toBe(r.info().sectors);
+    expect(got.length).toBeGreaterThan(0);
+    for (const sec of got) {
+      expect(sec.positions).toBeInstanceOf(Float32Array);
+      expect(sec.normals.length).toBe(sec.positions.length);
+      expect(sec.colors.length).toBe(sec.positions.length);
+      expect(sec.indices).toBeInstanceOf(Uint32Array);
+      expect(sec.indices.length % 3).toBe(0);
+    }
+    expect(r.rec.triangles).toBe(got.reduce((n, x) => n + x.indices.length / 3, 0));
+    expect(r.info().tris).toBe(r.rec.triangles);
+  });
+
+  it('NO_EFFECTS: ringOuterM null, every sector and the shown flag leave the record, synchronously; the effect back on rebuilds the same ring', () => {
     const r = horizonRig();
     r.enable(); r.settle();
     expect(farState.ringOuterM).toBe(4884);
-    const ms = r.meshes();
-    const disposed = { geo: 0, mat: 0 };
-    for (const m of ms) m.geometry.addEventListener('dispose', () => { disposed.geo++; });
-    (ms[0]!.material as THREE.Material).addEventListener('dispose', () => { disposed.mat++; });
+    const n = r.sectors().length;
+    const v = r.rec.version;
     r.effects(NO_EFFECTS);
     expect(farState.ringOuterM).toBeNull();
-    expect(r.root()).toBeUndefined();
-    expect(disposed.geo).toBe(ms.length);
-    expect(disposed.mat).toBe(1);
+    expect(r.gone()).toBe(true);
+    expect(r.rec.triangles).toBe(0);
+    expect(r.rec.version).toBeGreaterThan(v);
     expect(r.info().sectors).toBe(0);
+    r.enable(); r.settle();
+    expect(r.sectors().length).toBe(n);
+    expect(farState.ringOuterM).toBe(4884);
   });
 
   it('a move rebuilds the sectors whose blocks just entered the hole first: no ring or skirt vertex inside the new hole after the next frames', () => {
@@ -410,7 +426,7 @@ describe('horizon installer', () => {
     for (let f = 0; f < 6; f++) r.frame();
     expect(r.info().queue as number).toBeGreaterThan(6); // the far edge is still queued
     r.w.centre = { x: 103, y: 100 };
-    const inside = (): number => vertexBlocks(r.meshes()).filter(([x, y]) => x > 103 - 8 && x < 103 + 9 && y > 100 - 8 && y < 100 + 9).length;
+    const inside = (): number => vertexBlocks(r.sectors()).filter(([x, y]) => x > 103 - 8 && x < 103 + 9 && y > 100 - 8 && y < 100 + 9).length;
     for (let f = 0; f < 3; f++) r.frame();
     expect(inside()).toBe(0);
   });
@@ -422,7 +438,7 @@ describe('horizon installer', () => {
     const perFrame: number[] = [];
     const urgent: number[] = [];
     do {
-      perFrame.push(r.frame(() => { expect(r.root()!.visible).toBe(true); }));
+      perFrame.push(r.frame(() => { expect(r.shown()).toBe(true); }));
       urgent.push(r.info().lastUrgent as number);
       if (r.info().pending === true) expect(farState.ringOuterM).toBe(4884); // the old ring is still drawn
     } while (r.info().pending === true && perFrame.length < 400);
@@ -431,7 +447,7 @@ describe('horizon installer', () => {
     expect(perFrame.slice(1).every((n) => n <= 2)).toBe(true);
     expect(Math.max(...perFrame.slice(1))).toBe(2);
     expect(farState.ringOuterM).toBe(4884);
-    for (const [x, y] of vertexBlocks(r.meshes())) expect(x > 101 - 8 && x < 101 + 9 && y > 100 - 8 && y < 100 + 9).toBe(false);
+    for (const [x, y] of vertexBlocks(r.sectors())) expect(x > 101 - 8 && x < 101 + 9 && y > 100 - 8 && y < 100 + 9).toBe(false);
   });
 
   it('(b) a normal one-block move restales only sectors touching the hole; the outer edge waits for the hysteresis', () => {
@@ -460,9 +476,9 @@ describe('horizon installer', () => {
     r.settle();
     // Every edge point of column 112 along the hole's east side: the ring vertex there and a skirt bottom RING_SKIRT_M under it.
     const ys = new Map<number, number[]>();
-    for (const m of r.meshes()) {
-      const p = m.geometry.getAttribute('position');
-      for (let k = 0; k < p.count; k++) if (p.getX(k) === 112 * 192) (ys.get(p.getZ(k)) ?? ys.set(p.getZ(k), []).get(p.getZ(k))!).push(p.getY(k));
+    for (const m of r.sectors()) {
+      const p = m.positions;
+      for (let k = 0; k < p.length; k += 3) if (p[k] === 112 * 192) (ys.get(p[k + 2]) ?? ys.set(p[k + 2], []).get(p[k + 2])!).push(p[k + 1]);
     }
     // (Endpoints excluded: there the next sector's ring block 111,91 or 111,109 also has an edge vertex, at its own height.)
     for (let z = (100 - 8) * 192 + 48; z < (100 + 9) * 192; z += 48) {
@@ -483,7 +499,7 @@ describe('horizon installer', () => {
     do { r.frame(); frames++; expect(farState.ringOuterM).toBe(4884); } while (r.info().pending === true && frames < 400);
     expect(r.info().anchor).toEqual([102, 100]);
     expect(r.builtSectors.length).toBeGreaterThan(5); // the outer edge rebuilt
-    expect(uncovered(r.meshes(), { x: 102, y: 100 }, 8, 4884 - 192)).toEqual([]);
+    expect(uncovered(r.sectors(), { x: 102, y: 100 }, 8, 4884 - 192)).toEqual([]);
   });
 
   it('(b) more than the hysteresis from the complete ring\'s anchor while rebuilding: ringOuterM null until complete', () => {
@@ -528,7 +544,7 @@ describe('horizon installer', () => {
     r.w.centre = { x: 140, y: 60 };
     r.frame();
     expect(farState.ringOuterM).toBeNull();
-    for (const [x, y] of vertexBlocks(r.meshes())) expect(Math.max(Math.abs(x - 140.5), Math.abs(y - 60.5))).toBeLessThan(40);
+    for (const [x, y] of vertexBlocks(r.sectors())) expect(Math.max(Math.abs(x - 140.5), Math.abs(y - 60.5))).toBeLessThan(40);
     r.settle();
     expect(farState.ringOuterM).toBe(4884);
   });
@@ -536,7 +552,7 @@ describe('horizon installer', () => {
   describe('I1: no uncovered gap while ringOuterM is published', () => {
     const check = (r: ReturnType<typeof horizonRig>, c: { x: number; y: number }, inner: number): void => {
       expect(farState.ringOuterM).toBe(4884);
-      expect(uncovered(r.meshes(), c, inner, farState.ringOuterM! - 192)).toEqual([]);
+      expect(uncovered(r.sectors(), c, inner, farState.ringOuterM! - 192)).toEqual([]);
     };
     it('after a +1 centre move and exactly one frame', () => {
       const r = horizonRig();
@@ -568,7 +584,7 @@ describe('horizon installer', () => {
     r.enable();
     for (let i = 0; i < 10; i++) {
       let vis = true;
-      r.frame(() => { vis = r.root()?.visible ?? false; });
+      r.frame(() => { vis = r.shown(); });
       expect(vis).toBe(false);
     }
     expect(r.builds()).toBe(0);
@@ -597,7 +613,7 @@ describe('horizon installer', () => {
     r.settle();
     expect(r.info().pendingSectors).toBe(0);
     expect(farState.ringOuterM).toBe(4884);
-    expect(coveredBlocks(r.meshes()).has(k)).toBe(true);
+    expect(coveredBlocks(r.sectors()).has(k)).toBe(true);
   });
 
   it('(c) an unknown terrain colour draws the fallback, asks once per build, and is rebuilt once the colour is known', () => {
@@ -611,9 +627,9 @@ describe('horizon installer', () => {
     expect(farState.ringOuterM).toBe(4884); // a colour does not hold the ring back
     const fb = r.info().fallbackSectors as number;
     expect(fb).toBeGreaterThan(0);
-    const hasFallback = (): boolean => r.meshes().some((m) => {
-      const c = m.geometry.getAttribute('color');
-      for (let i = 0; i < c.count; i++) if (Math.abs(c.getX(i) - HORIZON_FALLBACK_COLOR[0]) < 1e-6 && Math.abs(c.getZ(i) - HORIZON_FALLBACK_COLOR[2]) < 1e-6) return true;
+    const hasFallback = (): boolean => r.sectors().some((m) => {
+      const c = m.colors;
+      for (let i = 0; i < c.length; i += 3) if (Math.abs(c[i] - HORIZON_FALLBACK_COLOR[0]) < 1e-6 && Math.abs(c[i + 2] - HORIZON_FALLBACK_COLOR[2]) < 1e-6) return true;
       return false;
     });
     expect(hasFallback()).toBe(true);
@@ -634,12 +650,12 @@ describe('horizon installer', () => {
     r.enable(); r.settle();
     r.w.map = true;
     let vis = true;
-    const n = r.frame(() => { vis = r.root()?.visible ?? false; });
+    const n = r.frame(() => { vis = r.shown(); });
     expect(vis).toBe(false);
     expect(n).toBe(0);
     expect(farState.ringOuterM).toBeNull();
     r.w.map = false;
-    expect(r.frame(() => { vis = r.root()!.visible; })).toBe(0);
+    expect(r.frame(() => { vis = r.shown(); })).toBe(0);
     expect(vis).toBe(true);
     expect(farState.ringOuterM).toBe(4884);
   });
@@ -649,7 +665,7 @@ describe('horizon installer', () => {
     r.enable(); r.settle();
     r.w.sealed = true;
     let vis = true;
-    r.frame(() => { vis = r.root()?.visible ?? false; });
+    r.frame(() => { vis = r.shown(); });
     expect(vis).toBe(false);
     expect(farState.ringOuterM).toBeNull();
   });
@@ -670,7 +686,7 @@ describe('horizon installer', () => {
       for (let i = 0; i < 200 && hiddenAt === null; i++) {
         let vis = false;
         const fogBefore = farState.fogEndM;
-        r.frame(() => { vis = r.root()?.visible ?? false; }, 50);
+        r.frame(() => { vis = r.shown(); }, 50);
         if (!vis) { hiddenAt = r.now() - t0; fogAtHide = fogBefore; }
       }
       expect(hiddenAt).not.toBeNull();
@@ -679,7 +695,7 @@ describe('horizon installer', () => {
       expect(fogAtHide).toBe(2400);
       expect(farState.fogGoalM).toBe(2400);
       expect(farState.fogGoalRingM).toBeNull();
-      expect(r.root()).toBeUndefined();
+      expect(r.gone()).toBe(true);
     });
 
     it('the first shed frame does not hide, even when the fog shown equals the goal haze last computed WITH the ring', () => {
@@ -688,16 +704,16 @@ describe('horizon installer', () => {
       farState.fogEndM = 4500; farState.fogGoalM = 4500; farState.fogGoalRingM = 4884; // haze's last frame, with the ring
       r.w.tier = 'low'; r.effects(presetEffects('low'));
       let vis = false;
-      r.frame(() => { vis = r.root()!.visible; });
+      r.frame(() => { vis = r.shown(); });
       expect(vis).toBe(true);
       // haze's next frame: the goal without the ring
       farState.fogGoalM = 2400; farState.fogGoalRingM = null;
-      r.frame(() => { vis = r.root()!.visible; });
+      r.frame(() => { vis = r.shown(); });
       expect(vis).toBe(true); // the fog shown is still 4500
       farState.fogEndM = 2400;
-      r.frame(() => { vis = r.root()?.visible ?? false; });
+      r.frame(() => { vis = r.shown(); });
       expect(vis).toBe(false);
-      expect(r.root()).toBeUndefined();
+      expect(r.gone()).toBe(true);
     });
 
     it('inert haze hides at once: haze overridden off, distance fog off', () => {
@@ -711,9 +727,9 @@ describe('horizon installer', () => {
         r.w.tier = 'low';
         make(r);
         let vis = true;
-        r.frame(() => { vis = r.root()?.visible ?? false; });
+        r.frame(() => { vis = r.shown(); });
         expect(vis).toBe(false);
-        expect(r.root()).toBeUndefined();
+        expect(r.gone()).toBe(true);
         resetFar();
       }
     });
@@ -724,12 +740,12 @@ describe('horizon installer', () => {
       farState.fogEndM = 4500; farState.fogGoalM = 2400; farState.fogGoalRingM = null;
       r.w.tier = 'low'; r.effects(presetEffects('low'));
       let vis = false;
-      r.frame(() => { vis = r.root()!.visible; }, 100);
+      r.frame(() => { vis = r.shown(); }, 100);
       expect(vis).toBe(true);
       for (let i = 0; i < 48; i++) r.frame(undefined, 100);
-      r.frame(() => { vis = r.root()?.visible ?? false; }, 100);
+      r.frame(() => { vis = r.shown(); }, 100);
       expect(vis).toBe(true); // 4.9 s after the first shed frame
-      r.frame(() => { vis = r.root()?.visible ?? false; }, 200);
+      r.frame(() => { vis = r.shown(); }, 200);
       expect(vis).toBe(false);
     });
 
@@ -750,7 +766,7 @@ describe('horizon installer', () => {
     r.enable(); r.settle();
     const total = r.info().sectors as number;
     expect(r.info().inner).toBe(6);
-    const has7 = vertexBlocks(r.meshes()).some(([x, y]) => Math.max(Math.abs(Math.floor(x) - 100), Math.abs(Math.floor(y) - 100)) === 7);
+    const has7 = vertexBlocks(r.sectors()).some(([x, y]) => Math.max(Math.abs(Math.floor(x) - 100), Math.abs(Math.floor(y) - 100)) === 7);
     expect(has7).toBe(true);
     r.w.loaded = 10;
     const b0 = r.builds();
@@ -758,7 +774,7 @@ describe('horizon installer', () => {
     expect(r.info().inner).toBe(10);
     r.settle();
     expect(r.builds() - b0).toBeLessThan(total);
-    for (const [x, y] of vertexBlocks(r.meshes())) expect(x > 100 - 10 && x < 100 + 11 && y > 100 - 10 && y < 100 + 11).toBe(false);
+    for (const [x, y] of vertexBlocks(r.sectors())) expect(x > 100 - 10 && x < 100 + 11 && y > 100 - 10 && y < 100 + 11).toBe(false);
   });
 
   it('block reads are cached: moving re-reads none of the blocks already read', () => {
@@ -772,48 +788,6 @@ describe('horizon installer', () => {
     const again = r.readLog.slice(n0);
     expect(again.filter((k) => first.has(k))).toEqual([]);
     expect(again.length).toBeGreaterThan(0);
-  });
-
-  it('material: FrontSide, vertex colours, retail-lit as the landscape kind (so haze colours it), depth-offset behind real terrain', () => {
-    const r = horizonRig();
-    r.enable(); r.settle();
-    const mat = r.meshes()[0]!.material as THREE.MeshLambertMaterial;
-    expect(mat).toBeInstanceOf(THREE.MeshLambertMaterial);
-    expect([mat.vertexColors, mat.fog, mat.side]).toEqual([true, true, THREE.FrontSide]);
-    expect(retailLightingKindOf(mat)).toBe('landscape');
-    expect([mat.polygonOffset, mat.polygonOffsetFactor > 0, mat.polygonOffsetUnits > 0]).toEqual([true, true, true]);
-    expect(r.meshes().every((m) => m.material === mat && m.renderOrder === 0 && !m.castShadow)).toBe(true);
-  });
-
-  it('M4: the ring material leaves out the landscape detail pass even in an era whose landscape has it', () => {
-    detailTexturing.setLandscapeRule(eraClientRules(eraProfile('ac1999-retail')).world.landscapeDetailTextures);
-    try {
-      expect(detailTexturing.landscapeAvailable).toBe(true);
-      // control: an ordinary landscape material carries it in this era
-      expect(applyRetailLighting(new THREE.MeshLambertMaterial(), 'landscape').customProgramCacheKey()).toContain(LAND_DETAIL_CACHE_KEY);
-      const r = horizonRig();
-      r.enable(); r.settle();
-      const mat = r.meshes()[0]!.material as THREE.MeshLambertMaterial;
-      expect(retailLightingKindOf(mat)).toBe('landscape');
-      expect(mat.customProgramCacheKey()).not.toContain(LAND_DETAIL_CACHE_KEY);
-    } finally {
-      detailTexturing.setLandscapeRule(null);
-    }
-  });
-
-  it('horizonProbe makes the ring flat magenta and back', () => {
-    const r = horizonRig();
-    r.enable(); r.settle();
-    const lit = r.meshes()[0]!.material;
-    r.switches.horizonProbe!(true);
-    r.frame();
-    const probe = r.meshes()[0]!.material as THREE.MeshBasicMaterial;
-    expect(probe).toBeInstanceOf(THREE.MeshBasicMaterial);
-    expect([probe.color.getHex(), probe.fog]).toEqual([0xff00ff, false]);
-    expect(r.meshes().every((m) => m.material === probe)).toBe(true);
-    r.switches.horizonProbe!(false);
-    r.frame();
-    expect(r.meshes().every((m) => m.material === lit)).toBe(true);
   });
 
   it('with no terrain centre: nothing built, ringOuterM null, not pending', () => {
@@ -923,75 +897,6 @@ describe('horizon data source', () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Final-review fix wave.
-// ---------------------------------------------------------------------------------------------------------------------
-
-/** Run a material's onBeforeCompile on three's own Lambert shaders, as three does on a program-cache miss. */
-function compileLambert(m: THREE.Material) {
-  const shader = {
-    uniforms: {} as Record<string, THREE.IUniform>,
-    vertexShader: THREE.ShaderLib.lambert.vertexShader,
-    fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-  };
-  m.onBeforeCompile(shader as never, null as never);
-  return shader;
-}
-
-describe('I1: the ring clamps its vertex colour in its own program (blue dots)', () => {
-  it('the ring program carries the clamp in place of three\'s colour chunk, after the retail landscape patch', () => {
-    const mat = createRingMaterial();
-    const s = compileLambert(mat);
-    expect(s.fragmentShader).toContain(RING_COLOR_CLAMP);
-    expect(s.fragmentShader).not.toContain(RING_COLOR_ANCHOR);
-    expect(s.fragmentShader).toContain(`#define ${LANDSCAPE_DEFINE}`); // the retail landscape patch still ran
-    expect(retailLightingKindOf(mat)).toBe('landscape');
-    // control: an ordinary retail landscape material keeps three's unclamped chunk
-    expect(compileLambert(applyRetailLighting(new THREE.MeshLambertMaterial({ vertexColors: true }), 'landscape')).fragmentShader).toContain(RING_COLOR_ANCHOR);
-  });
-
-  it('the program cache key adds the clamp key and still follows the live shader-extension key', () => {
-    const mat = createRingMaterial();
-    const k0 = mat.customProgramCacheKey();
-    expect(k0.startsWith(retailLightingCacheKey('landscape'))).toBe(true);
-    expect(k0.endsWith(`|${RING_COLOR_CLAMP_KEY}`)).toBe(true);
-    try {
-      setRetailShaderExtension(() => {}, 'probe');
-      const k1 = mat.customProgramCacheKey();
-      expect(k1).not.toBe(k0);
-      expect(k1).toContain('|dw:probe');
-      expect(k1.endsWith(`|${RING_COLOR_CLAMP_KEY}`)).toBe(true);
-    } finally {
-      setRetailShaderExtension(null);
-    }
-  });
-
-  it('the clamp is chained: the retail shader extension (the Enhanced steps) still runs inside the ring program', () => {
-    let seen = 0;
-    try {
-      setRetailShaderExtension((_s, kind) => { if (kind === 'landscape') seen++; }, 'count');
-      compileLambert(createRingMaterial());
-      expect(seen).toBe(1);
-    } finally {
-      setRetailShaderExtension(null);
-    }
-  });
-
-  it('clampRingVertexColour throws when three\'s anchor is missing', () => {
-    expect(() => clampRingVertexColour('void main() { gl_FragColor = vec4( 1.0 ); }')).toThrow(/color_fragment/);
-  });
-
-  it('the installed ring meshes use that material', () => {
-    const r = horizonRig();
-    r.enable(); r.settle();
-    const mat = r.meshes()[0]!.material as THREE.Material;
-    expect(mat.customProgramCacheKey().endsWith(`|${RING_COLOR_CLAMP_KEY}`)).toBe(true);
-    expect(compileLambert(mat).fragmentShader).toContain(RING_COLOR_CLAMP);
-    r.effects(NO_EFFECTS);
-    resetFar();
-  });
-});
-
 describe('I2: a teleport snaps the fog in to the grid edge; a shed still eases', () => {
   afterEach(resetFar);
 
@@ -1033,7 +938,7 @@ describe('I2: a teleport snaps the fog in to the grid edge; a shed still eases',
     expect([farState.ringOuterM, farState.ringDrawnM]).toEqual([null, 4884]); // a shed keeps it: haze eases
     r.enable('medium'); r.settle();
     r.w.centre = { x: 140, y: 60 }; r.frame(); // a teleport drops the ring; the new one is partial
-    expect(r.meshes().length).toBeGreaterThan(0);
+    expect(r.sectors().length).toBeGreaterThan(0);
     expect(farState.ringDrawnM).toBeNull();
     r.settle();
     expect(farState.ringDrawnM).toBe(4884);
@@ -1103,7 +1008,7 @@ describe('M4: a teleport or an arrival during a shed drops the ring at once', ()
     farState.fogEndM = 4500; farState.fogGoalM = 2400; farState.fogGoalRingM = null; // haze still easing in
     r.w.tier = 'low'; r.effects(presetEffects('low'));
     let vis = false;
-    r.frame(() => { vis = r.root()!.visible; });
+    r.frame(() => { vis = r.shown(); });
     expect(vis).toBe(true); // the shed keeps it while haze eases
     return r;
   };
@@ -1111,20 +1016,20 @@ describe('M4: a teleport or an arrival during a shed drops the ring at once', ()
     const r = shedding();
     r.w.centre = { x: 110, y: 100 };
     r.frame();
-    expect(r.root()).toBeUndefined();
+    expect(r.gone()).toBe(true);
     expect(farState.ringDrawnM).toBeNull();
   });
   it('an ordinary one-block move keeps it (within the hysteresis)', () => {
     const r = shedding();
     r.w.centre = { x: 101, y: 100 };
     let vis = false;
-    r.frame(() => { vis = r.root()!.visible; });
+    r.frame(() => { vis = r.shown(); });
     expect(vis).toBe(true);
   });
   it('an arrival (loaded 0)', () => {
     const r = shedding();
     r.w.loaded = 0;
     r.frame();
-    expect(r.root()).toBeUndefined();
+    expect(r.gone()).toBe(true);
   });
 });
