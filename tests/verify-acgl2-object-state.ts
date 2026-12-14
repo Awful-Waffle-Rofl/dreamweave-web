@@ -1130,8 +1130,8 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
   it('a holder rebuild keeps every copy\'s record instance and epoch: refreshRecord while the copies are lifted (take / restore) drops nothing; only an unwield drops one', () => {
     const som = makeSom({ n: 3 });
     const obj = som.createObject(data(0x50000046))!;
-    wield(obj, 0x80000047, 1, 'part_0');
-    wield(obj, 0x80000048, 3, 'part_1');
+    wield(obj, 0x80000047, 1, 'part_0', 1); // one-part copies: a copy with a part_1 of its own would take the second wield (the name lookup is depth first)
+    wield(obj, 0x80000048, 3, 'part_1', 1);
     const before = [...obj.record!.held], epochs = before.map((r) => r.epoch);
     const lifted = takeHeldAttachments(obj.mesh!);
     expect(lifted).toHaveLength(2);
