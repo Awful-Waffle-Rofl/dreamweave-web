@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { NavPart } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { pinBeamGeometry } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { landblockX, landblockY } from '@ac/shared';
@@ -113,7 +114,7 @@ describe('NavWaypointOverlay: the world marker', () => {
     expect(items()).toHaveLength(2); // beam and label
   });
   it('the waypoint beam is not lifted: it still starts at y 0 at the flat 0.55 base (origin/main values)', () => {
-    const { overlay, camera } = setup();
+    const { overlay, camera, items } = setup();
     overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 340, camera), false, OUTDOOR_VIEW, 1, camera);
     const g = pinBeamGeometry(PIN_BEAM_HEIGHT, false);
     let minY = Infinity;
