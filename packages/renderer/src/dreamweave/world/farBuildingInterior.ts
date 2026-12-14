@@ -21,7 +21,7 @@
  * `?farinterior=` : on by default in the DreamWeave edition (retail-faithful, it only removes draws);
  * `?farinterior=0` turns it off; `=1` is honoured only where URL overrides are.
  */
-import * as THREE from 'three';
+import { mat4, vec3 } from '@ac/world-geom/math/index.js';
 import type { DegradeChain } from '../../models/DegradeLod.js';
 import { INVALID_DID } from '../../models/DegradeLod.js';
 import { getPartPlacements } from '../../models/SetupModelGroup.js';
@@ -67,9 +67,10 @@ export function levelsWithPortals(chain: DegradeChain, deps: Pick<FarInteriorDep
   return out;
 }
 
-const bldgMatrix = new THREE.Matrix4();
-const partLocal = new THREE.Matrix4();
-const sortCentre = new THREE.Vector3();
+const bldgMatrix = new Float64Array(16);
+const bldgLocal = new Float64Array(16);
+const partLocal = new Float64Array(16);
+const sortCentre = new Float64Array(3);
 
 /**
  * The far-interior record for one building, or null when the rule must not touch it: no degrade chain on part 0
@@ -88,17 +89,18 @@ export function resolveBuildingInteriorLod(
 ): BuildingInteriorLod | null {
   const highByte = (building.modelId >> 24) & 0xff;
   let part0 = 0;
-  partLocal.identity();
+  mat4.identity(partLocal);
   if (highByte === PortalFileType.Setup) {
     const setup = deps.setupModels.loadSetupModel(building.modelId);
     if (!setup || setup.parts.length === 0) return null;
     const p = getPartPlacements(setup)[0];
     part0 = p.gfxObjId;
     const f = p.frame;
-    partLocal.compose(
-      new THREE.Vector3(f.origin.x, f.origin.z, f.origin.y),
-      new THREE.Quaternion(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w),
-      p.scale ? new THREE.Vector3(p.scale.x, p.scale.z, p.scale.y) : new THREE.Vector3(1, 1, 1),
+    mat4.compose(
+      partLocal,
+      [f.origin.x, f.origin.z, f.origin.y],
+      [-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w],
+      p.scale ? [p.scale.x, p.scale.z, p.scale.y] : [1, 1, 1],
     );
   } else if (highByte === PortalFileType.GraphicsObject) {
     part0 = building.modelId;
@@ -111,18 +113,20 @@ export function resolveBuildingInteriorLod(
   if (!levelHasPortals || !levelHasPortals[0]) return null;
   const pos = building.frame.origin;
   const rot = building.frame.orientation;
-  bldgMatrix.compose(
-    new THREE.Vector3(worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y),
-    new THREE.Quaternion(-rot.x, -rot.z, -rot.y, rot.w),
-    new THREE.Vector3(1, 1, 1),
-  ).multiply(partLocal);
-  sortCentre.copy(chain.sortCenter).applyMatrix4(bldgMatrix);
-  const e = bldgMatrix.elements;
+  mat4.compose(
+    bldgLocal,
+    [worldOffsetX + pos.x, pos.z, worldOffsetZ + pos.y],
+    [-rot.x, -rot.z, -rot.y, rot.w],
+    [1, 1, 1],
+  );
+  mat4.multiply(bldgMatrix, bldgLocal, partLocal);
+  vec3.applyMatrix4(sortCentre, [chain.sortCenter.x, chain.sortCenter.y, chain.sortCenter.z], bldgMatrix);
+  const e = bldgMatrix;
   const sy = Math.sqrt(e[4] * e[4] + e[5] * e[5] + e[6] * e[6]);
   // three world (X, Y, Z) = AC (x, z, y).
   // Float32 rounded, as the pooled exterior stores them (SceneryInstancePool: Float32Array centers / invScale), so the two pick from identical inputs.
   return {
-    cx: Math.fround(sortCentre.x), cy: Math.fround(sortCentre.z), cz: Math.fround(sortCentre.y),
+    cx: Math.fround(sortCentre[0]), cy: Math.fround(sortCentre[2]), cz: Math.fround(sortCentre[1]),
     invScale: Math.fround(sy > 1e-6 ? 1 / sy : 1),
     levelHasPortals,
     chain,
