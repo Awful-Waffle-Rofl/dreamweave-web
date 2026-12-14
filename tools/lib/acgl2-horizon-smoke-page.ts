@@ -14,10 +14,10 @@ import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2FrameThreeOff } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import { skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 import { clearHorizonRing, createHorizonRingRecord, setHorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
-import { installRetailFog } from '../../packages/renderer/src/effects/RetailFog.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
 /**
@@ -95,7 +95,6 @@ const result: { error?: string; renderer?: string; health?: { ok: boolean; reaso
 try {
   const gl0 = document.createElement('canvas').getContext('webgl2');
   result.renderer = gl0 ? String((gl0.getExtension('WEBGL_debug_renderer_info') ? gl0.getParameter(0x9246) : gl0.getParameter(gl0.RENDERER))) : 'no webgl2';
-  installRetailFog();
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, preserveDrawingBuffer: true });
@@ -109,8 +108,8 @@ try {
   const scene = new THREE.Scene();
   const sun = new THREE.DirectionalLight(0xffffff, 1); sun.color.setRGB(0.8, 0.72, 0.6); sun.position.set(300, 500, 200); scene.add(sun);
   const ambient = new THREE.AmbientLight(0xffffff, 1); ambient.color.setRGB(0.3, 0.32, 0.38); scene.add(ambient);
-  const fog = new THREE.Fog(0x000000, 1e6, 2e6); fog.color.setRGB(0.55, 0.62, 0.72, THREE.SRGBColorSpace); scene.fog = fog;
-  renderer.setClearColor(fog.color, 1); // three's clear must equal the three-off clear (the fog colour) for the twin comparison outside the ring
+  const fog = skyFog; fog.on = true; fog.color[0] = 0.55; fog.color[1] = 0.62; fog.color[2] = 0.72; fog.near = 1e6; fog.far = 2e6;
+  renderer.setClearColor(new THREE.Color().setRGB(0.55, 0.62, 0.72, THREE.SRGBColorSpace), 1); // three's clear must equal the three-off clear (the fog colour) for the twin comparison outside the ring
   const camera = new THREE.PerspectiveCamera(60, W / H, 1, 6000);
   mirrorCameraX(camera);
   // Block (127, 127) is the hole's centre: the camera sits above it, looking east-north-east across the ring.
@@ -139,7 +138,7 @@ try {
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
-  const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const builder = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   let adopter = new HorizonAdopter(rec);
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   /** One acgl2 frame: the adopter, then the three-off host frame (three draws nothing). */
@@ -216,7 +215,7 @@ try {
   const hz = readCanvas(gl);
   err('haze');
   const fogRaw = [0.55, 0.62, 0.72];
-  // fogColor as the Frame carries it: scene.fog read back through sRGB (what the host builds), here the bytes the colour was set from.
+  // fogColor as the Frame carries it: the sky fog record's raw bytes (what the host builds), here the bytes the colour was set from.
   const want = hazeFogColour(fogRaw, sky.map((v) => v / 255), 0.6, 1).map((v) => Math.round(v * 255));
   // The pixel nearest the top of the covered area is far enough to be fully fogged (fog far 400 m, the ring starts 576 m out).
   let best: number[] | null = null;

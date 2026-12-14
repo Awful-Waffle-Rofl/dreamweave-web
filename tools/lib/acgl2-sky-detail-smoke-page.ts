@@ -134,7 +134,7 @@ try {
   scene.add(sun, sun.target, ambient);
   const camera = new THREE.PerspectiveCamera(70, W / H, 1, 6000);
   mirrorCameraX(camera);
-  const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const builder = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
 
   interface Set3 { root: THREE.Group; pivot: THREE.Group; disc: THREE.Mesh; halo: THREE.Mesh | null; discMat: THREE.MeshLambertMaterial }
   const build3 = (gfxId: number, withHalo: boolean): Set3 => {

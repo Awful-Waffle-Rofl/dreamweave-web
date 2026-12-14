@@ -181,6 +181,7 @@ import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { createWorldPoolLodUpdate } from './dreamweave/perf/poolLod.js';
 import { cullHiddenCasters, sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -410,7 +411,6 @@ import { LayoutRenderer } from './ui/LayoutRenderer.js';
 import { UITextureLoader } from './ui/UITextureLoader.js';
 import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/CursorManager.js';
 import { setGlobalCursor } from './ui/GlobalCursor.js';
-import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
 import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
@@ -2438,8 +2438,6 @@ async function main() {
   preworldReporter?.bootStage('renderer_init');
   await new Promise(r => setTimeout(r, 50));
 
-  // VISUAL.fog-sky-tint-towns — D3D linear range fog (RetailFog.ts), before any program compiles.
-  installRetailFog();
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -2978,7 +2976,6 @@ async function main() {
   // added to the dynamic light list every frame indoors and out.
   const viewerLight = createViewerLight();
   sceneManager.scene.add(viewerLight);
-  if (sceneManager.scene.fog) skybox.setFog(sceneManager.scene.fog as THREE.Fog);
   if (sceneManager.scene.background instanceof THREE.Color) {
     skybox.setSceneBackground(sceneManager.scene.background);
   }
@@ -24317,6 +24314,8 @@ async function main() {
     /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
     get combatOverlay() { return combatOverlay; },
     serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
+    /** C4-fg: the sky fog record (colour, range, on) the frame reads; live probes read the fog here. */
+    skyFog,
     get playerModel() { return playerModel; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */

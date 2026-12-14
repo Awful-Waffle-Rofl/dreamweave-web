@@ -52,6 +52,7 @@ import {
   GLSL_POINT_GUARD, GLSL_SUN_GUARD,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 
 // The real Dereth "Sunny" keyframes (tools/dump-region-lighting.ts, portal.dat
 // 0x13000000): midnight vs noon — same fixture as verify-core17e.
@@ -87,7 +88,7 @@ const bytes = (c: THREE.Color): [number, number, number] => {
 describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
   it('hides the dome, keeps the frozen sun on (FlushAlphaList draws delayed batches under useSunlightSet(1)), blackens the backdrop, sets the dungeon ambient, freezes the fog at entry', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     const bg = new THREE.Color(0x123456);
     sky.setFog(fog);
     sky.setSceneBackground(bg);
@@ -113,14 +114,14 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     expect(sky.ambient.color.b).toBeCloseTo(1, 6);
     // the D3D fog state is the sky's LAST OUTDOOR tick (LScape::UseTime idles
     // with the landscape released) — no invented 0x111111 5..60 dungeon fog
-    expect(bytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
     expect(fog.near).toBe(150);
     expect(fog.far).toBe(2400);
   });
 
   it('the clock keeps running while sealed but the light/fog tick idles: midnight changes nothing, backdrop stays black', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     const bg = new THREE.Color();
     sky.setFog(fog);
     sky.setSceneBackground(bg);
@@ -133,7 +134,7 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     expect(sky.currentTimeOfDay).toBe(0.0);
     expect(sky.ambient.intensity).toBeCloseTo(0.2, 6);
     expect(sky.ambient.color.g).toBeCloseTo(1, 6);
-    expect(bytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
     expect(fog.near).toBe(150);
     expect(fog.far).toBe(2400);
     expect(bytes(bg)).toEqual([0, 0, 0]);
@@ -143,7 +144,7 @@ describe('CORE.17.q — SkyboxRenderer sealed-interior mode', () => {
     sky.setSealedInterior(false);
     expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 6);
     expect(sky.ambient.intensity).toBeCloseTo(0.40, 6);
-    expect(bytes(fog.color)).toEqual([0x17, 0x17, 0x28]);
+    expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
   });
 
   it('leaving the interior restores the dome, sun and fog-colour backdrop', () => {
@@ -254,7 +255,7 @@ describe('CORE.17.q — point-light range + landscape immunity in the shader pat
 describe('C4-gd — the gradient record at one known fog tick (noon of the Sunny keyframes)', () => {
   it('the horizon colour is the raw fog colour and the zenith is that colour times 0.35 + 0.5 * the sun brightness; swapping the two, or the scale, fails here', () => {
     const sky = makeSky();
-    sky.setFog(new THREE.Fog(0x000000, 1, 2));
+    sky.setFog(makeFog(0x000000, 1, 2));
     sky.updateTimeOfDay(0.5);
     // NOON: world fog 0xc3c8dc (raw bytes, no colour-space conversion: what the sky draws the terrain edge into), sun brightness 0.80
     const fog = [0xc3 / 255, 0xc8 / 255, 0xdc / 255];

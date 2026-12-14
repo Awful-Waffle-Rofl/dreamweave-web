@@ -9,6 +9,7 @@ import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
+import { skyFog as sharedFog, setFogColorHex, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** Retail `Render::znear` (globals.tsv: 0.1; SetFOVRad resets it to 0.1). */
 export const RETAIL_ZNEAR = 0.1;
@@ -23,6 +24,8 @@ export interface SceneManagerConfig {
   fogColor?: number;
   fogNear?: number;
   fogFar?: number;
+  /** The fog record this scene switches (default: the shared one the frame reads). */
+  fogRecord?: SkyFogRecord;
 }
 
 /**
@@ -46,71 +49,44 @@ export class SceneManager {
    * camera's vertical angle: see applyGameFov.
    */
   private gameFovDeg: number;
-  /** FAITHFUL.490 — saved THREE.Fog reference for DisableDistanceFog
-   *  CharacterOption (0x30). When the player disables distance fog,
-   *  `scene.fog` is set to null and `savedFog` holds the previous
-   *  instance so re-enabling restores it. Live fog-color/range
-   *  updates from indoor/outdoor transitions (main.ts:2659+,
-   *  4003+, 4040+) all null-check `scene.fog`, so they harmlessly
-   *  skip while disabled. */
-  private savedFog: THREE.Fog | null = null;
-
   /**
-   * DECOMP.environs-ambient-additive — the server EnvironChange override is
-   * NOT a scene-level fog swap + second ambient light: retail keeps it in
-   * LScape (m_override_*), blends the landscape fog and ambient toward it on
-   * the sky ticks, and the override ambient REPLACES the day ambient. It
-   * lives in SkyboxRenderer.setEnvironOverride, which writes the one fog
-   * object and the one ambient light.
+   * The distance fog's switch (the fog values live in the sky fog record, `@ac/world-geom/records/skyLight`; SkyboxRenderer ticks them). The record's `on` is
+   * "there is a fog, the DisableDistanceFog CharacterOption (0x30, FAITHFUL.490) has not turned it off, and Map View has not hidden it". The values keep ticking
+   * while it is off, so re-enabling shows the current fog.
    *
-   * CORE.18.b.a.a.a.a.a — RenderDeviceD3D::SetFFFogSystemDisabled (SmartBox::
-   * DisableFogging, set by the Map View camera): no fog is drawn at all while
-   * set, whatever the distance / environ fog state; the fog it hid is
-   * stashed and comes back when it clears.
+   * DECOMP.environs-ambient-additive - the server EnvironChange override is NOT a scene-level fog swap + second ambient light: retail keeps it in
+   * LScape (m_override_*), blends the landscape fog and ambient toward it on the sky ticks, and the override ambient REPLACES the day ambient. It
+   * lives in SkyboxRenderer.setEnvironOverride, which writes the one fog record and the one ambient light.
+   *
+   * CORE.18.b.a.a.a.a.a - RenderDeviceD3D::SetFFFogSystemDisabled (SmartBox::DisableFogging, set by the Map View camera): no fog is drawn at all while
+   * set, whatever the distance / environ fog state.
    */
   private fogSystemDisabled = false;
-  private systemStashedFog: THREE.Fog | null = null;
+  /** The DisableDistanceFog option is off (fog allowed). */
+  private fogOptionOn = true;
+  /** The scene was built with a fog (a config fog colour): without one there is nothing to switch on. */
+  private readonly hasFog: boolean;
+  private readonly fogRec: SkyFogRecord;
 
-  /** FAITHFUL.490 — toggle distance fog. */
-  setFogEnabled(enabled: boolean): void {
-    if (enabled) {
-      if (this.savedFog && !this.scene.fog && !this.systemStashedFog) {
-        this.scene.fog = this.savedFog;
-      }
-    } else {
-      if (this.scene.fog) {
-        this.savedFog = this.scene.fog as THREE.Fog;
-        this.scene.fog = null;
-      } else if (this.systemStashedFog) {
-        // Hidden by the fog system: keep it for re-enabling, not for the restore.
-        this.savedFog = this.systemStashedFog;
-        this.systemStashedFog = null;
-      }
-    }
-    this.suppressFogWhileSystemDisabled();
+  private publishFogOn(): void {
+    this.fogRec.on = this.hasFog && this.fogOptionOn && !this.fogSystemDisabled;
   }
 
-  /** CORE.18.b.a.a.a.a.a — SmartBox::DisableFogging(on) (Map View). */
+  /** FAITHFUL.490 - toggle distance fog. */
+  setFogEnabled(enabled: boolean): void {
+    this.fogOptionOn = enabled;
+    this.publishFogOn();
+  }
+
+  /** CORE.18.b.a.a.a.a.a - SmartBox::DisableFogging(on) (Map View). */
   setFogSystemDisabled(disabled: boolean): void {
     if (disabled === this.fogSystemDisabled) return;
     this.fogSystemDisabled = disabled;
-    if (disabled) {
-      this.suppressFogWhileSystemDisabled();
-      return;
-    }
-    const stashed = this.systemStashedFog;
-    this.systemStashedFog = null;
-    if (stashed && !this.scene.fog) this.scene.fog = stashed;
+    this.publishFogOn();
   }
 
   /** The fog system is disabled (Map View). */
   get isFogSystemDisabled(): boolean { return this.fogSystemDisabled; }
-
-  private suppressFogWhileSystemDisabled(): void {
-    if (!this.fogSystemDisabled || !this.scene.fog) return;
-    this.systemStashedFog = this.scene.fog as THREE.Fog;
-    this.scene.fog = null;
-  }
 
   constructor(config?: SceneManagerConfig) {
     // FAITHFUL.605 — default vertical FOV is 90°, not an invented 75°. ACE's
@@ -145,15 +121,15 @@ export class SceneManager {
     // Set clear color as fallback (visible if sky sphere doesn't cover viewport).
     this.scene.background = new THREE.Color(this.clearColor);
 
-    // Fog for distance fade
+    // Fog for distance fade: the initial values of the fog record (SkyboxRenderer ticks them from the sky keyframes).
+    this.fogRec = config?.fogRecord ?? sharedFog;
+    this.hasFog = config?.fogColor !== undefined;
     if (config?.fogColor !== undefined) {
-      this.scene.fog = new THREE.Fog(
-        config.fogColor,
-        config.fogNear ?? 100,
-        config.fogFar ?? 1500
-      );
-      this.savedFog = this.scene.fog as THREE.Fog;
+      setFogColorHex(this.fogRec, config.fogColor);
+      this.fogRec.near = config.fogNear ?? 100;
+      this.fogRec.far = config.fogFar ?? 1500;
     }
+    this.publishFogOn();
 
     // CORE.17.e — the world carries NO undriven light. Outdoors every lumen
     // comes from the RegionDesc SkyTimeOfDay curve via SkyboxRenderer (retail

@@ -165,7 +165,7 @@ export interface Acgl2InstallDeps {
   skyDetail?: SkyDetailAdopter;
   /** The Veil (M6; optional): the `sky` Enhanced layer (the night sky), drawn by acgl2 at the retail star dome's place. See skyVeilAdopter.ts. */
   skyVeil?: SkyVeilAdopter;
-  sources: Omit<FrameInputSources, 'scene' | 'camera'>;
+  sources: Omit<FrameInputSources, 'camera'>;
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
   dats(): Acgl2Dats | null;
@@ -298,7 +298,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 
-  const inputs = new FrameInputBuilder({ ...deps.sources, scene: host.scene, camera: host.camera });
+  const inputs = new FrameInputBuilder({ ...deps.sources, camera: host.camera });
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
@@ -538,7 +538,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       releaseAdopters(); // acgl2 draws nothing this frame: its copies go, and the next drawn frame adopts again
       // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): the matrix walk and a clear, no three draw.
       try {
-        drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now });
+        drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now, fog: deps.sources.fog });
         noteThreeOffFrame();
       } catch (err) {
         // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
@@ -643,7 +643,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
-        shadow: () => shadowStep(a),
+        shadow: () => shadowStep(a), fog: deps.sources.fog,
       });
       noteThreeOffFrame();
       handle.frameMs = res.frameMs;

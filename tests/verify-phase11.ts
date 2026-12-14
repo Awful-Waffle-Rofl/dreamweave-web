@@ -15,6 +15,8 @@ import { DatDatabase } from '../packages/dat-parser/src/index.js';
 import { CellLandblock } from '../packages/dat-parser/src/file-types/CellLandblock.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { openDat } from './_harness/dat.js';
+import { fogHex } from './_harness/skyFogRecord.js';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 
 const ROOT = resolve(__dirname, '..');
 const CELL_DAT = resolve(ROOT, 'dat/client_cell_1.dat');
@@ -84,11 +86,13 @@ describe.skipIf(!hasCellDat)('Phase 11: Three.js Scene + Camera + Textured Terra
     });
 
     it('fog is set when configured', () => {
-      const sm = new SceneManager({ fogColor: 0x87ceeb, fogNear: 100, fogFar: 1500 });
-      // SceneManager only adds fog if fogColor is provided (not undefined)
-      // In our constructor, fog is added when fogColor !== undefined
-      // Since we passed fogColor, fog should be set
-      expect(sm.scene.fog).not.toBeNull();
+      const rec = createSkyFogRecord();
+      new SceneManager({ fogColor: 0x87ceeb, fogNear: 100, fogFar: 1500, fogRecord: rec });
+      // SceneManager only switches the fog on if fogColor is provided (not undefined), and gives the record the config's range
+      expect([rec.on, rec.near, rec.far, fogHex(rec)]).toEqual([true, 100, 1500, '87ceeb']);
+      const bare = createSkyFogRecord();
+      new SceneManager({ fogRecord: bare });
+      expect(bare.on).toBe(false);
     });
   });
 

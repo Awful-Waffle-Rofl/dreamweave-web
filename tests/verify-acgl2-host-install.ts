@@ -17,6 +17,7 @@ import type { WorldParticleAdopter, WorldParticleManager } from '../packages/ren
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
 import { NavStepKind } from '../packages/renderer/src/dreamweave/nav/navWire.ts';
@@ -24,6 +25,10 @@ import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer
 import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
 import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyVeilAdopter, SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.ts';
+
+/** Switch the shared sky fog record on at a raw colour (the host's frame input and clear read it). */
+const fogOn = (r: number, g: number, b: number): void => { skyFog.on = true; skyFog.color[0] = r; skyFog.color[1] = g; skyFog.color[2] = b; skyFog.near = 10; skyFog.far = 100; };
+afterEach(() => { skyFog.on = false; });
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -836,7 +841,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
 
   it('clears colour, depth and stencil of the canvas framebuffer to the fog colour (the bytes acgl2 blends toward), before acgl2 draws', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
-    r.host.scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.5, 0.25, 0.75, THREE.SRGBColorSpace), 10, 100);
+    fogOn(0.5, 0.25, 0.75);
     await r.enable();
     r.glCalls.length = 0;
     r.frame();
@@ -861,7 +866,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(clearOf()).toEqual([0, 0, 0, 1]);
     r.host.scene.background = new THREE.Color().setRGB(0.1, 0.2, 0.3, THREE.SRGBColorSpace);
     expect(clearOf()).toEqual([0.1, 0.2, 0.3, 1]);
-    r.host.scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.5, 0.25, 0.75, THREE.SRGBColorSpace), 10, 100);
+    fogOn(0.5, 0.25, 0.75);
     expect(clearOf()).toEqual([0.5, 0.25, 0.75, 1]);
     expect(r.renders).toEqual([]);
   });
