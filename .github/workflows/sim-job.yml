@@ -1,0 +1,228 @@
+# Generic one-command runner for the sim queue manager (overflow machine "github").
+# Dispatched with workflow_dispatch only; it checks out an exact sha, runs ONE argv with no shell,
+# and uploads sim-out/ (tool.log, result.json, pulled paths) as artifact sim-<job_id>.
+#
+# SECURITY (public repo): inputs reach scripts only through step `env:`, never through `${{ }}` inside a
+# `run:` body. No secrets are used or exposed; the token is read-only and not persisted.
+name: sim-job
+run-name: sim ${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'sim job id (14 digits, dash, 6 hex)'
+        required: true
+        type: string
+      sha:
+        description: 'full 40-hex commit sha to check out'
+        required: true
+        type: string
+      argv:
+        description: 'JSON array of strings: the command and its arguments'
+        required: true
+        type: string
+      cwd:
+        description: 'working directory relative to the checkout root (empty = root)'
+        required: false
+        default: ''
+        type: string
+      env:
+        description: 'JSON object of extra environment variables'
+        required: false
+        default: '{}'
+        type: string
+      deadline_ms:
+        description: 'epoch milliseconds at which the command is sent SIGTERM'
+        required: true
+        type: string
+      pull:
+        description: 'JSON array of relative paths to copy into the artifact'
+        required: false
+        default: '[]'
+        type: string
+
+permissions: {}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - name: Validate inputs
+        env:
+          SIM_JOB_ID: ${{ inputs.job_id }}
+          SIM_SHA: ${{ inputs.sha }}
+          SIM_ARGV: ${{ inputs.argv }}
+          SIM_CWD: ${{ inputs.cwd }}
+          SIM_ENV: ${{ inputs.env }}
+          SIM_DEADLINE_MS: ${{ inputs.deadline_ms }}
+          SIM_PULL: ${{ inputs.pull }}
+        run: |
+          cat > "$RUNNER_TEMP/sim-validate.mjs" <<'SIM_VALIDATE_EOF'
+          import { appendFileSync } from 'node:fs';
+          const bad = [];
+          const e = process.env;
+          if (!/^[0-9a-f]{40}$/.test(e.SIM_SHA ?? '')) bad.push('sha');
+          if (!/^[0-9]{14}-[0-9a-f]{6}$/.test(e.SIM_JOB_ID ?? '')) bad.push('job_id');
+          const parse = (name, v) => { try { return JSON.parse(v); } catch { bad.push(`${name}: not JSON`); return undefined; } };
+          const relOk = (p) => typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.startsWith('\\') && !/^[A-Za-z]:/.test(p) && !p.split(/[\\/]/).includes('..') && !p.includes('\0');
+          const argv = parse('argv', e.SIM_ARGV);
+          if (argv !== undefined && !(Array.isArray(argv) && argv.length > 0 && argv.every((a) => typeof a === 'string') && argv[0] !== '')) bad.push('argv: need non-empty string array');
+          const env = parse('env', e.SIM_ENV);
+          if (env !== undefined) {
+            if (env === null || typeof env !== 'object' || Array.isArray(env)) bad.push('env: need object');
+            else for (const [k, v] of Object.entries(env)) {
+              if (typeof v !== 'string') bad.push(`env ${k}: value not string`);
+              if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || /^(GITHUB_|ACTIONS_|RUNNER_)/i.test(k) || /^(PATH|HOME|NODE_OPTIONS)$/i.test(k)) bad.push(`env ${k}: forbidden name`);
+            }
+          }
+          if ((e.SIM_CWD ?? '') !== '' && !relOk(e.SIM_CWD)) bad.push('cwd');
+          const pull = parse('pull', e.SIM_PULL);
+          if (pull !== undefined) {
+            if (!Array.isArray(pull) || !pull.every(relOk)) bad.push('pull: need relative paths without ..');
+          }
+          if (!/^[0-9]+$/.test(e.SIM_DEADLINE_MS ?? '') || !Number.isSafeInteger(Number(e.SIM_DEADLINE_MS))) bad.push('deadline_ms');
+          if (bad.length) { console.error('::error title=sim-job input validation::' + bad.join('; ')); process.exit(2); }
+          SIM_VALIDATE_EOF
+          node "$RUNNER_TEMP/sim-validate.mjs"
+
+      # Same checkout settings as the `test` job in ci.yml (sparse + blob:none, full history).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/verification/**/*.png
+            !/verification/**/*.jpg
+            !/verification/**/*.jpeg
+            !/verification/**/*.html
+            !/verification/**/*.webm
+            !/verification/**/*.gif
+
+      # The pin is read from the checked-out sha's own ci.yml so it always matches that tree.
+      - name: Clone ACE reference (pinned)
+        run: |
+          ACE_REF="$(grep -m1 -oE 'ACE_REF: *[0-9a-f]{40}' .github/workflows/ci.yml | grep -oE '[0-9a-f]{40}' || true)"
+          if [ -z "$ACE_REF" ]; then
+            echo "::error title=sim-job::ACE_REF not found in .github/workflows/ci.yml"
+            exit 1
+          fi
+          mkdir -p reference/ACE
+          git -C reference/ACE init -q
+          git -C reference/ACE remote add origin https://github.com/ACEmulator/ACE.git
+          git -C reference/ACE fetch -q --depth=1 origin "$ACE_REF"
+          git -C reference/ACE checkout -q FETCH_HEAD
+
+      - uses: ./.github/actions/setup-deps
+
+      # Restore only (never save): jobs here must not write caches other workflows then read.
+      - uses: actions/cache/restore@v4
+        with:
+          path: dist/tsconfig.tsbuildinfo
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ inputs.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+            tsbuildinfo-${{ runner.os }}-
+
+      # Always exits 0 so the pull/upload steps run; the verdict is sim-out/result.json.
+      - name: Run command
+        id: cmd
+        env:
+          SIM_ARGV: ${{ inputs.argv }}
+          SIM_CWD: ${{ inputs.cwd }}
+          SIM_ENV: ${{ inputs.env }}
+          SIM_DEADLINE_MS: ${{ inputs.deadline_ms }}
+        run: |
+          cat > "$RUNNER_TEMP/sim-launch.mjs" <<'SIM_LAUNCH_EOF'
+          import { spawn } from 'node:child_process';
+          import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
+          import { join, resolve } from 'node:path';
+
+          const argv = JSON.parse(process.env.SIM_ARGV);
+          const extra = JSON.parse(process.env.SIM_ENV || '{}');
+          const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+          const cwd = resolve(workspace, process.env.SIM_CWD || '.');
+          const deadline = Number(process.env.SIM_DEADLINE_MS);
+          const outDir = join(workspace, 'sim-out');
+          mkdirSync(outDir, { recursive: true });
+          const log = createWriteStream(join(outDir, 'tool.log'));
+          const startedAt = Date.now();
+          let timedOut = false;
+          let result;
+          const finish = (r) => {
+            if (result) return;
+            result = { v: 1, exit_code: null, timed_out: timedOut, cmd_started_at: startedAt, cmd_ended_at: Date.now(), ...r };
+            log.end(() => {
+              writeFileSync(join(outDir, 'result.json'), JSON.stringify(result) + '\n');
+              console.log(`::notice title=sim-exit::${result.exit_code === null ? 'signal-' + result.signal : result.exit_code}`);
+              process.exit(0);
+            });
+          };
+          const child = spawn(argv[0], argv.slice(1), {
+            cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, ...extra, CI: 'true' },
+          });
+          for (const s of [child.stdout, child.stderr]) {
+            s.on('data', (d) => { log.write(d); process.stdout.write(d); });
+          }
+          let killTimer;
+          const arm = setTimeout(() => {
+            timedOut = true;
+            child.kill('SIGTERM');
+            killTimer = setTimeout(() => child.kill('SIGKILL'), 30000);
+          }, Math.max(0, deadline - Date.now()));
+          child.on('error', (e) => {
+            clearTimeout(arm); clearTimeout(killTimer);
+            log.write(`spawn error: ${e.message}\n`);
+            finish({ exit_code: 127, spawn_error: e.message });
+          });
+          child.on('close', (code, signal) => {
+            clearTimeout(arm); clearTimeout(killTimer);
+            finish(code === null ? { exit_code: null, signal } : { exit_code: code });
+          });
+          SIM_LAUNCH_EOF
+          node "$RUNNER_TEMP/sim-launch.mjs"
+
+      - name: Collect pull paths
+        if: always()
+        env:
+          SIM_PULL: ${{ inputs.pull }}
+        run: |
+          mkdir -p sim-out/pull
+          node -e '
+            const fs = require("fs"), path = require("path");
+            let list = [];
+            try { list = JSON.parse(process.env.SIM_PULL || "[]"); } catch {}
+            for (const p of list) {
+              if (typeof p !== "string" || p === "" || path.isAbsolute(p) || p.split(/[\\/]/).includes("..")) continue;
+              if (!fs.existsSync(p)) continue;
+              const dest = path.join("sim-out", "pull", p);
+              fs.mkdirSync(path.dirname(dest), { recursive: true });
+              fs.cpSync(p, dest, { recursive: true });
+            }
+          '
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-${{ inputs.job_id }}
+          path: sim-out/
+          retention-days: 1
+          if-no-files-found: warn
+
+      # Make the run red for a human when the command failed; the manager reads result.json, not this.
+      - name: Report command status
+        if: always()
+        run: |
+          if [ ! -f sim-out/result.json ]; then
+            echo "::error title=sim-job::no result.json (command did not complete)"
+            exit 1
+          fi
+          node -e 'const r=JSON.parse(require("fs").readFileSync("sim-out/result.json","utf8")); process.exit(r.exit_code===0 && !r.timed_out ? 0 : 1)'
