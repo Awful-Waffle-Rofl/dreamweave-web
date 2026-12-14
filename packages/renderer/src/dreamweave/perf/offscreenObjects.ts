@@ -85,7 +85,7 @@ export function isOffscreenSuppressed(o: THREE.Object3D): boolean { return (o as
 
 /**
  * True while `o` is hidden by `beforeDraw` (for this draw only, because it is off screen): readers of `visible` that must treat
- * the object as still in the world (its lights: effects/ObjectLights.ts, dreamweave/gfx/lights/weaponLights.ts) test this. A
+ * the object as still in the world (its lights: effects/ObjectLights.ts) test this. A
  * hide by anything else reads false here.
  */
 export function isOffscreenHidden(o: THREE.Object3D): boolean { return (o as Root)[HIDDEN] === true; }

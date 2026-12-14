@@ -2,7 +2,7 @@
  * perf-pixel-twin's page side and verdicts (tools/perf-pixel-twin.ts is the CLI). Kept apart from the live plumbing so
  * tools/perf-pixel-twin.selftest.ts can run the page tasks against a fake page in node:vm.
  *
- * THE PROOF. The seven DreamWeave perf switches (acDebug.setCreatureWalk, setOffscreenObjects, setLodFast, setCutoutBatch, setParticleCull, setParticleViewFreeze, and gfxDebug fillerSkip) claim
+ * THE PROOF. The six DreamWeave perf switches (acDebug.setCreatureWalk, setOffscreenObjects, setLodFast, setCutoutBatch, setParticleCull, setParticleViewFreeze) claim
  * to change cost and nothing else, so the frame they produce must be byte-identical with each of them on or off. This checks that IN THE
  * SAME FRAME: one synchronous page task runs the game loop's own frame several times per arm, with every arm seeing the same
  * world (no animation, clock, network or camera advance can happen inside one task), and reads the canvas back after each arm.
@@ -19,19 +19,15 @@
  *     (the suppression hide / show) and sceneManager.render (the owned matrix walk, the shadow pass, the post effects);
  *   - swallows the loop's own requestAnimationFrame re-registration during those calls (the real loop's pending one stays: still
  *     exactly one loop);
- *   - per ARM: sets the seven switches, runs `warm` frames, then one capture frame whose sceneManager.render is followed at once by
+ *   - per ARM: sets the six switches, runs `warm` frames, then one capture frame whose sceneManager.render is followed at once by
  *     readPixels of the full drawing buffer. The warm frames give every switch a fresh evaluation in the arm's own state (the
  *     lod state machine's skip cache, the suppression decision and its measure budget) and make every cadenced pass run at least
  *     once inside the arm: the far shadow cascade renders every SH_FAR_EVERY renders, so warm + 1 >= SH_FAR_EVERY guarantees the
  *     captured far map was drawn in this arm (with warm + 1 == SH_FAR_EVERY it is drawn at the same position in every arm).
- * The fifth switch is the light filler skip (`__ac.gfxDebug.set('fillerSkip', on)`: the zero-intensity filler lights carry distance 0 and the
- * light term rejects them first; the claim is the same frame with them evaluated in full).
- * The FILL arm's checks count the DatLightBudget fillers only (datLightBudget.fillerSkippedCount); the indoor view's pass pads change distance at render
- * time (IndoorView showPads) and are covered by tests/verify-bug-indoor-backdrop-doors-and-cost.ts, not by this twin.
- * Arms, in order: ALL (all seven on), OFF (all off), WALK, OFFSCREEN, LOD, CUT, FILL, PCULL, PFREEZE (each alone), INJ (all off, the nearest on-screen
+ * Arms, in order: ALL (all six on), OFF (all off), WALK, OFFSCREEN, LOD, CUT, PCULL, PFREEZE (each alone), INJ (all off, the nearest on-screen
  * creature hidden: the positive control, it MUST differ from OFF), ALL2 (all on again: the repeat control, it MUST equal ALL, or
  * the frame was not still and no comparison of this sample means anything).
- * ACGL2 (report only): all seven switches off and `acDebug.setAcgl2(true)`, so the frame the three-free WebGL2 renderer draws against the three.js frame OFF draws. The two renderers
+ * ACGL2 (report only): all six switches off and `acDebug.setAcgl2(true)`, so the frame the three-free WebGL2 renderer draws against the three.js frame OFF draws. The two renderers
  * are NOT claimed byte-identical (different shading code), so `acgl2VsOff` is deliberately outside SWITCH_COMPARISONS: it reports the differing pixel count, the largest channel delta and the
  * box, the PNGs are written when it is nonzero, and it never changes a verdict or the exit code. The URL switch `?acgl2=1` and `setAcgl2(true)` select the same renderer; the twin
  * flips it live because every arm must see the same frame inside one page task. A page without `acDebug.setAcgl2` and `__ac.acgl2` (a build before acgl2) runs without this arm
@@ -47,8 +43,8 @@ export const INJ_COUNT = 3;
 /** Pixels the positive control must change to count as observed: well above the 1-LSB sky flicker seen live (about 160 px). */
 export const INJ_MIN_PIXELS = 400;
 
-/** The switch arms (walk, offscreen, lod, the cut-out batch, the filler skip, the particle draw cull, the particle in-view freeze), the positive control and the repeat. */
-export const ARMS = ['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'FILL', 'PCULL', 'PFREEZE', 'INJ', 'ALL2', 'ACGL2'] as const;
+/** The switch arms (walk, offscreen, lod, the cut-out batch, the particle draw cull, the particle in-view freeze), the positive control and the repeat. */
+export const ARMS = ['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'PCULL', 'PFREEZE', 'INJ', 'ALL2', 'ACGL2'] as const;
 export type Arm = typeof ARMS[number];
 /** The comparisons each sample makes: [name, first arm, second arm]. */
 export const COMPARISONS = [
@@ -57,7 +53,6 @@ export const COMPARISONS = [
   ['offscreenVsOff', 'OFFSCREEN', 'OFF'],
   ['lodVsOff', 'LOD', 'OFF'],
   ['cutVsOff', 'CUT', 'OFF'],
-  ['fillVsOff', 'FILL', 'OFF'],
   ['pcullVsOff', 'PCULL', 'OFF'],
   ['pfreezeVsOff', 'PFREEZE', 'OFF'],
   ['injVsOff', 'INJ', 'OFF'],
@@ -66,7 +61,7 @@ export const COMPARISONS = [
 ] as const;
 export type ComparisonName = typeof COMPARISONS[number][0];
 /** The comparisons that are the claim (a nonzero one is a difference the switches made). */
-export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'fillVsOff', 'pcullVsOff', 'pfreezeVsOff'];
+export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'pcullVsOff', 'pfreezeVsOff'];
 /**
  * Comparisons that are REPORTED and never judged: not in SWITCH_COMPARISONS, so a nonzero one cannot make a sample `differs`, cannot set the exit code and does not count toward the 1-LSB tally.
  * acgl2VsOff compares two different renderers, which are not claimed identical; absent from a sample whose page has no acgl2.
@@ -97,9 +92,6 @@ export const INSTALL_TWIN_JS = `(() => {
   const ac = window.__ac, dbg = window.acDebug;
   if (!ac || !ac.sceneManager || !ac.sceneManager.renderer) return { ok: false, why: 'window.__ac.sceneManager is missing (debug=1 build?)' };
   for (const f of ['setCreatureWalk', 'setOffscreenObjects', 'setLodFast', 'setCutoutBatch', 'setParticleCull', 'setParticleViewFreeze']) if (!dbg || typeof dbg[f] !== 'function') return { ok: false, why: 'acDebug.' + f + ' is missing (this build predates the switch)' };
-  const gd = ac.gfxDebug, lb = ac.datLightBudget;
-  if (!gd || typeof gd.set !== 'function' || typeof gd.info !== 'function' || !gd.info().lights || typeof gd.info().lights.fillerSkipEnabled !== 'boolean') return { ok: false, why: '__ac.gfxDebug fillerSkip is missing (Enhanced graphics is not installed, or this build predates the switch)' };
-  if (!lb || typeof lb.fillerSkippedCount !== 'number') return { ok: false, why: '__ac.datLightBudget.fillerSkippedCount is missing (this build predates the filler skip)' };
   if (window.__twin) return { ok: true, again: true };
   const sm = ac.sceneManager;
   const T = { realRaf: window.requestAnimationFrame, loop: null, seen: 0, bufs: {}, w: 0, h: 0 };
@@ -125,9 +117,7 @@ export interface ArmRecord {
   /** sceneManager.render calls in the capture frame (1 expected: the world draw). */
   renders: number;
   /** The switches as the page reported them after the capture frame. */
-  walkOn: boolean; offscreenOn: boolean; lodOn: boolean; cutOn: boolean; fillOn: boolean; offscreenFailed: boolean;
-  /** Visible filler lights the light term skips in the capture frame (datLightBudget.fillerSkippedCount): 0 with the switch off, > 0 when it can matter. */
-  fillSkipped: number;
+  walkOn: boolean; offscreenOn: boolean; lodOn: boolean; cutOn: boolean; offscreenFailed: boolean;
   /** The particle switches as the page reported them (acDebug.setParticleCull / setParticleViewFreeze). */
   pcullOn: boolean; pfreezeOn: boolean;
   /** The cut-out batch is wired on the page (false: opened with ?cutoutbatch=0, its arm cannot differ). */
@@ -184,7 +174,6 @@ export function sampleTwinTask(o: SampleOptions): string {
   const armHook = ${o.armHook ?? 'null'};
   const perf = window.performance, ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
-  const gfxd = ac.gfxDebug, lbud = ac.datLightBudget;
   const t0 = perf.now(), d0 = Date.now();
   let seed = 0;
   const reseed = () => { seed = 0x9e3779b9; };
@@ -198,7 +187,7 @@ export function sampleTwinTask(o: SampleOptions): string {
   // It sits before anything is installed (clocks, random, rAF, the render wrapper), so a throw here leaves nothing to undo.
   const hasAcgl2 = typeof dbg.setAcgl2 === 'function' && !!ac.acgl2 && typeof ac.acgl2 === 'object';
   const prevAcgl2 = hasAcgl2 ? ac.acgl2.enabled === true : false;
-  const prevOv = [dbg.setCreatureWalk().override, dbg.setOffscreenObjects().override, dbg.setLodFast().override, dbg.setCutoutBatch().override, dbg.setParticleCull().override, dbg.setParticleViewFreeze().override, gfxd.info().lights.fillerSkipEnabled];
+  const prevOv = [dbg.setCreatureWalk().override, dbg.setOffscreenObjects().override, dbg.setLodFast().override, dbg.setCutoutBatch().override, dbg.setParticleCull().override, dbg.setParticleViewFreeze().override];
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -291,15 +280,15 @@ export function sampleTwinTask(o: SampleOptions): string {
     let fpWarm = null, fpAll = null, bufWarm = null;
     out.acgl2Available = hasAcgl2;
     const ARMS = [
-      ['ALL', true, true, true, true, true, true, true], ['OFF', false, false, false, false, false, false, false], ['WALK', true, false, false, false, false, false, false], ['OFFSCREEN', false, true, false, false, false, false, false],
-      ['LOD', false, false, true, false, false, false, false], ['CUT', false, false, false, true, false, false, false], ['FILL', false, false, false, false, true, false, false], ['PCULL', false, false, false, false, false, true, false], ['PFREEZE', false, false, false, false, false, false, true],
-      ['INJ', false, false, false, false, false, false, false], ['ALL2', true, true, true, true, true, true, true],
-      ['ACGL2', false, false, false, false, false, false, false],
+      ['ALL', true, true, true, true, true, true], ['OFF', false, false, false, false, false, false], ['WALK', true, false, false, false, false, false], ['OFFSCREEN', false, true, false, false, false, false],
+      ['LOD', false, false, true, false, false, false], ['CUT', false, false, false, true, false, false], ['PCULL', false, false, false, false, true, false], ['PFREEZE', false, false, false, false, false, true],
+      ['INJ', false, false, false, false, false, false], ['ALL2', true, true, true, true, true, true],
+      ['ACGL2', false, false, false, false, false, false],
     ];
-    for (const [name, wk, os, lf, cb, fl, pc, pf] of ARMS) {
+    for (const [name, wk, os, lf, cb, pc, pf] of ARMS) {
       if (name === 'ACGL2' && !hasAcgl2) continue;
       if (hasAcgl2) dbg.setAcgl2(name === 'ACGL2');
-      dbg.setCreatureWalk(wk); dbg.setOffscreenObjects(os); dbg.setLodFast(lf); dbg.setCutoutBatch(cb); gfxd.set('fillerSkip', fl); dbg.setParticleCull(pc); dbg.setParticleViewFreeze(pf);
+      dbg.setCreatureWalk(wk); dbg.setOffscreenObjects(os); dbg.setLodFast(lf); dbg.setCutoutBatch(cb); dbg.setParticleCull(pc); dbg.setParticleViewFreeze(pf);
       if (armHook) armHook(name);
       if (name === 'INJ') {
         const cs = pickCreature();
@@ -318,13 +307,12 @@ export function sampleTwinTask(o: SampleOptions): string {
         dbg.setCreatureWalk(); dbg.setLodFast(); dbg.setCutoutBatch(); dbg.setParticleCull(); dbg.setParticleViewFreeze(); // the counters restart: what follows is the capture frame's own work
         const buf = new Uint8Array(w * h * 4);
         const n = frame(buf);
-        const fillOn = gfxd.info().lights.fillerSkipEnabled === true, fillSkipped = lbud.fillerSkippedCount | 0;
         const cw = dbg.setCreatureWalk(), lf2 = dbg.setLodFast(), off = dbg.setOffscreenObjects(), cut = dbg.setCutoutBatch(), pcl = dbg.setParticleCull(), pfz = dbg.setParticleViewFreeze();
         T.bufs[name] = buf;
         if (name === 'ALL') { fpAll = fingerprint(); if (fpWarm && fpAll) out.drift = { consecutive: drift(fpWarm, fpAll, bufWarm, buf) }; }
         const fp2 = name === 'ALL2' && fpAll ? fingerprint() : null;
         if (fp2) { const d = drift(fpAll, fp2, T.bufs.ALL, buf); if (out.drift) out.drift.repeat = d; else out.drift = { repeat: d }; }
-        out.arms[name] = { renders: n, walkOn: !!cw.on, offscreenOn: !!off.on, lodOn: !!lf2.on, cutOn: !!cut.on, fillOn, fillSkipped, offscreenFailed: !!off.failed,
+        out.arms[name] = { renders: n, walkOn: !!cw.on, offscreenOn: !!off.on, lodOn: !!lf2.on, cutOn: !!cut.on, offscreenFailed: !!off.failed,
           cutWired: !!cut.wired, walks: cw.walks | 0, suppressed: off.suppressedNow | 0, lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
           cutClipInstances: cut.clipInstances | 0, cutPlainInstances: cut.plainInstances | 0,
           pcullOn: !!pcl.on, pfreezeOn: !!pfz.on, pcullBounded: pcl.bounded | 0, pfreezeFrozen: pfz.frozenView | 0, pfreezeEmitters: pfz.emitters | 0,
@@ -345,7 +333,6 @@ export function sampleTwinTask(o: SampleOptions): string {
     try { dbg.setCutoutBatch(prevOv[3] ?? null); } catch (e) { /* as above */ }
     try { dbg.setParticleCull(prevOv[4] ?? null); } catch (e) { /* as above */ }
     try { dbg.setParticleViewFreeze(prevOv[5] ?? null); } catch (e) { /* as above */ }
-    try { gfxd.set('fillerSkip', prevOv[6] !== false); } catch (e) { /* as above */ }
     if (hasAcgl2) { try { dbg.setAcgl2(prevAcgl2); } catch (e) { /* as above */ } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     window.requestAnimationFrame = realRaf;
@@ -406,10 +393,10 @@ export interface JudgeOptions {
 export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgement {
   const reasons: string[] = [];
   if (!s.ok) return { verdict: 'untrusted', reasons: [`the sample task failed: ${s.why ?? '?'}`] };
-  const want: Record<Arm, [boolean, boolean, boolean, boolean, boolean, boolean, boolean]> = {
-    ALL: [true, true, true, true, true, true, true], OFF: [false, false, false, false, false, false, false], WALK: [true, false, false, false, false, false, false], OFFSCREEN: [false, true, false, false, false, false, false],
-    LOD: [false, false, true, false, false, false, false], CUT: [false, false, false, true, false, false, false], FILL: [false, false, false, false, true, false, false], PCULL: [false, false, false, false, false, true, false], PFREEZE: [false, false, false, false, false, false, true],
-    INJ: [false, false, false, false, false, false, false], ALL2: [true, true, true, true, true, true, true], ACGL2: [false, false, false, false, false, false, false],
+  const want: Record<Arm, [boolean, boolean, boolean, boolean, boolean, boolean]> = {
+    ALL: [true, true, true, true, true, true], OFF: [false, false, false, false, false, false], WALK: [true, false, false, false, false, false], OFFSCREEN: [false, true, false, false, false, false],
+    LOD: [false, false, true, false, false, false], CUT: [false, false, false, true, false, false], PCULL: [false, false, false, false, true, false], PFREEZE: [false, false, false, false, false, true],
+    INJ: [false, false, false, false, false, false], ALL2: [true, true, true, true, true, true], ACGL2: [false, false, false, false, false, false],
   };
   if (o.requireAcgl2 && !s.acgl2Available) reasons.push('--require-acgl2: the page has no acDebug.setAcgl2 / __ac.acgl2, so the ACGL2 arm did not run');
   for (const arm of ARMS) {
@@ -417,10 +404,9 @@ export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgeme
     const r = s.arms[arm];
     if (!r) { reasons.push(`arm ${arm} has no record`); continue; }
     if (r.renders !== 1) reasons.push(`arm ${arm}: the capture frame rendered the world ${r.renders} times (1 expected)`);
-    const [wk, os, lf, cb, fl, pc, pf] = want[arm];
-    if (r.walkOn !== wk || r.offscreenOn !== os || r.lodOn !== lf || r.cutOn !== cb || r.fillOn !== fl || r.pcullOn !== pc || r.pfreezeOn !== pf) reasons.push(`arm ${arm}: the switches read walk ${r.walkOn} offscreen ${r.offscreenOn} lod ${r.lodOn} cut ${r.cutOn} fill ${r.fillOn} pcull ${r.pcullOn} pfreeze ${r.pfreezeOn}, the arm asked for ${wk} ${os} ${lf} ${cb} ${fl} ${pc} ${pf}`);
+    const [wk, os, lf, cb, pc, pf] = want[arm];
+    if (r.walkOn !== wk || r.offscreenOn !== os || r.lodOn !== lf || r.cutOn !== cb || r.pcullOn !== pc || r.pfreezeOn !== pf) reasons.push(`arm ${arm}: the switches read walk ${r.walkOn} offscreen ${r.offscreenOn} lod ${r.lodOn} cut ${r.cutOn} pcull ${r.pcullOn} pfreeze ${r.pfreezeOn}, the arm asked for ${wk} ${os} ${lf} ${cb} ${pc} ${pf}`);
     if (s.acgl2Available && (r.acgl2On === true) !== (arm === 'ACGL2')) reasons.push(`arm ${arm}: acgl2 reads ${r.acgl2On === true ? 'on' : 'off'}, the arm asked for ${arm === 'ACGL2' ? 'on' : 'off'}`);
-    if (!fl && r.fillSkipped !== 0) reasons.push(`arm ${arm}: the filler skip is off but ${r.fillSkipped} fillers still read as skipped (the lights were not refreshed under the switch)`);
     if (r.offscreenFailed) reasons.push(`arm ${arm}: the offscreen feature reports failed (its safety net turned it off)`);
     if (!r.cutWired) reasons.push(`arm ${arm}: the cut-out batch is not wired on this page (?cutoutbatch=0): the CUT arm cannot differ`);
   }
@@ -436,8 +422,6 @@ export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgeme
   }
   // A PCULL arm in which no emitter mesh got a draw-time sphere (no emitter drawing, or the page opened with ?particlecull=0) cannot differ.
   if (s.arms.PCULL && s.arms.PCULL.pcullBounded === 0) reasons.push('the PCULL arm bounded no emitter mesh (no emitter drawing in the capture frame, or ?particlecull=0): it cannot differ');
-  // A FILL arm in which no filler was skipped (a pool with no fillers, a sealed Classic tier) cannot differ: its identical verdict proves nothing.
-  if (s.arms.FILL && s.arms.FILL.fillOn && s.arms.FILL.fillSkipped === 0) reasons.push('the FILL arm skipped no filler light (no visible filler in the pool): it cannot differ');
   for (const [k] of COMPARISONS) if (!s.cmp[k] && !(k === 'acgl2VsOff' && !s.acgl2Available)) reasons.push(`comparison ${k} is missing`);
   if (s.cmp.repeat && s.cmp.repeat.n > 0) reasons.push(`the repeat control differs (${s.cmp.repeat.n} px, ALL vs ALL2): the frame was not still`);
   if (s.injected && s.cmp.injVsOff && s.cmp.injVsOff.n < INJ_MIN_PIXELS) reasons.push(`the positive control was not observed: hiding ${s.injected.name || s.injected.guid} changed ${s.cmp.injVsOff.n} px (< ${INJ_MIN_PIXELS})`);
@@ -481,7 +465,7 @@ export function formatSampleRow(i: number, yawDeg: number, s: SampleResult, o: J
   const j = judgeSample(s, o);
   const c = (k: ComparisonName): string => { const d = s.cmp[k]; return d ? (d.n ? `${d.n}px/d${d.maxD}/${d.bbox!.join(',')}` : '0') : '-'; };
   const a = s.arms.ALL;
-  const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated} cut ${a.cutClipInstances}+${a.cutPlainInstances} fillskip ${a.fillSkipped} pcull ${a.pcullBounded} pfrz ${a.pfreezeFrozen}/${a.pfreezeEmitters}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
+  const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated} cut ${a.cutClipInstances}+${a.cutPlainInstances} pcull ${a.pcullBounded} pfrz ${a.pfreezeFrozen}/${a.pfreezeEmitters}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
   const acgl2 = s.acgl2Available ? `  | acgl2 (report only) ${c('acgl2VsOff')} drew ${s.arms.ACGL2?.acgl2Draws ?? 0}` : '  | acgl2 n/a (no contract)';
-  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  offscr ${c('offscreenVsOff')}  lod ${c('lodVsOff')}  cut ${c('cutVsOff')}  fill ${c('fillVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}${acgl2}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
+  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  offscr ${c('offscreenVsOff')}  lod ${c('lodVsOff')}  cut ${c('cutVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}${acgl2}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
 }

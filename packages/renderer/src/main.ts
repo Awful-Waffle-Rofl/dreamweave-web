@@ -72,7 +72,7 @@ import { textureSamplerPrefs, type TexturePrefValues } from './models/TextureSam
 import { detailTexturing } from './models/DetailTexturing.js';
 import { DegradeLod } from './models/DegradeLod.js';
 import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrainAmbience.js';
-import { TerrainRenderer, terrainMaterialHooks } from './terrain/TerrainRenderer.js';
+import { TerrainRenderer } from './terrain/TerrainRenderer.js';
 import { SceneryInstancer } from './terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from './terrain/SceneryInstancePool.js';
 import { collectLiveResources } from './models/ResourceSweep.js';
@@ -163,7 +163,6 @@ import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { veilRootIn } from './dreamweave/gfx/sky/index.js';
-import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
@@ -2704,9 +2703,6 @@ async function main() {
   const terrainManager = new TerrainManager({ loadRadius: initialLandscapeDrawDistance, landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
-  // DreamWeave Enhanced water: record every terrain material's water role as it is built (recording only; the
-  // patch reads the records while an Enhanced preset with water is chosen). Before buildTerrainMaterials below.
-  if (isDreamWeave()) terrainMaterialHooks.created = recordTerrainMaterial;
 
   // RELEASE.streaming-charselect-weight — streamed DATs: the terrain
   // materials and sky objects read the world pack, which loads behind
@@ -24496,10 +24492,9 @@ async function main() {
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
-      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
+      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three).
       horizon: new HorizonAdopter({
         root: () => horizonShared.root,
-        glTexture: (tex) => ((sceneManager.renderer?.properties.get(tex) as { __webglTexture?: WebGLTexture } | undefined)?.__webglTexture ?? null),
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
       markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }),
