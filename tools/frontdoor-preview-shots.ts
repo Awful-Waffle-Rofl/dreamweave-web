@@ -87,12 +87,13 @@ const TIMING_JS = `(async () => {
       const sum = ms.reduce((a, b) => a + b, 0);
       // The per-call figures above are CPU time on the page: with no readback the GPU work is still queued when draw returns. The synced figure ends the batch with a
       // one-pixel getImageData of the doll canvas (it waits for everything drawn into it), so it is the cost of a frame end to end, queue and all.
+      const rp1 = rp, pu1 = pu; // the 300 timed draws only: the synced batch below adds to the same counters
       const ctx2d = canvas.getContext('2d');
       const t0 = performance.now();
       for (let i = 0; i < 300; i++) v.draw(canvas);
       if (ctx2d) ctx2d.getImageData(0, 0, 1, 1);
       const syncedMs = +((performance.now() - t0) / 300).toFixed(3);
-      out[name] = { size: w + 'x' + h, frames: ms.length, meanMs: +(sum / ms.length).toFixed(3), p95Ms: +ms[Math.floor(ms.length * 0.95)].toFixed(3), maxMs: +ms[ms.length - 1].toFixed(3), readPixelsMeanMs: +(rp / ms.length).toFixed(3), putImageDataMeanMs: +(pu / ms.length).toFixed(3), syncedFrameMs: syncedMs };
+      out[name] = { size: w + 'x' + h, frames: ms.length, meanMs: +(sum / ms.length).toFixed(3), p95Ms: +ms[Math.floor(ms.length * 0.95)].toFixed(3), maxMs: +ms[ms.length - 1].toFixed(3), readPixelsMeanMs: +(rp1 / ms.length).toFixed(3), putImageDataMeanMs: +(pu1 / ms.length).toFixed(3), syncedFrameMs: syncedMs };
     }
   } finally { gp.readPixels = rpOrig; cp.putImageData = puOrig; }
   return out;
