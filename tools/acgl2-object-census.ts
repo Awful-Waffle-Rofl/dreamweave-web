@@ -16,8 +16,9 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
+import { readRealmTask, uninstallChatTapJs } from './lib/perf-realm.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
-import { formatCensus, judgeCensus, objectCensusJs, savedCensus, scenarioAtPreset, type CensusCapture } from './lib/acgl2-object-census-lib.ts';
+import { formatCensus, hasNonOwnObjects, judgeCensus, notLiveProbeJs, objectCensusJs, savedCensus, scenarioAtPreset, settleNotLive, type CensusCapture } from './lib/acgl2-object-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -54,12 +55,22 @@ async function main(): Promise<number> {
       if (!fin.found) { log('[object-census] game loop not found'); return 3; }
       const built = await prebuildAcgl2(page, log);
       if (built !== 'built') { log('[object-census] acgl2 not built'); return 3; }
-      const cap = await page.evaluate(objectCensusJs({ itemTypeCreature: ItemType.Creature as number, descFlagPlayer: ObjectDescriptionFlag.Player as number }, warm)) as CensusCapture;
+      const capture = async (): Promise<CensusCapture> => await page.evaluate(objectCensusJs({ itemTypeCreature: ItemType.Creature as number, descFlagPlayer: ObjectDescriptionFlag.Player as number }, warm)) as CensusCapture;
+      // The indoor cell feed fills in over the first seconds: wait for the feed's not-live decline count to hold still before sampling.
+      const settle = await settleNotLive(async () => (await page.evaluate(notLiveProbeJs())) as number | null, (ms) => page.waitForTimeout(ms));
+      log(`[object-census] not-live declines ${settle.count === null ? 'unreadable' : settle.count}, ${settle.settled ? 'settled' : 'NOT settled'} after ${settle.waitedMs} ms (${settle.polls} polls)`);
+      let cap = await capture();
+      // Right after a realm change the host may not have streamed the landblock in yet: one retry of an empty first sample, a few seconds later.
+      if (!hasNonOwnObjects(cap)) { log('[object-census] first sample saw no server objects besides the own character; sampling once more in 8 s'); await page.waitForTimeout(8000); cap = await capture(); }
       const report = judgeCensus(cap, { edgeMargin, rangeM, minJudged });
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'object-census.json'), JSON.stringify(savedCensus(scenarioName, scenario.preset, cap, report), null, 1) + '\n');
       console.log(formatCensus(scenarioName, report));
+      if (!report.pass && !hasNonOwnObjects(cap)) {
+        // A census that sees no server objects is usually a character standing in an empty copy of the landblock (a stale realm): name the realm the server reports.
+        try { const rr = await readRealmTask(page); log(`[object-census] no server objects besides the own character; the server reports ${rr ? `realm id=${rr.id} inst=${rr.inst}` : 'no [REALM] reply'}`); await page.evaluate(uninstallChatTapJs()); } catch { /* diagnostic only */ }
+      }
       log(`[object-census] wrote ${join(dir, 'object-census.json')}`);
       return report.exitCode;
     } finally {
