@@ -185,6 +185,64 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     sys.dispose();
   });
 
+  describe('a held copy the host could not compose has no place: the hooks that need one are skipped', () => {
+    const NO_HOLD_SETUP = { ...PORTAL_SETUP, holdingLocations: new Map() };
+    const SOUND_SCRIPT = {
+      id: 0x3300067b,
+      steps: [
+        { startTime: 0, hook: { hookType: AnimationHookType.Sound, soundId: 0x0a000001 } },
+        { startTime: 0, hook: { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x320002cd, partIndex: 0, offset: { origin: { x: 0, y: 0, z: 0.15 } }, emitterId: 0 } },
+      ],
+    };
+    const run = (setup: unknown) => {
+      const scene = new THREE.Scene();
+      const som = new ServerObjectManager(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => setup } as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { loadPaletteColors: () => null } as any, scene);
+      const sounds: Array<{ x: number; y: number; z: number }> = [];
+      const systems: ParticleSystem[] = [];
+      const player = new PhysicsScriptPlayer({
+        spellEffects: {
+          spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+            const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
+            systems.push(sys);
+            return sys;
+          },
+          removeParticleSystem: (s: ParticleSystem) => s.dispose(),
+        },
+        soundPlayer: { playPositionalSound: (_id: number, at: { x: number; y: number; z: number }) => { sounds.push(at); return Promise.resolve(); } },
+        loadEmitterInfo: () => PORTAL_SWIRL,
+        getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+      const holder = som.createObject(portalData())!;
+      holder.record!.pos[0] = 10;
+      const copy = heldMesh();
+      attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, 0x80000046);
+      scene.updateMatrixWorld(true);
+      player.play(SOUND_SCRIPT as never, scriptAnchor(copy));
+      player.update(0.1);
+      return { sounds, systems, rec: holder.record!.held[0] };
+    };
+
+    it('control: a copy the host composes plays its Sound at the composed place (the holder\'s part 0, 3 m along x) and starts its emitter', () => {
+      const { sounds, systems, rec } = run(PORTAL_SETUP);
+      expect(rec.partFrameStamp).toBeGreaterThan(0);
+      expect(sounds).toHaveLength(1);
+      expect(sounds[0].x).toBeCloseTo(13, 9);
+      expect(systems).toHaveLength(1);
+    });
+
+    it('no holding location: no composed pose, so no Sound at the record\'s reset (0, 0, 0) and no emitter', () => {
+      const { sounds, systems, rec } = run(NO_HOLD_SETUP);
+      expect(rec.partFrameStamp).toBe(0);
+      expect(sounds).toHaveLength(0);
+      expect(systems).toHaveLength(0);
+    });
+  });
+
   it('a record emitter ends with its object: the record goes back to the pool, so no emitter keeps a dangling parent', () => {
     const scene = new THREE.Scene();
     const som = new ServerObjectManager(

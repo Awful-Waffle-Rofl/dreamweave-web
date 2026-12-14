@@ -65,8 +65,10 @@ export class HeldCopyPoses {
     const r: Resolved = { parts: [] };
     try {
       const s = this.host.setupOf(setupId);
-      if (s !== null) r.parts = resolveSetupParts(s, placement);
-    } catch { r.parts = []; }
+      // A Setup that is not there yet (null, or the loader threw) is NOT cached: the next compose asks again, instead of a copy with no part frames for good.
+      if (s === null) return r;
+      r.parts = resolveSetupParts(s, placement);
+    } catch { return { parts: [] }; }
     byPlacement.set(placement, r);
     return r;
   }

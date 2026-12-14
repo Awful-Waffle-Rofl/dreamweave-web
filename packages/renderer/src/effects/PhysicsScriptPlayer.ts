@@ -1138,7 +1138,9 @@ export class PhysicsScriptPlayer {
         if (slot.cancelled || anchor.epoch !== born) return;
         const cur = this.nodeOf(anchor);
         if (!cur || !cur.parent) return;
-        this.createParticleEmitter(data, anchor, this.placeOf(anchor, cur), true);
+        const at = this.placeOf(anchor, cur);
+        if (at === null) return; // a held copy the host could not compose: no place to start at
+        this.createParticleEmitter(data, anchor, at, true);
         // A StopParticle that came first: created, then stopped, as retail ran them.
         if (slot.stopped && emitterId !== 0) this.emittersById.get(anchor)?.get(emitterId)?.stop();
       }, () => { settle(); /* fetch failed: the effect is skipped */ });
@@ -1245,8 +1247,13 @@ export class PhysicsScriptPlayer {
    * The anchor's place now. A held copy's is composed from records (`world/HeldCopyPose`, asked for here: the host's per-frame step composes only the copies something wants);
    * any other anchor's is its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
    */
-  private placeOf(anchor: ObjectRecord, node: THREE.Object3D | undefined): THREE.Vector3 {
-    if (anchor.heldGuid !== 0) requestPartFrames(anchor, anchor);
+  private placeOf(anchor: ObjectRecord, node: THREE.Object3D | undefined): THREE.Vector3 | null {
+    if (anchor.heldGuid !== 0) {
+      requestPartFrames(anchor, anchor);
+      // The host could not compose the copy (no holding location, an unknown holder, no Setup yet): its record holds no pose, only the reset (0, 0, 0). A hook that needs a place is skipped, as
+      // the record emitter frame source ends an emitter on the same stamp.
+      if (anchor.partFrameStamp === 0) return null;
+    }
     else if (node) return node.getWorldPosition(new THREE.Vector3());
     return new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]);
   }
@@ -1257,6 +1264,14 @@ export class PhysicsScriptPlayer {
     const node = this.nodeOf(anchor);
     // The object's place: its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
     const worldPos = this.placeOf(anchor, node);
+    // A held copy with no composed pose has no place: the hooks that need one are skipped (the others do not read it).
+    if (worldPos === null) {
+      switch (hook.hookType) {
+        case AnimationHookType.Sound: case AnimationHookType.SoundTweaked: case AnimationHookType.CreateParticle:
+        case AnimationHookType.CreateBlockingParticle: case AnimationHookType.SoundTable: return;
+        default: break;
+      }
+    }
     switch (hook.hookType) {
       case AnimationHookType.Sound: {
         const data = hook as SoundHookData;
@@ -1266,7 +1281,7 @@ export class PhysicsScriptPlayer {
         // (SWEEP1006 hook volume).
         const listener = this.deps.getListenerPos();
         this.deps.soundPlayer.playPositionalSound(
-          data.soundId, { x: worldPos.x, y: worldPos.y, z: worldPos.z }, listener,
+          data.soundId, { x: worldPos!.x, y: worldPos!.y, z: worldPos!.z }, listener,
           'effects', this.deps.soundPlayer.effectsVolume ?? 1,
         ).catch(() => { /* ignore decode failures */ });
         break;
@@ -1284,13 +1299,13 @@ export class PhysicsScriptPlayer {
         // CORE.9.a — honor the hook's stored volume (the Rainy day groups'
         // ambient rain loops play the same wave at 0.35 vs 0.10).
         this.deps.soundPlayer.playPositionalSound(
-          data.soundId, { x: worldPos.x, y: worldPos.y, z: worldPos.z }, listener2,
+          data.soundId, { x: worldPos!.x, y: worldPos!.y, z: worldPos!.z }, listener2,
           undefined, data.volume,
         ).catch(() => { /* ignore decode failures */ });
         break;
       }
       case AnimationHookType.CreateParticle: {
-        this.createParticleEmitter(hook as CreateParticleHookData, anchor, worldPos);
+        this.createParticleEmitter(hook as CreateParticleHookData, anchor, worldPos!);
         break;
       }
       case AnimationHookType.CreateBlockingParticle: {
@@ -1301,13 +1316,13 @@ export class PhysicsScriptPlayer {
         const data = hook as CreateParticleHookData;
         const emitterId = (data.emitterId ?? 0) >>> 0;
         if (emitterId !== 0 && this.hasLiveEmitter(anchor, emitterId)) break;
-        this.createParticleEmitter(data, anchor, worldPos);
+        this.createParticleEmitter(data, anchor, worldPos!);
         break;
       }
       case AnimationHookType.SoundTable: {
         // SoundTableHook::Execute — the object's own SoundTable entry.
         const data = hook as SoundTableHookData;
-        this.deps.playSoundTableSound?.(anchor, data.soundType, { x: worldPos.x, y: worldPos.y, z: worldPos.z });
+        this.deps.playSoundTableSound?.(anchor, data.soundType, { x: worldPos!.x, y: worldPos!.y, z: worldPos!.z });
         break;
       }
       case AnimationHookType.NoDraw: {

@@ -207,6 +207,41 @@ describe('what the writer refuses to compose', () => {
   });
 });
 
+describe('an item Setup that is not there yet is asked for again (a failed resolve is not cached)', () => {
+  const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[0])!;
+  for (const how of ['null', 'throws'] as const) {
+    it(`setupOf ${how} on the first compose, the Setup on the next: the copy has its part frames then`, () => {
+      const holderSetup = holderSetupFor(null, c.hold);
+      let itemReady = false, asked = 0;
+      const holder = holderRecord(c.rx);
+      const base: HeldBase = { setupId: HOLDER_SETUP, placement: PLACEMENT_RESTING, frames: HOLDER_PARTS.map((p) => p.frame) };
+      const host: HeldPoseHost = {
+        baseOf: (h): HeldBase | null => (h === holder ? base : null),
+        setupOf: (id) => {
+          if (id === HOLDER_SETUP) return holderSetup;
+          asked++;
+          if (!itemReady) { if (how === 'throws') throw new Error('not loaded'); return null; }
+          return itemSetup();
+        },
+      };
+      const copy = holdCopyRecord(holder, {}, 0x80000001, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
+      copy.wantPartFrames = 1;
+      const poses = new HeldCopyPoses(host);
+      poses.publish(holder, 1); // the item Setup is not there: no part frames this frame
+      const p = v3(), q = q4();
+      expect(copy.partWorldFrameInto(0, p, q)).toBe(false);
+      itemReady = true;
+      poses.publish(holder, 2);
+      expect(asked).toBeGreaterThanOrEqual(2); // asked again, not answered from a cached empty result
+      expect(copy.partFrameStamp).toBe(2);
+      for (let i = 0; i < ITEM_PARTS.length; i++) expect(copy.partWorldFrameInto(i, p, q), `item part ${i}`).toBe(true);
+      const asked2 = asked;
+      poses.publish(holder, 3);
+      expect(asked).toBe(asked2); // and once it is there it is cached (no per-frame lookup)
+    });
+  }
+});
+
 describe('a nested copy (a dart hung on a copy\'s own part by the old tree\'s name collision)', () => {
   it('composes from the outer copy\'s record and its placement frames, holder first', () => {
     const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[2] && s.partScale === null)!;
