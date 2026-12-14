@@ -19,6 +19,7 @@
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
  *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3). No default: the default share gate is OFF until the sky is pinned (C4 owns that), so without this flag the pixel step is report-only (gallery and shares). A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
+ *   --time-of-day 0.9533      pixels: pin this time of day (0..1) instead of noon (0.5); --day-group <name|index> pins the sky's day group (default Sunny). A night look compares the Veil and clear nights; the calibrated share does not apply to it
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
  *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): a label only: it is timed and captured through the same plain page frame as any build, and the page must have no acgl2 (a page that has it is refused)
  *   --candidate-driver acgl2  (default acgl2 for both); drivers that differ make perf a MILESTONE REFERENCE table (candidate - reference with 95% intervals, never a verdict) and pixels a gallery
@@ -36,11 +37,12 @@ import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pix
 import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
 import { armMean, foldExit, formatPerfVerdict, perfExitCode, DEFAULT_REPS, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
-import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
-import { CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, DEFAULT_SHARE_GATE, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, driverReadiness, diffImage, diffThreshold, formatNoise, pixelFold, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
+import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers, type WorldLook } from './lib/acgl2-verify-run.ts';
+import { parseWorldLook, CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, DEFAULT_SHARE_GATE, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, driverReadiness, diffImage, diffThreshold, formatNoise, pixelFold, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
+  look: WorldLook | null;
   mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; maxShare: number | null; maxShareSource: 'explicit' | 'calibrated' | 'none'; maxShareNote: string | null; pinClock: boolean; repeatShare: number; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: number; time: 'frozen' | 'live';
   toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; budgetMin: number; label: string; runsDir: string;
 }
@@ -65,7 +67,7 @@ export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGat
   for (const c of ['cpu', 'total', 'gpu'] as const) if (argv.includes(`--tolerance-${c}-ms`)) toleranceMs[c] = num(`tolerance-${c}-ms`, tol, 0);
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
-  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), settleS = num('settle-s', 30, 0);
+  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), look = parseWorldLook(get('time-of-day', ''), get('day-group', '')), settleS = num('settle-s', 30, 0);
   const scenarios = get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean);
   // Same renderer on both sides: the explicit share, else the calibrated one but ONLY inside the conditions it was measured under (CALIBRATION_SCOPE). Different renderers: no share gate, the gallery is for a
   // human at the milestone (an explicit --max-share is ignored). The frame size is part of the scope too and is checked after the captures.
@@ -74,12 +76,12 @@ export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGat
   else if (explicitShare !== null) { maxShare = explicitShare; maxShareSource = 'explicit'; }
   else if (!(opts.defaultShareGate ?? DEFAULT_SHARE_GATE)) maxShareNote = 'the default share gate is off (the sky differs between logins of one tree): gallery and shares are report-only unless --max-share is given';
   else {
-    const out = calibrationMismatch({ scenarios, pixelThreshold, settleS, pinClock });
+    const out = calibrationMismatch({ scenarios, pixelThreshold, settleS, pinClock, lookPinned: look !== null });
     if (out.length === 0) { maxShare = CALIBRATED_MAX_SHARE[parentDriver]; maxShareSource = 'calibrated'; }
     else maxShareNote = `the calibrated share does not apply (${out.join('; ')}): gallery only unless --max-share is given`;
   }
   return {
-    mode, parentDriver, candidateDriver, pixelThreshold, maxShare, maxShareSource, maxShareNote, pinClock, repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS, scenario, scenarios, reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
+    mode, parentDriver, candidateDriver, pixelThreshold, maxShare, maxShareSource, maxShareNote, pinClock, look, repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS, scenario, scenarios, reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
     toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), budgetMin: num('budget-min', 50, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
   };
 }
@@ -165,7 +167,7 @@ async function main(): Promise<number> {
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
-        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
+        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, look: args.look ?? undefined, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
         // The per-pixel channel-delta threshold replaces byte equality: share of pixels over it, their box, a gallery of every view.
         const thr = args.pixelThreshold;
         const views: GalleryView[] = [], images = new Map<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>();
@@ -190,7 +192,7 @@ async function main(): Promise<number> {
         let maxShare = args.maxShare, maxShareNote = args.maxShareNote;
         const frame = res.pairs.length > 0 ? { w: res.pairs[0].w, h: res.pairs[0].h } : undefined;
         if (maxShare !== null && args.maxShareSource === 'calibrated') {
-          const out = calibrationMismatch({ scenarios: args.scenarios, pixelThreshold: thr, settleS: args.settleS, pinClock: args.pinClock, frame });
+          const out = calibrationMismatch({ scenarios: args.scenarios, pixelThreshold: thr, settleS: args.settleS, pinClock: args.pinClock, frame, lookPinned: args.look !== null });
           if (out.length > 0) { maxShare = null; maxShareNote = `the calibrated share does not apply (${out.join('; ')}): gallery only unless --max-share is given`; log(`[verify] ${maxShareNote}`); }
         }
         const { over: overCount, untrusted, controlObserved, code } = pixelDecision(views, res.control, maxShare);

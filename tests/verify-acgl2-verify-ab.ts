@@ -488,6 +488,27 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     expect(seen[0]).toMatch(/pinDayGroup\('Sunny'\)/);
     expect(seen[0]).toMatch(/freezeTimeOfDay\(0\.5\)/);
     expect(seen).toHaveLength(2);
+    // A pinned night look reaches BOTH evaluate calls (the second beats the world clock's overwrite), a day group by index stays a number, and a bad time is refused before any page call.
+    const night: string[] = [];
+    const nightPage = { async evaluate(js: string) { night.push(js); return true; }, async waitForTimeout() { /* */ }, async close() { /* */ } };
+    await pinWorldLook(nightPage, 0, { timeOfDay: 0.9533, dayGroup: 15 });
+    expect(night[0]).toMatch(/pinDayGroup\(15\)/);
+    expect(night.map((j) => /freezeTimeOfDay\(0\.9533\)/.test(j))).toEqual([true, true]);
+    await expect(pinWorldLook(nightPage, 0, { timeOfDay: 1.5, dayGroup: 'Sunny' })).rejects.toThrow(/timeOfDay 1.5/);
+    expect(night).toHaveLength(2);
+  });
+  it('runPixels pins the look it is given in every page, and the default noon Sunny look when it is given none', async () => {
+    const seen: string[] = [];
+    const wrap = (open: Parameters<typeof runPixels>[0]): Parameters<typeof runPixels>[0] => async (build, scene) => {
+      const page = await open(build, scene);
+      return { ...page, async evaluate(js: string) { if (/freezeTimeOfDay/.test(js)) seen.push(js); return page.evaluate(js); } } as BuildPage;
+    };
+    await runPixels(wrap(pixelRig(() => false).open), { ...PIXELS, look: { timeOfDay: 0.9533, dayGroup: 15 } });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((j) => /freezeTimeOfDay\(0\.9533\)/.test(j) && /pinDayGroup\(15\)/.test(j) || /^window\.acDebug\.freezeTimeOfDay\(0\.9533\)$/.test(j))).toBe(true);
+    seen.length = 0;
+    await runPixels(wrap(pixelRig(() => false).open), PIXELS);
+    expect(seen.every((j) => /freezeTimeOfDay\(0\.5\)/.test(j))).toBe(true);
   });
   it('--views 1: the positive control is the fixed 0.2 rad nudge, not a whole sweep back onto view 0', async () => {
     const rig = pixelRig(() => false);
