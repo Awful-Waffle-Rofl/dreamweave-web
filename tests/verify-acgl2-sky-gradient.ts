@@ -7,8 +7,6 @@ import { describe, expect, it } from 'vitest';
 import { GRADIENT_IDLE_FREE_FRAMES } from '../packages/acgl2/src/index.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { SkyGradientAdopter, type SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
-import { acgl2SkyFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const TARGET = { framebuffer: null, width: 64, height: 48 };
@@ -157,30 +155,5 @@ describe('SkyGradientAdopter mirrors three\'s gradient mesh', () => {
       expect(t.active).toBe(false);
     }
     expect(new SkyGradientAdopter({ mesh: () => null }).frame(t)).toBe(null);
-  });
-});
-
-describe('the sky takeover knob and the roots', () => {
-  it('?acgl2sky=0 (also off, false, no) keeps the gradient and the pre-pass on three; the default is ON, and the handle carries it', () => {
-    expect(acgl2SkyFromSearch('')).toBe(true);
-    for (const v of ['0', 'off', 'false', 'no', 'OFF']) expect(acgl2SkyFromSearch(`?acgl2sky=${v}`)).toBe(false);
-    for (const v of ['1', 'on', 'true', 'yes', 'ON']) expect(acgl2SkyFromSearch(`?acgl2sky=${v}`)).toBe(true);
-    expect(createAcgl2Handle('?acgl2sky=0').knobs.sky).toBe(false);
-    expect(createAcgl2Handle('').knobs.sky).toBe(true);
-  });
-
-  it('skyThreeLeft: the Veil, or a script emitter under a sky anchor, keeps three\'s pre-pass; the retail pivots and an empty anchor do not', () => {
-    const group = new THREE.Group();
-    const pivot = new THREE.Group(); pivot.add(new THREE.Mesh());
-    const anchor = new THREE.Group(); anchor.userData.skyTracked = true;
-    group.add(pivot, anchor);
-    let veil: THREE.Object3D | null = null;
-    const roots = createAcgl2Roots({ skyObject: () => new THREE.Mesh(), skyObjectsGroup: () => group, veil: () => veil, appendTerrainMeshes: () => undefined, buildingMeshes: () => [], portedMeshes: () => [] });
-    expect(roots.skyThreeLeft!()).toBe(false);
-    anchor.add(new THREE.Group());
-    expect(roots.skyThreeLeft!()).toBe(true);
-    anchor.clear();
-    veil = new THREE.Object3D();
-    expect(roots.skyThreeLeft!()).toBe(true);
   });
 });

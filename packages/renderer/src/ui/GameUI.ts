@@ -454,7 +454,6 @@ import {
   RETAIL_DEFAULT_CHAT_FONT_DID, isChatFontChoiceValid,
 } from './ChatFont.js';
 import { withoutViewerFade } from '../scene/ViewerFade.js';
-import { cloneLiveCharacter } from '../dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { buildPaperdollCamera, paperdollFigureRotationY, resolvePaperdollCamera, PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from './PaperdollFraming.js';
 import {
   loadPaperdollHitTestDid, paperdollItemAt, partSelectionFlipLevels, partsForSelectionMask, selectionMaskFromObject,
@@ -16258,8 +16257,7 @@ export class GameUI {
     // the player's CPhysicsObj at the origin with set_heading(191.3679):
     // square-on to the camera, turned 11.37° past it.
     // The camera's fade (first person hides the model) is the world view's, not the doll's.
-    // clone() copies renderOrder: a part the clip batch has moved after the band must not carry that order into the doll's scene.
-    const clone = withoutViewerFade(playerModel, () => cloneLiveCharacter(playerModel));
+    const clone = withoutViewerFade(playerModel, () => playerModel.clone(true));
     // makeObject builds the doll from the Setup and ObjDesc alone, so the
     // live model's held weapon / shield / torch copies don't come along.
     stripHeldCopies(clone);

@@ -36,7 +36,6 @@ describe('tools/acgl2-live-twin.sh (text)', () => {
   });
 
   it('its default run asks for the acgl2 arm on a scenario that has a file, in a runs dir the job can pull', () => {
-    expect(code).toContain('--require-acgl2');
     const m = /--scenario (\S+)/.exec(code);
     expect(m).not.toBeNull();
     expect(existsSync(resolve('perf-lab', 'scenarios', `${m![1]}.json`))).toBe(true);

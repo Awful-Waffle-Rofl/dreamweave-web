@@ -119,6 +119,9 @@ export async function main(argv: string[]): Promise<number> {
       await page.waitForTimeout(settleMs);
       await page.evaluate(SAMPLER_JS);
       if (!(await page.evaluate(SHOT_HOOK_JS))) { log('[acgl2-tunnel] no UIHost.portalTunnel on the page (acgl2 not installed)'); return 3; }
+      // Cold login: the session's own login ran a tunnel before this probe held the page, so the host's draw count already says whether acgl2 drew it (the canvas is hidden until the world starts: C9 un-hides it for the tunnel).
+      const loginDraws = await page.evaluate(`window.__ac.gameUI.uiHost.portalTunnel.drawCount`) as number;
+      log(`[acgl2-tunnel] cold login: the tunnel drew ${loginDraws} frames before the first hop`);
       const stats: HopStat[] = [];
       const shots: string[] = [];
       for (let h = 1; h <= hops; h++) {
@@ -155,12 +158,13 @@ export async function main(argv: string[]): Promise<number> {
       }
       await page.evaluate(`window.__tun.stop = true`);
       const failures: string[] = [];
+      if (!(loginDraws > 0)) failures.push('cold login: acgl2 drew no tunnel frame during the login (the canvas may still be hidden)');
       for (const s of stats) {
         if (s.mountedAt === null) failures.push(`hop ${s.hop}: no tunnel was mounted`);
         else if (!(s.drawsInWindow > 0)) failures.push(`hop ${s.hop}: acgl2 drew no tunnel frames in the first ${TUNNEL_WINDOW_MS} ms`);
         else if (s.maxGapMs > HITCH_MS) failures.push(`hop ${s.hop}: longest frame gap ${s.maxGapMs} ms in the tunnel's first ${TUNNEL_WINDOW_MS} ms (limit ${HITCH_MS})`);
       }
-      const out = { from, to, hops, windowMs: TUNNEL_WINDOW_MS, hitchMs: HITCH_MS, stats, shots, failures };
+      const out = { from, to, hops, loginDraws, windowMs: TUNNEL_WINDOW_MS, hitchMs: HITCH_MS, stats, shots, failures };
       writeFileSync(join(dir, 'acgl2-tunnel.json'), JSON.stringify(out, null, 2) + '\n');
       for (const s of stats) log(`[acgl2-tunnel] hop ${s.hop} -> ${s.to}: ${s.frames} frames, max gap ${s.maxGapMs} ms, mean ${s.meanGapMs} ms, ${s.longTasks.length} long task(s) ${JSON.stringify(s.longTasks)}, ${s.drawsInWindow} tunnel draws`);
       log(failures.length === 0 ? '[acgl2-tunnel] PASS' : `[acgl2-tunnel] FAIL: ${failures.join('; ')}`);

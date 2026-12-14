@@ -49,6 +49,10 @@ export interface Acgl2PortalTunnel {
   readonly drawCount: number;
 }
 
+/** Consecutive failed builds before the host logs once and backs off, and the frames between asks after that. */
+const MISS_LOG_AFTER = 900;
+const MISS_BACKOFF_FRAMES = 60;
+
 export class PortalTunnelHost implements Acgl2PortalTunnel {
   private wantedOpen = false;
   private startMs = 0;
@@ -56,6 +60,7 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
   private tunnel: PortalTunnelLike | null = null;
   private faulted = false;
   private draws = 0;
+  private misses = 0;
   private readonly frame = { nowMs: 0, rollDeg: 0, viewDistanceRatio: null as number | null, gameFovDeg: undefined as number | undefined };
   private rectW = 0;
   private rectH = 0;
@@ -87,14 +92,20 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
   draw(): boolean {
     if (!this.wantedOpen || this.faulted) return false;
     const d = this.deps;
-    if (!d.wanted() || d.contextLost()) { this.tunnel = null; return false; } // the instance (and its viewport) went with the switch or the device
+    if (!d.wanted() || d.contextLost()) return false; // the switch / the device is down for now: the viewport stays, and draws again when it is back
     const a = d.instance();
     const size = d.drawingBufferSize();
     if (!a || !a.createPortalTunnel || !size || !(size.width > 0 && size.height > 0)) return false;
     let ran = false;
     try {
       if (this.tunnel === null) {
-        try { this.tunnel = a.createPortalTunnel({ x: 0, y: 0, width: size.width, height: size.height }); } catch { return false; } // dats not attached yet: ask again next frame
+        // Dats not attached yet: ask again next frame; after ~900 consecutive misses (15 s at 60 fps) say so once and ask only about once a second.
+        if (this.misses >= MISS_LOG_AFTER && (this.misses - MISS_LOG_AFTER) % MISS_BACKOFF_FRAMES !== MISS_BACKOFF_FRAMES - 1) { this.misses++; return false; }
+        try { this.tunnel = a.createPortalTunnel({ x: 0, y: 0, width: size.width, height: size.height }); } catch (err) {
+          if (++this.misses === MISS_LOG_AFTER) d.log('[acgl2] portal tunnel still cannot be built (dats not attached?); asking about once a second', err);
+          return false;
+        }
+        this.misses = 0;
         this.rectW = size.width; this.rectH = size.height; this.restart = true;
       }
       const t = this.tunnel;
@@ -119,10 +130,11 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
     }
   }
 
-  /** The instance is gone (switch off, failure): its viewports went with it, so nothing is disposed. */
+  /** The instance is gone (a failure, or it is disposed): its viewports went with it, so nothing is disposed here. */
   forget(): void { this.tunnel = null; }
 
-  private release(): void {
+  /** The switch went off but the instance lives: give the tunnel's viewport back (the next draw builds a new one). */
+  release(): void {
     const t = this.tunnel;
     this.tunnel = null;
     if (t) { try { t.dispose(); } catch { /* the instance is going away */ } }

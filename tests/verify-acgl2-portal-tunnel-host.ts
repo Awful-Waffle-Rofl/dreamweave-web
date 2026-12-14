@@ -102,7 +102,7 @@ describe('PortalTunnelHost', () => {
     expect(r.made).toHaveLength(2);
   });
 
-  it('a lost context or a switched-off acgl2 draws no tunnel (blank), and the dead tunnel is not disposed through the dead instance', () => {
+  it('a lost context or a switched-off acgl2 draws no tunnel (blank) and keeps the viewport; release() gives it back', () => {
     const r = hostRig();
     r.state.attached = true;
     r.host.open(1);
@@ -110,11 +110,32 @@ describe('PortalTunnelHost', () => {
     r.state.lost = true;
     expect(r.host.draw()).toBe(false);
     r.state.lost = false;
-    r.host.draw();
-    expect(r.made).toHaveLength(2); // rebuilt on the restored instance
+    expect(r.host.draw()).toBe(true);
+    expect(r.made).toHaveLength(1); // the same tunnel: a context loss does not drop it
     r.state.wanted = false;
     expect(r.host.draw()).toBe(false);
     expect(r.made[0].disposed).toBe(0);
+    r.host.release(); // setEnabled(false): the instance lives, so the viewport is disposed through it
+    expect(r.made[0].disposed).toBe(1);
+    r.state.wanted = true;
+    expect(r.host.draw()).toBe(true);
+    expect(r.made).toHaveLength(2);
+  });
+
+  it('consecutive failed builds log once after 900 frames, then ask only about once a second', () => {
+    const r = hostRig();
+    r.host.open(1);
+    let asks = 0;
+    const inst = { createPortalTunnel: () => { asks++; throw new Error('attachDats first'); }, invalidateGlState: () => {} };
+    const host = new PortalTunnelHost({ instance: () => inst, wanted: () => true, contextLost: () => false, resetState: () => {}, drawingBufferSize: () => ({ width: 8, height: 8 }), log: (m) => { r.logs.push(m); } });
+    host.open(1);
+    for (let i = 0; i < 900; i++) host.draw();
+    expect(asks).toBe(900);
+    expect(r.logs.filter((m) => m.includes('still cannot be built'))).toHaveLength(1);
+    for (let i = 0; i < 600; i++) host.draw();
+    expect(asks).toBeLessThanOrEqual(900 + 11); // one ask per 60 frames after the log
+    expect(asks).toBeGreaterThan(900);
+    expect(r.logs.filter((m) => m.includes('still cannot be built'))).toHaveLength(1);
   });
 
   it('no drawing buffer (a render target is current) draws nothing', () => {

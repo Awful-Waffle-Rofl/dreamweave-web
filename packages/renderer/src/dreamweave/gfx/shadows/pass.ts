@@ -34,7 +34,6 @@ import {
 import { blendAim, sunAimFor } from './sunAim.js';
 import { acgl2ShadowRecord, callNearCasterHook, casterExclusion, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
 import { indoorShadowSkip, shadowIndoorSkipOn } from './indoorSkip.js';
-import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
 
@@ -309,7 +308,7 @@ export class ShadowFrame {
     this.uniforms.dwShOn.value = 0;
     acgl2ShadowRecord.valid = false;
     this.tickFree(ctx.effects.shadows);
-    // A frame acgl2 draws alone (knobs.threeOff): three renders nothing, so only the fit runs, and only when acgl2 draws its own shadow (see fitOnly).
+    // A frame acgl2 draws alone (the three-off frame): three renders nothing, so only the fit runs, and only when acgl2 draws its own shadow (see fitOnly).
     if (ctx.threeOff === true) { this.fitOnly(ctx); return; }
     const camera = this.fitNear(ctx);
     if (camera === null) { this.farAge = Infinity; return; }
@@ -453,12 +452,7 @@ export class ShadowFrame {
     const info = r.info.render;
     const calls = info.calls, tris = info.triangles;
     c.shadow.needsUpdate = true;
-    // Server-object parts a BatchedMesh draws (perf/objectBatch, DreamWeave default on) sit on the proxy layer, which three's caster
-    // renderer tests against the VIEWER camera: show it to the camera for this draw only. Skipped entirely unless a batch exists.
-    const cam = p.camera!;
-    const camMask = cam.layers.mask;
-    if (proxyLayerInUse()) enableProxyLayer(cam);
-    try { r.shadowMap.render(c.lights, p.scene!, cam); } finally { cam.layers.mask = camMask; }
+    r.shadowMap.render(c.lights, p.scene!, p.camera!);
     c.stored.copy(c.shadow.matrix);
     c.rendered = true;
     const rep = c.report;

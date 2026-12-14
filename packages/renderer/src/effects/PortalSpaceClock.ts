@@ -19,9 +19,9 @@ import { TELEPORT_ANIM_FPS } from './PortalSpaceModel.js';
 
 /** DBObj::GetDIDByEnum's client table (the same DidMapper the chargen views read). */
 export const PORTAL_DID_MAPPER = 0x25000010;
-/** gmSmartBoxUI::PostInit: GetDIDByEnum(0x10000001) — the portal-space object's Setup. */
+/** gmSmartBoxUI::PostInit: GetDIDByEnum(0x10000001) - the portal-space object's Setup. */
 export const PORTAL_SETUP_ENUM = 0x10000001;
-/** gmSmartBoxUI::UseTime: GetDIDByEnum(0x10000002) — its tunnel animation. */
+/** gmSmartBoxUI::UseTime: GetDIDByEnum(0x10000002) - its tunnel animation. */
 export const PORTAL_ANIMATION_ENUM = 0x10000002;
 /** The EoL DidMapper's values for those enums (asserted against the DAT by the tests; used only without a mapper). */
 export const PORTAL_SETUP_ID = 0x02000306;
@@ -53,7 +53,7 @@ export function resolvePortalSpaceDids(mapper: DidMapper | null): { setup: numbe
  * prob`) and plays its wave at its own volume (SoundTweakedHook::Execute @
  * 00526a80); a plain Sound hook plays its wave at the effect-volume
  * preference (SoundManager::PlaySoundA(DID, obj) @ 00550730). Anything else
- * (a SoundTable hook — the teleport object has no sound table) is silent.
+ * (a SoundTable hook - the teleport object has no sound table) is silent.
  */
 export function portalSpaceHookSound(
   hook: AnimationHook,

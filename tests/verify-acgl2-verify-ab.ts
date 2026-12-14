@@ -271,7 +271,8 @@ function perfRig(o: FakeOpts): { open: (host: 'A' | 'B', build: Build) => Promis
       opened.push(`${build}@${host}`);
       return {
         async evaluate(js: string) {
-          expect(js).toContain('threeOff = true');
+          expect(js).toContain("kn.stopAfter = 'none'");
+          expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
           log.push(`${build}@${host}`);
           const base = 5 + o.bias[host] + (o.slow[build] ?? 0);
           const n = 20;
@@ -402,7 +403,8 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean) {
         if (m) { yaw = Number(m[1]); (yaws[`${build}:${scene}`] ??= []).push(yaw); return true; }
         if (js.includes('freezeTimeOfDay')) { log.push(`${build}:pin`); return true; }
         log.push(`${build}:capture`);
-        expect(js).toContain('threeOff = true');
+        expect(js).toContain("kn.stopAfter = 'none'");
+        expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
         const c = frame(Math.round((yaw + 1) * 1000) + scene.length, (b) => { if (changed(build, yaw)) b[7] ^= 0x10; });
         return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: c };
       },

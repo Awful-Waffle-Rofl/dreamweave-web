@@ -1741,59 +1741,6 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
   'turns retail\'s in-view freeze of outdoor emitters off (acDebug.setParticleViewFreeze(false)): an emitter whose parent\'s land cell is outside the camera frustum updates, simulates and writes its instances again instead of taking the frozen path (CPhysicsObj::ShouldDrawParticles @ 0050fe60, CLandCell::IsInView @ 00532cb0); nothing in view changes; the row\'s delta is what the freeze saves, and it needs emitters behind the camera (a facing-the-crowd pose reads 0 and is refused as vacuous)',
   'emitter updates that took the frozen path because their cell was out of view, per frame (acDebug.setParticleViewFreeze().frozenView)');
 
-/**
- * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
- * work: with the switch on (the DreamWeave default) server-object parts in retail's clip list (and opaque map-less parts) draw through one
- * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
- * puts every such part back on its own draw through `acDebug.setCutoutBatch(false)`, so its delta is the candidate's saving. Each part draws
- * the same pixels either way (exact depth ties excepted), so the flip is safe live; it takes effect on the next drawn frame. Apply remembers
- * the override it found and revert puts it back (null hands the switch back to the page). The control counts clip and plain parts a batch
- * drew per frame (`instances / frames`, reset by each read): above 0 on, 0 off. A Classic page (no cut-out edges: neither kind batches), a
- * page with no batched part in view, or one opened with ?cutoutbatch=0 (nothing wired) reads 0 in base and the row is refused as vacuous.
- * Apply also returns the base period's split (`base`: clip vs plain instances, the clip-drawing frame fraction and the guard / latch
- * counters), recorded in the run's context.apply.
- */
-const CUTOUT_BATCH_NAME = 'cutout.batch.off';
-
-const cutoutBatchOff: Ablation = {
-  name: CUTOUT_BATCH_NAME,
-  addsWork: true,
-  describe: 'draws every server-object clip-list part (and opaque map-less part) on its own again (acDebug.setCutoutBatch(false)) in place of one BatchedMesh per shared material (dreamweave/perf/cutoutBatch.ts), which the Enhanced cut-out edges make order-independent; the pixels are the same, so the row\'s delta is what the cut-out batch saves in per-draw submission',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error(${JSON.stringify(CUTOUT_BATCH_NAME)} + ': acDebug.setCutoutBatch is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CUTOUT_BATCH_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setCutoutBatch();
-    S[${JSON.stringify(CUTOUT_BATCH_NAME)}] = { was: cur.override };
-    const r = d.setCutoutBatch(false);
-    // The base period's split (counters since the last read: the base control slices): which kind drew, how often the clip classes drew,
-    // and why they did not (gate, latch, the walk or foreign order guard), so a live run records it in context.apply.
-    const st = cur.stats || null;
-    const base = { frames: cur.frames, clipInstances: cur.clipInstances, plainInstances: cur.plainInstances, clipDrawingFraction: cur.clipDrawingFraction, exact: cur.exact,
-      stats: st && { clipClasses: st.clipClasses, clipBatchedVisible: st.clipBatchedVisible, plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible,
-        clipConflictFrames: st.clipConflictFrames, clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched, tracked: st.tracked, foreign: st.foreign ?? null, characterParts: st.characterParts ?? null, characterAfter: st.characterAfter ?? null } };
-    return { was: cur.override, wasOn: cur.on, on: r.on, wired: r.wired, base, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CUTOUT_BATCH_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setCutoutBatch === 'function' ? d.setCutoutBatch(rec.was) : null;
-    delete S[${JSON.stringify(CUTOUT_BATCH_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'parts a cut-out batch drew per frame, clip-list and plain (acDebug.setCutoutBatch().instances / frames)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error('observe: acDebug.setCutoutBatch is missing');
-      d.setCutoutBatch();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      const r = d.setCutoutBatch();
-      return (r.instances ?? r.clipInstances) / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Shadow-pass cost split (branch perf-lab/shadow-rows). One contiguous block: shadows.off prices the whole caster pass, these rows split it.
 //
@@ -2260,35 +2207,6 @@ const particlesUnreachedUpdateOff: Ablation = {
   },
 };
 
-/**
- * renderer.acgl2: the world drawn by acgl2 (the three-free WebGL2 renderer) instead of three.js, switched live with `acDebug.setAcgl2(on)`. The row swaps one renderer for the other,
- * so its delta means acgl2 MINUS three: NEGATIVE is acgl2 cheaper (it is not a removed kind of work, and it is not `addsWork`). ASSUMPTION, to confirm when the page side lands: acgl2's own CPU time
- * (`__ac.acgl2.frameMs`) is spent outside the timed frame phases, so the row's `work` delta may OMIT it. The recorder carries it as the cost key `render.acgl2` (not part of `work`), and the analysis
- * reports it beside the delta in the row's context as `acgl2Ms {base, ablated}` (null = no acgl2 on the page, never 0) with `acgl2Draws` / `acgl2GlCalls`: read `work` together with `acgl2Ms`. If acgl2 turns out to run
- * INSIDE a timed phase, `render.acgl2` is a subset of `work` and must not be added to it.
- *
- * The control is a condition the row SETS (like the ladder's rows): after apply, over CONTROL_FRAMES frames, acgl2 must be enabled and have drawn (`stats.draws > 0`), observed as 1.
- * It throws, so the run fails loudly and never silently measures three against three, when `acDebug.setAcgl2` or `__ac.acgl2` is missing (a build without the contract) or its stats are malformed.
- */
-export const ACGL2_OBSERVE_JS = `(async () => {
-    ${FRAMES_JS}
-    const dbg = window.acDebug, ac = window.__ac;
-    if (!dbg || typeof dbg.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing (this page build has no acgl2)');
-    if (!ac || !ac.acgl2 || typeof ac.acgl2 !== 'object' || !ac.acgl2.stats || typeof ac.acgl2.stats !== 'object') throw new Error('renderer.acgl2: window.__ac.acgl2 (with .stats) is missing (this page build has no acgl2)');
-    await frames(${CONTROL_FRAMES});
-    const d = ac.acgl2.stats.draws;
-    if (typeof d !== 'number' || !Number.isFinite(d)) throw new Error('renderer.acgl2: __ac.acgl2.stats.draws is not a number');
-    return ac.acgl2.enabled === true && d > 0 ? 1 : 0;
-  })()`;
-
-const rendererAcgl2: Ablation = {
-  name: 'renderer.acgl2',
-  describe: 'draws the world with acgl2 (the three-free WebGL2 renderer) instead of three.js via acDebug.setAcgl2; the delta is acgl2 MINUS three (negative = acgl2 cheaper); acgl2\'s own CPU time (assumed outside the timed phases) is reported beside it as the row context\'s acgl2Ms',
-  apply: `(() => { const d = window.acDebug; if (!d || typeof d.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing'); d.setAcgl2(true); return { enabled: !!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.enabled) }; })()`,
-  revert: `(() => { const d = window.acDebug; if (!d || typeof d.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing'); d.setAcgl2(false); return { enabled: !!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.enabled) }; })()`,
-  control: { quantity: '1 when acgl2 is enabled and drew (stats.draws > 0) over the control frames, else 0', observe: ACGL2_OBSERVE_JS, expect: { kind: 'equals', value: 1, tol: 0 } },
-};
-
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -2305,7 +2223,6 @@ export const ABLATIONS: readonly Ablation[] = [
   shadowsOff,
   lightsTotal8,
   renderNull,
-  rendererAcgl2,
   objectsCullCastersOff,
   interiorsHidden,
   interiorsFar,
@@ -2328,7 +2245,6 @@ export const ABLATIONS: readonly Ablation[] = [
   dungeonCellsFloodOff,
   lodFastOff,
   animLodOff,
-  cutoutBatchOff,
   backdropSkipEmptyOff,
   backdropBackPortalsOff,
   objectsUnreachedHidden,
@@ -2379,7 +2295,7 @@ export function fingerprintTask(): string {
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
@@ -2388,7 +2304,6 @@ export function fingerprintTask(): string {
       'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
-      'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
       'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
       'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
       // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
@@ -2404,7 +2319,7 @@ export function fingerprintTask(): string {
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
       // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
-      // renderer.acgl2: which renderer draws the world (absent = a build without acgl2).
+      // acgl2 is the only renderer: whether it is enabled (absent = a page without the acgl2 handle).
       'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
       // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
       'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',

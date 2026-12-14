@@ -109,7 +109,7 @@ describe('CORE.17.k — the portal-space notice is a spew-box line, not a chat l
     ui.hidePortalSpace();
   });
 
-  it('BUG.portal-tunnel-hides-hud — the tunnel is drawn on the page canvas, under the DOM: the HUD (spew strip included) paints over it and no element covers it', () => {
+  it('BUG.portal-tunnel-hides-hud - the tunnel is drawn on the page canvas, under the DOM: the HUD (spew strip included) paints over it and no element covers it', () => {
     const { ui, container } = makeUI();
     ui.showPortalSpace(); ui.teleportTick(performance.now() / 1000);
     // C9: acgl2 draws the tunnel on the world canvas (UIHost.portalTunnel); there is no overlay element to sit above or below the HUD.

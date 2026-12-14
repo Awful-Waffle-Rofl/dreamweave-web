@@ -28,6 +28,8 @@ export const GOLDEN_FRAMES: Record<string, number> = {"0": 0, "1": 40, "3": 0, "
 /**
  * FROZEN (C9): the tunnel object's two part matrices, `[m00 m01 m02 tx, m10 m11 m12 ty, m20 m21 m22 tz]` row-major, at the animation clock readings (seconds) below, printed from the three.js
  * tunnel (`SetupModelRenderer.createSetupMesh(0x02000306)` with `applyPartTransforms` of Animation 0x030005ac's frame, `matrixWorld`) on the real portal dat before that tunnel was deleted.
+ * Capture command (C9, sim vitest with the client dats found by tools/sim-vitest.sh): a throwaway test, `bash tools/sim-vitest.sh tests/verify-zz-c9-gen.ts` run on the parent of the C9 commit (git show of the three.js tunnel at that parent),
+ * that built the tunnel mesh above, called `PortalAnimClock.frame` at each reading and printed each part's `matrixWorld.elements` transposed to the rows above. To regenerate, check out the parent of the C9 commit and rebuild that test; the numbers are frozen.
  */
 export const GOLDEN_PART_ROWS: Record<string, number[][]> = {
  "0": [
