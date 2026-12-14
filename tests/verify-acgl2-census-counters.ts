@@ -67,13 +67,34 @@ describe('WorldStats.waterCellsDrawn', () => {
   const centre = 0x80 * 192 + 96;
   it('is 64 per drawn all-water block and 0 for land (positive control and negative control)', () => {
     for (const [type, want] of [[WATER_TYPE, 128], [LAND_TYPE, 0]] as const) {
-      const a = world(() => type);
+      const q: { fake?: ReturnType<typeof createFakeGl> } = {};
+      const a = world(() => type, q);
       for (const bx of [0x80, 0x81]) expect(a.loadBlock(id(bx, 0x80), false)).toBe(true);
       a.beginFrame(topDown(centre + 96, centre, 3000));
+      const from = q.fake!.log.length;
       a.drawOpaque(target);
       expect(a.world!.stats.blocksDrawn, `type ${type}`).toBe(2); // the land world was drawn too: its 0 is not an undrawn world
+      // the counted land records reached GL: one record per block in the list, and drawElements ran (not only a counter bump)
+      expect(a.world!.opaqueCount, `type ${type}`).toBeGreaterThanOrEqual(2);
+      expect(q.fake!.since(from).filter((c) => c.name === 'drawElements').length, `type ${type}`).toBeGreaterThanOrEqual(1);
       expect(a.world!.stats.waterCellsDrawn, `type ${type}`).toBe(want);
     }
+  });
+  it('terrain attached but no current mesh: the block is drawn yet lists nothing and counts 0 water', () => {
+    const q: { fake?: ReturnType<typeof createFakeGl> } = {};
+    const a = world(() => WATER_TYPE, q);
+    a.loadBlock(id(0x80, 0x80), false);
+    const f = topDown(centre, centre, 3000);
+    a.beginFrame(f);
+    expect(a.world!.stats.waterCellsDrawn).toBe(64); // control: the same block counts while its mesh is current
+    const baseline = a.world!.opaqueCount;
+    expect(baseline).toBeGreaterThanOrEqual(1);
+    const w = a.world as unknown as { terrain: Array<{ current: unknown } | null>; slotOf(id: number): number };
+    w.terrain[w.slotOf(id(0x80, 0x80))]!.current = null;
+    a.world!.cull(f);
+    expect(a.world!.stats.blocksDrawn).toBe(1);
+    expect(a.world!.stats.waterCellsDrawn).toBe(0);
+    expect(a.world!.opaqueCount).toBeLessThan(baseline);
   });
   it('counts only the blocks in view and resets each frame', () => {
     const a = world((b) => (((b >>> 24) & 0xff) === 0x80 ? WATER_TYPE : LAND_TYPE));

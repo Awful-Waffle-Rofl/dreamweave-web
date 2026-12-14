@@ -121,7 +121,7 @@ export interface WorldStats {
   /**
    * Missing-content census counters (this frame, reset in `cull`, allocation-free). `waterCellsDrawn`: water-typed terrain cells (base type 0x10-0x14, full-resolution
    * cells) of the blocks whose terrain record was listed; counted per block, not per cell frustum. `skyGradientDrawn`: 1 when `Acgl2.drawSky` drew the gradient sphere.
-   * `envCellsDrawn`: env cells the cell walk visited. `envStaticsDrawn`: stab (non-structure) parts the cell walk found inside the frustum on their first visit.
+   * `envCellsDrawn`: env cells the cell walk visited. `envStaticsDrawn`: stab (non-structure) parts the cell walk found inside the frustum on their first visit; a stab the landscape walk visited first in the same frame is not counted.
    */
   waterCellsDrawn: number;
   skyGradientDrawn: number;
