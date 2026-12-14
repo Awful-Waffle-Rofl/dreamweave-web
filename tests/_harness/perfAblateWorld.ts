@@ -49,7 +49,6 @@ export interface WorldSpec {
   /** How many of them have a motion table (cost per frame in updateAnimations). */
   animated: number;
   particles: number;
-  veil: boolean;
   /** The game re-shows the scenery pool meshes every frame (an ablation that does not hold). */
   reshowScenery?: boolean;
   /** Per-frame jitter amplitude, ms. */
@@ -78,8 +77,6 @@ export interface WorldSpec {
   pageFarInterior?: boolean; farInteriorCloses?: boolean;
   /** The page's ?backdropclip= state: the DreamWeave default is on (the row opens it with ?backdropclip=0, `pageFlagsFor`); the row's apply refuses on a page that has it on. */
   pageBackdropClip?: boolean;
-  /** perf/draw-merge: the page's ?opaquesort= state (a perf-ablate row opens it with 0, `pageFlagsFor`). */
-  pageOpaqueSort?: boolean;
   /** ?backdropclipdry=1 on the page: the switch tags and acts on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
@@ -153,7 +150,7 @@ export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
@@ -239,7 +236,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
-  if (spec.veil) { add(mesh('dw_veil_sky')); add(mesh('dw_veil_stars')); }
   for (let i = 0; i < spec.particles; i++) { const g = new THREE.Group(); g.name = `particles_${i}`; g.add(mesh(`particle_gfx${i}`)); add(g); }
 
   // Doorway-held casters: nested under one group (not top-level, so HiddenSubtreeMatrixSkip is not involved), outside every server object.
@@ -328,9 +324,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // acDebug.setBackdropSkips (main.ts, perf/indoor-backdrop-skip): both refinements are ON by default in DreamWeave; while the clip is live, every second indoor frame is an empty one (framesEmpty) and each frame drops one back portal (backPortalsSkipped).
   let skipEmptyOverride: boolean | null = null; let backPortalsOverride: boolean | null = null; let framesEmptyN = 0; let backPortalsN = 0;
   const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? true) && !clipDryNow;
-  // perf/draw-merge: acDebug.setOpaqueProgramSort. The sort draws the world list ordered by (fake) program, which is the material id modulo 3, so the program changes between neighbours fall.
-  let opaqueSortOverride: boolean | null = null;
-  const opaqueSortLive = (): boolean => opaqueSortOverride ?? spec.pageOpaqueSort ?? false;
+  // The fake program of a material is its id modulo 3 (the renderer.properties fake below reads it).
   const fakeProgramOf = (m: unknown): number => ((m as { id?: number } | null)?.id ?? 0) % 3;
   let planesOverride: boolean | null = null; let planesDryNow = false;
   // The far-interior rule (acDebug.setFarInterior, main.ts): live, it closes 3 of the 8 doorway gates open by side and frustum (stats only: the fake draws no building cells).
@@ -532,7 +526,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         if (clipLive() && terrainDraws.indexOf(o as THREE.Mesh) % 4 === 0 && terrainDraws.indexOf(o as THREE.Mesh) >= 0) return;
         draws.push(o as THREE.Mesh);
       });
-      if (opaqueSortLive()) draws.sort((a, b) => fakeProgramOf(a.material) - fakeProgramOf(b.material)); // Array.sort is stable: equal programs keep their order
       for (const o of draws) this.renderBufferDirect(cam, s, o.geometry, o.material, o, null);
     }
   }
@@ -616,10 +609,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setUnreachedEmitters: (on?: boolean | null) => {
         if (on !== undefined) unreachedEmittersOverride = on === null ? null : !!on;
         return { on: unreachedEmittersOverride ?? true, override: unreachedEmittersOverride, frames: 0, hidden: 0, hiddenLast: 0, examinedLast: 0, emitters: 0 };
-      },
-      setOpaqueProgramSort: (on?: boolean | null) => {
-        if (on !== undefined) opaqueSortOverride = on === null ? null : !!on;
-        return { on: opaqueSortLive(), override: opaqueSortOverride };
       },
       setParticleCull: (on?: boolean | null) => {
         if (on !== undefined) particleCullOverride = on === null ? null : !!on;
@@ -807,11 +796,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOpaqueSort' | 'pageFarInterior'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOpaqueSort?: boolean; pageFarInterior?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageFarInterior'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageFarInterior?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'opaquesort') out.pageOpaqueSort = on; else if (k === 'farinterior') out.pageFarInterior = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'farinterior') out.pageFarInterior = on;
   }
   return out;
 }

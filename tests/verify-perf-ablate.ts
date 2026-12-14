@@ -45,7 +45,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'draw.opaquesort', 'interiors.far',
+      'interiors.far',
       'lights.total8', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off',
       'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off', INDOOR_SKIP_ROW,
     ]));
@@ -2115,7 +2115,7 @@ describe('floor support (F9)', () => {
       const file = JSON.parse(readFileSync(join(dir, 'notes', 'ablate.json'), 'utf8'));
       expect(file.notes.join('\n')).toMatch(/ONE session only/);
       expect(file.notes.join('\n')).toMatch(/perf-ab/);
-      expect(file.notes.join('\n')).toMatch(/particles and the Veil are nested and shed only the submission/);
+      expect(file.notes.join('\n')).toMatch(/particles are nested and shed only the submission/);
       expect(file.preflight.facts).toMatchObject({ idleSecs: 4000, windowsCpuPct: 7 });
       expect(JSON.parse(readFileSync(join(dir, 'notes', 'records.json'), 'utf8'))).toHaveLength(buildSchedule(['hud.hidden'], 6).length);
     } finally { rmSync(dir, { recursive: true, force: true }); }

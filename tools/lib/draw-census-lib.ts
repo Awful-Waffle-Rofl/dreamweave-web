@@ -573,7 +573,7 @@ export function effectGaps(rowId: string, effects: readonly string[], info: Reco
   }
   if (has('sky')) {
     const s = o(info.sky);
-    if (s.inScene !== true) out.push(`${rowId}: star veil not drawn (sky state ${String(s.state ?? 'no report')}, gate ${String(s.lastReason ?? 'no report')})`);
+    if (s.built !== true) out.push(`${rowId}: star veil not drawn (sky state ${String(s.state ?? 'no report')}, gate ${String(s.lastReason ?? 'no report')})`);
   }
   if (has('skydetail')) {
     const d = o(info.skydetail);

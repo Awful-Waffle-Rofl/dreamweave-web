@@ -207,6 +207,25 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     expect(player.activeCount).toBe(0);
   });
 
+  it('Scale hook reports every value it writes to the host (the setScale dep), so the host can keep the object\'s record in step', () => {
+    const setScale = vi.fn();
+    const player = new PhysicsScriptPlayer({ ...makeFakeDeps(), setScale });
+    const anchor = new Object3D();
+    const script = makeScript(0x33000061, [
+      { t: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 2.0, time: 1.0 } },
+    ]);
+    player.play(script, anchor);
+    player.update(0.5);
+    player.update(0.5);
+    expect(setScale).toHaveBeenCalled();
+    const values = setScale.mock.calls.map((c) => c[1] as number);
+    for (const c of setScale.mock.calls) expect(c[0]).toBe(anchor);
+    expect(values).toEqual([...values].sort((x, y) => x - y)); // a ramp up: each report is no lower than the last
+    expect(new Set(values).size).toBeGreaterThan(1); // it ramped, it did not report one value
+    expect(setScale.mock.calls.at(-1)![1]).toBeCloseTo(2.0, 4);
+    expect(anchor.scale.x).toBeCloseTo(2.0, 4);
+  });
+
   // CPhysicsPart::SetLuminosity → CMaterial::SetLuminositySimple: the value
   // IS the D3D Emissive grey (VISUAL.lifestone-crystal-glow).
   it('Luminous hook interpolates the emissive grey on the anchor mesh material', async () => {

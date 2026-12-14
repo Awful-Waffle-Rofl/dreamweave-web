@@ -284,6 +284,7 @@ describe('SceneManager.worldFramePresented (the tunnel mounts ahead only when th
     let draws = 0;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (sm as any).renderer = { domElement: { style }, render: () => { draws++; }, info: { programs: [] } };
+    (sm as any).worldDrawHook = (rr: { render(): void }) => { rr.render(); }; // stands in for acgl2's hook
     expect(sm.worldFramePresented).toBe(false);
     sm.render(); // hidden canvas: no draw
     expect(draws).toBe(0);

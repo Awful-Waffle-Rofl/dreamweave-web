@@ -63,6 +63,7 @@ import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
+import { ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
 import { normalizeLandscapeDrawDistance, adaptedDrawDistance, adaptiveDrawDistanceSteps } from './world/LandscapeDrawDistance.js';
@@ -162,7 +163,6 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
-import { veilRootIn } from './dreamweave/gfx/sky/index.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
@@ -184,7 +184,6 @@ import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
-import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
@@ -353,7 +352,7 @@ import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { parseListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
-import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, drawnWorldPos, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
+import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
@@ -559,7 +558,7 @@ import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
-import { PHYSICS_STATE_KEY } from './models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY, refreshRecord } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
@@ -2443,9 +2442,6 @@ async function main() {
     fogFar: 1800,
   });
   sceneManager.initRenderer(canvas);
-  // DreamWeave perf (draw-merge, step 2): opaque draws sorted by program before material; OFF by default (not pixel-identical, see the file); `?opaquesort=1` turns it on where URL overrides are honoured (dreamweave/perf/opaqueProgramSort.ts).
-  let opaqueSortOverride: boolean | null = null;
-  applyOpaqueProgramSort(sceneManager);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
@@ -3478,6 +3474,8 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
+  /** The object records acgl2 reads (world-geom records/objectRecord.ts): every server object's, and the local player's `self`. The manager is handed this store when it is made. */
+  const objectRecords = new ObjectRecordStore();
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
@@ -3782,6 +3780,7 @@ async function main() {
         // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
         // its part emitters, UV scroll and script values follow the new nodes.
         physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+        refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
         playerAppearanceDrawn = data;
         playerModelRebuilds++;
         playerAnimated?.refreshParts();
@@ -3829,6 +3828,7 @@ async function main() {
     })();
     if (!rebuilt || !playerModel) return;
     physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+    refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
     playerAppearanceDrawn = app;
     playerModelRebuilds++;
     playerAnimated?.refreshParts();
@@ -4577,7 +4577,6 @@ async function main() {
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
   let gfxForBlackFrame: GfxController | null = null;
-  let gfxPipelineForBlackFrame: { readonly allocEpoch: number } | null = null;
   /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
   let blackFrameControl: BlackFrameControl | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
@@ -10586,6 +10585,8 @@ async function main() {
     // ── Server message handling ──
     const serverMessageHandler = new ServerMessageHandler();
     serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager, sceneManager.scene);
+    serverObjectManager.records = objectRecords;
+    serverObjectManager.selfPartHost = { setupId: () => playerSetupId, placement: () => playerPlacement };
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);
@@ -10705,6 +10706,8 @@ async function main() {
         : undefined,
       // BUG.setlight-hook-emissive-only — SetLightHook → CPhysicsObj::
       // set_lights on the anchor's server object (its Setup lights).
+      // A ScaleHook ramp: the record acgl2 draws follows the root (the player's own record for the local model).
+      setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value, playerModel); },
       setLights: (anchor, on) => {
         const obj = serverObjectManager?.objectForMesh(anchor);
         if (obj) serverObjectManager!.setLights(obj.guid, on);
@@ -16057,9 +16060,10 @@ async function main() {
       if (!serverObjectManager) return null;
       const obj = serverObjectManager.getObject(targetGuid);
       if (!obj?.mesh) return null;
-      const dx = obj.mesh.position.x - playerWorldX;
-      const dy = obj.mesh.position.y - playerFeetY;
-      const dz = obj.mesh.position.z - playerWorldZ;
+      const rp = obj.record!.pos;
+      const dx = rp[0] - playerWorldX;
+      const dy = rp[1] - playerFeetY;
+      const dz = rp[2] - playerWorldZ;
       // BUG.collision-radius-step-up-hardcoded-human — resolved per-heritage
       // radius/height from the active collision instance, not the Human-only
       // statics.
@@ -17922,7 +17926,7 @@ async function main() {
           result.push({
             guid, name: obj.name, type: obj.itemType,
             objectDescFlags: obj.objectDescFlags, radarColor: obj.radarColor,
-            pos: obj.mesh?.position,
+            pos: obj.record ? new THREE.Vector3().fromArray(obj.record.pos) : undefined,
           });
         });
         return result;
@@ -18381,17 +18385,6 @@ async function main() {
       setAnimQuantumAll: (on?: boolean) => (on === undefined ? animQuantumAll() : setAnimQuantumAll(on)),
       /** Keep the keyframe blend inside the 30 Hz pose (default off: whole keyframes, retail; `?animquantum=blend`). No argument reports the state. */
       setAnimQuantumBlend: (on?: boolean) => (on === undefined ? animQuantumBlend() : setAnimQuantumBlend(on)),
-      /**
-       * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. OFF by default (`?opaquesort=1` turns it on);
-       * a value installs or removes the sort at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only.
-       */
-      setOpaqueProgramSort: (on?: boolean | null) => {
-        if (on !== undefined) {
-          opaqueSortOverride = on === null ? null : !!on;
-          setOpaqueProgramSort(sceneManager, opaqueSortOverride ?? opaqueProgramSortOn());
-        }
-        return { on: opaqueSortOverride ?? opaqueProgramSortOn(), override: opaqueSortOverride };
-      },
       /**
        * DreamWeave perf - A/B: the animation LOD lever (dreamweave/perf/animLod.ts; `?animlod=<metres>` is the page setting, 0 / off
        * turns it off). A number sets the lever live (0 = off), null hands it back to the page, no argument reports only. Gauges: frozen
@@ -19154,7 +19147,7 @@ async function main() {
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
         if (!obj?.mesh || !sceneManager.renderer) return null;
-        const p = obj.mesh.position.clone();
+        const p = new THREE.Vector3().fromArray(obj.record!.pos);
         p.y += Math.max(obj.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
         if (p.z > 1) return null;
@@ -21219,7 +21212,7 @@ async function main() {
                   // 005139d0 plays the Setup's DefaultScript — the Undead
                   // flaming skull, the Umbraen / Penumbraen smoke and crown,
                   // the Empyrean glow.
-                  localPlayerDefaults.built(playerModel, obj);
+                  localPlayerDefaults.built(playerModel, obj, objectRecords.self);
                   playerDefaultScript = { override: obj.defaultScript || 0, intensity: obj.defaultScriptIntensity ?? 0 };
                   playerSetupId = obj.setupId;
                   // BUG.own-objdescevent-dropped — fresh model, fresh
@@ -21900,7 +21893,7 @@ async function main() {
     selectLastAttacker: () => {
       if (lastAttackerGuid === null || !serverObjectManager) return;
       const obj = serverObjectManager.getObject(lastAttackerGuid);
-      if (obj && obj.mesh && obj.mesh.visible) selectTarget(obj);
+      if (obj && obj.mesh && obj.record?.drawn) selectTarget(obj);
     },
     giveSelected: () => runGiveDropCommand('give'),
     dropSelected: () => runGiveDropCommand('drop'),
@@ -22257,7 +22250,8 @@ async function main() {
       nametagBox.setFromObject(mesh);
       // Not drawn yet (its parts still loading): no height to keep; measured again next time.
       if (nametagBox.isEmpty()) return 0;
-      h = Math.max(0.3, nametagBox.max.y - mesh.getWorldPosition(nametagTmp).y);
+      serverObjectManager?.objectWorldPos(guid, nametagTmp);
+      h = Math.max(0.3, nametagBox.max.y - nametagTmp.y);
       nametagHeights.set(guid, h);
     }
     return h;
@@ -22273,15 +22267,18 @@ async function main() {
   const nametagTmp = new THREE.Vector3();
   /**
    * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
-   * object's mesh in the scene graph today; C1a-1 retargets it to the object record, and nothing else here changes. False: the object is not drawn this frame (`requireVisible` false
-   * skips that gate: the player's own position stays known with the own mesh hidden, as in first person).
+   * object's record (C1a-1: place and drawn bit). False: the object is not drawn this frame (`requireVisible` false skips that gate: the player's own position stays known with the
+   * own mesh hidden, as in first person).
    */
   const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }, requireVisible = true): boolean => {
     if (DW_DIAG_BUILD && nametagProbeSpots.size > 0) {
       const sp = nametagProbeSpots.get(guid);
       if (sp) { out.x = sp.x; out.y = sp.y; out.z = sp.z; return true; }
     }
-    return drawnWorldPos(serverObjectManager?.getObject(guid)?.mesh, nametagTmp, out, requireVisible);
+    const som = serverObjectManager;
+    if (!som) return false;
+    if (requireVisible && !som.getObject(guid)?.record?.drawn) return false;
+    return som.objectWorldPos(guid, out);
   };
   const nametagOut = { x: 0, y: 0, z: 0 };
   const nametagPos = (guid: number): { x: number; y: number; z: number } | null => (objectWorldPos(guid, nametagOut) ? nametagOut : null);
@@ -22375,8 +22372,8 @@ async function main() {
           // NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its own, so
           // this is the gate (as the nametags' nametagPos and the quest markers do). A Hidden-only creature is drawn
           // (retail: CPhysicsObj::set_hidden @ 00514c60), so it gets its row and numbers.
-          if (!o?.mesh?.visible) return false;
-          o.mesh.getWorldPosition(combatTmp);
+          if (!o?.mesh || !o.record?.drawn) return false;
+          serverObjectManager!.objectWorldPos(guid, combatTmp);
           physicsHeight = o.collisionHeight;
           drawnHeight = nametagMeshHeight(guid, o.mesh);
           heritage = agentAppraisals.get(guid >>> 0)?.int[188]; // PropertyInt.HeritageGroup, what nametagAppraisal reads; no object built per frame
@@ -22395,9 +22392,8 @@ async function main() {
           out.x = playerModel.position.x; out.y = playerModel.position.y; out.z = playerModel.position.z;
           return true;
         }
-        const m = serverObjectManager?.getObject(guid)?.mesh;
-        if (!m) return false;
-        m.getWorldPosition(combatTmp);
+        if (!serverObjectManager?.getObject(guid)?.mesh) return false;
+        serverObjectManager.objectWorldPos(guid, combatTmp);
         out.x = combatTmp.x; out.y = combatTmp.y; out.z = combatTmp.z;
         return true;
       },
@@ -22411,9 +22407,9 @@ async function main() {
       namedObjects: function* () {
         if (!serverObjectManager) return;
         for (const o of serverObjectManager.getAllObjects().values()) {
-          if (!o.mesh?.visible || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
-          const p = o.mesh.getWorldPosition(combatTmp);
-          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p.x, y: p.y, z: p.z };
+          if (!o.mesh || !o.record?.drawn || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
+          const p = o.record.pos;
+          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p[0], y: p[1], z: p[2] };
         }
       },
       worldHidden: () => gameUI.worldHiddenByPortalSpace || teleportBusy.value,
@@ -22575,17 +22571,17 @@ async function main() {
       const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
       questMarkersOn = questMarkersActive({ isDreamWeave: isDreamWeave(), gameStarted, hasObjects: !!serverObjectManager, statusCount: questStatusStore.size, hintWcid, worldHiddenByPortalSpace: gameUI.worldHiddenByPortalSpace, teleportBusy: teleportBusy.value });
       if (!questMarkersOn || !serverObjectManager) { questMarkers.clear(); questMarkersOn = false; return; }
-      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
-      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
-      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const selfRec = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
+      const me = selfRec ? { x: selfRec.pos[0], y: selfRec.pos[1], z: selfRec.pos[2] } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const objects = new Map<number, QuestMarkerObject>();
       const r2 = QUEST_MARKER_RANGE * QUEST_MARKER_RANGE;
       const hintable: Array<[number, number]> = [];
       const hinted = new Map<number, QuestMarkerObject>();
       for (const guid of questStatusStore.guids()) {
         const o = serverObjectManager.getObject(guid);
-        if (!o?.mesh?.visible || o.wielderId) continue;
-        const p = o.mesh.getWorldPosition(nametagTmp);
+        if (!o?.mesh || !o.record?.drawn || o.wielderId) continue;
+        serverObjectManager.objectWorldPos(guid, nametagTmp);
+        const p = nametagTmp;
         const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
         const nametagStack = nametags.stackHeightOf(guid);
@@ -22596,7 +22592,8 @@ async function main() {
       if (hintWcid !== null) {
         for (const o of hintCandidates(serverObjectManager.getAllObjects().values(), hintWcid)) {
           if (!o.mesh) continue;
-          const p = o.mesh.getWorldPosition(nametagTmp);
+          serverObjectManager.objectWorldPos(o.guid, nametagTmp);
+          const p = nametagTmp;
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
           const nametagStack = nametags.stackHeightOf(o.guid);
@@ -23205,9 +23202,11 @@ async function main() {
           drawFeetY,
           playerDrawZ,
         );
+        objectRecords.self.pos[0] = playerDrawX; objectRecords.self.pos[1] = drawFeetY; objectRecords.self.pos[2] = playerDrawZ;
         // CORE.18.b.a — visibility is the camera's translucency, applied
         // below once the viewer position is known (applyViewerFade).
         playerModel.rotation.y = cameraController.playerYaw + Math.PI; // face player's direction, not camera
+        { const half = playerModel.rotation.y / 2, sq = objectRecords.self.quat; sq[0] = 0; sq[1] = Math.sin(half); sq[2] = 0; sq[3] = Math.cos(half); } // the same rotation, about Y, for the record
         // BUG.self-heritage-effects — a freshly built model, now placed, plays its Setup DefaultScript.
         localPlayerDefaults.placed(playerModel);
 
@@ -23365,11 +23364,11 @@ async function main() {
       const tracking = tracksCombatTarget(
         gameUI.optionsSettings.keepCombatTargetsInView === true,
         gameUI.hudState.combatMode,
-        trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.mesh?.visible } : null,
+        trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.record?.drawn } : null,
         serverObjectManager?.playerDescFlags ?? 0,
       );
       const trackTarget = tracking && trackObj?.mesh
-        ? rigTrackTarget.set(trackObj.mesh.position.x, trackObj.mesh.position.y + TRACK_TARGET_OFFSET_Z, trackObj.mesh.position.z)
+        ? rigTrackTarget.set(trackObj.record!.pos[0], trackObj.record!.pos[1] + TRACK_TARGET_OFFSET_Z, trackObj.record!.pos[2])
         : null;
       cameraRig.update({
         pivot: rigPivot.set(playerDrawX, pivotY, playerDrawZ),
@@ -23461,7 +23460,7 @@ async function main() {
         const vdx = camPos.x - playerDrawX;
         const vdy = camPos.y - pivotY;
         const vdz = camPos.z - playerDrawZ;
-        applyViewerFade(playerModel, cameraPlayerTranslucency(
+        applyViewerFade(objectRecords.self, playerModel, cameraPlayerTranslucency(
           cameraController.isFirstPerson, Math.sqrt(vdx * vdx + vdy * vdy + vdz * vdz)));
       }
 
@@ -23955,7 +23954,7 @@ async function main() {
       teleportBusy: () => teleportBusy.value,
       portalState: () => gameUI.portalSpaceState as number,
       gfx: () => gfxForBlackFrame,
-      gfxAllocEpoch: () => gfxPipelineForBlackFrame?.allocEpoch ?? 0,
+      gfxAllocEpoch: () => 0, // the Enhanced pipeline owns no GPU targets under acgl2, so its allocation counter never moves
       extraContext: () => ({
         build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID, gpu: gpuName(), userAgent: navigator.userAgent,
         dynamicResolution: sceneManager.dynamicResolution ? { ratio: sceneManager.dynamicResolution.ratio, scale: sceneManager.dynamicResolution.scale } : null,
@@ -24004,7 +24003,7 @@ async function main() {
         // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
         const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
         return {
-          figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
+          figure: { setupId: obj.setupId, objScale: obj.record?.objScale ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
           frames,
         };
       },
@@ -24207,7 +24206,7 @@ async function main() {
       loadedDrawDistance: () => terrainManager.getLoadedRadius(),
       landHeights: () => horizonLand,
     });
-    gfxPipelineForBlackFrame = installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env }).pipeline;
+    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
@@ -24240,7 +24239,7 @@ async function main() {
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame (acgl2 alone, three renders nothing; a failure is a blank world and a notice) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
   {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
-    const selfSource = new SelfFeedSource(createSelfSourceDeps({
+    const selfSource = new SelfFeedSource(objectRecords.self, createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,
       playerModel: () => playerModel,
       playerSetupId: () => playerSetupId,
@@ -24274,7 +24273,7 @@ async function main() {
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
-      skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
+      skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.

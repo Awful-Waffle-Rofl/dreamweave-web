@@ -99,7 +99,7 @@ describe('GameUI appearance page: the wheel per part (happy-dom)', () => {
     ui.getTexURL = (id: number) => `tex:${id.toString(16)}`;
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.renderChargenModelInto = () => {};
-    ui.setUIHost({
+    ui.setUIHost({ 
       characterModelBuilder: { getChargenClothingColors: () => null, buildCharacterModel: () => null },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
@@ -210,7 +210,7 @@ describe('the row style arrows (ListenToElementMessage 0x1000030a / 0x1000030b)'
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     previews = [];
     ui.renderChargenModelInto = (_c: unknown, rebuild: boolean) => { if (rebuild) previews.push({ ...ui.wizard.appearance }); };
-    ui.setUIHost({
+    ui.setUIHost({ 
       characterModelBuilder: { getChargenClothingColors: (_h: number, _g: number, a: { shirtStyle: number }) => colours(a), buildCharacterModel: () => null },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });

@@ -65,3 +65,5 @@ const models = new ModelRenderer(portalDb, textureManager, materialFactory);
 const mesh = models.createMesh(gfxObjId);
 scene.add(mesh);
 ```
+
+`SceneManager` holds the three scene and camera but no longer draws: since D1 the world is drawn only by acgl2 (`worldDrawHook`, `dreamweave/acgl2/install.ts`); with no hook installed `render()` draws nothing. The example above builds scene content that acgl2's feeds read, it does not put a frame on the canvas by itself.

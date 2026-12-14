@@ -22,6 +22,7 @@ import {
 } from './RemoteMotion.js';
 import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
+import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { buildAppearanceOverrides, subPaletteScale } from '../models/AppearanceOverrides.js';
 import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
@@ -58,8 +59,10 @@ import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLi
 import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from './HiddenDraw.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
-import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
+import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
@@ -409,6 +412,11 @@ export interface ServerObject {
    * (a carried, contained or wielded item).
    */
   objCellId?: number;
+  /**
+   * The object's record (world-geom records/objectRecord.ts): pose, scale, cell, drawn and viewer-fade state as acgl2 reads them, made with the mesh and given back
+   * with the object. Written in place by the manager; the acgl2 object feed reads it and no longer reads the root's three transform.
+   */
+  record?: ObjectRecord;
   /**
    * BUG.teleport-leaves-stale-objects — the object's cell is not loaded
    * (CPhysicsObj::leave_visibility): not drawn, no lights, frozen, queued
@@ -845,6 +853,8 @@ export class ServerObjectManager {
   private objectLandingQuery: NonNullable<RemotePhysicsEnv['landingZ']> | null = null;
   /** The landscape's env cells as remote physics reads them (setSurfaceCells); null = not wired. */
   private surfaceCells: Required<Pick<RemotePhysicsEnv, 'surfaceCellAt' | 'holdsSurfaceCell' | 'surfaceFloorZ'>> | null = null;
+  /** Every server object's record by guid (the local player's is the store's `self`). */
+  records = new ObjectRecordStore();
   /** AnimatedEntity instances for objects with motion tables (idle animations). */
   private animatedObjects = new Map<number, AnimatedEntity>();
   /** CMotionInterp::server_action_stamp per object (0 on a new object — the ctor's). */
@@ -1018,9 +1028,9 @@ export class ServerObjectManager {
         if (Math.hypot(other.worldX - obj.worldX, other.worldZ - obj.worldZ) >= reach) continue;
         const model = this.objectPhysics(other.setupId);
         if (!model || model.spheres.length === 0) continue;
-        const q = other.mesh.quaternion;
-        const quat = { w: q.w, x: -q.x, y: -q.z, z: -q.y };
-        const scale = other.mesh.scale.x || 1;
+        const q = other.record!.quat;
+        const quat = { w: q[3], x: -q[0], y: -q[2], z: -q[1] };
+        const scale = other.record!.objScale || 1;
         const spheres = model.spheres.slice(0, 2).map((sp) => {
           const c = DungeonCollision.composeFrames({ x: other.worldX, y: other.worldZ, z: other.worldY }, quat,
             { x: sp.origin.x * scale, y: sp.origin.y * scale, z: sp.origin.z * scale }, { w: 1, x: 0, y: 0, z: 0 }).origin;
@@ -1127,6 +1137,7 @@ export class ServerObjectManager {
     this.setupModelRenderer = setupModelRenderer;
     this.appearanceManager = appearanceManager;
     this.scene = scene;
+    setPartFramePublisher(this.publishFor);
   }
 
   /** Set the portal DAT database for animation loading. */
@@ -1275,8 +1286,8 @@ export class ServerObjectManager {
     if (obj.physics) obj.physics.scale = scale;
     if (!obj.mesh) return;
     // Held items keep their own scale (CPhysicsObj::UpdateChild: frames carry none).
-    rescaleHeldCopiesForHolder(obj.mesh, scale / obj.mesh.scale.y);
-    obj.mesh.scale.setScalar(scale);
+    rescaleHeldCopiesForHolder(obj.mesh, scale / obj.record!.objScale);
+    this.scaleRoot(obj, scale);
     if (!this.projectiles.has(guid)) this.applyPartArrayCylinder(obj, obj.setupId, scale);
   }
 
@@ -1386,7 +1397,7 @@ export class ServerObjectManager {
       if (obj.objectDescFlags & ObjectDescriptionFlag.Player) continue;
       if (obj.physicsState & PhysicsState.Ethereal) continue;
       const model = this.objectPhysics?.(obj.setupId);
-      const modelReach = model ? objectModelReach(model) * (obj.mesh.scale.x || 1) : 0;
+      const modelReach = model ? objectModelReach(model) * (obj.record!.objScale || 1) : 0;
       const near = Math.max(obj.blockRadius, obj.collisionRadius, modelReach) + DungeonCollision.VIEWER_SPHERE_RADIUS + ServerObjectManager.VIEWER_OBJECT_MARGIN;
       let dx = obj.worldX - wx, dz = obj.worldZ - wz;
       if (hasSegment) {
@@ -1410,12 +1421,12 @@ export class ServerObjectManager {
    */
   private blockerOf(obj: ServerObject): CreatureBlocker {
     // THREE mesh quaternion (x, y, z, w) = AC (−x, −z, −y, w).
-    const q = obj.mesh?.quaternion;
+    const q = obj.record?.quat;
     const blocker: CreatureBlocker = {
       guid: obj.guid, worldX: obj.worldX, worldY: obj.worldY, worldZ: obj.worldZ,
       collisionRadius: obj.blockRadius, setupId: obj.setupId,
-      quat: q ? { w: q.w, x: -q.x, y: -q.z, z: -q.y } : { w: 1, x: 0, y: 0, z: 0 },
-      scale: obj.mesh?.scale.x || 1,
+      quat: q ? { w: q[3], x: -q[0], y: -q[2], z: -q[1] } : { w: 1, x: 0, y: 0, z: 0 },
+      scale: obj.record?.objScale || 1,
       physicsState: obj.physicsState,
     };
     if (obj.physicsState & PhysicsState.HasPhysicsBSP) {
@@ -1644,6 +1655,39 @@ export class ServerObjectManager {
   }
 
   /**
+   * The root's place, in the renderer's Y-up axes. The record is what acgl2 reads; the three root is written alongside it only for the scene-graph consumers that still
+   * walk part matrices (particle emitters and physics scripts, DegradeLod, the shadow casters, the perf culls, held copies hanging under the parts) until C1b deletes the
+   * mesh. Every root transform write in this manager goes through placeRoot / turnRoot / scaleRoot, so that mirror is one place to delete.
+   */
+  private placeRoot(obj: ServerObject, x: number, y: number, z: number): void {
+    const r = obj.record;
+    if (r !== undefined) { r.pos[0] = x; r.pos[1] = y; r.pos[2] = z; }
+    obj.mesh!.position.set(x, y, z);
+  }
+
+  /** The root's rotation (three's x, y, z, w): see {@link placeRoot}. */
+  private turnRoot(obj: ServerObject, qx: number, qy: number, qz: number, qw: number): void {
+    const r = obj.record;
+    if (r !== undefined) { const q = r.quat; q[0] = qx; q[1] = qy; q[2] = qz; q[3] = qw; }
+    obj.mesh!.quaternion.set(qx, qy, qz, qw);
+  }
+
+  /** The root's ObjScale: see {@link placeRoot}. */
+  private scaleRoot(obj: ServerObject, scale: number): void {
+    if (obj.record !== undefined) obj.record.objScale = scale;
+    obj.mesh!.scale.setScalar(scale);
+  }
+
+  /** A rebuilt mesh starts at the origin: put its three root where the record already says the object is. */
+  private mirrorRoot(obj: ServerObject): void {
+    const r = obj.record;
+    if (r === undefined || !obj.mesh) return;
+    obj.mesh.position.set(r.pos[0], r.pos[1], r.pos[2]);
+    obj.mesh.quaternion.set(r.quat[0], r.quat[1], r.quat[2], r.quat[3]);
+    obj.mesh.scale.setScalar(r.objScale);
+  }
+
+  /**
    * The object's parts (CPhysicsObj::SetSetupID → CPartArray): its mesh at
    * the object's position, lights, visibility, translucency, animation and
    * part-array cylinder — and a missile's local flight. Shared by
@@ -1664,7 +1708,14 @@ export class ServerObjectManager {
 
       if (obj.mesh) {
         obj.mesh.name = `server_${data.guid.toString(16)}_${data.name}`;
-        obj.mesh.position.set(obj.worldX, obj.worldY, obj.worldZ);
+        const rec = this.records.acquire(data.guid);
+        obj.record = rec;
+        rec.cellId = (obj.objCellId ?? 0) | 0;
+        rec.drawn = true; // a new root is visible (three's default) until the frame's applyVisibility says otherwise
+        // C1a-2: the root's part state is mirrored into the record from here on (the part writers find it through the link); the parts the build made are filed first.
+        linkPartRecord(obj.mesh, rec);
+        refreshRecord(obj.mesh);
+        this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
         // BUG.remote-anim-sound-hooks — the object's sound table is its wire
         // stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the
         // SoundTable hooks its animations / scripts fire play from it.
@@ -1675,7 +1726,7 @@ export class ServerObjectManager {
         // Apply rotation from server position
         if (data.position) {
           const p = data.position;
-          obj.mesh.quaternion.set(-p.rx, -p.rz, -p.ry, p.rw);
+          this.turnRoot(obj, -p.rx, -p.rz, -p.ry, p.rw);
         }
 
         // FAITHFUL.374 — Apply ObjScale from the PhysicsDesc. Pre-fix
@@ -1683,7 +1734,7 @@ export class ServerObjectManager {
         // discarded the float; mob "tier"/growth/polymorph visuals
         // were lost.
         if (data.objScale && data.objScale !== 1.0) {
-          obj.mesh.scale.setScalar(data.objScale);
+          this.scaleRoot(obj, data.objScale);
         }
 
         // BUG.server-object-setup-lights — CPartArray::InitLights: the
@@ -1952,10 +2003,13 @@ export class ServerObjectManager {
       }
       this.scene.remove(obj.mesh);
       this.disposeMesh(obj);
+      unlinkPartRecord(obj.mesh); // before the record goes back to the pool: a stale root (a script anchor) must not write the next object's record
       obj.mesh = null;
     }
 
     this.objects.delete(guid);
+    this.records.remove(guid);
+    obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
@@ -1992,9 +2046,12 @@ export class ServerObjectManager {
       }
       this.scene.remove(obj.mesh);
       this.disposeMesh(obj);
+      unlinkPartRecord(obj.mesh);
       obj.mesh = null;
     }
     this.objects.delete(guid);
+    this.records.remove(guid);
+    obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
@@ -2158,9 +2215,7 @@ export class ServerObjectManager {
     // Rebuild the mesh with new appearance
     if (obj.setupId && obj.mesh) {
       const oldMesh = obj.mesh;
-      const oldPos = oldMesh.position.clone();
-      const oldQuat = oldMesh.quaternion.clone();
-      const oldScale = oldMesh.scale.x || 1.0;
+      const oldScale = obj.record!.objScale || 1.0;
       const oldTranslucency = (oldMesh.userData[TRANSLUCENCY_KEY] as number | undefined) ?? 0;
       // DECOMP.objdesc-drops-held-item — held objects are the CPhysicsObj's
       // CHILDLIST, not its parts: DoObjDescChanges swaps parts and leaves
@@ -2171,6 +2226,7 @@ export class ServerObjectManager {
       const oldTranslucencyOriginal = (oldMesh.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0;
       this.scene.remove(oldMesh);
       this.disposeMesh(obj); // the lighting copies die with the old parts
+      unlinkPartRecord(oldMesh); // the new mesh takes the record below
 
       try {
         const createData: CreateObjectData = {
@@ -2224,11 +2280,10 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
-          obj.mesh.position.copy(oldPos);
-          obj.mesh.quaternion.copy(oldQuat);
-          // FAITHFUL.374 — the object's scale survives the rebuild (buildMesh
-          // does not read objScale; it was dropped here before).
-          obj.mesh.scale.setScalar(oldScale);
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below
+          // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
+          // does not read objScale; it was dropped here before): they live in the record.
+          this.mirrorRoot(obj);
           obj.mesh.name = `server_${obj.guid.toString(16)}_${obj.name}`;
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
@@ -2261,6 +2316,7 @@ export class ServerObjectManager {
           }
         }
       } catch (err) {
+        if (obj.mesh) unlinkPartRecord(obj.mesh);
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).
@@ -2496,6 +2552,7 @@ export class ServerObjectManager {
     // cell either (DECOMP.pickup-event-ignored).
     const culled = !!obj._culledByCell || !!obj.lostCell || !!obj.outOfWorld;
     obj.mesh.visible = !noDraw && !culled;
+    if (obj.record !== undefined) { obj.record.drawn = !noDraw && !culled; obj.record.hidden = (obj.physicsState & PhysicsState.Hidden) !== 0; }
     // The invariant DegradeLod.updateParts relies on is the frame order, in main.ts: updateInteriorVisibility, then
     // updateParts, then render. No path raises a marked root's `visible` between updateParts and render: the other
     // writers (ViewerFade on the player, PhysicsScriptPlayer's no-server-object fallback, IndoorView's hide-and-restore
@@ -2887,6 +2944,7 @@ export class ServerObjectManager {
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
       // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
       obj.mesh.userData.objCellId = objCellId;
+      if (obj.record !== undefined) obj.record.cellId = objCellId | 0;
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
@@ -2895,6 +2953,28 @@ export class ServerObjectManager {
       // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
       this.applyVisibility(obj);
     }
+  }
+
+  /**
+   * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws, the object's own, or
+   * the local player's when `anchor` is `selfRoot` (the player has no ServerObject). An anchor that is neither (a preview figure, a held copy) has no record: nothing to write.
+   */
+  recordScriptScale(anchor: THREE.Object3D, value: number, selfRoot: THREE.Object3D | null): void {
+    if (anchor === selfRoot) { this.records.self.objScale = value; return; }
+    const rec = this.objectForMesh(anchor)?.record;
+    if (rec !== undefined) rec.objScale = value;
+  }
+
+  /**
+   * The object's place in the renderer's Y-up axes, read from its record into `out` (no allocation): what acgl2 draws it at, and where the markers and tags that follow an
+   * object stand. False when the guid has no record. The local player's own record answers under its guid when it has no ServerObject of its own.
+   */
+  objectWorldPos(guid: number, out: { x: number; y: number; z: number }): boolean {
+    let r = this.objects.get(guid)?.record;
+    if (r === undefined && guid === this.playerGuid && this.playerGuid !== 0) r = this.records.self;
+    if (r === undefined) return false;
+    out.x = r.pos[0]; out.y = r.pos[1]; out.z = r.pos[2];
+    return true;
   }
 
   /** Get objects near a world position within radius. */
@@ -3025,9 +3105,7 @@ export class ServerObjectManager {
 
     obj.position = { landblock, x, y, z, rw: qw, rx: qx, ry: qy, rz: qz };
 
-    if (obj.mesh) {
-      obj.mesh.position.set(wx, clampedY, wz);
-    }
+    if (obj.mesh) this.placeRoot(obj, wx, clampedY, wz);
   }
 
   /**
@@ -3447,6 +3525,53 @@ export class ServerObjectManager {
    * 00515d10 only resets update_time, so no sequence frames are stepped and
    * none of their hooks (footsteps, swing sounds) replay at once on return.
    */
+  /** The local player's Setup and placement (main installs it): the player has no ServerObject, and its part frames need them. */
+  selfPartHost: { setupId(): number; placement(): number } | null = null;
+  /** setupId -> placement -> the Setup's part placement frames by part index (built once per pair). */
+  private readonly restFrameCache = new Map<number, Map<number, Frame[]>>();
+
+  /** The Setup's part frames at `placement` by Setup part index (the pose its part nodes start at); null when the Setup does not load. */
+  private restFramesOf(setupId: number, placement: number): readonly Frame[] | null {
+    let byPlacement = this.restFrameCache.get(setupId);
+    const hit = byPlacement?.get(placement);
+    if (hit !== undefined) return hit;
+    if (byPlacement === undefined) { byPlacement = new Map(); this.restFrameCache.set(setupId, byPlacement); }
+    const frames: Frame[] = []; // stays empty when the Setup does not load: cached all the same, so a failing Setup is not reloaded every frame
+    let setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null = null;
+    try { setup = this.setupModelRenderer.loadSetupModel(setupId); } catch { setup = null; }
+    if (setup) {
+      try { for (const p of getPartPlacements(setup, placement)) frames[p.partIndex] = p.frame; } catch { frames.length = 0; } // a Setup without part data: no rest pose (the animation frames still publish)
+    }
+    byPlacement.set(placement, frames);
+    return frames;
+  }
+
+  /** Write `rec`'s part frames from the animation's pose now (C5b; see PartFrameWriter). */
+  private publishFrames(rec: ObjectRecord, guid: number, setupId: number, placement: number): void {
+    writePartFrames(rec, this.partFramesOf(guid), this.restFramesOf(setupId, placement), this.animationFrame);
+  }
+
+  /** Every object that has a live part emitter (`wantPartFrames`) gets its part frames written; run once per frame, after the animation step and before the particles. */
+  private publishWantedPartFrames(): void {
+    for (const obj of this.objects.values()) {
+      const rec = obj.record;
+      if (rec !== undefined && rec.wantPartFrames > 0 && obj.mesh) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+    }
+    const self = this.records.self, host = this.selfPartHost;
+    if (self.wantPartFrames > 0 && host !== null && this.localPlayerGuid !== 0) this.publishFrames(self, this.localPlayerGuid, host.setupId(), host.placement());
+  }
+
+  /** An emitter just started riding a part of `root`'s object: write its part frames for this frame now (the animation step has already run). */
+  private readonly publishFor = (root: object, rec: ObjectRecord): void => {
+    if (rec === this.records.self) {
+      const host = this.selfPartHost;
+      if (host !== null && this.localPlayerGuid !== 0) this.publishFrames(rec, this.localPlayerGuid, host.setupId(), host.placement());
+      return;
+    }
+    const obj = this.objectForMesh(root as THREE.Object3D);
+    if (obj !== undefined && obj.record === rec) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+  };
+
   updateAnimations(deltaTime: number): void {
     this.animationFrame++;
     this.animationFrameDt = Math.max(0, deltaTime);
@@ -3556,6 +3681,7 @@ export class ServerObjectManager {
     this.inactiveLastFrame = inactive;
     animLodStats.frozenCreatures = lodFrozen;
     animLodStats.animatedCreatures = lodAnimated;
+    this.publishWantedPartFrames();
   }
 
   /**
@@ -3678,9 +3804,9 @@ export class ServerObjectManager {
     // MOVE.chunked-motion-judder — the mesh is drawn between the body's
     // whole-frame steps; worldX / Y / Z stay the simulated position.
     const draw = body.drawPosition();
-    obj.mesh.position.set(draw.x, draw.z, draw.y);
+    this.placeRoot(obj, draw.x, draw.z, draw.y);
     const [qx, qy, qz, qw] = acQuatToThree(body.drawOrientation());
-    obj.mesh.quaternion.set(qx, qy, qz, qw);
+    this.turnRoot(obj, qx, qy, qz, qw);
   }
 
   /** BUG.ac1999-monster-jitter — `[AC:Move] correction` lines for far creature corrections. */
@@ -4300,9 +4426,9 @@ export class ServerObjectManager {
     obj.worldY = body.pos.z;
     obj.worldZ = body.pos.y;
     if (!obj.mesh) return;
-    obj.mesh.position.set(obj.worldX, obj.worldY, obj.worldZ);
+    this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
     const [qx, qy, qz, qw] = acQuatToThree(body.orient);
-    obj.mesh.quaternion.set(qx, qy, qz, qw);
+    this.turnRoot(obj, qx, qy, qz, qw);
   }
 
   /**
@@ -4321,10 +4447,10 @@ export class ServerObjectManager {
     let setup;
     try { setup = this.setupModelRenderer.loadSetupModel(o.setupId); } catch { setup = undefined; }
     if (!setup) return null;
-    const scale = o.mesh?.scale.x || 1;
-    // THREE mesh quaternion (x, y, z, w) = AC (−x, −z, −y, w).
-    const q = o.mesh?.quaternion;
-    const qw = q ? q.w : 1, qx = q ? -q.x : 0, qy = q ? -q.z : 0, qz = q ? -q.y : 0;
+    const scale = o.record?.objScale || 1;
+    // The record's quaternion is THREE's (x, y, z, w) = AC (−x, −z, −y, w).
+    const q = o.record?.quat;
+    const qw = q ? q[3] : 1, qx = q ? -q[0] : 0, qy = q ? -q[2] : 0, qz = q ? -q[1] : 0;
     const rot = (v: { x: number; y: number; z: number }) => {
       // v' = q v q*
       const tx = 2 * (qy * v.z - qz * v.y), ty = 2 * (qz * v.x - qx * v.z), tz = 2 * (qx * v.y - qy * v.x);
@@ -4701,11 +4827,11 @@ export class ServerObjectManager {
     if (!obj.mesh) return false;
     let body = this.projectiles.get(guid);
     if (!body) {
-      const q = obj.mesh.quaternion; // THREE (x, y, z, w) = AC (−x, −z, −y, w)
+      const q = obj.record!.quat; // THREE (x, y, z, w) = AC (−x, −z, −y, w)
       body = createMissileBody({
         pos: { x: obj.worldX, y: obj.worldZ, z: obj.worldY },
         vel: { x: 0, y: 0, z: 0 },
-        orient: { w: q.w, x: -q.x, y: -q.z, z: -q.y },
+        orient: { w: q[3], x: -q[0], y: -q[2], z: -q[1] },
         state: obj.physicsState,
       });
       this.projectiles.set(guid, body);

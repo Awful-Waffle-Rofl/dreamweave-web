@@ -46,6 +46,16 @@ function portalMesh(x: number): THREE.Group {
   return g;
 }
 
+/**
+ * The portal's Setup, as the emitter's part frame sees it (C5b: an object's emitter reads the record's part frame, which the host writes from the animation pose or, with
+ * none, the Setup's placement): part 0 stands 3 m along x, where the rebuilt mesh has it.
+ */
+const PORTAL_SETUP = {
+  parts: [0x010016c8], defaultScale: [], parentIndex: [-1], holdingLocations: new Map(), connectionPoints: new Map(),
+  placementFrames: new Map([[0, { frames: [{ origin: { x: 3, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]),
+  radius: 1, height: 1, stepUpHeight: 0.1, stepDownHeight: 0.1, spheres: [], cylSpheres: [],
+};
+
 function portalData() {
   return {
     guid: 0x7a5b400b, name: 'Holtburg West Training Academy Portal', weenieClassId: 4618, itemType: 0x10000, position: null,
@@ -65,7 +75,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     const builds = [portalMesh(0), portalMesh(3)];
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { createSetupMeshWithOverrides: () => builds.shift() ?? portalMesh(3), loadSetupModel: () => null } as any,
+      { createSetupMeshWithOverrides: () => builds.shift() ?? portalMesh(3), loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { loadPaletteColors: () => null } as any, scene);
     const systems: ParticleSystem[] = [];
@@ -106,10 +116,45 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     expect(swirl.isStopped).toBe(false);
     expect(swirl.isDone).toBe(false);
     expect(swirl.activeCount).toBeGreaterThan(0);
-    // New particles are born on the rebuilt part_0 (x = 3), not the disposed one.
+    // New particles are born on part 0 at the Setup's placement (x = 3), read from the object's record: the emitter holds the record, not the disposed node.
     const xs = [...Array(swirl.activeCount)].map((_, i) => swirl.positionAt(i).x);
     expect(Math.max(...xs)).toBeGreaterThan(2);
+    expect(swirl.parentKind).toBe('record');
+    expect(obj.record!.wantPartFrames).toBe(1);
     swirl.dispose();
+    expect(obj.record!.wantPartFrames).toBe(0); // the claim goes with the emitter: an object with no part emitter costs nothing
+  });
+
+  it('a record emitter ends with its object: the record goes back to the pool, so no emitter keeps a dangling parent', () => {
+    const scene = new THREE.Scene();
+    const som = new ServerObjectManager(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { loadPaletteColors: () => null } as any, scene);
+    const systems: ParticleSystem[] = [];
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+          const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
+          systems.push(sys);
+          return sys;
+        },
+        removeParticleSystem: (s: ParticleSystem) => s.dispose(),
+      },
+      soundPlayer: { playPositionalSound: () => Promise.resolve() },
+      loadEmitterInfo: () => PORTAL_SWIRL,
+      getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    const obj = som.createObject(portalData())!;
+    player.play(CREATION_SCRIPT as never, obj.mesh!);
+    const swirl = systems[0];
+    swirl.update(0.5);
+    expect(swirl.isStopped).toBe(false);
+    som.deleteObject(obj.guid);
+    swirl.update(0.1);
+    expect(swirl.isStopped).toBe(true); // the parent is gone: the emitter stops
   });
 
   it('rebind re-resolves the hook\'s part on the new mesh, even when the first build fell back to the object root', () => {

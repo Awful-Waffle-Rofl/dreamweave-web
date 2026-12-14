@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { RemotePhysicsObject } from '../packages/renderer/src/world/RemotePhysics.js';
 import { PhysicsState } from '@ac/shared';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 
 function makeSOM(): ServerObjectManager {
   // applyVectorUpdate only touches the objects/projectiles maps — the heavy
@@ -23,8 +24,9 @@ function makeSOM(): ServerObjectManager {
 
 /** Inject a minimal object into the private objects map. */
 function addObject(som: ServerObjectManager, guid: number, physicsState: number): void {
+  const mesh = new THREE.Group();
   (som as unknown as { objects: Map<number, unknown> }).objects.set(guid, {
-    guid, physicsState, mesh: new THREE.Group(),
+    guid, physicsState, mesh, record: recordFromRoot(mesh),
     worldX: 0, worldY: 0, worldZ: 0,
   });
 }

@@ -67,6 +67,7 @@ function fakeMesh(): object {
     quaternion: { set: () => {}, copy: () => {} },
     scale: { setScalar: () => {}, x: 1 },
     traverse: () => {},
+    children: [],
   };
 }
 

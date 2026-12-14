@@ -18,6 +18,7 @@ import { ... } from '@ac/world-geom/records/<name>.js';
 
 ## Records
 
-- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency and material state, plus the local player's record).
+- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency, draw state and script material state (live slots, written by the renderer's part writers through `models/PartRecordLink.ts`), plus the local player's record; part frames local to the root, written for an object a part emitter rides and composed with the root by `partWorldFrameInto`, C5b).
 - `landblockEvents.ts`: `LandblockEvents` (the ordered load / unload log the terrain streamer appends and the acgl2 feed hub drains once per frame, plus the far-terrain LOD scheme in force).
 - `skyClouds.ts`: the cloud detail (on, sun strength and direction, noise drift, the noise bytes). Writer: the gfx `clouds` feature; reader: `dreamweave/acgl2/skyCloudAdopter.ts`.
+- `skyVeil.ts`: the `sky` Enhanced effect's state (C4-vl): the Veil night sky (stand-in flag, REF-to-world matrix, dome opacity, star splat scale, the baked cube and star catalog with a data version, the constant sphere) and clear nights' `cloudScale`. Written by `gfx/sky` (`index.ts`, `clearNights.ts`), read by `dreamweave/acgl2/skyVeilAdopter.ts`.

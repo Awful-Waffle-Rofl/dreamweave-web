@@ -1,65 +1,48 @@
 /**
  * Enhanced Graphics: the Veil night sky (effect `sky`, on from Low). Registers through the GfxRuntime only:
- * one frame hook, three debug switches (`veil`, and `veilProbe` / `veilProbeStars` for gfx-ab) and one debug report (`sky`).
+ * one frame hook, one debug switch (`veil`) and one debug report (`sky`). acgl2 draws the Veil; this feature builds its data and decides, per frame, whether it stands in.
  *
- * - Build: the first Enhanced frame with `sky` on and a sky-object group present starts the build (the star
- *   catalog and the cloud bake, both in the bake worker, then compileAsync of the two programs). Until it is ready the retail dome draws as before.
- *   The CPU results (star arrays and the six baked faces, about 7 MB) are kept for the page's lifetime once made,
- *   so a later build (Classic and back, or an override off and on) creates the objects in that same frame and the
- *   programs compile at its first draw. gfx-ab relies on this: it applies a variant and captures it in one task.
- * - before: stands the Veil in for the retail star dome only when it is ready, the viewer is not in a sealed
- *   interior, the sky group is visible, readDome finds the dome, the dome is visible and not fogged (the server
- *   fog override keeps retail). It records the dome pivot's visibility FIRST, then sets the Veil's uniforms and
- *   draw order from the dome, shows the Veil and hides the pivot (the last change).
- * - after: puts the pivot's visibility back exactly as recorded and hides the Veil, whatever `before` reached.
- * - Effects without `sky` (NO_EFFECTS on the way back to Classic, and any override that turns it off): the root
- *   leaves the scene and every GPU resource is disposed; a build still in flight is discarded when it lands.
- * Classic never attaches the pipeline, so none of this runs there (install.ts).
+ * - Build: the first Enhanced frame with `sky` on and a sky-object group present starts the build (the star catalog and the cloud bake, both in the bake worker). The CPU results
+ *   (star arrays and the six baked faces, about 7 MB) are kept for the page's lifetime once made, so a later build (Classic and back, or an override off and on) is made in that same
+ *   frame. The built data goes into the three-free record `@ac/world-geom/records/skyVeil.js` (`setSkyVeilData`); acgl2 uploads from there. Until it is ready the retail dome draws.
+ * - before: writes the record's per-frame state when the Veil stands in for the retail star dome: built, the viewer not in a sealed interior, the sky group visible, readDome finds
+ *   the dome, the dome visible and not fogged (the server fog override keeps retail). Otherwise `record.on` is false and the retail dome draws. Nothing in three is changed.
+ * - Effects without `sky` (NO_EFFECTS on the way back to Classic, and any override that turns it off): the record is cleared, its data dropped, and a build still in flight is
+ *   discarded when it lands.
+ * Classic never attaches the pipeline, so none of this runs there (install.ts); the effects subscription clears the record on the way back.
  */
 import type * as THREE from 'three';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
 import { CUBE_SIZE, POINT_SIZE_FALLBACK_MAX } from './constants.js';
+import { dropSkyVeilData, setSkyVeilData, skyVeil, type SkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { readDome } from './dome.js';
 import type { VeilStars } from './stars.js';
 import { bakeVeil } from './veilBake.js';
-import { createVeilObjects, VEIL_ROOT_NAME, type VeilObjects } from './veil.js';
-import { threeOffOn } from '../shadows/live.js';
+import { createVeilData, writeVeilFrame, type VeilData } from './veil.js';
 
 export const SKY_HOOK_ID = 'sky';
 export const SKY_DEBUG_SWITCH = 'veil';
-/** gfx-ab `fx:sky-probe`: the Veil's sky sphere draws flat magenta, so a capture shows whether its output reaches the frame. */
-export const SKY_DEBUG_PROBE = 'veilProbe';
-/** gfx-ab `fx:sky-probe-stars`: every star fragment draws flat magenta, so a capture shows whether the stars reach the frame. */
-export const SKY_DEBUG_PROBE_STARS = 'veilProbeStars';
 export const SKY_DEBUG_INFO = 'sky';
-
-/**
- * The Veil's root in `scene`, or null. `before` adds it straight to the scene (not under the sky-object group: a Group
- * root would sort before the retail base sky box, CLAUDE.md "Enhanced graphics"), so only the scene's own children are
- * searched. Far haze's sky probe draws it with the sky group; it is visible only between this hook's `before` and
- * `after`, so a reader must run its own `before` after this one (GFX_FEATURES installs haze after the Veil).
- */
-export function veilRootIn(scene: THREE.Object3D): THREE.Object3D | null {
-  for (const c of scene.children) if (c.name === VEIL_ROOT_NAME) return c;
-  return null;
-}
 
 /** Where the build's parts come from; tests replace them. */
 export interface SkyInstallerDeps {
   /** The six RGBA8 faces and the star data (default: bakeVeil, both made in the bake worker). */
   bake(size: number): Promise<{ faces: Uint8Array[]; stars: VeilStars }>;
-  /** The objects from both (default createVeilObjects). */
-  create(stars: VeilStars, faces: readonly Uint8Array[], size: number): VeilObjects;
+  /** The data from both (default createVeilData). */
+  create(stars: VeilStars, faces: readonly Uint8Array[], size: number): VeilData;
   /** Cube edge (default CUBE_SIZE). */
   size: number;
+  /** The record this writes (default the shared one acgl2's adopter reads). */
+  record: SkyVeilRecord;
 }
 
 const DEFAULT_DEPS: SkyInstallerDeps = {
   bake: (size) => bakeVeil(size),
-  create: createVeilObjects,
+  create: createVeilData,
   size: CUBE_SIZE,
+  record: skyVeil,
 };
 
 /** ALIASED_POINT_SIZE_RANGE[1] of the renderer's context, or POINT_SIZE_FALLBACK_MAX when it cannot be read. */
@@ -72,7 +55,7 @@ export function readMaxPointSize(renderer: THREE.WebGLRenderer): number {
   } catch { return POINT_SIZE_FALLBACK_MAX; }
 }
 
-export type VeilBuildState = 'idle' | 'baking' | 'compiling' | 'ready' | 'failed';
+export type VeilBuildState = 'idle' | 'baking' | 'ready' | 'failed';
 
 /** Why the last frame did or did not draw the Veil (debug report). */
 export type VeilFrameReason =
@@ -80,7 +63,7 @@ export type VeilFrameReason =
 
 export interface SkyFeature {
   readonly state: VeilBuildState;
-  readonly objects: VeilObjects | null;
+  readonly objects: VeilData | null;
   readonly lastReason: VeilFrameReason;
   /** A promise for the build in flight (tests). */
   readonly building: Promise<void> | null;
@@ -92,10 +75,8 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
   return (rt) => {
     let wanted = false;
     let switchOn = true;
-    let probeOn = false;
-    let probeStarsOn = false;
     let state: VeilBuildState = 'idle';
-    let objects: VeilObjects | null = null;
+    let objects: VeilData | null = null;
     let building: Promise<void> | null = null;
     let generation = 0;
     let lastReason: VeilFrameReason = 'off';
@@ -110,25 +91,27 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     let bakeInFlight: Promise<{ stars: VeilStars; faces: Uint8Array[] }> | null = null;
     /** The GPU's largest point size (ALIASED_POINT_SIZE_RANGE[1]), read once at the first drawn frame. */
     let maxPointSize: number | null = null;
-    /** The pivot `before` hid this frame and the visibility it had (null when before changed nothing). */
-    let saved: { pivot: THREE.Object3D; visible: boolean } | null = null;
 
     const teardown = (): void => {
       generation++;
       building = null;
-      if (objects) {
-        objects.root.removeFromParent();
-        objects.dispose();
-        objects = null;
-      }
+      objects = null;
+      dropSkyVeilData(deps.record);
+      deps.record.on = false;
       state = 'idle';
     };
 
-    const startBuild = (ctx: GfxFrameContext): void => {
+    /** The data is made: hold it (CPU) and publish it to the record the host reads. */
+    const publish = (obj: VeilData): void => {
+      if (!setSkyVeilData(deps.record, obj.faces, obj.size, obj.stars)) throw new Error('veil: the sky record refused the baked data');
+    };
+
+    const startBuild = (): void => {
       const gen = ++generation;
       if (cache) {
         try {
           objects = deps.create(cache.stars, cache.faces, deps.size);
+          publish(objects);
           state = 'ready';
         } catch (err) {
           lastError = err instanceof Error ? err.message : String(err);
@@ -151,24 +134,17 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
           if (gen !== generation) return;
           bakeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
           const obj = deps.create(stars, faces, deps.size);
+          if (gen !== generation) return;
+          publish(obj);
           objects = obj;
-          state = 'compiling';
-          const r = ctx.renderer as THREE.WebGLRenderer & { compileAsync?: THREE.WebGLRenderer['compileAsync'] };
-          // threeOff (acgl2 draws the frame alone): three never draws the Veil, so there is nothing to compile; go straight to ready (the objects exist for acgl2's Veil adopter).
-          if (!threeOffOn() && typeof r.compileAsync === 'function') {
-            // compile traverses visible objects only: show the root for the synchronous part of the call.
-            obj.root.visible = true;
-            let p: Promise<unknown>;
-            try { p = r.compileAsync(obj.root, ctx.camera); } finally { obj.root.visible = false; }
-            await p;
-          }
           if (gen !== generation) return;
           state = 'ready';
         } catch (err) {
           if (gen !== generation) return;
           lastError = err instanceof Error ? err.message : String(err);
           console.error('[gfx] veil build failed', err);
-          if (objects) { objects.root.removeFromParent(); objects.dispose(); objects = null; }
+          objects = null;
+          dropSkyVeilData(deps.record);
           state = 'failed';
         } finally {
           if (gen === generation) building = null;
@@ -177,13 +153,14 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     };
 
     const before = (ctx: GfxFrameContext): void => {
-      saved = null;
+      const rec = deps.record;
+      rec.on = false;
       if (!wanted || !ctx.effects.sky) { lastReason = 'off'; return; }
       if (!switchOn) { lastReason = 'switch'; return; }
       const env = ctx.env;
       const group = env.skyObjects();
       if (!group) { lastReason = 'no-sky'; return; }
-      if (state === 'idle') startBuild(ctx);
+      if (state === 'idle') startBuild();
       if (state === 'failed') { lastReason = 'failed'; return; }
       if (state !== 'ready' || !objects) { lastReason = 'building'; return; }
       if (env.sealedInterior()) { lastReason = 'sealed'; return; }
@@ -192,36 +169,23 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       if (!dome) { lastReason = 'no-dome'; return; }
       if (!dome.visible) { lastReason = 'dome-hidden'; return; }
       if (dome.fogged) { lastReason = 'fogged'; return; }
-      // Record first: `after` restores exactly this, whatever happens below.
-      saved = { pivot: dome.pivot, visible: dome.pivot.visible };
-      const obj = objects;
       if (maxPointSize === null) maxPointSize = readMaxPointSize(ctx.renderer);
-      obj.update({
-        timeOfDay: env.timeOfDay(), opacity: dome.opacity, renderOrder: dome.renderOrder, pixelRatio: ctx.renderer.getPixelRatio(), probe: probeOn, probeStars: probeStarsOn, maxPointSize,
-      });
-      if (obj.root.parent !== ctx.scene) ctx.scene.add(obj.root);
-      obj.root.visible = true;
-      dome.pivot.visible = false;
+      writeVeilFrame(rec, { timeOfDay: env.timeOfDay(), opacity: dome.opacity, pixelRatio: ctx.renderer.getPixelRatio(), maxPointSize });
+      rec.on = true;
       lastReason = 'drawn';
     };
 
-    const after = (): void => {
-      if (saved) { saved.pivot.visible = saved.visible; saved = null; }
-      if (objects) objects.root.visible = false;
-    };
-
-    rt.pipeline.addFrameHook({ id: SKY_HOOK_ID, before, after });
+    rt.pipeline.addFrameHook({ id: SKY_HOOK_ID, before });
     rt.onEffects((e: Readonly<GfxEffects>) => {
       wanted = e.sky;
       if (!e.sky) teardown();
     });
     rt.debugSwitch(SKY_DEBUG_SWITCH, (on) => { switchOn = on; });
-    rt.debugSwitch(SKY_DEBUG_PROBE, (on) => { probeOn = on; });
-    rt.debugSwitch(SKY_DEBUG_PROBE_STARS, (on) => { probeStarsOn = on; });
     rt.debugInfo(SKY_DEBUG_INFO, () => ({
       // pending: a build is in flight; gfx-ab waits until no report says so before it captures (WARM_PENDING_JS).
-      wanted, switch: switchOn, state, pending: state === 'baking' || state === 'compiling', lastReason, error: lastError,
-      stars: objects?.starCount ?? null, bakeMs: Math.round(bakeMs), maxPointSize, inScene: objects?.root.parent != null,
+      // built: the baked cube and star catalog are held by the record (the draw census reads this: a Node run has no GL to draw them, so `on` alone cannot say the Veil is ready).
+      wanted, switch: switchOn, state, pending: state === 'baking', lastReason, error: lastError, built: deps.record.faces !== null,
+      stars: objects?.starCount ?? null, bakeMs: Math.round(bakeMs), maxPointSize, on: deps.record.on, dataVersion: deps.record.dataVersion,
     }));
 
     onCreated?.({

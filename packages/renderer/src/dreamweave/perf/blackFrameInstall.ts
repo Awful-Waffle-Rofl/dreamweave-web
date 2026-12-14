@@ -62,7 +62,7 @@ export interface BlackFramePage {
   portalState(): number;
   /** The Enhanced Graphics controller once it exists (null before, or outside the DreamWeave edition). */
   gfx(): { subscribe(fn: (s: { chosen: string; active: string }) => void): () => void; get(): { chosen: string; active: string } } | null;
-  /** GfxPipeline.allocEpoch (0 with no pipeline). */
+  /** The Enhanced pipeline's target-allocation counter: constant 0 now (GfxPipeline owns no GPU targets under acgl2). */
   gfxAllocEpoch(): number;
   /** Extra context for an incident (build id, renderer name, flags), without any credentials. */
   extraContext?(): unknown;
