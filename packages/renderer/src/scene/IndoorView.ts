@@ -50,7 +50,6 @@ import {
 } from '@ac/world-geom/portalFlood.js';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../world/PortalPunch.js';
 import { AUTO_ALPHA_REF_KEY } from '../models/MaterialFactory.js';
-import { fillerLightDistance } from '../effects/DatLightBudget.js';
 
 /** Which pass a top-level scene child draws in: the landscape backdrop, the viewer's cells, or both (lights). */
 export type IndoorPass = 'outside' | 'inside' | 'both';
@@ -80,13 +79,6 @@ export interface IndoorViewContext {
    * portal data yet).
    */
   outsidePortals?: readonly PortalPolygon[];
-  /**
-   * PERF.indoor-two-pass-cost — every point light that can hang under a
-   * top-level child (DatLightBudget's DAT lights: each starts disabled and
-   * only the budget enables it). The pad count then comes from these few
-   * instead of a walk of the whole visible scene. Undefined: walk the scene.
-   */
-  forEachPointLight?: (visit: (light: THREE.Object3D) => void) => void;
   /**
    * BUG.doorway-pvs-over-terrain — the viewer's cell index (low 16 bits) and
    * the portals of every cell in `cells` (cellPortalGraph). With both, each
@@ -375,61 +367,21 @@ export interface IndoorViewRenderer {
 /** At most this many scissored cell renders a frame (each is a render() call); further rectangles merge into the last. */
 export const MAX_CELL_CLIP_GROUPS = 8;
 
-/** userData tag of the zero-intensity lights that keep both passes' point-light count equal. */
-export const INDOOR_VIEW_PAD_KEY = 'indoorViewPad';
-
-/** Each scene's pad lights (top-level, hidden between frames), grown on demand. */
-const padPools = new WeakMap<THREE.Scene, THREE.PointLight[]>();
-
-function padLights(scene: THREE.Scene, want: number): THREE.PointLight[] {
-  let pool = padPools.get(scene);
-  if (!pool) { pool = []; padPools.set(scene, pool); }
-  while (pool.length < want) {
-    // Zero intensity adds exactly 0 to every lit sum (DatLightBudget's fillers rely on the same).
-    const pad = new THREE.PointLight(0x000000, 0, fillerLightDistance(), 1);
-    pad.name = 'indoor-view-pad';
-    // datLight + datLightFiller: DatLightBudget neither pools it nor counts it as an external light.
-    pad.userData.datLight = true;
-    pad.userData.datLightFiller = true;
-    pad.userData[INDOOR_VIEW_PAD_KEY] = true;
-    pad.visible = false;
-    scene.add(pad);
-    pool.push(pad);
-  }
-  return pool;
-}
-
-/** The point lights three.js collects from a subtree (projectObject: a visible chain, the light on the camera's layers). */
-function countPointLights(obj: THREE.Object3D, layers: THREE.Layers): number {
-  if (!obj.visible) return 0;
-  let n = (obj as THREE.PointLight).isPointLight && obj.layers.test(layers) ? 1 : 0;
-  const kids = obj.children;
-  for (let i = 0; i < kids.length; i++) n += countPointLights(kids[i], layers);
-  return n;
-}
-
 /**
  * Draw one frame in PView::DrawCells order: the landscape backdrop, a
  * depth-only clear, then the viewer's cells and what stands in them. Each
  * pass hides the other pass's top-level children; every child's own
  * visibility is restored afterwards.
  *
- * BUG.indoor-backdrop-doors-and-cost (2026-10-21) — two three.js rules the
- * first version missed:
+ * BUG.indoor-backdrop-doors-and-cost (2026-10-21) — a three.js rule the
+ * first version missed (the second, the point-light pad count that kept both passes' light counts equal, is deleted: three draws no world, acgl2 owns the light pool):
  *  - A THREE.Color scene.background makes WebGLBackground.render clear
  *    colour, depth and stencil on EVERY render() call, autoClear or not
  *    (its `forceClear`). The cell pass wiped the backdrop: a doorway showed
  *    the sky colour as a flat arch (pale by day, navy at night), with no
  *    door and no outdoors. The cell pass now runs with no background, so
  *    Clear(4) stays the depth-only clear retail does.
- *  - Hiding a subtree hides the DAT pool lights under it (a cell's sconces,
- *    a lamp post's lantern), so the two passes saw different point-light
- *    counts: three bumped its lights state twice a frame and re-resolved
- *    every lit material's program in each pass, compiling a new variant for
- *    each new count (the "hitchy/loading lag as you move" indoors, about 2x
- *    the outdoor frame in Firefox). Each pass now shows zero-intensity pad
- *    lights for the ones it hides, so both passes see the single-pass count:
- *    the outdoor program variants (DatLightBudget's constant total).
+
  *
  * PERF.indoor-two-pass-cost (2026-10-21) — the second render() repeated
  * three's whole-scene work: scene.updateMatrixWorld (every unfrozen node:
@@ -440,8 +392,7 @@ function countPointLights(obj: THREE.Object3D, layers: THREE.Layers): number {
  * render and the light walk 0.5 ms. After: 5.0 ms with an outside portal in
  * view, 1.6 ms with none.
  * Now the world matrices update once per frame (both passes draw the same
- * frame), the pad count comes from the DAT light list
- * (`ctx.forEachPointLight`), and, as PView::DrawCells does, the backdrop
+ * frame), and, as PView::DrawCells does, the backdrop
  * pass runs only while an outside portal of the viewer's cells is in view
  * (`ctx.outsidePortals`); otherwise the frame is the cell pass alone, with
  * the scene's own colour clear.
@@ -480,43 +431,12 @@ export function renderIndoorView(
     return isViewerCell(cell, ctx) ? groupOf(cell) : PASS_OUTSIDE;
   };
   const passOf = (obj: THREE.Object3D): number => passOfCell(indoorCellOf(obj, ctx));
-  const lightsIn = lightsScratch;
-  let outsideLights = 0;
-  const walk = !ctx.forEachPointLight;
   for (let i = 0; i < n; i++) {
     shown[i] = kids[i].visible;
     const cell = shown[i] ? indoorCellOf(kids[i], ctx) : 0;
     pass[i] = shown[i] ? passOfCell(cell) : PASS_OUTSIDE;
   }
-  lightsIn.length = groups.length;
-  lightsIn.fill(0);
-  for (let i = 0; i < n; i++) {
-    if (!walk || !shown[i] || pass[i] === PASS_BOTH) continue;
-    const lights = countPointLights(kids[i], camera.layers);
-    if (pass[i] >= 0) lightsIn[pass[i]] += lights; else outsideLights += lights;
-  }
-  if (ctx.forEachPointLight) {
-    ctx.forEachPointLight((light) => {
-      const top = drawnTopLevel(light, scene, camera.layers);
-      if (!top) return;
-      const p = passOf(top);
-      if (p >= 0) lightsIn[p] = (lightsIn[p] ?? 0) + 1; else if (p === PASS_OUTSIDE) outsideLights++;
-    });
-  }
-  // A light under a cell first met here may have opened a group with no top-level child yet: it still draws.
-  for (let g = lightsIn.length; g < groups.length; g++) lightsIn[g] = 0;
-  let insideLights = 0;
-  for (let g = 0; g < groups.length; g++) insideLights += lightsIn[g];
-  // Every pass shows pads for what it hides, so each sees the ordinary frame's point-light count.
-  const total = insideLights + outsideLights;
   const backdrop = frameSerial === undefined ? backdropVisible(camera, ctx) : backdropVisibleMemo(camera, ctx, frameSerial);
-  let padsWanted = 0;
-  if (backdrop) padsWanted = insideLights;
-  for (let g = 0; g < groups.length; g++) padsWanted = Math.max(padsWanted, total - lightsIn[g]);
-  // New pads append after the snapshot (index >= n), hidden; showPads alone drives them.
-  const pads = padLights(scene, padsWanted);
-  const padDistance = fillerLightDistance();
-  const showPads = (count: number) => { for (let i = 0; i < pads.length; i++) { pads[i].visible = i < count; if (pads[i].distance !== padDistance) pads[i].distance = padDistance; } };
   const autoClear = renderer.autoClear;
   const background = scene.background;
   const info = renderer.info;
@@ -534,7 +454,6 @@ export function renderIndoorView(
     const stencilClip = !!(renderer.state && renderer.clear);
     if (backdrop) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && pass[i] < 0;
-      showPads(insideLights);
       renderer.render(scene, camera);
       renderer.autoClear = false;
       if (stencilClip) {
@@ -553,7 +472,6 @@ export function renderIndoorView(
     }
     for (let g = 0; g < groups.length; g++) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && (pass[i] === g || pass[i] === PASS_BOTH);
-      showPads(total - lightsIn[g]);
       const r = groups[g];
       if (r) { renderer.setScissor!(r.x, r.y, r.w, r.h); renderer.setScissorTest!(true); scissored = true; }
       renderer.render(scene, camera);
@@ -571,7 +489,6 @@ export function renderIndoorView(
     if (stencilClearSet) renderer.state!.buffers.stencil.setClear(0);
     if (scissored && size) { renderer.setScissor!(0, 0, size.x, size.y); renderer.setScissorTest!(scissorWas); }
     for (let i = 0; i < n; i++) kids[i].visible = shown[i];
-    showPads(0);
   }
 }
 
@@ -640,23 +557,6 @@ const shownScratch: boolean[] = [];
 const passScratch: number[] = [];
 const groupScratch: (PixelRect | null)[] = [null];
 const groupCells = new Map<number, number>();
-const lightsScratch: number[] = [];
 const sizeScratch = new THREE.Vector2();
 const floodClips = new Map<number, ClipRect>();
 const floodCells = new Set<number>();
-
-/**
- * The top-level child a point light draws under, when three would collect
- * it in an ordinary frame (the light and every ancestor visible, the light
- * on the camera's layers); null for a light that is itself top-level (it
- * lights both passes), hidden, or no longer in the scene.
- */
-function drawnTopLevel(light: THREE.Object3D, scene: THREE.Scene, layers: THREE.Layers): THREE.Object3D | null {
-  if (!(light as THREE.PointLight).isPointLight || !light.visible || !light.layers.test(layers)) return null;
-  let node = light;
-  for (let p = light.parent; p; node = p, p = p.parent) {
-    if (p === scene) return node === light ? null : node;
-    if (!p.visible) return null;
-  }
-  return null;
-}

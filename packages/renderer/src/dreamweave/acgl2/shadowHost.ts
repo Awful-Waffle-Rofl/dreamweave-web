@@ -3,7 +3,7 @@
  * `Acgl2.drawShadowCasters`); this file decides, once per frame and before anything is posed into acgl2, whether a shadow runs and writes the fit into the shadow record
  * (packages/world-geom/src/records/shadow.ts). It replaces the host's old gfx/shadows pass, which fitted the same cascade for three's own shadow map and drew three's casters.
  *
- *   The gate (`ShadowHost.gate`, once per frame): the `shadows` effect is in force (the High tier; `effects()` keeps `sunShadowsLive` for the readers that still ask), the viewer is not in a
+ *   The gate (`ShadowHost.gate`, once per frame): the `shadows` effect is in force (the High tier), the viewer is not in a
  *     sealed interior, the camera is a perspective camera, the strength (the sun's elevation and intensity, faded at dusk: world-geom `shadowStrength`) is above 0, and the indoor skip
  *     (below) does not hold the pass off. The High sun aim (gfx/shadows/sunAim.ts, owned by the lights unit) moves the sun the shadow follows to the visible disc: `aimed` is what that
  *     hook applies to the light, so the shading and the shadow agree.
@@ -19,11 +19,9 @@
 import * as THREE from 'three';
 import { NearCascadeFit, SH_AIM_Y_FADE, SH_STRENGTH_FLOOR, shadowStrength, shadowsActive } from '@ac/world-geom/shadowFit.js';
 import { shadowRecord, type ShadowRecord } from '@ac/world-geom/records/shadow.js';
-import type { GfxEffects } from '../gfx/contract.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import { addSunAimHook, blendAim, SUN_AIM_DEBUG_SWITCH, sunAimFor, type SunAimSource } from '../gfx/shadows/sunAim.js';
-import { sunShadowsLive } from '../gfx/shadows/live.js';
 import { shadowIndoorSkipConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { readCameraFrame } from './cameraFrame.js';
@@ -179,9 +177,6 @@ export class ShadowHost implements SunAimSource {
   /** The frame hook's `after`: this frame's map is spent. */
   endFrame(): void { this.record.invalidate(); }
 
-  /** The effects in force: the gate needs `shadows`, and the readers that still ask whether casters are live (`sunShadowsLive`) are told. */
-  effects(e: Readonly<GfxEffects>): void { sunShadowsLive.on = e.shadows === true; }
-
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
     return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges };
@@ -196,7 +191,6 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   hosts.set(rt, host);
   // Not `rendersWithThree`: the fit is data acgl2 reads, and three renders nothing in the frame.
   rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
-  rt.onEffects((e) => host.effects(e));
   rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { host.indoorSkipDebug = on; });
   rt.debugInfo('shadows', () => host.report());
 };

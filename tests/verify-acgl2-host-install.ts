@@ -3,7 +3,7 @@
  * shape, the unhealthy / throwing / indoor / unmirrored / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
 import * as THREE from 'three';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
@@ -12,7 +12,7 @@ import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
-import { threeOffFrameCount, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
+import { acgl2FrameCount } from '../packages/renderer/src/dreamweave/acgl2/frameCount.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
@@ -144,7 +144,6 @@ describe('the install turns acgl2 on and never reads the URL for it (switch.ts)'
 });
 
 describe('acgl2 failure: a blank world and a notice, never a three.js frame', () => {
-  afterEach(() => { threeOffGate.active = null; });
 
   it('the notice text is short and plain', () => {
     expect(ACGL2_FAILURE_NOTICE).toBe('The 3D view stopped working. Reload the page to restore it.');
@@ -818,7 +817,6 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
 
 describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
-  afterEach(() => { threeOffGate.active = null; });
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
@@ -988,16 +986,16 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
   it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared (a switched-off frame is cleared)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
-    const n0 = threeOffFrameCount();
+    const n0 = acgl2FrameCount();
     r.frame();
-    expect(threeOffFrameCount()).toBe(n0 + 1);
+    expect(acgl2FrameCount()).toBe(n0 + 1);
     r.state.outdoors = false;
     r.frame();
-    expect(threeOffFrameCount()).toBe(n0 + 2);
+    expect(acgl2FrameCount()).toBe(n0 + 2);
     r.inst.setEnabled(false);
-    const n1 = threeOffFrameCount();
+    const n1 = acgl2FrameCount();
     r.frame(); // switched off: a cleared frame, counted like any other
-    expect(threeOffFrameCount()).toBe(n1 + 1);
+    expect(acgl2FrameCount()).toBe(n1 + 1);
   });
 
   it('the world markers are acgl2\'s on every drawn frame, with nothing kept between frames (three draws nothing)', async () => {
@@ -1082,19 +1080,15 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(ctl.renders).not.toContain('plain');
   });
 
-  it('turning the switch off keeps the hook and the gate (a blank world); dispose removes the hook and clears the gate', async () => {
+  it('turning the switch off keeps the hook (a blank world); dispose removes the hook', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
-    expect(threeOffOn()).toBe(true);
     r.inst.setEnabled(false);
-    expect(threeOffOn()).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
     expect(r.renders).toEqual([]);
     r.inst.setEnabled(true);
-    expect(threeOffOn()).toBe(true);
     r.inst.dispose();
-    expect(threeOffGate.active).toBeNull();
     expect(r.host.worldDrawHook).toBeNull();
   });
 

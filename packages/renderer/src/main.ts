@@ -59,7 +59,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -176,7 +176,6 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { createWorldPoolLodUpdate } from './dreamweave/perf/poolLod.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
-import { sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -581,7 +580,7 @@ import { connectionLostText, characterErrorNotice, connectionFailureNotice, NET_
 import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndCause, type DisconnectedCause } from './session/RefusalRoute.js';
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
-import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
+import { DatLightBudget } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
 import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
@@ -2793,8 +2792,8 @@ async function main() {
     m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); },
     { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
-  /** The per-frame degrade-level pass over the three pools (skips scenery and statics under threeOff; dreamweave/perf/poolLod.ts). */
-  const updateWorldPoolLods = createWorldPoolLodUpdate({ sceneryPool, staticsPool, buildingsPool }, threeOffOn);
+  /** The per-frame degrade-level pass over the three pools (the buildings pool only; dreamweave/perf/poolLod.ts). */
+  const updateWorldPoolLods = createWorldPoolLodUpdate({ sceneryPool, staticsPool, buildingsPool });
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to
    * build) — every one counted, at most one console line per 5 s, never chat.
@@ -3227,8 +3226,6 @@ async function main() {
   let indoorViewGraph: PortalGraph | null = null;
   /** Frames until the next try while a PVS cell's data is still streaming in. */
   let indoorViewPortalRetry = 0;
-  /** DatLightBudget.forEachLight once the budget exists (the pad count's light list). */
-  let indoorViewLights: IndoorViewContext['forEachPointLight'];
   function updateIndoorView(): void {
     let camCell = 0;
     // BUG.doorway-pvs-over-terrain — the camera's cell, not the player's: a camera still in the
@@ -3276,7 +3273,6 @@ async function main() {
       playerCellId: currentSurfaceCellId,
       cellAt: indoorViewCellAt,
       outsidePortals: indoorViewPortals ?? undefined,
-      forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
       portalGraph: indoorViewGraph ?? undefined,
     } : null;
@@ -22133,50 +22129,15 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  // GAP.2 / CORE.17.h.g.c.c.b — scene-wide DAT light budget: retail's
-  // Render::world_lights static + dynamic lists (see DatLightBudget). The
-  // device cap keeps the enabled total under MAX_VERTEX_UNIFORM_VECTORS (the
-  // lights are summed per vertex since CORE.17.q.a — the fragment stage
-  // carries no light uniforms); the filler step quantises the program
-  // variants (both invisible).
-  const datLightBudget = new DatLightBudget(sceneManager.scene, {
-    deviceMaxLights: deviceLightLimit(sceneManager.renderer?.capabilities.maxVertexUniforms ?? 0),
-    fillerStep: DEFAULT_FILLER_STEP,
-    // PERF.4 — one constant point-light total (caps + external headroom) so
-    // turning never changes the lit programs' variant (see DatLightBudget).
-    fixedLightCount: true,
-  });
+  // BUG.server-object-setup-lights — the scene's light registry: physics objects' Setup lights (ObjectLights) register here as they are built and hang off a carrier under
+  // the scene root. No pool runs over it: acgl2 builds and pools its own lights from the cell and object records (the three point lights are never enabled, nothing reads them).
+  const datLightBudget = new DatLightBudget(sceneManager.scene);
   // BUG.server-object-setup-lights — physics objects' Setup lights
   // (ObjectLights) register here as they are built.
   setObjectLightSink(datLightBudget);
-  // PERF.external-light-registry — the one non-DAT point light, counted from the registry each frame.
-  datLightBudget.registerExternalLight(viewerLight);
-  indoorViewLights = (visit) => datLightBudget.forEachLight(visit);
   const datLightViewerPos = new THREE.Vector3();
-  // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): 0x43ffd0's caps, each
-  // light ranked by its owner's origin from the player's current cell's frame (0x43f7b0).
+  // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
-  // Every era's insertion ranks a light by its owner's origin (0054d1b0 / 0x43f7b0).
-  datLightBudget.rankFromHolder = lightPoolRanksFromOwner(eraRules.world.lightPool);
-  const datLightCellOrigin = new THREE.Vector3();
-  let datLightCellOriginId = -1;
-  let datLightCellOriginFound = false;
-  let datLightCellOriginTriedAt = -Infinity;
-  /** The world origin of the env cell the player stands in (its group's position), or null. */
-  function playerCellFrameOrigin(): THREE.Vector3 | null {
-    const cell = (movementSync?.lastSentFrame?.cellId ?? 0) >>> 0;
-    if ((cell & 0xffff) < 0x100) return null; // a land cell: no pool lights reach its draws
-    const now = performance.now();
-    // A scene search: on a cell change, and while the cell's group isn't built yet at most twice a second.
-    if (cell !== datLightCellOriginId || (!datLightCellOriginFound && now - datLightCellOriginTriedAt >= 500)) {
-      datLightCellOriginId = cell;
-      datLightCellOriginTriedAt = now;
-      const group = sceneManager.scene.getObjectByProperty('name', `envcell_${cell.toString(16).padStart(8, '0')}`);
-      datLightCellOriginFound = !!group;
-      if (group) group.getWorldPosition(datLightCellOrigin);
-    }
-    return datLightCellOriginFound ? datLightCellOrigin : null;
-  }
 
   // The browser stops rAF for a hidden, minimized or covered window; the worker's beat keeps the game
   // simulating (no drawing) so movement, physics and the agent's tasks carry on (scene/BackgroundTicker.ts).
@@ -23843,23 +23804,12 @@ async function main() {
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
-    // threeOff: the scenery and statics passes serve only three's instanced meshes (dreamweave/perf/poolLod.ts); the buildings pool keeps its pass (camera collision).
+    // the scenery and statics passes serve only three's instanced meshes, which draw nothing (dreamweave/perf/poolLod.ts); the buildings pool keeps its pass (camera collision).
     updateWorldPoolLods(datLightViewerPos);
     // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
     envCellRenderer.updateFurnitureLod(datLightViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
-
-    // GAP.2 / CORE.17.h.g.c.c.b — DAT light budget: rebuild retail's
-    // distance-sorted static / dynamic light lists from the player position
-    // (Render::player_pos) under SetDegradeLevelInternal's caps
-    // (max_static_lights / max_dynamic_lights — 40 / 7 at deg_mul 0) and
-    // enable exactly the lights the lists keep.
-    datLightBudget.update(
-      (ac1999LightPool ? playerCellFrameOrigin() : null) ?? (playerModel ? playerModel.position : datLightViewerPos),
-      undefined,
-      ac1999LightPool ? ac1999LightCaps(degradeLod.controller.degMul) : degradeLod.controller.derived,
-    );
 
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
     // and scissored warm passes; during play, newly streamed subtrees get an
@@ -24167,8 +24117,6 @@ async function main() {
       degMul: degradeLod.controller.degMul,
       /** Render::SetDegradeLevelInternal's derived caps / cut-offs + the live *_2dsq. */
       derived: { ...degradeLod.controller.derived, objectDistance2dSq: degradeLod.controller.objectDistance2dSq, particleDistance2dSq: degradeLod.controller.particleDistance2dSq },
-      /** CORE.17.h.g.c.c.b — the world-light lists (static / dynamic actives, fillers, caps) + the viewer light's active state. */
-      lights: { ...datLightBudget.census(), viewerLightActive: viewerLight.visible },
       fps: degradeLod.framesPerSecond,
     }),
     /** Frame-pacing telemetry: simulated vs wall time (see frameStats above). */

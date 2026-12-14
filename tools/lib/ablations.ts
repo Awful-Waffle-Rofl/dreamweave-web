@@ -354,7 +354,6 @@ function stubRevert(name: string, holderJs: string, prop: string, extra = ''): s
 const SOM = `window.__ac.serverObjectManager`;
 const GAME_UI = `window.__ac.gameUI`;
 const SM = `window.__ac.sceneManager`;
-const SHADOW_MAP = `window.__ac.sceneManager.renderer.shadowMap`;
 
 const objectsAnim: Ablation = {
   name: 'objects.anim',
@@ -502,80 +501,6 @@ const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
 const AC_DEBUG = `window.acDebug`;
-
-/**
- * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
- * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
- * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
- * inactive (the sun under SH_STRENGTH_FLOOR, a sealed interior, a preset without shadows) nothing calls it and the base reads 0, which judgeControl
- * refuses as vacuous.
- */
-const OBSERVE_SHADOW_DRAWS_JS = `(async () => {
-    ${FRAMES_JS}
-    const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
-    if (!sm || typeof sm.render !== 'function') throw new Error('observe: renderer.shadowMap.render is missing');
-    const ownSm = Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm.render;
-    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    let inShadow = 0, n = 0;
-    sm.render = function () { inShadow++; try { return origSm.apply(this, arguments); } finally { inShadow--; } };
-    r.renderBufferDirect = function () { if (inShadow) n++; return origR.apply(this, arguments); };
-    const start = f0();
-    try { await frames(${CONTROL_FRAMES}); } finally {
-      if (ownSm) sm.render = origSm; else delete sm.render;
-      if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
-    }
-    return n / ran(start);
-  })()`;
-
-const shadowsOff: Ablation = {
-  name: 'shadows.off',
-  describe: 'skips the sun shadow caster pass: renderer.shadowMap.render, which drawCascade (pass.ts) calls once per cascade render (near and far), is replaced by a no-op, so no caster is drawn into either map (three\'s own call in the carrier render draws nothing); the gfx hook, the cascade fit, the receiver sampling and the maps themselves stay (the maps go stale), so the row prices the caster draws only; after revert the far cascade can be up to SH_FAR_EVERY (4) frames stale, which the per-slice settle (perf-ablate-lib.ts:99, DEFAULT_SETTLE_MS 400 ms at perf-ablate.ts:48, about 16-24 frames) covers; a --settle-ms under about 100 ms would not; it reads 0 and is refused when shadows were not active in the base slices (night, sealed interior, a preset without shadows)',
-  apply: stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`),
-  revert: stubRevert('shadows.off', SHADOW_MAP, 'render'),
-  control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },
-};
-
-/**
- * lights.total8: a COST UPPER BOUND for retail's per-object light cap (Render::minimize_object_lighting @ 0054d480 picks at most 8 lights per object, dynamic
- * first; `curLightUsage[8]`). dw-web instead pads the scene's point-light total to one constant (caps 60 + 10 plus a reserve of 8) and every lit vertex of a
- * cell (envcell / cellobject kinds, models/RetailLighting.ts GLSL_POINT_GUARD) loops over all of them. The row forces the total three.js sees to 8
- * (`datLightBudget.totalOverride`, effects/DatLightBudget.ts): the nearest 8 DAT lights minus the viewer light, dynamic first, padded with fillers to 8, so the
- * per-vertex loop runs 8 iterations instead of 78. It REMOVES work, and it changes the picture on purpose (far lights go dark), so its delta is the most any
- * 8-light scheme could save, not what retail-faithful selection would save.
- * The first ablated slice also pays the one-off recompile of every lit program at the new light count; the report's per-slice medians absorb it.
- */
-const LIGHTS_TOTAL8_NAME = 'lights.total8';
-const LIGHTS_TOTAL8 = 8;
-const LIGHT_BUDGET = `(window.__ac && window.__ac.datLightBudget)`;
-
-const lightsTotal8: Ablation = {
-  name: LIGHTS_TOTAL8_NAME,
-  describe: `forces the scene's point-light total to ${LIGHTS_TOTAL8} (datLightBudget.totalOverride): the nearest ${LIGHTS_TOTAL8} DAT lights minus the viewer light, dynamic first, padded with fillers to ${LIGHTS_TOTAL8}, so every lit cell vertex loops over ${LIGHTS_TOTAL8} point lights instead of the fixed total (about 78); a cost UPPER BOUND for retail's per-object 8-light pick (minimize_object_lighting), not a faithful selection (far lights go dark); lights.setup.off keeps the loop and does not measure this; the first ablated slice recompiles the lit programs`,
-  apply: `(() => {
-    const b = ${LIGHT_BUDGET}; if (!b || !('totalOverride' in b) || typeof b.census !== 'function') throw new Error(${JSON.stringify(LIGHTS_TOTAL8_NAME)} + ': __ac.datLightBudget.totalOverride is missing (renamed, or the page predates the hook)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]) return { already: true, touched: [] };
-    const before = b.census();
-    S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}] = { was: b.totalOverride };
-    b.totalOverride = ${LIGHTS_TOTAL8};
-    return { was: S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}].was, totalBefore: before.total, enabledBefore: before.staticActive + before.dynamicActive, fillersBefore: before.fillers, caps: before.caps, forced: ${LIGHTS_TOTAL8}, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const b = ${LIGHT_BUDGET}; if (b) b.totalOverride = rec.was;
-    delete S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}];
-    return { restored: !!b && b.totalOverride === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'point lights the budget hands three.js (datLightBudget.census().total: enabled DAT lights + fillers + external lights)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const b = ${LIGHT_BUDGET}; if (!b || typeof b.census !== 'function') throw new Error('observe: __ac.datLightBudget.census is missing');
-      await frames(${CONTROL_FRAMES});
-      return b.census().total;
-    })()`,
-    expect: { kind: 'dropBy', frac: 0.5 },
-  },
-};
 
 /**
  * shadows.indoorskip.off: the A/B for perf/indoor-shadow-skip (packages/renderer/src/dreamweave/acgl2/shadowHost.ts, `?shadowindoorskip=`). It ADDS work: with the
@@ -1204,315 +1129,6 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
   'emitter updates that took the frozen path because their cell was out of view, per frame (acDebug.setParticleViewFreeze().frozenView)');
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Shadow-pass cost split (branch perf-lab/shadow-rows). One contiguous block: shadows.off prices the whole caster pass, these rows split it.
-//
-// The CASTER rows (cascade and class) skip single draws INSIDE the pass: while three's `shadowMap.render` is on the stack, `renderer.renderBufferDirect` is wrapped for
-// that call only, and a draw the row names is dropped before it reaches the GL. Everything else about the pass runs as shipped (the clears, the render-target switch,
-// three's own per-object work: the frustum test, the depth-material lookup). So a row's delta is the GPU (and renderBufferDirect) cost of those draws, not the JS of
-// walking past them, and the scene is never written: a creature spawned mid-slice is classified at its first draw, which a `castShadow` flip could not promise.
-// The pass is called once per cascade with that cascade's private light (`dwShadow.near`, `dwShadow.far`, shadows/pass.ts), so the light's name says which map.
-// The far cascade renders on every SH_FAR_EVERY (4) frames only, so a far row's control observes over three times CONTROL_FRAMES.
-
-/** Page expression: `() => (obj) => class`. A shadow draw's class by what it hangs under: the local player's model, a remote server object's root, or the top-level pool/group name. */
-const SHADOW_CLASSIFIER_JS = `() => {
-    const ac = window.__ac; const scene = ac.sceneManager.scene; const player = ac.playerModel || null; const roots = new Set();
-    const som = ac.serverObjectManager;
-    if (som) { const me = som.localPlayerGuid; for (const o of som.getAllObjects().values()) if (o && o.mesh && o.guid !== me) roots.add(o.mesh); }
-    return (obj) => {
-      for (let n = obj; n; n = n.parent) {
-        if (n === player) return 'player';
-        if (roots.has(n)) return 'objects';
-        if (n.parent === scene) {
-          const nm = typeof n.name === 'string' ? n.name : '';
-          if (nm.indexOf('sceneryinst_') === 0) return 'scenery';
-          if (nm.indexOf('staticinst_') === 0) return 'statics';
-          if (nm.indexOf('bldginst_') === 0) return 'buildings';
-          if (nm.indexOf('server_') === 0) return 'objects';
-          return 'other';
-        }
-      }
-      return 'other';
-    };
-  }`;
-
-/** The cascade a `shadowMap.render` call is for, from its light's name (shadows/pass.ts names them dwShadow.near and dwShadow.far); '' when it cannot be told. */
-const SHADOW_CASCADE_JS = `(lights) => { const nm = lights && lights[0] && lights[0].name; return typeof nm === 'string' && nm.indexOf('dwShadow.') === 0 ? nm.slice(9) : ''; }`;
-
-/**
- * Page expression `(scene, renderer) => IUniform | null`: the shared `dwShOn` uniform object of the shadow receiver (shadows/receiver.ts). Every Enhanced program that carries the
- * receiver holds the SAME object (gfx/shaderRegistry.ts: `Object.assign(shader.uniforms, step.uniforms)`), and three keeps a program's uniforms on `renderer.properties`.
- */
-const SHADOW_RECEIVER_FIND_JS = `(scene, r) => {
-    if (!r || !r.properties || typeof r.properties.has !== 'function') return null;
-    let found = null;
-    scene.traverse((o) => {
-      if (found || !o.isMesh || !o.material) return;
-      for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
-        if (!m || !r.properties.has(m)) continue;
-        const p = r.properties.get(m); const u = p && p.uniforms && p.uniforms.dwShOn;
-        if (u && typeof u === 'object') { found = u; return; }
-      }
-    });
-    return found;
-  }`;
-
-/**
- * The per-draw tally every caster row's stub keeps (rec.tally, answered by revert as `tally`): for each cascade and caster class the draws the pass ATTEMPTED (the stub runs
- * before a row drops anything, so a dropping row still counts what the pass would have submitted), the instances they carry (InstancedMesh.count; 1 for a plain mesh), the
- * triangles those submit (index or position count over the draw range and group, / 3, times instances: what three adds to renderer.info.render.triangles), the draws whose
- * depth material is alpha-tested (`clip`), and the number of times the depth material (`matSw`) and the geometry (`geoSw`) changed from one draw to the next, and the distinct depth materials (`matN`) and distinct map textures (`mapN`) the pass used (matSw against matN is how much sorting by material could save). Counts are
- * context, never cost: they say what the pass hands the GPU, not what it costs.
- */
-const SHADOW_TALLY_JS = `(T, cascade, cls, cam, geo, mat, obj, grp, lastMat, lastGeo, seen) => {
-    const e = T.by[cascade + '|' + cls] || (T.by[cascade + '|' + cls] = { d: 0, i: 0, t: 0, clip: 0, matSw: 0, geoSw: 0, matN: 0, mapN: 0 });
-    const inst = obj && obj.isInstancedMesh ? obj.count : 1;
-    const total = geo.index ? geo.index.count : (geo.attributes && geo.attributes.position ? geo.attributes.position.count : 0);
-    const dr = geo.drawRange; let s = dr ? dr.start : 0, en = dr ? Math.min(total, dr.start + dr.count) : total;
-    if (grp) { s = Math.max(s, grp.start); en = Math.min(en, grp.start + grp.count); }
-    e.d++; e.i += inst; e.t += Math.max(0, en - s) / 3 * inst;
-    if (mat && mat.alphaTest > 0) e.clip++;
-    if (mat !== lastMat) e.matSw++;
-    if (geo !== lastGeo) e.geoSw++;
-    if (mat && !seen[cascade + '|' + cls + '|m' + mat.id]) { seen[cascade + '|' + cls + '|m' + mat.id] = 1; e.matN++; }
-    if (mat && mat.map && !seen[cascade + '|' + cls + '|t' + mat.map.id]) { seen[cascade + '|' + cls + '|t' + mat.map.id] = 1; e.mapN++; }
-  }`;
-
-/**
- * The stub a caster row puts on shadowMap.render: wraps renderer.renderBufferDirect for the duration of ONE pass call, runs the real pass, and takes the wrap off again in a
- * finally (put back as it found it: own or inherited). `bodyJs` runs before each draw with `cam, sc, geo, mat, obj, grp`, `cascade` (near, far, or ''), `classify`, `r` and `rec`
- * in scope, and `nth` (this draw's index within the pass call, 0 for the first); it may `return;` to drop the draw (count it in rec.swallowed). `rec` is the apply record the closure holds, so a stub that outlives its revert still has its original.
- */
-function shadowFilterStub(bodyJs: string): string {
-  return `function () {
-    const r = window.__ac.sceneManager.renderer; const cascade = (${SHADOW_CASCADE_JS})(arguments[0]); const classify = (${SHADOW_CLASSIFIER_JS})();
-    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    let calls = 0; let lastMat = null, lastGeo = null; const T = rec.tally; const seen = Object.create(null);
-    if (T) T.passes[cascade] = (T.passes[cascade] || 0) + 1;
-    r.renderBufferDirect = function (cam, sc, geo, mat, obj, grp) {
-      const nth = calls++;
-      if (T) { try { (${SHADOW_TALLY_JS})(T, cascade, classify(obj), cam, geo, mat, obj, grp, lastMat, lastGeo, seen); } catch (e) { T.errors = (T.errors || 0) + 1; } lastMat = mat; lastGeo = geo; }
-      ${bodyJs}
-      return origR.apply(this, arguments);
-    };
-    try { return rec.fn.apply(this, arguments); }
-    finally { if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect; }
-  }`;
-}
-
-/**
- * A control observer for the caster rows: `countJs` runs for every draw made while shadowMap.render is on the stack (`cascade`, `classify`, `r`, `inShadow` in scope, `n` and `d` to
- * bump) and `returnJs` is the quantity. The observer wraps OUTSIDE the row's stub (it is installed by the control, after apply), so a draw the stub drops never reaches it: the
- * quantity is what really reached the GL. `frameMul` stretches the observation (the far cascade renders on every 4th frame only). `viewport` also tracks the last state.viewport.
- */
-function shadowPassObserve(countJs: string, returnJs: string, opts: { frameMul?: number; viewport?: boolean } = {}): string {
-  const frames = opts.frameMul && opts.frameMul > 1 ? `${CONTROL_FRAMES} * ${opts.frameMul}` : `${CONTROL_FRAMES}`;
-  return `(async () => {
-    ${FRAMES_JS}
-    const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
-    if (!sm || typeof sm.render !== 'function') throw new Error('observe: renderer.shadowMap.render is missing');
-    const ownSm = Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm.render;
-    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    const st = r.state; const ownVp = !!st && Object.prototype.hasOwnProperty.call(st, 'viewport'); const origVp = st ? st.viewport : null; let vp = null;
-    let inShadow = 0, n = 0, d = 0, cascade = '', classify = null;
-    sm.render = function (lights) { inShadow++; cascade = (${SHADOW_CASCADE_JS})(lights); classify = (${SHADOW_CLASSIFIER_JS})(); try { return origSm.apply(this, arguments); } finally { inShadow--; } };
-    r.renderBufferDirect = function (cam, sc, geo, mat, obj, grp) { if (inShadow) { d++; ${countJs} } return origR.apply(this, arguments); };
-    ${opts.viewport ? 'if (st && typeof origVp === \'function\') st.viewport = function (v) { vp = v; return origVp.apply(this, arguments); };' : ''}
-    const start = f0();
-    try { await frames(${frames}); } finally {
-      if (ownSm) sm.render = origSm; else delete sm.render;
-      if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
-      ${opts.viewport ? 'if (st && typeof origVp === \'function\') { if (ownVp) st.viewport = origVp; else delete st.viewport; }' : ''}
-    }
-    return ${returnJs};
-  })()`;
-}
-
-/** The census every caster row's apply reports (info.census): castShadow meshes by class. */
-const SHADOW_CENSUS_JS = `{
-    const classify = (${SHADOW_CLASSIFIER_JS})(); const cen = {}; 
-    ${SCENE}.traverse((o) => { if (o.isMesh && o.castShadow === true) { const c = classify(o); cen[c] = (cen[c] || 0) + 1 } });
-    info.census = { casters: cen };
-  }`;
-
-/** One caster row: a stub on shadowMap.render that drops (or alters) the draws `bodyJs` names. */
-function shadowCasterRow(o: { name: string; describe: string; bodyJs: string; quantity: string; countJs: string; returnJs?: string; frameMul?: number; viewport?: boolean; expect?: ControlExpect; extraApply?: string; extraRevert?: string }): Ablation {
-  return {
-    name: o.name,
-    describe: o.describe,
-    apply: stubApply(o.name, SHADOW_MAP, 'render', shadowFilterStub(o.bodyJs), `${SHADOW_CENSUS_JS}\n    rec.mats = new Map(); rec.tally = { passes: {}, by: {}, errors: 0 }; ${o.extraApply ?? ''}`),
-    revert: stubRevert(o.name, SHADOW_MAP, 'render', o.extraRevert ?? ''),
-    control: { quantity: o.quantity, observe: shadowPassObserve(o.countJs, o.returnJs ?? 'n / ran(start)', { frameMul: o.frameMul, viewport: o.viewport }), expect: o.expect ?? { kind: 'zero' } },
-  };
-}
-
-const SHADOW_ROW_NOTE = 'drops the draws inside the pass (the clears, the render-target switch and three\'s per-object JS still run); the maps keep being cleared and then hold nothing of the dropped draws, so the image changes (an ablation, not a candidate); the control counts the shadow-pass draws that really reached the GL, per frame; refused as vacuous when no pass runs in the base slices (night, sealed interior, a preset without shadows)';
-
-const shadowCascadeRow = (cascade: 'near' | 'far'): Ablation => shadowCasterRow({
-  name: `shadows.${cascade}.off`,
-  describe: `skips every caster draw of the ${cascade} cascade (${cascade === 'near' ? '2048 map, view depth 0 to 18 m, rendered every frame' : '1024 map, view depth 16 to 120 m, rendered every 4th frame, characters excluded'}); the other cascade is untouched and ${SHADOW_ROW_NOTE}${cascade === 'far' ? '; the far cascade draws on 1 frame in 4, so the control observes 3x CONTROL_FRAMES frames, and GPU time per frame is a median that hides it: read the mean GPU line' : ''}`,
-  bodyJs: `if (cascade === '${cascade}') { rec.swallowed++; return; }`,
-  quantity: `${cascade}-cascade shadow caster draws per frame that reached the GL`,
-  countJs: `if (cascade === '${cascade}') n++;`,
-  frameMul: cascade === 'far' ? 3 : undefined,
-});
-
-type ShadowClass = 'objects' | 'player' | 'scenery' | 'statics' | 'buildings' | 'other';
-const SHADOW_CLASS_WHAT: Record<ShadowClass, string> = {
-  objects: 'remote server objects (creatures and NPCs, corpses, doors, items on the ground and the parts they hold: everything under a ServerObjectManager root except the local player)',
-  player: 'the local player\'s own model (about 63 part meshes, near cascade only)',
-  scenery: 'the pooled landscape scenery (sceneryinst_*: trees, rocks, plants; instanced, so one draw per pool mesh and cascade)',
-  statics: 'the pooled landblock statics (staticinst_*: wells, carts, signs; instanced pool meshes)',
-  buildings: 'the pooled building exteriors (bldginst_*)',
-  other: 'every caster that is none of the above (interior cell objects, the building fallbacks, doorway-held parts, anything top-level the other classes do not name)',
-};
-const shadowClassRow = (cls: ShadowClass): Ablation => shadowCasterRow({
-  name: `shadows.casters.${cls}.off`,
-  describe: `drops the shadow-pass draws of ${SHADOW_CLASS_WHAT[cls]}, in both cascades; the classes partition the casters (objects, player, scenery, statics, buildings, other), so the six deltas should sum to about shadows.off minus the pass's fixed cost (clears, target switch); ${SHADOW_ROW_NOTE}. Terrain is not a class: it never casts (kind 'landscape', shadows/casters.ts casterClassOf)`,
-  bodyJs: `if (classify(obj) === '${cls}') { rec.swallowed++; return; }`,
-  quantity: `${cls} shadow caster draws per frame that reached the GL`,
-  countJs: `if (classify(obj) === '${cls}') n++;`,
-});
-
-/**
- * shadows.fill.off: every caster draw still runs (vertex work, state, the draw call, the clears) but into a 1x1 viewport, so no fragment is shaded or written. What it removes is
- * fill (map resolution x overdraw, the alpha-test texture reads, the colour and depth writes); what stays is the per-draw cost. The control reads the shadow-pass viewport area
- * (the last state.viewport three set, or this row's) at every draw.
- */
-const shadowFillOff = shadowCasterRow({
-  name: 'shadows.fill.off',
-  describe: 'keeps every shadow caster draw but sets the viewport to 1x1 texel before each one (renderer.state.viewport), so the rasteriser has nothing to shade: removes the fill cost (map texels x overdraw, alpha-test texture reads, colour and depth writes) and keeps the per-draw cost (vertex work, state changes, the draw call) and the clears; the maps then hold nothing, so the image changes (an ablation); if this row recovers little of shadows.off the shadow cost is per draw, not per pixel; the control reads the viewport area three/this row set, per caster draw (2048x2048 and 1024x1024 in base, 1 here); refused as vacuous when no pass runs',
-  bodyJs: `r.state.viewport({ x: 0, y: 0, z: 1, w: 1 });`,
-  quantity: 'mean shadow-pass viewport area (texels) per caster draw',
-  countJs: 'if (vp) n += vp.z * vp.w;',
-  returnJs: 'd ? n / d : 0',
-  viewport: true,
-  expect: { kind: 'dropBy', frac: 0.99 },
-});
-
-/**
- * shadows.colorwrite.off: the depth materials three draws casters with (MeshDepthMaterial and its alpha-test clones) get colorWrite false. The shadow map is a WebGLRenderTarget
- * WITH a colour attachment (three allocates one for every render target) next to its depth texture, MeshDepthMaterial's fragment shader writes a colour into it, and the receiver
- * only ever samples the depth texture (pass.ts writeUniforms: `map.depthTexture`), so the colour is never read: this row is pixel-identical by construction.
- */
-const shadowColorWriteOff = shadowCasterRow({
-  name: 'shadows.colorwrite.off',
-  describe: 'turns colour writes off on the depth materials three draws shadow casters with (MeshDepthMaterial and its per-material alpha-test clones: colorWrite false, a GL colour mask, no recompile): the shadow maps carry a colour attachment next to the depth texture and the receiver samples only the depth texture (pass.ts writeUniforms), so the image is IDENTICAL; every other draw runs; revert puts back each material\'s own colorWrite; the control counts shadow draws made with colour writes on (all in base, none applied); refused as vacuous when no pass runs',
-  bodyJs: `if (mat && mat.isMeshDepthMaterial) { if (!rec.mats.has(mat)) rec.mats.set(mat, mat.colorWrite); if (mat.colorWrite !== false) { mat.colorWrite = false; rec.swallowed++; } }`,
-  quantity: 'shadow caster draws per frame made with colour writes on',
-  countJs: 'if (!mat || mat.colorWrite !== false) n++;',
-  extraRevert: 'for (const [m, v] of rec.mats) m.colorWrite = v; rec.mats.clear();',
-});
-
-/**
- * shadows.receive.off: the receiver stops sampling the maps for the world draw. `dwShOn` is a uniform tested by an ordinary `if` in the fragment shader (receiver.ts
- * SHADOWS_FRAGMENT_LIGHT), so forcing it to 0 recompiles nothing: the shared uniform object gets a value accessor that reads 0 and swallows the pass's writes. Every
- * program shares that one object (shaderRegistry.ts), found through renderer.properties.
- */
-const SHADOW_RECEIVE_NAME = 'shadows.receive.off';
-const shadowReceiveOff: Ablation = {
-  name: SHADOW_RECEIVE_NAME,
-  describe: 'forces the receiver\'s dwShOn uniform to 0 for the world draw (an accessor on the shared uniform object that reads 0 and swallows the pass\'s writes; the receiver tests it with a plain `if`, so no program recompiles): the caster pass still runs and the maps are still drawn, but no fragment samples them (4 hardware-compare taps per cascade per lit fragment): prices the RECEIVER side on the GPU; the image has no shadows (an ablation); revert puts the data property back; the control counts world-pass draws made while the receiver is armed; refused as vacuous when the pass is off (the uniform reads 0 anyway) and answers 0 for the page with no receiver program',
-  apply: `(() => {
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(SHADOW_RECEIVE_NAME)}]) return { already: true, touched: [] };
-    const r = window.__ac.sceneManager.renderer; const u = (${SHADOW_RECEIVER_FIND_JS})(${SCENE}, r);
-    const rec = S[${JSON.stringify(SHADOW_RECEIVE_NAME)}] = { u, was: null, swallowed: 0 };
-    if (!u) return { found: false, touched: [] };
-    rec.was = Object.getOwnPropertyDescriptor(u, 'value');
-    Object.defineProperty(u, 'value', { get() { rec.swallowed++; return 0; }, set(v) { /* the pass's write is dropped: the receiver stays disarmed */ }, configurable: true, enumerable: true });
-    return { found: true, wasValue: rec.was && 'value' in rec.was ? rec.was.value : null, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(SHADOW_RECEIVE_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    let replaced = false;
-    if (rec.u) {
-      const d = Object.getOwnPropertyDescriptor(rec.u, 'value');
-      if (d && typeof d.get === 'function' && !('value' in d)) Object.defineProperty(rec.u, 'value', { value: 0, writable: true, configurable: true, enumerable: true });
-      else replaced = true;
-    }
-    delete S[${JSON.stringify(SHADOW_RECEIVE_NAME)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, mergedKeys: 0, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world-pass draws per frame made while the shadow receiver is armed (dwShOn reads 1)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
-      const u = (${SHADOW_RECEIVER_FIND_JS})(${SCENE}, r); if (!u) return 0;
-      const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-      const ownSm = !!sm && Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm ? sm.render : null;
-      let inShadow = 0, n = 0;
-      if (sm && typeof origSm === 'function') sm.render = function () { inShadow++; try { return origSm.apply(this, arguments); } finally { inShadow--; } };
-      r.renderBufferDirect = function () { if (!inShadow && u.value > 0.5) n++; return origR.apply(this, arguments); };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally {
-        if (sm && typeof origSm === 'function') { if (ownSm) sm.render = origSm; else delete sm.render; }
-        if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
-      }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
- * shadows.keepone: every caster draw of each cascade's pass is dropped except the FIRST one (nth 0), so each cascade still does its clears, its target switch and one draw. It
- * separates a cost that scales with the draw count from one the pass pays once whenever any draw lands in the map (or that the GPU timer pays once because work arrived early): next
- * to shadows.near.off (no draw at all) and shadows.off (no pass), per-draw cost predicts keepone about equal to near.off, and a fixed or timer-attribution cost predicts keepone about
- * equal to base. Read the gpu split line beside it: it says where the time sits (shadow span, or the idle gap).
- */
-const shadowKeepOne = shadowCasterRow({
-  name: 'shadows.keepone',
-  describe: `keeps only the first caster draw of each shadow cascade pass (the cascade's clears and render-target switch still run) and drops every other: tells a per-draw cost from a fixed cost of having any draw in the map, or of the GPU timer starting early; ${SHADOW_ROW_NOTE}`,
-  bodyJs: `if (nth > 0) { rec.swallowed++; return; }`,
-  quantity: 'shadow caster draws per frame that reached the GL',
-  countJs: 'n++;',
-  expect: { kind: 'dropBy', frac: 0.9 },
-});
-
-/**
- * The scenery split by cascade and the state-class split, to find out which draws carry the cost (the live run found it neither in fill nor in colour writes, and not in the
- * objects). `scenery.near.off` / `scenery.far.off` split the pooled scenery draws by cascade; `clip.off` drops every draw whose depth material is alpha-tested (foliage and
- * fences: a texture bind, a per-draw alphaTest write and a program variant each) and `opaque.off` every other draw, whatever its class. If the clip draws carry the cost
- * with fewer draws than the opaque ones, per-draw alpha-test state is the lever, not the instance count.
- */
-const shadowSceneryCascadeRow = (cascade: 'near' | 'far'): Ablation => shadowCasterRow({
-  name: `shadows.casters.scenery.${cascade}.off`,
-  describe: `drops the pooled scenery (sceneryinst_*) draws of the ${cascade} cascade only; ${SHADOW_ROW_NOTE}${cascade === 'far' ? '; the far cascade draws on 1 frame in 4, so the control observes 3x CONTROL_FRAMES frames and GPU time per frame is best read as the mean' : ''}`,
-  bodyJs: `if (cascade === '${cascade}' && classify(obj) === 'scenery') { rec.swallowed++; return; }`,
-  quantity: `${cascade}-cascade scenery shadow caster draws per frame that reached the GL`,
-  countJs: `if (cascade === '${cascade}' && classify(obj) === 'scenery') n++;`,
-  frameMul: cascade === 'far' ? 3 : undefined,
-});
-const shadowClipRow = (clip: boolean): Ablation => shadowCasterRow({
-  name: clip ? 'shadows.casters.clip.off' : 'shadows.casters.opaque.off',
-  describe: `drops the shadow-pass draws whose depth material ${clip ? 'IS' : 'is NOT'} alpha-tested (alphaTest above 0 on the material three draws with: the clip-map casters, foliage and fences${clip ? '' : '; every other caster, characters and solid objects included'}), in both cascades, whatever the class; ${SHADOW_ROW_NOTE}`,
-  bodyJs: `if (${clip ? '' : '!'}(mat && mat.alphaTest > 0)) { rec.swallowed++; return; }`,
-  quantity: `${clip ? 'alpha-tested' : 'opaque'} shadow caster draws per frame that reached the GL`,
-  countJs: `if (${clip ? '' : '!'}(mat && mat.alphaTest > 0)) n++;`,
-});
-
-const SHADOW_ROWS: readonly Ablation[] = [
-  shadowCascadeRow('near'),
-  shadowCascadeRow('far'),
-  shadowClassRow('objects'),
-  shadowClassRow('player'),
-  shadowClassRow('scenery'),
-  shadowClassRow('statics'),
-  shadowClassRow('buildings'),
-  shadowClassRow('other'),
-  shadowFillOff,
-  shadowColorWriteOff,
-  shadowReceiveOff,
-  shadowKeepOne,
-  shadowSceneryCascadeRow('near'),
-  shadowSceneryCascadeRow('far'),
-  shadowClipRow(true),
-  shadowClipRow(false),
-];
-
-/** The rows above by name, in catalog order (the live run's `--ablate` list is `shadows.off` plus these). */
-export const SHADOW_ROW_NAMES: readonly string[] = SHADOW_ROWS.map((a) => a.name);
-
-// ---------------------------------------------------------------------------------------------------------------------
 // perf/indoor-waste: what an indoor frame spends on server objects and emitters the viewer cannot see
 //
 // The game draws a dungeon by the viewer's PVS alone (DungeonRenderer.applyPortalVisibility -> ServerObjectManager.updateInteriorVisibility): an object is
@@ -1681,8 +1297,6 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesHidden,
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) (the Veil belongs to acgl2 now and is not hidden); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
-  shadowsOff,
-  lightsTotal8,
   renderNull,
   interiorsHidden,
   interiorsFar,
@@ -1703,7 +1317,6 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesUnreachedUpdateOff,
   particlesCullOff,
   particlesFreezeOff,
-  ...SHADOW_ROWS,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -1749,7 +1362,6 @@ export function fingerprintTask(): string {
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
       'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
-      'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'serverObjectManager.remoteTransitionWorld': ac.serverObjectManager && 'remoteTransitionWorld' in ac.serverObjectManager ? (ac.serverObjectManager.remoteTransitionWorld === null ? 'null' : 'set') : 'none',
       'gameUI.appendLineToTab': own(ac.gameUI, 'appendLineToTab') ? idOf(ac.gameUI.appendLineToTab) : 'proto',
@@ -1760,10 +1372,6 @@ export function fingerprintTask(): string {
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
       // acgl2 is the only renderer: whether it is enabled (absent = a page without the acgl2 handle).
       'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
-      // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
-      'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',
-      // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).
-      'shadowReceiver.dwShOn': (() => { const u = (${SHADOW_RECEIVER_FIND_JS})(sm.scene, sm.renderer); if (!u) return 'none'; const d = Object.getOwnPropertyDescriptor(u, 'value'); return d && typeof d.get === 'function' ? 'accessor' : 'data'; })(),
     };
     return { nodes, handles };
   })()`;
