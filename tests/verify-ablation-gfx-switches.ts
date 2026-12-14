@@ -59,7 +59,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   /** Every variant the lib can build: its presets, `fx:<effect>` and every literal `fx:` name its variantSpec branches on. */
   function variantNames(): string[] {
     const src = readFileSync(new URL('../tools/lib/gfx-ab-lib.ts', import.meta.url), 'utf8');
-    const named = [...src.matchAll(/c === '((?:fx:)?[A-Za-z@-]+)'/g)].map((m) => m[1]);
+    const named = [...src.matchAll(/(?<!typeof )c === '(fx:[A-Za-z-]+)'/g)].map((m) => m[1]);
     return [...new Set(['classic', 'low', 'medium', 'high', ...named, ...Object.keys(NO_EFFECTS).map((e) => `fx:${e}`)])];
   }
 
