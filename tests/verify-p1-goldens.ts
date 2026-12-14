@@ -1,7 +1,7 @@
 /**
  * The P1 goldens (acgl2 cutover prep) parse and hold the cases the later slices expect. They are DATA frozen from the old three code at a
  * recorded sha; (a) the held-copy matrices is consumed by tests/verify-world-geom-held-item.ts now, (b) the buildMesh palette / texture
- * overrides (consumer: the rewrite of tests/verify-acgl2-appearance-of.ts in 3f-5) and (c) the nametag height (consumer: 3f-2) are consumed by
+ * overrides (consumer: the rewrite of tests/verify-acgl2-appearance-of.ts in 3f-5) and (c) the nametag height (consumer: tests/verify-nametag-drawn-height.ts, C1b-3f-2) are consumed by
  * their slices. This file only proves the files are intact: the generation sha is recorded, the case counts are the ones the generators
  * wrote, and every case carries the fields its consumer will read.
  */
