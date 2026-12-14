@@ -7,6 +7,7 @@ import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
 import { skyFog as sharedFog, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
+import { createSkyDiscRecord, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
@@ -52,8 +53,10 @@ export interface GfxWorldEnv {
   playerRoot(): THREE.Object3D | null;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;
-  /** The sky-object group (SkyboxRenderer.skyObjectsGroup) holding the retail star dome, or null before the sky exists. */
+  /** The sky-object group (SkyboxRenderer.skyObjectsGroup; not the discs, see `skyDiscs`) holding the retail star dome, or null before the sky exists. */
   skyObjects(): THREE.Object3D | null;
+  /** The sun and moon discs of the sky in force (`records/skyDisc`, SkyboxRenderer.discs): the source images skydetail bakes and the sun the High sun aim measures. Empty before the sky exists. */
+  skyDiscs(): SkyDiscRecord;
   /** The in-game time of day, 0 = midnight, 0.5 = noon (SkyboxRenderer.currentTimeOfDay). */
   timeOfDay(): number;
   /** SkyboxRenderer.alwaysDaylight: the Always Daylight option is on (the sun light is GetLighting(0.5) whatever the clock). */
@@ -120,6 +123,7 @@ export interface GfxWorldEnv {
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
+const NO_DISCS: SkyDiscRecord = Object.freeze(createSkyDiscRecord());
 
 /** The env with nothing in it: no sun, outdoors, no models, no objects. */
 export const NULL_ENV: GfxWorldEnv = Object.freeze({
@@ -131,6 +135,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   playerRoot: () => null,
   ownItemUiEffects: () => undefined,
   skyObjects: () => null,
+  skyDiscs: () => NO_DISCS,
   timeOfDay: () => 0.5,
   alwaysDaylight: () => false,
   cloudTime: () => 0,
@@ -160,7 +165,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
   skybox: { readonly lights: SkyLightsRecord | null; readonly isSealedInterior: boolean;
-    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
+    readonly skyObjectsGroup?: THREE.Object3D | null; readonly discs?: SkyDiscRecord; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
     setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
@@ -224,6 +229,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     liveProjectiles: () => src.serverObjects()?.liveProjectileObjects?.() ?? [],
     playerRoot: () => src.playerRoot() ?? null,
     skyObjects: () => src.skybox.skyObjectsGroup ?? null,
+    skyDiscs: () => src.skybox.discs ?? NO_DISCS,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
     alwaysDaylight: () => src.skybox.alwaysDaylight ?? false,
     cloudTime: () => src.skybox.cloudTime ?? 0,

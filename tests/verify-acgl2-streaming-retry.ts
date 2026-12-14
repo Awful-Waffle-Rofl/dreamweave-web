@@ -721,7 +721,7 @@ describe('acgl2 cells: the stab-miss undo (two stabs, the first miss ends the bu
     expect(r.lib.stats.meshes).toBe(before.meshes);
   });
 
-  it('every counter the attempt moved is given back with the cell (an animated stab skipped before the miss counts once, after the retry)', () => {
+  it('every counter the attempt moved is given back with the cell (an animated stab filed before the miss counts once, after the retry)', () => {
     const p = portal(S2, true);
     const r = stabCellRig(p, cellDat(), new Map([[CELL_A, twoStabs()]]));
     const zero = { ...r.cl.stats };
@@ -729,7 +729,8 @@ describe('acgl2 cells: the stab-miss undo (two stabs, the first miss ends the bu
     expect({ ...r.cl.stats }).toEqual(zero);
     p.arrive(S2);
     expect(r.cl.loadCell(CELL_A)).toBe(true);
-    expect(r.cl.stats.animatedSkipped).toBe(1);
+    expect(r.cl.stats.animatedSkipped).toBe(0);
+    expect(r.cl.stats.animatedRest).toBe(1); // no static-animation layer in this rig: the animated stab is filed at its Resting frame, once
   });
 });
 

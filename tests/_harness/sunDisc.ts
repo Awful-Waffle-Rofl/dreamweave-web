@@ -1,12 +1,15 @@
 /**
  * Fixtures for the Enhanced High sun aim (packages/renderer/src/dreamweave/gfx/shadows/sunAim.ts): directions, a
- * retail sun light, and the sky group as SkyboxRenderer builds it around a viewer with the retail sun disc in it.
+ * retail sun light, and the sky disc record as SkyboxRenderer writes it around a viewer with the retail sun disc in it.
  */
 import * as THREE from 'three';
 import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '../../packages/world-geom/src/records/skyLight.js';
+import { createSkyDiscRecord, setSkyDiscs, type SkyDisc, type SkyDiscRecord } from '../../packages/world-geom/src/records/skyDisc.js';
 import { SUN_GFX_ID } from '../../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 
 export const DEG = Math.PI / 180;
+/** A three Vector3 for tests that must not import three themselves (the three-import ratchet counts a test's own import). */
+export const vec3 = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
 
 /** Unit direction (three axes: x east, y up, z north) at elevation `el` and azimuth `az` (degrees clockwise from north). */
 export const dirAt = (el: number, az: number): THREE.Vector3 =>
@@ -32,32 +35,25 @@ export function lightDir(l: SkyLightsRecord): THREE.Vector3 {
 export interface SkyWithSunOptions { visible?: boolean; window?: [number, number] }
 
 /**
- * The sky group as SkyboxRenderer builds it around a viewer: the group on the camera, the sun's pivot (tagged
- * skyGfxId and its arc window) at the ground-level origin (0, -viewerHeight, 0) * 1/4 and turned `angle` degrees
- * about three's z, holding the retail sun quad (0x01001348: x 1050, y and z +-300 in AC axes, textured) at 1/4 scale.
- * Returns the group and the disc's expected direction from the viewer, worked out by hand.
+ * The sky disc record (records/skyDisc.ts) as SkyboxRenderer writes it around a viewer with the retail sun in it: the sun's sky object at the ground-level origin (0, -viewerHeight, 0) * 1/4
+ * relative to the viewer, turned `angle` degrees about z, its disc the retail sun quad (0x01001348: x 1050, y and z +-300 in AC axes, so its centre is (1050, 0, 0)) at 1/4 scale, with the
+ * arc window and shown flag asked for. A moon comes first in the record, so the finder must pick by kind, not by position. Returns the record, the sun and the disc's expected direction
+ * from the viewer, worked out by hand: the scaled, turned centre plus the viewer-relative position plus the sky group's offset off the eye plane (1.13, 0, 0.61).
  */
-export function skyWithSun(viewer: THREE.Vector3, angle: number, viewerHeight: number, o: SkyWithSunOptions = {}): { group: THREE.Group; pivot: THREE.Group; expected: THREE.Vector3 } {
+export function skyWithSun(_viewer: THREE.Vector3, angle: number, viewerHeight: number, o: SkyWithSunOptions = {}): { rec: SkyDiscRecord; sun: SkyDisc; expected: THREE.Vector3 } {
   const k = 0.25;
-  const group = new THREE.Group();
-  group.position.copy(viewer);
-  const pivot = new THREE.Group();
-  pivot.userData.skyGfxId = SUN_GFX_ID;
-  pivot.userData.skyArcWindow = o.window ?? [0.16, 0.94];
-  pivot.position.set(0, -viewerHeight * k, 0);
-  pivot.rotation.set(0, 0, angle * DEG);
-  pivot.visible = o.visible ?? true;
-  const quad = new THREE.PlaneGeometry(600, 600).rotateY(Math.PI / 2).translate(1050, 0, 0);
-  const mesh = new THREE.Mesh(quad, new THREE.MeshBasicMaterial({ map: new THREE.Texture() }));
-  mesh.scale.setScalar(k);
-  pivot.add(mesh);
-  // A moon pivot first, so the finder must pick by tag, not by position.
-  const moon = new THREE.Group(); moon.userData.skyGfxId = 0x01001f67; moon.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1)));
-  group.add(moon, pivot);
-  group.updateMatrixWorld(true);
   const a = angle * DEG;
-  const expected = new THREE.Vector3(1050 * Math.cos(a), 1050 * Math.sin(a) - viewerHeight, 0).normalize();
-  return { group, pivot, expected };
+  const moon: SkyDisc = {
+    gfxId: 0x01001f67, kind: 'moon', index: 0, begin: 0.55, end: 1, cx: 5, cy: 6, cz: 7, image: null, shown: true, rotY: 0, rotZ: 0.3, posX: 1, posY: 2, posZ: 3,
+  };
+  const sun: SkyDisc = {
+    gfxId: SUN_GFX_ID, kind: 'sun', index: 1, begin: (o.window ?? [0.16, 0.94])[0], end: (o.window ?? [0.16, 0.94])[1], cx: 1050, cy: 0, cz: 0, image: null,
+    shown: o.visible ?? true, rotY: 0, rotZ: a, posX: 0, posY: -viewerHeight * k, posZ: 0,
+  };
+  const rec = createSkyDiscRecord();
+  setSkyDiscs(rec, [moon, sun]);
+  const expected = new THREE.Vector3(1050 * Math.cos(a) * k + 1.13, 1050 * Math.sin(a) * k - viewerHeight * k, 0.61).normalize();
+  return { rec, sun, expected };
 }
 
 /** A camera at `p` looking north. */

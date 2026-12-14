@@ -7,8 +7,8 @@
  * Holtburg), and between t=0.55 and 0.61 the disc is already west of the zenith while the light is still east.
  * With the shadows effect on, the world sun light (shading and shadows together) points at the disc instead.
  *
- * - The direction is the disc's own: the centre of its mesh as drawn this frame, seen from the camera. That includes
- *   the viewer-height effect (the sky object's origin sits at ground level, so a raised viewer sees it lower).
+ * - The direction is the disc's own: the centre of the disc as the sky draws it this frame, seen from the viewer (the sky disc record, `records/skyDisc.ts`, which SkyboxRenderer writes from
+ *   the same evaluator acgl2's sky pass runs; no three mesh). That includes the viewer-height effect (the sky object's origin sits at ground level, so a raised viewer sees it lower).
  * - Only while the disc is shown. A hidden disc (outside its arc window) or the Always Daylight option (retail's light
  *   is then GetLighting(0.5) whatever the clock, the disc is not) leaves the retail light alone.
  * - Floor: while the disc is shown below the horizon the light never goes lower than min(retail, SUN_AIM_FLOOR_DEG),
@@ -24,8 +24,8 @@
 import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxRuntime } from '../runtime.js';
-import { skyDetailTargets } from '../skydetail/targets.js';
 import { setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
+import { findSkyDisc, skyDiscDirection } from '@ac/world-geom/records/skyDisc.js';
 
 /** The lowest elevation (degrees) the aimed light takes while retail's own light is at least this high. */
 export const SUN_AIM_FLOOR_DEG = 2;
@@ -34,43 +34,17 @@ export const SUN_AIM_END_RAMP = 0.02;
 
 const D2R = Math.PI / 180;
 
-/** The sun disc's textured mesh (skydetail's scan, cached per sky build), or null when the day group has none. */
-export function findSunDisc(skyObjects: THREE.Object3D | null): THREE.Mesh | null {
-  return skyDetailTargets(skyObjects).suns[0]?.mesh ?? null;
-}
-
-/** The mesh and every ancestor up to and including `root` are visible (SkyboxRenderer hides the pivot out of its window). */
-export function shownUnder(mesh: THREE.Object3D, root: THREE.Object3D): boolean {
-  for (let o: THREE.Object3D | null = mesh; o; o = o.parent) {
-    if (!o.visible) return false;
-    if (o === root) return true;
-  }
-  return false;
-}
-
-const _c = new THREE.Vector3();
-
-/**
- * The unit direction from `viewer` to the centre of the disc mesh as drawn (its world matrix brought up to date
- * first). Written to `out`. False when the disc sits on the viewer.
- */
-export function discDirection(mesh: THREE.Mesh, viewer: THREE.Vector3, out: THREE.Vector3): boolean {
-  mesh.updateWorldMatrix(true, false);
-  if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-  _c.copy(mesh.geometry.boundingSphere!.center).applyMatrix4(mesh.matrixWorld).sub(viewer);
-  if (!(_c.lengthSq() > 0)) return false;
-  out.copy(_c).normalize();
-  return true;
-}
-
 /**
  * How much of the aim applies at `timeOfDay` for a disc whose arc window is `[begin, end]`: 1 inside it, easing to 0
  * over its last SUN_AIM_END_RAMP. A window of [0, 0] (always shown) is 1. Pure.
  */
 export function sunAimWeight(timeOfDay: number, window: readonly [number, number] | undefined): number {
-  if (!window) return 1;
-  const end = window[1];
-  if (!(end > window[0])) return 1;
+  return window ? sunAimWeightOf(timeOfDay, window[0], window[1]) : 1;
+}
+
+/** `sunAimWeight` for a window given as its two ends (no array, for the per-frame path). */
+export function sunAimWeightOf(timeOfDay: number, begin: number, end: number): number {
+  if (!(end > begin)) return 1;
   const x = Math.max(0, Math.min(1, (end - timeOfDay) / SUN_AIM_END_RAMP));
   return x * x * (3 - 2 * x);
 }
@@ -96,27 +70,23 @@ export function blendAim(retail: THREE.Vector3, aimed: THREE.Vector3, w: number,
   return out.lerpVectors(retail, aimed, w).normalize();
 }
 
-const _viewer = new THREE.Vector3();
 const _disc = new THREE.Vector3();
+const _dir = new Float64Array(3);
 
 /**
  * This frame's aim for a retail (unit) sun direction: the fully aimed direction written to `aimed`, and the weight
  * it applies with (sunAimWeight; 0 = retail, `aimed` untouched). 0 in a sealed interior, under Always Daylight, with
  * no sun disc (no day group yet, the no-DAT fallback) or with the disc hidden.
  */
-export function sunAimFor(ctx: Pick<GfxFrameContext, 'env' | 'camera'>, retail: THREE.Vector3, aimed: THREE.Vector3): number {
+export function sunAimFor(ctx: Pick<GfxFrameContext, 'env'>, retail: THREE.Vector3, aimed: THREE.Vector3): number {
   const env = ctx.env;
   if (env.sealedInterior() || env.alwaysDaylight()) return 0;
-  const root = env.skyObjects();
-  const disc = findSunDisc(root);
-  if (!disc || !root || !shownUnder(disc, root)) return 0;
-  let pivot: THREE.Object3D = disc;
-  while (pivot.parent && pivot.parent !== root) pivot = pivot.parent;
-  const w = sunAimWeight(env.timeOfDay(), pivot.userData.skyArcWindow as readonly [number, number] | undefined);
+  const disc = findSkyDisc(env.skyDiscs(), 'sun');
+  if (!disc || !disc.shown) return 0;
+  const w = sunAimWeightOf(env.timeOfDay(), disc.begin, disc.end);
   if (!(w > 0)) return 0;
-  ctx.camera.updateMatrixWorld();
-  _viewer.setFromMatrixPosition(ctx.camera.matrixWorld);
-  if (!discDirection(disc, _viewer, _disc)) return 0;
+  if (!skyDiscDirection(disc, _dir)) return 0;
+  _disc.set(_dir[0], _dir[1], _dir[2]);
   aimSunDirection(retail, _disc, aimed);
   return w;
 }

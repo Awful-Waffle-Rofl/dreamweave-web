@@ -24,7 +24,7 @@ import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { LocalPlayerDefaults, initSetupDefaults, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
+import { LocalPlayerDefaults, initLocalPlayerObject, initSetupDefaults, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
 import { SOUND_TABLE_KEY } from '../packages/renderer/src/audio/RetailSound.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
@@ -238,5 +238,23 @@ describe.skipIf(!existsSync(DM_PORTAL) || !existsSync(AC1999_PORTAL))('BUG.self-
     for (const id of chargenSetups(dm).keys()) {
       expect(r.emittersOf(() => r.buildSelf(id))).toBe(r.emittersOf(() => r.buildOther(id)));
     }
+  });
+});
+
+describe('C1b-3e-2 - the self record holds the model\'s parts exactly while a model is built (what the feed, the own-body find and the viewer light read as "the player exists")', () => {
+  const model = (n: number): THREE.Group => {
+    const g = new THREE.Group();
+    for (let i = 0; i < n; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
+    return g;
+  };
+  it('initLocalPlayerObject files every part on the self record (partCount > 0, the slots live) and clearParts (session end) takes them off', () => {
+    const rec = new ObjectRecord();
+    expect(rec.partCount).toBe(0); // before the build: no player
+    initLocalPlayerObject(model(5), { name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
+    expect(rec.partCount).toBe(5);
+    for (let i = 0; i < 5; i++) expect(rec.partLive[i]).toBe(1);
+    expect(rec.objScale).toBe(1.25); // the ObjScale readers (step-down height, step sequence) now take from the record
+    rec.clearParts();
+    expect(rec.partCount).toBe(0);
   });
 });

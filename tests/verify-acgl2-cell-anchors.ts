@@ -7,8 +7,8 @@
  *  - On the real dats (needs DAT files): the anchors of every cell of Holtburg's interiors (0xA9B4), the dungeon 0x5950 and 0x01F6 equal the world frames the OLD
  *    three build gave the same cells (tests/_harness/cellAnchorsGolden.json, captured from origin/acgl2 + #637 + #640 + #638 before this change: each tagged node's
  *    matrixWorld through the cell group), and every cell's group is the old group's anchor set, no more and no fewer. The golden cells hold NO animated stab (the golden records
- *    animatedSetups 0), so animated cell stabs are not covered here: a dat scan in the #647 review found 3689 of them (59 Setups, 147 landblocks, including 0x0007). Neither renderer
- *    draws them now (acgl2's CellLoader policy fileAnimated is false and three builds no cell stab): tracked unit C3-an.
+ *    animatedSetups 0), so animated cell stabs are not covered here: a dat scan in the #647 review found 3689 of them (59 Setups, 147 landblocks, including 0x0007). acgl2 draws and loops them
+ *    since C3-an (tests/verify-acgl2-cell-stab-anim.ts); a stab with both a script and an animation keeps its script anchor here.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -20,7 +20,7 @@ import { DAT_PATHS, openDat } from './_harness/dat.js';
 type Quat = { w: number; x: number; y: number; z: number };
 const ID_Q: Quat = { w: 1, x: 0, y: 0, z: 0 };
 
-function rendererWith(opts: { cell: unknown | null; struct?: unknown | null; setups: Record<number, { defaultScript: number; parts?: number[] } | null> }): EnvCellRenderer {
+function rendererWith(opts: { cell: unknown | null; struct?: unknown | null; setups: Record<number, { defaultScript: number; defaultAnimation?: number; parts?: number[] } | null> }): EnvCellRenderer {
   const setupModelRenderer = {
     loadSetupModel: (id: number) => {
       const s = opts.setups[id];
@@ -63,6 +63,15 @@ describe('EnvCellRenderer.createCellAnchors (stubbed cell)', () => {
     expect(b.position.toArray()).toEqual([0x20 * 192 - 7.5, 12, 0x30 * 192 + 0.25]);
     close(b.quaternion.toArray(), [0, 0, 0, 1]);
     expect(b.userData[STATIC_SCRIPT_KEY]).toBe(0x33000010);
+  });
+
+  it('a stab whose Setup has BOTH a DefaultScript and a DefaultAnimation keeps its script anchor (C3-an: acgl2 draws the animated pose; the anchor is the emitters\' frame)', () => {
+    const cell = { position: { origin: { x: 0, y: 0, z: 0 }, orientation: ID_Q }, staticObjects: [stab(0x020001eb, 3, 4, 5), stab(0x020001ec, 1, 1, 1)] };
+    const r = rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b, defaultAnimation: 0x03000123 }, 0x020001ec: { defaultScript: 0, defaultAnimation: 0x03000124 } } });
+    const g = r.createCellAnchors(CELL)!;
+    expect(g.children).toHaveLength(1); // the scripted + animated stab; the animated-only one needs no anchor
+    expect(g.children[0].userData.setupId).toBe(0x020001eb);
+    expect(g.children[0].userData[STATIC_SCRIPT_KEY]).toBe(0x3300000b);
   });
 
   it('a cell with no scripted stab gives an empty group (the cell still counts as built)', () => {

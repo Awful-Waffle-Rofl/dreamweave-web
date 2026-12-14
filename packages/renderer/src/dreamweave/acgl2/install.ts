@@ -54,6 +54,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
   readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
   readonly textures?: { summary(): Acgl2TextureSummary } | null;
+  /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken; read from `statics.stats`). */
+  readonly cellStats?: Readonly<Acgl2CellStats>;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
@@ -86,6 +88,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
    * before `beginFrame`) and `statics` answers which one is held (drawn by acgl2).
    */
   updateStatics?(nowSec: number): void;
+  /** `updateStatics` with the clock in a typed-array slot (no boxed double per frame); preferred when the core has it. */
+  updateStaticsFrom?(buf: Float64Array, i: number): void;
   readonly statics?: Acgl2HeldStatics | null;
   /** The world particle manager (A4.4c; optional: an older core lacks `adopt`: no world emitter is drawn): see worldParticles.ts. */
   readonly particles?: WorldParticleManager | null;
@@ -109,6 +113,8 @@ export interface Acgl2HeldStatics {
   readonly version: number;
   /** Whether the static of Setup `setupId` at scene position (x, y, z) is drawn by acgl2. */
   holds(setupId: number, x: number, y: number, z: number): boolean;
+  /** The layer's counters (debug report only; optional: a fake has none): `held` counts landscape and cell statics looping (C3-an). */
+  readonly stats?: Readonly<Acgl2StaticStats>;
 }
 
 export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
@@ -217,9 +223,7 @@ export interface Acgl2Installation {
   readonly sceneViews: Acgl2SceneViews;
   /** The portal tunnel, drawn on acgl2's canvas (C9): GameUI opens it and feeds its view, main.ts draws it once per frame. */
   readonly portalTunnel: Acgl2PortalTunnel;
-  /** three draws nothing in the world frame (acgl2's hook is the scene host's world draw). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off. */
-  threeDrawsNothing(): boolean;
-  /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a clear frame, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
+  /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a clear frame, a failure and the switch). The find answers from acgl2's data only while it is true. */
   drewFrame(): boolean;
   /** C0w: the portal tunnel's world-ready source (worldReady.ts): readiness is null whenever acgl2 is not drawing. */
   readonly worldReady: WorldReadySource;
@@ -258,7 +262,15 @@ export interface Acgl2Info {
   sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
   /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
   markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
+  /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
+  cells?: Acgl2CellStats | null;
+  statics?: Acgl2StaticStats | null;
 }
+
+/** The slice of `CellLoaderStats` the census reads. */
+export interface Acgl2CellStats { cells: number; stabs: number; animatedHeld: number; animatedRest: number; animatedSeen: number; animatedSkipped: number; scriptedSkipped: number; refused: number; noData: number }
+/** The slice of `StaticAnimationStats` the census reads. */
+export interface Acgl2StaticStats { held: number; heldCells: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
 export interface Acgl2TextureSummary { budgetBytes: number; heldBytes: number; buckets: ReadonlyArray<{ w: number; h: number; wrap: string; live: number; capacity: number; maxLayers: number }> }
@@ -316,6 +328,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let cellState: Acgl2Info['cellFeed'] = 'none';
   let objectState: Acgl2Info['objectFeed'] = 'none';
   let objectFrameNo = 0;
+  const staticsClock = new Float64Array(1);
   let cellFrameNo = 0;
   const viewerOut = new Float64Array(8);
   let disposed = false;
@@ -510,9 +523,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   });
 
-  /** This page's frames are drawn by acgl2 alone (the hook is the one in the scene host); `Acgl2Installation.threeDrawsNothing`. */
-  const threeOffActive = (): boolean => host.worldDrawHook === hook;
-
   /**
    * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
    * is not an `Acgl2FrameError` (a throw from a cell hub update, the viewer light, a root list, `invalidateGlState`, a clear) fails the install like one, once: blank world and the notice.
@@ -575,9 +585,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
-    if (held && a.updateStatics) {
+    if (held && (a.updateStaticsFrom || a.updateStatics)) {
       // A throw leaves the band at its last pose, and acgl2 still draws every held object from it.
-      try { a.updateStatics(now() * 0.001); } catch (err) { log('[acgl2] updateStatics threw', err); }
+      try {
+        staticsClock[0] = now() * 0.001; // a typed-array slot, not an argument: a double passed to a call V8 did not inline is boxed (16 B a frame)
+        if (a.updateStaticsFrom) a.updateStaticsFrom(staticsClock, 0); else a.updateStatics!(staticsClock[0]);
+      } catch (err) { log('[acgl2] updateStatics threw', err); }
     }
     // The world emitters: three stepped its systems already (the frame loop); acgl2 draws them from here on.
     if (deps.worldParticles) {
@@ -727,7 +740,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     creatureViews: views,
     sceneViews,
     portalTunnel: tunnel,
-    threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
     worldReady: {
       readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
@@ -746,6 +758,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       textureArrays: instance?.textures ? instance.textures.summary() : null,
       sceneViews: sceneViews.report(),
       markers: markerReading(),
+      cells: instance?.cellStats ? { ...instance.cellStats } : null,
+      statics: instance?.statics?.stats ? { ...instance.statics.stats } : null,
     }),
     dispose() {
       setEnabled(false);

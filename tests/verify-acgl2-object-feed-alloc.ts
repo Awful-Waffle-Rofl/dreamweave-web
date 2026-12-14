@@ -158,7 +158,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     const record = recordFromRoot(model);
     record.noDegrade = true;
     const src = new SelfFeedSource(record, {
-      guid: () => 0x50000001, model: () => model, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
+      guid: () => 0x50000001, built: () => true, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
       frames: () => arrays[n & 1], cell: () => (indoor ? 0xa9b40155 | 0 : 0), heldVisual: () => visual,
     });
     src.setLevels(LIGHT_HIGH); src.setHeldLevels(0x80000011, LIGHT_HIGH);
@@ -207,11 +207,10 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     for (let i = 0; i < n; i++) { const a = r.feed.pick({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity }); expect(a).not.toBeNull(); seen.add(a!.guid); }
     expect(seen.size).toBe(n);
     for (let i = 0; i < N; i += 10) expect(seen.has(0x90000000 + i)).toBe(true);
-    // three's half answers nothing here (its own raycast allocates as it always has; not this path's cost).
-    const objects: Acgl2PickObjects = { pickNearest: () => null, getAllObjects: () => r.world as unknown as ReadonlyMap<number, ServerObject> };
+    const objects: Acgl2PickObjects = { getAllObjects: () => r.world as unknown as ReadonlyMap<number, ServerObject> };
     const rc = new THREE.Raycaster(new THREE.Vector3(0, 1, -5), new THREE.Vector3(0, 0, 1));
     let found = 0;
-    const pickOnce = (): void => { if (acgl2FindUnderRay(r.feed, objects, rc) !== null) found++; };
+    const pickOnce = (): void => { if (acgl2FindUnderRay(r.feed, objects, rc, true) !== null) found++; };
     const PICKS = 20_000;
     for (let i = 0; i < 2000; i++) pickOnce();
     // The whole find with the real feed, through allocPerFrame (it discards windows that scavenged; youngGrowth read about 2x higher on this loop: 36.7 vs 16.0).
@@ -225,9 +224,9 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     const feedOnly = Math.max(...[0, 1].map(() => youngGrowth(() => { r.feed.pick(ray0); }, PICKS)));
     const lowT = new PickTarget();
     const lo = build('held', true, lowT);
-    const loObjects: Acgl2PickObjects = { pickNearest: () => null, getAllObjects: () => lo.world as unknown as ReadonlyMap<number, ServerObject> };
-    for (let i = 0; i < 2000; i++) acgl2FindUnderRay(lo.feed, loObjects, rc);
-    const lowFind = Math.max(...[0, 1].map(() => youngGrowth(() => { acgl2FindUnderRay(lo.feed, loObjects, rc); }, PICKS)));
+    const loObjects: Acgl2PickObjects = { getAllObjects: () => lo.world as unknown as ReadonlyMap<number, ServerObject> };
+    for (let i = 0; i < 2000; i++) acgl2FindUnderRay(lo.feed, loObjects, rc, true);
+    const lowFind = Math.max(...[0, 1].map(() => youngGrowth(() => { acgl2FindUnderRay(lo.feed, loObjects, rc, true); }, PICKS)));
     const lowFeed = Math.max(...[0, 1].map(() => youngGrowth(() => { lo.feed.pick(ray0); }, PICKS)));
     const rec = { guid: 0x80000105 };
     let sink2 = 0;
@@ -238,7 +237,7 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     expect(control).toBeGreaterThan(PICKS * 64);
     // The feed's half (the handle -> guid lookup that replaced a closure walk of every record) is the pinned zero: under 8 B (measured 3.2 B).
     expect(feedOnly / PICKS).toBeLessThan(8);
-    // The per-pick filter closure's context (~40 B) is fixed (pick.ts makeDrawnFilter; the stubbed find reads 0 B in verify-acgl2-pick-host-alloc.ts). About 16 B per pick
+    // The stubbed find reads 0 B in verify-acgl2-pick-host-alloc.ts. About 16 B per pick
     // REMAINS with the real feed and is production-side, not the fixture's: the stubbed find reads 0, and a bare Map.get with a guid above 2^30 reads 19 B in this loop.
     // Likely cause (hypothesis, not proven): the feed's reused pick-record guid field is reassigned, so passing it to Map.get boxes a heap number, where the stub's constant
     // field does not. OPEN item, no fix here (one find per mouse move). The ceiling is a tripwire for a NEW per-pick allocation, not the target.

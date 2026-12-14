@@ -729,13 +729,13 @@ describe('acgl2 cell frame: lighting', () => {
     expect(sh[last * 16 + 13]).toBeGreaterThanOrEqual(0);
   });
 
-  it('the lights of an animated stab join the cell\'s pool although acgl2 does not file the stab (three keeps drawing it)', () => {
+  it('the lights of an animated stab join the cell\'s pool (the stab itself is filed at its Resting frame in this rig: no static-animation layer)', () => {
     const cells = new Map<number, CellData>([[CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: ANIM_LAMP_ID, frame: frameAt(12, 12, 1) }])]]);
     const r = rig(cells);
     r.cl.loadCell(CELL_A);
     const stabs = r.cl.stabsOf(CELL_A)!;
-    expect(stabs.filed).toEqual([]);
-    expect(stabs.unfiled.map((u) => u.reason)).toEqual(['animated']);
+    expect(stabs.filed).toEqual([0]);
+    expect(stabs.unfiled).toEqual([]);
     r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
     r.a.beginFrame(frameInput(CAM));
     expect(r.a.staticLights.count).toBe(1);

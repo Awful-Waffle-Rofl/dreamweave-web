@@ -11,11 +11,8 @@
  * wins. For every ray acgl2's answer equals it (same object, distance within 1e-5 m), or the ray passes within 0.1 mm of a polygon edge (acgl2 tests the fan
  * triangles, retail the polygon) and widening or narrowing the polygons by that much gives acgl2's answer; such edge rays are counted and must stay under 1%.
  *
- * three.js is going away (owner ruling 2026-12-13), so it is no longer the oracle. Its answer is still compared and counted: where acgl2 and three differ,
- * three's own rules (nearest triangle, a SidesType 2 polygon front-only) run over the same dat polygons must reproduce three's answer, so every difference
- * is one of the two retail rules, on purpose (README "Picking"). Near: three's pick over what three DRAWS (hidden DegradeLod base meshes off the ray's
- * layer); on the rays where acgl2 and three agree, the END-TO-END find the host runs (`acgl2FindUnderRay`) equals three's `pickAtScreenPos`. Far: three's
- * build of each drawn row's level GfxObj, posed at the row's matrix.
+ * three.js is going away (owner ruling 2026-12-13) and its pick is deleted (P5): the oracle is retail's selection test alone. The END-TO-END find the host runs
+ * (`acgl2FindUnderRay`) is checked against acgl2's own answer on the same rays.
  * Non-vacuous: rays hit objects, acgl2 answers a large share of them, degraded parts answer from 60 m, and the end-to-end check runs on most rays.
  * Skips without the dats.
  */
@@ -56,12 +53,11 @@ const KNOBS = { off: false, skipPlayer: false, skipCreature: false, skipItem: fa
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const EPS = 1e-6;
 
-describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObjects (real dats)', () => {
+describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded CreateObjects (real dats)', () => {
   let a: Acgl2;
   let som: ServerObjectManager;
   let feed: Acgl2ObjectFeed;
   let objects: Array<{ guid: number; x: number; y: number; z: number }> = [];
-  let modelRenderer: { createMesh(gfxObjId: number): THREE.Group | null };
 
   beforeAll(async () => {
     const { assembleCensusWorld } = await import('../tools/lib/draw-census/world.js');
@@ -77,7 +73,6 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell: cellDb, portal: portalDb as never, region });
-    modelRenderer = world.modelRenderer as unknown as typeof modelRenderer;
     som = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
     som.setPortalDb(portalDb);
     const blocks = new Set<number>();
@@ -88,19 +83,6 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       if (o?.record) o.record.cellId = 0;
     }
     for (const b of blocks) a.world!.addBlock(b);
-    // Pose three's part nodes from the animation player's own frames, as `ServerObjectManager.update` does every frame (the nodes are at the rest placement until it runs, and the
-    // feed hands acgl2 the player's frames): both sides then stand in one pose. The node keeps its Setup scale; only position and rotation come from the frame.
-    for (const o of som.getAllObjects().values()) {
-      const frames = o.mesh ? som.partFramesOf(o.guid) : null;
-      if (!o.mesh || !frames) continue;
-      for (const n of o.mesh.children) {
-        if (!n.name.startsWith('part_')) continue;
-        const f = frames[Number(n.name.slice(5))];
-        if (!f) continue;
-        n.position.set(f.origin.x, f.origin.z, f.origin.y);
-        n.quaternion.set(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w);
-      }
-    }
     world.sceneManager.scene.updateMatrixWorld(true);
     feed = new Acgl2ObjectFeed({
       objects: () => som.getAllObjects(),
@@ -122,8 +104,6 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   interface Row { h: number; part: number; level: number; polys: RetailPoly[]; inv: ArrayLike<number>; scaleNorm: number }
   interface Rules { firstInList: boolean; st2BothSides: boolean; grazing: boolean; tol: number }
   const RETAIL: Rules = { firstInList: true, st2BothSides: true, grazing: true, tol: 0 };
-  /** three's rules (nearest triangle, a SidesType 2 polygon front-only, a ray in the polygon's plane still hits), for classifying where acgl2 differs from three on purpose. */
-  const THREE_LIKE: Rules = { firstInList: false, st2BothSides: false, grazing: false, tol: 0 };
   const polyCache = new Map<number, RetailPoly[]>();
   const retailPolys = (gfxId: number): RetailPoly[] => {
     const have = polyCache.get(gfxId);
@@ -264,13 +244,10 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   const fmt = (g: number, d: number): string => (g ? `${g.toString(16)}@${d.toFixed(6)}` : 'none');
   /** Edge rays: acgl2 tests world-geom's fan TRIANGLES, retail the polygon, so a ray within EDGE m of a polygon edge may legitimately go either way. */
   const EDGE = 1e-4;
-  const tally = () => ({ rays: 0, answers: 0, agree: 0, nonPlanar: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, grazingRays: 0, threeAgree: 0, threeOnPurpose: 0, threeEdge: 0 });
+  const tally = () => ({ rays: 0, answers: 0, agree: 0, nonPlanar: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, grazingRays: 0 });
   type Tally = ReturnType<typeof tally>;
-  /**
-   * One ray: acgl2's own answer against the retail oracle (must agree, or be an edge ray), and against three's answer `three` (guid, distance): where they
-   * differ, three's rules run over the same polygons must reproduce three, so the difference is one of the two retail rules, on purpose.
-   */
-  const judge = (n: Tally, diffs: string[], threeDiffs: string[], rows: Row[], o: THREE.Vector3, d: THREE.Vector3, mine: { guid: number; distance: number } | null, minePart: number, three: { guid: number; distance: number }, label: string): ReturnType<typeof oracle> => {
+  /** One ray: acgl2's own answer against the retail oracle (must agree, or be an edge ray). */
+  const judge = (n: Tally, diffs: string[], rows: Row[], o: THREE.Vector3, d: THREE.Vector3, mine: { guid: number; distance: number } | null, minePart: number, label: string): ReturnType<typeof oracle> => {
     const g = (h: number): number => (h >= 0 ? feed.handleToGuid(h) : 0);
     const r = oracle(rows, o, d, RETAIL);
     const mg = mine?.guid ?? 0, md = mine?.distance ?? 0;
@@ -292,47 +269,20 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     if (!same(g(st2Front.h), st2Front.t, g(r.h), r.t)) n.st2BackRays++;
     const graze = oracle(rows, o, d, { ...RETAIL, grazing: false });
     if (!same(g(graze.h), graze.t, g(r.h), r.t)) n.grazingRays++;
-    if (same(mg, md, three.guid, three.distance)) n.threeAgree++;
-    else {
-      const tl = oracle(rows, o, d, THREE_LIKE);
-      if (same(three.guid, three.distance, g(tl.h), tl.t)) n.threeOnPurpose++;
-      else {
-        const wide = oracle(rows, o, d, { ...THREE_LIKE, tol: EDGE }), narrow = oracle(rows, o, d, { ...THREE_LIKE, tol: -EDGE });
-        if (same(three.guid, three.distance, g(wide.h), wide.t) || same(three.guid, three.distance, g(narrow.h), narrow.t)) n.threeEdge++;
-        else {
-          threeDiffs.push(`${label}: three ${fmt(three.guid, three.distance)} vs three's rules over the dat ${fmt(g(tl.h), tl.t)} (acgl2 ${fmt(mg, md)})`);
-          if (three.guid && whyCount < 8) { whyCount++; whyMiss(rows, o, d, feed.handleOf(three.guid), label + ' (three)'); }
-        }
-      }
-    }
     return r;
   };
-  const report = (tag: string, n: Tally, diffs: string[], threeDiffs: string[]): void => {
-    console.log(`[a53b] ${tag}: ${JSON.stringify(n)}, differences ${diffs.length}, unexplained three differences ${threeDiffs.length}`); // eslint-disable-line no-console
+  const report = (tag: string, n: Tally, diffs: string[]): void => {
+    console.log(`[a53b] ${tag}: ${JSON.stringify(n)}, differences ${diffs.length}`); // eslint-disable-line no-console
     for (const x of diffs.slice(0, 25)) console.log(`[a53b] ${tag} diff ${x}`); // eslint-disable-line no-console
-    for (const x of threeDiffs.slice(0, 25)) console.log(`[a53b] ${tag} three ${x}`); // eslint-disable-line no-console
   };
 
-  it('every ray of a grid through and around each recorded object: acgl2 equals the RETAIL selection test over the dat polygons, and the end-to-end find equals three\'s wherever acgl2 and three agree', () => {
+  it('every ray of a grid through and around each recorded object: acgl2 equals the RETAIL selection test over the dat polygons, and the host find (acgl2FindUnderRay) is its answer as a ServerObject', () => {
     expect(objects.length).toBeGreaterThanOrEqual(50);
     const n = tally();
-    let threeHits = 0, drawnFrames = 0, endToEnd = 0;
-    const diffs: string[] = [], threeDiffs: string[] = [];
-    const rc = new THREE.Raycaster();
+    let found = 0, drawnFrames = 0, endToEnd = 0;
+    const diffs: string[] = [];
     const dir = new THREE.Vector3();
     let frameNo = 0;
-    // three's Raycaster never reads `visible`: it tests every mesh under a root whose layers match. Under an object's part node DegradeLod keeps the part's
-    // BASE GfxObj meshes hidden beside the `lod_<n>` holder it draws (DegradeLod.attachPart), so three's raycast also hits geometry it does not draw. The three
-    // comparison uses three's own pick with every node that has a hidden ancestor-or-self taken off the ray's layer (what three DRAWS).
-    const hidden: Array<{ node: THREE.Object3D; mask: number }> = [];
-    for (const ob of som.getAllObjects().values()) {
-      ob.mesh?.traverse((nd) => {
-        let hid = false;
-        for (let q: THREE.Object3D | null = nd; q !== null && !hid; q = q === ob.mesh ? null : q.parent) if (!q.visible) hid = true;
-        if (hid && nd !== ob.mesh) hidden.push({ node: nd, mask: nd.layers.mask });
-      });
-    }
-    const drawnOnlyRays = (on: boolean): void => { for (const h of hidden) h.node.layers.mask = on ? 0 : h.mask; };
     for (const o of objects) {
       const cam: [number, number, number] = [o.x, o.y + 1.2, o.z - 8];
       feed.update(++frameNo, KNOBS);
@@ -343,35 +293,27 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       const origin = new THREE.Vector3(cam[0], cam[1], cam[2]);
       for (let ix = -3; ix <= 3; ix++) for (let iy = 0; iy < 4; iy++) {
         dir.set(o.x + ix * 0.4 - cam[0], o.y + 0.2 + iy * 0.5 - cam[1], o.z - cam[2]).normalize();
-        rc.set(origin, dir);
-        drawnOnlyRays(true);
-        let ref: ReturnType<ServerObjectManager['pickAtScreenPos']>, merged: ReturnType<typeof acgl2FindUnderRay>, drawnOnly: ReturnType<ServerObjectManager['pickNearest']>;
-        try {
-          ref = som.pickAtScreenPos(rc);
-          merged = acgl2FindUnderRay(feed, som as never, rc);
-          drawnOnly = som.pickNearest(rc, (guid) => !feed.isDrawn(guid));
-        } finally { drawnOnlyRays(false); }
-        if (ref) threeHits++;
         const ownRay = { origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity };
-        const mine = feed.pick(ownRay);
+        const first = feed.pick(ownRay);
+        const mine = first === null ? null : { guid: first.guid, distance: first.distance }; // the feed's record is reused: read it before the host find asks again
         const minePart = a.serverObjects!.pick(ownRay)?.part ?? -1;
         const label = `${o.guid.toString(16)} ray (${ix},${iy})`;
-        const before = n.threeAgree;
-        judge(n, diffs, threeDiffs, rows, origin, dir, mine, minePart, { guid: drawnOnly?.obj.guid ?? 0, distance: drawnOnly?.distance ?? 0 }, label);
-        // The END-TO-END find the host runs equals three's find, on the rays where acgl2 and three still agree.
-        if (n.threeAgree > before) {
-          endToEnd++;
-          if ((ref?.obj.guid ?? 0) !== (merged?.obj.guid ?? 0) || Math.abs((ref?.distance ?? 0) - (merged?.distance ?? 0)) > 1e-6) {
-            diffs.push(`${label}: three find ${ref ? fmt(ref.obj.guid, ref.distance) : 'none'} vs merged ${merged ? fmt(merged.obj.guid, merged.distance) : 'none'}`);
-          }
+        judge(n, diffs, rows, origin, dir, mine, minePart, label);
+        // The END-TO-END find the host runs: acgl2's answer as the ServerObject it names (null when the object is UI-hidden or unknown to the host), at acgl2's distance.
+        const hit = acgl2FindUnderRay(feed, som as never, { ray: { origin: ownRay.origin, direction: ownRay.direction }, near: 0, far: Infinity }, true);
+        const ob = mine ? som.getObject(mine.guid) : undefined;
+        const want = mine && ob && !ob.uiHidden ? mine : null;
+        endToEnd++;
+        if (hit) found++;
+        if ((want?.guid ?? 0) !== (hit?.obj.guid ?? 0) || Math.abs((want?.distance ?? 0) - (hit?.distance ?? 0)) > 1e-6) {
+          diffs.push(`${label}: host find ${hit ? fmt(hit.obj.guid, hit.distance) : 'none'} vs acgl2 ${want ? fmt(want.guid, want.distance) : 'none'}`);
         }
       }
     }
-    report('near', n, diffs, threeDiffs);
+    report('near', n, diffs);
     expect(diffs).toEqual([]);
-    expect(threeDiffs).toEqual([]);
     expect(n.rays).toBeGreaterThan(1000);
-    expect(threeHits).toBeGreaterThan(200);
+    expect(found).toBeGreaterThan(200);
     expect(n.answers).toBeGreaterThan(200);
     expect(n.edge).toBeLessThan(n.rays / 100);
     expect(n.nonPlanar).toBeLessThan(n.rays / 50);
@@ -381,69 +323,33 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     expect(n.grazingRays).toBeGreaterThan(0);
     expect(endToEnd).toBeGreaterThan(n.rays / 2);
     expect(drawnFrames).toBeGreaterThan(objects.length / 2);
-    expect(hidden.length).toBeGreaterThan(0);
   });
 
-  it('from 60 m, where parts draw at degraded levels: acgl2 equals the RETAIL selection test over each drawn row\'s level GfxObj, and three\'s build of that level wherever the two still agree', () => {
-    // The three comparison: three's ModelRenderer builds the level's GfxObj with its own materials (FrontSide / DoubleSide per SidesType), posed at the row's
-    // matrix, and three's Raycaster tests it.
-    const w = a.world!, dyn = w.dyn!;
-    const store = w.store as unknown as { meshes: Array<{ gfxId: number }> };
-    const cache = new Map<number, THREE.Group | null>();
-    const m16 = new Float64Array(16);
-    const rc = new THREE.Raycaster();
+  it('from 60 m, where parts draw at degraded levels: acgl2 equals the RETAIL selection test over each drawn row\'s level GfxObj', () => {
     const dir = new THREE.Vector3();
-    const rowsOut = { first: 0, count: 0 };
     const n = tally();
     let degradedRows = 0, degradedHits = 0, frameNo = 100_000;
-    const diffs: string[] = [], threeDiffs: string[] = [];
+    const diffs: string[] = [];
     for (const o of objects) {
       const cam: [number, number, number] = [o.x, o.y + 1.2, o.z - 60];
       feed.update(++frameNo, KNOBS);
       a.beginFrame(camera(cam));
       a.drawOpaque(TARGET); a.drawAlpha(TARGET);
       const rows = drawnRows();
-      const drawn: Array<{ h: number; group: THREE.Group }> = [];
-      for (let x = 0; x < dyn.slotTop; x++) {
-        const h = dyn.slotHandle(x);
-        if (h < 0 || !dyn.rowsOf(h, rowsOut)) continue;
-        for (let k = 0; k < rowsOut.count; k++) {
-          const row = rowsOut.first + k, level = dyn.drawnLevelAt(row);
-          if (level < 0) continue;
-          const mi = w.store.chains[w.chainOf[row]].levelMesh[level];
-          if (mi < 0 || !dyn.rowWorldInto(row, m16)) continue;
-          const gfx = store.meshes[mi].gfxId;
-          if (!cache.has(gfx)) cache.set(gfx, modelRenderer.createMesh(gfx));
-          const proto = cache.get(gfx);
-          if (!proto) continue;
-          const group = proto.clone(false);
-          for (const c of proto.children) { const m = (c as THREE.Mesh).clone(false); m.matrixAutoUpdate = false; m.matrixWorld.fromArray(m16 as unknown as number[]); group.add(m); }
-          drawn.push({ h, group });
-          if (level > 0) degradedRows++;
-        }
-      }
+      for (const r of rows) if (r.level > 0) degradedRows++;
       const origin = new THREE.Vector3(cam[0], cam[1], cam[2]);
       for (let ix = -3; ix <= 3; ix++) for (let iy = 0; iy < 4; iy++) {
         dir.set(o.x + ix * 0.4 - cam[0], o.y + 0.2 + iy * 0.5 - cam[1], o.z - cam[2]).normalize();
-        rc.set(origin, dir);
-        let best = Infinity, bestH = -1;
-        for (const d of drawn) {
-          for (const c of d.group.children) {
-            const hit = rc.intersectObject(c, false)[0];
-            if (hit && hit.distance < best) { best = hit.distance; bestH = d.h; }
-          }
-        }
         const ownRay = { origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity };
         const mine = feed.pick(ownRay);
         const minePart = a.serverObjects!.pick(ownRay)?.part ?? -1;
-        const r = judge(n, diffs, threeDiffs, rows, origin, dir, mine, minePart, { guid: bestH >= 0 ? feed.handleToGuid(bestH) : 0, distance: best }, `${o.guid.toString(16)} ray (${ix},${iy})`);
+        const r = judge(n, diffs, rows, origin, dir, mine, minePart, `${o.guid.toString(16)} ray (${ix},${iy})`);
         if (r.h >= 0 && r.level > 0) degradedHits++;
       }
     }
-    report('far', n, diffs, threeDiffs);
+    report('far', n, diffs);
     console.log(`[a53b] far: degraded rows drawn ${degradedRows}, rays whose retail answer is a degraded part ${degradedHits}`); // eslint-disable-line no-console
     expect(diffs).toEqual([]);
-    expect(threeDiffs).toEqual([]);
     expect(n.answers).toBeGreaterThan(100);
     expect(n.edge).toBeLessThan(n.rays / 100);
     expect(n.nonPlanar).toBeLessThan(n.rays / 50);

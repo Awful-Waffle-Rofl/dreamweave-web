@@ -13,11 +13,11 @@ import {
 } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.js';
 import { backdropVisibleMemo, renderIndoorView, type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
 import {
-  aimSunDirection, addSunAimHook, blendAim, discDirection, findSunDisc, SUN_AIM_DEBUG_SWITCH, SUN_AIM_END_RAMP, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID, sunAimWeight,
+  aimSunDirection, addSunAimHook, blendAim, SUN_AIM_DEBUG_SWITCH, SUN_AIM_END_RAMP, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID, sunAimWeight,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
 import { angleDeg, azOf, cameraAt, dirAt, elOf, lightDir, retailSun, skyWithSun, SUNNY, VIEWER } from './_harness/sunDisc.js';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
-import { skyDetailTargets } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
+import { createSkyDiscRecord, findSkyDisc, skyDiscDirection, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
 import { CLOUDS_HOOK_ID } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -156,8 +156,8 @@ describe('the shadow host: the gate and the record', () => {
 
 // ---------------------------------------------------------------- High: the sun light aims at the visible sun disc (sunAim.ts; owner ruling 2026-12-02)
 
-function aimEnv(sunLight: SkyLightsRecord, sky: THREE.Object3D | null, over: Partial<GfxWorldEnv> = {}): GfxWorldEnv {
-  return { ...NULL_ENV, sun: () => sunLight, skyObjects: () => sky, ...over };
+function aimEnv(sunLight: SkyLightsRecord, discs: SkyDiscRecord | null, over: Partial<GfxWorldEnv> = {}): GfxWorldEnv {
+  return { ...NULL_ENV, sun: () => sunLight, ...(discs ? { skyDiscs: () => discs } : {}), ...over };
 }
 
 /**
@@ -215,17 +215,16 @@ describe('High sun aim: the aimed direction (pure)', () => {
     expect(elOf(half)).toBeLessThan(3.9);
   });
 
-  it('finds the disc through skydetail\'s scan and measures it from the viewer, viewer height included', () => {
-    const { group, expected } = skyWithSun(VIEWER, 133.46, 96.3);
-    const disc = findSunDisc(group)!;
-    expect(disc.parent!.userData.skyGfxId).toBe(skyDetailTargets(group).suns[0].gfxId);
-    expect(findSunDisc(group)).toBe(disc); // cached per sky build
+  it('finds the sun in the sky disc record by kind and measures it from the viewer, viewer height included', () => {
+    const { rec, sun, expected } = skyWithSun(VIEWER, 133.46, 96.3);
+    expect(findSkyDisc(rec, 'sun')).toBe(sun); // the moon comes first in the record: found by kind, not by position
     const d = new THREE.Vector3();
-    expect(discDirection(disc, VIEWER, d)).toBe(true);
+    const out = new Float64Array(3);
+    expect(skyDiscDirection(sun, out)).toBe(true);
+    d.set(out[0], out[1], out[2]);
     expect(angleDeg(d, expected)).toBeLessThan(1e-6);
-    expect(elOf(d)).toBeCloseTo(42.66, 1); // ground-level origin seen from 96.3 m (live probe read 42.85)
-    expect(findSunDisc(null)).toBeNull();
-    expect(findSunDisc(new THREE.Group())).toBeNull();
+    expect(elOf(d)).toBeCloseTo(42.85, 1); // ground-level origin seen from 96.3 m, the sky group's own offset included (the live probe read 42.85; the old harness group sat AT the viewer and gave 42.66)
+    expect(findSkyDisc(createSkyDiscRecord(), 'sun')).toBeNull();
   });
 });
 
@@ -236,8 +235,8 @@ describe('High sun aim: the world draw and the fit', () => {
       const { host, rec, hook } = aimRig();
       const sunLight = retailSun(...row.retail);
       const retailPos = lightDir(sunLight);
-      const { group, expected } = skyWithSun(VIEWER, row.angle, 96.3);
-      const ctx = ctxFor(1, { env: aimEnv(sunLight, group), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
+      const { rec: discs, expected } = skyWithSun(VIEWER, row.angle, 96.3);
+      const ctx = ctxFor(1, { env: aimEnv(sunLight, discs), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
       host.frame(ctx);
       const fitted = { valid: rec.valid, sun: new THREE.Vector3(rec.sx, rec.sy, rec.sz), strength: rec.strength };
       hook.before(ctx);
@@ -258,15 +257,15 @@ describe('High sun aim: the world draw and the fit', () => {
     const { host, hook } = aimRig();
     const sunLight = retailSun(62.79, 270);
     const retailPos = lightDir(sunLight);
-    const { group } = skyWithSun(VIEWER, 133.46, 96.3);
+    const { rec } = skyWithSun(VIEWER, 133.46, 96.3);
     const retailDir = lightDir(sunLight);
     let f = 0;
     for (const p of ['low', 'medium'] as const) {
-      expect(aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, group), effects: { ...presetEffects(p) }, camera: cameraAt(VIEWER) })).toArray()).toEqual(retailDir.toArray());
+      expect(aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, rec), effects: { ...presetEffects(p) }, camera: cameraAt(VIEWER) })).toArray()).toEqual(retailDir.toArray());
     }
-    const high = aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, group), effects: HIGH_FX(), camera: cameraAt(VIEWER) }));
+    const high = aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, rec), effects: HIGH_FX(), camera: cameraAt(VIEWER) }));
     expect(angleDeg(high, retailDir)).toBeGreaterThan(10);
-    const back = aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, group), effects: { ...presetEffects('medium') }, camera: cameraAt(VIEWER) }));
+    const back = aimFrame(host, hook, ctxFor(++f, { env: aimEnv(sunLight, rec), effects: { ...presetEffects('medium') }, camera: cameraAt(VIEWER) }));
     expect(back.toArray()).toEqual(retailDir.toArray());
     expect(lightDir(sunLight).toArray()).toEqual(retailPos.toArray());
     expect(hook.aimedFrames).toBe(1);
@@ -275,10 +274,10 @@ describe('High sun aim: the world draw and the fit', () => {
   it('retail, untouched, whenever the disc is not shown: hidden, Always Daylight, sealed, no disc', () => {
     const sunLight = retailSun(62.79, 270);
     const retailDir = lightDir(sunLight);
-    const cases: Array<[string, THREE.Object3D | null, Partial<GfxWorldEnv>]> = [
-      ['hidden disc (outside its window)', skyWithSun(VIEWER, 3, 96.3, { visible: false }).group, {}],
-      ['Always Daylight', skyWithSun(VIEWER, 3, 96.3).group, { alwaysDaylight: () => true }],
-      ['sealed interior', skyWithSun(VIEWER, 133.46, 96.3).group, { sealedInterior: () => true }],
+    const cases: Array<[string, SkyDiscRecord | null, Partial<GfxWorldEnv>]> = [
+      ['hidden disc (outside its window)', skyWithSun(VIEWER, 3, 96.3, { visible: false }).rec, {}],
+      ['Always Daylight', skyWithSun(VIEWER, 3, 96.3).rec, { alwaysDaylight: () => true }],
+      ['sealed interior', skyWithSun(VIEWER, 133.46, 96.3).rec, { sealedInterior: () => true }],
       ['no sun disc', null, {}],
     ];
     for (const [name, sky, over] of cases) {
@@ -295,10 +294,10 @@ describe('High sun aim: the world draw and the fit', () => {
     // t 0.93 of a [0.16, 0.94] window: weight 0.5. The disc is low (angle 196: about -17 deg), so the aim is the floor.
     const sunLight = retailSun(5.4, 270);
     const retailDir = lightDir(sunLight);
-    const { group } = skyWithSun(VIEWER, 196, 0);
+    const { rec } = skyWithSun(VIEWER, 196, 0);
     const at = (t: number): THREE.Vector3 => {
       const { host, hook } = aimRig();
-      return aimFrame(host, hook, ctxFor(1, { env: aimEnv(sunLight, group, { timeOfDay: () => t }), effects: HIGH_FX(), camera: cameraAt(VIEWER) }));
+      return aimFrame(host, hook, ctxFor(1, { env: aimEnv(sunLight, rec, { timeOfDay: () => t }), effects: HIGH_FX(), camera: cameraAt(VIEWER) }));
     };
     const els = [0.91, 0.925, 0.93, 0.935, 0.9399].map((t) => elOf(at(t)));
     expect(els[0]).toBeCloseTo(SUN_AIM_FLOOR_DEG, 6);
@@ -311,9 +310,9 @@ describe('High sun aim: the world draw and the fit', () => {
     const { host, rec, hook } = aimRig();
     const sunLight = retailSun(4, 270);
     const retailDir = lightDir(sunLight);
-    const { group } = skyWithSun(VIEWER, 175, 0); // disc about 5 deg up: the aimed band would give 0
+    const { rec: discs } = skyWithSun(VIEWER, 175, 0); // disc about 5 deg up: the aimed band would give 0
     host.aimEnabled = false;
-    const ctx = ctxFor(1, { env: aimEnv(sunLight, group), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
+    const ctx = ctxFor(1, { env: aimEnv(sunLight, discs), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
     host.frame(ctx);
     const fitSun = new THREE.Vector3(rec.sx, rec.sy, rec.sz);
     hook.before(ctx);
@@ -329,9 +328,9 @@ describe('High sun aim: the world draw and the fit', () => {
 
   it('the shadow fade follows the disc: a disc at the floor casts nothing while retail stands at 20 deg', () => {
     const sunLight = retailSun(20, 90);
-    const { group } = skyWithSun(VIEWER, 3, 96.3); // shown, about -2 deg: the aim sits at the 2 deg floor
+    const { rec } = skyWithSun(VIEWER, 3, 96.3); // shown, about -2 deg: the aim sits at the 2 deg floor
     const aimed = aimRig();
-    aimed.host.frame(ctxFor(1, { env: aimEnv(sunLight, group), camera: cameraAt(VIEWER) }));
+    aimed.host.frame(ctxFor(1, { env: aimEnv(sunLight, rec), camera: cameraAt(VIEWER) }));
     const plain = aimRig();
     plain.host.frame(ctxFor(1, { env: aimEnv(sunLight, null), camera: cameraAt(VIEWER) }));
     expect([aimed.rec.valid, plain.rec.valid]).toEqual([false, true]);
@@ -387,10 +386,10 @@ describe('High sun aim: installed', () => {
   it('through GfxPipeline.renderFrame: aimed while the world draws, retail after, also when the draw throws', () => {
     const sunLight = retailSun(62.79, 270);
     const retailPos = lightDir(sunLight);
-    const { group, expected } = skyWithSun(VIEWER, 133.46, 96.3);
+    const { rec, expected } = skyWithSun(VIEWER, 133.46, 96.3);
     const scene = new THREE.Scene();
     const camera = cameraAt(VIEWER);
-    const inst = mk([installShadows, installSunAim], { sceneManager: { scene, camera, frameHook: null, frameShed: null }, env: aimEnv(sunLight, group) });
+    const inst = mk([installShadows, installSunAim], { sceneManager: { scene, camera, frameHook: null, frameShed: null }, env: aimEnv(sunLight, rec) });
     const cc = { color: new THREE.Color(), alpha: 1 };
     const clear = Object.assign(() => {}, { setRGB: (x: number, y: number, z: number) => cc.color.setRGB(x, y, z), copy: (c: THREE.Color) => cc.color.copy(c) });
     const r = {

@@ -26,8 +26,9 @@
  *  - ServerObject.uiHidden is seeded from CreateObject's
  *    ObjectDescriptionFlag 0x80 (previously only the live PropertyBool
  *    broadcast wrote it, so objects that ARRIVED hidden were never marked).
- *  - getObjectAtScreenPos returns null when the closest hit is uiHidden
- *    (retail semantics: nothing found, no fall-through).
+ *  - the find (acgl2FindUnderRay, dreamweave/acgl2/pick.ts) returns null when
+ *    the nearest hit is uiHidden (retail semantics: nothing found, no
+ *    fall-through).
  *  - ServerObjectManager.radarDotEligible culls uiHidden objects; the
  *    main-loop radar populate routes through it.
  */
@@ -38,6 +39,7 @@ import {
   ServerObjectManager,
   type ServerObject,
 } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { acgl2FindUnderRay, type Acgl2PickFeed } from '../packages/renderer/src/dreamweave/acgl2/pick.js';
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -71,16 +73,9 @@ function fakeMesh(): object {
   };
 }
 
-/** A raycaster stub whose intersectObject reports a fixed hit distance per
- *  mesh (executes the real getObjectAtScreenPos closest-hit logic). */
-function fakeRaycaster(distances: Map<object, number>): { intersectObject: (m: object, r: boolean) => { distance: number }[] } {
-  return {
-    intersectObject: (mesh: object) => {
-      const d = distances.get(mesh);
-      return d === undefined ? [] : [{ distance: d }];
-    },
-  };
-}
+const RAY = { ray: { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }, near: 0, far: Infinity };
+/** acgl2's feed answering that `guid` is the nearest drawn object under the ray, `distance` away. */
+const feedHitting = (guid: number, distance: number): Acgl2PickFeed => ({ attached: true, pick: () => ({ guid, distance }) });
 
 describe('BUG.uihidden-never-read — create-time seeding', () => {
   it('an object arriving with ObjectDescriptionFlag.UiHidden (0x80) is marked uiHidden', () => {
@@ -100,7 +95,7 @@ describe('BUG.uihidden-never-read — create-time seeding', () => {
   });
 });
 
-describe('BUG.uihidden-never-read — getObjectAtScreenPos (retail 004e5ad0 guard)', () => {
+describe('BUG.uihidden-never-read - acgl2FindUnderRay (retail 004e5ad0 guard)', () => {
   function addObj(som: ServerObjectManager, guid: number, uiHidden: boolean): ServerObject {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => fakeMesh();
@@ -108,31 +103,29 @@ describe('BUG.uihidden-never-read — getObjectAtScreenPos (retail 004e5ad0 guar
     return obj;
   }
 
-  it('a uiHidden closest hit yields NOTHING found (null), not the object behind it', () => {
+  it('a uiHidden nearest hit yields NOTHING found (null), not the object behind it', () => {
     const som = makeSOM();
-    const hidden = addObj(som, 1, true);
-    const behind = addObj(som, 2, false);
-    const ray = fakeRaycaster(new Map([[hidden.mesh as object, 1.0], [behind.mesh as object, 5.0]]));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(som.getObjectAtScreenPos(ray as any)).toBeNull();
+    addObj(som, 1, true);
+    addObj(som, 2, false);
+    // acgl2 answers the NEAREST drawn part: the hidden object, 1 m away, with the other one behind it
+    expect(acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true)).toBeNull();
   });
 
-  it('a normal closest hit is still returned', () => {
+  it('a normal nearest hit is still returned', () => {
     const som = makeSOM();
-    const front = addObj(som, 1, false);
-    const behind = addObj(som, 2, false);
-    const ray = fakeRaycaster(new Map([[front.mesh as object, 1.0], [behind.mesh as object, 5.0]]));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(som.getObjectAtScreenPos(ray as any)?.guid).toBe(1);
+    addObj(som, 1, false);
+    addObj(som, 2, false);
+    const hit = acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true);
+    expect(hit?.obj.guid).toBe(1);
+    expect(hit?.distance).toBe(1.0);
   });
 
   it('a live PropertyBool.UiHidden=false update makes the object pickable again (OnStatUpdated case 0x18)', () => {
     const som = makeSOM();
     const obj = addObj(som, 1, true);
+    expect(acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true)).toBeNull(); // positive control: hidden first
     obj.uiHidden = false; // what the onPublicUpdatePropertyBool handler writes
-    const ray = fakeRaycaster(new Map([[obj.mesh as object, 1.0]]));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(som.getObjectAtScreenPos(ray as any)?.guid).toBe(1);
+    expect(acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true)?.obj.guid).toBe(1);
   });
 });
 

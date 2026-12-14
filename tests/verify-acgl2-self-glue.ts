@@ -3,36 +3,28 @@
  * Lifted into dreamweave/acgl2/selfGlue.ts so these tests reach it: deleting the call that tells acgl2 about the blink, reading the latest ObjDesc instead of
  * the look the model wears, or filing a player of a dungeon with no env cell id outdoors each fails here.
  */
-import * as THREE from 'three';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { describe, expect, it } from 'vitest';
 import { createSelectionApplier, createSelfSourceDeps, selfCell, type SelfHost } from '../packages/renderer/src/dreamweave/acgl2/selfGlue.ts';
 import { SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { LIGHT_HIGH, LIGHT_LOW, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.ts';
+import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
 
 const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
-
-function model(): THREE.Group {
-  const g = new THREE.Group();
-  for (let i = 0; i < 3; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())); g.add(p); }
-  return g;
-}
 
 interface App { basePalette: number; subPalettes: Array<{ paletteId: number; offset: number; length: number }>; textureChanges: Array<{ partIndex: number; oldTexture: number; newTexture: number }>; animPartChanges: Array<{ partIndex: number; partId: number }> }
 const APP_A: App = { basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
 
 /** A host whose variables the test moves. */
 function host() {
-  const m = model();
   const st = {
-    guid: 0x50000001 as number | null, model: m as THREE.Group | null, setup: 0x02000001, latest: { ...APP_A, animPartChanges: [{ partIndex: 1, partId: 0x01000001 }] } as App, drawn: APP_A as App | null,
+    guid: 0x50000001 as number | null, built: true, setup: 0x02000001, latest: { ...APP_A, animPartChanges: [{ partIndex: 1, partId: 0x01000001 }] } as App, drawn: APP_A as App | null,
     placement: undefined as number | undefined, ps: 0, animated: null as { motionManager: { getPartTransforms(): FeedFrame[] } } | null,
     inDungeon: false, dungeonCell: 0, surfaceCell: 0, equipment: [] as Array<{ id: number; visualDesc?: SelfHeldVisual }>,
   };
   const h: SelfHost = {
-    aceCharGuid: () => st.guid, playerModel: () => st.model, playerSetupId: () => st.setup, playerAppearanceDrawn: () => st.drawn, playerPlacement: () => st.placement,
+    aceCharGuid: () => st.guid, playerBuilt: () => st.built, playerSetupId: () => st.setup, playerAppearanceDrawn: () => st.drawn, playerPlacement: () => st.placement,
     playerPhysicsState: () => st.ps, playerAnimated: () => st.animated, playerInDungeon: () => st.inDungeon, dungeonLandblockId: () => st.dungeonCell,
     currentSurfaceCellId: () => st.surfaceCell, equipment: () => st.equipment,
   };
@@ -53,7 +45,7 @@ describe('selfCell: the env cell of the player', () => {
 });
 
 describe('the player source reads what the host holds', () => {
-  it('guid, model, setup, placement and physics state through the host getters; the cell follows playerInDungeon; the frames are the animation player\'s own array', () => {
+  it('guid, whether the model is built, setup, placement and physics state through the host getters; the cell follows playerInDungeon; the frames are the animation player\'s own array', () => {
     const { h, st } = host();
     const frames: FeedFrame[] = [{ origin: { x: 1, y: 2, z: 3 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
     const rec = new ObjectRecord();
@@ -76,6 +68,11 @@ describe('the player source reads what the host holds', () => {
     src.read(); expect(rec.cellId).toBe(0);
     st.guid = null;
     expect(src.read()).toBeNull();
+    st.guid = 0x50000001; st.built = false; // no model yet (before the build, or after logout cleared the self record's parts): there is no player to file
+    expect(src.read()).toBeNull();
+    expect(rec.drawn).toBe(false);
+    st.built = true;
+    expect(src.read()).not.toBeNull();
   });
 
   it('a held item\'s desc is found in the equipment by guid', () => {
@@ -138,60 +135,56 @@ describe('the player source reads what the host holds', () => {
 });
 
 describe('the selection blink (SelectionLighting\'s applyLighting)', () => {
-  function sel(opts: { self?: boolean; ownCopy?: THREE.Object3D; worldObjects?: boolean } = {}) {
+  function sel(opts: { self?: boolean; holds?: boolean; worldObjects?: boolean } = {}) {
     const { h: shost, st } = host();
     const src = opts.self === false ? null : new SelfFeedSource(new ObjectRecord(), createSelfSourceDeps(shost));
-    const player = model();
-    const playerCopies: LightingCopies = new Map();
-    const heldCopies = new Map<number, LightingCopies>();
     const worldCalls: Array<[number, unknown]> = [];
     const apply = createSelectionApplier({
-      myPlayerGuid: () => 0x50000001, playerModel: () => player, playerCopies, heldCopies,
-      ownHeldCopy: (g) => (g === 0x80000011 ? opts.ownCopy : undefined),
+      myPlayerGuid: () => 0x50000001,
+      holdsOwn: (g) => opts.holds !== false && g === 0x80000011,
       self: () => src,
       setWorldLighting: (g, lv) => { worldCalls.push([g, lv]); return opts.worldObjects !== false; },
     });
-    return { apply, src, st, player, playerCopies, heldCopies, worldCalls };
+    return { apply, src, st, worldCalls };
   }
 
-  it('selecting yourself lights the lit copies on three AND tells acgl2 the same levels, and restore clears both', () => {
-    const { apply, src, playerCopies, worldCalls } = sel();
+  it('selecting yourself tells acgl2 the levels (the constants, by reference), and restore clears them; the player is no world object', () => {
+    const { apply, src, worldCalls } = sel();
     const p = src!.read()!;
     apply(0x50000001, 'high');
-    expect(playerCopies.size).toBeGreaterThan(0); // three's side
-    expect(p.obj.lightLevels).toBe(LIGHT_HIGH); // acgl2's side: the constants, by reference
+    expect(p.obj.lightLevels).toBe(LIGHT_HIGH);
     apply(0x50000001, 'low');
     expect(p.obj.lightLevels).toBe(LIGHT_LOW);
     apply(0x50000001, 'restore');
-    expect(playerCopies.size).toBe(0);
     expect(p.obj.lightLevels).toBeUndefined();
-    expect(worldCalls).toEqual([]); // the player is no world object
+    expect(worldCalls).toEqual([]);
   });
 
-  it('selecting an item in your own hand blinks its copy and its acgl2 object, not the player; the held entry goes with the restore', () => {
-    const copy = model();
-    const { apply, src, st, heldCopies, worldCalls } = sel({ ownCopy: copy });
+  it('selecting an item in your own hand blinks its acgl2 object, not the player; restore clears it', () => {
+    const { apply, src, st, worldCalls } = sel();
     st.equipment = [{ id: 0x80000011, visualDesc: { setupId: 0x02000011, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] } }];
     const p = src!.read()!;
     apply(0x80000011, 'high');
-    expect(heldCopies.has(0x80000011)).toBe(true);
     expect(p.obj.lightLevels).toBeUndefined(); // the player itself did not blink
     expect(p.heldItem(0x80000011)!.lightLevels).toBe(LIGHT_HIGH);
     apply(0x80000011, 'low');
     expect(p.heldItem(0x80000011)!.lightLevels).toBe(LIGHT_LOW);
     apply(0x80000011, 'restore');
-    expect(heldCopies.has(0x80000011)).toBe(false);
     expect(p.heldItem(0x80000011)!.lightLevels).toBeUndefined();
     expect(worldCalls).toEqual([]);
   });
 
-  it('any other object is a world object (levels, or null for restore), and a page without acgl2 (no source) still blinks on three', () => {
-    const { apply, worldCalls } = sel({ self: false });
+  it('an item the player does not hold (another holder\'s, a ground item) is a world object: levels, or null for restore', () => {
+    const { apply, worldCalls } = sel({ holds: false });
+    apply(0x80000011, 'high'); apply(0x80000011, 'restore');
     apply(0x80000099, 'high'); apply(0x80000099, 'restore');
-    expect(worldCalls).toEqual([[0x80000099, LIGHT_HIGH], [0x80000099, null]]);
+    expect(worldCalls).toEqual([[0x80000011, LIGHT_HIGH], [0x80000011, null], [0x80000099, LIGHT_HIGH], [0x80000099, null]]);
+  });
+
+  it('a page without acgl2 (no source) blinks nothing for the player and does not throw', () => {
     const g = sel({ self: false });
-    g.apply(0x50000001, 'high');
-    expect(g.playerCopies.size).toBeGreaterThan(0);
+    expect(() => { g.apply(0x50000001, 'high'); g.apply(0x80000011, 'high'); }).not.toThrow();
+    expect(g.worldCalls).toEqual([]);
   });
 
   it('guid 0 is nobody (the player is not selected by it)', () => {

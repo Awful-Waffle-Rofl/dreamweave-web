@@ -22,6 +22,7 @@ import { bakeMoon, fnv1a, MOON_BAKE_PARAMS, type MoonBakeParams } from '../packa
 import { bakeSun, SUN_BAKE_SIZE } from '../packages/renderer/src/dreamweave/gfx/skydetail/sunBake.js';
 import { runMoonBake } from '../packages/renderer/src/dreamweave/gfx/skydetail/moonBakeRunner.js';
 import { createSkyDetailRecord, type SkyDetailRecord } from '@ac/world-geom/records/skyDetail.js';
+import { SKY_MOON_GFX_IDS, SKY_SUN_GFX_ID, createSkyDiscRecord, setSkyDiscs, type SkyDisc, type SkyDiscImage, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
 import type { GfxExpectTable } from '../tools/lib/gfx-ab-expect/types.ts';
 import { SKYDETAIL_TABLE } from '../tools/lib/gfx-ab-expect/skydetail.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
@@ -132,14 +133,12 @@ describe('skydetail: the moon bake matches the approved reference', () => {
 const HAS_PORTAL = existsSync(DAT_PATHS.portal);
 
 describe.skipIf(!HAS_PORTAL)('skydetail: the real retail discs, decoded by the renderer itself', () => {
-  it('the disc map ModelRenderer builds for each moon bakes to the reference\'s bytes (palette-decoded clip map, not greyscale)', () => {
+  it('the disc source ModelRenderer.skyDisc hands the sky record for each moon bakes to the reference\'s bytes (palette-decoded clip map, not greyscale)', () => {
     const portal = openDat(DAT_PATHS.portal);
     const mr = new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal)));
     for (const [gfxId, want] of [[MOON_A, GOLDEN.realA], [MOON_B, GOLDEN.realB]] as const) {
-      const group = mr.createMesh(gfxId)!;
-      const maps = group.children.map((c) => ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).map!);
-      const disc = maps.find((m) => (m.image as { width: number }).width === 256)!;
-      const img = disc.image as { width: number; height: number; data: Uint8Array };
+      const img = mr.skyDisc(gfxId, 'moon')!.image!; // the three-free disc source the sky record carries (C4-sk); the goldens below were taken from createMesh's map
+      expect(img.width).toBe(256);
       expect(fnv1a(bakeMoon(img, MOON_BAKE_PARAMS[gfxId]).data)).toBe(want);
     }
   });
@@ -201,12 +200,10 @@ describe('skydetail: the sun bake matches the approved reference', () => {
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('skydetail: the real retail sun, decoded by the renderer itself', () => {
-  it('the sun map ModelRenderer builds for 0x01001348 bakes to the reference\'s bytes', () => {
+  it('the sun source ModelRenderer.skyDisc hands the sky record for 0x01001348 bakes to the reference\'s bytes', () => {
     const portal = openDat(DAT_PATHS.portal);
     const mr = new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal)));
-    const group = mr.createMesh(SUN_GFX_ID)!;
-    const map = ((group.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).map!;
-    const img = map.image as { width: number; height: number; data: Uint8Array };
+    const img = mr.skyDisc(SUN_GFX_ID, 'sun')!.image!;
     expect([img.width, img.height]).toEqual([128, 128]);
     const r = bakeSun(img);
     expect([r.centre[0], r.centre[1], r.edge]).toEqual([SUN_GOLDEN.real.cx, SUN_GOLDEN.real.cy, SUN_GOLDEN.real.edge]);
@@ -297,34 +294,15 @@ function dataTex(w: number, h: number, data = new Uint8Array(w * h * 4)): THREE.
   return t;
 }
 
-/**
- * Moon B's GfxObj as SkyboxRenderer builds it: pivot (skyGfxId) > gfxobj group (scale 1/4) > disc + halo sub-meshes
- * sharing one position array (the vertices from the dat, AC axes swizzled to x, z, y like buildGfxObjGeometry),
- * each with its own index.
- */
-function moonB(discMap: THREE.DataTexture) {
-  const ac = [[2122.2, 334.9, -185], [2122.2, 334.9, 185], [2010, 738, 185], [2010, 738, -185],
-    [2143.5, 288.3, -259], [2143.5, 288.3, 259], [1990.1, 817.7, 259], [1990.1, 817.7, -259]];
-  const positions = new Float32Array(ac.flatMap(([x, y, z]) => [x, z, y]));
-  const attr = new THREE.BufferAttribute(positions, 3);
-  const mk = (idx: number[], mat: THREE.Material): THREE.Mesh => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', attr);
-    g.setIndex(idx);
-    return new THREE.Mesh(g, mat);
-  };
-  const disc = mk([0, 1, 2, 0, 2, 3], skyMaterial(discMap));
-  const halo = mk([4, 5, 6, 4, 6, 7], skyMaterial(dataTex(8, 8), { additive: true }));
-  const gfx = new THREE.Group();
-  gfx.scale.setScalar(1 / 4);
-  gfx.add(disc, halo);
-  const pivot = new THREE.Group();
-  pivot.userData.skyGfxId = MOON_B;
-  pivot.rotation.set(0.3, 1.1, -0.2);
-  pivot.position.set(5, 6, 7);
-  pivot.add(gfx);
-  return { pivot, disc, halo, positions };
+/** Moon B as the sky disc record carries it (records/skyDisc.ts): the GfxObj's vertex-box centre in object space and the disc surface's decoded source image. */
+function moonDisc(image: SkyDiscImage | null): SkyDisc {
+  return { gfxId: MOON_B, kind: 'moon', index: 3, begin: 0, end: 0.23, cx: 2066.8, cy: 0, cz: 576.3, image, shown: true, rotY: 0, rotZ: 0.3, posX: 5, posY: 6, posZ: 7 };
 }
+function sunDisc(image: SkyDiscImage | null): SkyDisc {
+  return { gfxId: SUN_GFX_ID, kind: 'sun', index: 2, begin: 0.16, end: 0.94, cx: 1050, cy: 0, cz: 0, image, shown: true, rotY: 0, rotZ: 0.3, posX: 0, posY: 0, posZ: 0 };
+}
+const moonImage = (): SkyDiscImage => ({ width: 32, height: 32, data: synthDisc(32, 16, 16, 12) });
+const sunImage = (): SkyDiscImage => ({ width: 32, height: 32, data: synthSun(32, 15.6, 16.4) });
 
 function domePivot(gfxId: number): { pivot: THREE.Group; mats: SkyMat[] } {
   const pivot = new THREE.Group();
@@ -341,11 +319,10 @@ interface Rig {
   ctrl: GfxController;
   inst: ReturnType<typeof installEnhancedGraphics>;
   group: THREE.Group;
-  moon: ReturnType<typeof moonB>;
+  /** The sky disc record the rig's env hands out (Moon B, and the sun when asked for). */
+  discs: SkyDiscRecord;
   dome: ReturnType<typeof domePivot>;
   other: SkyMat;
-  /** The sun pivot's mesh, when the rig was asked for one. */
-  sun: THREE.Mesh | null;
   env: GfxWorldEnv & { sealed: boolean };
   debug: GfxDebugTools;
   feature: () => SkyDetailFeature;
@@ -356,26 +333,16 @@ interface Rig {
 function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
   const ctrl = fakeController(preset);
-  const moon = moonB(dataTex(32, 32, synthDisc(32, 16, 16, 12)));
+  const discs = createSkyDiscRecord();
+  setSkyDiscs(discs, opts.sun ? [sunDisc(sunImage()), moonDisc(moonImage())] : [moonDisc(moonImage())]);
   const dome = domePivot(0x010015ee);
   const other = skyMaterial(dataTex(16, 16));
   const otherPivot = new THREE.Group();
   otherPivot.userData.skyGfxId = 0x010015ef; // the star dome: neither a moon, the sun nor the base dome
   otherPivot.add(new THREE.Mesh(new THREE.BufferGeometry(), other));
   const group = new THREE.Group();
-  group.add(dome.pivot, otherPivot, moon.pivot);
-  let sun: THREE.Mesh | null = null;
-  if (opts.sun) {
-    const sunPivot = new THREE.Group();
-    sunPivot.userData.skyGfxId = SUN_GFX_ID;
-    sun = new THREE.Mesh(new THREE.BufferGeometry(), skyMaterial(dataTex(32, 32, synthSun(32, 15.6, 16.4)), { additive: true }));
-    const gfx = new THREE.Group();
-    gfx.scale.setScalar(1 / 4);
-    gfx.add(sun);
-    sunPivot.add(gfx);
-    group.add(sunPivot);
-  }
-  const env = { ...NULL_ENV, sealed: false, skyObjects: () => group, sealedInterior: () => env.sealed } as Rig['env'];
+  group.add(dome.pivot, otherPivot);
+  const env = { ...NULL_ENV, sealed: false, skyObjects: () => group, skyDiscs: () => discs, sealedInterior: () => env.sealed } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: SkyDetailFeature | null = null;
   const record = createSkyDetailRecord();
@@ -390,7 +357,7 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
   return {
-    ctrl, inst, group, moon, dome, other, sun, env, record,
+    ctrl, inst, group, discs, dome, other, env, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
@@ -423,29 +390,32 @@ describe('skydetail: wiring', () => {
     } finally { r.inst.uninstall(); }
   });
 
-  it('finds the base dome materials and the moons (disc = the non-additive sub-mesh), nothing else', () => {
-    const r = rig();
-    const t = skyDetailTargets(r.group);
-    expect(t.domes).toEqual(r.dome.mats);
-    expect(t.moons.map((m) => [m.gfxId, m.disc])).toEqual([[MOON_B, r.moon.disc]]);
-    expect(t.suns).toEqual([]); // the rig's other pivot is the star dome
-    expect(skyDetailTargets(null)).toEqual({ domes: [], moons: [], suns: [] });
+  it('finds the base dome materials in the sky group, and the moons and the sun in the sky disc record, nothing else', () => {
+    const r = rig('low', { sun: true });
+    expect(skyDetailTargets(r.group).domes).toEqual(r.dome.mats);
+    expect(skyDetailTargets(null)).toEqual({ domes: [] });
+    r.frame();
+    expect(moonsOf(r.record)).toEqual([MOON_B]);
+    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { domes: number; moons: number; suns: number })).toMatchObject({ domes: r.dome.mats.length, moons: 1, suns: 1 });
+    r.inst.uninstall();
+  });
+
+  it('the disc ids the record knows are the ids the bake parameters and the skydetail constants name', () => {
+    expect([...SKY_MOON_GFX_IDS].sort()).toEqual(Object.keys(MOON_BAKE_PARAMS).map(Number).sort());
+    expect(SUN_GFX_ID).toBe(SKY_SUN_GFX_ID);
   });
 });
 
 describe('skydetail: the record', () => {
-  it('writes nothing in Classic, and moves nothing in three', () => {
+  it('writes nothing in Classic; on from Low it patches nothing in three (the dome materials) and edits nothing in the disc record', () => {
     const r = rig('classic', { sun: true });
-    const before = [r.moon.disc.scale.toArray(), r.moon.disc.position.toArray(), (r.moon.disc.material as SkyMat).map, (r.dome.mats[0] as SkyMat).dithering];
     r.frame();
     expect([r.record.on, r.record.domeOn, r.record.moonCount, r.record.discCount]).toEqual([false, false, 0, 0]);
     r.inst.uninstall();
     const lo = rig('low', { sun: true });
-    const after = [lo.moon.disc.scale.toArray(), lo.moon.disc.position.toArray(), (lo.moon.disc.material as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering];
+    const before = [(lo.dome.mats[0] as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering, lo.discs.discs.map((d) => [d.rotZ, d.posX, d.shown, d.image]), lo.discs.epoch];
     lo.frame();
-    // Low: the record is on, and three's meshes, maps and materials are exactly what they were (no patch, no scale, no map swap, no dithering)
-    expect([lo.moon.disc.scale.toArray(), lo.moon.disc.position.toArray(), (lo.moon.disc.material as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering]).toEqual(after);
-    expect(before[0]).toEqual([1, 1, 1]);
+    expect([(lo.dome.mats[0] as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering, lo.discs.discs.map((d) => [d.rotZ, d.posX, d.shown, d.image]), lo.discs.epoch]).toEqual(before);
     expect(lo.record.on).toBe(true);
     lo.inst.uninstall();
   });
@@ -491,9 +461,8 @@ describe('skydetail: the record', () => {
     r.ctrl.setPreset('low');
     r.frame();
     expect(discsOf(r.record)[0]).toBe(first); // the same entry object: the adopter copies it once
-    const disc = r.moon.disc.material as SkyMat;
-    const img = disc.map.image as { width: number; height: number; data: Uint8Array };
-    disc.map = dataTex(img.width, img.height, new Uint8Array(img.data)); // TextureManager decoded it again
+    const img = r.discs.discs[0].image!;
+    setSkyDiscs(r.discs, [moonDisc({ width: img.width, height: img.height, data: new Uint8Array(img.data) })]); // a rebuilt sky decoded the same disc again
     r.frame();
     expect(discsOf(r.record)[0]).toBe(first);
     expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { bakes: unknown[] }).bakes).toHaveLength(1); // no second 1 MB
@@ -503,30 +472,37 @@ describe('skydetail: the record', () => {
   it('survives a day-group rebuild: the new dome is found, the moon of the new sky is found, nothing is left of the old', async () => {
     const r = rig('low');
     r.frame();
-    r.group.remove(r.moon.pivot, r.dome.pivot);
+    r.group.remove(r.dome.pivot);
+    setSkyDiscs(r.discs, []);
     r.frame();
     expect([r.record.on, r.record.domeOn, r.record.moonCount]).toEqual([false, false, 0]); // only the star dome is left: nothing to act on
     const fresh = domePivot(0x010015f0);
     r.group.add(fresh.pivot);
+    setSkyDiscs(r.discs, [moonDisc(moonImage())]);
     r.frame();
-    expect([r.record.on, r.record.domeOn]).toEqual([true, true]);
+    expect([r.record.on, r.record.domeOn, moonsOf(r.record)]).toEqual([true, true, [MOON_B]]);
     await r.feature().idle();
     r.inst.uninstall();
   });
 
-  it('a disc map without an RGBA8 image is reported (bakes + error) and drawn retail, while the moon still scales', () => {
+  it('a disc image that is not RGBA8 is reported (bakes + error) and drawn retail, while the moon still scales; a disc with no image is reported once', () => {
     const r = rig('low');
-    const disc = r.moon.disc.material as SkyMat;
-    const bad = new THREE.DataTexture(new Float32Array(32 * 32 * 4) as never, 32, 32);
-    disc.map = bad;
+    const bad = { width: 32, height: 32, data: new Float32Array(32 * 32 * 4) as never };
+    setSkyDiscs(r.discs, [moonDisc(bad)]);
     r.frame();
     r.frame();
     const info = r.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null; bakes: Array<{ state: string; error: string | null }>; pending: boolean };
     expect(info.error).toMatch(/moon disc 0x01001f6a map has no RGBA8 image/);
     expect(info.bakes).toEqual([expect.objectContaining({ state: 'failed', error: info.error })]);
     expect(info.pending).toBe(false);
-    expect(disc.map).toBe(bad);
     expect([moonsOf(r.record), r.record.moonScale, r.record.discCount]).toEqual([[MOON_B], MOON_SCALE, 0]);
+    setSkyDiscs(r.discs, [moonDisc(null)]);
+    r.frame();
+    r.frame();
+    const none = r.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null; bakes: unknown[] };
+    expect(none.error).toMatch(/moon disc 0x01001f6a has no decoded image; drawn retail/);
+    expect(none.bakes).toHaveLength(2); // the bad one and this one, once each
+    expect([moonsOf(r.record), r.record.discCount]).toEqual([[MOON_B], 0]);
     r.inst.uninstall();
   });
 
@@ -556,7 +532,7 @@ describe('skydetail: the sun', () => {
     expect(moonsOf(r.record)).toEqual([MOON_B]); // the sun is not scaled
     r.inst.uninstall();
     const bad = rig('low', { sun: true });
-    (bad.sun!.material as SkyMat).map = new THREE.DataTexture(new Float32Array(32 * 32 * 4) as never, 32, 32);
+    setSkyDiscs(bad.discs, [sunDisc({ width: 32, height: 32, data: new Float32Array(32 * 32 * 4) as never }), moonDisc(moonImage())]);
     bad.frame();
     const info = bad.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null };
     expect(info.error).toMatch(/sun 0x01001348 map has no RGBA8 image/);

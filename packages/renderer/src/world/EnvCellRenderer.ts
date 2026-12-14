@@ -218,8 +218,8 @@ export class EnvCellRenderer {
    * stab's exact DAT frame (what ACE's EnvCell add_obj_to_cell and the collision parts use), tagged for the StaticScriptDriver. The group carries `envCellId`
    * (what `unreachedCells.envCellOf` reads) and holds no geometry; it is empty for a cell with no scripted stab. Null when the cell's data does not load, so the
    * caller asks again. Everything the old per-cell three build made besides these is acgl2's, drawn from the dats: the cell's meshes, the stabs' parts and their
-   * lights. A stab whose Setup has a DefaultAnimation keeps only its script anchor (acgl2's cell loader does not file animated stabs either, so they were never
-   * drawn by acgl2).
+   * lights. A stab whose Setup has a DefaultAnimation keeps only its script anchor here: acgl2's cell loader files and loops the animated stab itself
+   * (C3-an, `StaticAnimations.tryAddCell`), so the anchor is a script anchor only and is not animated.
    */
   createCellAnchors(cellId: number, onAnchor?: (anchor: THREE.Object3D, setup: SetupModel) => void): THREE.Group | null {
     const envCell = this.loadEnvCell(cellId);
