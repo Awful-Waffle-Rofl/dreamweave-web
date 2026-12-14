@@ -82,13 +82,13 @@ export function questMarkersActive(g: {
 }
 
 /** The part of a server object the hint scan reads. */
-export interface HintScanObject { guid: number; weenieClassId: number; wielderId?: number; mesh?: unknown; record?: { drawn: boolean } }
+export interface HintScanObject { guid: number; weenieClassId: number; wielderId?: number; record?: { drawn: boolean } }
 
 /** The objects that may carry the NPC hint: the hinted wcid, drawn (record `drawn`) and not wielded. Range is the caller's, since it measures the position. */
 export function hintCandidates<T extends HintScanObject>(objects: Iterable<T>, wcid: number): T[] {
   const out: T[] = [];
   for (const o of objects) {
-    if (o.weenieClassId >>> 0 !== wcid || !o.mesh || !o.record?.drawn || o.wielderId) continue;
+    if (o.weenieClassId >>> 0 !== wcid || !o.record?.drawn || o.wielderId) continue;
     out.push(o);
   }
   return out;

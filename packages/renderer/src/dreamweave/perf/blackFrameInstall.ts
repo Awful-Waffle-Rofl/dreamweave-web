@@ -44,7 +44,6 @@ export interface BlackFrameSceneHost {
   render(): void;
   skipDraw(): void;
   readonly renderer: BlackFrameRenderer | null;
-  readonly indoorView: unknown;
   /** Read only (the counters and the current step); null until the first window is set. */
   readonly dynamicResolution?: {
     readonly changes: number; readonly sheds: number; readonly restores: number;
@@ -58,6 +57,8 @@ export interface BlackFramePage {
   portalSpaceCovering(): boolean;
   portalTunnelRevealPending(): boolean;
   teleportBusy(): boolean;
+  /** The indoor-view record is in force (the camera stands in a surface cell that sees outside): the `indoor` flag of every frame row. The record is the only state of the indoor view (C3-z: SceneManager.indoorView is gone). */
+  indoorView(): boolean;
   /** TeleportAnimState, or -1. */
   portalState(): number;
   /** The Enhanced Graphics controller once it exists (null before, or outside the DreamWeave edition). */
@@ -293,7 +294,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     }
     const w = canvas.width, h = canvas.height;
     let flags = 0;
-    if (host.indoorView) flags |= FF.indoor;
+    if (page.indoorView()) flags |= FF.indoor;
     if (lastEndW >= 0 && (wBegin !== lastEndW || hBegin !== lastEndH)) flags |= FF.resizedBeforeDraw;
     if (drew && wAfterDraw >= 0 && (w !== wAfterDraw || h !== hAfterDraw)) flags |= FF.resizedAfterDraw;
     const dr = host.dynamicResolution;

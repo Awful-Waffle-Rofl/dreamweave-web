@@ -409,8 +409,10 @@ export interface ServerObject {
    */
   objCellId?: number;
   /**
-   * The object's record (world-geom records/objectRecord.ts): pose, scale, cell, drawn and viewer-fade state as acgl2 reads them, made with the mesh and given back
-   * with the object. Written in place by the manager; the acgl2 object feed reads it and no longer reads the root's three transform.
+   * The object's record (world-geom records/objectRecord.ts): pose, scale, cell, drawn and viewer-fade state as acgl2 reads them. Made when the object's Setup id is known
+   * (`buildObjectMesh`: the object has a model) and given back with the object, whether or not the three mesh was built: `record !== undefined` is what "this object has a model"
+   * means, `record.geometry` what "its build produced parts" means (every reader that asked "is there a mesh" asks it: collision, missiles, body sync, melee reach) and `record.drawn`
+   * what "it is drawable now" means (a record with no mesh is neither). Written in place by the manager; the acgl2 object feed reads it.
    */
   record?: ObjectRecord;
   /**
@@ -994,7 +996,7 @@ export class ServerObjectManager {
    * creatures within reach.
    */
   private etherealCheckForCollisions(obj: ServerObject): boolean {
-    if (!this.objectPhysics || !obj.mesh) return false;
+    if (!this.objectPhysics || !obj.record?.geometry) return false;
     const collider = (this.etherealCheckCollider ??= new DungeonCollision());
     const keys = addCreatureObstacles(collider, [this.blockerOf(obj)], this.objectPhysics);
     if (keys.length === 0) return false;
@@ -1011,7 +1013,7 @@ export class ServerObjectManager {
       }
       for (const other of this.objects.values()) {
         if (other === obj || !(other.itemType & ItemType.Creature) || other.guid === this.localPlayerGuid) continue;
-        if (other.wielderId || !other.physics?.inCell || other.outOfWorld || !other.mesh) continue;
+        if (other.wielderId || !other.physics?.inCell || other.outOfWorld || !other.record?.geometry) continue;
         if (other.physicsState & PhysicsState.Static) continue;
         if (Math.hypot(other.worldX - obj.worldX, other.worldZ - obj.worldZ) >= reach) continue;
         const model = this.objectPhysics(other.setupId);
@@ -1272,7 +1274,7 @@ export class ServerObjectManager {
     // SetScaleInternal sets the object's m_scale whether or not it has parts
     // yet (STREAM.meshless-translucency-lost: a streamed build takes it).
     if (obj.physics) obj.physics.scale = scale;
-    if (!obj.mesh) return;
+    if (!obj.mesh) { if (obj.record !== undefined) obj.record.objScale = scale; return; } // a record with no parts yet takes the scale too: the streamed build starts from it
     // Held items keep their own scale (CPhysicsObj::UpdateChild: frames carry none).
     rescaleHeldCopiesForHolder(obj.mesh, scale / obj.record!.objScale);
     this.scaleRoot(obj, scale);
@@ -1320,7 +1322,7 @@ export class ServerObjectManager {
     const result: CreatureBlocker[] = [];
     const r2 = range * range;
     for (const obj of this.objects.values()) {
-      if (!obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
       if (this.projectiles.has(obj.guid)) continue;
       if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
       if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
@@ -1344,7 +1346,7 @@ export class ServerObjectManager {
     const r2 = range * range;
     for (const obj of this.objectsNear(wx, wz, range)) {
       if ((obj.physicsState & PhysicsState.HasPhysicsBSP) === 0) continue;
-      if (!obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
       if (this.projectiles.has(obj.guid)) continue;
       if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
       if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
@@ -1380,7 +1382,7 @@ export class ServerObjectManager {
     const hasSegment = segLen2 > 1e-8;
     for (const obj of this.objectsNear(wx, wz, reach)) {
       // A missile in flight carries no RemotePhysicsObject (createObject builds it for the rest): its body is the physics.
-      if (!obj.mesh || obj.outOfWorld || obj.wielderId || (!obj.physics?.inCell && !this.projectiles.has(obj.guid))) continue;
+      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || (!obj.physics?.inCell && !this.projectiles.has(obj.guid))) continue;
       if (obj.itemType & ItemType.Creature) continue;
       if (obj.objectDescFlags & ObjectDescriptionFlag.Player) continue;
       if (obj.physicsState & PhysicsState.Ethereal) continue;
@@ -1650,27 +1652,36 @@ export class ServerObjectManager {
   private placeRoot(obj: ServerObject, x: number, y: number, z: number): void {
     const r = obj.record;
     if (r !== undefined) { r.pos[0] = x; r.pos[1] = y; r.pos[2] = z; }
-    obj.mesh!.position.set(x, y, z);
+    obj.mesh?.position.set(x, y, z);
   }
 
   /** The root's rotation (three's x, y, z, w): see {@link placeRoot}. */
   private turnRoot(obj: ServerObject, qx: number, qy: number, qz: number, qw: number): void {
     const r = obj.record;
     if (r !== undefined) { const q = r.quat; q[0] = qx; q[1] = qy; q[2] = qz; q[3] = qw; }
-    obj.mesh!.quaternion.set(qx, qy, qz, qw);
+    obj.mesh?.quaternion.set(qx, qy, qz, qw);
   }
 
   /** The root's ObjScale: see {@link placeRoot}. */
   private scaleRoot(obj: ServerObject, scale: number): void {
     if (obj.record !== undefined) obj.record.objScale = scale;
-    obj.mesh!.scale.setScalar(scale);
+    obj.mesh?.scale.setScalar(scale);
   }
 
   /**
    * A failed appearance rebuild leaves the object without a mesh but keeps its record (a streamed rebuild builds the parts again for the record it holds). The object feed gates on
    * the record, so the record says "not drawn" until a rebuilt mesh files it again (`buildObjectMesh` sets `drawn`, `applyVisibility` the rest): a Hidden record is drawn frozen, so `hidden` goes too.
    */
-  private markMeshless(rec: ObjectRecord): void { rec.drawn = false; rec.hidden = false; }
+  private markMeshless(rec: ObjectRecord): void { rec.drawn = false; rec.hidden = false; rec.geometry = false; }
+
+  /**
+   * The record of `guid` when its build produced drawable parts (`geometry`), else undefined: what "this object has a mesh" asked of the manager's callers before the record
+   * existed without one (melee reach to a target, the cylinder the player measures to).
+   */
+  geometryRecordOf(guid: number): ObjectRecord | undefined {
+    const r = this.objects.get(guid)?.record;
+    return r !== undefined && r.geometry ? r : undefined;
+  }
 
   /** A rebuilt mesh starts at the origin: put its three root where the record already says the object is. */
   private mirrorRoot(obj: ServerObject): void {
@@ -1690,8 +1701,19 @@ export class ServerObjectManager {
    * already holds.
    */
   private buildObjectMesh(obj: ServerObject, data: CreateObjectData, isMissile: boolean): void {
-    // Build 3D model if we have a setup ID
+    // The object has a model when it has a Setup id (CPhysicsObj::SetSetupID): its record is acquired here, whether or not the three mesh builds (C1b-3a-1). Every reader that asks
+    // "does this object exist and can it be drawn" asks the record; the mesh is only what the three-era writers below still need. A build that gave no mesh (the Setup's files are not
+    // resident, a throw) leaves the record not drawn (`markMeshless`) until the streamed rebuild builds the parts for the record it holds (`rebuildMesh`).
     if (data.setupId) {
+      const rec = this.records.acquire(data.guid);
+      obj.record = rec;
+      rec.cellId = (obj.objCellId ?? 0) | 0;
+      this.markMeshless(rec);
+      // The pose the object stands in, written whether or not a mesh follows (a pooled or kept record starts from the object's own place, rotation and scale, never the last holder's).
+      this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
+      if (data.position) this.turnRoot(obj, -data.position.rx, -data.position.rz, -data.position.ry, data.position.rw); // no position: the record keeps its heading (identity from the pool; a kept record's own on a streamed rebuild)
+      // FAITHFUL.374 — Apply ObjScale from the PhysicsDesc. Pre-fix every mesh rendered at scale 1.0 because the parser discarded the float; mob "tier"/growth/polymorph visuals were lost.
+      this.scaleRoot(obj, data.objScale && data.objScale !== 1.0 ? data.objScale : 1);
       try {
         obj.mesh = this.buildMesh(data);
         this.syncCellLighting(obj);
@@ -1702,35 +1724,19 @@ export class ServerObjectManager {
 
       if (obj.mesh) {
         obj.mesh.name = `server_${data.guid.toString(16)}_${data.name}`;
-        const rec = this.records.acquire(data.guid);
-        obj.record = rec;
-        rec.cellId = (obj.objCellId ?? 0) | 0;
+        rec.geometry = true; // the build produced drawable parts: every reader that asked "is there a mesh" (blockers, missiles, body sync, melee reach) asks this now
         rec.drawn = true; // a new root is visible (three's default) until the frame's applyVisibility says otherwise
         // C1a-2: the root's part state is mirrored into the record from here on (the part writers find it through the link); the parts the build made are filed first.
         linkPartRecord(obj.mesh, rec);
         this.linkFramePublisher(obj, rec);
         refreshRecord(obj.mesh);
-        this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
+        this.mirrorRoot(obj); // a new root starts at the origin: put it where the record already says the object is
         // BUG.remote-anim-sound-hooks — the object's sound table is its wire
         // stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the
         // SoundTable hooks its animations / scripts fire play from it.
         obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
         // CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's state (Cloaked).
         obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
-
-        // Apply rotation from server position
-        if (data.position) {
-          const p = data.position;
-          this.turnRoot(obj, -p.rx, -p.rz, -p.ry, p.rw);
-        }
-
-        // FAITHFUL.374 — Apply ObjScale from the PhysicsDesc. Pre-fix
-        // every mesh rendered at scale 1.0 because the parser
-        // discarded the float; mob "tier"/growth/polymorph visuals
-        // were lost.
-        if (data.objScale && data.objScale !== 1.0) {
-          this.scaleRoot(obj, data.objScale);
-        }
 
         // BUG.server-object-setup-lights — CPartArray::InitLights: the
         // Setup's LightInfos, present while PhysicsState LightingOn is set.
@@ -1778,7 +1784,7 @@ export class ServerObjectManager {
     // CreateObject physics (CPhysicsObj::set_description: velocity, omega,
     // elasticity, state), including a zero-velocity one: the server's
     // SetState / VectorUpdate / DeleteObject drive what happens next.
-    if (isMissile && obj.mesh) {
+    if (isMissile && obj.record?.geometry) {
       const p = data.position;
       let radius = 0;
       try {
@@ -2931,13 +2937,13 @@ export class ServerObjectManager {
    */
   updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void {
     for (const obj of this.objects.values()) {
-      if (!obj.mesh) continue;
+      if (!obj.record?.geometry || !obj.mesh) continue;
       // The object's own cell (CPhysicsObj::cell): its physics follows it between the server's positions
       // (RemotePhysicsObject.update re-finds it as the body moves), else the server's newest position's.
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
-      // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
+      obj.record.cellId = objCellId | 0;
+      // BUG.bunker-terrain-over-stairs - the cell the indoor view's passes sorted this object by (three's old indoor-view draw, deleted in C3-z).
       obj.mesh.userData.objCellId = objCellId;
-      if (obj.record !== undefined) obj.record.cellId = objCellId | 0;
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
@@ -3071,7 +3077,7 @@ export class ServerObjectManager {
 
     obj.position = { landblock, x, y, z, rw: qw, rx: qx, ry: qy, rz: qz };
 
-    if (obj.mesh) this.placeRoot(obj, wx, clampedY, wz);
+    if (obj.record?.geometry) this.placeRoot(obj, wx, clampedY, wz);
   }
 
   /**
@@ -3555,7 +3561,7 @@ export class ServerObjectManager {
     const stamp = this.heldStamp();
     for (const obj of this.objects.values()) {
       const rec = obj.record;
-      if (rec === undefined || !obj.mesh) continue;
+      if (rec === undefined || !rec.geometry) continue;
       if (rec.wantPartFrames > 0) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
       if (rec.held.length > 0) this.heldPoses.publish(rec, stamp);
     }
@@ -3816,7 +3822,7 @@ export class ServerObjectManager {
     obj.worldY = body.pos.z;
     obj.worldZ = body.pos.y;
     obj.bodySyncedAt = performance.now();
-    if (!obj.mesh || obj.wielderId || obj.outOfWorld) return;
+    if (!obj.record?.geometry || obj.wielderId || obj.outOfWorld) return;
     // MOVE.chunked-motion-judder — the mesh is drawn between the body's
     // whole-frame steps; worldX / Y / Z stay the simulated position.
     const draw = body.drawPosition();
@@ -4023,7 +4029,7 @@ export class ServerObjectManager {
       const collision = collider as DungeonCollision;
       const blockers: CreatureBlocker[] = [];
       for (const obj of this.objectsNear(x, z, reach)) {
-        if (obj === mover || !obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+        if (obj === mover || !obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
         if (this.projectiles.has(obj.guid)) continue;
         if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
         const dx = obj.worldX - x, dz = obj.worldZ - z;
@@ -4470,7 +4476,7 @@ export class ServerObjectManager {
     const toRemove: number[] = [];
     for (const [guid, body] of this.projectiles) {
       const obj = this.objects.get(guid);
-      if (!obj?.mesh) {
+      if (!obj?.record?.geometry) {
         toRemove.push(guid);
         continue;
       }
@@ -4490,7 +4496,7 @@ export class ServerObjectManager {
     obj.worldX = body.pos.x;
     obj.worldY = body.pos.z;
     obj.worldZ = body.pos.y;
-    if (!obj.mesh) return;
+    if (!obj.record?.geometry) return;
     this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
     const [qx, qy, qz, qw] = acQuatToThree(body.orient);
     this.turnRoot(obj, qx, qy, qz, qw);
@@ -4557,7 +4563,7 @@ export class ServerObjectManager {
       const kinds = new Map<number, MissileObstacleKind>();
       const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
       for (const o of this.objects.values()) {
-        if (o.guid === guid || !o.mesh) continue;
+        if (o.guid === guid || !o.record?.geometry) continue;
         const kind = classifyMissileObstacle(o.physicsState, missileState);
         if (kind === 'ignore') continue;
         const d = Math.hypot(o.worldX - from.x, o.worldZ - from.y);
@@ -4747,7 +4753,7 @@ export class ServerObjectManager {
     let best: MissileContact | null = this.missileEnvironmentSweep(from, to, radius);
     const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
     for (const s of this.objects.values()) {
-      if (s.guid === exclude || s.guid === this.playerGuid || !s.mesh || s.wielderId || (s.itemType & ItemType.Creature)) continue;
+      if (s.guid === exclude || s.guid === this.playerGuid || !s.record?.geometry || s.wielderId || (s.itemType & ItemType.Creature)) continue;
       // Only objects in a cell: a held item (physics parent), one carried in a pack or a corpse, or one released out
       // of range has no place in the world for a bolt to hit (CPhysicsObj::set_parent / leave_world leave the cell).
       if (!ServerObjectManager.inWorldForMissiles(s)) continue;
@@ -4828,7 +4834,7 @@ export class ServerObjectManager {
     const to = { x: from.x + u.x * dist, y: from.y + u.y * dist, z };
     let best = this.missileEnvironmentSweep(from, to, radius);
     for (const s of this.objects.values()) {
-      if (s.guid === this.playerGuid || !s.mesh || s.wielderId || (s.itemType & ItemType.Creature)) continue;
+      if (s.guid === this.playerGuid || !s.record?.geometry || s.wielderId || (s.itemType & ItemType.Creature)) continue;
       if (classifyMissileObstacle(s.physicsState, PhysicsState.Missile) === 'ignore' || !this.missileObjectSweep) continue;
       if (Math.hypot(s.worldX - from.x, s.worldZ - from.y) > dist + radius + ServerObjectManager.MISSILE_OBJECT_REACH) continue;
       best = nearestContact(best, this.missileObjectSweep(s, from, to, radius));
@@ -4856,7 +4862,7 @@ export class ServerObjectManager {
     for (const [guid, body] of this.projectiles) {
       if ((body.state & PhysicsState.Missile) === 0) continue;
       const obj = this.objects.get(guid);
-      if (obj?.mesh) out.push(obj);
+      if (obj?.record?.geometry) out.push(obj);
     }
     return out;
   }
@@ -4887,12 +4893,11 @@ export class ServerObjectManager {
       if (!body) return false;
       return body.receiveVector({ x: acVelX, y: acVelY, z: acVelZ }, { x: acOmegaX, y: acOmegaY, z: acOmegaZ }, vectorSequence);
     }
-    // Require a mesh: a meshless missile is invisible, and registering it would
-    // make updateProjectiles drop it on the next tick.
-    if (!obj.mesh) return false;
+    // Require a record (the object has a model): registering a model-less object would make updateProjectiles drop it on the next tick.
+    if (!obj.record?.geometry) return false;
     let body = this.projectiles.get(guid);
     if (!body) {
-      const q = obj.record!.quat; // THREE (x, y, z, w) = AC (−x, −z, −y, w)
+      const q = obj.record.quat; // THREE (x, y, z, w) = AC (−x, −z, −y, w)
       body = createMissileBody({
         pos: { x: obj.worldX, y: obj.worldZ, z: obj.worldY },
         vel: { x: 0, y: 0, z: 0 },

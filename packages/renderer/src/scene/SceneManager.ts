@@ -5,7 +5,6 @@ import { bindWorldCamera, feedThreeCamera, feedThreeLens } from './WorldCameraBr
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
-import type { IndoorViewContext } from './IndoorView.js';
 import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
@@ -338,17 +337,6 @@ export class SceneManager {
     for (const w of waiting) w(jpeg);
   }
 
-  /**
-   * BUG.bunker-terrain-over-stairs — set each frame while the camera is in a
-   * surface building cell that sees outside: render() then draws the
-   * landscape backdrop, clears depth and draws the viewer's cells over it
-   * (PView::DrawCells; scene/IndoorView.ts). Null: one ordinary pass.
-   */
-  indoorView: IndoorViewContext | null = null;
-
-  /** Counts drawn frames (render() past its hidden check): the key under which the indoor view's backdrop test is shared between the sun-shadow gate and renderIndoorView (backdropVisibleMemo). */
-  renderSerial = 0;
-
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
@@ -380,7 +368,6 @@ export class SceneManager {
       this.skipDraw();
       return;
     }
-    this.renderSerial++;
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;

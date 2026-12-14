@@ -26,6 +26,7 @@ export function recordFromRoot(root: RootLike, cellId = 0, drawn = true): Object
   r.objScale = root.scale.x;
   r.cellId = cellId | 0;
   r.drawn = drawn;
+  r.geometry = true; // the fixture hands the object a built root: its build produced parts
   if (Array.isArray(root.children)) { linkPartRecord(root, r); refreshRecord(root as never); }
   return r;
 }

@@ -5,25 +5,19 @@
  * Retail never lets that happen: an outdoor viewer sees a building's cells only through PView::DrawPortal
  * @ 005a5ab0 -> ConstructView -> DrawCells @ 005a4840, held to the doorway's clipped view, and the portal
  * pass has already erased the terrain's depth there (world/PortalPunch.ts); a viewer inside draws the
- * landscape, clears depth and then its cells (scene/IndoorView.ts). This client drew the outdoor-seen
- * cells unclipped, depth-tested against the terrain everywhere on screen.
+ * landscape, clears depth and then its cells. This client drew the outdoor-seen cells unclipped,
+ * depth-tested against the terrain everywhere on screen.
  *
  * Now a cell seen through an open gate whose punch covers every doorway polygon is held to the punched
- * pixels (an Equal stencil test on PORTAL_PUNCH_STENCIL_BIT); a cell seen through a door with no complete
- * punch, or only through the viewer's own PVS, draws unclipped as before; and the indoor view's cell pass
- * starts with the bit set on every pixel, so the viewer's own cells are never clipped.
+ * pixels; a cell seen through a door with no complete punch, or only through the viewer's own PVS, draws
+ * unclipped as before.
  *
- * These pin what the GL draw receives, through a real three.js WebGLRenderer on the stub context.
+ * What stays here is the game logic: which doors count as complete (buildBuildingGates, resolveBuildingGatePolys).
+ * C3-z deleted the three stencil passes this file also pinned (the indoor view's clear value, the cell pass
+ * starting with the punch bit set): acgl2 draws the punch and the cells itself.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
-import {
-  applySurfaceCellVisibility, buildBuildingGates, gateOpen, makeGatePortalPoly,
-  type BuildingGate, type SurfaceCellBlock, type SurfaceView,
-} from '../packages/renderer/src/world/buildingCells.js';
-import { PORTAL_PUNCH_STENCIL_BIT } from '../packages/renderer/src/world/PortalPunch.js';
-import { renderIndoorView, type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
-import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
+import { buildBuildingGates } from '../packages/renderer/src/world/buildingCells.js';
 import { buildingDoorGates, resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 
 /** A doorway square in the plane x = 0 (AC coords), 2 m wide, 2 m tall. */
@@ -31,36 +25,6 @@ const DOOR = [{ x: 0, y: -1, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 2 },
 /** A portal record: flags 0, leading to cell 0x100 with 0x101 in its stab list. */
 const PORTAL = { flags: 0, otherCellId: 0x100, stabList: [0x101] };
 const NUM_CELLS = 4;
-
-/** A view that opens DOOR: a viewpoint on its enterable side, no frustum planes (every sphere touches). */
-function openView(): SurfaceView {
-  const poly = makeGatePortalPoly(DOOR, PORTAL.flags)!;
-  const gate: BuildingGate = { cells: [0x100], polys: [poly] };
-  for (const x of [5, -5]) {
-    const view = { viewpoints: [{ x, y: 0, z: 1 }], frustum: [] } as unknown as SurfaceView;
-    if (gateOpen(gate, view)) return view;
-  }
-  throw new Error('no side of the test doorway opens it');
-}
-/** The same doorway seen from the side it does not open to. */
-function closedView(): SurfaceView {
-  const open = openView();
-  return { ...open, viewpoints: [{ x: -open.viewpoints[0].x, y: 0, z: 1 }] } as SurfaceView;
-}
-
-/** A cell group as EnvCellRenderer.createCellMesh builds it: one cellGeometry mesh with its own material. */
-function cellGroup(name: string): { group: THREE.Group; material: THREE.MeshLambertMaterial } {
-  const group = new THREE.Group();
-  group.name = name;
-  const material = new THREE.MeshLambertMaterial();
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
-  mesh.userData.cellGeometry = true;
-  // A static in the cell (furniture): not cell structure, never clipped.
-  const furniture = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshLambertMaterial());
-  furniture.name = `${name}_furniture`;
-  group.add(mesh, furniture);
-  return { group, material };
-}
 
 describe('BUG.cell-floor-terrain-fight - which doors may clip their cells', () => {
   const punch = () => ({ visible: false });
@@ -76,48 +40,6 @@ describe('BUG.cell-floor-terrain-fight - which doors may clip their cells', () =
     expect(buildBuildingGates([PORTAL], new Map(), NUM_CELLS, punch, () => 0)[0].punchComplete).toBe(false);
     expect(buildBuildingGates([PORTAL], polys, NUM_CELLS, () => null, () => 1)[0].punchComplete).toBe(false);
     expect(buildBuildingGates([PORTAL], polys, NUM_CELLS, punch)[0].punchComplete).toBe(false);
-  });
-});
-
-describe('BUG.cell-floor-terrain-fight - the indoor view\'s cell pass is never clipped (real renderer) (dead under acgl2)', () => {
-  const doorway = (z: number): PortalPolygon => [
-    new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z),
-  ];
-  function scene() {
-    const s = new THREE.Scene();
-    s.background = new THREE.Color(0.5, 0.6, 0.7);
-    const terrain = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshLambertMaterial());
-    const { group: cell } = cellGroup('envcell_7d640105');
-    cell.userData.envCellId = 0x7d640105;
-    s.add(terrain, cell);
-    for (const o of s.children) o.position.set(0, 0, -5);
-    return { s, cell };
-  }
-  const ctx = (outsidePortals: PortalPolygon[]): IndoorViewContext => ({
-    // The near plane stands in the viewer's cell, so a doorway behind the camera draws no backdrop (backdropVisible).
-    blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: 0x7d640105, cellAt: () => 0x7d640105, outsidePortals,
-  });
-  const cam = () => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
-
-  it('with the backdrop: Clear(4) clears the stencil to the punch bit before the cells draw, then the clear value is 0 again', () => {
-    const { renderer, stub } = createStubRenderer();
-    const { s } = scene();
-    renderIndoorView(renderer, s, cam(), ctx([doorway(-4)]));
-    expect(stub.log.clears[0] & GL_COLOR_BUFFER_BIT).not.toBe(0);
-    expect(stub.log.clears.slice(1)).toEqual([GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT]);
-    expect(stub.log.clearStencilValues[1]).toBe(PORTAL_PUNCH_STENCIL_BIT);
-    stub.reset();
-    renderer.render(new THREE.Scene(), cam());
-    expect(stub.log.clearStencilValues[0]).toBe(0);
-  });
-
-  it('without the backdrop: the cell pass\'s own clear sets the punch bit', () => {
-    const { renderer, stub } = createStubRenderer();
-    const { s } = scene();
-    renderIndoorView(renderer, s, cam(), ctx([doorway(4)]));
-    expect(stub.log.clears).toHaveLength(1);
-    expect(stub.log.clears[0] & GL_STENCIL_BUFFER_BIT).not.toBe(0);
-    expect(stub.log.clearStencilValues[0]).toBe(PORTAL_PUNCH_STENCIL_BIT);
   });
 });
 

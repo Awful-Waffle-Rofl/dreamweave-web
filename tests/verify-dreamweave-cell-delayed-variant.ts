@@ -333,10 +333,10 @@ describe('re-review R2: the in-cell variant shares the base program unless a com
   });
 });
 
-// ---------------------------------------------------------------- F2 remainder: the real SceneManager hands its render counter to the indoor view
+// ---------------------------------------------------------------- F2 remainder: the real SceneManager runs the world draw hook once per frame
 
-describe('F2: SceneManager.render counts drawn frames and runs the world draw hook once per frame', () => {
-  it('two real render() calls: the counter goes 1, 2, 3 and the hook runs once each (the indoor view is no longer drawn through three, so the memo hand-off to renderIndoorView is gone)', () => {
+describe('F2: SceneManager.render runs the world draw hook once per frame', () => {
+  it('two real render() calls run the hook once each (the indoor view is no longer drawn through three: the render counter and the memo hand-off to renderIndoorView are gone)', () => {
     const sm = new SceneManager();
     let passes = 0;
     (sm as unknown as { renderer: unknown }).renderer = {
@@ -344,12 +344,13 @@ describe('F2: SceneManager.render counts drawn frames and runs the world draw ho
     };
     sm.worldDrawHook = () => { passes++; };
     sm.camera.updateMatrixWorld(true);
-    expect(sm.renderSerial).toBe(0);
     for (const n of [1, 2, 3]) {
       passes = 0;
       sm.render();
-      expect([sm.renderSerial, passes]).toEqual([n, 1]);
+      expect([n, passes]).toEqual([n, 1]);
     }
+    expect((sm as unknown as Record<string, unknown>).renderSerial).toBeUndefined();
+    expect((sm as unknown as Record<string, unknown>).indoorView).toBeUndefined();
   });
 
   it('with no world draw hook (before the acgl2 install, after its dispose) a frame draws nothing: three\'s render is never called, with or without a frame hook, and the hook draws once it is set', () => {

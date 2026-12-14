@@ -10,7 +10,7 @@ import { TerrainCollision } from '../../../packages/shared/src/physics/TerrainCo
 import { RetailCameraRig } from '../../../packages/renderer/src/scene/RetailCameraRig.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_VIEWER_UP } from '../../../packages/renderer/src/scene/RetailCamera.js';
 import { CameraRecord } from '../../../packages/world-geom/src/records/camera.js';
-import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
+import { cameraGateView } from '../../../packages/renderer/src/scene/cameraGateView.js';
 import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { FAR_INTERIOR_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
 import type { CensusWorld } from './world.js';

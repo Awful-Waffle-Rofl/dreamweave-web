@@ -209,7 +209,7 @@ export class EnvCellRenderer {
     // The cells its other portals lead to (DungeonCollision.componentOf / findCellContaining).
     const neighborCellIds = envCell.cellPortals.filter((p) => p.otherCellId !== 0xFFFF)
       .map((p) => ((cellId & 0xffff0000) | p.otherCellId) >>> 0);
-    // BUG.doorway-pvs-over-terrain — every portal, for the indoor view's flood (scene/IndoorView.ts cellPortalGraph).
+    // BUG.doorway-pvs-over-terrain - every portal, for the indoor view's flood (world-geom portalFlood.ts cellPortalGraph).
     return { cellStruct, position: envCell.position, outsidePortalPolygonIds, neighborCellIds, cellPortals: envCell.cellPortals };
   }
 
