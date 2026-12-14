@@ -35,6 +35,7 @@ export const PARTICLES_JS = `(() => {
     });
   }
   // C5b: where the emitters' parent frames come from, and (for an object with a part emitter) the record's part frames against the three part node they replace.
+  let selfClaim = null, selfChecked = null, selfMaxDelta = null, selfSet = null;
   let recordEmitters = null, nodeEmitters = null, partChecked = null, partMissing = null, partMaxDelta = null, claimedObjects = null;
   if (ac && ac.spellEffects && ac.serverObjectManager) {
     recordEmitters = 0; nodeEmitters = 0; partChecked = 0; partMissing = 0; partMaxDelta = 0; claimedObjects = 0;
@@ -55,9 +56,12 @@ export const PARTICLES_JS = `(() => {
       }
     };
     for (const o of som.getAllObjects().values()) check(o.record, o.mesh);
+    const pre = partChecked, preD = partMaxDelta;
     check(som.records.self, ac.playerModel);
+    selfClaim = som.records.self.wantPartFrames; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet).filter((v) => v === 1).length;
+    selfMaxDelta = selfChecked > 0 ? partMaxDelta : 0; void preD;
   }
-  return { recordEmitters, nodeEmitters, claimedObjects, partChecked, partMissing, partMaxDelta, enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
+  return { selfClaim, selfChecked, selfSet, selfMaxDelta, recordEmitters, nodeEmitters, claimedObjects, partChecked, partMissing, partMaxDelta, enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
 })()`;
 
 interface Reading {
@@ -65,6 +69,7 @@ interface Reading {
   world: { emitters: number; particles: number; instances: number; refused: number; dropped: number; degradedOut: number } | null;
   sky: Array<{ emitters: number; instances: number }> | null;
   threeSimulated: number | null; threeMeshes: number | null; threeInstanced: number | null;
+  selfClaim?: number | null; selfChecked?: number | null; selfSet?: number | null; selfMaxDelta?: number | null;
   recordEmitters: number | null; nodeEmitters: number | null; claimedObjects: number | null; partChecked: number | null; partMissing: number | null; partMaxDelta: number | null;
 }
 
@@ -119,8 +124,30 @@ export async function main(argv: string[]): Promise<number> {
       const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.acgl2)`);
       if (!has) { log('[live-particles] the page has no acgl2 contract (a player build, or acgl2 did not install)'); return 3; }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames; the emitters start as their objects do
-      const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
-      const reading = await page.evaluate(PARTICLES_JS) as Reading;
+      const castId = Number(flag('cast', '0'));
+      let reading: Reading;
+      let cap: { url: string | null; lit: number };
+      if (castId > 0) {
+        // C5b: a spell cast by the local player (its windup puts part emitters on the caster's hands). Mid-effect: the census reads the record's part frames against the three
+        // part nodes at three moments of the cast, keeping the worst delta, and the screenshot is taken at the middle one.
+        await page.evaluate(`(() => { const c = window.acDebug.sendChat; c('@god'); c('@addspell ${castId}'); })()`);
+        await page.waitForTimeout(2500);
+        await page.evaluate(`window.__castSpell(${castId}, null)`);
+        let worst = 0, best: Reading | null = null, shot: { url: string | null; lit: number } | null = null;
+        for (const wait of [500, 500, 500]) {
+          await page.waitForTimeout(wait);
+          const r = await page.evaluate(PARTICLES_JS) as Reading;
+          worst = Math.max(worst, r.selfMaxDelta ?? 0);
+          if (best === null || (r.selfSet ?? 0) >= (best.selfSet ?? 0)) { best = r; }
+          if (shot === null) shot = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
+        }
+        reading = { ...best!, selfMaxDelta: worst };
+        cap = shot!;
+        log(`[live-particles] cast ${castId}: self part-emitter claim ${reading.selfClaim}, self part frames written ${reading.selfSet}, compared with a three node ${reading.selfChecked}, worst delta over the cast ${worst}`);
+      } else {
+        cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
+        reading = await page.evaluate(PARTICLES_JS) as Reading;
+      }
       const url = cap.url;
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'particles.png'), Buffer.from((url as string).slice(22), 'base64'));
