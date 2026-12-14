@@ -23,7 +23,6 @@ import {
   WIELDED_PLACEMENT_KEY,
   type WieldedMeshBuilder,
 } from '../packages/renderer/src/models/WieldedItemVisual';
-import { TRANSLUCENCY_ORIGINAL_KEY } from '../packages/renderer/src/models/ObjectTranslucency';
 
 const SWORD_SETUP = 0x02000181;
 
@@ -177,11 +176,10 @@ describe('held item keeps its own state', () => {
   it('draws at its own server translucency (a Crystal Caul orb at 0.5)', () => {
     const visual = itemVisualDescOf({ setupId: SWORD_SETUP, translucency: 0.5 })!;
     expect(visual.translucency).toBe(0.5);
+    // The copy's translucency is its record's (C1b-3f-3): the held copy a script and acgl2 draw is covered by the held-copy state tests; the mesh built here is unlinked.
     const mesh = buildWieldedItemMesh(partBuilder, visual, 0, () => null)!;
     const mat = ((mesh.children[0].children[0]) as THREE.Mesh).material as THREE.Material;
-    expect(mat.transparent).toBe(true);
-    expect(mat.opacity).toBeCloseTo(0.5, 5);
-    expect(mesh.userData[TRANSLUCENCY_ORIGINAL_KEY]).toBe(0.5);
+    expect(mat.opacity).toBe(1);
   });
 
   it('an opaque item stays opaque and records its Placement for a re-attach', () => {

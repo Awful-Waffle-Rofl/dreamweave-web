@@ -23,12 +23,12 @@ import { ownMeshMaterials } from '../models/MaterialOwnership.js';
 import { setObjectNoDraw } from './ObjectLights.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
-import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
-import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
+import { setPartMaterialValue } from '../models/PartMaterialState.js';
+import { linkedRecord, linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
-import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
+import { DEFAULT_TRANSLUCENCY, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
  * PhysicsScriptPlayer — the per-object script, hook and particle machinery of
@@ -735,31 +735,7 @@ export class PhysicsScriptPlayer {
     } else {
       parts = objectParts(anchor);
     }
-    for (const part of parts) this.applyPartMaterialValue(kind, part, value);
-  }
-
-  /**
-   * One part's luminous / diffuse value (CPhysicsPart::SetLuminosity /
-   * SetDiffusion), remembered on the part node (PART_SCRIPT_MATERIAL_KEY) so
-   * a rebuilt or transplanted part, a degrade level built later
-   * (RENDER.lazy-lod-misses-state) and the cell / landscape material swap
-   * all keep it (PartMaterialState).
-   */
-  private applyPartMaterialValue(kind: 'luminous' | 'diffuse', part: THREE.Object3D, value: number): void {
-    setPartMaterialValue(kind, part, value);
-  }
-
-  /**
-   * FX.part-script-state-lost-on-rebuild — the part node `from` was rebuilt
-   * as `to`. Retail keeps the CPhysicsPart and swaps only its GfxObj
-   * (CPartArray::SetPart @ 00518580 → CPhysicsPart::SetPart @ 0050e700), so
-   * the translucency, luminosity and diffusion a script left on it stay.
-   */
-  private carryPartState(from: THREE.Object3D, to: THREE.Object3D): void {
-    carryPartTranslucency(from, to);
-    const rec = from.userData[PART_SCRIPT_MATERIAL_KEY] as PartScriptMaterial | undefined;
-    if (rec?.luminous !== undefined) this.applyPartMaterialValue('luminous', to, rec.luminous);
-    if (rec?.diffuse !== undefined) this.applyPartMaterialValue('diffuse', to, rec.diffuse);
+    for (const part of parts) setPartMaterialValue(kind, part, value);
   }
 
   /** Anchors whose emitters are hidden (their static object is not drawn). */
@@ -950,16 +926,7 @@ export class PhysicsScriptPlayer {
     const systems = this.objectSystems.get(anchor);
     // Each emitter follows its part on the new mesh (the old parts are disposed).
     if (systems) for (const sys of systems) sys.rebindParent(from, to);
-    // FX.part-script-state-lost-on-rebuild — each part keeps its script values.
-    const fromParts = from.children.filter(c => PART_NAME_RE.test(c.name));
-    if (fromParts.length === 0) {
-      if (!to.children.some(c => PART_NAME_RE.test(c.name))) this.carryPartState(from, to);
-    } else {
-      for (const part of fromParts) {
-        const next = objectPart(to, Number(part.name.slice(5)));
-        if (next) this.carryPartState(part, next);
-      }
-    }
+    // FX.part-script-state-lost-on-rebuild - each part keeps its script values: they are the object record's (a part's slot outlives its node), nothing is carried here.
     this.reapplyObjectTranslucency(to);
   }
 
@@ -968,8 +935,8 @@ export class PhysicsScriptPlayer {
    * non-default object translucency is set on every part again.
    */
   private reapplyObjectTranslucency(anchor: THREE.Object3D): void {
-    const t = anchor.userData[TRANSLUCENCY_KEY] as number | undefined;
-    if (t !== undefined && t !== DEFAULT_TRANSLUCENCY) setObjectTranslucency(anchor, t);
+    const t = linkedRecord(anchor)?.liveTranslucency;
+    if (t !== undefined && t === t && t !== DEFAULT_TRANSLUCENCY) setObjectTranslucency(anchor, t);
   }
 
   /**
@@ -1002,7 +969,6 @@ export class PhysicsScriptPlayer {
           this.gfxOwner.set(to, rec);
         }
       }
-      this.carryPartState(from, to);
     }
     // An emitter whose part was not built yet rode the object itself
     // (emitterParentNode's fallback): re-resolve every emitter by its hook's

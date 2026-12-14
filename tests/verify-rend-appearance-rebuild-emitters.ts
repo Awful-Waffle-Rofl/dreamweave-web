@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
-import { ServerObjectManager, TRANSLUCENCY_KEY } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
@@ -63,7 +63,8 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     const old = obj.mesh!;
     const recBefore = obj.record;
     expect(recBefore).toBeDefined();
-    expect(old.userData[TRANSLUCENCY_KEY]).toBe(0.4);
+    expect(recBefore!.liveTranslucency).toBe(0.4);
+    expect(recBefore!.translucencyOriginal).toBe(0.4);
     const calls: [THREE.Object3D | null, THREE.Object3D][] = [];
     som.onMeshReplaced = (o, prev) => calls.push([o.mesh, prev]);
     som.updateAppearance(descEvent(1));
@@ -74,8 +75,8 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     // C1b-3b: the object's script anchor is its record, and a rebuild keeps it: the new mesh is linked to the same record.
     expect(obj.record).toBe(recBefore);
     expect(scriptAnchor(obj.mesh!)).toBe(recBefore);
-    const mat = (obj.mesh!.children[0] as THREE.Mesh).material as THREE.Material;
-    expect(mat.opacity).toBeCloseTo(0.6, 6);
+    expect(recBefore!.liveTranslucency).toBeCloseTo(0.4, 6); // DoObjDescChanges re-applies the object's translucency (the record's: no material is written)
+    expect(recBefore!.translucencyOriginal).toBeCloseTo(0.4, 6);
   });
 
   it('a failed rebuild leaves no mesh, warns on the console with guid + setup id, and still notifies the owner', () => {

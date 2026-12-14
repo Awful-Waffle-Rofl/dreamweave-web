@@ -13,7 +13,8 @@
  *   - `drawn`: the result of the host's visibility rules for the root (cell, offscreen and hide rules); acgl2 files the object only while it is true.
  *   - `hidden`: the object's PhysicsState Hidden bit as the host last wrote it. `noDegrade`: the object's parts never degrade (the local player's own model).
  *   - `viewerFadeQ`: the camera's viewer fade on the root in millionths (0 = none, 1_000_000 = fully faded), an integer so the feed can compare it unboxed.
- *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet.
+ *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet. `translucencyOriginal`: the server's Translucency
+ *     (CPhysicsObj::translucencyOriginal), the floor every later fade clamps to; 0 until the server sends one.
  *   - `drawnFrame`: the frame number the object feed last filed and posed the object in (-1 = never, or since the record was handed back). The feed writes it, `drewRecord` reads it, and the object
  *     census (tools/acgl2-object-census) judges "drawn by acgl2" from it; it replaces the stamp the feed used to write on the three root.
  *
@@ -65,6 +66,7 @@ export class ObjectRecord {
   noDegrade = false;
   viewerFadeQ = 0;
   liveTranslucency = RECORD_NONE;
+  translucencyOriginal = 0;
   /** The frame number the object feed last posed this object in (-1 = never): the feed's drawn-frame stamp, kept on the record instead of on a three root. */
   drawnFrame = -1;
 
@@ -195,6 +197,26 @@ export class ObjectRecord {
     this.version++;
   }
 
+  /**
+   * The host filed the object's parts again (a build, a transplant): exactly `indices` are live afterwards. A slot that stays keeps its values (they are the part's, not the node's:
+   * retail swaps only the part's GfxObj, CPartArray::SetPart @ 00518580); a slot that is not in the list goes back to the defaults, and the count follows the highest index.
+   * Allocates (a rebuild, not a frame).
+   */
+  setLiveParts(indices: readonly number[]): void {
+    let n = 0;
+    for (const i of indices) if (i + 1 > n) n = i + 1;
+    const keep = new Uint8Array(Math.max(n, this.partCount));
+    for (const i of indices) keep[i] = 1;
+    if (keep.length > this.partCount) this.setPartCount(keep.length);
+    for (let i = 0; i < keep.length; i++) {
+      if (keep[i] !== 0) { if (this.partLive[i] === 0) { this.partLive[i] = 1; this.version++; } }
+      else if (this.partLive[i] !== 0 || this.translucencyQ[i] !== 0 || this.partHidden[i] !== 0 || this.undrawnKids[i] !== 0 || this.luminous[i] === this.luminous[i] || this.diffuse[i] === this.diffuse[i]) {
+        this.translucencyQ[i] = 0; this.partLive[i] = 0; this.partHidden[i] = 0; this.undrawnKids[i] = 0; this.luminous[i] = NaN; this.diffuse[i] = NaN; this.version++;
+      }
+    }
+    if (n < this.partCount) { this.partCount = n; this.version++; }
+  }
+
   /** The host rebuilt the object's parts: every slot goes (the arrays keep their capacity) and the writers refill what exists. */
   clearParts(): void {
     this.resetParts(0, this.partCount);
@@ -219,7 +241,7 @@ export class ObjectRecord {
     this.quat.fill(0); this.quat[3] = 1;
     this.objScale = 1; this.cellId = 0;
     this.geometry = false; this.drawn = false; this.hidden = false; this.noDegrade = false;
-    this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.drawnFrame = -1;
+    this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.translucencyOriginal = 0; this.drawnFrame = -1;
     this.heldGuid = 0; this.heldLoc = -1; this.heldPlacement = NaN; this.held.length = 0;
     this.resetParts(0, this.partCount);
     this.partCount = 0;

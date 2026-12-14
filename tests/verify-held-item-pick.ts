@@ -18,8 +18,7 @@ import * as THREE from 'three';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, rescaleHeldCopiesForHolder } from '../packages/renderer/src/models/WieldedItemVisual.js';
-import { LIGHT_HIGH, setObjectLighting, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.js';
-import { inheritPartTranslucency, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { LIGHT_HIGH } from '../packages/renderer/src/world/SelectionLighting.js';
 
 const HOLDER = 0x50000001;
 const SWORD = 0x80000010;
@@ -101,33 +100,15 @@ describe('heldCopyGuidAt', () => {
 // ── The same bug class, swept: what reads a held item reads its drawn copy,
 // and what acts on a holder leaves its held items alone. ──
 
-const meshesOf = (root: THREE.Object3D): THREE.Mesh[] => {
-  const out: THREE.Mesh[] = [];
-  root.traverse((o) => { if (o instanceof THREE.Mesh) out.push(o); });
-  return out;
-};
-
-describe('selection lighting — CPartArray::SetLightingInternal touches the object’s own parts', () => {
-  it('lighting a holder leaves its held copy’s materials alone', () => {
-    const root = holderModel([SWORD]);
-    const [body, sword] = [root.getObjectByName('part_0')!.children[0] as THREE.Mesh, meshesOf(heldCopiesUnder(root, SWORD)[0])[0]];
-    const swordMat = sword.material;
-    const copies: LightingCopies = new Map();
-    setObjectLighting(root, LIGHT_HIGH, copies);
-    expect(copies.has(body)).toBe(true);
-    expect(copies.has(sword)).toBe(false);
-    expect(sword.material).toBe(swordMat);
-  });
-
+describe('selection lighting — CPartArray::SetLightingInternal touches the object’s own parts (its record\'s lightLevels)', () => {
   it('selecting a held sword lights its drawn copy, not its own hidden mesh', () => {
     const som = world([SWORD], [SWORD]);
     const copy = heldCopiesUnder(som.getObject(HOLDER)!.mesh!, SWORD)[0];
     expect(som.drawnRoot(som.getObject(SWORD)!)).toBe(copy);
     expect(som.setLighting(SWORD, LIGHT_HIGH)).toBe(true);
-    const sword = meshesOf(copy)[0];
-    expect(som.getObject(SWORD)!.lightingCopies!.has(sword)).toBe(true);
+    expect(som.getObject(SWORD)!.lightLevels).toBe(LIGHT_HIGH); // what acgl2 draws the sword's copy with (no material is copied)
     // The holder's body is not lit by the sword's selection.
-    expect(som.getObject(HOLDER)!.lightingCopies).toBeUndefined();
+    expect(som.getObject(HOLDER)!.lightLevels).toBeUndefined();
     expect(som.restoreLighting(SWORD)).toBe(true);
   });
 
@@ -159,21 +140,6 @@ describe('a live holder ObjScale keeps its held items’ own size (UpdateChild f
     rescaleHeldCopiesForHolder(root, 2);
     expect(heldCopiesUnder(root, SWORD)[0].scale.x).toBeCloseTo(0.5);
     expect(dart.scale.x).toBeCloseTo(1);
-  });
-});
-
-describe('inheritPartTranslucency — an undrawn held copy does not hide the holder’s new part', () => {
-  it('a held copy flagged undrawn on a sibling part is not the holder’s own undrawn part', () => {
-    const root = holderModel([SWORD]);
-    for (const m of meshesOf(heldCopiesUnder(root, SWORD)[0])) m.userData[PART_UNDRAWN_KEY] = true;
-    const part = new THREE.Group(); const built = box(0);
-    inheritPartTranslucency(part, built, [root.getObjectByName('part_0')!]);
-    expect(built.visible).toBe(true);
-    // The holder's own undrawn part still carries over.
-    (root.getObjectByName('part_0')!.children[0] as THREE.Mesh).userData[PART_UNDRAWN_KEY] = true;
-    const built2 = box(0);
-    inheritPartTranslucency(part, built2, [root.getObjectByName('part_0')!]);
-    expect(built2.visible).toBe(false);
   });
 });
 

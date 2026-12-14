@@ -14,8 +14,6 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import { FEED_WHY_NAMES } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -40,23 +38,21 @@ const probeJs = (frames: number): string => `(async () => {
     const all = ac.serverObjectManager.getAllObjects();
     const groups = new Map();
     const F = ${JSON.stringify({ player: ObjectDescriptionFlag.Player, attackable: ObjectDescriptionFlag.Attackable, other: ObjectDescriptionFlag.Door | ObjectDescriptionFlag.Portal | ObjectDescriptionFlag.LifeStone | ObjectDescriptionFlag.Corpse | ObjectDescriptionFlag.BindStone, creature: ItemType.Creature })};
-    const K = ${JSON.stringify({ script: PART_SCRIPT_MATERIAL_KEY, hidden: PART_HIDDEN_KEY, tq: PART_TRANSLUCENCY_Q_KEY, undrawn: PART_UNDRAWN_KEY })};
     const kindOf = (o) => {
       const f = o.objectDescFlags | 0, t = o.itemType | 0;
       if (f & F.player) return 'player';
       if (t & F.creature) return (f & F.attackable) ? 'creature' : 'npc';
       return (f & F.other) ? 'other' : 'item';
     };
-    const partDetail = (mesh) => {
+    const partDetail = (rc) => {
       const out = new Set(); let t0 = null;
-      for (const part of mesh ? mesh.children : []) {
-        if (!part.name.startsWith('part_')) continue;
-        const ud = part.userData;
-        if (ud[K.script] !== undefined) out.add('script-material');
-        const hidden = ud[K.hidden] === true;
-        const pt = hidden ? 1000000 : (typeof ud[K.tq] === 'number' ? ud[K.tq] : 0);
+      for (let i = 0; i < (rc ? rc.partCount : 0); i++) {
+        if (rc.partLive[i] === 0) continue;
+        if (!Number.isNaN(rc.luminous[i]) || !Number.isNaN(rc.diffuse[i])) out.add('script-material');
+        const hidden = rc.partHidden[i] !== 0;
+        const pt = hidden ? 1000000 : rc.translucencyQ[i];
         if (t0 === null) t0 = pt; else if (pt !== t0) out.add('part-translucency-differs');
-        for (const k of part.children) if (k.userData[K.undrawn] === true && !hidden) out.add('part-undrawn');
+        if (rc.undrawnKids[i] !== 0 && !hidden) out.add('part-undrawn');
       }
       return Array.from(out).sort().join('+') || 'none';
     };
@@ -66,7 +62,7 @@ const probeJs = (frames: number): string => `(async () => {
       const wcid = typeof o.weenieClassId === 'number' ? o.weenieClassId : null;
       const name = String(o.name || '');
       const kind = kindOf(o);
-      const detail = why === 'part-state' ? partDetail(o.mesh) : '';
+      const detail = why === 'part-state' ? partDetail(o.record) : '';
       const key = wcid + '|' + why + '|' + kind + '|' + detail;
       const g = groups.get(key) || { wcid, name, why, kind, detail, n: 0, sampleGuid: guid };
       g.n++; groups.set(key, g);

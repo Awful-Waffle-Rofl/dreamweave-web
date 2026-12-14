@@ -20,7 +20,7 @@
  */
 import type * as THREE from 'three';
 import type { PhysicsScript } from '@ac/dat-parser';
-import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { playCreationDefaultScript } from '../effects/PlayScriptResolve.js';
 import { scriptAnchor } from '../effects/ScriptAnchors.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
@@ -71,6 +71,8 @@ export function initLocalPlayerObject(model: THREE.Object3D, create: LocalPlayer
   record.viewerFadeQ = 0;
   // C1a-2: the model's part state is mirrored into the record from here on (the part writers find it through the link). The parts the build made, and any state they already carry, are filed now.
   linkPartRecord(model, record);
+  // A new model starts with no part state (the record outlives the model it was filed from).
+  record.clearParts(); record.liveTranslucency = RECORD_NONE; record.translucencyOriginal = 0;
   refreshRecord(model);
   record.objScale = create.objScale && create.objScale > 0 ? create.objScale : 1;
   model.userData[DegradeLod.NO_DEGRADE_KEY] = true;

@@ -1,58 +1,21 @@
 import * as THREE from 'three';
-import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
-import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts } from './ElidedParts.js';
 import { linkedRecord } from './PartRecordLink.js';
 
 /**
- * DECOMP.transparent-tween-clobbers — an object's translucency, the way
- * retail's CPhysicsObj / CPhysicsPart / CMaterial hold it.
+ * DECOMP.transparent-tween-clobbers - an object's translucency, the way retail's CPhysicsObj / CPhysicsPart hold it. The state lives in the object's `ObjectRecord`
+ * (C1b-3f-3): nothing here writes a material or a mesh flag, acgl2 draws the object from the record.
  *
- *  - CPhysicsObj::SetTranslucencyInternal @ 0050f960 clamps the value to
- *    `translucencyOriginal` (the PhysicsDesc Translucency the server sent;
- *    set_description @ :267607) and hands it to every PART
- *    (CPartArray::SetTranslucencyInternal @ 00518340) — the object's own
- *    parts, never the objects it holds (children are SetTranslucencyHierarchical
- *    only).
- *  - CPhysicsPart::SetTranslucency @ 0050e670: 1.0 sets the part's no-draw
- *    bit (the material is left as it is); any other value clears it and, when
- *    the value is the GfxObj material's own (CurSettingsAreDefault @ 0050d9e0 —
- *    0), RestoreMaterial @ 0050df70 drops the part's copy so it draws exactly
- *    as authored again; otherwise CopyMaterial + CMaterial::SetTranslucencySimple
- *    @ 005396f0 writes the MATERIAL alpha (1 − t), which D3D modulates with the
- *    surface's own alpha — a translucent surface stays proportionally
- *    translucent, it is never forced opaque.
+ *  - CPhysicsObj::SetTranslucencyInternal @ 0050f960 clamps the value to `translucencyOriginal` (the PhysicsDesc Translucency the server sent;
+ *    set_description @ :267607: the record's `translucencyOriginal`), remembers it (`liveTranslucency`) and hands it to every PART
+ *    (CPartArray::SetTranslucencyInternal @ 00518340) - the object's own parts, never the objects it holds (children are SetTranslucencyHierarchical only).
+ *  - CPhysicsPart::SetTranslucency @ 0050e670: 1.0 sets the part's no-draw bit (`partHidden`; the part's value is left as it is); any other value clears it
+ *    and stores the value (`translucencyQ`, millionths). acgl2 then draws the part at material alpha 1 - t over the surface's own, or not at all.
+ *  - CPhysicsPart::SetLuminosity / SetDiffusion @ 0050e5f0: the part's `luminous` / `diffuse` (`models/PartMaterialState.ts`).
  *
- * Each material's authored opacity / transparent flag is recorded the first
- * time a part's copy is written, so the default restores exactly that.
+ * A part is found through its root's record link (PartRecordLink): a root with no link (a clone, a preview figure) writes nothing. Retail swaps only a part's GfxObj when
+ * its look changes (CPartArray::SetPart @ 00518580), so a part's state outlives the node that was drawn for it: the slot keeps its values across a rebuild of the nodes.
  */
-
-/** userData key on an object root: its current translucency (CPhysicsObj::translucency). */
-export const TRANSLUCENCY_KEY = 'acTranslucency';
-/** userData key on an object root: the server's translucency floor (CPhysicsObj::translucencyOriginal). */
-export const TRANSLUCENCY_ORIGINAL_KEY = 'acTranslucencyOriginal';
-/** userData key on a part node: CPhysicsPart::curTranslucency. */
-export const PART_TRANSLUCENCY_KEY = 'acPartTranslucency';
-/**
- * userData key on a part node: `Math.round(translucency * 1e6)`, an integer (a Smi), written beside PART_TRANSLUCENCY_KEY by the one writer (setPartTranslucency)
- * and deleted with it. acgl2's object feed reads this every frame instead of the double: a keyed load of a double field boxes a heap number (16 B) each time.
- */
-export const PART_TRANSLUCENCY_Q_KEY = 'acPartTranslucencyQ';
-/**
- * userData key on a part's mesh: not drawn at translucency 1 (the part's
- * draw_state bit 1). SWEEP1006 part no-draw — the flag lives on the part's
- * own mesh, never on its material: a cached material is shared by every
- * object drawing that surface (MaterialFactory), so hiding it hid them all.
- */
-export const PART_UNDRAWN_KEY = 'acPartUndrawn';
-/**
- * userData key on a part node: the part's own draw_state bit 1 (set at
- * translucency 1). Kept on the part so a part that has no meshes yet (a
- * streamed GfxObj not resident) still carries it to its rebuilt successor.
- */
-export const PART_HIDDEN_KEY = 'acPartHidden';
-/** PartMaterialState.PART_SCRIPT_MATERIAL_KEY (that module imports this one): a part's PhysicsScript luminous / diffuse record. */
-const PART_SCRIPT_MATERIAL_KEY = 'acScriptPartMaterial';
 
 /**
  * userData key on an object root: its CPhysicsObj::state (PhysicsState),
@@ -79,14 +42,6 @@ function ownerCloaked(part: THREE.Object3D): boolean {
 /** DEFAULT_TRANSLUCENCY (globals.tsv): a part with this value draws its authored material. */
 export const DEFAULT_TRANSLUCENCY = 0;
 
-interface AuthoredAlpha {
-  opacity: number;
-  transparent: boolean;
-  depthWrite: boolean;
-  alphaTest: number;
-  blending: THREE.Blending;
-}
-
 /**
  * The object's CPhysicsPart nodes: its setup group's DIRECT `part_N`
  * children (a wielded item's own `part_N` never counts). An anchor with no
@@ -107,7 +62,7 @@ export function objectPart(root: THREE.Object3D, index: number): THREE.Object3D 
 }
 
 /**
- * The meshes a part draws itself — not the objects attached to it (a
+ * The meshes a part draws itself - not the objects attached to it (a
  * wielded item is a child CPhysicsObj on the CHILDLIST, tagged
  * `userData.wieldedGuid`).
  */
@@ -121,261 +76,8 @@ export function partMeshes(part: THREE.Object3D, out: THREE.Mesh[] = []): THREE.
   return out;
 }
 
-/** Whether `mat` is a faded copy: a part fade has lowered it below its recorded authored opacity. */
-export function isFadedMaterial(mat: THREE.Material): boolean {
-  const a = mat.userData?.[AUTHORED_KEY] as AuthoredAlpha | undefined;
-  return a !== undefined && mat.opacity < a.opacity;
-}
-
-function authoredOf(mat: THREE.Material): AuthoredAlpha {
-  let a = mat.userData[AUTHORED_KEY] as AuthoredAlpha | undefined;
-  if (!a) {
-    a = { opacity: mat.opacity, transparent: mat.transparent, depthWrite: mat.depthWrite, alphaTest: mat.alphaTest, blending: mat.blending };
-    mat.userData[AUTHORED_KEY] = a;
-  }
-  return a;
-}
-
-/**
- * A copy of `mat` drawing its AUTHORED look: drawn, at the surface's own
- * opacity/transparency, whatever translucency the world object is at. For
- * views that show the object independently of its world state — retail's
- * paperdoll is a fresh CPhysicsObj copy (gmPaperDollUI::RedressCreature @
- * 004a3bc0), so a Hidden/fading player (login, portal) still appears whole.
- * The caller owns (and disposes) the copy; textures stay shared.
- */
-export function authoredMaterialCopy(mat: THREE.Material): THREE.Material {
-  const copy = mat.clone();
-  inheritRetailLighting(mat, copy);
-  copy.visible = true;
-  const a = mat.userData[AUTHORED_KEY] as AuthoredAlpha | undefined;
-  if (a) restoreAuthored(copy, a);
-  return copy;
-}
-
-/** CPhysicsPart::SetTranslucency @ 0050e670 on one part (a no-op while its object is Cloaked). */
-export function setPartTranslucency(part: THREE.Object3D, value: number): void {
-  // `physobj == NULL || (physobj->state & 0x100000) == 0`: a Cloaked
-  // object's parts keep whatever they show (the object's own translucency
-  // value is still recorded by setObjectTranslucency).
-  if (ownerCloaked(part)) return;
-  writePartTranslucency(part, value);
-  recordPart(part); // the part's record (an object's, a held copy's): the one the feed reads
-}
-
-function writePartTranslucency(part: THREE.Object3D, value: number): void {
-  const t = Math.max(0, Math.min(1, value));
-  const meshes = partMeshes(part);
-  if (t === 1) {
-    // CPhysicsPart::SetTranslucency @ 0050e670: draw_state |= 1 — the PART is
-    // not drawn; its material is untouched (and may be shared).
-    part.userData[PART_HIDDEN_KEY] = true;
-    // Only meshes this call hides are marked, so un-hiding gives back exactly
-    // what was drawn. A mesh already hidden by someone else stays hidden: the
-    // base meshes DegradeLod swapped out for a part's degrades[0] GfxObj (a
-    // player's body parts at login, Hidden then UnHide) used to come back on
-    // top of the detailed level, drawing the boxy low-poly body over it.
-    for (const mesh of meshes) {
-      if (!mesh.visible) continue;
-      mesh.visible = false;
-      mesh.userData[PART_UNDRAWN_KEY] = true;
-    }
-    return;
-  }
-  delete part.userData[PART_HIDDEN_KEY];
-  const cur = (part.userData[PART_TRANSLUCENCY_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
-  for (const mesh of meshes) {
-    if (mesh.userData[PART_UNDRAWN_KEY]) { mesh.visible = true; delete mesh.userData[PART_UNDRAWN_KEY]; }
-  }
-  if (cur === t) return;
-  part.userData[PART_TRANSLUCENCY_KEY] = t;
-  part.userData[PART_TRANSLUCENCY_Q_KEY] = Math.round(t * 1e6);
-  // CurSettingsAreDefault @ 0050d9e0 also needs the part's diffuse and luminosity at their defaults:
-  // a part a PhysicsScript wrote them on (PartMaterialState's record) keeps its copies.
-  const scriptValues = part.userData[PART_SCRIPT_MATERIAL_KEY] !== undefined;
-  for (const mesh of meshes) {
-    if (t === DEFAULT_TRANSLUCENCY) {
-      // RestoreMaterial: the authored look.
-      for (const m of materialsOf(mesh)) {
-        const a = m.userData[AUTHORED_KEY] as AuthoredAlpha | undefined;
-        if (a) restoreAuthored(m, a);
-      }
-      // PERF.restored-copy-release — RestoreMaterial @ 0050df70 then drops the part's copy:
-      // the mesh draws the shared material again (MaterialOwnership.releaseRestoredCopies).
-      if (!scriptValues) releaseRestoredCopies(mesh);
-      continue;
-    }
-    applyFadeToMeshes([mesh], t);
-  }
-}
-
-/**
- * CopyMaterial + SetTranslucencySimple: material alpha 1 − t over the
- * surface's own. The copy's `has_alpha` (CMaterial::CheckAlphaValues
- * @ 005396a0: any alpha below 1) then makes D3DPolyRender::SetSurface
- * @ 0059c4d0 draw the part SRCALPHA/INVSRCALPHA with the alpha test off and
- * depth writes off (`local_8 = false`), whatever the surface's own flags —
- * a fading clip-map or opaque part must not keep occluding what is behind it.
- */
-function applyFadeToMeshes(meshes: THREE.Mesh[], t: number): void {
-  for (const mesh of meshes) {
-    for (const m of ownMeshMaterials(mesh)) {
-      const a = authoredOf(m);
-      if (!m.transparent || m.alphaTest !== 0) m.needsUpdate = true;
-      m.opacity = a.opacity * (1 - t);
-      // A surface already blending without an alpha test (alpha, additive,
-      // translucent) keeps its factors; an opaque or alpha-tested one is
-      // switched to SRCALPHA/INVSRCALPHA (SetSurface's has_alpha branch).
-      if (!a.transparent || a.alphaTest > 0) m.blending = THREE.NormalBlending;
-      m.transparent = true;
-      m.depthWrite = false;
-      m.alphaTest = 0;
-      // A faded copy never draws with alpha-to-coverage (DreamWeave Enhanced cut-out edges; always false upstream),
-      // so the warm's fadedMaterialVariant compiles the program the fade will actually use.
-      m.alphaToCoverage = false;
-    }
-  }
-}
-
-/**
- * PERF.firefox-cover-compile-stall — the material a part draws with while
- * fading (CopyMaterial + SetTranslucencySimple, as applyFadeToMeshes writes
- * it) for `material`, without touching any live mesh: a fresh copy, faded.
- * three.js keys that state (transparent, no alpha test, normal blending) as
- * its own program, so the warm compiles one per lit object surface under the
- * portal-space cover instead of the first fade (a materialize, a death)
- * linking them in a visible frame.
- */
-export function fadedMaterialVariant(material: THREE.Material, geometry?: THREE.BufferGeometry): THREE.Material {
-  const copy = ownedCopyOf(material, geometry);
-  applyFadeToMeshes([new THREE.Mesh(geometry, copy)], 0.5);
-  return copy;
-}
-
-/**
- * FX.part-script-state-lost-on-rebuild — a part node rebuilt as `to` (a
- * streamed GfxObj arriving, the local player's in-place part transplant)
- * keeps `from`'s CPhysicsPart translucency state: retail swaps only the
- * part's GfxObj (CPartArray::SetPart @ 00518580 → CPhysicsPart::SetPart
- * @ 0050e700), so curTranslucency and the draw_state bit stay on the part.
- */
-export function carryPartTranslucency(from: THREE.Object3D, to: THREE.Object3D): void {
-  const cur = (from.userData[PART_TRANSLUCENCY_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
-  const curTo = (to.userData[PART_TRANSLUCENCY_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
-  const hidden = from.userData[PART_HIDDEN_KEY] === true;
-  const hiddenTo = to.userData[PART_HIDDEN_KEY] === true;
-  if (cur !== curTo || (hiddenTo && !hidden)) setPartTranslucency(to, cur);
-  if (hidden && !hiddenTo) setPartTranslucency(to, 1);
-}
-
-function restoreAuthored(m: THREE.Material, a: AuthoredAlpha): void {
-  if (m.opacity !== a.opacity || m.transparent !== a.transparent || m.alphaTest !== a.alphaTest
-    || m.depthWrite !== a.depthWrite || m.blending !== a.blending) m.needsUpdate = true;
-  m.opacity = a.opacity;
-  m.transparent = a.transparent;
-  m.depthWrite = a.depthWrite;
-  m.alphaTest = a.alphaTest;
-  m.blending = a.blending;
-}
-
-/**
- * RENDER.lazy-lod-misses-state — the part state a mesh built AFTER the
- * part's translucency was set must start from: retail's degrade levels
- * share the part's one CMaterial (CPhysicsPart::SetGfxObjArray), so a level
- * drawn later is faded / undrawn exactly like the others.
- */
-export function inheritPartTranslucency(part: THREE.Object3D, built: THREE.Object3D, siblings: readonly THREE.Object3D[]): void {
-  const meshes = partMeshes(built);
-  // A part hidden before it had meshes carries the bit on the part node (PART_HIDDEN_KEY).
-  if (part.userData[PART_HIDDEN_KEY] === true || siblings.some(o => o.userData[PART_UNDRAWN_KEY] || hasUndrawnMesh(o))) {
-    for (const mesh of meshes) { mesh.visible = false; mesh.userData[PART_UNDRAWN_KEY] = true; }
-  }
-  const t = part.userData[PART_TRANSLUCENCY_KEY] as number | undefined;
-  if (t !== undefined && t !== DEFAULT_TRANSLUCENCY) applyFadeToMeshes(meshes, t);
-  recordPart(part); // the new mesh may carry the part's undrawn mark
-}
-
-/** A part's own mesh is undrawn (a held copy on it is its own object, partMeshes). */
-function hasUndrawnMesh(o: THREE.Object3D): boolean {
-  return partMeshes(o).some((n) => n.userData[PART_UNDRAWN_KEY]);
-}
-
-function materialsOf(mesh: THREE.Mesh): THREE.Material[] {
-  const m = mesh.material as THREE.Material | THREE.Material[] | null | undefined;
-  if (!m) return [];
-  return Array.isArray(m) ? m : [m];
-}
-
-/**
- * CPhysicsObj::SetTranslucencyInternal @ 0050f960: clamp to the object's
- * translucencyOriginal, remember it, and set every part. Returns the value used.
- */
-export function setObjectTranslucency(root: THREE.Object3D, value: number): number {
-  const floor = (root.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
-  const t = Math.max(0, Math.min(1, value < floor ? floor : value));
-  root.userData[TRANSLUCENCY_KEY] = t;
-  const rec = linkedRecord(root);
-  if (rec !== undefined) rec.liveTranslucency = t; // a root with no part_N child is drawn at this value (the feed's bare fade)
-  for (const part of objectParts(root)) setPartTranslucency(part, t);
-  return t;
-}
-
-/**
- * The server's Translucency (set_description @ :267600): it becomes the
- * object's `translucencyOriginal` — the floor every later fade clamps to —
- * and the object's translucency.
- */
-export function setServerTranslucency(root: THREE.Object3D, value: number): void {
-  const t = Math.max(0, Math.min(1, value));
-  root.userData[TRANSLUCENCY_ORIGINAL_KEY] = t;
-  setObjectTranslucency(root, t);
-}
-
-/**
- * `CPhysicsObj::MorphToExistingObject` @ 0050fab0 on a detached clone (the
- * examine portrait, BUG.examine-copies-live-pose): the copy takes the
- * source's `translucencyOriginal` — the server's floor — as both its
- * translucency and its own floor, never the live fade (a player examined
- * while portaling in drew blank). Every mesh under `root` gets its own
- * {@link authoredMaterialCopy}, the cloned per-part fade state is dropped,
- * and the floor is applied. Returns the copies; the caller disposes them.
- */
-export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Material[] {
-  const copies: THREE.Material[] = [];
-  drawAllParts(root);
-  root.traverse((o) => {
-    delete o.userData[PART_TRANSLUCENCY_KEY];
-    delete o.userData[PART_TRANSLUCENCY_Q_KEY];
-    delete o.userData[PART_HIDDEN_KEY];
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.material) return;
-    const copy = (m: THREE.Material) => { const c = authoredMaterialCopy(m); copies.push(c); return c; };
-    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(copy) : copy(mesh.material);
-  });
-  const original = (root.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
-  root.userData[TRANSLUCENCY_KEY] = original;
-  refreshRecord(root); // a linked root (a clone has no link): the deletes above dropped its parts' state
-  if (original !== DEFAULT_TRANSLUCENCY) setObjectTranslucency(root, original);
-  return copies;
-}
-
-/**
- * A copy drawing the object whole (the paperdoll, the examine figure): the
- * parts the live object has at translucency 1 are drawn again (their
- * PART_UNDRAWN_KEY meshes shown). The materials are the caller's business.
- */
-export function drawAllParts(root: THREE.Object3D): void {
-  root.traverse((o) => {
-    delete o.userData[PART_HIDDEN_KEY];
-    if (!o.userData[PART_UNDRAWN_KEY]) return;
-    o.visible = true;
-    delete o.userData[PART_UNDRAWN_KEY];
-  });
-  refreshRecord(root);
-}
-
 /** The index of a `part_<digits>` node name, or -1 for any other name. A charCodeAt scan: no regex match array per call (this runs on every part write). */
-function partIndexOf(name: string): number {
+export function partIndexOf(name: string): number {
   const n = name.length;
   if (n < 6 || n > 15 || name.charCodeAt(0) !== 112 || name.charCodeAt(1) !== 97 || name.charCodeAt(2) !== 114 || name.charCodeAt(3) !== 116 || name.charCodeAt(4) !== 95) return -1;
   let v = 0;
@@ -388,41 +90,75 @@ function partIndexOf(name: string): number {
 }
 
 /**
- * Mirror one part's flags into its object's record (C1a-2): the part's translucency (millionths), its draw-state bit, whether one of its direct children is a mesh marked
- * not drawn (the feed's own test), and the luminosity / diffuse a script wrote on it. Reads what the writers above just left on the part, so it is the single place the
- * three flags and the record agree. A part of an unlinked root (a clone, a preview figure) writes nothing; a held copy's part writes the COPY's record (the copy root is linked to it, `HeldRecords`); a part that is itself a root (a bare mesh:
- * no `part_N` child, so no slots) neither. Allocates nothing.
+ * CPhysicsPart::SetTranslucency @ 0050e670 on one part (a no-op while its object is Cloaked): the part's slot in its object's record (an object's, a held copy's).
+ * `1` sets the slot's no-draw bit and leaves its stored value; any other value clears the bit and stores the value. A part of an unlinked root, or a root that is itself
+ * a bare mesh (no `part_N` name, so no slot), writes nothing. Allocates nothing.
  */
+export function setPartTranslucency(part: THREE.Object3D, value: number): void {
+  // `physobj == NULL || (physobj->state & 0x100000) == 0`: a Cloaked object's parts keep whatever they show
+  // (the object's own translucency value is still recorded by setObjectTranslucency).
+  if (ownerCloaked(part)) return;
+  const parent = part.parent;
+  if (parent === null) return;
+  const rec = linkedRecord(parent);
+  if (rec === undefined) return;
+  const i = partIndexOf(part.name);
+  if (i < 0) return;
+  const t = Math.max(0, Math.min(1, value));
+  const live = i < rec.partCount;
+  const lum = live ? rec.luminous[i] : NaN, dif = live ? rec.diffuse[i] : NaN;
+  if (t === 1) rec.setPart(i, live ? rec.translucencyQ[i] : 0, true, false, lum, dif);
+  else rec.setPart(i, Math.round(t * 1e6), false, false, lum, dif);
+}
+
+/**
+ * CPhysicsObj::SetTranslucencyInternal @ 0050f960: clamp to the object's translucencyOriginal, remember it as the object's translucency (the record's `liveTranslucency`:
+ * what a root with no `part_N` child is drawn at) and set every part. Returns the value used. A root with no record link keeps nothing.
+ */
+export function setObjectTranslucency(root: THREE.Object3D, value: number): number {
+  const rec = linkedRecord(root);
+  const floor = rec !== undefined ? rec.translucencyOriginal : DEFAULT_TRANSLUCENCY;
+  const t = Math.max(0, Math.min(1, value < floor ? floor : value));
+  if (rec !== undefined) rec.liveTranslucency = t;
+  for (const part of objectParts(root)) setPartTranslucency(part, t);
+  return t;
+}
+
+/**
+ * The server's Translucency (set_description @ :267600): it becomes the
+ * object's `translucencyOriginal` - the floor every later fade clamps to -
+ * and the object's translucency.
+ */
+export function setServerTranslucency(root: THREE.Object3D, value: number): void {
+  const t = Math.max(0, Math.min(1, value));
+  const rec = linkedRecord(root);
+  if (rec !== undefined) rec.translucencyOriginal = t;
+  setObjectTranslucency(root, t);
+}
+
+/** Part `part` of a linked root exists as a slot of its record (a built node is a live slot). Values already in the slot stay. Allocates nothing once the arrays hold it. */
 export function recordPart(part: THREE.Object3D): void {
   const parent = part.parent;
   if (parent === null) return;
   const rec = linkedRecord(parent);
   if (rec === undefined) return;
   const index = partIndexOf(part.name);
-  if (index < 0) return;
-  const ud = part.userData;
-  const q = ud[PART_TRANSLUCENCY_Q_KEY];
-  const sm = ud[PART_SCRIPT_MATERIAL_KEY] as { luminous?: number; diffuse?: number } | undefined;
-  let undrawn = false;
-  const kids = part.children;
-  for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true) { undrawn = true; break; }
-  const lum = sm !== undefined && typeof sm.luminous === 'number' ? sm.luminous : NaN;
-  const dif = sm !== undefined && typeof sm.diffuse === 'number' ? sm.diffuse : NaN;
-  rec.setPart(index, typeof q === 'number' ? q : 0, ud[PART_HIDDEN_KEY] === true, undrawn, lum, dif);
+  if (index >= 0) rec.ensurePart(index);
 }
 
 /**
- * The object's whole part state into its record: every `part_N` child of `root` (the slots are cleared first, so a part that is gone leaves none) and the root's own
- * live translucency. For the host to call once a root is built and linked, and by the writers that change many parts' flags without `recordPart` (a drawAll, a morph).
- * A root with no link does nothing.
+ * The object's part nodes into its record's slots: every `part_N` child of `root` is a live slot, the slots of parts that are gone leave the record, and a slot that stays keeps
+ * its values (the node is new, the part's state is not). For the host to call once a root is built and linked, and again after the nodes were swapped. A root with no link does
+ * nothing. The root's own live translucency stays too.
  */
 export function refreshRecord(root: THREE.Object3D): void {
   const rec = linkedRecord(root);
   if (rec === undefined) return;
-  rec.clearParts();
-  const live = root.userData[TRANSLUCENCY_KEY];
-  rec.liveTranslucency = typeof live === 'number' ? live : NaN;
+  const idx: number[] = [];
   const kids = root.children;
-  for (let i = 0; i < kids.length; i++) recordPart(kids[i]);
+  for (let i = 0; i < kids.length; i++) {
+    const k = partIndexOf(kids[i].name);
+    if (k >= 0) idx.push(k);
+  }
+  rec.setLiveParts(idx);
 }
-

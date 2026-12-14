@@ -72,7 +72,7 @@ export function disposeObjectTree(root: THREE.Object3D): void {
 /**
  * `CPhysicsPart::CopyMaterial` — the private copy a part writes to. A clone
  * drops `onBeforeCompile`, so the retail shading is re-applied in the same
- * pass the original draws in (same recipe as SelectionLighting.copyLitMaterial).
+ * pass the original draws in .
  */
 function copyForMutation(m: THREE.Material, geometry?: THREE.BufferGeometry): THREE.Material {
   // FX.cell-swap-loses-script-material — a shared `cellobject` variant (an
@@ -86,11 +86,6 @@ function copyForMutation(m: THREE.Material, geometry?: THREE.BufferGeometry): TH
     return cellObjectVariantOf(ownBase, geometry);
   }
   return applyRetailLighting(m.clone(), retailLightingKindOf(m) ?? 'object');
-}
-
-/** CopyMaterial's copy, for a caller that needs one without a mesh (RendererWarmup's faded variants). */
-export function ownedCopyOf(m: THREE.Material, geometry?: THREE.BufferGeometry): THREE.Material {
-  return copyForMutation(m, geometry);
 }
 
 /** Meshes whose shared materials were swapped for private copies: what they drew before, and the copies installed. */
@@ -140,37 +135,4 @@ export function releaseOwnedCopies(mesh: THREE.Mesh): boolean {
 export function ownedCopyState(mesh: THREE.Mesh): { originals: THREE.Material | THREE.Material[]; copies: THREE.Material | THREE.Material[] } | null {
   const rec = ownedCopies.get(mesh);
   return rec && mesh.material === rec.copies ? rec : null;
-}
-
-/** userData key on a material: a PhysicsScript's luminous / diffuse value (RetailLighting SCRIPT_MATERIAL_KEY; a string here to keep this module's imports one-way). */
-const SCRIPT_MATERIAL_KEY = 'acScriptMaterial';
-
-/**
- * PERF.restored-copy-release — `CPhysicsPart::RestoreMaterial @ 0050df70`:
- * once a part's translucency, diffuse and luminosity are all back at the
- * GfxObj material's own (CurSettingsAreDefault @ 0050d9e0), retail RELEASES
- * the part's CopyMaterial copy and the part draws the GfxObj's shared
- * material again. The caller has restored the copies' authored state; this
- * drops them, but only when nothing else still lives on them: a
- * PhysicsScript luminous / diffuse value (SCRIPT_MATERIAL_KEY) or a texture
- * scroll's own map (`acUvOwned`) keeps the copy, as does a mesh whose
- * material was swapped since it was owned (releaseOwnedCopies).
- *
- * Before this, a creature that faded in (every spawn and respawn: the
- * academy's Sparring Golems) kept one private copy per part forever, so ten
- * identical golems drew 240 distinct materials and three.js re-ran its
- * per-material uniform refresh on every one of those draws.
- */
-export function releaseRestoredCopies(mesh: THREE.Mesh): boolean {
-  // tools/probe-restored-copy-ab.ts keeps the copies (the pre-fix behaviour) so it can swap both ways in one frame.
-  if ((globalThis as { __acKeepRestoredCopies?: boolean }).__acKeepRestoredCopies) return false;
-  const rec = ownedCopies.get(mesh);
-  if (!rec || mesh.material !== rec.copies) return false;
-  const cur = Array.isArray(rec.copies) ? rec.copies : [rec.copies];
-  for (const m of cur) {
-    if (m.userData?.[SCRIPT_MATERIAL_KEY]) return false;
-    const map = (m as THREE.MeshBasicMaterial).map;
-    if (map?.userData?.acUvOwned) return false;
-  }
-  return releaseOwnedCopies(mesh);
 }

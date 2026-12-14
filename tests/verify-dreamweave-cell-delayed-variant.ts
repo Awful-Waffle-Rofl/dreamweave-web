@@ -8,7 +8,6 @@ import * as THREE from 'three';
 import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { copyLitMaterial } from '../packages/renderer/src/world/SelectionLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { createRetailShaderRegistry, type RetailShaderStep } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
@@ -97,18 +96,6 @@ describe('cell-delayed variant: a delayed-list object inside a cell never receiv
     setCellLighting(root, false);
     expect(mesh.material).toBe(base);
     expect(receives(mesh.material as THREE.Material)).toBe(true);
-  });
-
-  it('P7: the selection copy of an in-cell variant keeps the variant program (no sun shadow on a selected object in a building)', () => {
-    highRegistry();
-    const base = transparent();
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), base);
-    const root = new THREE.Group(); root.add(mesh);
-    setCellLighting(root, true);
-    const variant = mesh.material as THREE.Material;
-    expect(receives(copyLitMaterial(variant))).toBe(false);
-    // control: the base material's own selection copy still receives
-    expect(receives(copyLitMaterial(base))).toBe(true);
   });
 
   it('a step opts out only by its own flag: a step without skipsCellDelayed is still compiled into the variant', () => {

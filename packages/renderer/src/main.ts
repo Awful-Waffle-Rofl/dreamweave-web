@@ -532,7 +532,7 @@ import { appearanceLookKey } from './ui/PaperdollRedrawGate.js';
 import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, HearSpeechData, PropertyUpdateData, VitalUpdateData, TurbineChatData, CombatNotificationData, TransientStringData, TellData, IdentifyResponseData, VendorInfoData, BookDataResponse, BookPageDataResponse, BookPageEditResponse, SkillUpdateData } from './network/ServerMessageHandler.js';
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
-import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
+import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
 import { transplantPartChildren } from './models/PartTransplant.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
@@ -3898,8 +3898,8 @@ async function main() {
       // webac#26: whether its CreateObject carried Movement decides its placement fallback
       initialMotion: item.createData?.initialMotion,
       hasMovement: item.createData?.hasMovement,
-      // the item's own server translucency, kept on its (hidden) world mesh
-      translucency: (item.mesh?.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0,
+      // the item's own server translucency, kept on its record
+      translucency: item.record?.translucencyOriginal ?? 0,
     });
     if (!item || !visual) return;
     const creatureSetup = setupModelRenderer.loadSetupModel(creature.setupId);
