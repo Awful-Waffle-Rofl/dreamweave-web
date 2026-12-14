@@ -293,6 +293,7 @@ import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
 import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
@@ -22498,13 +22499,30 @@ async function main() {
     frameStep(true, frameTime);
   }
 
-  // VirindiTank's Show Nav Lines (scene/NavLines.ts): the automation window's loaded route drawn in the world,
-  // looked at four times a second and rebuilt only when it changes; nothing while the switch is off.
-  const navLines = new NavLinesOverlay(sceneManager.scene);
+  // VirindiTank's Show Nav Lines (scene/NavLines.ts): the automation window's loaded route drawn in the world (acgl2's marker pass, through the marker record),
+  // looked at four times a second and rebuilt only when it changes; nothing while the switch is off. The record's item list is cleared here once per drawn frame.
+  const markerRecord = new MarkerRecord();
+  const navLines = new NavLinesOverlay(markerRecord);
   let navLinesAt = 0;
+  /** Diagnostics only (`acDebug.navLinesProbe`): a square route round the player, drawn in place of the automation window's, so a live run can show the lines without the plugin windows. */
+  let navLinesProbe: { half: number; radius: number } | null = null;
   function updateNavLines(now: number): void {
-    if (now - navLinesAt < 250) return;
-    navLinesAt = now;
+    markerRecord.begin();
+    if (now - navLinesAt >= 250) {
+      navLinesAt = now;
+      rebuildNavLines();
+    }
+    navLines.emit();
+  }
+  function rebuildNavLines(): void {
+    if (DW_DIAG_BUILD && navLinesProbe && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value && !playerInDungeon) {
+      const h = navLinesProbe.half, cx = playerWorldX, cz = playerWorldZ;
+      navLines.update(
+        { points: [{ x: cx - h, z: cz - h, y: null }, { x: cx + h, z: cz - h, y: null }, { x: cx + h, z: cz + h, y: null }, { x: cx - h, z: cz + h, y: null }], circular: true, current: 1, radius: navLinesProbe.radius, outdoor: true },
+        (x, z) => outdoorGroundSources.terrainHeight(x, z),
+      );
+      return;
+    }
     const want = gameUI.automationNavLines();
     if (!want || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { navLines.update(null, () => null); return; }
     const inDungeon = playerInDungeon;
@@ -24457,7 +24475,7 @@ async function main() {
         root: () => horizonShared.root,
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }),
+      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
@@ -24527,6 +24545,8 @@ async function main() {
     if (dbg && acgl2DiagTools) {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
+      /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
     }
   }
 
