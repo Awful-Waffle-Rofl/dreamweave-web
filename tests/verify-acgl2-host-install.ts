@@ -1356,6 +1356,7 @@ describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
   it('reports null while acgl2 is off, the core readiness while it draws, and null again once it is switched off', async () => {
     const r = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
     await r.settle();
+    r.inst.setEnabled(false); // the install turns acgl2 on at boot; the switch off is a blank world
     expect(r.inst.worldReady.readiness()).toBeNull();
     expect(await r.enable()).toBe(true);
     expect(r.inst.worldReady.readiness()).toEqual({ programsReady: true, uploadDebt: 3, waitingBlocks: 0 });
@@ -1375,6 +1376,8 @@ describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
   it('settle is a no-op while acgl2 is off, and a throwing settle is logged and never reaches the caller', async () => {
     const off = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
     await off.settle();
+    off.inst.setEnabled(false);
+    off.a.calls.length = 0;
     off.inst.worldReady.settle();
     expect(off.a.calls).not.toContain('settle');
     const bad = rig({ acgl2: fakeAcgl2({ ready: { ...READY(), settleThrows: true } }) });
