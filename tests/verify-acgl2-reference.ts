@@ -358,6 +358,8 @@ describe('pixelDecision: a real finding is not hidden behind an untrusted view',
     expect(pixelDecision([ok], ctl, 'acgl2', 0.003).code).toBe(0);
     expect(pixelDecision([{ trusted: false, diff: { share: 0.5 } }], ctl, 'acgl2', 0.003).over).toBe(0); // an untrusted view is never counted over
     expect(pixelDecision([over], ctl, 'acgl2', null).code).toBe(0); // no allowed share: nothing can be over
+    expect(pixelDecision([{ trusted: true, diff: { share: 0.003 } }], ctl, 'acgl2', 0.003).code).toBe(0); // exactly the allowed share is not over it (strict >)
+    expect(pixelDecision([{ trusted: true, diff: { share: 0.0030001 } }], ctl, 'acgl2', 0.003).code).toBe(4);
   });
   it('the share range of no views says so instead of printing Infinity', () => {
     expect(formatShareRange([])).toBe('no views to compare');
