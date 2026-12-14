@@ -733,7 +733,7 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
 - Draw census at the A9B4 park pose, mean draws per heading before -> after: classic@ldd5 287.7 -> 257.8 (-10.4%), low@ldd8 305.2 -> 277.4, medium@ldd11
   342.3 -> 313.0, high@ldd15 522.6 -> 507.8 (-2.8%), classic@ldd8 290.2 -> 260.3 (counts at the final head, with the exterior on the part-distance pick). The census holds the camera at the park spot, so it sees the buildings 50 to 100 m away; the
   gain grows with the number of far buildings in view.
-- One level for shell and doorway: the building exterior pool (`SceneryInstancePool`, `partDistanceOnly`, set for `buildingsPool` only) now measures part 0's own
+- (C3-sc: the three `buildingsPool` this paragraph describes was deleted, with `acDebug.setBuildingPartDistance` and `tools/probe-far-interior-shots.ts`; acgl2 draws the exterior from the dats and the doorway gate is the only side left in three code. The text below records what was measured then.) One level for shell and doorway: the building exterior pool (`SceneryInstancePool`, `partDistanceOnly`, set for `buildingsPool` only) now measured part 0's own
   sort-centre distance, as retail's `DrawBuilding` does (it was the land-cell centre past 50 m and the object origin past `object_distance_2dsq`, up to about 17 m
   off). The doorway gate computes the same double from the same Float32 inputs, so a level-0 shell never has a closed doorway and a closed doorway never has a level-0
   shell (tests/verify-landblock-object-streamer.ts, tests/verify-far-building-interior.ts sweep both, to the millimetre around the switch).
