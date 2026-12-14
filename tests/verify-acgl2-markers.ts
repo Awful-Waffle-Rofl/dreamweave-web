@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import * as Acgl2Markers from '../packages/acgl2/src/world/Markers.ts';
 import * as Adopter from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
+import { rig } from './_harness/acgl2WorldRig.ts';
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { QUEST_MARKER_HINT_SCALE, QUEST_MARKER_SIZE } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
@@ -41,7 +42,7 @@ class FakeTarget implements MarkerTarget {
   begin(): void { this.items = []; this.begun++; }
   next(): MarkerItemShape {
     const it: MarkerItemShape = {
-      mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0,
+      mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0,
     };
     this.items.push(it);
     return it;
@@ -82,6 +83,15 @@ describe('acgl2 world markers: the host contract', () => {
     expect([Adopter.BLEND_NORMAL, Adopter.BLEND_ADDITIVE, Adopter.BLEND_OPAQUE]).toEqual([Acgl2Markers.MARKER_BLEND_NORMAL, Acgl2Markers.MARKER_BLEND_ADDITIVE, Acgl2Markers.MARKER_BLEND_OPAQUE]);
     expect([Adopter.SHADE_COLOR, Adopter.SHADE_MATCAP, Adopter.SHADE_SPRITE]).toEqual([Acgl2Markers.MARKER_SHADE_COLOR, Acgl2Markers.MARKER_SHADE_MATCAP, Acgl2Markers.MARKER_SHADE_SPRITE]);
     expect([Adopter.CULL_NONE, Adopter.CULL_BACK, Adopter.CULL_FRONT]).toEqual([Acgl2Markers.MARKER_CULL_NONE, Acgl2Markers.MARKER_CULL_BACK, Acgl2Markers.MARKER_CULL_FRONT]);
+    expect([Adopter.SHADE_LIT, Adopter.DEPTH_DEFAULT, Adopter.DEPTH_WRITE, Adopter.DEPTH_OFF]).toEqual([Acgl2Markers.MARKER_SHADE_LIT, Acgl2Markers.MARKER_DEPTH_DEFAULT, Acgl2Markers.MARKER_DEPTH_WRITE, Acgl2Markers.MARKER_DEPTH_OFF]);
+  });
+
+  it('a real MarkerPass item carries the depth field the copy loop writes (the record and the pass agree on the item shape)', () => {
+    const real = rig().a.markers!;
+    real.begin();
+    const item = real.next();
+    expect('depth' in item).toBe(true);
+    expect(item.depth).toBe(Acgl2Markers.MARKER_DEPTH_DEFAULT);
   });
 
   it('quest markers: a matcap body and a black BackSide outline per marker, the glyph mirror baked into the mesh, the hint scale and the yaw carried over', () => {
