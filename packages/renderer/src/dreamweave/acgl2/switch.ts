@@ -131,13 +131,13 @@ export interface Acgl2Handle {
   /** CPU ms acgl2 spent last frame (beginFrame + drawOpaque + drawAlpha); 0 on a frame three drew alone. */
   frameMs: number;
   stats: Acgl2HandleStats;
-  /** Diagnosis switches for tools/acgl2-live-probe.ts (all false = the normal frame): a debug build only, read once per frame. */
+  /** Diagnosis switches for the live tools (all false = the normal frame): a debug build only, read once per frame. */
   knobs: Acgl2Knobs;
   /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
   forceAllObjects?(): number;
   /** Debug (the A/B tool logs it): how many world emitters acgl2 draws right now (A4.4c). 0 on a frame three drew alone and with `knobs.particles` false. */
   worldParticles?(): number;
-  /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
+  /** Debug (the live tools): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
   debugInstance?(): unknown;
   /** Debug (tools/acgl2-feed-reject-probe.ts): the host's object feed (`traceWhy`, `whyOf`, `counts.declined`), null while the host feeds no objects. A debug page only; nothing in the host reads it. */
   objectFeed?(): unknown;

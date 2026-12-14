@@ -3,7 +3,7 @@
  *
  * Every crowd-ml scenario spawns its 40 creatures around the same point, so two concurrent jobs add each other's creatures to the area and the crowd never settles
  * (CrowdSpawnError "the crowd area never settled"). `CROWD_SPOT=<0..3>` moves a crowd-ml scenario to one of four spots of the same kind; loadScenario (perf-scenario.ts)
- * applies it, so every tool that loads the scenario (acgl2-ab-uncapped, perf-scenario, perf-ladder, perf-trace, ...) sees the moved copy.
+ * applies it, so every tool that loads the scenario (perf-scenario, perf-ladder, perf-trace, ...) sees the moved copy.
  *
  * WHY THESE SPOTS [obs, 2026-12-13, client_cell_1.dat through packages/dat-parser, the same reader tools/check-perf-terrain.ts uses]:
  *   the plateau is flat: CellLandblock.heights of 0x1FB5, 0x1FB9, 0x21B9 and 0x20B5 are 90 m on all 81 vertices (the table of perf-terrain.ts, checked vertex for vertex by

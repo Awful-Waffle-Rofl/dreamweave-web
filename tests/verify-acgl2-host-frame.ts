@@ -152,7 +152,7 @@ describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
   function rig(opts: { throwIn?: 'drawOpaque' | 'drawAlpha' } = {}) {
     const log: string[] = [];
     const gl = new Proxy({ RASTERIZER_DISCARD, SCISSOR_TEST, FRAMEBUFFER: 0x8d40, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, STENCIL_BUFFER_BIT: 0x400 } as Record<string, unknown>, {
-      get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { if (k === 'enable' || k === 'disable' || k === 'scissor' || k === 'clear') log.push(`gl:${k}${args.length ? ' ' + args.join(',') : ''}`); }),
+      get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { if (k === 'enable' || k === 'disable' || k === 'scissor' || k === 'clear') log.push(k === 'clear' ? 'gl:clear' : `gl:${k} ${args.join(',')}`); }),
     });
     const renderer = {
       info: { reset: () => undefined }, resetState: () => undefined, getRenderTarget: () => null, setRenderTarget: () => undefined,
@@ -192,6 +192,7 @@ describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
     expect(between(r.log, 'sky1', 'alpha')).toEqual([cap('enable', RASTERIZER_DISCARD)]);
     expect(r.log[r.log.length - 1]).toBe(cap('disable', RASTERIZER_DISCARD));
     // the clear came first and was not under the probe
+    expect(r.log.indexOf('gl:clear')).toBeGreaterThan(-1);
     expect(r.log.indexOf('gl:clear')).toBeLessThan(r.log.indexOf(cap('enable', RASTERIZER_DISCARD)));
   });
 
@@ -234,6 +235,7 @@ describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
     const res = r.draw({ stopAfter: stop, gpuProbe: 'discard' });
     expect(res).toEqual({ frameMs: 0 });
     expect(r.log.filter((c) => !c.startsWith('gl:'))).toEqual(want);
+    expect(r.log.indexOf('gl:clear')).toBeGreaterThan(-1);
     expect(r.log.indexOf('gl:clear')).toBeLessThan(r.log.indexOf('begin')); // the clear comes before any acgl2 call
     const on = r.log.filter((c) => c === cap('enable', RASTERIZER_DISCARD)).length, off = r.log.filter((c) => c === cap('disable', RASTERIZER_DISCARD)).length;
     expect(off).toBeGreaterThanOrEqual(on); // never left enabled (the clear's own disable adds one more)
