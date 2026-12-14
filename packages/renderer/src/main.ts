@@ -4823,7 +4823,7 @@ async function main() {
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
     const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
-    const self = myPlayerGuid ? ownFindUnderRay(ownPickHit, myPlayerGuid, selfFindable(), pick?.distance, heldItemById) : null;
+    const self = myPlayerGuid ? ownFindUnderRay(ownPickHit, myPlayerGuid, selfFindable(), pick?.distance, ownsHeldItem) : null;
     if (self) {
       const held = heldItemById(self.id);
       return held ? { ownGuid: held.id, name: held.name } : { ownGuid: myPlayerGuid!, name: playerState.name || '' };
@@ -5699,6 +5699,8 @@ async function main() {
   /** An owned item (pack or wielded) by guid. */
   const heldItemById = (id: number) =>
     playerState.inventory.getItem(id) ?? playerState.equipment.getAll().find(e => e.id === id) ?? null;
+  /** `ownFindUnderRay`'s `holds`: a guid the own-body find may answer with is an item the player owns. One closure, so a hover pick allocates none. */
+  const ownsHeldItem = (g: number): boolean => heldItemById(g) !== null;
   /**
    * SWEEP1006B.magic-casting.targeted-casts-skip-objectcompatiblewithspell-casting —
    * GetWeenieObject(id) as ClientMagicSystem::ObjectCompatibleWithSpellTargetType
@@ -7653,7 +7655,7 @@ async function main() {
     const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
     const hit = pick?.obj ?? null;
     if (aceCharGuid) {
-      const self = ownFindUnderRay(ownPickHit, aceCharGuid, selfFindable(), pick?.distance, heldItemById);
+      const self = ownFindUnderRay(ownPickHit, aceCharGuid, selfFindable(), pick?.distance, ownsHeldItem);
       // A drop on the sword in our hand finds the sword (the layer answers a held copy with the item's guid).
       const held = self ? playerState.equipment.getAll().find(e => e.id === self.id) : undefined;
       if (held) {
@@ -18227,7 +18229,7 @@ async function main() {
         const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
         const own: OwnPickHit = { guid: 0, distance: 0 };
         acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), own);
-        const hit = ownFindUnderRay(own, aceCharGuid, true, undefined, heldItemById);
+        const hit = ownFindUnderRay(own, aceCharGuid, true, undefined, ownsHeldItem);
         return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest) } : null;
       },
       collisionState: () => ({
