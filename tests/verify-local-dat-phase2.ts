@@ -9,7 +9,6 @@
  */
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { SurfaceTexture } from '../packages/dat-parser/src/file-types/SurfaceTexture.js';
