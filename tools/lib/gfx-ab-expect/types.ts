@@ -18,21 +18,16 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:sky-probe` is `fx:sky` with `veilProbe` on: the Veil's sky sphere draws flat magenta, so a row against `fx:sky` proves the
  * Veil's own output reaches the frame (a hidden retail dome alone changes the frame too, and fools a row against Classic).
  * `fx:sky-probe-stars` is `fx:sky` with `veilProbeStars` on: every star fragment draws flat magenta (the stars reach the frame).
- * `fx:foliage+foliageAA=0` is `fx:foliage` with the cut-out edges' switch off (it must equal Classic); `+foliageAABlend=1` keeps the
- * retail blend under alpha-to-coverage; `+foliageAACentered=0` uses three's ramp (it starts at the ref) instead of the centred one;
- * `+foliageAAMips=0` keeps the box-filtered mips instead of the coverage-preserving ones.
  * `fx:clouds-probe` is `fx:clouds` with `cloudsProbe` on: every fragment of a patched cloud layer draws flat magenta (the patch reaches the frame).
  * `fx:skydetail-probe` is `fx:skydetail` with `skydetailProbe` on: every fragment of the patched day dome and moon discs draws flat magenta.
- * `fx:water-probe` is `fx:water` with `waterProbe` on: every fragment of a patched water material draws flat magenta.
  * `fx:high-shed` is High chosen and then shed one step: the ACTIVE preset is Medium while High's programs are compiled (chosen effects stay High's).
- * `fx:haze-probe` is `fx:haze` with `hazeProbe` on: the haze fog colour draws flat magenta wherever the colour path is live.
  * `fx:horizon-probe` is `fx:horizon` with `horizonProbe` on: the horizon ring draws flat magenta, unfogged.
  */
 export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe' | 'fx:skydetail-probe' | 'fx:water-probe' | 'fx:high-shed'
-  | 'fx:watermirror-fullrate' | 'fx:watermirror-all-levers' | 'fx:low-nowater' | 'fx:haze-probe' | 'fx:horizon-probe';
+  | 'fx:horizon-probe';
 
 /**
- * A capture: a variant, a variant with debug switches moved (`high+bloomInputCap=0`; the names are
+ * A capture: a variant, a variant with debug switches moved (`high+luminousClassicCeiling=0`; the names are
  * DEBUG_DEFAULTS keys in tools/lib/gfx-ab-lib.ts), or Classic captured again after every other variant of the scene ran.
  */
 export type GfxCapture = GfxVariant | `${GfxVariant}+${string}` | 'classic@end';

@@ -417,13 +417,13 @@ describe('cut-out edges: the retail programs carry three\'s alphatest chunk', ()
 });
 
 describe('cut-out edges: the gfx-ab scene', () => {
-  it('the judged rows look southeast from the stock Holtburg noon drop point, in a scene of their own', () => {
+  it('the scene looks southeast from the stock Holtburg noon drop point, in a scene of their own', () => {
     const noon = SCENES.find((x) => x.name === 'holtburg-noon')!;
     expect([HOLTBURG_NOON_SOUTHEAST.teleport, HOLTBURG_NOON_SOUTHEAST.timeOfDay]).toEqual([noon.teleport, noon.timeOfDay]);
     expect(HOLTBURG_NOON_SOUTHEAST.look).toEqual({ az: 135, alt: 0, hfov: 80 });
     expect(noon.look).toBeUndefined(); // the shared scene, and so every other table's capture, keeps the game's own view
     expect(FOLIAGE_TABLE.scenes).toEqual([HOLTBURG_NOON_SOUTHEAST]);
-    expect(FOLIAGE_TABLE.rows.filter((r) => r.expect === 'differs').map((r) => r.scene)).toEqual(['holtburg-noon-southeast', 'holtburg-noon-southeast', 'holtburg-noon-southeast']);
+    expect(FOLIAGE_TABLE.rows.filter((r) => r.expect === 'differs')).toEqual([]); // the effect is a no-op under acgl2: every row is report-only or identical
     expect(EXPECT_TABLES.foliage.map((t) => t.id)).toEqual(['base', 'foliage']);
     expect(resolveExpect('wavec').scenes.map((x) => x.name)).toContain('holtburg-noon-southeast');
   });

@@ -6,15 +6,14 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, sessionArgs, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
-import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
-import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
+import { HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
 import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, requireAttachEndpoint, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, requireAttachEndpoint, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -99,49 +98,32 @@ eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed', 'fx:watermirror-fullrate', 'fx:watermirror-all-levers', 'fx:low-nowater', 'fx:haze-probe', 'fx:horizon-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the lever switches are the renderer\'s three names, each with a default of off', WATER_MIRROR_LEVER_SWITCHES.map((k) => DEBUG_DEFAULTS[k]), [false, false, false]);
-eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on (plain fx:watermirror is the shipped half rate)', [variantSpec('fx:watermirror-fullrate').preset, on(variantSpec('fx:watermirror-fullrate').effects), variantSpec('fx:watermirror-fullrate').debug, variantSpec('fx:watermirror').debug], ['high', ['watermirror'], { waterMirrorFullRate: true }, {}]);
-eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
-eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
-eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water, haze and horizon probes off; the water moon glint and sky capture on, the sky probe, full rate and wall clock off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync, foliageMipsSync and waterSkySyncCompile, off as shipped; the water night look values as shipped: body 0.35, cap 0.3, boost 0.35)', DEBUG_DEFAULTS, { forceRawLight: false, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false, waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35 });
-eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
-eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:high-shed', 'fx:horizon-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off; alpha casters, the luminous ceiling and clear nights on; Veil, cloud, sky-detail and horizon probes off)', DEBUG_DEFAULTS, { forceRawLight: false, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, horizonProbe: false, luminousClassicCeiling: true, clearNights: true });
+eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+clearNights=0').preset, on(variantSpec('high+luminousClassicCeiling=0+clearNights=0').effects).length, variantSpec('high+luminousClassicCeiling=0+clearNights=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, clearNights: false }]);
+eq('a modifier stacks on a debug variant', variantSpec('fx:raw+clearNights=1').debug, { forceRawLight: true, clearNights: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
-throws('a modifier with a value other than 0 or 1', () => variantSpec('high+bloomInputCap=2'));
-eq('waterSkySyncCompile: set for every capture variant (the synchronous capture task cannot wait out a compile), never for the cost phase (it measures the shipped gate), and it compiles nothing',
-  [HARNESS_DEBUG.waterSkySyncCompile, 'waterSkySyncCompile' in COST_HARNESS_DEBUG, DEBUG_DEFAULTS.waterSkySyncCompile, MIRROR_KEY_EXEMPT.includes('waterSkySyncCompile')], [true, false, false, true]);
-throws('a boolean switch with a fractional value', () => variantSpec('high+bloomInputCap=0.5'));
-eq('a numeric debug value takes a number: the night look tunables, beside a boolean switch',
-  [variantSpec('medium+waterNightBody=0.3+waterNightReflBoost=0.45+waterMoonGlint=0').debug, variantSpec('high+waterReflCap=1').debug],
-  [{ waterNightBody: 0.3, waterNightReflBoost: 0.45, waterMoonGlint: false }, { waterReflCap: 1 }]);
-throws('a numeric value with junk', () => variantSpec('medium+waterNightBody=0.3x'));
-throws('a numeric value with no digits', () => variantSpec('medium+waterNightBody=.'));
-eq('the night look values compile nothing: they share the High mirror key', [mirrorKey('high+waterNightBody=0.2+waterReflCap=0.8+waterNightReflBoost=0.5'), MIRROR_KEY_EXEMPT.filter((k) => /Night|ReflCap/.test(k))],
-  [mirrorKey('high'), ['waterNightBody', 'waterReflCap', 'waterNightReflBoost']]);
-throws('a modifier on an unknown capture', () => variantSpec('ultra+bloomInputCap=0'));
+throws('a modifier with a value other than 0 or 1', () => variantSpec('high+clearNights=2'));
+eq('the harness switches are empty (a key there is set on EVERY capture, and none is registered any more)', [Object.keys(HARNESS_DEBUG), Object.keys(COST_HARNESS_DEBUG), MIRROR_KEY_EXEMPT.length], [[], [], 0]);
+throws('a boolean switch with a fractional value', () => variantSpec('high+clearNights=0.5'));
+throws('a switch the renderer no longer registers is refused as a modifier', () => variantSpec('medium+waterNightBody=0.3'));
+throws('a modifier on an unknown capture', () => variantSpec('ultra+clearNights=0'));
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
 eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
-eq('fx:foliage+foliageAA=0: high, ONLY foliage on, debug foliageAA off', [variantSpec('fx:foliage+foliageAA=0').preset, on(variantSpec('fx:foliage+foliageAA=0').effects), variantSpec('fx:foliage+foliageAA=0').debug], ['high', ['foliage'], { foliageAA: false }]);
 eq('fx:clouds-probe: high, ONLY clouds on, debug cloudsProbe on', [variantSpec('fx:clouds-probe').preset, on(variantSpec('fx:clouds-probe').effects), variantSpec('fx:clouds-probe').debug], ['high', ['clouds'], { cloudsProbe: true }]);
 eq('fx:skydetail-probe: high, ONLY skydetail on, debug skydetailProbe on', [variantSpec('fx:skydetail-probe').preset, on(variantSpec('fx:skydetail-probe').effects), variantSpec('fx:skydetail-probe').debug], ['high', ['skydetail'], { skydetailProbe: true }]);
-eq('fx:haze-probe: high, ONLY haze on, debug hazeProbe on', [variantSpec('fx:haze-probe').preset, on(variantSpec('fx:haze-probe').effects), variantSpec('fx:haze-probe').debug], ['high', ['haze'], { hazeProbe: true }]);
-eq('hazeProbe defaults off (what a reset restores)', DEBUG_DEFAULTS.hazeProbe, false);
 eq('fx:horizon-probe: high, ONLY horizon on, debug horizonProbe on', [variantSpec('fx:horizon-probe').preset, on(variantSpec('fx:horizon-probe').effects), variantSpec('fx:horizon-probe').debug], ['high', ['horizon'], { horizonProbe: true }]);
 eq('the far table judges the ring: fx:horizon vs fx:horizon-probe and low vs medium differ on far-hill, floors from the live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:horizon-probe' || r.b === 'medium')).map((r) => [r.a, r.b, r.expect, r.minPctOver]), [['fx:horizon', 'fx:horizon-probe', 'differs', HORIZON_PROBE_MIN_PCT], ['low', 'medium', 'differs', MEDIUM_VS_LOW_MIN_PCT]]);
-eq('the far table exists: base rows plus the haze rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
-eq('far-hill floors: haze 3% (two live runs measured 11.08/11.00 and 7.98/7.89), farShading from its live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:haze-probe' || r.b === 'fx:haze' || r.b === 'fx:farShading')).map((r) => [r.a ?? 'classic', r.b, r.expect, r.minPctOver ?? null]), [['fx:haze', 'fx:haze-probe', 'differs', 3], ['fx:none', 'fx:haze', 'differs', 3], ['fx:none', 'fx:farShading', 'differs', FARSHADING_MIN_PCT]]);
-eq('fx:farShading: high, ONLY farShading on, no debug switch', [variantSpec('fx:farShading').preset, on(variantSpec('fx:farShading').effects), variantSpec('fx:farShading').debug], ['high', ['farShading'], {}]);
+eq('the far table exists: base rows plus the far rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
+eq('far-hill: no haze colour or far shading row is left (the effects were dropped), the ring rows are', EXPECT_TABLES.far[1].rows.filter((r) => /haze-probe|farShading/.test(`${r.a ?? ''} ${r.b}`)).length, 0);
 eq('newSceneReport records the day group the pin reported (pin.name), and none when the pin names none', ((s) => [newSceneReport(s, { name: 'Clear' }).dayGroup, JSON.parse(JSON.stringify(newSceneReport(s, { name: 'Clear' }))).dayGroup, 'dayGroup' in newSceneReport(s, { name: null }), 'dayGroup' in newSceneReport(s, null), newSceneReport(s, { name: 'Sunny' }).rows.length])(runScenes('far').find((x) => x.name === 'far-hill-sunset')!), ['Clear', 'Clear', false, false, 0]);
 eq('far-hill-sunset pins a non-Sunny day group; far-hill keeps the stock Sunny pin', [runScenes('far').find((x) => x.name === 'far-hill')?.dayGroup, ((g) => typeof g === 'string' && g !== 'Sunny')(runScenes('far').find((x) => x.name === 'far-hill-sunset')?.dayGroup)], [undefined, true]);
-eq('the far table carries the classic@end row and the two haze rows on far-hill', ((rows) => [rows.some((r) => r.b === 'classic@end'), rows.some((r) => r.scene === 'far-hill' && r.a === 'fx:haze' && r.b === 'fx:haze-probe' && r.expect === 'differs'), rows.some((r) => r.scene === 'far-hill' && r.a === 'fx:none' && r.b === 'fx:haze' && r.expect === 'differs')])(planFor('far', ['classic']).rows), [true, true, true]);
+eq('the far table carries the classic@end row and the dungeon haze row', ((rows) => [rows.some((r) => r.b === 'classic@end'), rows.some((r) => r.scene === 'dungeon' && r.b === 'fx:haze' && r.expect === 'identical')])(planFor('far', ['classic']).rows), [true, true]);
 eq('fx:sky-probe: high, ONLY sky on, debug veilProbe on', [variantSpec('fx:sky-probe').preset, on(variantSpec('fx:sky-probe').effects), variantSpec('fx:sky-probe').debug], ['high', ['sky'], { veilProbe: true }]);
 eq('fx:sky-probe-stars: high, ONLY sky on, debug veilProbeStars on', [variantSpec('fx:sky-probe-stars').preset, on(variantSpec('fx:sky-probe-stars').effects), variantSpec('fx:sky-probe-stars').debug], ['high', ['sky'], { veilProbeStars: true }]);
-eq('fx:water-probe: high, ONLY water on, debug waterProbe on', [variantSpec('fx:water-probe').preset, on(variantSpec('fx:water-probe').effects), variantSpec('fx:water-probe').debug], ['high', ['water'], { waterProbe: true }]);
 eq('fx:high-shed: active medium with exactly Medium\'s effects, chosen high with High\'s, no debug switch', [variantSpec('fx:high-shed').preset, on(variantSpec('fx:high-shed').effects), variantSpec('fx:high-shed').chosen, on(variantSpec('fx:high-shed').chosenEffects!), variantSpec('fx:high-shed').debug], ['medium', on(variantSpec('medium').effects), 'high', on(variantSpec('high').effects), {}]);
-eq('only fx:high-shed carries a chosen preset', ['classic', 'low', 'medium', 'high', 'fx:water', 'fx:water-probe', 'fx:high-shed'].filter((c) => variantSpec(c).chosen !== undefined), ['fx:high-shed']);
-eq('a +switch modifier stacks on fx:high-shed and keeps its chosen preset', [variantSpec('fx:high-shed+waterProbe=1').chosen, variantSpec('fx:high-shed+waterProbe=1').debug], ['high', { waterProbe: true }]);
+eq('only fx:high-shed carries a chosen preset', ['classic', 'low', 'medium', 'high', 'fx:water', 'fx:high-shed'].filter((c) => variantSpec(c).chosen !== undefined), ['fx:high-shed']);
+eq('a +switch modifier stacks on fx:high-shed and keeps its chosen preset', [variantSpec('fx:high-shed+clearNights=0').chosen, variantSpec('fx:high-shed+clearNights=0').debug], ['high', { clearNights: false }]);
 eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
@@ -354,12 +336,12 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   // A run's page actions in order: the opening Classic (gfx-ab.ts), a capture task's warm, the task's end, a cost warm,
   // the cost phase's closing Classic, then the cleanup's END_OF_RUN_JS.
   p.run(variantJs(variantSpec('classic')));
-  p.run(variantJs(variantSpec('fx:watermirror-fullrate')));
+  p.run(variantJs(variantSpec('fx:direct')));
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
   p.run(variantJs(variantSpec('classic')));
   p.run(warmVariantJs(variantSpec('high')));
   p.run(variantJs(variantSpec('classic')));
-  eq('before the cleanup the closing Classic leaves the harness switch on (what END_OF_RUN_JS is for)', state.waterFieldSync, true);
+  eq('the closing Classic resets the switch the last debug variant set', Object.entries(state).filter(([, on]) => on).map(([n]) => n), []);
   const left = p.run(END_OF_RUN_JS) as string[];
   eq('END_OF_RUN_JS: every switch the run set is back at its shipped default, none left set', [Object.entries(state).filter(([n, on]) => on !== DEBUG_DEFAULTS[n]).map(([n]) => n), left.length], [[], 0]);
   const runner = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
@@ -376,15 +358,11 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   p.run(variantJs(variantSpec('fx:direct')));
   p.run(variantJs(variantSpec('fx:shadows-opaque')));
   p.run(variantJs(variantSpec('classic')));
-  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; the harness switch (waterFieldSync) is set for every variant', calls,
-    ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:shadowAlphaCasters=false', 'preset:high', 'effects',
-      'set:shadowAlphaCasters=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'preset:classic', 'effects']);
+  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; a plain variant sets no harness switch', calls,
+    ['set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:shadowAlphaCasters=false', 'preset:high', 'effects', 'set:shadowAlphaCasters=true', 'preset:classic', 'effects']);
   calls.length = 0;
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
-  eq('the end-of-run reset puts the harness switch back to the shipped default (off)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=false', 'set:waterSkySyncCompile=false']);
-  calls.length = 0;
-  p.run(variantJs(variantSpec('fx:water+waterFieldSync=0')));
-  eq('a variant can still move a harness switch (+waterFieldSync=0)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true']);
+  eq('the end-of-run reset sets nothing when nothing is left set', calls.filter((c) => c.startsWith('set:')), []);
 }
 {
   const calls: string[] = []; const p = fakePage(setDbg(calls));
@@ -434,17 +412,16 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
 }
 {
-  // The cost phase never times with foliageMipsSync: a cost warm right after a capture turns it off before its render,
-  // and keeps waterFieldSync (which loads on the switch, before the timer).
+  // A cost warm after a capture sets no harness switch before its render (HARNESS_DEBUG and COST_HARNESS_DEBUG are empty).
   const p = fakePage((c) => setDbg(c)); const calls = p.calls;
   p.run(variantJs(variantSpec('fx:waterdetail')));
   calls.length = 0;
   p.run(warmVariantJs(variantSpec('high')));
   const beforeRender = calls.slice(0, calls.indexOf('render'));
-  eq('cost warm after a capture: foliageMipsSync off and waterFieldSync on, both before the timed render', [beforeRender.filter((c) => c.startsWith('set:')), calls.includes('render')], [['set:foliageMipsSync=false', 'set:waterSkySyncCompile=false', 'set:waterFieldSync=true'], true]);
+  eq('cost warm after a capture: no harness switch is set before the timed render', [beforeRender.filter((c) => c.startsWith('set:')), calls.includes('render')], [[], true]);
   calls.length = 0;
   p.run(warmVariantJs(variantSpec('medium')));
-  eq('a second cost warm sets only the cost harness switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true']);
+  eq('a second cost warm sets no switch either', calls.filter((c) => c.startsWith('set:')), []);
 }
 {
   // A cost warm forgets the terrain reading the last warm left: a stale count equal to the live one must not pass its first poll.
@@ -937,86 +914,26 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   throwsInPage('a chosen preset whose effects are not the expected ones throws', () => runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)});`, { window: win }));
 }
 
-// --- the water table: scenes, rows, and what each row needs ---
-{
-  const w = EXPECT_TABLES.water;
-  const table = w[w.length - 1];
-  eq('water: the table adds exactly the five scenes, by name', table.scenes?.map((s) => s.name), ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-river-night', 'coast-night']);
-  eq('water: the night scenes stand where the noon ones do, at 0.16 (both moons up, before the dawn glint ramp)', [table.scenes![3].teleport === table.scenes![0].teleport, table.scenes![4].teleport === table.scenes![1].teleport, table.scenes![3].timeOfDay, table.scenes![4].timeOfDay], [true, true, 0.16, 0.16]);
-  eq('water: every scene is a @teleloc with a full cell id, finite coordinates and a look', table.scenes?.every((s) => /^@teleloc 0x[0-9A-F]{8} \[-?[\d.]+ -?[\d.]+ -?[\d.]+\] -?[\d.]+ 0 0 -?[\d.]+$/.test(s.teleport) && !!s.look), true);
-  eq('water: the outdoor cell index of each teleloc is cx * 8 + cy + 1 of its own x and y', table.scenes?.map((s) => {
-    const m = /^@teleloc 0x[0-9A-F]{4}([0-9A-F]{4}) \[(-?[\d.]+) (-?[\d.]+) /.exec(s.teleport)!;
-    return parseInt(m[1], 16) === Math.floor(+m[2] / 24) * 8 + Math.floor(+m[3] / 24) + 1;
-  }), [true, true, true, true, true]);
-  eq('water: the two coast scenes share a place and differ only by the clock', [table.scenes![1].teleport === table.scenes![2].teleport, table.scenes![1].timeOfDay, table.scenes![2].timeOfDay], [true, 0.5, 0.72]);
-  const known = [...runScenes('water').map((s) => s.name)];
-  eq('water: runScenes carries the three stock scenes and the five water ones', known, ['holtburg-noon', 'holtburg-midnight', 'dungeon', 'holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-river-night', 'coast-night']);
-  eq('water: every row names a known scene', WATER_ROWS.every((r) => known.includes(r.scene)), true);
-  const sceneNames = ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-noon', 'dungeon'];
-  const pair = (a: string, b: string) => sceneNames.map((n) => { const r = WATER_ROWS.find((x) => x.scene === n && (x.a ?? 'classic') === a && x.b === b); return r ? [r.expect, r.minPctOver ?? null] : null; });
-  eq('water rows: classic vs fx:water (differs 1%, differs 1%, any, any, identical)', pair('classic', 'fx:water'), [['differs', 1], ['differs', 1], ['any', null], ['any', null], ['identical', null]]);
-  eq('water rows: fx:water vs fx:water-probe (differs 3%, differs 10%, any, any, identical)', pair('fx:water', 'fx:water-probe'), [['differs', 3], ['differs', 10], ['any', null], ['any', null], ['identical', null]]);
-  eq('water rows: fx:water vs fx:waterdetail (differs, differs, any, any, identical)', pair('fx:water', 'fx:waterdetail'), [['differs', null], ['differs', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water rows: fx:waterdetail vs fx:watermirror (differs, differs, any, identical, identical)', pair('fx:waterdetail', 'fx:watermirror'), [['differs', null], ['differs', null], ['any', null], ['identical', null], ['identical', null]]);
-  eq('water rows: medium vs fx:high-shed (identical, identical, any, any, identical)', pair('medium', 'fx:high-shed'), [['identical', null], ['identical', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water: 48 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [48, true]);
-  const skyRows = WATER_ROWS.filter((r) => /waterSky/.test(`${r.a ?? ''} ${r.b}`)).map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver ?? null]);
-  eq('water sky reflection rows: presets against the gradient (report only), the probe proves the cube reaches Medium and High, Low never samples it, the gates', skyRows, [
-    ['holtburg-river-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null],
-    ['holtburg-river-night', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-night', 'medium+waterSkyCapture=0', 'medium', 'any', null],
-    ['holtburg-river-noon', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-noon', 'high+waterSkyCapture=0', 'high', 'any', null],
-    ['holtburg-river-night', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-night', 'high+waterSkyCapture=0', 'high', 'any', null],
-    ['holtburg-river-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1], ['coast-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1],
-    ['coast-noon', 'high', 'high+waterSkyProbe=1', 'differs', null],
-    ['holtburg-river-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null], ['coast-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
-    ['coast-night', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
-    ['dungeon', 'medium', 'medium+waterSkyCapture=0', 'identical', null],
-    ['coast-noon', 'fx:high-shed', 'fx:high-shed+waterSkyCapture=0', 'differs', null],
-  ]);
-  eq('water sky rows: the shed variant keeps its chosen High with the switch moved', [variantSpec('fx:high-shed+waterSkyCapture=0').chosen, variantSpec('fx:high-shed+waterSkyCapture=0').debug], ['high', { waterSkyCapture: false }]);
-  const night = WATER_ROWS.filter((r) => r.scene.endsWith('-night'));
-  eq('water night rows: every moon-glint pair has its glint-off control on the same capture, report only; Low is identical with the switch off', [
-    night.filter((r) => r.a?.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.b, r.expect]),
-    night.filter((r) => r.b.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.expect]),
-    variantSpec('fx:waterdetail+waterMoonGlint=0').debug,
-  ], [[
-    ['holtburg-river-night', 'fx:waterdetail+waterMoonGlint=0', 'fx:waterdetail', 'any'], ['coast-night', 'fx:waterdetail+waterMoonGlint=0', 'fx:waterdetail', 'any'],
-    ['holtburg-river-night', 'fx:watermirror+waterMoonGlint=0', 'fx:watermirror', 'any'], ['coast-night', 'fx:watermirror+waterMoonGlint=0', 'fx:watermirror', 'any'],
-  ], [['holtburg-river-night', 'fx:water', 'identical']], { waterMoonGlint: false }]);
-  const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
-  eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
-  eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
-}
-
 // --- the water mirror: capture tasks, the in-task mirror state, the cost deltas ---
 {
   eq('mirrorKey: null for every capture that draws no mirror (Medium water, a shed High, Classic)', ['classic', 'fx:water', 'fx:waterdetail', 'medium', 'fx:high-shed', 'fx:none'].map((c) => mirrorKey(c)), [null, null, null, null, null, null]);
-  eq('mirrorKey: the levers compile nothing, so every fx:watermirror variant shares one key', [mirrorKey('fx:watermirror-fullrate'), mirrorKey('fx:watermirror-all-levers'), mirrorKey('fx:watermirror+waterMirrorQuarterRes=1')].every((k) => k !== null && k === mirrorKey('fx:watermirror')), true);
-  eq('mirrorKey: High (another compiled set) and a non-lever switch each get their own key', [mirrorKey('high') !== mirrorKey('fx:watermirror'), mirrorKey('fx:watermirror+waterProbe=1') !== mirrorKey('fx:watermirror'), mirrorKey('high') !== null], [true, true, true]);
+  eq('mirrorKey: High (another compiled set) and a switch each get their own key', [mirrorKey('high') !== mirrorKey('fx:watermirror'), mirrorKey('fx:watermirror+clearNights=0') !== mirrorKey('fx:watermirror'), mirrorKey('fx:watermirror') !== null], [true, true, true]);
   const row = (a: GfxCapture, b: GfxCapture): PlanRow => ({ table: 't', scene: '*', a, b, expect: 'any' });
   const noMirror = [row('classic', 'classic'), row('classic', 'fx:ao'), row('fx:water', 'fx:waterdetail'), row('classic', 'classic@end')];
   eq('captureTasks: no mirror capture is one task, exactly captureOrder, no lead', captureTasks(noMirror), [{ rows: [0, 1, 2, 3], order: captureOrder(noMirror), lead: [] }]);
-  const mixed = [row('classic', 'classic'), row('fx:waterdetail', 'fx:watermirror'), row('medium', 'fx:high-shed'), row('classic', 'high'), row('fx:waterdetail', 'fx:watermirror-fullrate'), row('classic', 'classic@end')];
+  const mixed = [row('classic', 'classic'), row('fx:waterdetail', 'fx:watermirror'), row('medium', 'fx:high-shed'), row('classic', 'high'), row('fx:sky', 'fx:watermirror'), row('classic', 'classic@end')];
   const t = captureTasks(mixed);
   eq('captureTasks: the plain rows first (classic first, classic@end last), then one task per mirror key with its lead first', t, [
     { rows: [0, 2, 5], order: ['classic', 'medium', 'fx:high-shed', 'classic@end'], lead: [] },
-    { rows: [1, 4], order: ['fx:watermirror', 'fx:watermirror-fullrate', 'fx:waterdetail'], lead: ['fx:watermirror', 'fx:watermirror-fullrate'] },
+    { rows: [1, 4], order: ['fx:watermirror', 'fx:waterdetail', 'fx:sky'], lead: ['fx:watermirror'] },
     { rows: [3], order: ['high', 'classic'], lead: ['high'] },
   ]);
   eq('captureTasks: every row lands in exactly one task', t.flatMap((x) => x.rows).sort((a, b) => a - b), mixed.map((_, i) => i));
   eq('captureTasks: no task puts Classic (which destroys the mirror) before a lead capture', t.every((x) => x.lead.every((c) => x.order.indexOf(c) < Math.max(0, x.order.indexOf('classic')) || !x.order.includes('classic'))), true);
   eq('captureTasks: a lead holds only captures of its key', t.every((x) => x.lead.every((c) => mirrorKey(c) === mirrorKey(x.lead[0]))), true);
-  eq('warmOrder: Classic never warmed, the lead last', t.map(warmOrder), [['medium', 'fx:high-shed'], ['fx:waterdetail', 'fx:watermirror', 'fx:watermirror-fullrate'], ['high']]);
+  eq('warmOrder: Classic never warmed, the lead last', t.map(warmOrder), [['medium', 'fx:high-shed'], ['fx:waterdetail', 'fx:sky', 'fx:watermirror'], ['high']]);
   const two = captureTasks([row('high', 'fx:watermirror')]);
   eq('captureTasks: a row with two mirror keys stays with its first (the other then reports compiling)', two, [{ rows: [0], order: ['high', 'fx:watermirror'], lead: ['high'] }]);
-  const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
-  const river = rowsForScene(plan.rows, 'holtburg-river-noon');
-  const rt = captureTasks(river);
-  eq('water plan, river: the waterdetail-vs-watermirror row runs in a task led by fx:watermirror, the shed row in the plain task', [
-    rt.findIndex((x) => x.rows.some((i) => river[i].a === 'fx:waterdetail' && river[i].b === 'fx:watermirror')) > 0,
-    rt.find((x) => x.lead.includes('fx:watermirror'))?.order[0],
-    rt[0].lead.length, rt[0].rows.some((i) => river[i].b === 'fx:high-shed'), rt[0].order[0], rt[0].order[rt[0].order.length - 1],
-  ], [true, 'fx:watermirror', 0, true, 'classic', 'classic@end']);
 
   const capRep = (captures: SceneReport['captures']): SceneReport => ({ name: 'river', teleport: 'x', timeOfDay: 0.5, rows: [], captures, cost: {} });
   const bad = overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'compiling', rendered: false, pendingCompiles: 4 } }])], 'water');
@@ -1038,24 +955,17 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
     si({ __ac: { gfxDebug: { info: () => ({ water: { sky: { ...skyRow, refreshes: 3, faces: 18, cpuMs: 0, size: 128 } } }) } } }),
     si({ __ac: {} }), si({ __ac: { gfxDebug: { info: () => ({ water: { sky: null } }) } } }),
   ], [skyRow, null, null]);
-  eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror-fullrate', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
+  eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror+clearNights=0', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
 
   const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);
   // Shipped High (plain fx:watermirror) alternates full and cheap frames: the median reads the cheap one, the mean the average.
   const costScene: SceneReport = { name: 'river', teleport: 'x', timeOfDay: 0.5, rows: [], cost: {
     'fx:none': cs([1, 1, 1, 1], [0.5]), 'fx:water': cs([1.2, 1.2, 1.2, 1.2], [0.6]),
-    'fx:waterdetail': cs([2, 2, 2, 2], [1]), 'fx:watermirror': cs([3, 2, 3, 2, 2], [1.5]), 'fx:watermirror-fullrate': cs([3, 3, 3, 3], [2]),
+    'fx:waterdetail': cs([2, 2, 2, 2], [1]), 'fx:watermirror': cs([3, 2, 3, 2, 2], [1.5]),
     low: cs([1.5, 1.5], [0.7]),
   } };
   const d = costDeltaRows([costScene]);
-  const by = (l: string) => d.find((x) => x.label === l);
-  eq('cost deltas: only pairs with both sides measured (no fx:low-nowater, no all-levers here)', d.map((x) => x.label), ['water Low alone', 'mirror', 'mirror full-rate']);
-  eq('cost deltas: B minus A, mean and median', [by('water Low alone')!.renderCpuMs!.mean.toFixed(3), by('mirror full-rate')!.renderCpuMs, by('mirror full-rate')!.busyGpuMs], ['0.200', { mean: 1, median: 1 }, { mean: 1, median: 1 }]);
-  eq('cost deltas: shipped (half-rate) mirror, mean 0.4 against a median of 0', [by('mirror')!.renderCpuMs!.mean.toFixed(3), by('mirror')!.renderCpuMs!.median], ['0.400', 0]);
-  eq('cost deltas: Low with and without water is a pair', COST_DELTAS.some((x) => x.a === 'fx:low-nowater' && x.b === 'low'), true);
-  eq('cost deltas: every pair names valid captures', COST_DELTAS.every((x) => { variantSpec(x.a); variantSpec(x.b); return true; }), true);
-  const mdD = renderMarkdown({ ...report, scenes: [costScene] });
-  eq('markdown: a cost deltas section with mean / median per pair', [mdD.includes('## Cost deltas (B minus A, ms; mean / median)'), mdD.includes('| river | mirror | fx:waterdetail | fx:watermirror | 0.400 / 0.000 |')], [true, true]);
+  eq('cost deltas: none are defined since the water pairs went with the water effects, so no row and no section', [COST_DELTAS.length, d.length, renderMarkdown({ ...report, scenes: [costScene] }).includes('Cost deltas')], [0, 0, false]);
   eq('markdown: no deltas section when no pair was measured', renderMarkdown(costRep({ low: base0 })).includes('Cost deltas'), false);
 }
 
@@ -1084,12 +994,11 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   eq('dayGroup pin: ok passes', threw(() => assertDayGroupPin({ ok: true, name: 'Sunny', index: 4 }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'no throw');
   eq('dayGroup pin: ok false throws naming the scene and group', threw(() => assertDayGroupPin({ ok: false }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'scene holtburg-noon-clouds-bright: day group 4 did not pin');
   eq('dayGroup pin: no result throws, default group named', threw(() => assertDayGroupPin(null, { name: 'holtburg-noon' })), 'scene holtburg-noon: day group "Sunny" did not pin');
-  // Every scene a sky table declares judges the sky, so each hides the emitters; the skybright control sits on a group bright enough to bloom.
+  // Every scene a sky table declares judges the sky, so each hides the emitters; the skybright bright scene sits on a group bright enough to bloom.
   const skyScenes = (['clouds', 'sky', 'skydetail', 'skybright'] as const).flatMap((id) => (EXPECT_TABLES[id] as readonly GfxExpectTable[]).flatMap((t) => t.scenes ?? []));
   eq('skyEmitters: every sky-table scene hides them', skyScenes.filter((sc) => sc.skyEmitters !== 'hidden').map((sc) => sc.name), []);
-  const control = EXPECT_TABLES.skybright.flatMap((t) => t.rows).find((r) => r.b === 'fx:bloom+bloomSkyMask=0' && r.expect === 'differs');
-  const controlScene = skyScenes.find((sc) => sc.name === control?.scene);
-  eq('skybright control: on a bright Sunny group (4), emitters hidden, floor 1', [control?.scene, controlScene?.dayGroup, controlScene?.skyEmitters, control?.minPctOver], ['holtburg-noon-clouds-bright', 4, 'hidden', 1]);
+  const brightScene = skyScenes.find((sc) => sc.name === 'holtburg-noon-clouds-bright');
+  eq('skybright bright scene: on a bright Sunny group (4), emitters hidden', [brightScene?.dayGroup, brightScene?.skyEmitters], [4, 'hidden']);
 }
 
 // --- SceneDef.textureTier: a scene's tier option rows, pinned after the teleport and put back at the end of the run ---
@@ -1176,11 +1085,8 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
     await pinSceneTier(page4, {});
     eq('pinSceneTier: a second untiered scene touches no option', ac4.calls.length, 0);
   }
-  eq('textureTier: every water scene pins High (the owner\'s setting); the stock scenes pin nothing', [WATER_TABLE.scenes!.map((sc) => sc.textureTier), SCENES.map((sc) => sc.textureTier ?? null)], [['high', 'high', 'high', 'high', 'high'], SCENES.map(() => null)]);
 }
 
-eq('mirrorKey: the moon glint switch compiles nothing, so it shares the mirror key (one warm, one task)', [mirrorKey('fx:watermirror') !== null, mirrorKey('fx:watermirror+waterMoonGlint=0') === mirrorKey('fx:watermirror')], [true, true]);
-eq('mirrorKey: the sky reflection switches compile nothing, so they share the High mirror key', ['high+waterSkyCapture=0', 'high+waterSkyProbe=1', 'high+waterSkyFullRate=1', 'high+waterSkyWallClock=1'].map((c) => mirrorKey(c) === mirrorKey('high')), [true, true, true, true]);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

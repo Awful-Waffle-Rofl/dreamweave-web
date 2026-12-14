@@ -1,9 +1,8 @@
 /**
  * Enhanced Graphics: far haze (effect `haze`, on from Low). Reach: pushes the fog end out by tier, scaled with the retail fog
  * end (fogReach.ts scaledTarget: night keeps its short fog in proportion) and clamped to the terrain actually drawn, eased
- * over 1.0 s, and lets the camera far plane follow. Colour: tints the fog toward the sky behind it (below). Registers
- * through the GfxRuntime only: one shader step (`haze`), one frame hook (`haze`), one debug switch (`hazeProbe`) and one
- * debug report (`haze`).
+ * over 1.0 s, and lets the camera far plane follow. The fog colour tint was dropped under acgl2 (docs/acgl2-dropped-enhanced.md).
+ * Registers through the GfxRuntime only: one frame hook (`haze`) and one debug report (`haze`).
  *
  * The fog is changed through SkyboxRenderer's fog extension, so an environs override still wins (Task 3). Haze is
  * active only while the effect is on, outdoors, with distance fog on and not in map view. When any of those turns

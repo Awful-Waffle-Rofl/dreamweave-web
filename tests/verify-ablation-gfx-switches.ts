@@ -3,10 +3,14 @@
  * live page (the page answers `false` to an unknown name), so a feature deleted from the gfx pipeline must take its ablation with it.
  * The names are read out of each ablation's page-side source (apply, revert, control), and each must be accepted by `gfxDebug.set` on a real
  * install of the shipped features (GFX_FEATURES) plus the switches install.ts registers itself.
+ * The same holds for the gfx-ab harness: HARNESS_DEBUG and COST_HARNESS_DEBUG (applied to every capture, so one dead key fails them all),
+ * DEBUG_DEFAULTS (what a reset restores) and the `debug` of every variant gfx-ab-lib knows.
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { readFileSync } from 'node:fs';
 import { ABLATIONS } from '../tools/lib/ablations.ts';
+import { COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 
@@ -47,6 +51,51 @@ describe('ablations name only gfxDebug switches that are registered', () => {
         for (const n of switchNames(`${a.apply}\n${a.revert}\n${a.control.observe}`)) if (!dbg.set(n, true)) unknown.push(`${a.name}: ${n}`);
       }
       expect(unknown).toEqual([]);
+    } finally { uninstall(); }
+  });
+});
+
+describe('the gfx-ab harness names only gfxDebug switches that are registered', () => {
+  /** Every variant the lib can build: its presets, `fx:<effect>` and every literal `fx:` name its variantSpec branches on. */
+  function variantNames(): string[] {
+    const src = readFileSync(new URL('../tools/lib/gfx-ab-lib.ts', import.meta.url), 'utf8');
+    const named = [...src.matchAll(/c === '((?:fx:)?[A-Za-z@-]+)'/g)].map((m) => m[1]);
+    return [...new Set(['classic', 'low', 'medium', 'high', ...named, ...Object.keys(NO_EFFECTS).map((e) => `fx:${e}`)])];
+  }
+
+  it('the variant scan finds the variants (so an empty scan cannot pass vacuously)', () => {
+    const names = variantNames();
+    expect(names).toEqual(expect.arrayContaining(['classic', 'fx:raw', 'fx:direct', 'fx:shadows-opaque']));
+    for (const n of names) { try { variantSpec(n); } catch (e) { throw new Error(`variantSpec(${n}) threw: ${String(e)}`); } }
+  });
+
+  it('HARNESS_DEBUG and COST_HARNESS_DEBUG (applied to every variant, classic included) are registered', () => {
+    const { dbg, uninstall } = install();
+    try {
+      const unknown = [...Object.keys(HARNESS_DEBUG).map((n) => `HARNESS_DEBUG.${n}`), ...Object.keys(COST_HARNESS_DEBUG).map((n) => `COST_HARNESS_DEBUG.${n}`)]
+        .filter((k) => !dbg.set(k.split('.')[1], true));
+      expect(unknown).toEqual([]);
+    } finally { uninstall(); }
+  });
+
+  it('every variant\'s debug switch is registered and has a default (a reset restores it)', () => {
+    const { dbg, uninstall } = install();
+    try {
+      const bad: string[] = [];
+      for (const v of variantNames()) {
+        for (const [k, val] of Object.entries(variantSpec(v).debug)) {
+          if (!(k in DEBUG_DEFAULTS)) bad.push(`${v}: ${k} has no default`);
+          if (!dbg.set(k, val as boolean | number)) bad.push(`${v}: ${k} is not registered`);
+        }
+      }
+      expect(bad).toEqual([]);
+    } finally { uninstall(); }
+  });
+
+  it('every DEBUG_DEFAULTS entry is registered (a reset sets it)', () => {
+    const { dbg, uninstall } = install();
+    try {
+      expect(Object.entries(DEBUG_DEFAULTS).filter(([k, v]) => !dbg.set(k, v)).map(([k]) => k)).toEqual([]);
     } finally { uninstall(); }
   });
 });
