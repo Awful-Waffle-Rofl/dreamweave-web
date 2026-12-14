@@ -40,7 +40,7 @@ import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pix
 import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
 import { armMean, foldExit, formatPerfVerdict, perfExitCode, DEFAULT_REPS, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
-import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, SKY_PARTICLES_HIDDEN_NOTE, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers, type WorldLook } from './lib/acgl2-verify-run.ts';
+import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, SKY_PARTICLES_HIDDEN_NOTE, runNoise, runPerf, runPixels, SKY_PROBES, type Build, type BuildPage, type Drivers, type WorldLook } from './lib/acgl2-verify-run.ts';
 import { parseWorldLook, CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, DEFAULT_SHARE_GATE, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, driverReadiness, diffImage, diffThreshold, formatNoise, pixelFold, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
@@ -72,6 +72,7 @@ export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGat
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
   const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), probeParent = get('probe-parent', ''), probeCandidate = get('probe-candidate', ''), look = parseWorldLook(get('time-of-day', ''), get('day-group', ''), get('absolute-day', '')), settleS = num('settle-s', 30, 0);
+  for (const p of [probeParent, probeCandidate]) if (p !== '' && !Object.hasOwn(SKY_PROBES, p)) throw new Error(`unknown sky probe ${p} (${Object.keys(SKY_PROBES).join(', ')})`);
   const scenarios = get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean);
   // Same renderer on both sides: the explicit share, else the calibrated one but ONLY inside the conditions it was measured under (CALIBRATION_SCOPE). Different renderers: no share gate, the gallery is for a
   // human at the milestone (an explicit --max-share is ignored). The frame size is part of the scope too and is checked after the captures.

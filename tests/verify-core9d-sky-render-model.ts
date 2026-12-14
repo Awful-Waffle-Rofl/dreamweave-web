@@ -212,6 +212,13 @@ describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws 
     sky.updateTimeOfDay(0.5);
     expect(Array.from(day.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
     expect(Array.from(day.bottom)).toEqual([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]);
+    // The light tick's rule, at this known tick: the horizon (bottom) is the fog colour exactly (what the sky draws the terrain edge into), the zenith (top) the fog colour scaled by
+    // 0.35 + 0.5 * the sun's brightness. Swapping the two assignments, or the scale, fails here and nowhere else.
+    const inner = sky as unknown as { tmpFogColor: { r: number; g: number; b: number }; litDirBright: number };
+    const fog = inner.tmpFogColor, k = 0.35 + 0.5 * inner.litDirBright;
+    expect(inner.litDirBright).toBeGreaterThan(0); // a noon tick with a sun: the scale is not the trivial 0.35
+    expect(Array.from(day.bottom)).toEqual([fog.r, fog.g, fog.b]);
+    expect(Array.from(day.top)).toEqual([fog.r * k, fog.g * k, fog.b * k]);
     // the no-DAT fallback sky writes the record too, and its colours follow the clock (noon against midnight)
     const noon = createSkyGradientRecord(), midnight = createSkyGradientRecord();
     const noonSky = new SkyboxRenderer(null, null, noon), midnightSky = new SkyboxRenderer(null, null, midnight);

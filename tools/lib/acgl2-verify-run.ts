@@ -221,7 +221,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
         const probe = o.probes?.[build];
         if (probe) {
           const spec = SKY_PROBES[probe];
-          if (!spec) throw new Error(`unknown sky probe ${probe} (${Object.keys(SKY_PROBES).join(', ')})`);
+          if (!Object.hasOwn(SKY_PROBES, probe)) throw new Error(`unknown sky probe ${probe} (${Object.keys(SKY_PROBES).join(', ')})`);
           const hid = await page.evaluate(spec[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']) === true;
           log(`[verify] ${build}: sky probe ${probe} ${hid ? 'applied' : 'found nothing to hide'}`);
         }
