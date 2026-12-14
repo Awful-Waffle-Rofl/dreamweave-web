@@ -113,6 +113,8 @@ export interface Acgl2ObjectTarget {
   setLuminosity(h: number, part: number, v: number): boolean;
   /** Part diffuse (A4.7; 1 = the material's own): multiplies the part's vertex light. */
   setDiffuse(h: number, part: number, d: number): boolean;
+  /** Part texture-scroll velocity in uv units per second (A4.8; `part` -1 = every part; 0, 0 = none): a TextureVelocity hook's velocity, which the layer's shaders integrate against the frame clock. Absent: nothing scrolls. */
+  setUvVelocity?(h: number, part: number, u: number, v: number): boolean;
   /** The nearest part the last frame drew under a world-space ray (A5.3: `ServerObjects.pick`), or null. The answer is the layer's reused record: read it at once. Absent: nothing is found. */
   pick?(ray: Acgl2PickRay): { readonly handle: number; readonly distance: number } | null;
 }
@@ -208,13 +210,18 @@ class PartMix {
   t = new Float64Array(32).fill(NaN);
   l = new Float64Array(32).fill(NaN);
   d = new Float64Array(32).fill(NaN);
+  /** The texture-scroll velocity last written per part (0 = none, the layer's default; NaN never: a part starts unscrolled). */
+  u = new Float64Array(32);
+  v = new Float64Array(32);
   fit(i: number): void {
     if (i < this.t.length) return;
     const n = Math.max(i + 1, this.t.length * 2);
-    const grow = (a: Float64Array<ArrayBuffer>): Float64Array<ArrayBuffer> => { const b = new Float64Array(n).fill(NaN); b.set(a); return b; };
-    this.t = grow(this.t); this.l = grow(this.l); this.d = grow(this.d);
+    const grow = (a: Float64Array<ArrayBuffer>, fill = NaN): Float64Array<ArrayBuffer> => { const b = new Float64Array(n).fill(fill); b.set(a); return b; };
+    this.t = grow(this.t); this.l = grow(this.l); this.d = grow(this.d); this.u = grow(this.u, 0); this.v = grow(this.v, 0);
   }
-  forget(): void { this.t.fill(NaN); this.l.fill(NaN); this.d.fill(NaN); }
+  forget(): void { this.t.fill(NaN); this.l.fill(NaN); this.d.fill(NaN); this.u.fill(0); this.v.fill(0); }
+  /** Whether any part holds a scroll the layer was told about. */
+  scrolled(): boolean { for (let i = 0; i < this.u.length; i++) if (this.u[i] !== 0 || this.v[i] !== 0) return true; return false; }
 }
 
 /**
@@ -340,6 +347,7 @@ function partStateOfRecord(rc: ObjectRecord, out: Float64Array): boolean {
   for (let i = 0; i < count; i++) {
     if (rc.partLive[i] === 0) continue;
     if (rc.luminous[i] === rc.luminous[i] || rc.diffuse[i] === rc.diffuse[i]) return true; // a script wrote a value (NaN = none)
+    if (i < rc.uvVelU.length && (rc.uvVelU[i] !== 0 || rc.uvVelV[i] !== 0)) return true; // a TextureVelocity hook scrolls this part: a per-part write
     const hidden = rc.partHidden[i] !== 0;
     const pt = hidden ? 1000000 : rc.translucencyQ[i];
     if (n === 0) t0 = pt; else if (pt !== t0) return true;
@@ -679,7 +687,10 @@ export class Acgl2ObjectFeed {
   private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, fadeQ: number, parts: Float64Array, mixed: boolean, rc: ObjectRecord): void {
     const lv = levels ?? null;
     // Parts that agree again: the whole-object writes below overwrite every part's translucency, luminosity and diffuse (the per-part ones included).
-    if (!mixed && mat.pm !== null) { mat.pm = null; mat.lit = STALE_LIT; mat.t = NaN; mat.qp = -1; }
+    if (!mixed && mat.pm !== null) {
+      if (mat.pm.scrolled() && t.setUvVelocity) t.setUvVelocity(h, -1, 0, 0); // the scroll is not part of the whole-object writes: stop it here
+      mat.pm = null; mat.lit = STALE_LIT; mat.t = NaN; mat.qp = -1;
+    }
     if (lv !== mat.lit) {
       mat.lit = lv;
       if (lv) { t.setLuminosity(h, -1, lv.luminosity); t.setDiffuse(h, -1, lv.diffuse); }
@@ -712,6 +723,8 @@ export class Acgl2ObjectFeed {
       if (sd === sd) dif = sd;
       if (lum !== pm.l[idx]) { pm.l[idx] = lum; t.setLuminosity(h, idx, lum); }
       if (dif !== pm.d[idx]) { pm.d[idx] = dif; t.setDiffuse(h, idx, dif); }
+      const su = idx < rc.uvVelU.length ? rc.uvVelU[idx] : 0, sv = idx < rc.uvVelV.length ? rc.uvVelV[idx] : 0;
+      if ((su !== pm.u[idx] || sv !== pm.v[idx]) && t.setUvVelocity) { pm.u[idx] = su; pm.v[idx] = sv; t.setUvVelocity(h, idx, su, sv); }
     }
   }
 

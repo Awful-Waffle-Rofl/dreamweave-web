@@ -11,7 +11,8 @@
  *   texel 1: ( m10, m11, m12, ty )
  *   texel 2: ( m20, m21, m22, tz )
  *   texel 3: ( blockIndex, lightSet, translucency, luminosity ) - ASSIGNED ONCE here, every program reads these meanings:
- *     x  blockIndex     index into the block-offset texture (the part's landblock slot)
+ *     x  blockIndex     index into the block-offset texture (the part's landblock slot). x = blockIndex + 4096 * hi, hi = dq + 256 * uvFlag: dq the part diffuse (0..255, below), uvFlag 1 =
+ *                       the part scrolls: the `mesh` and `cell` programs add velocity * time, the (u, v) of part-UV texel `index` (`PartMatrices.uv`, PART_UV_FLAG), to the surface UV.
  *     y  lightSet       index of the part's light set in the Lights block (gl/Lights.ts), -1 = none (sun only / no point lights). An integer in -1..MAX_LIGHT_SETS-1.
  *     z  translucency   PART translucency 0..1, 0 = none; multiplies the alpha pass's alpha by (1 - z) on top of the surface's own translucency
  *     w  luminosity     PART luminosity 0..1 (the part material's emissive; -1, the default, = no part material = 0). The surface record's own luminosity
@@ -40,7 +41,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import type { Limits } from './Capabilities.js';
 import { MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, partsPerRow, surfacesPerRow } from './Capabilities.js';
 import { LIGHT_SET_OBJECT_BASE, MAX_LIGHT_SETS } from './Lights.js';
-import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './Units.js';
+import { TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './Units.js';
 
 /** Floats per part in the shadow array. */
 export const PART_FLOATS = PART_TEXELS * 4;
@@ -88,6 +89,13 @@ export function validatePartMeta(meta: PartMeta): void {
  */
 export const DIFFUSE_STEP = 4096;
 export const DIFFUSE_Q_MAX = 255;
+/**
+ * Texture scroll (retail `CPhysics::AddGfxVelocity @ 00509b60` / `UpdateTexVelocity @ 00509820`): the part's UV velocity in uv units per second. The shader adds velocity * the frame
+ * time (`Frame.fogParams.w`) to the surface UV. x's `hi` field (x >> 12) holds the diffuse dq in its low 8 bits and this flag at bit 8, so x = blockIndex + DIFFUSE_STEP *
+ * (dq + PART_UV_FLAG): a part whose flag is clear never reads the velocity texture, and the largest x (511 * 4096 + 4095) is still far below 2^24. The shaders read
+ * `(x >> 12) & 255` for the diffuse and `x >> 20` for the flag.
+ */
+export const PART_UV_FLAG = 256;
 
 /** dq (0..255) of a part diffuse in 0..1 (1 = the material's own diffuse = 0). */
 export function diffuseQOf(diffuse: number): number {
@@ -98,7 +106,7 @@ export function diffuseOfQ(dq: number): number { return 1 - dq / DIFFUSE_Q_MAX; 
 
 export function packPart(
   out: Float32Array, o: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number,
-  lightSet = -1, translucency = 0, luminosity = -1, diffuseQ = 0,
+  lightSet = -1, translucency = 0, luminosity = -1, diffuseQ = 0, // the `hi` field of x: the diffuse dq, plus PART_UV_FLAG when the part scrolls
 ): void {
   out[o] = m[0]; out[o + 1] = m[4]; out[o + 2] = m[8]; out[o + 3] = m[12] - blockOrigin[0];
   out[o + 4] = m[1]; out[o + 5] = m[5]; out[o + 6] = m[9]; out[o + 7] = m[13] - blockOrigin[1];
@@ -273,9 +281,15 @@ export class RowTexture {
 /** The part-matrix texture (texture unit TEX_UNIT_PARTS). */
 export class PartMatrices {
   readonly tex: RowTexture;
+  /**
+   * The per-part UV velocity texture: one RGBA32F texel (velU, velV, 0, 0) per part index, `partsPerRow * PART_TEXELS` per row (the width of `tex`). Only a part whose texel-3 flag
+   * (PART_UV_FLAG) is set is read, so a row nothing wrote costs nothing and the texture grows only as far as the highest scrolling part.
+   */
+  readonly uv: RowTexture;
 
   constructor(gl: WebGL2RenderingContext, cache: GlStateCache, limits: Limits) {
     this.tex = new RowTexture(gl, cache, TEX_UNIT_PARTS, PART_TEXELS, partsPerRow(limits), limits.maxTextureSize);
+    this.uv = new RowTexture(gl, cache, TEX_UNIT_PART_UV, 1, partsPerRow(limits) * PART_TEXELS, limits.maxTextureSize);
   }
 
   /** Rows whose texel 3 y/z/w have been written since the row was last released (1 = holds a live part's meta). */
@@ -346,10 +360,38 @@ export class PartMatrices {
     if (index >= this.metaLive.length || this.metaLive[index] === 0) return;
     const sh = this.tex.shadow, o = index * 16;
     const x = sh[o + 12] | 0;
-    if (sh[o + 14] === translucency && sh[o + 15] === luminosity && (x >> 12) === diffuseQ) return;
+    if (sh[o + 14] === translucency && sh[o + 15] === luminosity && ((x >> 12) & DIFFUSE_Q_MAX) === diffuseQ) return;
     this.tex.itemOffset(index); // marks the row dirty without the subarray view `item` would allocate
     const row = this.tex.shadow;
-    row[o + 12] = (x & (DIFFUSE_STEP - 1)) + diffuseQ * DIFFUSE_STEP; row[o + 14] = translucency; row[o + 15] = luminosity;
+    row[o + 12] = (x & (DIFFUSE_STEP - 1)) + (diffuseQ + ((x >> 12) & PART_UV_FLAG)) * DIFFUSE_STEP; row[o + 14] = translucency; row[o + 15] = luminosity; // the scroll flag is kept
+  }
+
+  /**
+   * Texture scroll of part `index` (retail `CGfxObj::TexVelocity @ 005341d0`): the UV velocity (uv units per second) the shaders integrate against the frame time and add to every
+   * subset's surface UV. (0, 0) clears the part's flag (it reads nothing again); anything else sets it and writes the texel. Writes (and dirties a row) only on a change; the row must have
+   * been placed with `set` (an unplaced row is ignored, so the caller keeps the values and writes them after its first `set`). Allocates nothing once the texture holds the row.
+   */
+  setUvVelocityFast(index: number, u: number, v: number): void {
+    if (index >= this.metaLive.length || this.metaLive[index] === 0) return;
+    const sh = this.tex.shadow, o = index * 16;
+    const x = sh[o + 12] | 0;
+    const on = ((x >> 12) & PART_UV_FLAG) !== 0;
+    if (u !== 0 || v !== 0) {
+      if (on) { const us = this.uv.shadow, uo = index * 4; if (us[uo] === u && us[uo + 1] === v) return; }
+      const uo = this.uv.itemOffset(index);
+      const us = this.uv.shadow;
+      us[uo] = u; us[uo + 1] = v;
+      if (!on) { this.tex.itemOffset(index); this.tex.shadow[o + 12] = x + PART_UV_FLAG * DIFFUSE_STEP; }
+    } else if (on) {
+      this.tex.itemOffset(index); this.tex.shadow[o + 12] = x - PART_UV_FLAG * DIFFUSE_STEP;
+    }
+  }
+
+  /** The (u, v) velocity part `index`'s shader reads into `out`: (0, 0) when its flag is clear (a test hook: what the draw side receives). */
+  uvVelocityOf(index: number, out: { u: number; v: number }): void {
+    const x = this.tex.shadow[index * 16 + 12] | 0;
+    if (((x >> 12) & PART_UV_FLAG) === 0) { out.u = 0; out.v = 0; return; }
+    out.u = this.uv.shadow[index * 4]; out.v = this.uv.shadow[index * 4 + 1];
   }
 
   /** Mark part `index` (drawn by the `mesh` program) as a building shell part: it takes the building detail texture (PART_DETAIL_BUILDING). Writes only when it changes. */
@@ -364,8 +406,8 @@ export class PartMatrices {
     if (index < this.metaLive.length) this.metaLive[index] = 0;
   }
 
-  flush(): void { this.tex.flush(); }
-  dispose(): void { this.tex.dispose(); }
+  flush(): void { this.tex.flush(); this.uv.flush(); }
+  dispose(): void { this.tex.dispose(); this.uv.dispose(); }
 }
 
 /** The surface-record texture (texture unit TEX_UNIT_SURFACES). */

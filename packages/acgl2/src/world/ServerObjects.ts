@@ -42,6 +42,7 @@
  * ---- Translucency and luminosity (A4.0) ------------------------------------------------------------------------------------
  *   objects.setTranslucency(h, part | -1, t)   part translucency; 1 = not drawn, above 0 = drawn with alpha x (1 - t) from the alpha list
  *   objects.setLuminosity(h, part | -1, v)     part luminosity (emissive); a surface with luminosity of its own wins
+ *   objects.setUvVelocity(h, part | -1, u, v) part texture scroll: uv/s added to the part's surface UV times the frame time (A4.8, a TextureVelocity hook's velocity); 0, 0 clears it
  *   objects.setDiffuse(h, part | -1, d)        part diffuse 0..1 (A4.7, CMaterial::SetDiffuseSimple); scales the part's sun / light terms (not the ambient), 1 = the material's own
  * `part` is a Setup part index. Held items are separate objects: set theirs by handle. world/PartFade.ts has the retail rules with addresses.
  *
@@ -431,6 +432,15 @@ export class ServerObjects {
   /** Part diffuse 0..1 (A4.7: `CPhysicsPart::SetLighting @ 0050e400` -> `CMaterial::SetDiffuseSimple @ 00539750`), 1 = the material's own. Addressing as `setTranslucency`. */
   setDiffuse(h: number, part: number, value: number): boolean {
     return this.lookup(h) !== null && this.dyn.setPartDiffuse(h, part, value);
+  }
+
+  /**
+   * Part texture scroll (A4.8): the UV velocity (uv units per second) a TextureVelocity / TextureVelocityPart hook gave the part (retail `CPhysics::AddGfxVelocity @ 00509b60`); the part's
+   * subsets add velocity * the frame time to their surface UV. The host writes it once per hook (no per-frame call); (0, 0) clears it. Addressing as `setTranslucency`. False for a
+   * dead handle, an unknown part or a non-finite value. Allocates nothing.
+   */
+  setUvVelocity(h: number, part: number, u: number, v: number): boolean {
+    return this.lookup(h) !== null && this.dyn.setPartUvVelocity(h, part, u, v);
   }
 
   // ================================================================================================================== lifetime

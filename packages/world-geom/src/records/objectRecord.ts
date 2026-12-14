@@ -22,7 +22,8 @@
  *     treating it as translucency 0 would see parts that disagree where retail's parts do not).
  *   - `translucencyQ` Int32Array (millionths, CPhysicsPart::curTranslucency), `partHidden` Uint8Array (CPhysicsPart draw_state bit 1: translucency 1, the part has no
  *     draw), `undrawnKids` Uint8Array (1 when a mesh of the part is marked not drawn although the part itself is not hidden), `luminous` and `diffuse` Float32Array
- *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written).
+ *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written), `uvVelU` / `uvVelV` Float32Array (a TextureVelocity / TextureVelocityPart hook's texture-scroll velocity
+ *     in uv units per second, 0 = none; retail `CPhysics::AddGfxVelocity @ 00509b60`, which SETS it).
  *   - `version`: a counter bumped when a part value or the part set changes (`setPart`, `ensurePart`, `setPartCount`, `touchParts`), so a reader can skip an unchanged record.
  *
  * Held copies (C1b-1): a held item is drawn as a copy hung on its holder's part, and the copy has a record of its own (the same class: its part slots are the copy's parts).
@@ -83,6 +84,9 @@ export class ObjectRecord {
   undrawnKids: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   luminous: Float32Array<ArrayBuffer> = new Float32Array(0);
   diffuse: Float32Array<ArrayBuffer> = new Float32Array(0);
+  /** Per Setup part: the texture-scroll velocity (uv units per second) a TextureVelocity / TextureVelocityPart hook set; 0, 0 = none. Sized by `setPartUvVelocity`, not by `partCount`. */
+  uvVelU: Float32Array<ArrayBuffer> = new Float32Array(0);
+  uvVelV: Float32Array<ArrayBuffer> = new Float32Array(0);
   /** Bumped by `touchParts` and by `setPartCount` when the part set changes. */
   version = 0;
 
@@ -195,6 +199,26 @@ export class ObjectRecord {
     this.version++;
   }
 
+  /**
+   * Set part `i`'s texture-scroll velocity (uv units per second; 0, 0 = none): what a TextureVelocity hook says for the whole object (every part) or a TextureVelocityPart hook for one
+   * (`CPhysics::AddGfxVelocity @ 00509b60` SETS it, never adds). A velocity belongs to the Setup part, not to a built part node: it outlives `clearParts` and a rebuilt mesh (the
+   * physics system keeps it by GfxObj in retail), so these arrays are sized by the writes, not by `partCount`, and only `reset` clears them. `version` moves only when the value changed.
+   * Allocates only when `i` passes the arrays' capacity.
+   */
+  setPartUvVelocity(i: number, u: number, v: number): void {
+    if (i < 0 || !Number.isInteger(i)) throw new RangeError('part index must be a non-negative integer');
+    const fu = Math.fround(u), fv = Math.fround(v);
+    if (i >= this.uvVelU.length) {
+      if (fu === 0 && fv === 0) return;
+      const cap = Math.max(i + 1, this.uvVelU.length * 2, 8);
+      const vu = new Float32Array(cap); vu.set(this.uvVelU); this.uvVelU = vu;
+      const vv = new Float32Array(cap); vv.set(this.uvVelV); this.uvVelV = vv;
+    }
+    if (this.uvVelU[i] === fu && this.uvVelV[i] === fv) return;
+    this.uvVelU[i] = fu; this.uvVelV[i] = fv;
+    this.version++;
+  }
+
   /** The host rebuilt the object's parts: every slot goes (the arrays keep their capacity) and the writers refill what exists. */
   clearParts(): void {
     this.resetParts(0, this.partCount);
@@ -224,6 +248,7 @@ export class ObjectRecord {
     this.resetParts(0, this.partCount);
     this.partCount = 0;
     this.wantPartFrames = 0; this.partFrameStamp = 0; this.partFrameSet.fill(0);
+    this.uvVelU.fill(0); this.uvVelV.fill(0);
     this.version++;
   }
 }

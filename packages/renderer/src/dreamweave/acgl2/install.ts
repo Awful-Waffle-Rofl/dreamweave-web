@@ -13,7 +13,7 @@ import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
 import type { SkyVeilAdopter, SkyVeilTarget } from './skyVeilAdopter.js';
-import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
+import { FrameInputBuilder, SCROLL_CLOCK_PERIOD_S, type FrameInputSources } from './frameInput.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
@@ -313,7 +313,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 
-  const inputs = new FrameInputBuilder({ ...deps.sources, camera: host.cameraRecord });
+  // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, ...deps.sources, camera: host.cameraRecord });
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
