@@ -17,7 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { decodeCapture } from '../tools/ac1999/decode-capture.js';
 import { Adapter1999, emptyCodecs } from '../packages/network/src/era1999/Adapter1999.js';
 import { registerObjects1999 } from '../packages/network/src/era1999/codecs/Objects1999.js';
@@ -72,10 +72,7 @@ function updatePosition1999(guid: number, o: { instance: number; position: numbe
 
 /** The main.ts wiring of the pieces under test (create / position / delete / stack size). */
 function client() {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ meshes: 'build', scene: 'noop' });
   const records = new NonWorldObjectRecords();
   const deleted: number[] = [];
   som.onObjectDeleted = (o) => { deleted.push(o.guid); };

@@ -21,6 +21,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import {
   RemotePhysicsObject, ConstraintManager, CREATURE_OUTSIDE_CONSTRAINT_DISTANCE_START, CREATURE_OUTSIDE_CONSTRAINT_DISTANCE_MAX,
@@ -82,10 +83,7 @@ function fakeAnimated() {
 }
 
 function rig() {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, meshes: 'build', scene: 'noop' });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: BASE_X + 100, z: BASE_Y + 110, y: 10, radius: 0.45, height: 1.8 });

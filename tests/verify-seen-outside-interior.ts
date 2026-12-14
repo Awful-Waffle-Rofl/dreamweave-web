@@ -16,7 +16,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { EnvCell, EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';

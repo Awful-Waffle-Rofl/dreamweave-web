@@ -16,11 +16,21 @@ const pool: ObjectRecord[] = [];
 /** The holder whose list a copy record is on. */
 const holderOf = new WeakMap<ObjectRecord, ObjectRecord>();
 
+/** What the pose of a copy is composed from besides its record (C1b-3d-2): the item's Setup and its own ObjScale (the copy's `heldGuid`, `heldLoc` and `heldPlacement` are on the record). */
+export interface HeldCopyInfo { setupId: number; objScale: number }
+const infoOf = new WeakMap<ObjectRecord, HeldCopyInfo>();
+
+/** The Setup and ObjScale the copy `rec` was filed with, or undefined (not a copy, or filed without them: it then has no composed pose). */
+export function heldCopyInfo(rec: ObjectRecord): HeldCopyInfo | undefined { return infoOf.get(rec); }
+
+/** The holder record a copy record is listed on, or undefined. */
+export function holderRecordOf(copy: ObjectRecord): ObjectRecord | undefined { return holderOf.get(copy); }
+
 /**
  * `copy` is a held copy of item `guid` hanging at `loc`, built with `placement` (NaN = none), on the holder whose record is `holder`. Idempotent: the same copy keeps its record.
  * This is the one writer of a holder's `held` list (C1b-3d-1): the wield step (`attachHeldChild`) calls it for the copy it hangs; nothing walks the tree to find copies.
  */
-export function holdCopyRecord(holder: ObjectRecord, copy: Root, guid: number, loc: number, placement: number): ObjectRecord {
+export function holdCopyRecord(holder: ObjectRecord, copy: Root, guid: number, loc: number, placement: number, info?: HeldCopyInfo): ObjectRecord {
   let r = linkedRecord(copy);
   if (r === undefined || holder.held.indexOf(r) < 0) {
     if (r !== undefined) dropHeldRecord(copy); // listed on another holder (a copy moved): its old list forgets it
@@ -30,6 +40,7 @@ export function holdCopyRecord(holder: ObjectRecord, copy: Root, guid: number, l
     holderOf.set(r, holder);
   }
   r.heldGuid = guid; r.heldLoc = loc; r.heldPlacement = placement;
+  if (info !== undefined) infoOf.set(r, info); else infoOf.delete(r);
   return r;
 }
 
@@ -41,6 +52,7 @@ export function dropHeldRecord(copy: Root): void {
   unlinkPartRecord(copy);
   const h = holderOf.get(r);
   if (h !== undefined) { const i = h.held.indexOf(r); if (i >= 0) h.held.splice(i, 1); holderOf.delete(r); }
+  infoOf.delete(r);
   r.reset();
   pool.push(r);
 }
@@ -57,6 +69,7 @@ export function dropHeldRecordsOf(holder: ObjectRecord): void {
     const root = linkedRoot(r);
     if (root !== undefined) unlinkPartRecord(root);
     holderOf.delete(r);
+    infoOf.delete(r);
     r.reset();
     pool.push(r);
   }

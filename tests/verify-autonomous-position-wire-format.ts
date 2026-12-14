@@ -42,7 +42,7 @@
  *     landblock the message never carries.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { GameMessageOpcode } from '@ac/network';
@@ -129,14 +129,7 @@ describe('AutonomousPosition wire parse (BUG.autonomous-position-wrong-wire-form
 
 describe('ServerObjectManager.updateAutonomousPosition (BUG.autonomous-position-wrong-wire-format)', () => {
   async function makeSOM() {
-    const scene = { add: () => {}, remove: () => {} };
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => null,
-    };
-    const appearanceManager = { loadPaletteColors: () => null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    return makeSom({ setup: null, meshes: 'create', appearance: 'palette', scene: 'noop' }).som;
   }
 
   function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): CreateObjectData {

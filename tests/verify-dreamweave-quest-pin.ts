@@ -3,7 +3,6 @@
  * the gold radar dot, the map markers, the Pin show/hide toggle (the Quests & Pins window's quest indicator row) and the NPC hint (QuestMarkerOverlay).
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow } from './_harness/dom.js';
 import type { TrackerPin, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
