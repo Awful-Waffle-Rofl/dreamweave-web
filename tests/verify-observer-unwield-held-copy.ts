@@ -26,7 +26,7 @@
  * ObjDescEvent, then CreateObject with Parent block + position; unwield:
  * ObjDescEvent, then DeleteObject). Only main.ts's attach / detach glue is
  * mirrored here (attachWieldedToCreature / detachWieldedItemFromAnyWielder),
- * on the real attachHeldChild / heldCopiesUnder / destroyDrawnTree.
+ * on the real fileHeldCopy / findHeldCopy / dropHeldCopy (a held item is a copy record on its holder's record: C1b-3d-3).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
@@ -36,7 +36,7 @@ import { createObjectBlobGate, gateObjectHandlers } from '../packages/renderer/s
 import { PendingPlayScripts } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { attachOnItemCreate } from '../packages/renderer/src/world/WieldAttach.js';
 import { isSequenceNewer } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { attachHeldChild, destroyDrawnTree, heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { dropHeldCopy, fileHeldCopy, findHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 
 const CELL_A = 0xA9B40017; // where the wield happened
 const CELL_B = 0xAAB40017; // where wielder and observer have since walked to
@@ -94,22 +94,20 @@ function observer() {
     isNewer: isSequenceNewer,
     now: () => 0,
   });
-  const stop = { stop: () => {} };
 
   // main.ts attachWieldedToCreature: the item's copy on the holder's holding part.
   const attach = (holder: number, item: number, location: number): void => {
     const creature = som.getObject(holder);
     const part = creature?.mesh?.getObjectByName(`part_${location}`);
     if (!som.getObject(item) || !creature?.mesh || !part) return;
-    const copy = new THREE.Group();
-    attachHeldChild(creature.mesh, part, copy, location, item);
+    fileHeldCopy(creature.record!, item, location, NaN, { setupId: 0x02000181, objScale: 1 });
   };
   // main.ts detachWieldedItemFromAnyWielder: every held copy of the guid, off whichever holder wears it.
   const detach = (guid: number): void => {
     for (const so of som.getAllObjects().values()) {
-      if (!so.mesh) continue;
-      const found = heldCopiesUnder(so.mesh, guid);
-      if (found.length > 0) { for (const m of found) destroyDrawnTree(m, stop); return; }
+      if (!so.record) continue;
+      const found = findHeldCopy(so.record, guid);
+      if (found !== undefined) { dropHeldCopy(found); return; }
     }
   };
   const handleCreate = (data: CreateObjectData): void => {
@@ -143,7 +141,7 @@ function observer() {
       handlers.onObjDescEvent!({ guid: HOLDER, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], instanceSequence: 5, visualDescSequence: ++visualDescSeq });
       handlers.onObjectDelete!({ guid: item, instanceSequence: 1 });
     },
-    copies: () => heldCopiesUnder(som.getObject(HOLDER)!.mesh!).map((c) => c.userData.wieldedGuid as number).sort(),
+    copies: () => som.getObject(HOLDER)!.record!.held.map((c) => c.heldGuid).sort(),
     moveHolderTo: (landblock: number, seq: number) => {
       som.updatePosition({
         guid: HOLDER, landblock, x: 10, y: 10, z: 10, rw: 1, rx: 0, ry: 0, rz: 0, flags: 4,
@@ -166,6 +164,26 @@ describe('BUG.observer-unwield-held-copy', () => {
     // a parentless object with a position still enters its cell
     o.create(createData(0x80000099, { itemType: 1 }));
     expect(o.som.getObject(0x80000099)!.objCellId).toBe(CELL_A);
+  });
+
+  it('review F5: lighting set on a HELD item (levels only, no node) is cleared by restoreLighting even when the item was unwielded between the two calls', () => {
+    const o = observer();
+    o.create(createData(HOLDER));
+    o.wield(SWORD, 1, 7);
+    const sword = o.som.getObject(SWORD)!;
+    const levels = { luminosity: 0.7, diffuse: 0.4 };
+    expect(o.som.setLighting(SWORD, levels), 'a held item with a copy is lit').toBe(true);
+    expect(sword.lightLevels).toBe(levels);
+    // control: still held, the restore clears it (the case the old code handled)
+    expect(o.som.restoreLighting(SWORD)).toBe(true);
+    expect(sword.lightLevels).toBeUndefined();
+    // the unwield lands between the set and the restore: wielderId is already 0 and nothing hangs the levels on a node
+    expect(o.som.setLighting(SWORD, levels)).toBe(true);
+    sword.wielderId = 0;
+    expect(o.som.restoreLighting(SWORD), 'the stale levels are cleared, not left lit').toBe(true);
+    expect(sword.lightLevels).toBeUndefined();
+    // and with nothing to clear it says so
+    expect(o.som.restoreLighting(SWORD)).toBe(false);
   });
 
   it('updateObjectMaint keeps a held item while its holder stays loaded, and releases it with the holder', () => {

@@ -649,38 +649,22 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation + Textur
 });
 
 describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart', () => {
-  it('TextureVelocity sets every part\'s GfxObj velocity', () => {
+  it('both hooks run in a script without a throw and leave the parts as they were (the UV scroll has no acgl2 path yet; the hooks stay parsed)', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
     const anchor = new Object3D();
     const part = new Object3D();
     part.name = 'part_0';
-    part.userData.gfxObjId = 0x01000aaa;
     anchor.add(part);
+    const before = JSON.stringify(part.userData);
     const script = makeScript(0x33000300, [
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0.0 } },
+      { t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 0, uSpeed: 1.0, vSpeed: 0.5 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    expect(player.gfxVelocityOf(part)).toMatchObject({ u: 0.5, v: 0 });
-  });
-
-  it('TextureVelocityPart sets only that direct part\'s GfxObj', () => {
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const part = new Object3D();
-    part.name = 'part_2';
-    part.userData.gfxObjId = 0x01000bbb;
-    const other = new Object3D();
-    other.name = 'part_0';
-    other.userData.gfxObjId = 0x01000ccc;
-    anchor.add(part, other);
-    const script = makeScript(0x33000301, [
-      { t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 2, uSpeed: 1.0, vSpeed: 0.5 } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    expect(player.gfxVelocityOf(part)).toMatchObject({ u: 1.0, v: 0.5 });
-    expect(player.gfxVelocityOf(other)).toBeNull();
+    player.update(1);
+    expect(JSON.stringify(part.userData)).toBe(before);
+    expect(player.detachedAnchorCount()).toBe(0);
   });
 });
 

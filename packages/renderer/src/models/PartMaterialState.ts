@@ -17,7 +17,7 @@ export function setPartMaterialValue(kind: 'luminous' | 'diffuse', part: THREE.O
   if (i < 0) return;
   const live = i < rec.partCount;
   const lum = live ? rec.luminous[i] : NaN, dif = live ? rec.diffuse[i] : NaN;
-  rec.setPart(i, live ? rec.translucencyQ[i] : 0, live && rec.partHidden[i] !== 0, false, kind === 'luminous' ? value : lum, kind === 'diffuse' ? value : dif);
+  rec.setPart(i, live ? rec.translucencyQ[i] : 0, live && rec.partHidden[i] !== 0, kind === 'luminous' ? value : lum, kind === 'diffuse' ? value : dif);
 }
 
 /** The light set (`true` = cell pass) the nearest ancestor-or-self of `node` was switched to, if any. */

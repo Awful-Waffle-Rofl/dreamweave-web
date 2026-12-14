@@ -2,7 +2,7 @@
  * DreamWeave front door preview: the items a character holds (look.held, additive to summaries contract v1), hung on
  * the select doll's figure the way the world hangs the local player's wielded items (main.ts attachWieldedToPlayer):
  * the figure Setup's HoldingLocations entry for the item's ParentLocation names the part and the holding frame, the
- * item is built from its OWN setup, Placement, scale and ObjDesc (models/WieldedItemVisual.ts buildWieldedItemMesh),
+ * item is built from its OWN setup, Placement, scale and ObjDesc (./heldMesh.ts buildWieldedItemMesh),
  * and attachHeldChild hangs it on that part as `wielded_<loc>`.
  *
  * Held pieces come only from the player's own portal.dat (figure.ts prepareLook reads them through the local
@@ -12,7 +12,8 @@
  */
 import type * as THREE from 'three';
 import type { LocationType } from '@ac/dat-parser/file-types/SetupModel.js';
-import { attachHeldChild, rescaleHeldCopiesForHolder, type ItemVisualDesc } from '../../../models/WieldedItemVisual.js';
+import type { ItemVisualDesc } from '../../../models/WieldedItemVisual.js';
+import { attachHeldChild, rescaleHeldCopiesForHolder } from './heldMesh.js';
 
 /** One held item, as the summary carries it (select/summaries.ts HeldItem; sub-palette offset / length in WIRE bytes). */
 export interface HeldItemLook {

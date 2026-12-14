@@ -37,7 +37,7 @@ import { chargenSetupId } from '../../../ui/BarberModel.js';
 import type { ChargenPack } from '../../chargenSet/format.js';
 import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
 import type { LocalPortalLike } from './localPortal.js';
-import { buildWieldedItemMesh } from '../../../models/WieldedItemVisual.js';
+import { buildWieldedItemMesh } from './heldMesh.js';
 import { disposeObjectTree } from '../../../models/MaterialOwnership.js';
 import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook, type HeldOutcome } from './held.js';
 

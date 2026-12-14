@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { ObjectRecord, ObjectRecordStore, RECORD_NONE, RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
-import { holdCopyRecord, dropHeldRecord, dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
+import { fileHeldCopy, dropHeldCopy, dropHeldRecordsOf, findHeldCopy, heldCopyInfo, heldRecordPoolSize, setHeldCopyScale } from '../packages/renderer/src/models/HeldRecords.ts';
 import { linkPartRecord, linkedRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 
 describe('ObjectRecord defaults', () => {
@@ -36,25 +36,25 @@ describe('ObjectRecord part slots written whole (C1a-2)', () => {
   it('setPart makes the slot live, grows the arrays to hold it, and bumps version only when a value changed', () => {
     const r = new ObjectRecord();
     const v0 = r.version;
-    r.setPart(3, 250000, false, false, NaN, NaN);
+    r.setPart(3, 250000, false, NaN, NaN);
     expect(r.partCount).toBe(4);
     expect(Array.from(r.partLive.subarray(0, 4))).toEqual([0, 0, 0, 1]); // slots 0-2 exist as slots but have no part node
     expect(r.translucencyQ[3]).toBe(250000);
     const v1 = r.version;
     expect(v1).toBeGreaterThan(v0);
-    r.setPart(3, 250000, false, false, NaN, NaN); // the same values again (NaN is "none", equal to NaN)
+    r.setPart(3, 250000, false, NaN, NaN); // the same values again (NaN is "none", equal to NaN)
     expect(r.version).toBe(v1);
-    r.setPart(3, 250000, false, false, 0.7, NaN); // a luminosity arrives: Float32 storage must not read as a change on the NEXT identical write
+    r.setPart(3, 250000, false, 0.7, NaN); // a luminosity arrives: Float32 storage must not read as a change on the NEXT identical write
     const v2 = r.version;
     expect(v2).toBeGreaterThan(v1);
-    r.setPart(3, 250000, false, false, 0.7, NaN);
+    r.setPart(3, 250000, false, 0.7, NaN);
     expect(r.version).toBe(v2);
     expect(r.luminous[3]).toBeCloseTo(0.7, 6);
-    r.setPart(3, 250000, true, false, 0.7, NaN);
+    r.setPart(3, 250000, true, 0.7, NaN);
     expect(r.partHidden[3]).toBe(1);
     expect(r.version).toBeGreaterThan(v2);
-    r.setPart(3, 250000, true, true, 0.7, 0.5);
-    expect(r.undrawnKids[3]).toBe(1); expect(r.diffuse[3]).toBeCloseTo(0.5, 6);
+    r.setPart(3, 250000, true, 0.7, 0.5);
+    expect(r.diffuse[3]).toBeCloseTo(0.5, 6);
   });
   it('ensurePart marks a slot live without touching its values; clearParts drops every slot and a regrown slot starts at the defaults', () => {
     const r = new ObjectRecord();
@@ -64,16 +64,16 @@ describe('ObjectRecord part slots written whole (C1a-2)', () => {
     const v = r.version;
     r.ensurePart(1);
     expect(r.version).toBe(v);
-    r.setPart(1, 900000, true, true, 1, 1);
+    r.setPart(1, 900000, true, 1, 1);
     r.clearParts();
     expect(r.partCount).toBe(0);
     r.ensurePart(1);
-    expect(r.partLive[1]).toBe(1); expect(r.translucencyQ[1]).toBe(0); expect(r.partHidden[1]).toBe(0); expect(r.undrawnKids[1]).toBe(0);
+    expect(r.partLive[1]).toBe(1); expect(r.translucencyQ[1]).toBe(0); expect(r.partHidden[1]).toBe(0);
     expect(r.luminous[1]).toBeNaN(); expect(r.diffuse[1]).toBeNaN();
   });
   it('part slots are not live after reset, and a pooled record\'s next object never sees the last one\'s parts', () => {
     const st = new ObjectRecordStore();
-    const a = st.acquire(1); a.setPart(2, 1000000, true, false, 0.5, 0.5);
+    const a = st.acquire(1); a.setPart(2, 1000000, true, 0.5, 0.5);
     st.remove(1);
     const b = st.acquire(2);
     expect(b).toBe(a);
@@ -85,7 +85,7 @@ describe('ObjectRecord part slots written whole (C1a-2)', () => {
     const r = new ObjectRecord();
     r.setPartCount(8);
     let n = 0;
-    const once = (): void => { n++; r.setPart(n & 7, (n % 90) * 10000, (n & 1) === 0, false, (n % 10) / 10, NaN); };
+    const once = (): void => { n++; r.setPart(n & 7, (n % 90) * 10000, (n & 1) === 0, (n % 10) / 10, NaN); };
     const res = allocPerFrame(once, {});
     expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
   });
@@ -99,7 +99,6 @@ describe('ObjectRecord parts', () => {
     for (let i = 0; i < 5; i++) {
       expect(r.translucencyQ[i]).toBe(0);
       expect(r.partHidden[i]).toBe(0);
-      expect(r.undrawnKids[i]).toBe(0);
       expect(r.luminous[i]).toBeNaN();
       expect(r.diffuse[i]).toBeNaN();
     }
@@ -107,12 +106,11 @@ describe('ObjectRecord parts', () => {
   it('growing past the capacity keeps the live values', () => {
     const r = new ObjectRecord();
     r.setPartCount(3);
-    r.translucencyQ[1] = 500000; r.partHidden[2] = 1; r.undrawnKids[0] = 1; r.luminous[1] = 0.5; r.diffuse[2] = 0.25;
+    r.translucencyQ[1] = 500000; r.partHidden[2] = 1; r.luminous[1] = 0.5; r.diffuse[2] = 0.25;
     r.setPartCount(40);
     expect(r.translucencyQ.length).toBeGreaterThanOrEqual(40);
     expect(r.translucencyQ[1]).toBe(500000);
     expect(r.partHidden[2]).toBe(1);
-    expect(r.undrawnKids[0]).toBe(1);
     expect(r.luminous[1]).toBeCloseTo(0.5, 6);
     expect(r.diffuse[2]).toBeCloseTo(0.25, 6);
     expect(r.luminous[3]).toBeNaN();
@@ -261,72 +259,70 @@ describe('held copy records (C1b-1; no scene root needed: a root is any object)'
     expect(r.heldPlacement).toBeNaN();
   });
 
-  it('holdCopyRecord links the copy root, lists the record on the holder and keeps it on a second call; a placement of NaN means none', () => {
-    const holder = new ObjectRecord(), copy = {};
-    const a = holdCopyRecord(holder, copy, 0x80000001, 3, NaN);
-    expect(linkedRecord(copy)).toBe(a);
+  it('fileHeldCopy lists a record of its own on the holder with the item guid, location and placement (NaN means none) and its Setup and scale', () => {
+    const holder = new ObjectRecord();
+    const a = fileHeldCopy(holder, 0x80000001, 3, NaN, { setupId: 0x02000005, objScale: 1.5 });
     expect(holder.held).toEqual([a]);
-    expect([a.heldGuid, a.heldLoc]).toEqual([0x80000001, 3]);
+    expect([a.heldGuid, a.heldLoc, a.objScale]).toEqual([0x80000001, 3, 1.5]);
     expect(a.heldPlacement).toBeNaN();
-    expect(holdCopyRecord(holder, copy, 0x80000001, 4, 9)).toBe(a);
-    expect(holder.held).toHaveLength(1);
-    expect([a.heldLoc, a.heldPlacement]).toEqual([4, 9]);
-    dropHeldRecord(copy);
+    expect(heldCopyInfo(a)).toEqual({ setupId: 0x02000005, objScale: 1.5 });
+    expect(findHeldCopy(holder, 0x80000001)).toBe(a);
+    // The same item again replaces its copy: a NEW record, so the feed sees a new copy; the old one is released first and its record is pooled.
+    const seen: number[] = [];
+    const b = fileHeldCopy(holder, 0x80000001, 4, 9, { setupId: 0x02000005, objScale: 1 }, (r) => seen.push(r.heldLoc));
+    expect(seen).toEqual([3]);
+    expect(holder.held).toEqual([b]);
+    expect([b.heldLoc, b.heldPlacement]).toEqual([4, 9]);
+    dropHeldRecordsOf(holder);
   });
 
-  it('dropHeldRecord resets the record, takes it off the list, unlinks the root and pools it; the next copy gets it back with a newer epoch', () => {
-    const holder = new ObjectRecord(), c1 = {}, c2 = {};
-    const a = holdCopyRecord(holder, c1, 1, 1, 0);
+  it('dropHeldCopy resets the record, takes it off the list and pools it; the next copy gets it back with a newer epoch', () => {
+    const holder = new ObjectRecord();
+    const a = fileHeldCopy(holder, 1, 1, 0, undefined);
     const e = a.epoch;
-    dropHeldRecord(c1);
+    dropHeldCopy(a);
     expect(holder.held).toHaveLength(0);
-    expect(linkedRecord(c1)).toBeUndefined();
     expect(a.heldGuid).toBe(0);
+    expect(heldCopyInfo(a)).toBeUndefined();
     const pooled = heldRecordPoolSize();
-    const b = holdCopyRecord(holder, c2, 2, 1, 0);
+    const b = fileHeldCopy(holder, 2, 1, 0, undefined);
     expect(b).toBe(a); // pooled and reused
     expect(b.epoch).toBeGreaterThan(e);
     expect(heldRecordPoolSize()).toBe(pooled - 1);
-    dropHeldRecord(c2);
-    dropHeldRecord(c2); // idempotent
+    dropHeldCopy(b);
+    dropHeldCopy(b); // idempotent
   });
 
-  it('an object\'s or the player\'s own record is never pooled by dropHeldRecord (it is no copy)', () => {
-    const self = new ObjectRecord(), root = {};
-    linkPartRecord(root, self);
+  it('an object\'s or the player\'s own record is never pooled by dropHeldCopy (it is no copy)', () => {
+    const self = new ObjectRecord();
     self.pos[0] = 3;
     const pooled = heldRecordPoolSize();
-    dropHeldRecord(root);
-    expect(linkedRecord(root)).toBe(self);
+    dropHeldCopy(self);
     expect(self.pos[0]).toBe(3);
     expect(heldRecordPoolSize()).toBe(pooled);
   });
 
-  it('a copy moved to another holder leaves the first list', () => {
-    const h1 = new ObjectRecord(), h2 = new ObjectRecord(), copy = {};
-    const a = holdCopyRecord(h1, copy, 9, 1, 0);
-    const b = holdCopyRecord(h2, copy, 9, 1, 0);
-    expect(h1.held).toHaveLength(0);
-    expect(h2.held).toEqual([b]);
-    void a;
-    dropHeldRecord(copy);
+  it('two copies at one location are siblings on the holder; dropHeldCopy hands back one and leaves the others; dropHeldRecordsOf hands back all', () => {
+    const holder = new ObjectRecord();
+    const r1 = fileHeldCopy(holder, 1, 1, 0, undefined);
+    const r2 = fileHeldCopy(holder, 2, 1, 0, undefined); // the atlatl and its dart: the same location, no nesting
+    const r3 = fileHeldCopy(holder, 3, 3, 0, undefined);
+    expect(holder.held).toEqual([r1, r2, r3]);
+    dropHeldCopy(r2);
+    expect(holder.held).toEqual([r1, r3]);
+    const seen: number[] = [];
+    dropHeldRecordsOf(holder, (r) => seen.push(r.heldGuid));
+    expect(seen.sort()).toEqual([1, 3]);
+    expect(holder.held).toHaveLength(0);
   });
 
-  it('dropHeldRecord hands back one copy and leaves the others; dropHeldRecordsOf hands back all, nested copies included', () => {
-    const holder = new ObjectRecord(), c1 = {}, c2 = {}, c3 = {}, nested = {};
-    const r1 = holdCopyRecord(holder, c1, 1, 1, 0);
-    holdCopyRecord(holder, c2, 2, 2, 0);
-    const r3 = holdCopyRecord(holder, c3, 3, 3, 0);
-    const rn = holdCopyRecord(r3, nested, 4, 1, 0); // a dart on the third copy
-    dropHeldRecord(c2);
-    expect(holder.held).toEqual([r1, r3]);
-    expect(linkedRecord(c2)).toBeUndefined();
+  it('a ScaleHook ramp rewrites the copy\'s scale (what its pose is composed from); a record that is no copy refuses', () => {
+    const holder = new ObjectRecord();
+    const c = fileHeldCopy(holder, 5, 1, 0, { setupId: 1, objScale: 1 });
+    expect(setHeldCopyScale(c, 2.5)).toBe(true);
+    expect([c.objScale, heldCopyInfo(c)!.objScale]).toEqual([2.5, 2.5]);
+    expect(setHeldCopyScale(holder, 2)).toBe(false);
+    expect(holder.objScale).toBe(1);
     dropHeldRecordsOf(holder);
-    expect(holder.held).toHaveLength(0);
-    expect(linkedRecord(c1)).toBeUndefined();
-    expect(linkedRecord(c3)).toBeUndefined();
-    expect(linkedRecord(nested)).toBeUndefined(); // the nested copy went with its holder copy
-    expect(r3.held).toHaveLength(0);
-    void rn;
   });
 });

@@ -7,23 +7,13 @@
  * it) and both paths dropped the ObjDesc.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { InventoryManager } from '@ac/shared';
 import {
   buildInventoryEntry,
   WorldObjectRecords,
   type InventoryEntrySource,
 } from '../packages/renderer/src/network/objectSubjectRouting';
-import {
-  attachHeldChild,
-  buildWieldedItemMesh,
-  heldCopiesUnder,
-  itemVisualDescOf,
-  heldItemPlacement,
-  WIELDED_PLACEMENT_KEY,
-  WIELDED_TRANSLUCENCY_KEY,
-  type WieldedMeshBuilder,
-} from '../packages/renderer/src/models/WieldedItemVisual';
+import { itemVisualDescOf, heldItemPlacement } from '../packages/renderer/src/models/WieldedItemVisual';
 
 const SWORD_SETUP = 0x02000181;
 
@@ -50,24 +40,6 @@ function swordCreateObject(over: Partial<InventoryEntrySource> = {}): InventoryE
     ...over,
   };
 }
-
-/** Records every createSetupMeshWithOverrides call and returns a real Group. */
-function recordingBuilder(result: 'group' | 'null' = 'group') {
-  const calls: Parameters<WieldedMeshBuilder['createSetupMeshWithOverrides']>[] = [];
-  const builder: WieldedMeshBuilder = {
-    createSetupMeshWithOverrides: (...args) => {
-      calls.push(args);
-      return result === 'group' ? new THREE.Group() : null;
-    },
-  };
-  return { builder, calls };
-}
-
-const palettes = new Map<number, number[]>([
-  [0x0400007e, Array.from({ length: 32 }, (_, i) => i)],
-  [0x04001000, Array.from({ length: 32 }, (_, i) => 1000 + i)],
-]);
-const loadPalette = (id: number) => palettes.get(id) ?? null;
 
 describe('the item\'s CreateObject visual desc reaches its inventory entry', () => {
   it('buildInventoryEntry keeps setup, scale and ObjDesc', () => {
@@ -107,116 +79,26 @@ describe('the item\'s CreateObject visual desc reaches its inventory entry', () 
   });
 });
 
-describe('buildWieldedItemMesh applies the item\'s own desc', () => {
-  it('without a ParentEvent placement: the CreateObject\'s Placement, else Default (no Movement) or Resting (Movement)', () => {
-    const { builder, calls } = recordingBuilder();
+describe('a held item\'s placement', () => {
+  it('without a ParentEvent placement: the CreateObject\'s Placement, else Default (no Movement) or Resting (Movement); a ParentEvent placement wins', () => {
     // ACE writes the wielded item's Placement in its PhysicsDesc (RightHandCombat = 1 here).
-    buildWieldedItemMesh(builder, itemVisualDescOf({ setupId: SWORD_SETUP, placement: 1 })!, undefined, loadPalette);
+    expect(heldItemPlacement(undefined, itemVisualDescOf({ setupId: SWORD_SETUP, placement: 1 })!)).toBe(1);
     // No Placement and no Movement: set_description's SetPlacementFrame(animframe_id = 0) (webac#26).
-    buildWieldedItemMesh(builder, itemVisualDescOf({ setupId: SWORD_SETUP })!, undefined, loadPalette);
+    expect(heldItemPlacement(undefined, itemVisualDescOf({ setupId: SWORD_SETUP })!)).toBe(0);
     // Movement and no Placement: the Resting frame InitObjectEnd set stays.
-    buildWieldedItemMesh(builder, itemVisualDescOf({ setupId: SWORD_SETUP, initialMotion: {} })!, undefined, loadPalette);
+    expect(heldItemPlacement(undefined, itemVisualDescOf({ setupId: SWORD_SETUP, initialMotion: {} })!)).toBe(0x65);
     // A ParentEvent placement still wins over all.
-    buildWieldedItemMesh(builder, itemVisualDescOf({ setupId: SWORD_SETUP, placement: 1 })!, 4, loadPalette);
-    expect(calls.map(c => c[1])).toEqual([1, 0, 0x65, 4]);
+    expect(heldItemPlacement(4, itemVisualDescOf({ setupId: SWORD_SETUP, placement: 1 })!)).toBe(4);
     expect(heldItemPlacement(undefined, {})).toBe(0x65);
   });
 
-  it('builds its setup at the ParentEvent placement with part swaps, texture maps and the composite palette', () => {
-    const { builder, calls } = recordingBuilder();
-    const visual = itemVisualDescOf(swordCreateObject())!;
-    const mesh = buildWieldedItemMesh(builder, visual, 3, loadPalette);
-    expect(mesh).toBeInstanceOf(THREE.Group);
-    expect(calls).toHaveLength(1);
-    const [setupId, placement, partChanges, texOverrides, palette] = calls[0];
-    expect(setupId).toBe(SWORD_SETUP);
-    expect(placement).toBe(3);
-    expect(partChanges?.get(1)).toBe(0x01000500);
-    expect(texOverrides?.get(0)?.get(0x05000100)).toBe(0x05000200);
-    // Palette::Modify index-for-index over [8, 16): base elsewhere.
-    expect(palette?.slice(6, 18)).toEqual([6, 7, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 16, 17]);
-  });
-
-  it('applies the item\'s ObjScale to the held mesh', () => {
-    const { builder } = recordingBuilder();
-    const mesh = buildWieldedItemMesh(builder, itemVisualDescOf(swordCreateObject())!, 0, loadPalette)!;
-    expect(mesh.scale.toArray()).toEqual([1.25, 1.25, 1.25]);
-    const plain = buildWieldedItemMesh(builder, itemVisualDescOf(swordCreateObject({ objScale: 0 }))!, 0, loadPalette)!;
-    expect(plain.scale.toArray()).toEqual([1, 1, 1]);
-  });
-
-  it('an undyed item passes no overrides', () => {
-    const { builder, calls } = recordingBuilder();
-    buildWieldedItemMesh(builder, itemVisualDescOf({ setupId: SWORD_SETUP })!, 0, loadPalette);
-    expect(calls[0].slice(2)).toEqual([undefined, undefined, undefined]);
-  });
-
-  it('a setup that does not build → null', () => {
-    const { builder } = recordingBuilder('null');
-    expect(buildWieldedItemMesh(builder, itemVisualDescOf(swordCreateObject())!, 0, loadPalette)).toBeNull();
-  });
-});
-
-/**
- * BUG.held-item-own-state — a held item is its own CPhysicsObj in retail:
- * it keeps its own translucency and scale (CPhysicsObj::UpdateChild
- * @ 00512d50 combines the holder part's frame with the unscaled holding
- * frame), and its copy is found again for a refresh.
- */
-describe('held item keeps its own state', () => {
-  const partBuilder: WieldedMeshBuilder = {
-    createSetupMeshWithOverrides: () => {
-      const g = new THREE.Group();
-      const part = new THREE.Group(); part.name = 'part_0';
-      part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ opacity: 1, transparent: false })));
-      g.add(part);
-      return g;
-    },
-  };
-
-  it('draws at its own server translucency (a Crystal Caul orb at 0.5)', () => {
-    const visual = itemVisualDescOf({ setupId: SWORD_SETUP, translucency: 0.5 })!;
-    expect(visual.translucency).toBe(0.5);
-    // The copy has no record at build (C1b-3f-3): the item's translucency is stamped on it and the wield step files it into the copy's record (verify-acgl2-object-state "the copy's own live translucency").
-    const mesh = buildWieldedItemMesh(partBuilder, visual, 0, () => null)!;
-    const mat = ((mesh.children[0].children[0]) as THREE.Mesh).material as THREE.Material;
-    expect(mat.opacity).toBe(1); // no material is written
-    expect(mesh.userData[WIELDED_TRANSLUCENCY_KEY]).toBe(0.5);
-  });
-
-  it('an opaque item stays opaque and records its Placement for a re-attach', () => {
-    const mesh = buildWieldedItemMesh(partBuilder, itemVisualDescOf({ setupId: SWORD_SETUP })!, 0x3c, () => null)!;
-    const mat = ((mesh.children[0].children[0]) as THREE.Mesh).material as THREE.Material;
-    expect(mat.transparent).toBe(false);
-    expect(mesh.userData[WIELDED_PLACEMENT_KEY]).toBe(0x3c);
-  });
-
-  it('is not scaled by its holder: a 1.7x creature with a 2x part holds a 1.25x item at 1.25x, offset unscaled', () => {
-    const root = new THREE.Group(); root.scale.setScalar(1.7);
-    const part = new THREE.Group(); part.name = 'part_15'; part.scale.setScalar(2);
-    root.add(part);
-    const item = new THREE.Group(); item.scale.setScalar(1.25); item.position.set(0.1, 0.2, 0.3);
-    attachHeldChild(root, part, item, 1, 0x81);
-    root.updateMatrixWorld(true);
-    const ws = item.getWorldScale(new THREE.Vector3());
-    expect(ws.x).toBeCloseTo(1.25, 5);
-    // the holding offset in world units equals the unscaled frame origin
-    const origin = part.getWorldPosition(new THREE.Vector3());
-    const at = item.getWorldPosition(new THREE.Vector3()).sub(origin);
-    expect(at.x).toBeCloseTo(0.1, 5);
-    expect(at.y).toBeCloseTo(0.2, 5);
-    expect(at.z).toBeCloseTo(0.3, 5);
-  });
-
-  it('an unscaled holder leaves the item untouched; heldCopiesUnder finds copies by item', () => {
-    const root = new THREE.Group();
-    const part = new THREE.Group(); root.add(part);
-    const a = new THREE.Group(); a.position.set(1, 2, 3);
-    const b = new THREE.Group();
-    attachHeldChild(root, part, a, 1, 0x81);
-    attachHeldChild(root, part, b, 2, 0x82);
-    expect(a.position.toArray()).toEqual([1, 2, 3]);
-    expect(heldCopiesUnder(root)).toEqual([a, b]);
-    expect(heldCopiesUnder(root, 0x82)).toEqual([b]);
+  it('the visual carries the item\'s own Setup, ObjScale (a zero scale reads as 1), ObjDesc and translucency: what the wield files and the feed dresses the copy from', () => {
+    const v = itemVisualDescOf(swordCreateObject())!;
+    expect([v.setupId, v.objScale]).toEqual([SWORD_SETUP, 1.25]);
+    expect(v.animPartChanges).toEqual([{ partIndex: 1, partId: 0x01000500 }]);
+    expect(v.textureChanges).toEqual([{ partIndex: 0, oldTexture: 0x05000100, newTexture: 0x05000200 }]);
+    expect(v.subPalettes).toEqual([{ paletteId: 0x04001000, offset: 8, length: 8 }]);
+    expect(itemVisualDescOf(swordCreateObject({ objScale: 0 }))!.objScale).toBe(1);
+    expect(itemVisualDescOf({ setupId: SWORD_SETUP, translucency: 0.5 })!.translucency).toBe(0.5);
   });
 });

@@ -121,15 +121,14 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
     const oldMesh = new THREE.Group();
     const part = new THREE.Group(); part.name = 'part_1'; part.userData.gfxObjId = 0x01000555; oldMesh.add(part);
     const newMesh = new THREE.Group(); newMesh.position.set(50, 0, 0); newMesh.updateMatrixWorld(true);
-    const newPart = new THREE.Group(); newPart.name = 'part_1'; newPart.userData.gfxObjId = 0x01000555; newMesh.add(newPart);
+    const newPart = new THREE.Group(); newPart.name = 'part_1'; newMesh.add(newPart);
     oldMesh.userData.setupId = 0x02000abc;
-    // A script with a pending step at 2 s, spin, UV scroll on a part, an
+    // A script with a pending step at 2 s, spin, an
     // endless emitter, and a CallPES waiting 1 s.
     player.play({
       id: 0x33000100,
       steps: [
         { startTime: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
-        { startTime: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 1, uSpeed: 1, vSpeed: 0 } },
         { startTime: 0, hook: { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x32000001, partIndex: 0xFFFFFFFF, offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 3 } },
         { startTime: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x33000001, pause: 1 } },
         { startTime: 2, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
@@ -144,7 +143,6 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
     expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(1);
     expect(player.queuedScripts(scriptAnchor(oldMesh))).toHaveLength(0);
     expect(player.emittersFor(scriptAnchor(newMesh)).get(3)).toBe(system);
-    expect(player.gfxVelocityOf(newPart)).toMatchObject({ u: 1 });
     player.update(1.0);
     // The CallPES fired at 1 s and queued its script behind the running one
     // (ScriptManager FIFO); the spin carried over.

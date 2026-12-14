@@ -52,7 +52,6 @@ const probeJs = (frames: number): string => `(async () => {
         const hidden = rc.partHidden[i] !== 0;
         const pt = hidden ? 1000000 : rc.translucencyQ[i];
         if (t0 === null) t0 = pt; else if (pt !== t0) out.add('part-translucency-differs');
-        if (rc.undrawnKids[i] !== 0 && !hidden) out.add('part-undrawn');
       }
       return Array.from(out).sort().join('+') || 'none';
     };

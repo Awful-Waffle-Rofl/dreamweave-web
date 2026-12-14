@@ -15,6 +15,7 @@ import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { dropHeldRecordsOf, fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 type Step = { t: number; hook: Record<string, unknown> };
@@ -225,15 +226,19 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
     const o = owner();
     const ownScript = script(0x33000001, [{ t: 0, hook: sound(1) }]);
     const childScript = script(0x33000002, [{ t: 0, hook: sound(2) }]);
-    const resolveDefaultScript = vi.fn((a: ObjectRecord) => (a === scriptAnchor(o.root) ? ownScript : a === scriptAnchor(o.held) ? childScript : null));
-    const { player, sounds } = makePlayer({ resolveDefaultScript });
+    // The held child is a record on the owner's record (C1b-3d-3); the host names the one held on a part from the owner's Setup (tests/verify-acgl2-held-script-hooks.ts).
+    const child = fileHeldCopy(scriptAnchor(o.root), 0x80000002, 1, NaN, undefined);
+    child.partFrameStamp = 1; // the host has composed its pose (this test runs no host): a hook that needs a place is skipped on a copy with none
+    const resolveDefaultScript = vi.fn((a: ObjectRecord) => (a === scriptAnchor(o.root) ? ownScript : a === child ? childScript : null));
+    const { player, sounds } = makePlayer({ resolveDefaultScript, heldCopyOnPart: (a: ObjectRecord, i: number) => (a === scriptAnchor(o.root) && i === 0 ? child : undefined) });
     player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, scriptAnchor(o.root));
     player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 0 } as never, scriptAnchor(o.root));
     expect(sounds).toEqual([1, 2]);
-    expect(player.queuedScripts(scriptAnchor(o.held))).toHaveLength(0);
+    expect(player.queuedScripts(child)).toHaveLength(0);
     // A part with nothing held plays nothing.
     player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 1 } as never, scriptAnchor(o.root));
     expect(resolveDefaultScript).toHaveBeenCalledTimes(2);
+    dropHeldRecordsOf(scriptAnchor(o.root));
   });
 });
 

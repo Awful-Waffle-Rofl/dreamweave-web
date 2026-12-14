@@ -107,8 +107,8 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
   const t = Math.max(0, Math.min(1, value));
   const live = i < rec.partCount;
   const lum = live ? rec.luminous[i] : NaN, dif = live ? rec.diffuse[i] : NaN;
-  if (t === 1) rec.setPart(i, live ? rec.translucencyQ[i] : 0, true, false, lum, dif);
-  else rec.setPart(i, Math.round(t * 1e6), false, false, lum, dif);
+  if (t === 1) rec.setPart(i, live ? rec.translucencyQ[i] : 0, true, lum, dif);
+  else rec.setPart(i, Math.round(t * 1e6), false, lum, dif);
 }
 
 /**

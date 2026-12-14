@@ -22,7 +22,7 @@
  *   - `partLive` Uint8Array: 1 when the slot has a part node on the host's object (a Setup part the host dropped or has not built stays 0 and is never read: a reader
  *     treating it as translucency 0 would see parts that disagree where retail's parts do not).
  *   - `translucencyQ` Int32Array (millionths, CPhysicsPart::curTranslucency), `partHidden` Uint8Array (CPhysicsPart draw_state bit 1: translucency 1, the part has no
- *     draw), `undrawnKids` Uint8Array (1 when a mesh of the part is marked not drawn although the part itself is not hidden), `luminous` and `diffuse` Float32Array
+ *     draw), `luminous` and `diffuse` Float32Array
  *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written).
  *   - `version`: a counter bumped when a part value or the part set changes (`setPart`, `ensurePart`, `setPartCount`, `touchParts`), so a reader can skip an unchanged record.
  *
@@ -82,7 +82,6 @@ export class ObjectRecord {
   translucencyQ: Int32Array<ArrayBuffer> = new Int32Array(0);
   partLive: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   partHidden: Uint8Array<ArrayBuffer> = new Uint8Array(0);
-  undrawnKids: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   luminous: Float32Array<ArrayBuffer> = new Float32Array(0);
   diffuse: Float32Array<ArrayBuffer> = new Float32Array(0);
   /** Bumped by `touchParts` and by `setPartCount` when the part set changes. */
@@ -116,7 +115,6 @@ export class ObjectRecord {
       const tq = new Int32Array(cap); tq.set(this.translucencyQ.subarray(0, old)); this.translucencyQ = tq;
       const pl = new Uint8Array(cap); pl.set(this.partLive.subarray(0, old)); this.partLive = pl;
       const ph = new Uint8Array(cap); ph.set(this.partHidden.subarray(0, old)); this.partHidden = ph;
-      const uk = new Uint8Array(cap); uk.set(this.undrawnKids.subarray(0, old)); this.undrawnKids = uk;
       const lu = new Float32Array(cap).fill(NaN); lu.set(this.luminous.subarray(0, old)); this.luminous = lu;
       const df = new Float32Array(cap).fill(NaN); df.set(this.diffuse.subarray(0, old)); this.diffuse = df;
     }
@@ -182,17 +180,17 @@ export class ObjectRecord {
   }
 
   /**
-   * Write slot `i` whole (it becomes live): the part's translucency in millionths, its draw-state bit, whether one of its meshes is undrawn, and the script's luminosity /
+   * Write slot `i` whole (it becomes live): the part's translucency in millionths, its draw-state bit, and the script's luminosity /
    * diffuse (NaN = none). `version` moves only when a value changed, so a writer may call this on every update. Allocates nothing once the arrays hold the slot.
    */
-  setPart(i: number, translucencyQ: number, hidden: boolean, undrawnKids: boolean, luminous: number, diffuse: number): void {
+  setPart(i: number, translucencyQ: number, hidden: boolean, luminous: number, diffuse: number): void {
     this.ensurePart(i);
-    const h = hidden ? 1 : 0, u = undrawnKids ? 1 : 0;
+    const h = hidden ? 1 : 0;
     const lu = Math.fround(luminous), df = Math.fround(diffuse);
     const sameL = lu === this.luminous[i] || (lu !== lu && this.luminous[i] !== this.luminous[i]);
     const sameD = df === this.diffuse[i] || (df !== df && this.diffuse[i] !== this.diffuse[i]);
-    if (this.translucencyQ[i] === translucencyQ && this.partHidden[i] === h && this.undrawnKids[i] === u && sameL && sameD) return;
-    this.translucencyQ[i] = translucencyQ; this.partHidden[i] = h; this.undrawnKids[i] = u;
+    if (this.translucencyQ[i] === translucencyQ && this.partHidden[i] === h && sameL && sameD) return;
+    this.translucencyQ[i] = translucencyQ; this.partHidden[i] = h;
     this.luminous[i] = lu; this.diffuse[i] = df;
     this.version++;
   }
@@ -210,8 +208,8 @@ export class ObjectRecord {
     if (keep.length > this.partCount) this.setPartCount(keep.length);
     for (let i = 0; i < keep.length; i++) {
       if (keep[i] !== 0) { if (this.partLive[i] === 0) { this.partLive[i] = 1; this.version++; } }
-      else if (this.partLive[i] !== 0 || this.translucencyQ[i] !== 0 || this.partHidden[i] !== 0 || this.undrawnKids[i] !== 0 || this.luminous[i] === this.luminous[i] || this.diffuse[i] === this.diffuse[i]) {
-        this.translucencyQ[i] = 0; this.partLive[i] = 0; this.partHidden[i] = 0; this.undrawnKids[i] = 0; this.luminous[i] = NaN; this.diffuse[i] = NaN; this.version++;
+      else if (this.partLive[i] !== 0 || this.translucencyQ[i] !== 0 || this.partHidden[i] !== 0 || this.luminous[i] === this.luminous[i] || this.diffuse[i] === this.diffuse[i]) {
+        this.translucencyQ[i] = 0; this.partLive[i] = 0; this.partHidden[i] = 0; this.luminous[i] = NaN; this.diffuse[i] = NaN; this.version++;
       }
     }
     if (n < this.partCount) { this.partCount = n; this.version++; }
@@ -228,7 +226,6 @@ export class ObjectRecord {
     this.translucencyQ.fill(0, from, to);
     this.partLive.fill(0, from, to);
     this.partHidden.fill(0, from, to);
-    this.undrawnKids.fill(0, from, to);
     this.luminous.fill(NaN, from, to);
     this.diffuse.fill(NaN, from, to);
   }

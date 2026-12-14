@@ -19,7 +19,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { PhysicsScriptPlayer, PART_GFXOBJ_KEY } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -47,11 +47,10 @@ function createParticle(partIndex: number): AnimationHook {
 }
 
 /** A setup group whose `part_N` children each draw one lit, textured mesh. */
-function setupGroup(indices: number[], x = 0, gfxObjId?: number): THREE.Group {
+function setupGroup(indices: number[], x = 0): THREE.Group {
   const g = new THREE.Group();
   for (const i of indices) {
     const part = new THREE.Group(); part.name = `part_${i}`; part.position.set(x, 0, 0);
-    if (gfxObjId !== undefined) part.userData[PART_GFXOBJ_KEY] = gfxObjId;
     part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: new THREE.Texture() })));
     g.add(part);
   }
@@ -153,22 +152,6 @@ describe('FX.player-transplant-kills-part-emitters', () => {
     expect(sys.activeCount).toBeGreaterThan(0);
     expect(maxX(sys)).toBeCloseTo(5, 3);
     sys.dispose();
-  });
-
-  it("the part's texture scroll writes to the new part, and the old one is let go", () => {
-    const scene = new THREE.Scene();
-    const { player } = makePlayer();
-    const group = setupGroup([0, 3], 0, 0x0100abcd); scene.add(group);
-    player.executeHook({ hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 3, uSpeed: 0.25, vSpeed: 0 } as unknown as AnimationHook, scriptAnchor(group));
-    const oldPart = group.children.find(c => c.name === 'part_3')!;
-    player.transferParts(scriptAnchor(group), transplantPartChildren(group, setupGroup([0, 3], 0, 0x0100abcd)));
-    const newPart = group.children.find(c => c.name === 'part_3')!;
-    expect(newPart).not.toBe(oldPart);
-    player.update(1);
-    expect(partMat(group, 3).map!.offset.x).toBeCloseTo(0.25, 5);
-    const oldMat = (oldPart.children[0] as THREE.Mesh).material as THREE.MeshLambertMaterial;
-    expect(oldMat.map!.offset.x).toBe(0);
-    expect(player.gfxVelocityOf(newPart)).toMatchObject({ u: 0.25 });
   });
 
   it('new parts of a player inside a cell draw with the cell-pass materials', () => {

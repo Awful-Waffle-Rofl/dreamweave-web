@@ -21,8 +21,10 @@ import { AnimationHookType } from '@ac/dat-parser';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 
 function rig() {
+  let heldRec: ObjectRecord | undefined; let anchorRec: ObjectRecord | undefined;
   const playPositionalSound = vi.fn().mockResolvedValue(undefined);
   const playSoundTableSound = vi.fn((_a: ObjectRecord, _t: number, _p: unknown) => {});
   const setLights = vi.fn((_a: ObjectRecord, _on: boolean) => {});
@@ -47,21 +49,22 @@ function rig() {
     setLights,
     setNoDraw,
     rollDice: () => 0,
+    // the held child on part 0 (a record on the object's record, C1b-3d-3: the host names it from the Setup, tests/verify-acgl2-held-script-hooks.ts)
+    heldCopyOnPart: (a: ObjectRecord, i: number) => (a === anchorRec && i === 0 ? heldRec : undefined),
   });
   // An object: a setup group with a direct part_0 that draws a textured mesh
   // and holds a wielded item (a CHILDLIST object on that part).
   const anchor = new THREE.Group();
   const part = new THREE.Group();
   part.name = 'part_0';
-  part.userData.gfxObjId = 0x01000123;
   const mat = new THREE.MeshLambertMaterial({ map: new THREE.Texture() });
   part.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
   anchor.add(part);
-  const held = new THREE.Group();
-  held.userData.wieldedGuid = 0x80001234;
-  part.add(held);
-  // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one.
+  // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one (linked here; the anchor is that record).
   const rec = recordFromRoot(anchor);
+  anchorRec = scriptAnchor(anchor);
+  const held = fileHeldCopy(anchorRec, 0x80001234, 1, NaN, undefined);
+  heldRec = held;
   return {
     player, anchor, rec, part, held, mat, nested, playPositionalSound, playSoundTableSound, setLights, setNoDraw,
     spawnParticleEffect, removed, stopped, loadScript, resolveDefaultScript,
@@ -81,6 +84,9 @@ function hookOf(type: number): never {
     ...(type === AnimationHookType.CreateParticle || type === AnimationHookType.CreateBlockingParticle ? {} : { partIndex: 0 }),
   } as never;
 }
+
+/** Hook types executeHook parses and does not act on (a UV scroll has no acgl2 path yet). */
+const DROPPED = new Set(['TextureVelocity', 'TextureVelocityPart']);
 
 describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnimHook::Execute)', () => {
   const names = Object.entries(AnimationHookType)
@@ -109,18 +115,16 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     Ethereal: (r) => r.anchor.userData.ethereal === true,
     ReplaceObject: (r) => r.part.userData.replacePartId === 0x01000999,
     DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
-    DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.held),
+    DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.held,
     CallPES: (r) => r.loadScript.mock.calls[0]?.[0] === 0x33000077,
     SetOmega: (r) => { r.player.update(0.5); return Math.abs(r.anchor.quaternion.y) > 0.1; },
-    TextureVelocity: (r) => r.player.gfxVelocityOf(r.part)?.u === 0.5,
-    TextureVelocityPart: (r) => r.player.gfxVelocityOf(r.part)?.u === 0.5,
     DestroyParticle: (r) => r.removed.length === 1,
     StopParticle: (r) => r.stopped.length === 1,
   };
 
   for (const [name, type] of Object.entries(AnimationHookType)) {
     if (typeof type !== 'number') continue;
-    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
+    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || DROPPED.has(name)) continue;
     it(`${name} executes on the object`, () => {
       const r = rig();
       // Destroy / Stop address an emitter the object already owns under the hook's id.
@@ -131,6 +135,19 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       expect(effects[name]?.(r)).toBe(true);
     });
   }
+
+  it('TextureVelocity and TextureVelocityPart are parsed and dropped: the UV scroll was a three texture offset, and the part state, the material and the map are left as they were', () => {
+    for (const type of [AnimationHookType.TextureVelocity, AnimationHookType.TextureVelocityPart]) {
+      const r = rig();
+      const map = r.mat.map!, off = [map.offset.x, map.offset.y];
+      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
+      r.player.update(1);
+      expect(r.mat.map).toBe(map);
+      expect([map.offset.x, map.offset.y]).toEqual(off);
+      expect(r.rec.version).toBe(rig().rec.version);
+      expect(r.player.activeCount).toBe(0);
+    }
+  });
 
   it('NoOp, Attack and AnimationDone draw and play nothing', () => {
     for (const type of [AnimationHookType.NoOp, AnimationHookType.Attack, AnimationHookType.AnimationDone]) {
@@ -143,10 +160,10 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     }
   });
 
-  it('every type but NoOp / Attack / AnimationDone has an effect entry (no hook left unexecuted)', () => {
+  it('every type but NoOp / Attack / AnimationDone / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
     const covered = new Set(Object.keys(effects));
     for (const [name] of names) {
-      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
+      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || DROPPED.has(name)) continue;
       expect(covered.has(name), name).toBe(true);
     }
   });

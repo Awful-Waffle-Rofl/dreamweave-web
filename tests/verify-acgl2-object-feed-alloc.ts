@@ -149,7 +149,6 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     const model = new THREE.Group();
     for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; model.add(part); }
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80000011;
-    model.children[1].add(copy);
     const fr = (z: number): FeedFrame[] => [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
     const arrays = [fr(0), fr(0.1)];
     const visual = { setupId: 0x02000011, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
@@ -157,6 +156,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     let n = 0;
     const record = recordFromRoot(model);
     record.noDegrade = true;
+    hangCopy(model.children[1], copy); // the held copy: a record on the player's own record
     const src = new SelfFeedSource(record, {
       guid: () => 0x50000001, built: () => true, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
       frames: () => arrays[n & 1], cell: () => (indoor ? 0xa9b40155 | 0 : 0), heldVisual: () => visual,
@@ -266,9 +266,9 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
       const g = new THREE.Group();
       for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
       const record = recordFromRoot(g, 0xa9b40000 + i);
-      record.setPart(1, 500_000, false, false, NaN, NaN); // half translucent
-      record.setPart(2, 250_000, false, false, NaN, NaN); // a quarter translucent
-      record.setPart(3, 0, false, false, 0.6, NaN); // script luminosity
+      record.setPart(1, 500_000, false, NaN, NaN); // half translucent
+      record.setPart(2, 250_000, false, NaN, NaN); // a quarter translucent
+      record.setPart(3, 0, false, 0.6, NaN); // script luminosity
       records.push(record);
       world.set(0x80000200 + i, {
         guid: 0x80000200 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
@@ -285,7 +285,7 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
     for (let i = 0; i < 6; i++) feed.update(++t, K);
     const step = (): void => {
       const x = xs[t & 63], q = qs[t & 63];
-      for (let i = 0; i < M; i++) { records[i].pos[0] = x; if (fading) records[i].setPart(1, q, false, false, NaN, NaN); }
+      for (let i = 0; i < M; i++) { records[i].pos[0] = x; if (fading) records[i].setPart(1, q, false, NaN, NaN); }
       feed.update(++t, K);
     };
     sink.length = 0; drawnParts(feed, world.values(), sink);

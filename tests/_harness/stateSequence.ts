@@ -5,7 +5,7 @@
  * at the sha it names); tests/verify-translucency-applied.ts runs the same sequence on the current code and compares step by step.
  *
  * The snapshot reads the record and the object, never a material: the three-era writers also wrote materials and mesh flags, which no reader of this state looks at any more.
- * `undrawn` is what acgl2's feed reads (objectFeed.ts: a part whose draw-state bit is set, or one of whose meshes is marked not drawn).
+ * `undrawn` is what acgl2's feed reads (objectFeed.ts: a part whose draw-state bit is set). The old record's `undrawnKids` bit was never written by a server object (the golden was generated with it always 0), so it is not read here.
  */
 import * as THREE from 'three';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.ts';
@@ -59,14 +59,13 @@ const createData = (translucency: number): never => ({
 function snap(som: ServerObjectManager, step: string): StepSnap {
   const obj = som.getObject(GUID)!;
   const rc = obj.record!;
-  const undrawnKids = (rc as unknown as { undrawnKids?: ArrayLike<number> }).undrawnKids;
   const parts: PartSnap[] = [];
   for (let i = 0; i < PARTS; i++) {
     const lum = rc.luminous[i], dif = rc.diffuse[i];
     parts.push({
       live: rc.partLive[i] ?? 0,
       q: rc.translucencyQ[i] ?? 0,
-      undrawn: (rc.partHidden[i] ?? 0) !== 0 || (undrawnKids !== undefined && (undrawnKids[i] ?? 0) !== 0) ? 1 : 0,
+      undrawn: (rc.partHidden[i] ?? 0) !== 0 ? 1 : 0,
       lum: lum === lum ? Math.round(lum * 1e6) / 1e6 : null,
       dif: dif === dif ? Math.round(dif * 1e6) / 1e6 : null,
     });

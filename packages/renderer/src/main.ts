@@ -28,7 +28,7 @@ import { SkillTable } from '@ac/dat-parser/file-types/SkillTable.js';
 import { SecondaryAttributeTable } from '@ac/dat-parser/file-types/SecondaryAttributeTable.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable, acStringHash, getStringFromTable, getString } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, isInteriorCellIndex, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
+import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
 import type { PendingTieBind } from '@ac/shared';
 import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
@@ -90,7 +90,7 @@ import { scriptAnchor, scriptAnchorNode } from './effects/ScriptAnchors.js';
 import { disposeObjectTree } from './models/MaterialOwnership.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
-import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
+import { releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
 import { NametagHeights, heldFiguresOf, nametagDegrade } from './scene/NametagHeight.js';
@@ -364,13 +364,13 @@ import {
   applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
-import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
+import { placementFrameOf, PLACEMENT_RESTING, resolvedPlacementFrameId } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
 import { populateDungeonCollision, type DungeonCollisionSources } from './world/DungeonCollisionBuild.js';
 import { arrivalMode, confirmSurfaceArrival } from './world/arrivalMode.js';
 import { runRetryingOnArrival } from './dat/streaming/RetryOnArrival.js';
 import { resolveObjectPhysics, createServerObjectMissileSweep, type ObjectPhysicsModel } from './world/ObjectCollision.js';
-import { physicsDescDefaultScriptId, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
+import { physicsDescDefaultScriptId, playCreationDefaultScript, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
 import { LocalPlayerDefaults, initSetupDefaults, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
 import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
 import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
@@ -539,8 +539,9 @@ import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPub
 import { type AppearanceData, buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
 import { transplantPartChildren } from './models/PartTransplant.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
-import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
-import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
+import { heldItemPlacement, itemVisualDescOf, serverObjectPlacement, type ItemVisualDesc } from './models/WieldedItemVisual.js';
+import { destroyDrawnTree } from './models/DrawnTree.js';
+import { dropHeldCopy, dropHeldRecordsOf, findHeldCopy, fileHeldCopy, heldCopyInfo } from './models/HeldRecords.js';
 import { SelectionLighting, SearchReason } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
 import { worldHoverHint1999 } from './ui/HudTooltips.js';
@@ -2166,13 +2167,16 @@ async function main() {
       const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
       if (isPlayer) return playerModel ? { anchor: scriptAnchor(playerModel), peTableId: playerPeTableId ?? 0, setupId: playerSetupId ?? 0 } : null;
       const obj = serverObjectManager?.getObject(guid);
-      // A held item's effects play on its drawn copy (its own mesh is out of the world).
-      const anchor = obj ? serverObjectManager!.drawnRoot(obj) : null;
-      if (obj) return anchor ? { anchor: scriptAnchor(anchor), peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
-      // An item in our own hand is no ServerObject: its copy on our model.
-      const ownCopy = playerModel ? heldCopiesUnder(playerModel, guid)[0] : undefined;
+      // A held item's effects play on its drawn copy (its own mesh is out of the world): the copy's own record.
+      if (obj) {
+        if (!obj.wielderId) return obj.mesh && obj.record ? { anchor: obj.record, peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
+        const copy = serverObjectManager!.heldCopyOf(obj);
+        return copy ? { anchor: copy, peTableId: obj.peTableId ?? 0, setupId: obj.setupId ?? 0 } : null;
+      }
+      // An item in our own hand is no ServerObject: its copy on our own record.
+      const ownCopy = serverObjectManager ? findHeldCopy(serverObjectManager.records.self, guid) : undefined;
       const visual = ownCopy ? playerState.equipment.getAll().find(e => e.id === guid)?.visualDesc : undefined;
-      return ownCopy && visual ? { anchor: scriptAnchor(ownCopy), peTableId: visual.peTableId ?? 0, setupId: visual.setupId } : null;
+      return ownCopy && visual ? { anchor: ownCopy, peTableId: visual.peTableId ?? 0, setupId: visual.setupId } : null;
     },
     loadTable: (tableId) => loadPhysicsScriptTable(tableId),
     setupScriptTable: (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultScriptTable ?? 0,
@@ -2202,7 +2206,7 @@ async function main() {
   const playServerSound = (guid: number, soundType: number, volume: number): ServerSoundOutcome => {
     const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
     const obj = isPlayer ? null : serverObjectManager?.getObject(guid);
-    const anchor: THREE.Object3D | null | undefined = isPlayer ? playerModel : obj && serverObjectManager!.drawnRoot(obj);
+    const anchor: THREE.Object3D | null | undefined = isPlayer ? playerModel : obj && serverObjectManager!.drawnRoot(obj); // a held item has none: its copy's record places it (drawnPosition)
     const table = isPlayer
       ? (playerModel ? ((playerModel.userData[SOUND_TABLE_KEY] as number | undefined) ?? playerState.soundTableId) : null)
       : (obj ? (obj.soundTableId || 0) : null);
@@ -3582,81 +3586,53 @@ async function main() {
    * script stops when the copy goes. Bound once the script player exists.
    */
   let heldCopyScripts: {
-    start(mesh: THREE.Object3D, setupId: number): void;
-    stop(mesh: THREE.Object3D): void;
+    start(copy: ObjectRecord, setupId: number): void;
+    stop(copy: ObjectRecord): void;
   } | null = null;
   /**
-   * FX.relog-leak — a held copy taken off its holder (replaced, unwielded, dropped on a
-   * creature's death) is destroyed outright: scripts, lights, and its GPU geometry.
+   * FX.relog-leak - a held copy taken off its holder (replaced, unwielded, dropped on a creature's death) has its scripts and emitters stopped while its record is still its own
+   * (HeldRecords runs this BEFORE the record goes back to the pool).
    */
-  const heldCopyRelease: DrawnTreeRelease = {
-    stop: (anchor) => heldCopyScripts?.stop(anchor),
-    releaseLights: (root) => releaseObjectLightsIn(root),
-  };
+  const heldCopyRelease = (copy: ObjectRecord): void => { heldCopyScripts?.stop(copy); };
 
   /**
-   * Build and attach a wielded item's mesh to the player's holdingLocation
-   * for the given ParentLocation enum value (RightHand=1, LeftHand=2, etc).
+   * File item `wieldedGuid` as a held copy on `holder` (C1b-3d-3): the copy is a record on the holder's record (models/HeldRecords), not a node: acgl2 draws it from the
+   * item's own Setup, ObjDesc and Placement, and its emitters and scripts pose from the holder (world/HeldCopyPose). An earlier copy of the SAME item is replaced (its scripts stop
+   * first); other items at the same location stay (the atlatl and its dart are siblings, as on retail's CHILDLIST). Returns the placement frame the item's Setup resolved, for the log.
+   */
+  function fileWieldedCopy(holder: ObjectRecord, visual: ItemVisualDesc, wieldedGuid: number, parentLocation: number, placement: number | undefined): { placement: number; frame: number | null } {
+    // The ParentEvent's placement wins (SmartBox::DoParentEvent @ 00452290 SetPlacementFrame); without one, the CreateObject's, else Resting.
+    const place = heldItemPlacement(placement, visual);
+    const copy = fileHeldCopy(holder, wieldedGuid, parentLocation, place, { setupId: visual.setupId, objScale: visual.objScale }, heldCopyRelease);
+    heldCopyScripts?.start(copy, visual.setupId);
+    const itemSetup = setupModelRenderer.loadSetupModel(visual.setupId);
+    return { placement: place, frame: itemSetup ? resolvedPlacementFrameId(itemSetup, place) : null };
+  }
+
+  /**
+   * Attach a wielded item to the player's holdingLocation for the given ParentLocation enum value (RightHand=1, LeftHand=2, etc).
    *
-   * Wire-up of the UI.46–59 diagnostic chain. Called from `onParentEvent`
-   * for the local player on every wield/unwield notification. The item's
-   * setup, scale and ObjDesc come from the item's own CreateObject; the
-   * attachment point comes from the player SetupModel's holdingLocations;
-   * the mesh is buildWieldedItemMesh (WieldedItemVisual.ts).
+   * Called from `onParentEvent` for the local player on every wield/unwield notification. The item's setup, scale and ObjDesc come from the item's own CreateObject; the
+   * attachment point comes from the player SetupModel's holdingLocations; the copy is a record on the player's own record (fileWieldedCopy).
    *
-   * Idempotent — replaces an earlier copy of the same item (attachHeldChild);
-   * other items at the same location stay (the atlatl and its dart).
+   * Idempotent - replaces an earlier copy of the same item; other items at the same location stay (the atlatl and its dart).
    *
-   * No-ops gracefully when any prerequisite is missing (no playerModel,
-   * no visual desc, no holdingLocations entry, etc.) — silent on the fast
-   * path; only logs when something WAS attached.
+   * No-ops gracefully when any prerequisite is missing (no playerModel, no visual desc, no holdingLocations entry, etc.) - silent on the fast path; only logs when something WAS attached.
    */
   function attachWieldedToPlayer(wieldedGuid: number, parentLocation: number, placement?: number): void {
-    if (!playerModel || !playerSetupId) return;
+    if (!playerModel || !playerSetupId || !serverObjectManager) return;
     const equipped = playerState.equipment.getAll().find(e => e.id === wieldedGuid);
     if (!equipped) return;
-    // RECON.wielded-item-objdesc — the item's own CreateObject visual desc
-    // (setup, scale, ObjDesc), as retail parents the item's own CPhysicsObj.
+    // RECON.wielded-item-objdesc - the item's own CreateObject visual desc (setup, scale, ObjDesc), as retail parents the item's own CPhysicsObj.
     const visual = equipped.visualDesc;
     if (!visual) return;
-    const setupId = visual.setupId;
     const playerSetup = setupModelRenderer.loadSetupModel(playerSetupId);
     const loc = playerSetup?.holdingLocations?.get(parentLocation);
-    if (!loc) return;
-    const partMesh = playerModel.getObjectByName(`part_${loc.partId}`);
-    if (!partMesh) return;
-    // BUG.parent-event-placement-dropped — ACE GameMessageParentEvent.cs:15
-    // sends the item's OWN Placement (RightHandCombat/Shield/Belt/Quiver/...)
-    // alongside ParentLocation; the decompiled retail client applies it via
-    // CPhysicsObj::SetPlacementFrame right after set_parent (SmartBox::
-    // DoParentEvent @ 00452290) — it's a second, independent local-pose
-    // lookup into the ITEM's own SetupModel.placementFrames, not the
-    // parent's holdingLocation frame used just above for the attach point.
-    const itemMesh = buildWieldedItemMesh(setupModelRenderer, visual, placement,
-      (id) => appearanceManager.loadPaletteColors(id));
-    if (!itemMesh) return;
-    // AC frame is Z-up — mirror SetupModelRenderer's axis swap.
-    itemMesh.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-    itemMesh.quaternion.set(
-      -loc.frame.orientation.x,
-      -loc.frame.orientation.z,
-      -loc.frame.orientation.y,
-      loc.frame.orientation.w,
-    );
-    // Stamped with the item guid so detachWieldedItemFromAnyWielder can find
-    // it on the ACE Wielder=Invalid broadcast / PickupEvent (the player's own
-    // unwield sends no ObjectDelete). Only an earlier copy of the same item
-    // is replaced — the atlatl and its dart share RightHand.
-    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid, heldCopyRelease)) destroyDrawnTree(prior, heldCopyRelease);
-    // CORE.17.q.b — the item joins the player's draw pass (cell or landscape).
-    setCellLighting(itemMesh, playerInCellLighting, true);
-    // BUG.server-object-setup-lights — a held torch is its own CPhysicsObj:
-    // its Setup lights (while its PhysicsState has LightingOn) enter the
-    // wielder's cell (CPhysicsObj::enter_cell walks the children).
-    syncObjectLights(itemMesh, setupModelRenderer.loadSetupModel(setupId)?.lights,
-      serverObjectManager?.getObject(wieldedGuid)?.physicsState ?? visual.physicsState ?? 0);
-    heldCopyScripts?.start(itemMesh, setupId);
-    console.log(`[Wield] Attached ${equipped.name} (setup 0x${setupId.toString(16)}) to part_${loc.partId} (location=${parentLocation}, placement=${itemMesh.userData[WIELDED_PLACEMENT_KEY]}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${itemMesh.userData[WIELDED_FRAME_KEY] ?? 'identity'})`);
+    if (!loc || !playerModel.getObjectByName(`part_${loc.partId}`)) return;
+    // BUG.parent-event-placement-dropped - ACE GameMessageParentEvent.cs:15 sends the item's OWN Placement alongside ParentLocation; the decompiled retail client applies it via
+    // CPhysicsObj::SetPlacementFrame right after set_parent (SmartBox::DoParentEvent @ 00452290): a second, independent local-pose lookup into the ITEM's own SetupModel.placementFrames.
+    const done = fileWieldedCopy(serverObjectManager.records.self, visual, wieldedGuid, parentLocation, placement);
+    console.log(`[Wield] Attached ${equipped.name} (setup 0x${visual.setupId.toString(16)}) to part_${loc.partId} (location=${parentLocation}, placement=${done.placement}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${done.frame ?? 'identity'})`);
   }
 
   /**
@@ -3756,19 +3732,14 @@ async function main() {
     refreshSelfExamineFigure?.();
     console.log('[AC:DatStream] player model rebuilt with its streamed files');
   }
-  // Held items (weapons, shields, torches) built while a streamed file was
-  // missing re-attach with the same Placement once files land.
+  // A held item is a record (C1b-3d-3): acgl2 loads its Setup itself and the composed pose asks again for a Setup that is not resident yet (HeldCopyPoses), so there is nothing to
+  // re-attach when streamed files land (it used to rebuild the held meshes built across a miss here).
   if (worldStreamingDats) {
     onDatMissResolved(() => {
-      // STREAM.initial-motion-not-retried — a motion whose animation was not
+      // STREAM.initial-motion-not-retried - a motion whose animation was not
       // resident (the closure prefetches only the default style's: a stance,
       // emote or attack cycle; our own character's too) is drawn now.
       serverObjectManager?.retryMissedAnimations();
-      if (playerModel) for (const w of wieldedMeshesBuiltWithMiss(playerModel)) attachWieldedToPlayer(w.wieldedGuid, w.parentLocation, w.placement);
-      for (const o of serverObjectManager?.getAllObjects().values() ?? []) {
-        if (!o.mesh || (o.itemType & ItemType.Creature) === 0) continue;
-        for (const w of wieldedMeshesBuiltWithMiss(o.mesh)) attachWieldedToCreature(o.guid, w.wieldedGuid, w.parentLocation, w.placement);
-      }
     });
   }
 
@@ -3880,113 +3851,56 @@ async function main() {
    *   - HoldingLocations parsing is the same — load the creature's SetupModel
    *     and look up the entry for the given parentLocation.
    *
-   * Idempotent — replaces an earlier copy of the same item (attachHeldChild).
+   * Idempotent — replaces an earlier copy of the same item (fileHeldCopy).
    * Silent no-op when any prerequisite is missing.
    */
   function attachWieldedToCreature(creatureGuid: number, wieldedGuid: number, parentLocation: number, placement?: number): void {
     if (creatureGuid === aceCharGuid) return; // player path is handled by attachWieldedToPlayer
     const creature = serverObjectManager?.getObject(creatureGuid);
-    if (!creature?.mesh || !creature.setupId) return;
+    if (!creature?.mesh || !creature.setupId || creature.record === undefined) return;
     const item = serverObjectManager?.getObject(wieldedGuid);
-    // RECON.wielded-item-objdesc — the item's own setup, scale and ObjDesc.
+    // RECON.wielded-item-objdesc - the item's own setup, scale and ObjDesc.
     const visual = item && itemVisualDescOf({
       ...item, objScale: item.physics?.scale,
       // webac#26: whether its CreateObject carried Movement decides its placement fallback
       initialMotion: item.createData?.initialMotion,
       hasMovement: item.createData?.hasMovement,
-      // the item's own server translucency, kept on its record
-      translucency: item.record?.translucencyOriginal ?? 0,
+      // the item's own server translucency
+      translucency: item.translucency ?? 0,
     });
     if (!item || !visual) return;
     const creatureSetup = setupModelRenderer.loadSetupModel(creature.setupId);
     const loc = creatureSetup?.holdingLocations?.get(parentLocation);
-    if (!loc) return;
-    const partMesh = creature.mesh.getObjectByName(`part_${loc.partId}`);
-    if (!partMesh) return;
-    // BUG.parent-event-placement-dropped — see attachWieldedToPlayer's note.
-    const itemMesh = buildWieldedItemMesh(setupModelRenderer, visual, placement,
-      (id) => appearanceManager.loadPaletteColors(id));
-    if (!itemMesh) return;
-    // FAITHFUL.276 — the wielder's guid too, so detachWieldedItemFromAnyWielder
-    // finds this mesh by item guid (DestroyObject / PickupEvent) or by
-    // wielder guid (the wielder despawns).
-    itemMesh.userData.wielderGuid = creatureGuid;
-    itemMesh.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-    itemMesh.quaternion.set(
-      -loc.frame.orientation.x,
-      -loc.frame.orientation.z,
-      -loc.frame.orientation.y,
-      loc.frame.orientation.w,
-    );
-    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid, heldCopyRelease)) destroyDrawnTree(prior, heldCopyRelease);
-    // CORE.17.q.b — the item joins the wielder's draw pass (its cell decides).
-    setCellLighting(itemMesh, isInteriorCellIndex(creature.cellId), true);
-    // BUG.server-object-setup-lights — the held item's own Setup lights.
-    syncObjectLights(itemMesh, setupModelRenderer.loadSetupModel(item.setupId)?.lights, item.physicsState);
-    heldCopyScripts?.start(itemMesh, item.setupId);
-    console.log(`[Wield] Attached ${item.name} to ${creature.name} part_${loc.partId} (location=${parentLocation}, placement=${itemMesh.userData[WIELDED_PLACEMENT_KEY]}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${itemMesh.userData[WIELDED_FRAME_KEY] ?? 'identity'})`);
+    if (!loc || !creature.mesh.getObjectByName(`part_${loc.partId}`)) return;
+    // BUG.parent-event-placement-dropped - see attachWieldedToPlayer's note.
+    const done = fileWieldedCopy(creature.record, visual, wieldedGuid, parentLocation, placement);
+    console.log(`[Wield] Attached ${item.name} to ${creature.name} part_${loc.partId} (location=${parentLocation}, placement=${done.placement}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${done.frame ?? 'identity'})`);
   }
 
-  /**
-   * BUG.held-item-own-state — an ObjDescEvent or SetState for a held item
-   * changes the object in the hand in retail (it is the same CPhysicsObj).
-   * Ours draws a copy: rebuild it from the item's updated record, at the
-   * Placement it was attached with. No-op unless another creature holds it.
-   */
-  function refreshHeldCopy(guid: number): void {
-    const item = serverObjectManager?.getObject(guid);
-    if (!item?.wielderId || !item.parentLocation) return;
-    const holder = serverObjectManager?.getObject(item.wielderId);
-    const copy = holder?.mesh ? heldCopiesUnder(holder.mesh, guid)[0] : undefined;
-    if (!copy) return;
-    attachWieldedToCreature(item.wielderId, guid, item.parentLocation,
-      copy.userData[WIELDED_PLACEMENT_KEY] as number | undefined);
-  }
+  // BUG.held-item-own-state - an ObjDescEvent or SetState for a held item changes the object in the hand in retail (it is the same CPhysicsObj, its script keeps running).
+  // The copy is a record drawn from the item's own live state every frame (objectFeed.syncCopy re-dresses it when the item's ObjDesc arrays change and follows its PhysicsState),
+  // so there is no copy to rebuild here and its script is not restarted.
 
   /**
-   * FAITHFUL.276 — Detach the wielded-item mesh corresponding to `wieldedGuid`
-   * from whichever creature is currently holding it. Walks all server objects
-   * looking for a child mesh whose `userData.wieldedGuid` matches, then removes
-   * it from its parent. Idempotent + silent no-op when no such mesh exists.
-   *
-   * Called from `onObjectDelete` so when an NPC's weapon is destroyed (e.g.,
-   * creature death + corpse-transfer cleanup, or dynamic weapon swap) the
-   * old mesh disappears from the wielder instead of staying orphaned in the
-   * scene graph at the holding location.
+   * FAITHFUL.276 - Detach the held copy of `wieldedGuid` from whichever holder (the local player or a creature) is holding it: its scripts stop, its record goes back to the pool and
+   * leaves the holder's list. Idempotent and a silent no-op when no such copy exists. Called from `onObjectDelete` so when an NPC's weapon is destroyed (creature death +
+   * corpse-transfer cleanup, or a dynamic weapon swap) the item leaves the wielder, and for the player's own unwield (ACE broadcasts Wielder=Invalid but no ObjectDelete).
+   * Returns the holder's guid.
    */
   function detachWieldedItemFromAnyWielder(wieldedGuid: number): number | null {
-    // Local player first — attachWieldedToPlayer parents the mesh under
-    // playerModel, which serverObjectManager never tracks. Without this
-    // branch the player's OWN unwield (ACE broadcasts Wielder=Invalid but
-    // no ObjectDelete — the item stays in our inventory) left the weapon
-    // mesh in the avatar's hand, and the paperdoll clone inherited it.
-    if (playerModel) {
-      const matches: THREE.Object3D[] = [];
-      playerModel.traverse((obj) => {
-        if (obj.name?.startsWith('wielded_') && obj.userData?.wieldedGuid === wieldedGuid) {
-          matches.push(obj);
-        }
-      });
-      if (matches.length > 0) {
-        for (const m of matches) destroyDrawnTree(m, heldCopyRelease);
-        console.log(`[Wield] Detached item 0x${wieldedGuid.toString(16)} from player`);
-        return aceCharGuid;
-      }
-    }
     if (!serverObjectManager) return null;
+    const own = findHeldCopy(serverObjectManager.records.self, wieldedGuid);
+    if (own) {
+      dropHeldCopy(own, heldCopyRelease);
+      console.log(`[Wield] Detached item 0x${wieldedGuid.toString(16)} from player`);
+      return aceCharGuid;
+    }
     for (const so of serverObjectManager.getAllObjects().values()) {
-      if (!so.mesh) continue;
-      const matches: THREE.Object3D[] = [];
-      so.mesh.traverse((obj) => {
-        if (obj.name?.startsWith('wielded_') && obj.userData?.wieldedGuid === wieldedGuid) {
-          matches.push(obj);
-        }
-      });
-      if (matches.length > 0) {
-        for (const m of matches) destroyDrawnTree(m, heldCopyRelease);
-        console.log(`[Wield] Detached item 0x${wieldedGuid.toString(16)} from wielder 0x${so.guid.toString(16)}`);
-        return so.guid; // an item can only be held by one creature at a time
-      }
+      const copy = so.record ? findHeldCopy(so.record, wieldedGuid) : undefined;
+      if (copy === undefined) continue;
+      dropHeldCopy(copy, heldCopyRelease);
+      console.log(`[Wield] Detached item 0x${wieldedGuid.toString(16)} from wielder 0x${so.guid.toString(16)}`);
+      return so.guid; // an item can only be held by one creature at a time
     }
     return null;
   }
@@ -4123,8 +4037,9 @@ async function main() {
     const obj = serverObjectManager?.getObject(guid);
     // CObjectMaint::GetObjectA → null: "out of range". A held item is where
     // its copy is drawn (UpdateChild), not at its own stale mesh.
-    const drawn = obj ? serverObjectManager!.drawnRoot(obj) : null;
-    if (!obj || !drawn) return null;
+    const mesh = obj && !obj.wielderId ? serverObjectManager!.drawnRoot(obj) : null;
+    const heldAt = obj?.wielderId ? serverObjectManager!.drawnRecord(obj) : null; // a held item's copy: its place is composed from its holder's record
+    if (!obj || !(mesh || heldAt)) return null;
     // In another dungeon (or the landscape seen from one): retail's CObjectMaint has no such object.
     if (!obj.wielderId && inAnotherSpace(obj.position?.landblock, movementSync?.lastSentFrame?.cellId, (c) => !isCellSeenOutside(c))) return null;
     // C1b-3c: a held item is where its copy's RECORD puts it (the holder's animated hand), not the holder's part node, which is at the rest pose.
@@ -7108,6 +7023,7 @@ async function main() {
       // held items' own objects (a wand's looping DefaultScript); the model's
       // parts free their geometry (FX.relog-leak: +60 geometries a relog).
       destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForNode(a), releaseLights: (r) => releaseObjectLightsIn(r) });
+      dropHeldRecordsOf(objectRecords.self, heldCopyRelease); // its held items' own objects go with it (a wand's looping DefaultScript)
       playerModel = null;
       localPlayerDefaults.reset();
       objectRecords.self.clearParts(); // no model: the self record holds no parts, so the feed and the own-body find see no player
@@ -7427,8 +7343,9 @@ async function main() {
       outOfWorld: !!obj.outOfWorld,
       wielderId: obj.wielderId,
     });
-    const drawn = obj ? serverObjectManager?.drawnRoot(obj) ?? null : null;
-    if (!obj || !drawn || !sceneManager.renderer || !vtiShowsSelection(guid, myPlayerGuid ?? 0, owned, inContainer)) {
+    const drawn = obj && !obj.wielderId ? serverObjectManager?.drawnRoot(obj) ?? null : null;
+    const heldDrawn = obj?.wielderId ? serverObjectManager?.drawnRecord(obj) ?? null : null;
+    if (!obj || !(drawn || heldDrawn) || !sceneManager.renderer || !vtiShowsSelection(guid, myPlayerGuid ?? 0, owned, inContainer)) {
       vividTargetIndicator.update({ kind: 'hidden' }, RADAR_RGBA_DEFAULT);
       return;
     }
@@ -7447,10 +7364,15 @@ async function main() {
     try { setup = obj.setupId ? setupModelRenderer.loadSetupModel(obj.setupId) : null; } catch { setup = null; }
     const sel = setup?.selectionSphere;
     vtiCenter.set(sel?.origin.x ?? 0, sel?.origin.z ?? 0, sel?.origin.y ?? 0);
-    drawn.updateWorldMatrix(true, false);
+    let radius: number;
     // C1b-3c: the centre is placed by the object's own frame, or for a held item by its copy's record (the animated hand), not the holder's rest-pose part node.
     if (serverObjectManager!.drawnPoint(obj, vtiCenter.x, vtiCenter.y, vtiCenter.z, vtiPointScratch)) vtiCenter.set(vtiPointScratch.x, vtiPointScratch.y, vtiPointScratch.z);
-    const radius = sel ? sel.radius * drawn.getWorldScale(vtiScale).y : 0.1;
+    if (heldDrawn) {
+      radius = sel ? sel.radius * heldDrawn.objScale : 0.1; // a held copy is drawn at its own ObjScale
+    } else {
+      drawn!.updateWorldMatrix(true, false);
+      radius = sel ? sel.radius * drawn!.getWorldScale(vtiScale).y : 0.1;
+    }
     const frame = vtiFrameInViewport(vtiCenter, radius, vtiCamera, canvasViewport);
     const fellowship = gameUI.fellowship;
     vtiBlipInputs.blipColor = obj.radarColor;
@@ -8750,8 +8672,10 @@ async function main() {
    */
   function selectedObjectInView(guid: number): boolean {
     const obj = serverObjectManager?.getObject(guid);
-    const drawn = obj ? serverObjectManager!.drawnRoot(obj) : null;
-    if (!obj || !drawn || !drawnInScene(drawn)) return false;
+    const mesh = obj && !obj.wielderId ? serverObjectManager!.drawnRoot(obj) : null;
+    const heldAt = obj?.wielderId ? serverObjectManager!.drawnRecord(obj) : null;
+    if (!obj || !(mesh || heldAt) || (heldAt ? !serverObjectManager!.heldCopyShown(obj) : !drawnInScene(mesh!))) return false;
+    // C1b-3c: a held item is where its copy's RECORD puts it (the holder's animated hand), not the holder's part node, which is at the rest pose.
     if (!serverObjectManager!.drawnPosition(obj, rangeBodyScratch)) return false;
     const at = rangeBodyScratch;
     const h = Math.max(obj.collisionHeight, 0.5);
@@ -10607,6 +10531,8 @@ async function main() {
       // set_lights on the anchor's server object (its Setup lights).
       // A ScaleHook ramp: the record acgl2 draws follows the root (the player's own record for the local model).
       setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value); },
+      // DefaultScriptPart hook: the child held on that part (a record on the holder's).
+      heldCopyOnPart: (anchor, partIndex) => serverObjectManager?.heldCopyOnPart(anchor, partIndex),
       setLights: (anchor, on) => {
         const obj = serverObjectManager?.objectForRecord(anchor);
         if (obj) serverObjectManager!.setLights(obj.guid, on);
@@ -10637,7 +10563,9 @@ async function main() {
       // PlayProbability, at the object's position (audio/RetailSound).
       playSoundTableSound: (anchor, soundType, pos) => {
         if (!audioManager.isRunning) return;
-        const tableId = resolveAnchorSoundTable((scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
+        // A held copy has no node: its tag is the item's Setup (the default sound table fallback), as InitDefaults tagged the copy's node.
+        const heldInfo = anchor.heldGuid !== 0 ? heldCopyInfo(anchor) : undefined;
+        const tableId = resolveAnchorSoundTable(heldInfo ? { setupId: heldInfo.setupId } : (scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
           (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultSoundTable ?? 0);
         if (!tableId) return;
         const table = soundPlayer.loadSoundTable(tableId);
@@ -10871,22 +10799,20 @@ async function main() {
       magToolsReleased(obj);
       if (!obj.mesh || !obj.record) return;
       physicsScriptPlayer.setAnchorSuspended(obj.record, true);
-      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.setAnchorSuspended(scriptAnchor(held), true);
+      for (const held of obj.record.held) physicsScriptPlayer.setAnchorSuspended(held, true);
     };
     serverObjectManager.onObjectReenteredWorld = (obj) => {
       if (!obj.mesh || !obj.record) return;
       physicsScriptPlayer.setAnchorSuspended(obj.record, false);
-      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.setAnchorSuspended(scriptAnchor(held), false);
+      for (const held of obj.record.held) physicsScriptPlayer.setAnchorSuspended(held, false);
     };
     heldCopyScripts = {
-      start: (mesh, setupId) => { initSetupDefaults(mesh, setupId, setupDefaultsDeps); },
-      stop: (mesh) => physicsScriptPlayer.stopForNode(mesh),
+      // CPhysicsObj::InitDefaults @ 005139d0 on the copy's own record: the item's Setup DefaultScript.
+      start: (copy, setupId) => { playCreationDefaultScript(copy, setupDefaultsDeps.setupDefaultScript(setupId), setupDefaultsDeps.loadScript, setupDefaultsDeps.play); },
+      stop: (copy) => physicsScriptPlayer.stopForAnchor(copy),
     };
-    // FX.relog-leak — a held copy a rebuild drops goes with its scripts (and its own held copies').
-    serverObjectManager.onHeldCopyReleased = (copy) => {
-      for (const held of heldCopiesUnder(copy)) physicsScriptPlayer.stopForNode(held);
-      physicsScriptPlayer.stopForNode(copy);
-    };
+    // FX.relog-leak - a held copy that goes back to the pool (its holder deleted, or its rebuild gave no model) goes with its scripts, while the record is still its own.
+    serverObjectManager.onHeldCopyReleased = heldCopyRelease;
     serverObjectManager.onObjectDeleted = (obj) => {
       magToolsReleased(obj);
       // ACCObjectMaint::DeleteObject @ 005576f0 → SetCorpseDeleted.
@@ -10895,8 +10821,7 @@ async function main() {
       viewerObjectSweep.forget(obj.guid);
       worldObjectRecords.forget(obj.guid);
       if (!obj.mesh) return;
-      if (obj.record) physicsScriptPlayer.stopForAnchor(obj.record);
-      for (const held of heldCopiesUnder(obj.mesh)) physicsScriptPlayer.stopForNode(held);
+      if (obj.record) physicsScriptPlayer.stopForAnchor(obj.record); // its copies' scripts stop when the manager drops them (onHeldCopyReleased)
     };
     // REND.appearance-rebuild-orphans-emitters — an ObjDescEvent rebuild swaps
     // the mesh; retail keeps the same physics object (DoObjDescChanges only
@@ -11919,7 +11844,6 @@ async function main() {
           return;
         }
         serverObjectManager!.setPhysicsState(data.guid, data.physicsState, data.stateSequence);
-        refreshHeldCopy(data.guid);
       },
       onObjDescEvent: (data) => {
         // BUG.own-objdescevent-dropped — the local player isn't a
@@ -11940,7 +11864,6 @@ async function main() {
         } else {
           serverObjectManager!.updateAppearance(data);
         }
-        refreshHeldCopy(data.guid);
       },
       onParentEvent: (data) => {
         // ACE GameMessageParentEvent.cs — server reports a wielded item is
@@ -17017,11 +16940,6 @@ async function main() {
         console.log(`[AC] Sent AddShortCut: idx=${index} obj=0x${objectGuid.toString(16)}`);
       },
       /** The object each of the era's item-shortcut slots holds (0 = empty; 18, or the 1999 tray's 9). */
-      /** The pose the player's held copy of `guid` draws (HeldPose: holding frame + each part's placement frame), or null when none hangs. */
-      heldPose: (guid: number): HeldPose | null => {
-        const copy = playerModel ? heldCopiesUnder(playerModel, guid >>> 0)[0] : undefined;
-        return copy ? heldPoseOf(copy) : null;
-      },
       toolbarShortcuts: (): number[] => Array.from({ length: itemShortcutRestorer.slotCountInUse }, (_, i) => itemShortcutRestorer.objectAt(i)),
       /** Remove a shortcut bar slot. Per GameActionRemoveShortcut.cs: index u32. */
       removeShortcut: (index: number) => {
@@ -21020,6 +20938,7 @@ async function main() {
                 // its DefaultScript emitters running, beside the new one).
                 if (priorModel && playerModel && priorModel !== playerModel) {
                   destroyDrawnTree(priorModel, { stop: (a) => physicsScriptPlayer.stopForNode(a), releaseLights: (r) => releaseObjectLightsIn(r) });
+                  dropHeldRecordsOf(objectRecords.self, heldCopyRelease); // its held copies go with it; the equipment attach below files them again
                 }
 
                 if (playerModel) {
