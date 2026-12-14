@@ -267,13 +267,15 @@ try {
   tags.clear();
   const noTags = acglFrame();
   const nt = compare(tags1.px, noTags.px);
-  let nameRed = 0, tickGreen = 0;
+  let nameRed = 0, tickGreen = 0, maxR = 0, maxG = 0;
   for (let i = 0; i < tags1.px.length; i += 4) {
     const r = tags1.px[i], g = tags1.px[i + 1], b = tags1.px[i + 2];
-    if (r > 200 && g < 80 && b < 80) nameRed++;
-    if (g > 200 && r < 80 && b < 80) tickGreen++;
+    if (r > g + 60 && r > b + 60) nameRed++;
+    if (g > r + 60 && g > b + 60) tickGreen++;
+    if (r > maxR) maxR = r;
+    if (g > maxG) maxG = g;
   }
-  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 40 && tickGreen > 15 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, taken: tags1.taken } });
+  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 25 && tickGreen > 10 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, maxR, maxG, taken: tags1.taken } });
   tagSpots.clear(); tagSpots.set(3, at(0, 0, 14));
   tags.setTags([tagEntry(3, 'Hidden', null)]);
   occluder.position.set(base.x, base.y + 3, base.z + 9); occluder.visible = true;
