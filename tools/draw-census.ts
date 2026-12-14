@@ -229,7 +229,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
   objects: ObjectsFixture | null, recorded: LiveRecording['headings'] | null): Promise<RowRun> {
   const { TIER_ROWS } = await import('../packages/renderer/src/dreamweave/gfx/qualityTiers.js');
   const { assembleCensusWorld, openCensusDats, installCensusGfx } = await import('./lib/draw-census/world.js');
-  const { afterDraw, frameStep, placeCamera, streamSettled, terrainHeightAt } = await import('./lib/draw-census/frame.js');
+  const { frameStep, placeCamera, streamSettled, terrainHeightAt } = await import('./lib/draw-census/frame.js');
   const config = spec.config ?? tierConfigRows(TIER_ROWS[spec.preset] as Record<string, unknown>);
   const frames = framesOverride ?? defaultCensusFrames(spec.preset);
   // A fresh virtual clock per row: every wall-time budget in the shipped code reads it (determinism), and a row
@@ -265,10 +265,10 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
       som = m;
     }
     gfx = installCensusGfx(world, spec.preset, () => som);
-    const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som, ...(censusDoorwayFlood ? { doorwayFlood: 'on' as const } : { doorwayFlood: 'off' as const }), doorwayPlanes: censusDoorwayPlanes ? 'on' as const : 'off' as const, farInterior: censusFarInterior };
+    const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som, farInterior: censusFarInterior };
     const first = recorded?.[0];
     placeCamera(world, first ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: first.matrixWorld, projectionMatrix: first.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw: 0 }, feetY);
-    const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); afterDraw(world); };
+    const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); };
     for (let i = 0; i < SETTLE_FRAMES; i++) step();
     const out: HeadingResult[] = [];
     const poses: import('./lib/draw-census/acgl2.js').CapturedPose[] = [];

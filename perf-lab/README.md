@@ -203,12 +203,12 @@ LOCAL SERVER ONLY, NO OVERRIDE. The tools reach the local ACE through the page's
 
 ```
 # LIVE (local server, Developer perf account, attached Edge; needs the matrix runner's AC_ATTACH / AC_BASE / AC_BRIDGE / AC_ACCOUNT environment)
-npx tsx tools/perf-ablate.ts --scenario ml-fight-replay --ablate lights.weapons.off,lights.setup.off,lights.all.off,shadows.off,shadows+lights.off,objects.anim,objects.hidden,particles.hidden --slices 8 --label ml-fight-replay-<sha8>
+npx tsx tools/perf-ablate.ts --scenario ml-fight-replay --ablate lights.weapons.off,lights.setup.off,lights.all.off,objects.anim,objects.hidden,particles.hidden --slices 8 --label ml-fight-replay-<sha8>
 npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay --restore       # afterwards: realm 0 and @attackable on
 # the four fight rows (remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off) on the STANDING replay: expected to be refused as vacuous (a standing pack has no transitions, chat or combat overlay), which is itself the evidence that the replay cannot show them
-npx tsx tools/perf-ablate.ts --scenario ml-fight-replay --ablate lights.weapons.off,lights.setup.off,lights.all.off,shadows.off,shadows+lights.off,objects.anim,objects.hidden,particles.hidden,remote.transition.off,chat.append.off,combat.overlay.off,particles.update.off --slices 8 --label ml-fight-replay-rows-<sha8>
+npx tsx tools/perf-ablate.ts --scenario ml-fight-replay --ablate lights.weapons.off,lights.setup.off,lights.all.off,objects.anim,objects.hidden,particles.hidden,remote.transition.off,chat.append.off,combat.overlay.off,particles.update.off --slices 8 --label ml-fight-replay-rows-<sha8>
 # the fight: all twelve rows against the pack attacking the character (12 rows is about 200 slices; split into two runs of six if the machine is needed)
-npx tsx tools/perf-ablate.ts --scenario ml-fight-replay-combat --ablate lights.weapons.off,lights.setup.off,lights.all.off,shadows.off,shadows+lights.off,objects.anim,objects.hidden,particles.hidden,remote.transition.off,chat.append.off,combat.overlay.off,particles.update.off --slices 8 --label ml-fight-replay-combat-<sha8>
+npx tsx tools/perf-ablate.ts --scenario ml-fight-replay-combat --ablate lights.weapons.off,lights.setup.off,lights.all.off,objects.anim,objects.hidden,particles.hidden,remote.transition.off,chat.append.off,combat.overlay.off,particles.update.off --slices 8 --label ml-fight-replay-combat-<sha8>
 npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay-combat --restore    # afterwards: @ungod, @attackable on, realm 0
 ```
 

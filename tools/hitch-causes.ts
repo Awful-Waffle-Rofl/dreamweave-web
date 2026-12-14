@@ -21,7 +21,6 @@ const CAUSES: Array<[string, RegExp]> = [
   ['hover find under cursor (runHoverFind)', /^runHoverFind /],
   ['creature / NPC animation (updateAnimations)', /^updateAnimations src\/world\/ServerObjectManager/],
   ['degrade LOD (DegradeLod.updateParts)', /^updateParts src\/models\/DegradeLod/],
-  ['DAT light pool (DatLightBudget.update)', /^update src\/effects\/DatLightBudget/],
   ['particles / spell effects (SpellEffects.update)', /^update src\/effects\/SpellEffects/],
   ['player movement + collision (stepPlayerMovement)', /^stepPlayerMovement /],
   ['HUD per frame (GameUI.updateHUD)', /^updateHUD src\/ui\/GameUI/],

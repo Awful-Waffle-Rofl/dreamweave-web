@@ -1,6 +1,6 @@
 /**
- * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch, config.json `"shadowIndoorSkip": false` (the shape of `"backdropClip": false` and
- * `"doorwayPlanes": false`). Off, the skip (dreamweave/acgl2/shadowHost.ts) stands down for every player of that deployment with no rebuild; the sun pass then runs on every
+ * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch, config.json `"shadowIndoorSkip": false` (the shape of the other
+ * deployment switches). Off, the skip (dreamweave/acgl2/shadowHost.ts) stands down for every player of that deployment with no rebuild; the sun pass then runs on every
  * frame the preset asks for it, as before the skip existed.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.
@@ -74,10 +74,10 @@ describe('config.json shadowIndoorSkip', () => {
       expect(run({ ACJS_ENV: 'dw-on' }, envDirWith('dw-on', { shadowIndoorSkip: true })).config).not.toHaveProperty('shadowIndoorSkip');
     });
 
-    it('it composes with the sibling kill switches: both keys are written when the env file says false for both', () => {
-      const both = run({ ACJS_ENV: 'dw-both' }, envDirWith('dw-both', { shadowIndoorSkip: false, backdropClip: false }));
-      expect([both.config.shadowIndoorSkip, both.config.backdropClip]).toEqual([false, false]);
-      expect(both.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), shadowIndoorSkip: false, backdropClip: false }));
+    it('it composes with the sibling switch: both keys are written when the env file says shadowIndoorSkip false and telemetry true', () => {
+      const both = run({ ACJS_ENV: 'dw-both' }, envDirWith('dw-both', { shadowIndoorSkip: false, telemetry: true }));
+      expect([both.config.shadowIndoorSkip, both.config.telemetry]).toEqual([false, true]);
+      expect(both.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), shadowIndoorSkip: false, telemetry: true }));
     });
   });
 });

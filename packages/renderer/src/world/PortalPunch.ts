@@ -59,48 +59,6 @@ export function applyPortalPunchMask(material: THREE.Material | THREE.Material[]
   }
 }
 
-/** userData key: whether a cell group's structure is held to the punched pixels. */
-const CELL_CLIP_KEY = 'portalPunchClip';
-
-/**
- * BUG.cell-floor-terrain-fight - hold (or release) a surface cell's own
- * structure (its `cellGeometry` meshes: floor, walls, ceiling) to the pixels
- * a portal punch marked: an Equal test on PORTAL_PUNCH_STENCIL_BIT, no
- * stencil write. Retail's DrawCells draws an outdoor viewer's cells only
- * inside the doorway's clipped view, where the punch erased the terrain's
- * depth, so the floor never depth-fights the terrain under it. The objects in
- * the cell (furniture, creatures, players) are not touched. The stencil
- * state is per-draw GL state, not part of the program: no recompile.
- * Idempotent; returns whether anything changed.
- */
-export function setCellStencilClip(cell: THREE.Object3D, clipped: boolean): boolean {
-  if ((cell.userData[CELL_CLIP_KEY] ?? false) === clipped) return false;
-  cell.userData[CELL_CLIP_KEY] = clipped;
-  for (const child of cell.children) {
-    const mesh = child as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.userData.cellGeometry) continue;
-    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-      m.stencilWrite = clipped; // three enables the stencil test only with this set
-      m.stencilWriteMask = 0;
-      m.stencilRef = PORTAL_PUNCH_STENCIL_BIT;
-      m.stencilFuncMask = PORTAL_PUNCH_STENCIL_BIT;
-      m.stencilFunc = THREE.EqualStencilFunc;
-    }
-  }
-  return true;
-}
-
-/** Whether setCellStencilClip holds this cell group to the punched pixels. */
-export function cellStencilClipped(cell: THREE.Object3D): boolean {
-  return cell.userData[CELL_CLIP_KEY] === true;
-}
-
-/**
- * DreamWeave perf (doorway occlusion, `?doorwayqueryproxy=`): the renderOrder of a doorway's late PROXY draw, after every opaque
- * object (the opaque list sorts by renderOrder) and ahead of the transparent list.
- */
-export const PORTAL_PUNCH_PROXY_RENDER_ORDER = 10000;
-
 let markMaterial: THREE.MeshBasicMaterial | null = null;
 let eraseMaterial: THREE.MeshBasicMaterial | null = null;
 
@@ -156,24 +114,6 @@ export function portalPunchEraseMaterial(): THREE.MeshBasicMaterial {
     eraseMaterial = markSharedMaterial(m);
   }
   return eraseMaterial;
-}
-
-let proxyMaterial: THREE.MeshBasicMaterial | null = null;
-
-/**
- * The doorway proxy (dreamweave/world/doorwayQuery.ts): the doorway polygon drawn after the opaque world with colour, depth and
- * stencil writes off and the depth test on, wrapped in an occlusion query by the caller. Zero samples = nothing of the doorway
- * is in front of what is drawn (a building, a fence, terrain). Never part of retail's draw; shared by every doorway.
- */
-export function portalPunchProxyMaterial(): THREE.MeshBasicMaterial {
-  if (!proxyMaterial) {
-    const m = invisible();
-    m.depthWrite = false;
-    m.depthTest = true;
-    m.stencilWrite = false;
-    proxyMaterial = markSharedMaterial(m);
-  }
-  return proxyMaterial;
 }
 
 /**
