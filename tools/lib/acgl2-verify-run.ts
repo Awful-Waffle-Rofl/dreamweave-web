@@ -112,21 +112,32 @@ export interface PixelRunOptions {
   preloadMs?: number;
   /** The per-channel delta a pixel must exceed to count in the positive control (default DEFAULT_PIXEL_THRESHOLD). */
   pixelThreshold?: number;
+  /** The world look pinned in every page (default noon, Sunny). A night look makes the sky layers (the Veil, clear nights) the thing compared. */
+  look?: WorldLook;
   /** Which renderer drives each build (default both acgl2). Only an acgl2 page has sky emitters to hide. */
   drivers?: Drivers;
   clockMs?: number; dateMs?: number; repeatThreshold?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
 /** `skyParticlesHidden`: per build, whether the hide ran (null: not asked, or a three-driven build). `hideProblem`: why the pair is not comparable because of it, or null. */
 export interface PixelRunResult { pairs: ViewPair[]; control: ThresholdDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]>; skyParticlesHidden: Record<Build, boolean | null>; hideProblem: string | null }
 
+/** The world look a pixel run pins in every page: the time of day (0..1) and the day group (a name, or an index). The default is the noon, Sunny look every comparison so far used. */
+export interface WorldLook { timeOfDay: number; dayGroup: string | number; /** Pins `skybox.currentAbsoluteDay` (the night number clear nights hash): the same cover in both builds. */ absoluteDay?: number }
+export const DEFAULT_WORLD_LOOK: WorldLook = { timeOfDay: 0.5, dayGroup: 'Sunny' };
+
 /**
  * Two fresh logins never share a world look: the time of day follows the server clock and the weather and the sky's day group are rolled per session, so an A/A pair of the SAME tree differed
  * on the whole ground and on the lit player (first A/A demo, 4 of 4 views). Pin all three before any capture, the way tools/capture-overlay-pool-ab.ts does: freezeTimeOfDay twice (the first call
  * is overwritten by the world clock within about a second), weather off, the day group pinned by name.
  */
-export async function pinWorldLook(page: BuildPage, holdMs: number): Promise<void> {
-  await page.evaluate(`(() => { const a = window.acDebug, k = window.__ac && window.__ac.skybox; if (k && k.setWeatherEnabled) k.setWeatherEnabled(false); a.pinDayGroup('Sunny'); a.freezeTimeOfDay(0.5); })()`);
+export async function pinWorldLook(page: BuildPage, holdMs: number, look: WorldLook = DEFAULT_WORLD_LOOK): Promise<void> {
+  if (!(look.timeOfDay >= 0 && look.timeOfDay <= 1)) throw new Error(`pinWorldLook: timeOfDay ${String(look.timeOfDay)} is not in 0..1`);
+  if (typeof look.dayGroup === 'string' && !/^[A-Za-z0-9_ -]+$/.test(look.dayGroup)) throw new Error('pinWorldLook: the day group name must be plain letters, digits, space, hyphen or underscore');
+  if (look.absoluteDay !== undefined && !(Number.isInteger(look.absoluteDay) && look.absoluteDay >= 0)) throw new Error('pinWorldLook: absoluteDay is a whole number from 0');
+  const dayPin = look.absoluteDay === undefined ? '' : ` if (k) Object.defineProperty(k, 'currentAbsoluteDay', { get() { return ${look.absoluteDay}; }, configurable: true });`;
+  const tod = look.timeOfDay, group = typeof look.dayGroup === 'string' ? `'${look.dayGroup}'` : String(look.dayGroup);
+  await page.evaluate(`(() => { const a = window.acDebug, k = window.__ac && window.__ac.skybox; if (k && k.setWeatherEnabled) k.setWeatherEnabled(false); a.pinDayGroup(${group}); a.freezeTimeOfDay(${tod});${dayPin} })()`);
   await page.waitForTimeout(Math.max(holdMs, 2500));
-  await page.evaluate(`window.acDebug.freezeTimeOfDay(0.5)`);
+  await page.evaluate(`window.acDebug.freezeTimeOfDay(${tod})`);
   await page.waitForTimeout(Math.max(holdMs, 1500));
 }
 
@@ -179,7 +190,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
     for (const scene of o.scenes) {
       const page = await open(build, scene);
       try {
-        await pinWorldLook(page, o.holdMs);
+        await pinWorldLook(page, o.holdMs, o.look);
         if (pinned && (o.drivers ?? ACGL2_DRIVERS)[build] === 'acgl2') {
           const ok = await page.evaluate(HIDE_SKY_PARTICLES_JS) === true;
           hidden[build] = (hidden[build] ?? true) && ok;

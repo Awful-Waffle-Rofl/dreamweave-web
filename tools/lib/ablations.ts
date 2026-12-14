@@ -290,11 +290,10 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup) and the Enhanced Veil's sphere and stars (dw_veil_sky, dw_veil_stars). */
+/** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup). The Veil belongs to acgl2 now (the skyVeil record): it has no three object to hide. */
 export const SKY_ROOTS_JS = `() => {
   const sb = window.__ac.skybox; const out = [];
   if (sb) { if (sb.skyObject) out.push(sb.skyObject); if (sb.skyObjectsGroup) out.push(sb.skyObjectsGroup); }
-  ${SCENE}.traverse((o) => { if (typeof o.name === 'string' && /^dw_veil_/.test(o.name)) out.push(o); });
   return out;
 }`;
 
@@ -2074,7 +2073,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
   particlesHidden,
-  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) (the Veil belongs to acgl2 now and is not hidden); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   shadowsOff,
   lightsTotal8,
