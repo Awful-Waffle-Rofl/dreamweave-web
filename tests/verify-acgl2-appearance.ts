@@ -551,7 +551,8 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     expect(r.app.stats.objects).toBe(1);
     const first = feed.handleOf(o.guid);
     expect(first).toBeGreaterThanOrEqual(0);
-    const next = { ...o, mesh: obj(o.guid, o.setupId).mesh, record: recordFromRoot(obj(o.guid, o.setupId).mesh), subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }] } as FeedObject;
+    const fresh = obj(o.guid, o.setupId);
+    const next = { ...o, mesh: fresh.mesh, record: fresh.record, subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }] } as FeedObject;
     world.set(o.guid, next);
     for (let f = 4; f <= 6; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true });
     expect(feed.handleOf(o.guid)).not.toBe(first);
