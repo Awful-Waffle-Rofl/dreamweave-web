@@ -19,7 +19,7 @@ import type { Out } from './math/types.js';
 import { box3, mat4, quat } from './math/index.js';
 import { acFrameMatrixInto } from './acFrame.js';
 import { PLACEMENT_RESTING } from './SetupModelGroup.js';
-import { resolveSetupParts, type SetupPartsSource } from './setupParts.js';
+import { anchoredPartIndices, resolveSetupParts, type SetupPartsSource } from './setupParts.js';
 
 /** One part frame of an animation (AC axes), as the feeds carry it. */
 export interface FigureFrame {
@@ -42,7 +42,23 @@ export function gfxObjLocalBox(geometry: { readonly positions: ArrayLike<number>
 export type GfxObjBoxLookup = (gfxObjId: number, out: Out) => boolean;
 
 /** The degrade system as the box reads it (DegradeLod.chainFor): a GfxObj's chain of level GfxObj ids (0 = INVALID, draws nothing), or null when it has none. */
-export interface FigureDegrade { chainFor(gfxObjId: number): { readonly levelIds: readonly number[] } | null }
+export interface FigureDegrade {
+  chainFor(gfxObjId: number): { readonly levelIds: readonly number[] } | null;
+  /** DegradeLod.neverDrawn: a part built from this GfxObj can never draw (the human's 17 placeholder parts). Read only with `FigureBoundsOptions.drawnOnly`. */
+  neverDrawn?(gfxObjId: number): boolean;
+}
+
+/** What the box counts beyond the examine figure's rule. */
+export interface FigureBoundsOptions {
+  /**
+   * Count only the parts the object draws: the dormant placeholder parts (`FigureDegrade.neverDrawn`, never an anchored part: `anchoredPartIndices`) add nothing, as the live
+   * world mesh built with `elideParts` has no node for them (SetupModelRenderer, DreamWeave edition default). The nametag height reads this; the examine portrait counts them (retail
+   * `CPartArray::GetBoundingBox @ 00518ef0` boxes every part). Needs a `degrade` that carries `neverDrawn`; without one nothing is dropped.
+   */
+  drawnOnly?: boolean;
+  /** The placement key the parts stand at when `frames` has no frame for a part (an object's `serverObjectPlacement`); default Resting. */
+  placement?: number;
+}
 
 const rootM = new Float64Array(16);
 const partM = new Float64Array(16);
@@ -75,6 +91,7 @@ export function figureBoundsAc(
   gfxBox: GfxObjBoxLookup,
   degrade: FigureDegrade | null | undefined,
   out: Out,
+  opts?: FigureBoundsOptions,
 ): boolean {
   // three: root.rotation.set(0, yaw, 0) -> quaternion; root.scale = objScale; root.position = 0.
   quat.setFromEuler(rootQ, 0, (headingDeg * Math.PI) / 180, 0);
@@ -82,7 +99,10 @@ export function figureBoundsAc(
   mat4.compose(rootM, zero3, rootQ, rootS);
   box3.makeEmpty(acc);
   let any = false;
-  for (const p of resolveSetupParts(setup, PLACEMENT_RESTING, { partChanges: partChanges ?? undefined })) {
+  const neverDrawn = opts?.drawnOnly ? degrade?.neverDrawn?.bind(degrade) : undefined;
+  const anchored = neverDrawn ? anchoredPartIndices(setup) : null;
+  for (const p of resolveSetupParts(setup, opts?.placement ?? PLACEMENT_RESTING, { partChanges: partChanges ?? undefined })) {
+    if (neverDrawn && !anchored!.has(p.partIndex) && neverDrawn(p.gfxObjId)) continue; // dormant: no node in the world mesh
     // A part whose own GfxObj builds no mesh is no part at all: its degrade holder is never attached.
     if (!gfxBox(p.gfxObjId, local)) continue;
     const level0 = degrade?.chainFor(p.gfxObjId)?.levelIds[0] ?? 0;
