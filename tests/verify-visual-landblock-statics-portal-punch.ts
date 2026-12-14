@@ -14,7 +14,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_D3D_Z, retailPortalPunchDrawn, createPortalPunch,
+  PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_D3D_Z, retailPortalPunchDrawn,
 } from '../packages/renderer/src/world/PortalPunch.js';
 import {
   buildBuildingGates, applySurfaceCellVisibility, type SurfaceCellBlock, type SurfaceView,
@@ -42,18 +42,7 @@ describe('DrawPortalPolyInternal edge guard', () => {
   });
 });
 
-describe('createPortalPunch: the gate\'s hidden handle (the three punch meshes and materials are deleted: acgl2 draws the punch)', () => {
-  it('a hidden empty group per doorway with a drawable polygon; nothing for degenerate polygons', () => {
-    const punch = createPortalPunch([
-      [{ x: 10, y: 20, z: 18.2 }, { x: 14, y: 20, z: 18.2 }, { x: 14, y: 24, z: 18.2 }, { x: 10, y: 24, z: 18.2 }],
-      [{ x: 0, y: 0, z: 1 }, { x: 1, y: 0, z: 1 }, { x: 0, y: 1, z: 1 }],
-    ])!;
-    expect(punch.visible).toBe(false);
-    expect(punch.children).toHaveLength(0); // no mesh, geometry or material: nothing for three to draw
-    expect(createPortalPunch([[{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }]])).toBeNull();
-    expect(createPortalPunch([])).toBeNull();
-  });
-
+describe('the punch constants (three\'s punch materials, overlay mask and handle group are deleted: acgl2 draws the punch)', () => {
   it('the stencil bit and the far-plane depth stay the world-geom constants acgl2\'s punch pipeline reads', () => {
     expect(PORTAL_PUNCH_D3D_Z).toBeCloseTo(0.99999899, 8);
     expect(PORTAL_PUNCH_STENCIL_BIT).toBeGreaterThan(0);

@@ -270,7 +270,7 @@ export interface Acgl2Info {
 /** The slice of `CellLoaderStats` the census reads. */
 export interface Acgl2CellStats { cells: number; stabs: number; animatedHeld: number; animatedRest: number; animatedSeen: number; animatedSkipped: number; scriptedSkipped: number; refused: number; noData: number }
 /** The slice of `StaticAnimationStats` the census reads. */
-export interface Acgl2StaticStats { held: number; heldCells: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number }
+export interface Acgl2StaticStats { held: number; heldCells: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number; ramped?: number }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
 export interface Acgl2TextureSummary { budgetBytes: number; heldBytes: number; buckets: ReadonlyArray<{ w: number; h: number; wrap: string; live: number; capacity: number; maxLayers: number }> }

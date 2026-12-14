@@ -3,6 +3,7 @@ export * from './TexMergeCodes.js';
 export * from './farLod.js';
 export * from './TerrainManager.js';
 export * from './SceneryGenerator.js';
+export * from './sceneryPlacement.js';
 export * from './SetupModelGroup.js';
 export * from './LruMap.js';
 export * from './reversedVertices.js';

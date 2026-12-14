@@ -750,7 +750,6 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
     const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
     const portalDb = openDat(DAT_PATHS.portal);
     const cellDb = openDat(DAT_PATHS.cell);

@@ -11,7 +11,7 @@
  * retail scenery frame (ObjectDesc::GetObjFrame / ObjAlign → Frame::
  * set_heading), CPhysicsObj::obj_within_block and the has_building mask.
  * Behavioural throughout: real DungeonCollision / ObjectCollision /
- * SceneryGenerator / SceneryInstancer.
+ * SceneryGenerator / sceneryPlacementMatrix.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import * as THREE from 'three';
@@ -28,7 +28,7 @@ import {
   frameSetHeading, sceneryFrameQuat, vectorHeadingDegrees, buildingCellMask, generateScenery,
   type SceneryPlacement,
 } from '../packages/renderer/src/terrain/SceneryGenerator.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { sceneryPlacementMatrix } from '../packages/world-geom/src/sceneryPlacement.js';
 import { openDat } from './_harness/dat.js';
 
 type V3 = [number, number, number];
@@ -243,14 +243,15 @@ describe('retail scenery frame — ObjectDesc::GetObjFrame / ObjAlign → Frame:
     const n = { x: 0.3, y: -0.2, z: 0.93 };
     expect(sceneryFrameQuat(d, 123, n)).toEqual(frameSetHeading(d.baseLoc.orientation, vectorHeadingDegrees(-n.x, -n.y)));
   });
-  it('SceneryInstancer.placementMatrix draws the retail frame when the placement carries one', () => {
+  it('sceneryPlacementMatrix draws the retail frame when the placement carries one', () => {
     const q = frameSetHeading(IDQ, 45);
     const p = {
       objId: GFX_TREE, x: 1, y: 2, z: 3, scale: 1, heading: 45, desc: new ObjectDesc(), quat: q,
     } as SceneryPlacement;
-    const m = SceneryInstancer.placementMatrix(p, 0, 0);
+    const els = new Float64Array(16);
+    sceneryPlacementMatrix(els, p, 0, 0);
     const got = new THREE.Quaternion();
-    m.decompose(new THREE.Vector3(), got, new THREE.Vector3());
+    new THREE.Matrix4().fromArray(Array.from(els)).decompose(new THREE.Vector3(), got, new THREE.Vector3());
     const want = new THREE.Quaternion(-q.x, -q.z, -q.y, q.w);
     expect(Math.abs(got.dot(want))).toBeCloseTo(1, 6);
   });
