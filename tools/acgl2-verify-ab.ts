@@ -15,7 +15,7 @@
  *   --time frozen|live        frozen (default): the clock, Math.random and camera held inside each chunk. live: the page clock runs (animation steps; the page is spent afterwards)
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
- *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4); default the calibrated CALIBRATED_MAX_SHARE of the driver (acgl2 0.003, three 0.006). A cross-renderer pair is gallery only and ignores it
+ *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3); default the PROVISIONAL calibrated CALIBRATED_MAX_SHARE of the driver (acgl2 0.003, three 0.006), used ONLY inside CALIBRATION_SCOPE (scene eastham-square, --pixel-threshold 16, --settle-s >= 30, --pin-clock, a 1568x775 frame): outside it the run is gallery only (a log line says why) unless --max-share is explicit. A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
  *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): it is timed and captured through the existing three frame, with no acgl2 handle and no acgl2-enabled proof
@@ -35,11 +35,11 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { armMean, foldExit, formatPerfVerdict, perfExitCode, DEFAULT_REPS, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
-import { CALIBRATED_MAX_SHARE, DEFAULT_PIXEL_THRESHOLD, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
+import { CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
-  mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; maxShare: number | null; pinClock: boolean; repeatShare: number; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
+  mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; maxShare: number | null; maxShareSource: 'explicit' | 'calibrated' | 'none'; maxShareNote: string | null; pinClock: boolean; repeatShare: number; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: 1 | 2; time: 'frozen' | 'live';
   toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; budgetMin: number; label: string; runsDir: string;
 }
 
@@ -53,8 +53,6 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const maxShareRaw = get('max-share', '');
   const explicitShare = maxShareRaw === '' ? null : Number(maxShareRaw);
   if (explicitShare !== null && !(Number.isFinite(explicitShare) && explicitShare >= 0 && explicitShare <= 1)) throw new Error('--max-share is a fraction between 0 and 1');
-  // Same renderer on both sides: the calibrated allowed share (or the explicit one). Different renderers: no share gate, the gallery is for a human at the milestone (an explicit --max-share is ignored).
-  const maxShare = parentDriver !== candidateDriver ? null : (explicitShare ?? CALIBRATED_MAX_SHARE[parentDriver]);
   const time = get('time', 'frozen');
   if (time !== 'frozen' && time !== 'live') throw new Error('--time is frozen or live');
   const rounds = num('rounds', 2, 1);
@@ -65,8 +63,20 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   for (const c of ['cpu', 'total', 'gpu'] as const) if (argv.includes(`--tolerance-${c}-ms`)) toleranceMs[c] = num(`tolerance-${c}-ms`, tol, 0);
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
+  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), settleS = num('settle-s', 30, 0);
+  const scenarios = get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean);
+  // Same renderer on both sides: the explicit share, else the calibrated one but ONLY inside the conditions it was measured under (CALIBRATION_SCOPE). Different renderers: no share gate, the gallery is for a
+  // human at the milestone (an explicit --max-share is ignored). The frame size is part of the scope too and is checked after the captures.
+  let maxShare: number | null = null, maxShareSource: VerifyArgs['maxShareSource'] = 'none', maxShareNote: string | null = null;
+  if (parentDriver !== candidateDriver) maxShareNote = 'different renderers on the two sides: gallery only, no share gate';
+  else if (explicitShare !== null) { maxShare = explicitShare; maxShareSource = 'explicit'; }
+  else {
+    const out = calibrationMismatch({ scenarios, pixelThreshold, settleS, pinClock });
+    if (out.length === 0) { maxShare = CALIBRATED_MAX_SHARE[parentDriver]; maxShareSource = 'calibrated'; }
+    else maxShareNote = `the calibrated share does not apply (${out.join('; ')}): gallery only unless --max-share is given`;
+  }
   return {
-    mode, parentDriver, candidateDriver, pixelThreshold: num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), maxShare, pinClock: argv.includes('--pin-clock'), repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS: num('settle-s', 30, 0), scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
+    mode, parentDriver, candidateDriver, pixelThreshold, maxShare, maxShareSource, maxShareNote, pinClock, repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS, scenario, scenarios, reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
     toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), budgetMin: num('budget-min', 50, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
   };
 }
@@ -82,6 +92,7 @@ async function main(): Promise<number> {
   let args: VerifyArgs;
   try { args = parseVerifyArgs(process.argv.slice(2)); } catch (e) { console.error(`[verify] ${redactAll((e as Error).message)}`); return 2; }
   const log = (s: string): void => { console.error(redactAll(s)); };
+  if ((args.mode === 'pixels' || args.mode === 'both') && args.maxShareNote) log(`[verify] ${args.maxShareNote}`);
   const bases: Record<Build, string | undefined> = { parent: process.env.AC_BASE_PARENT, candidate: process.env.AC_BASE_CANDIDATE };
   if (!bases.parent || !bases.candidate) { log('[verify] AC_BASE_PARENT and AC_BASE_CANDIDATE are not set: run this through tools/acgl2-verify-ab.sh (it serves both builds)'); return 2; }
   const accounts = accountsOf(process.env);
@@ -152,7 +163,7 @@ async function main(): Promise<number> {
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
-        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { drivers, settleMs: args.settleS * 1000, preloadMs: 2000, repeatThreshold: args.pixelThreshold, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
+        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { drivers, settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
         // The per-pixel channel-delta threshold replaces byte equality: share of pixels over it, their box, a gallery of every view.
         const thr = args.pixelThreshold;
         const views: GalleryView[] = [], images = new Map<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>();
@@ -173,26 +184,32 @@ async function main(): Promise<number> {
           if (!diff) why.push('frame sizes differ or the candidate has no capture');
           views.push({ scene: p.scene, view: p.view, yawRad: p.yawRad, diff, trusted: why.length === 0, why });
         }
-        const controlObserved = res.control === null ? null : res.control.n > 0;
-        const over = views.filter((v) => v.trusted && v.diff && args.maxShare !== null && v.diff.share > args.maxShare);
-        const untrusted = views.filter((v) => !v.trusted).length;
-        const code = untrusted > 0 || views.length === 0 || controlObserved === false ? 3 : over.length > 0 ? 4 : 0;
+        // The gate is judged only inside the conditions its constant was measured under: a different frame size is the one condition known only after the captures.
+        let maxShare = args.maxShare, maxShareNote = args.maxShareNote;
+        const frame = res.pairs.length > 0 ? { w: res.pairs[0].w, h: res.pairs[0].h } : undefined;
+        if (maxShare !== null && args.maxShareSource === 'calibrated') {
+          const out = calibrationMismatch({ scenarios: args.scenarios, pixelThreshold: thr, settleS: args.settleS, pinClock: args.pinClock, frame });
+          if (out.length > 0) { maxShare = null; maxShareNote = `the calibrated share does not apply (${out.join('; ')}): gallery only unless --max-share is given`; log(`[verify] ${maxShareNote}`); }
+        }
+        const { over: overCount, untrusted, controlObserved, code } = pixelDecision(views, res.control, drivers.parent, maxShare);
         const shares = views.filter((v) => v.diff).map((v) => v.diff!.share);
-        const summary = `${views.length} views, threshold ${thr}/255 per channel: share over it min ${(Math.min(...shares) * 100).toFixed(3)}% max ${(Math.max(...shares) * 100).toFixed(3)}%; ${untrusted} untrusted; positive control ${controlObserved === null ? 'not run' : controlObserved ? 'observed' : 'NOT observed (the comparison is blind)'}${args.maxShare === null ? '; no allowed share given: reported only' : `; ${over.length} over the allowed ${(args.maxShare * 100).toFixed(3)}%`}`;
-        writeGallery(dir, views, { title: `${args.label}: ${refName} vs candidate`, reference: `${parentSha} ${drivers.parent}`, candidate: `${candidateSha} ${drivers.candidate}`, threshold: thr, allowedShare: args.maxShare, summary, notes: [cross ? 'Different renderers: pixel differences are expected; read the images.' : 'Same renderer on both sides (an A/A pair when the trees are the same).', `time of day, weather and day group pinned; clock ${args.pinClock ? 'and Date pinned to constants' : 'frozen at the page reading'}`] }, images);
-        writeFileSync(join(dir, 'verify-pixels.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, views: args.views, sweepDeg: args.sweepDeg, threshold: thr, maxShare: args.maxShare, pinClock: args.pinClock, at: new Date().toISOString(), control: res.control, code, summary, pairs: views.map((v) => ({ scene: v.scene, view: v.view, yawRad: v.yawRad, trusted: v.trusted, why: v.why, diff: v.diff })) }) + '\n');
+        const prov = args.maxShareSource === 'calibrated' && maxShare !== null ? ` (PROVISIONAL: ${CALIBRATION_RUNS[drivers.parent].pairs} A/A login pair${CALIBRATION_RUNS[drivers.parent].pairs === 1 ? '' : 's'} behind it; the largest view seen was ${(CALIBRATION_RUNS[drivers.parent].maxSeen * 100).toFixed(3)}%)` : '';
+        const summary = `${views.length} views, threshold ${thr}/255 per channel: ${formatShareRange(shares)}; ${untrusted} untrusted; positive control ${controlObserved === null ? 'not run' : controlObserved ? `observed (share ${((res.control?.share ?? 0) * 100).toFixed(1)}%, at least ${(controlFloor(drivers.parent) * 100).toFixed(1)}%)` : `NOT observed (share ${((res.control?.share ?? 0) * 100).toFixed(2)}% is under the ${(controlFloor(drivers.parent) * 100).toFixed(1)}% floor: the comparison is blind)`}${maxShare === null ? `; no allowed share: reported only${maxShareNote ? ` (${maxShareNote})` : ''}` : `; ${overCount} over the allowed ${(maxShare * 100).toFixed(3)}%${prov}`}`;
+        writeGallery(dir, views, { title: `${args.label}: ${refName} vs candidate`, reference: `${parentSha} ${drivers.parent}`, candidate: `${candidateSha} ${drivers.candidate}`, threshold: thr, allowedShare: maxShare, summary, notes: [cross ? 'Different renderers: pixel differences are expected; read the images.' : 'Same renderer on both sides (an A/A pair when the trees are the same).', `time of day, weather and day group pinned; clock ${args.pinClock ? 'and Date pinned to constants' : 'frozen at the page reading'}`] }, images);
+        writeFileSync(join(dir, 'verify-pixels.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, views: args.views, sweepDeg: args.sweepDeg, threshold: thr, maxShare, maxShareSource: maxShare === null ? 'none' : args.maxShareSource, maxShareNote, provisional: maxShare !== null && args.maxShareSource === 'calibrated', controlFloor: controlFloor(drivers.parent), pinClock: args.pinClock, at: new Date().toISOString(), control: res.control, code, summary, pairs: views.map((v) => ({ scene: v.scene, view: v.view, yawRad: v.yawRad, trusted: v.trusted, why: v.why, diff: v.diff })) }) + '\n');
         console.log(`\npixels (${args.label}): ${refName} ${parentSha} (${drivers.parent}) vs candidate ${candidateSha} (${drivers.candidate})\n\n| scene | view | share over ${thr} | px | max delta | box | trusted |\n|---|---|---|---|---|---|---|\n${views.map((v) => `| ${v.scene} | ${v.view} | ${v.diff ? (v.diff.share * 100).toFixed(3) + '%' : '-'} | ${v.diff?.n ?? '-'} | ${v.diff?.maxD ?? '-'} | ${v.diff?.bbox ? v.diff.bbox.join(',') : '-'} | ${v.trusted ? 'yes' : 'NO (' + v.why.join('; ') + ')'} |`).join('\n')}\n\n${summary}\ngallery: ${join(dir, 'index.html')}`);
-        note(code, args.maxShare === null ? 'pixels' : 'pixel-gate');
+        note(code, maxShare === null ? 'pixels' : 'pixel-gate');
       } else if (args.mode === 'pixels' || args.mode === 'both') { log('[verify] pixels skipped: the wall-clock budget was spent by the perf half (the exit code is unchanged)'); }
       if (args.mode === 'noise') {
-        const res = await runNoise((build, scene) => openBuild(byNameOf(scene), build, 'A'), { drivers, scene: args.scenarios[0], warm: args.warm, holdMs: args.holdMs, gapS: args.gapS, settleS: args.settleS }, log);
+        // Each build's result is printed and written the moment that build is done (verify-noise.json grows build by build), so a later build failing or the budget ending loses nothing.
         const report: unknown[] = [];
-        for (const r of res) {
+        const writeReport = (): void => writeFileSync(join(dir, 'verify-noise.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, scene: args.scenarios[0], gapS: args.gapS, settleS: args.settleS, threshold: args.pixelThreshold, at: new Date().toISOString(), results: report }) + '\n');
+        await runNoise((build, scene) => openBuild(byNameOf(scene), build, 'A'), { drivers, scene: args.scenarios[0], warm: args.warm, holdMs: args.holdMs, gapS: args.gapS, settleS: args.settleS }, log, (r) => {
           console.log('\n' + formatNoise(r.build, r.driver, r.variants, r.steps));
           for (const d of r.diffs) writeFileSync(join(dir, `${d.stem}-diff.png`), pngOfRgba(diffImage(d.ref, d.cand, args.pixelThreshold), d.w, d.h));
           report.push({ build: r.build, driver: r.driver, variants: r.variants, steps: r.steps });
-        }
-        writeFileSync(join(dir, 'verify-noise.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, scene: args.scenarios[0], gapS: args.gapS, settleS: args.settleS, threshold: args.pixelThreshold, at: new Date().toISOString(), results: report }) + '\n');
+          writeReport();
+        });
       }
     } finally { await deps.closeOwnPages(); }
     return exit;

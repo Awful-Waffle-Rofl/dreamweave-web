@@ -7,7 +7,7 @@
  */
 import { chunkTaskJs, type ChunkOptions, type ChunkRecord } from './acgl2-ab-lib.ts';
 import { armOfDriver, diffThreshold, enabledProofFailure, DEFAULT_PIXEL_THRESHOLD, type Driver, type NoiseStep, type ThresholdDiff } from './acgl2-reference-lib.ts';
-import { BUILD_ARMS, CANDIDATE, MEASURE_ARM, PARENT, diffRgba, pairViews, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type Host, type PerfVerdict, type PerfVerdictOptions, type PixelDiff, type PixelVerdict, type ViewPair, type ViewShot } from './acgl2-verify-lib.ts';
+import { BUILD_ARMS, CANDIDATE, MEASURE_ARM, PARENT, pairViews, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type Host, type PerfVerdict, type PerfVerdictOptions, type PixelVerdict, type ViewPair, type ViewShot } from './acgl2-verify-lib.ts';
 
 export type Build = 'parent' | 'candidate';
 
@@ -90,8 +90,10 @@ export interface PixelRunOptions {
   settleMs?: number;
   /** Visit every yaw once, this long each, before the captures, so what each view looks at has streamed in when its capture is taken. */
   preloadMs?: number;
+  /** The per-channel delta a pixel must exceed to count in the positive control (default DEFAULT_PIXEL_THRESHOLD). */
+  pixelThreshold?: number;
   drivers?: Drivers; clockMs?: number; dateMs?: number; repeatThreshold?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
-export interface PixelRunResult { pairs: ViewPair[]; control: PixelDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]> }
+export interface PixelRunResult { pairs: ViewPair[]; control: ThresholdDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]> }
 
 /**
  * Two fresh logins never share a world look: the time of day follows the server clock and the weather and the sky's day group are rolled per session, so an A/A pair of the SAME tree differed
@@ -126,7 +128,7 @@ export async function captureFrame(page: BuildPage, warm: number, driver: Driver
  */
 export async function runPixels(open: (build: Build, scene: string) => Promise<BuildPage>, o: PixelRunOptions, log: (s: string) => void = () => undefined): Promise<PixelRunResult> {
   const shots: Record<Build, ViewShot[]> = { parent: [], candidate: [] };
-  let control: PixelDiff | null = null;
+  let control: ThresholdDiff | null = null;
   const step = o.views > 0 ? o.sweepRad / o.views : 0;
   for (const build of BUILD_ARMS as Build[]) {
     for (const scene of o.scenes) {
@@ -148,7 +150,8 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           await page.waitForTimeout(o.holdMs);
           const nudged = await captureFrame(page, o.warm, (o.drivers ?? ACGL2_DRIVERS)[build], { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           const first = shots.parent.find((s) => s.scene === scene && s.view === 0)!.capture;
-          control = nudged.w === first.w && nudged.h === first.h ? diffRgba(Buffer.from(first.b64, 'base64'), Buffer.from(nudged.b64, 'base64'), first.w, first.h) : { n: nudged.w * nudged.h, maxD: 255, bbox: null };
+          // Thresholded like the views: a byte-level diff of two same-login captures already differs by tens of thousands of pixels, so it saw a change in any frame and could never fail.
+          control = nudged.w === first.w && nudged.h === first.h ? diffThreshold(Buffer.from(first.b64, 'base64'), Buffer.from(nudged.b64, 'base64'), first.w, first.h, o.pixelThreshold ?? DEFAULT_PIXEL_THRESHOLD) : { w: nudged.w, h: nudged.h, n: nudged.w * nudged.h, share: 1, threshold: o.pixelThreshold ?? DEFAULT_PIXEL_THRESHOLD, bbox: null, maxD: 255, curve: [] };
         }
       } finally { await page.close().catch(() => undefined); }
     }
@@ -174,7 +177,7 @@ export interface NoiseBuildResult { build: Build; driver: Driver; variants: Capt
  *   S4 / S5 `gapS` apart with the clock and Date pinned to constants (is what remains independent of the page's clock?).
  * Every step is the difference of two captures of the SAME login, so none of it is a login difference: it bounds what the state drifting between two captures can do.
  */
-export async function runNoise(open: (build: Build, scene: string) => Promise<BuildPage>, o: NoiseRunOptions, log: (s: string) => void = () => undefined): Promise<NoiseBuildResult[]> {
+export async function runNoise(open: (build: Build, scene: string) => Promise<BuildPage>, o: NoiseRunOptions, log: (s: string) => void = () => undefined, onBuild: (r: NoiseBuildResult) => void | Promise<void> = () => undefined): Promise<NoiseBuildResult[]> {
   const out: NoiseBuildResult[] = [];
   for (const build of (o.builds ?? (BUILD_ARMS as Build[]))) {
     const driver = (o.drivers ?? ACGL2_DRIVERS)[build];
@@ -205,7 +208,9 @@ export async function runNoise(open: (build: Build, scene: string) => Promise<Bu
       await page.waitForTimeout(o.gapS * 1000);
       const s5 = await captureFrame(page, o.warm, driver, pins);
       step('S4 to S5 (clock and Date pinned)', s4, s5, o.gapS);
-      out.push({ build, driver, variants: s0.variants ?? null, steps, diffs });
+      const result: NoiseBuildResult = { build, driver, variants: s0.variants ?? null, steps, diffs };
+      out.push(result);
+      await onBuild(result); // each build's result is delivered as soon as it is done: a later build failing or timing out must not lose it
     } finally { await page.close().catch(() => undefined); }
   }
   return out;

@@ -79,6 +79,9 @@ export function referenceReport(records: readonly ChunkRecord[], minReps = MIN_R
 
 const sg = (x: number, d = 3): string => (Number.isNaN(x) ? 'n/a' : `${x >= 0 ? '+' : ''}${x.toFixed(d)}`);
 
+/** Printed under the reference table and quoted in the docs: the deltas are not a like-for-like cost of the same picture. */
+export const REFERENCE_CAVEAT = 'deltas include features the candidate does not yet draw (character shadow, cloud differences); read with the gallery.';
+
 export function formatReferenceReport(r: ReferenceReport, label: string): string {
   const lines = [
     `MILESTONE REFERENCE (reference = pinned three.js client, candidate = acgl2): not a pass/fail gate. ${label}`,
@@ -86,6 +89,7 @@ export function formatReferenceReport(r: ReferenceReport, label: string): string
   ];
   for (const c of r.columns) lines.push(`| ${c.column} | ${c.reps} | ${c.refMean.toFixed(3)} | ${c.candMean.toFixed(3)} | ${sg(c.delta)} | [${sg(c.lo95)}, ${sg(c.hi95)}] | ${Number.isNaN(c.sd) ? 'n/a' : c.sd.toFixed(3)} |`);
   lines.push('', 'delta < 0: the candidate is cheaper. gpu = CPU+sync - CPU per frame (a proxy, not a timer query). The interval is the two-sided 95% Student-t interval of the crossover-aware mean paired delta (mean of the round means, se from the within-round variances).');
+  lines.push(REFERENCE_CAVEAT);
   lines.push(r.judged ? 'verdict: REPORTED (milestone reference)' : `verdict: NOT JUDGED (${r.reasons.join('; ')})`);
   return lines.join('\n');
 }
@@ -95,10 +99,55 @@ export function formatReferenceReport(r: ReferenceReport, label: string): string
 /** The thresholds the per-view curve reports (a pixel counts when its largest RGBA channel delta exceeds the threshold). */
 export const PIXEL_CURVE: readonly number[] = [0, 4, 8, 16, 32, 64];
 /**
- * The allowed share of pixels over the threshold for a SAME-renderer pair, calibrated from A/A runs (the same tree on both sides, two logins, eastham-square, six yaws, threshold 16, settle 30 s, yaw preload, clock pinned,
- * 1568x775, player in the frame): acgl2 views 0.144 to 0.232% (max 0.232%), three 0.042 to 0.430% (max 0.430%). Each is the max rounded up with a margin. A cross-renderer pair has no allowed share: it is gallery only.
+ * The allowed share of pixels over the threshold for a SAME-renderer pair, calibrated from A/A runs. PROVISIONAL: it rests on a handful of A/A login pairs per renderer (see CALIBRATION_RUNS), so a
+ * pair's own noise outside what those pairs showed can still cross it; re-run the A/A (docs/acgl2-verify.md) before trusting a new failure. Each constant is the pooled max rounded up with a margin.
+ * A cross-renderer pair has no allowed share: it is gallery only.
  */
 export const CALIBRATED_MAX_SHARE: Readonly<Record<Driver, number>> = { acgl2: 0.003, three: 0.006 };
+/** How many A/A login pairs (six yaw views each) back each constant, and the largest view share seen in them (a fraction). */
+export const CALIBRATION_RUNS: Readonly<Record<Driver, { pairs: number; maxSeen: number }>> = { acgl2: { pairs: 1, maxSeen: 0.00232 }, three: { pairs: 1, maxSeen: 0.0043 } };
+
+/**
+ * The conditions the constants were measured under. Outside them the calibration says nothing, so the tool gates on no share unless `--max-share` is given explicitly.
+ * Scenes: every requested scene must be in `scenarios`. Threshold: exactly `pixelThreshold`. Settle: at least `minSettleS`. The clock pinned. The frame: `frame` (the viewport the A/A ran in).
+ */
+export const CALIBRATION_SCOPE = { scenarios: ['eastham-square'] as readonly string[], pixelThreshold: 16, minSettleS: 30, pinClock: true, frame: { w: 1568, h: 775 } } as const;
+
+/** Why the calibrated share does not apply to a run (empty: it applies). `frame` is checked only when known (after the captures). */
+export function calibrationMismatch(run: { scenarios: readonly string[]; pixelThreshold: number; settleS: number; pinClock: boolean; frame?: { w: number; h: number } }): string[] {
+  const out: string[] = [];
+  const stray = run.scenarios.filter((x) => !CALIBRATION_SCOPE.scenarios.includes(x));
+  if (stray.length > 0) out.push(`scenes ${stray.join(',')} were not calibrated (calibrated: ${CALIBRATION_SCOPE.scenarios.join(',')})`);
+  if (run.pixelThreshold !== CALIBRATION_SCOPE.pixelThreshold) out.push(`pixel threshold ${run.pixelThreshold} (calibrated at ${CALIBRATION_SCOPE.pixelThreshold})`);
+  if (run.settleS < CALIBRATION_SCOPE.minSettleS) out.push(`settle ${run.settleS} s (calibrated with at least ${CALIBRATION_SCOPE.minSettleS} s)`);
+  if (!run.pinClock) out.push('--pin-clock is off (calibrated with it on)');
+  if (run.frame && (run.frame.w !== CALIBRATION_SCOPE.frame.w || run.frame.h !== CALIBRATION_SCOPE.frame.h)) out.push(`frame ${run.frame.w}x${run.frame.h} (calibrated at ${CALIBRATION_SCOPE.frame.w}x${CALIBRATION_SCOPE.frame.h})`);
+  return out;
+}
+
+/** The positive control must change at least this many times the calibrated A/A noise share, or the comparison could not tell a real change from noise. */
+export const CONTROL_FLOOR_FACTOR = 20;
+export function controlFloor(driver: Driver): number { return CONTROL_FLOOR_FACTOR * CALIBRATED_MAX_SHARE[driver]; }
+/** Whether the positive control (the parent's view nudged round, diffed at the pixel threshold) is far enough above the noise. null: no control ran. */
+export function controlSeen(control: { share: number } | null, driver: Driver): boolean | null { return control === null ? null : control.share >= controlFloor(driver); }
+
+export interface PixelDecision { over: number; untrusted: number; controlObserved: boolean | null; code: 0 | 3 | 4 }
+/**
+ * The exit code of a pixel run. 4 (a trusted view over the allowed share) comes before 3 (untrusted, no views, or a blind control): a real finding must not be hidden behind an untrusted view elsewhere.
+ * `maxShare` null: nothing can be over, the code is only 0 or 3 (and the caller reports it without folding it into the tool's exit). `controlDriver` is the renderer of the control's frame (the parent).
+ */
+export function pixelDecision(views: ReadonlyArray<{ trusted: boolean; diff: { share: number } | null }>, control: { share: number } | null, controlDriver: Driver, maxShare: number | null): PixelDecision {
+  const over = views.filter((v) => v.trusted && v.diff !== null && maxShare !== null && v.diff.share > maxShare).length;
+  const untrusted = views.filter((v) => !v.trusted).length;
+  const controlObserved = controlSeen(control, controlDriver);
+  const code = over > 0 ? 4 : (untrusted > 0 || views.length === 0 || controlObserved === false) ? 3 : 0;
+  return { over, untrusted, controlObserved, code };
+}
+
+/** "min 0.144% max 0.232%" of the view shares, or "no views" (never Infinity). */
+export function formatShareRange(shares: readonly number[]): string {
+  return shares.length === 0 ? 'no views to compare' : `share over it min ${(Math.min(...shares) * 100).toFixed(3)}% max ${(Math.max(...shares) * 100).toFixed(3)}%`;
+}
 
 /** The default per-pixel channel-delta threshold (of 255) a pixel must exceed to count as different. */
 export const DEFAULT_PIXEL_THRESHOLD = 16;

@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -281,10 +281,134 @@ describe('runNoise', () => {
   });
 });
 
+describe('runNoise delivers each build as soon as it is done', () => {
+  it('onBuild runs for the parent before the candidate page is opened, and a later build failing keeps the earlier result delivered', async () => {
+    const order: string[] = [];
+    let opened = 0;
+    const open = async (build: Build): Promise<BuildPage> => {
+      order.push(`open ${build}`);
+      if (++opened === 2) throw new Error('candidate login failed');
+      return {
+        async evaluate(js: string) { return js.includes('const on =') ? { ok: true, cpu: [1], total: [1], enabledSeen: null, capture: { w: 1, h: 1, same: true, b64: 'AAAAAA==' } } : true; },
+        async waitForTimeout() { /* */ }, async close() { /* */ },
+      };
+    };
+    const delivered: string[] = [];
+    await expect(runNoise(open, { drivers: { parent: 'three', candidate: 'three' }, scene: 's', warm: 0, holdMs: 0, gapS: 0, settleS: 0 }, () => undefined, (r) => { order.push(`done ${r.build}`); delivered.push(r.build); })).rejects.toThrow('candidate login failed');
+    expect(order).toEqual(['open parent', 'done parent', 'open candidate']);
+    expect(delivered).toEqual(['parent']);
+  });
+});
+
+describe('the pixel positive control is thresholded, so it can fail', () => {
+  /** Pages whose yaw changes the frame by `yawEffect` per channel and whose every capture carries byte noise of +-`noise` (so two same-login frames differ at the byte level either way). */
+  function rig(yawEffect: number, noise: number): (build: Build) => Promise<BuildPage> {
+    let seed = 1;
+    const rnd = (): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    return async () => {
+      let yaw = 0;
+      return {
+        async evaluate(js: string) {
+          const m = /setPlayerYaw\(([-0-9.e]+)\)/.exec(js);
+          if (m) { yaw = Number(m[1]); return true; }
+          if (js.includes('freezeTimeOfDay')) return true;
+          const b = Buffer.alloc(16 * 16 * 4);
+          for (let i = 0; i < b.length; i++) b[i] = 100 + (yaw > 0 ? yawEffect : 0) + Math.round((rnd() * 2 - 1) * noise);
+          return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: { w: 16, h: 16, same: true, b64: b.toString('base64') } };
+        },
+        async waitForTimeout() { /* */ }, async close() { /* */ },
+      };
+    };
+  }
+  const OPT = { scenes: ['s'], views: 1, warm: 0, holdMs: 0, sweepRad: 1, maxDifferingPixels: 0, pixelThreshold: 16 };
+  const views = [{ trusted: true, diff: { share: 0 } }];
+  it('negative control: yaw does nothing but the frames carry sub-threshold byte noise: the byte diff would see a change, the thresholded control does not (controlObserved false, exit 3)', async () => {
+    const res = await runPixels(rig(0, 3), OPT);
+    expect(res.control).not.toBeNull();
+    expect(res.control!.curve[0]).toBeGreaterThan(0); // a byte-level diff counts these pixels: the old control was satisfied by this
+    expect(res.control!.share).toBe(0); // nothing is over the threshold
+    const d = pixelDecision(views, res.control, 'acgl2', CALIBRATED_MAX_SHARE.acgl2);
+    expect(d.controlObserved).toBe(false);
+    expect(d.code).toBe(3);
+  });
+  it('positive control: yaw changes the frame well over the threshold: the control is observed and the run passes', async () => {
+    const res = await runPixels(rig(60, 3), OPT);
+    expect(res.control!.share).toBe(1);
+    const d = pixelDecision(views, res.control, 'acgl2', CALIBRATED_MAX_SHARE.acgl2);
+    expect(d).toMatchObject({ controlObserved: true, code: 0 });
+  });
+  it('the floor is 20x the calibrated share: just under it is blind, just over it is seen', () => {
+    for (const drv of ['acgl2', 'three'] as const) {
+      const f = controlFloor(drv);
+      expect(f).toBeCloseTo(20 * CALIBRATED_MAX_SHARE[drv], 12);
+      expect(pixelDecision(views, { share: f * 0.99 }, drv, null).controlObserved).toBe(false);
+      expect(pixelDecision(views, { share: f }, drv, null).controlObserved).toBe(true);
+    }
+    expect(pixelDecision(views, null, 'acgl2', null)).toMatchObject({ controlObserved: null, code: 0 }); // no control ran: said so, not failed
+  });
+});
+
+describe('pixelDecision: a real finding is not hidden behind an untrusted view', () => {
+  const ctl = { share: 0.5 };
+  it('over the share beats untrusted (4 before 3); untrusted alone is 3; none is 3; clean is 0', () => {
+    const over = { trusted: true, diff: { share: 0.01 } }, ok = { trusted: true, diff: { share: 0.001 } }, bad = { trusted: false, diff: { share: 0 } };
+    expect(pixelDecision([over, bad], ctl, 'acgl2', 0.003).code).toBe(4);
+    expect(pixelDecision([ok, bad], ctl, 'acgl2', 0.003).code).toBe(3);
+    expect(pixelDecision([], ctl, 'acgl2', 0.003).code).toBe(3);
+    expect(pixelDecision([ok], ctl, 'acgl2', 0.003).code).toBe(0);
+    expect(pixelDecision([{ trusted: false, diff: { share: 0.5 } }], ctl, 'acgl2', 0.003).over).toBe(0); // an untrusted view is never counted over
+    expect(pixelDecision([over], ctl, 'acgl2', null).code).toBe(0); // no allowed share: nothing can be over
+  });
+  it('the share range of no views says so instead of printing Infinity', () => {
+    expect(formatShareRange([])).toBe('no views to compare');
+    expect(formatShareRange([0.001, 0.002])).toBe('share over it min 0.100% max 0.200%');
+    expect(formatShareRange([])).not.toMatch(/Infinity/);
+  });
+});
+
+describe('the calibrated share applies only inside the conditions it was measured under', () => {
+  const inScope = ['--pin-clock'];
+  it('in scope (default scene, threshold 16, settle 30 s, clock pinned) the constant applies; settle above 30 s is still in scope', () => {
+    expect(parseVerifyArgs(inScope)).toMatchObject({ maxShare: CALIBRATED_MAX_SHARE.acgl2, maxShareSource: 'calibrated', maxShareNote: null });
+    expect(parseVerifyArgs([...inScope, '--settle-s', '45']).maxShare).toBe(CALIBRATED_MAX_SHARE.acgl2);
+    expect(parseVerifyArgs([...inScope, '--scenarios', 'eastham-square']).maxShare).toBe(CALIBRATED_MAX_SHARE.acgl2);
+  });
+  it.each([
+    ['another scene', ['--pin-clock', '--scenarios', 'other'], /scenes other/],
+    ['one scene in scope and one not', ['--pin-clock', '--scenarios', 'eastham-square,other'], /scenes other/],
+    ['pixel threshold 8', ['--pin-clock', '--pixel-threshold', '8'], /pixel threshold 8/],
+    ['settle 0', ['--pin-clock', '--settle-s', '0'], /settle 0 s/],
+    ['no --pin-clock', [], /--pin-clock is off/],
+  ])('outside it (%s) there is no share gate and the note says why', (_n, argv, why) => {
+    const a = parseVerifyArgs(argv);
+    expect(a.maxShare).toBeNull();
+    expect(a.maxShareSource).toBe('none');
+    expect(a.maxShareNote).toMatch(why);
+  });
+  it('an explicit --max-share is used even outside the scope; a cross-renderer pair stays gallery only', () => {
+    expect(parseVerifyArgs(['--scenarios', 'other', '--max-share', '0.01'])).toMatchObject({ maxShare: 0.01, maxShareSource: 'explicit' });
+    expect(parseVerifyArgs(['--pin-clock', '--parent-driver', 'three'])).toMatchObject({ maxShare: null, maxShareSource: 'none' });
+  });
+  it('the frame size is part of the scope, checked once it is known', () => {
+    const base = { scenarios: ['eastham-square'], pixelThreshold: 16, settleS: 30, pinClock: true };
+    expect(calibrationMismatch({ ...base, frame: CALIBRATION_SCOPE.frame })).toEqual([]);
+    expect(calibrationMismatch({ ...base, frame: { w: 800, h: 600 } })[0]).toMatch(/frame 800x600/);
+    expect(calibrationMismatch(base)).toEqual([]);
+  });
+});
+
+describe('the reference table carries the caveat about what the candidate does not draw yet', () => {
+  it('prints REFERENCE_CAVEAT under the table', () => {
+    const text = formatReferenceReport({ columns: [], judged: true, reasons: [] }, 'x');
+    expect(text).toContain(REFERENCE_CAVEAT);
+    expect(REFERENCE_CAVEAT).toMatch(/character shadow, cloud differences/);
+  });
+});
+
 describe('parseVerifyArgs: the reference options', () => {
   it('defaults keep both builds on acgl2; the three reference, the threshold, the allowed share and the noise mode parse; bad values are refused', () => {
-    expect(parseVerifyArgs([])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: 0.003, pinClock: false });
-    expect(parseVerifyArgs(['--parent-driver', 'three', '--candidate-driver', 'three']).maxShare).toBe(0.006);
+    expect(parseVerifyArgs(['--pin-clock'])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: 0.003, maxShareSource: 'calibrated', pinClock: true });
+    expect(parseVerifyArgs(['--pin-clock', '--parent-driver', 'three', '--candidate-driver', 'three']).maxShare).toBe(0.006);
     expect(parseVerifyArgs(['--max-share', '0.01']).maxShare).toBe(0.01);
     // a cross-renderer pair is gallery only, with or without the flag
     expect(parseVerifyArgs(['--parent-driver', 'three']).maxShare).toBeNull();
