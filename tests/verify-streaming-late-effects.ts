@@ -15,6 +15,7 @@ import { Object3D, Scene } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object | null }>): PhysicsScript {
   return { id, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never;
@@ -51,7 +52,7 @@ function setup(pending: () => Promise<void> | null) {
 describe('a streamed emitter waits for its files instead of drawing white (2026-10-06)', () => {
   it('files resident: created at once with its sprite', () => {
     const { player, anchor, spawned, deps } = setup(() => null);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
     expect(spawned).toHaveLength(1);
     expect(deps.emitterPending).toHaveBeenCalledWith(0x3200028C);
   });
@@ -60,7 +61,7 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, spawned, deps } = setup(() => arrival);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
     expect(spawned).toHaveLength(0);
     land();
     await arrival; await Promise.resolve();
@@ -74,7 +75,7 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, spawned, scene } = setup(() => arrival);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
     scene.remove(anchor);
     land();
     await arrival; await Promise.resolve();
@@ -85,7 +86,7 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
     const failed = Promise.reject(new Error('net'));
     failed.catch(() => {});
     const { player, anchor, spawned } = setup(() => failed);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
     await Promise.resolve(); await Promise.resolve();
     expect(spawned).toHaveLength(0);
   });

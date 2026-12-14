@@ -17,11 +17,13 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { attachHeldChild, destroyDrawnTree } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 /** 0x320002CD's shape: endless (no total time / count), 1 particle per 1/6 s, 2 s lifespan. */
 const PORTAL_SWIRL = {
@@ -95,13 +97,13 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     som.onMeshReplaced = (obj, oldMesh) => {
-      if (obj.mesh) player.transferAnchor(oldMesh, obj.mesh);
-      else player.stopForAnchor(oldMesh);
+      if (obj.mesh) transferAnchorNodes(player, oldMesh, obj.mesh);
+      else player.stopForAnchor(scriptAnchor(oldMesh));
     };
 
     const obj = som.createObject(portalData())!;
     expect(obj.mesh!.parent).toBe(scene);
-    player.play(CREATION_SCRIPT as never, obj.mesh!);
+    player.play(CREATION_SCRIPT as never, scriptAnchor(obj.mesh!));
     expect(systems).toHaveLength(1);
     const swirl = systems[0];
     swirl.update(0.5);
@@ -154,7 +156,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, 0x80000044);
     scene.updateMatrixWorld(true);
     expect(holder.record!.held).toHaveLength(1); // the copy has a record: this is what an emitter must not mistake for an object's
-    player.play(CREATION_SCRIPT as never, copy);
+    player.play(CREATION_SCRIPT as never, scriptAnchor(copy));
     expect(systems).toHaveLength(1);
     const sys = systems[0];
     sys.update(0.5);
@@ -192,7 +194,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     const obj = som.createObject(portalData())!;
-    player.play(CREATION_SCRIPT as never, obj.mesh!);
+    player.play(CREATION_SCRIPT as never, scriptAnchor(obj.mesh!));
     const swirl = systems[0];
     swirl.update(0.5);
     expect(swirl.isStopped).toBe(false);
@@ -259,5 +261,102 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     sys.update(0.1);
     expect(sys.isStopped).toBe(true);
     sys.dispose();
+  });
+});
+
+/** C1b-3b review F1 + F3: a held copy's script is found by the copy's OWN record, which must outlive its holder's rebuild and be stopped before it is pooled. */
+describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
+  const HELD_GUID = 0x80000045;
+  const descEvent = () => ({
+    guid: 0x7a5b400b, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 1,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any);
+  function heldRig() {
+    const scene = new THREE.Scene();
+    /** Set after the holder is built: the NEXT rebuild names its part differently, so no part matches the copy's part name. */
+    const rebuild = { renamePart: false };
+    const som = new ServerObjectManager(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { createSetupMeshWithOverrides: () => { const m = portalMesh(0); if (rebuild.renamePart) m.getObjectByName('part_0')!.name = 'part_other'; return m; }, loadSetupModel: () => PORTAL_SETUP } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { loadPaletteColors: () => null } as any, scene);
+    const systems: ParticleSystem[] = [];
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _pos: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+          const sys = new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
+          systems.push(sys);
+          return sys;
+        },
+        removeParticleSystem: (s: ParticleSystem) => s.dispose(),
+      },
+      soundPlayer: { playPositionalSound: () => Promise.resolve() },
+      loadEmitterInfo: () => PORTAL_SWIRL,
+      getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    const holder = som.createObject(portalData())!;
+    scene.updateMatrixWorld(true);
+    const copy = portalMesh(0);
+    attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, HELD_GUID);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tables = (): Map<unknown, Set<unknown>> => (player as any).objectSystems;
+    return { som, player, systems, holder, copy, tables, rebuild };
+  }
+
+  it('F1: an ObjDesc rebuild of the holder keeps the copy\'s record (same instance, same epoch) and its looping emitter', () => {
+    const { som, player, systems, holder, copy, tables } = heldRig();
+    const rec = scriptAnchor(copy);
+    expect(rec.heldGuid).toBe(HELD_GUID);
+    player.play(CREATION_SCRIPT as never, rec);
+    expect(systems).toHaveLength(1);
+    const epoch = rec.epoch;
+    player.update(0.1);
+    som.updateAppearance(descEvent());
+    expect(holder.mesh!.getObjectByName('wielded_1')).toBe(copy); // back on the rebuilt part
+    expect(scriptAnchor(copy)).toBe(rec);
+    expect(rec.epoch).toBe(epoch);
+    expect(holder.record!.held).toEqual([rec]);
+    player.update(0.1);
+    systems[0].update(0.1);
+    expect(systems[0].isStopped).toBe(false);
+    expect(tables().get(rec)?.size).toBe(1);
+    expect(systems).toHaveLength(1); // nothing was restarted either
+  });
+
+  it('F3: re-wielding the same guid stops the old copy\'s script at once, before any update, and the new copy (handed the same pooled record) carries none of it', () => {
+    const { player, systems, holder, copy, tables } = heldRig();
+    const rec = scriptAnchor(copy);
+    player.play(CREATION_SCRIPT as never, rec);
+    expect(tables().get(rec)?.size).toBe(1);
+    const release = { stop: (n: THREE.Object3D) => player.stopForNode(n) };
+    const replacement = portalMesh(0);
+    for (const prior of attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, replacement, 1, HELD_GUID, release)) destroyDrawnTree(prior, release);
+    expect(tables().get(rec)).toBeUndefined(); // no objectSystems entry right after attach + destroy, with no update in between
+    expect(systems[0].isDisposed).toBe(true); // removeParticleSystem ran (the rig disposes), not a later sweep
+    expect(holder.record!.held).toHaveLength(1);
+    // remove -> stop -> drop is the order: the pool is LIFO, so the new copy is handed the very record the old copy had, and a script left running would write into it.
+    const fresh = scriptAnchor(replacement);
+    expect(fresh).toBe(rec);
+    expect(fresh.heldGuid).toBe(HELD_GUID);
+    expect(tables().get(fresh)).toBeUndefined();
+    expect(player.queuedScripts(fresh)).toHaveLength(0);
+    player.update(0.1);
+    expect(tables().get(fresh)).toBeUndefined();
+    expect(systems).toHaveLength(1); // nothing the old script did after the swap
+  });
+
+  it('N1: a copy orphaned by a rebuild (no part left to hold it) is stopped by onHeldCopyReleased BEFORE its record is dropped, so nothing is left in the player table', () => {
+    const { som, player, systems, holder, copy, tables, rebuild } = heldRig();
+    const rec = scriptAnchor(copy);
+    player.play(CREATION_SCRIPT as never, rec);
+    expect(tables().get(rec)?.size).toBe(1);
+    som.onHeldCopyReleased = (c) => player.stopForNode(c);
+    rebuild.renamePart = true;
+    som.updateAppearance(descEvent());
+    expect(holder.mesh!.getObjectByName('wielded_1')).toBeUndefined(); // the copy found no part and went with the old parts
+    expect(tables().get(rec)).toBeUndefined(); // no update ran: the stop came through the release callback, not a later sweep
+    expect(systems[0].isDisposed).toBe(true);
+    expect(holder.record!.held).toHaveLength(0);
   });
 });

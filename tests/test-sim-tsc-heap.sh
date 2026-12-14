@@ -20,7 +20,7 @@ R="$T/repo"; git init -q "$R"; git -C "$R" -c user.name=t -c user.email=t@exampl
 run() { (cd "$R" && env "$@" bash "$OLDPWD/tools/sim-tsc.sh" HEAD >/dev/null 2>&1); echo $?; }
 
 check "fake sim exit passes through" "$(run X=1)" "9"
-check "default --mem 7" "$(grep -x -A0 -- '--mem' "$SIM_TSC_ARGS" >/dev/null && grep -x -A1 -- '--mem' "$SIM_TSC_ARGS" | tail -1)" "7"
+check "default --mem 6" "$(grep -x -A0 -- '--mem' "$SIM_TSC_ARGS" >/dev/null && grep -x -A1 -- '--mem' "$SIM_TSC_ARGS" | tail -1)" "6"
 has x "--max-old-space-size=6144" && check "default heap flag" 1 1 || check "default heap flag" missing present
 run SIM_TSC_HEAP_MB=4096 SIM_TSC_MEM_GB=5 >/dev/null
 check "override --mem" "$(grep -x -A1 -- '--mem' "$SIM_TSC_ARGS" | tail -1)" "5"

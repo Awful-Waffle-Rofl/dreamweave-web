@@ -47,6 +47,7 @@ import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js'
 import { PhysicsScript } from '../packages/dat-parser/src/file-types/PhysicsScript.js';
 import { AnimationHookType, type SoundTweakedHookData, type CallPESHookData } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const PORTAL_DAT = 'dat/client_portal.dat';
 const hasPortalDat = existsSync(PORTAL_DAT);
@@ -238,7 +239,7 @@ describe('CORE.9.a: SoundTweaked hook volume reaches the sound player', () => {
       soundId: 0x0a00038b, priority: 1, probability: 1, volume: 0.35,
     };
     const script = { id: 0x33000428, steps: [{ startTime: 0, hook }] } as never;
-    player.play(script, new THREE.Object3D());
+    player.play(script, scriptAnchor(new THREE.Object3D()));
     expect(calls).toHaveLength(1);
     // (waveId, pos, listener, category, volume)
     expect(calls[0][0]).toBe(0x0a00038b);

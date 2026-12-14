@@ -12,6 +12,8 @@ import * as THREE from 'three';
 import { ServerObjectManager, TRANSLUCENCY_KEY } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 function baseData(overrides: Record<string, unknown> = {}) {
   return {
@@ -59,6 +61,8 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     const som = makeSom(() => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())));
     const obj = som.createObject(baseData({ translucency: 0.4 }))!;
     const old = obj.mesh!;
+    const recBefore = obj.record;
+    expect(recBefore).toBeDefined();
     expect(old.userData[TRANSLUCENCY_KEY]).toBe(0.4);
     const calls: [THREE.Object3D | null, THREE.Object3D][] = [];
     som.onMeshReplaced = (o, prev) => calls.push([o.mesh, prev]);
@@ -67,6 +71,9 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     expect(calls[0][1]).toBe(old);
     expect(calls[0][0]).toBe(obj.mesh);
     expect(obj.mesh).not.toBe(old);
+    // C1b-3b: the object's script anchor is its record, and a rebuild keeps it: the new mesh is linked to the same record.
+    expect(obj.record).toBe(recBefore);
+    expect(scriptAnchor(obj.mesh!)).toBe(recBefore);
     const mat = (obj.mesh!.children[0] as THREE.Mesh).material as THREE.Material;
     expect(mat.opacity).toBeCloseTo(0.6, 6);
   });
@@ -76,11 +83,16 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     const som = makeSom(() => { if (n++ > 0) throw new Error('bad part'); return new THREE.Group(); });
     const obj = som.createObject(baseData())!;
     const old = obj.mesh!;
+    obj.record!.drawn = true; obj.record!.hidden = true; // drawn (a Hidden-only object is drawn frozen) when the rebuild fails
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const seen: (THREE.Object3D | null)[] = [];
     som.onMeshReplaced = (o, prev) => { seen.push(o.mesh); expect(prev).toBe(old); };
     som.updateAppearance(descEvent(1));
     expect(obj.mesh).toBeNull();
+    // The object feed gates on the record, not the mesh: a record left behind by a failed rebuild must say "not drawn" or the feed keeps drawing the old look.
+    expect(obj.record).toBeDefined();
+    expect(obj.record!.drawn).toBe(false);
+    expect(obj.record!.hidden).toBe(false);
     expect(seen).toEqual([null]);
     expect(warn).toHaveBeenCalled();
     const line = String(warn.mock.calls[warn.mock.calls.length - 1][0]);
@@ -121,19 +133,21 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
         { startTime: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x33000001, pause: 1 } },
         { startTime: 2, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
       ],
-    } as never, oldMesh);
+    } as never, scriptAnchor(oldMesh));
 
-    player.transferAnchor(oldMesh, newMesh);
+    const recBefore = scriptAnchor(oldMesh);
+    transferAnchorNodes(player, oldMesh, newMesh);
+    expect(scriptAnchor(newMesh)).toBe(recBefore); // the key did not change: only what is bound to the nodes moved
 
     expect(newMesh.userData.setupId).toBe(0x02000abc);
-    expect(player.queuedScripts(newMesh)).toHaveLength(1);
-    expect(player.queuedScripts(oldMesh)).toHaveLength(0);
-    expect(player.emittersFor(newMesh).get(3)).toBe(system);
+    expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(1);
+    expect(player.queuedScripts(scriptAnchor(oldMesh))).toHaveLength(0);
+    expect(player.emittersFor(scriptAnchor(newMesh)).get(3)).toBe(system);
     expect(player.gfxVelocityOf(newPart)).toMatchObject({ u: 1 });
     player.update(1.0);
     // The CallPES fired at 1 s and queued its script behind the running one
     // (ScriptManager FIFO); the spin carried over.
-    expect(player.queuedScripts(newMesh)).toHaveLength(2);
+    expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(2);
     expect(sounds).toHaveLength(0);
     expect(Math.abs(newMesh.quaternion.y)).toBeGreaterThan(0.1);
     expect(oldMesh.quaternion.y).toBe(0);
@@ -142,7 +156,7 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
     expect(sounds).toHaveLength(2);
     expect(sounds.every((p) => p.x === 50)).toBe(true);
     // The object despawning later stops the transferred emitter.
-    player.stopForAnchor(newMesh);
+    player.stopForAnchor(scriptAnchor(newMesh));
     expect(removed).toContain(system);
   });
 });

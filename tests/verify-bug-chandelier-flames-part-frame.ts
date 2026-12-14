@@ -20,6 +20,7 @@ import { STATIC_SCRIPT_KEY } from '@ac/renderer/world/StaticScriptDriver.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const EMITTER: Partial<ParticleEmitterInfo> = {
   id: 0x32000020, emitterType: 1, particleType: 9, gfxObjId: 0, hwGfxObjId: 0x0100162D,
@@ -77,7 +78,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     anchor.position.set(10, 20, 30);
     scene.add(anchor);
     recordAnchorParts(anchor, setup);
-    player.playInternal(scriptOf([createOn(0, 0.72, 0.03, -1.33)]), anchor);
+    player.playInternal(scriptOf([createOn(0, 0.72, 0.03, -1.33)]), scriptAnchor(anchor));
     expect(spawns).toHaveLength(1);
     // AC (0.72, 0.03, 1.77 - 1.33) -> three (x, z, y) on an anchor at (10, 20, 30).
     expect(spawns[0].world.toArray()).toEqual([10.72, 20 + 1.77 - 1.33, 30.03].map(v => expect.closeTo(v, 5)));
@@ -93,7 +94,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     scene.add(anchor);
     expect(recordAnchorParts(anchor, setup)).toBe(1); // part 1 sits at the origin: nothing recorded for it
     expect(elidedPartIndices(anchor)).toEqual([0]);
-    player.playInternal(scriptOf([createOn(1, 0, 0, 0.5), createOn(0xffffffff, 0, 0, 0.5)]), anchor);
+    player.playInternal(scriptOf([createOn(1, 0, 0, 0.5), createOn(0xffffffff, 0, 0, 0.5)]), scriptAnchor(anchor));
     expect(spawns.map(s => s.world.y)).toEqual([expect.closeTo(2.5, 5), expect.closeTo(2.5, 5)]);
     expect(anchor.children).toHaveLength(0);
   });
@@ -105,7 +106,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     anchor.rotation.y = Math.PI / 2; // a quarter turn about up
     scene.add(anchor);
     recordAnchorParts(anchor, setup);
-    player.playInternal(scriptOf([createOn(0, 1, 0, -1.33)]), anchor);
+    player.playInternal(scriptOf([createOn(0, 1, 0, -1.33)]), scriptAnchor(anchor));
     // AC x (three x) 1 m turned a quarter about Y lands on three -z; height unchanged by the turn.
     expect(spawns[0].world.x).toBeCloseTo(0, 5);
     expect(spawns[0].world.z).toBeCloseTo(-1, 5);
@@ -129,7 +130,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     anchor.rotation.y = 0.5; // the object itself is turned too
     scene.add(anchor);
     recordAnchorParts(anchor, turned);
-    player.playInternal(scriptOf([createOn(0, 1, 0, 0), createOn(1, 0, 0, 1)]), anchor);
+    player.playInternal(scriptOf([createOn(0, 1, 0, 0), createOn(1, 0, 0, 1)]), scriptAnchor(anchor));
     // Hook 0: AC offset (1,0,0) turned 90 about z is AC (0,1,0); plus the part's (0.5,0,1) -> AC (0.5, 1, 1) -> three (0.5, 1, 1).
     // Hook 1: part 1 at AC (0,2,0) + offset (0,0,1) -> AC (0, 2, 1) -> three (0, 1, 2). Scale never moves an emitter.
     const toWorld = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.5).add(new THREE.Vector3(10, 20, 30));
@@ -181,7 +182,7 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
     const script = PS.read(new DatReader(portalDb.getFileData(CHANDELIER_SCRIPT)!));
     found.offsets = script.steps.map(s => (s.hook as unknown as { offset: { origin: { x: number; y: number; z: number } } }).offset.origin);
     const { player, spawns } = rig();
-    for (const a of found.anchors) player.playInternal(script, a);
+    for (const a of found.anchors) player.playInternal(script, scriptAnchor(a));
     found.spawns = spawns;
   }, 120_000);
 
@@ -279,7 +280,7 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the anchor path ma
       const o = make();
       place(o);
       scene.add(o);
-      player.playInternal(script, o);
+      player.playInternal(script, scriptAnchor(o));
       return spawns;
     };
     const perObject = run(() => dat.renderer.createSetupMesh(id)!);

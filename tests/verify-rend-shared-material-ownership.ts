@@ -22,6 +22,7 @@ import { cellObjectVariantOf } from '../packages/renderer/src/models/RetailLight
 import { applyTranslucency, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const SURFACE = 0x08000123;
 
@@ -160,9 +161,9 @@ describe('clone-on-first-mutate', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const player = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as any);
     // Instant ramps (time 0 < F_EPSILON) apply their end values at once.
-    player.executeHook({ hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 0.8, time: 0 } as never, anchor);
-    player.executeHook({ hookType: AnimationHookType.Diffuse, direction: 0, start: 0, end: 0.3, time: 0 } as never, anchor);
-    player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 0 } as never, anchor);
+    player.executeHook({ hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 0.8, time: 0 } as never, scriptAnchor(anchor));
+    player.executeHook({ hookType: AnimationHookType.Diffuse, direction: 0, start: 0, end: 0.3, time: 0 } as never, scriptAnchor(anchor));
+    player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 0 } as never, scriptAnchor(anchor));
     const own = (anchor.children[0] as THREE.Mesh).material as THREE.MeshLambertMaterial;
     expect(own).not.toBe(shared);
     expect(own.opacity).toBe(0.5);

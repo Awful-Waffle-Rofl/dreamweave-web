@@ -30,6 +30,8 @@ const CREATE = arg('create');
 
 const HOOK = `(async () => {
   const mod = await import('/src/effects/PhysicsScriptPlayer.ts');
+  const anchors = await import('/src/effects/ScriptAnchors.ts');
+  const som = window.__ac.serverObjectManager;
   const rec = window.__cp = { queued: [], fired: [] };
   const P = mod.PhysicsScriptPlayer.prototype;
   rec.plays = {};
@@ -45,10 +47,10 @@ const HOOK = `(async () => {
       const st = this.states.get(anchor);
       if (!h.__seen) {
         h.__seen = true;
-        rec.queued.push({ anchor: anchor.uuid, name: anchor.name || '', pes: '0x' + (h.script.id >>> 0).toString(16),
+        rec.queued.push({ anchor: (anchors.scriptAnchorNode(anchor) || {}).uuid, name: (som.objectForRecord(anchor) || {}).name || '', pes: '0x' + (h.script.id >>> 0).toString(16),
           wait: +h.duration.toFixed(4), created: +h.created.toFixed(3) });
       }
-      if (value >= 1) rec.fired.push({ anchor: anchor.uuid, pes: '0x' + (h.script.id >>> 0).toString(16),
+      if (value >= 1) rec.fired.push({ anchor: (anchors.scriptAnchorNode(anchor) || {}).uuid, pes: '0x' + (h.script.id >>> 0).toString(16),
         clock: st ? +st.clock.toFixed(3) : null, t: performance.now() });
     }
     return origFp.call(this, anchor, h, value);
