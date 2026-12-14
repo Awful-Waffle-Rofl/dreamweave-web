@@ -45,7 +45,7 @@ async function examineFigure(page: Page, guid: number, label: string): Promise<b
   const selectE: [string, () => Promise<void>] = ['select+E', async () => { await page.evaluate(`window.acDebug.select(${guid})`); await page.keyboard.press('e'); }];
   const rightClick: [string, () => Promise<void>] = ['right-click', async () => {
       const at = await page.evaluate(`window.acDebug.screenPosOf(${guid})`) as { x: number; y: number } | null;
-      (results.examineClickAt ??= {} as Record<string, unknown>)[String(guid)] = at;
+      ((results.examineClickAt ??= {}) as Record<string, unknown>)[String(guid)] = at;
       if (at) { await page.mouse.move(at.x, at.y); await page.mouse.down({ button: 'right' }); await page.mouse.up({ button: 'right' }); }
   }];
   const attempts: Array<[string, () => Promise<void>]> = [
