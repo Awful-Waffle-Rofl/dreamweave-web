@@ -269,9 +269,9 @@ describe('buildRibbon', () => {
   it('colours: bright vertices are the bright colour, dim the dim colour', () => {
     const b = new RibbonBuffers();
     buildRibbon(b, planned(ring), 1, flat(), 8, 0, 0.2);
-    // The bright colour is the ring's, colour-managed the way its material's is.
-    const ringColor = new THREE.MeshBasicMaterial({ color: RIBBON_BRIGHT_HEX }).color;
-    expect([...RIBBON_BRIGHT_RGB]).toEqual([ringColor.r, ringColor.g, ringColor.b]);
+    // The bright colour is the ring's, colour-managed the way its material's is (golden values from THREE.Color(RIBBON_BRIGHT_HEX), pre-port).
+    expect(RIBBON_BRIGHT_HEX).toBe(0x7fe9ff);
+    expect([...RIBBON_BRIGHT_RGB]).toEqual([0.21223075740342195, 0.8148465722120952, 1]);
     expect(RIBBON_BRIGHT_RGB[0]).toBeLessThan(0.498); // linear, not the sRGB triple
     for (let i = 0; i < b.count; i++) {
       const want = b.bright[i] ? RIBBON_BRIGHT_RGB : RIBBON_DIM_RGB;
