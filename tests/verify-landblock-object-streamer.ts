@@ -736,9 +736,9 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
       });
       h.streamer.loadNow(0x20, 0x30);
       expect(h.scene.size).toBe(0); // no mesh, so no animation host
-      expect(h.streamer.totalModelsPlaced).toBe(1); // placed: a count of placements, not of meshes built (nothing gates on it)
-      expect(h.streamer.blockCollisionKeys((0x20 << 8) | 0x30)).not.toEqual([]); // objectPhysics returned a model: its collision registered
-      expect(h.collision.cylinderCount).toBeGreaterThan(0);
+      expect(h.streamer.totalModelsPlaced).toBe(2); // the static (placed, no mesh) and the harness's building: a count of placements, not of meshes built (nothing gates on it)
+      // the STATIC's own collision key (the building registers its own `bl:` keys, so a non-empty list alone would not tell)
+      expect((h.streamer.blockCollisionKeys((0x20 << 8) | 0x30) ?? []).filter((k) => typeof k === 'string' && k.startsWith('st:'))).toEqual(['st:8240:0:c0']);
       expect(warns.some((w) => /failed to build/.test(w))).toBe(how === 'throws');
     });
   }
