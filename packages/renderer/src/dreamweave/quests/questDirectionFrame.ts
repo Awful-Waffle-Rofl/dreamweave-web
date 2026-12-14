@@ -2,7 +2,7 @@
  * The quest direction marker's two per-frame calls, kept out of main.ts so they are testable: `target` runs with the beam update
  * (early in the frame), `place` after the camera moved and the world rendered.
  */
-import type * as THREE from 'three';
+import type { CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
 import type { QuestDirectionMarker } from './QuestDirectionMarker.js';
 import type { TrackerPin } from './questTracker.js';
 import type { Vec3 } from '../pins/pinPlacement.js';
@@ -20,6 +20,6 @@ export function questDirectionTarget(
   marker.setTarget(enabled, pin, viewer, playerInDungeon, viewerCellId);
 }
 
-export function questDirectionPlace(marker: QuestDirectionMarker, camera: THREE.PerspectiveCamera, width: number, height: number): void {
+export function questDirectionPlace(marker: QuestDirectionMarker, camera: CameraMatrices, width: number, height: number): void {
   marker.place(camera, width, height);
 }

@@ -299,12 +299,14 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
+import type { CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
+import { pinWorld } from './dreamweave/pins/pinPlacement.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
@@ -22595,6 +22597,15 @@ async function main() {
     if (nametagsOn) nametags.follow(nametagPos);
   }
 
+  /**
+   * The world camera's matrices for the screen-space overlays (the combat numbers, the quest direction marker): ONE place to retarget when the three camera object goes (C13a).
+   * The arrays are the camera's own, read in place; the caller keeps them current (the camera commit, or `updateMatrixWorld`).
+   */
+  const worldCameraMatrices: CameraMatrices = {
+    get view() { return sceneManager.camera.matrixWorldInverse.elements; },
+    get projection() { return sceneManager.camera.projectionMatrix.elements; },
+  };
+
   // DreamWeave combat overlays (dreamweave/combat): damage numbers and debuff icons. Built only in the DreamWeave
   // edition, so the retail edition never constructs the wiring and every hook that calls it is skipped (isDreamWeave()).
   // The clock: one source for both sides. deps.now() stamps a number's birth and a debuff's expiry when an event arrives
@@ -22610,7 +22621,7 @@ async function main() {
     let combatSelfHeight = 0;
     combatOverlay = new CombatOverlayWiring({
       document,
-      camera: () => sceneManager.camera,
+      camera: () => worldCameraMatrices,
       viewport: () => canvasViewport,
       selfGuid: combatSelfGuid,
       selectedGuid: () => selectedObjectId(),
@@ -22697,6 +22708,8 @@ async function main() {
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
   const navBeam = new NavWaypointOverlay(sceneManager.scene);
   const pinViewer = { x: 0, y: 0, z: 0 };
+  /** Diagnostics only (`acDebug.overlayProbe`): a synthetic quest pin in the viewer's own cell, so a live run shows the quest direction marker and beam without a quest. */
+  let questPinProbe: TrackerPin | null = null;
   const pinGateIn: PinWorldGateInput = { isDreamWeave: false, playerPinsOn: false, gameStarted: false, hasObjects: false, worldHiddenByPortalSpace: false, teleportBusy: false };
   const pinViewerTmp = new THREE.Vector3();
   function updatePinBeams(): void {
@@ -22707,7 +22720,7 @@ async function main() {
     // The quest pin's pool entry is independent of the player pins' store (it needs no pins feature), under the same world gate.
     const gate = pinWorldGate(g);
     const playerPinsOn = gate.playerPins;
-    const questPin = gate.questPin ? activeQuestPin() : null;
+    const questPin = DW_DIAG_BUILD && questPinProbe ? questPinProbe : gate.questPin ? activeQuestPin() : null;
     const navStore = gate.questPin ? navSession?.store : undefined;
     // The overlay itself draws nothing for a quest route (Directions): the gold quest pin carries it (navWaypoint.ts grayWaypoint).
     const navOn = !!navStore && navStore.state.kind === 'route';
@@ -24131,7 +24144,8 @@ async function main() {
     }
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
-    questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
+    sceneManager.camera.updateMatrixWorld();
+    questDirectionPlace(questDirMarker, worldCameraMatrices, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
   // DreamWeave debug (dreamweave/perf/blackFrameInstall.ts): the black-frame watcher for the owner's irregular single black frame. The control is built only
@@ -24545,6 +24559,29 @@ async function main() {
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
+      /**
+       * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with
+       * `combat` a damage number over the nearest named object (the combat overlay's head anchor). Returns what it used.
+       */
+      dbg.overlayProbe = (spec: { questEast?: number; questNorth?: number; combat?: boolean } | null) => {
+        if (!spec) { questPinProbe = null; return null; }
+        const cell = currentSurfaceCellId >>> 0;
+        let combatTarget: string | null = null;
+        if (spec.questEast !== undefined || spec.questNorth !== undefined) {
+          const base = pinWorld({ cellId: cell, x: 0, y: 0, z: 0 });
+          questPinProbe = { mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: cell, x: playerWorldX + (spec.questEast ?? 0) - base.x, y: playerWorldZ + (spec.questNorth ?? 0) - base.z, z: playerFeetY, realmId: 0, label: 'probe', place: '' };
+        }
+        if (spec.combat && serverObjectManager) {
+          let best = Infinity;
+          for (const o of serverObjectManager.getAllObjects().values()) {
+            if (!o.name || !o.mesh?.visible) continue;
+            const d = Math.hypot(o.mesh.position.x - playerWorldX, o.mesh.position.z - playerWorldZ);
+            if (d > 1 && d < best) { best = d; combatTarget = o.name; }
+          }
+          if (combatTarget) combatOverlay?.onAttacker({ defenderName: combatTarget, damage: 123, critical: true });
+        }
+        return { cell, questPin: questPinProbe !== null, combatTarget };
+      };
     }
   }
 
