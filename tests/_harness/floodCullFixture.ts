@@ -7,7 +7,7 @@ export interface RootLike { visible: boolean; userData: Record<string, unknown>;
 /** A ServerObjectManager over `scene` (default: a plain stand-in with `add` / `remove` only); a root counts as a scene child when its `parent` is this scene. */
 export function makeSom(scene: { add(...a: never[]): unknown; remove(...a: never[]): unknown } = { add: () => {}, remove: () => {} }): { som: ServerObjectManager; scene: typeof scene } {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { som: new ServerObjectManager({} as any, {} as any, scene as any), scene };
+  return { som: new ServerObjectManager({} as any, {} as any), scene };
 }
 
 /** One server object standing in `cell` (a full env-cell id, 0 = outdoors) with a record that starts drawn, as the host leaves a new root. */

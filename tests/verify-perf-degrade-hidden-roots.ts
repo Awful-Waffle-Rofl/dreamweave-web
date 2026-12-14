@@ -182,7 +182,7 @@ describe('DegradeLod.updateParts - hidden roots are skipped, visible output iden
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function serverObject(guid: number, mesh: THREE.Group, objCellId: number): ServerObject {

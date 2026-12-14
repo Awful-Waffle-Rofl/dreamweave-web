@@ -161,7 +161,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
     const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     const last = anim.numParts - 1;
     (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
       const g = new THREE.Group();
@@ -195,7 +195,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
     const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     const last = anim.numParts - 1;
     (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
       const g = new THREE.Group();

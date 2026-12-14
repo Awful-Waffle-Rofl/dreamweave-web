@@ -38,7 +38,7 @@ describe('ServerObjectManager - the host notes what acgl2 needs of an object tha
     };
     const scene = new THREE.Scene();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return { som: new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene), scene };
+    return { som: new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any), scene };
   }
   const base = (over: Record<string, unknown> = {}) => ({
     guid: 0x80000001, name: 'Torch', weenieClassId: 1, itemType: 0, setupId: 0x02000001,

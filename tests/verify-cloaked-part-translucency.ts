@@ -67,7 +67,7 @@ describe('ServerObjectManager keeps the root\'s PhysicsState current', () => {
     const scene = new THREE.Scene();
     const smr = { createSetupMeshWithOverrides: () => figure().root, loadSetupModel: () => ({ lights: new Map() }) };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
+    const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
     const obj = som.createObject({
       guid: 0x80000003, name: 'Admin', weenieClassId: 1, itemType: 0, setupId: 0x02000001,
       position: { landblock: 0x01030105, x: 10, y: 10, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },

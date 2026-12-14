@@ -21,7 +21,7 @@ import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function obj(guid: number, objCellId: number, physicsState = 0): ServerObject {

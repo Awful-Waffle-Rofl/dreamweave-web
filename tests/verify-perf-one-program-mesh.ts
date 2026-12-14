@@ -351,7 +351,7 @@ describe('ServerObjectManager hands the switch to the object build', () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     let args: unknown[] = [];
     const smr = { createSetupMeshWithOverrides: (...a: unknown[]) => { args = a; return new THREE.Group(); }, loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const data = {
       guid: 0x80007777, name: 'N', weenieClassId: 300, itemType: 0, position: null, setupId: 0x02000abc, motionTableId: 0, iconId: 1,
       physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],

@@ -367,7 +367,7 @@ describe('ServerObjectManager.objectForRecord — the object behind a hook ancho
     const scene = new THREE.Scene();
     const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
+    const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
     const data = (guid: number) => ({
       guid, name: 'x', weenieClassId: 1, itemType: 0, position: null, setupId: 0x02000001,
       motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,

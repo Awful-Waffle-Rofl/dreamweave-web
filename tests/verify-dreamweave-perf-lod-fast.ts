@@ -45,7 +45,7 @@ function world(portal: DatDatabase): World {
   const lod = new DegradeLod(portal);
   smr.setDegradeLod(lod);
   const scene = new THREE.Scene();
-  const som = new ServerObjectManager(smr, new AppearanceManager(portal), scene);
+  const som = new ServerObjectManager(smr, new AppearanceManager(portal));
   som.setPortalDb(portal);
   return { som, scene, lod };
 }

@@ -1,31 +1,20 @@
 /**
  * somFixture - one place that builds a ServerObjectManager for tests, with NO three import.
  *
- * Why: dozens of tests imported three only to hand the ServerObjectManager (SOM) a Scene, a Group mesh or a stub
- * setup renderer. Everything here is a plain-object stand-in with the same observable surface the SOM reads
- * (name / visible / userData / parent / children / position / scale / quaternion / add / remove / traverse).
+ * A server object has no scene node any more (C1b-3f-5): the manager reads its Setup (`setupModelRenderer.loadSetupModel`) and the object's parts are the record's slots, so the
+ * fixture's job is a Setup with N parts and the plain-object stand-ins a few tests still use for a spare anchor.
  *
- * LIMITS (3f-5 work, not fixable from tests): the SOM still types its scene and meshes as three objects, and
- * ServerObjectManager.ts (rebuild path, `obj.mesh instanceof THREE.Group`) only re-binds an animated entity to a
- * rebuilt mesh when the mesh is a real THREE.Group. A fake group never satisfies that, so a test that rebuilds the
- * appearance of an animated remote object must keep three until the SOM stops using instanceof.
- *
- * API (frozen for P2 stage 1):
- *   makeSom(opts?) -> { som, scene }
+ * API:
+ *   makeSom(opts?) -> { som }
  *     opts.setup       value | (setupId) => value : what setupModelRenderer.loadSetupModel returns.
- *                      Omitted: the renderer has no loadSetupModel at all (the legacy `{}` renderer).
- *     opts.smr         extra / overriding fields merged over the stub setupModelRenderer.
+ *                      Omitted: with opts.numParts > 0 a Setup with that many parts (fakeSetup), else the renderer has no loadSetupModel at all (the legacy `{}` renderer).
+ *     opts.smr         extra / overriding fields merged over the stub setup renderer.
  *     opts.appearance  'none' (default, `{}`) | 'palette' (`{ loadPaletteColors: () => null }`) | object used as is.
- *     opts.meshes      'none' (default) | 'create' (smr.createSetupMeshWithOverrides returns a fake group with
- *                      opts.numParts children named part_0..) | 'build' (som.buildMesh is replaced by the same
- *                      fake-group factory, the legacy `(som as any).buildMesh = ...` pattern).
- *     opts.numParts    number of `part_<i>` children on each fake group (default 0).
- *     opts.scene       'recording' (default, keeps children, sets parent like a real Scene) | 'noop'
- *                      (legacy `{ add(){}, remove(){} }`, parent stays null) | any object, used as is.
+ *     opts.numParts    number of parts of the default Setup (default 0: no Setup, so a created object has a record but no parts).
  *     opts.playerGuid  calls som.setPlayerGuid(guid).
  *     opts.terrain     calls som.setTerrainCollision(terrain).
- *   fakeGroup(numParts?) / fakeObject3D(name?) / FakeScene : the stand-ins, exported so a test can build an
- *     injected `mesh:` value or a spare anchor without three.
+ *   fakeSetup(numParts?) : a Setup-shaped stand-in with `numParts` parts.
+ *   fakeGroup(numParts?) / fakeObject3D(name?) / FakeScene : plain-object stand-ins, exported so a test can build a spare anchor without three.
  */
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
 
@@ -95,21 +84,28 @@ export function fakeGroup(numParts = 0): FakeObject3D {
 
 export function fakeObject3D(name = ''): FakeObject3D { return new FakeObject3D(name); }
 
+/** A Setup-shaped stand-in with `numParts` parts (GfxObj 0x01000001 + index), no placement frames (identity), no lights, holding locations or spheres. */
+export function fakeSetup(numParts = 1): Record<string, unknown> {
+  const parts: number[] = [];
+  for (let i = 0; i < numParts; i++) parts.push(0x01000001 + i);
+  return {
+    parts, placementFrames: new Map(), defaultScale: [], parentIndex: [],
+    holdingLocations: new Map(), connectionPoints: new Map(), lights: new Map(),
+    spheres: [], cylSpheres: [], radius: 0, height: 0, stepDownHeight: 0,
+  };
+}
+
 export interface MakeSomOpts {
   setup?: unknown | ((setupId: number) => unknown);
   smr?: Record<string, unknown>;
   appearance?: 'none' | 'palette' | Record<string, unknown>;
-  meshes?: 'none' | 'create' | 'build';
   numParts?: number;
-  scene?: 'recording' | 'noop' | object;
   playerGuid?: number;
   terrain?: unknown;
 }
 
 export interface MadeSom {
   som: ServerObjectManager;
-  /** The scene handed to the SOM (the FakeScene for 'recording'). */
-  scene: FakeScene | object;
 }
 
 export function makeSom(opts: MakeSomOpts = {}): MadeSom {
@@ -118,19 +114,16 @@ export function makeSom(opts: MakeSomOpts = {}): MadeSom {
   if ('setup' in opts) {
     const s = opts.setup;
     smr.loadSetupModel = typeof s === 'function' ? s : () => s;
+  } else if (numParts > 0) {
+    smr.loadSetupModel = () => fakeSetup(numParts);
   }
-  if (opts.meshes === 'create') smr.createSetupMeshWithOverrides = () => fakeGroup(numParts);
   if (opts.smr) Object.assign(smr, opts.smr);
 
   const ap = opts.appearance ?? 'none';
   const appearance = ap === 'none' ? {} : ap === 'palette' ? { loadPaletteColors: () => null } : ap;
 
-  const sc = opts.scene ?? 'recording';
-  const scene = sc === 'recording' ? new FakeScene() : sc === 'noop' ? { add: () => {}, remove: () => {} } : sc;
-
-  const som = new ServerObjectManager(smr as never, appearance as never, scene as never);
-  if (opts.meshes === 'build') (som as unknown as { buildMesh: () => unknown }).buildMesh = () => fakeGroup(numParts);
+  const som = new ServerObjectManager(smr as never, appearance as never);
   if (opts.playerGuid !== undefined) som.setPlayerGuid(opts.playerGuid);
   if (opts.terrain !== undefined) som.setTerrainCollision(opts.terrain as never);
-  return { som, scene };
+  return { som };
 }

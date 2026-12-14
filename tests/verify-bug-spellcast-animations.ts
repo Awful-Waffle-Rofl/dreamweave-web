@@ -134,7 +134,7 @@ function castEvent(guid: number, forward: number, speed: number): { guid: number
 
 async function makeCaster(local: boolean) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({} as never, {} as never);
   const ent = new AnimatedEntity({ getFileData: () => null } as never);
   const mm = ent.motionManager;
   mm.setMotionTable(magicTable());
@@ -240,7 +240,7 @@ describe.skipIf(!hasDat)('the real human motion table 0x09000001 — our charact
 
   it('plays windup raise + lower, gesture link, hold, release, Ready — each node the DAT lists', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     const ent = new AnimatedEntity(portalDb as never);
     expect(ent.initFromMotionTable(0x09000001)).toBe(true);
     const mm = ent.motionManager;

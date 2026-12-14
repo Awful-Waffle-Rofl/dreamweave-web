@@ -284,7 +284,7 @@ describe('wiring: the hook points main.ts uses reach the sequences', () => {
       return g;
     };
     const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb({ getFileData: () => null, masterMapId: 0 } as never);
     vi.spyOn(AnimatedEntity.prototype, 'initFromMotionTable').mockReturnValue(true);
     return som;

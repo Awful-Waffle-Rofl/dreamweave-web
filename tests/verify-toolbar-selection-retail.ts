@@ -96,7 +96,7 @@ describe('ServerObjectManager keeps the Use button desc inputs', () => {
     const setupModelRenderer = { createSetupMeshWithOverrides: () => null, loadSetupModel: () => null };
     const appearanceManager = { loadPaletteColors: () => null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any);
   }
   function data(overrides: Record<string, unknown> = {}) {
     return {

@@ -65,7 +65,7 @@ function rig(load: Loaders) {
     loadSetupModel: (id: number) => load.setup(id),
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   som.setPlayerGuid(SELF);
   let spawned = 0;
   const player = new PhysicsScriptPlayer({

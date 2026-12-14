@@ -53,20 +53,16 @@ const PARTS_JS = `(() => {
   if (!som || !som.records) return null;
   const out = { objects: 0, parts: 0, nonDefault: 0, mismatches: 0, first: null, held: 0, selfHeld: 0, otherHeld: 0 };
   const bad = (what, guid, i, rec, node) => { out.mismatches++; if (!out.first) out.first = { what, guid, part: i, rec, node }; };
-  const check = (guid, root, rec) => {
-    if (!root || !rec) return;
+  const check = (guid, _root, rec) => {
+    if (!rec) return;
     out.objects++;
-    const seen = new Set();
-    for (const part of root.children) {
-      const m = /^part_(\\d+)$/.exec(part.name);
-      if (!m) continue;
-      const i = +m[1]; seen.add(i);
+    // The part values live in the record only (C1b-3f-3) and a server object has no part nodes (C1b-3f-5): the check is that the record has parts, every slot is live, and the count of slots away from the defaults.
+    if (rec.geometry && rec.partCount === 0) bad('no-parts', guid, -1, 0, null);
+    for (let i = 0; i < rec.partCount; i++) {
       out.parts++;
-      // The part values live in the record only (C1b-3f-3: no node carries them), so the check is that every part node has a live slot, and the count of slots away from the defaults.
-      if (i >= rec.partCount || rec.partLive[i] !== 1) { bad('slot-not-live', guid, i, rec.partCount, null); continue; }
+      if (rec.partLive[i] !== 1) { bad('slot-not-live', guid, i, rec.partCount, null); continue; }
       if (rec.partHidden[i] !== 0 || rec.translucencyQ[i] !== 0 || !Number.isNaN(rec.luminous[i]) || !Number.isNaN(rec.diffuse[i])) out.nonDefault++;
     }
-    for (let i = 0; i < rec.partCount; i++) if (rec.partLive[i] === 1 && !seen.has(i)) bad('slot-without-node', guid, i, 1, null);
   };
   // C1b-3d-3: a held item is a record on its holder's list and nothing else: every copy has an item guid and a location, and none holds a copy; no wielded_<n> node may exist under the holder.
   const heldOf = (guid, root, rec, self) => {
@@ -76,9 +72,9 @@ const PARTS_JS = `(() => {
       if (!(r.heldGuid > 0) || !(r.heldLoc >= 0)) bad('held-unfiled', guid, r.heldLoc, r.heldGuid, null);
       if (r.held.length !== 0) bad('held-nested', guid, r.heldLoc, r.held.length, 0);
     }
-    for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name)) bad('held-node-left', guid, -1, 0, k.name);
+    if (root) for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name)) bad('held-node-left', guid, -1, 0, k.name);
   };
-  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) { check(guid, o.mesh, o.record); heldOf(guid, o.mesh, o.record, false); }
+  for (const [guid, o] of som.getAllObjects()) if (o.record && o.record.geometry && !o.wielderId) { check(guid, null, o.record); heldOf(guid, null, o.record, false); }
   if (ac.playerModel) { check('self', ac.playerModel, som.records.self); heldOf('self', ac.playerModel, som.records.self, true); }
   return out;
 })()`;
@@ -104,7 +100,7 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() =
       som.updateAppearance({ guid: obj.guid, basePalette: obj.basePalette, subPalettes: obj.subPalettes, textureChanges: obj.textureChanges, animPartChanges: obj.animPartChanges, instanceSequence: obj.instanceSequence || 0, visualDescSequence: ((obj.lastVisualDescSeq | 0) + 1) & 0xffff });
       const same = before.length === rec.held.length && before.every((b, i) => rec.held[i] === b.r && b.r.epoch === b.epoch);
       const alive = before.every((b) => { const ss = live(b.r); return ss.length === 2 && ss.every((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; return s.frameSource.getFrame(p, q); }); });
-      out.push({ holder: label, copies: n0, after: rec.held.length, same, alive, meshKept: !!obj.mesh });
+      out.push({ holder: label, copies: n0, after: rec.held.length, same, alive, meshKept: obj.record.geometry === true });
       for (const b of before) player.stopForAnchor(b.r);
       return;
     }
@@ -141,7 +137,7 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() =
       });
     }
   };
-  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) one('obj:' + guid, o.mesh, o.record, o);
+  for (const [guid, o] of som.getAllObjects()) if (o.record && o.record.geometry && !o.wielderId) one('obj:' + guid, null, o.record, o);
   if ('${mode}' !== 'gear' && ac.playerModel) one('self', ac.playerModel, som.records.self, null);
   return out;
 })()`;

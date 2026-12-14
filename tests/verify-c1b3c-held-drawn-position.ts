@@ -55,7 +55,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
   it('drawnPosition / drawnPoint of an item in an animated holder\'s hand equal the posed-node answer, and differ from the rest-pose node', () => {
     const smr = new SetupModelRenderer(portal, new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal))));
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr, new AppearanceManager(portal), scene);
+    const som = new ServerObjectManager(smr, new AppearanceManager(portal));
     som.setPortalDb(portal);
     const holder = som.createObject(data(HUMAN, HOLDER, 131.68))!;
     const item = som.createObject(data(ITEM, ITEM_GUID, 133))!;

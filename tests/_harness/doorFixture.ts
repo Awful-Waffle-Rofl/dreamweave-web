@@ -197,7 +197,7 @@ export function makeDoor(opts: {
     },
     loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 1.5, height: 3 }),
   };
-  const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+  const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
   som.setPortalDb(opts.portal as never);
   som.setPlayerGuid(0x50000001);
   const guid = opts.guid ?? 0x7a9b401e;

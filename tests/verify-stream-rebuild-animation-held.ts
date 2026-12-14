@@ -113,7 +113,7 @@ describe('STREAM.cold-creature-never-animates', () => {
       createSetupMeshWithOverrides: () => onePartGroup(),
       loadSetupModel: () => ({ defaultAnimation: setup.defaultAnimation ?? 0, defaultMotionTable: setup.defaultMotionTable ?? 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
     };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb(streamedPortal(files, withheld) as never);
     return som;
   }
@@ -209,7 +209,7 @@ describe('STREAM.meshless-rebuild-drops-held-items', () => {
       loadSetupModel: () => null,
     };
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, scene);
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const created: number[] = [];
     som.onObjectCreated = (o) => { created.push(o.guid); };
     const holder = data(0x80002001);
@@ -251,7 +251,7 @@ describe('STREAM.initial-motion-not-retried', () => {
       createSetupMeshWithOverrides: () => onePartGroup(),
       loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
     };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb(streamedPortal(files, withheld) as never);
     return som;
   }
@@ -304,7 +304,7 @@ describe('STREAM.rebuild-resets-placement', () => {
       createSetupMeshWithOverrides: (_s: number, placement: number) => { placements.push(placement); return resident ? onePartGroup() : null; },
       loadSetupModel: () => null,
     };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const item = data(0x80004001, { name: 'Pyreal', itemType: 0x40, placement: 101 });
     som.createObject(item);
     som.rebuildMesh(item.guid, item); // streamed rebuild of a built mesh
@@ -356,7 +356,7 @@ describe('STREAM.initial-motion-not-retried — our own character', () => {
       [MOTION_TABLE, motionTableBytes()], [READY_ANIM, animationBytes(READY_ANIM)], [WALK_ANIM, animationBytes(WALK_ANIM)],
     ]);
     const db = streamedPortal(files, withheld);
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never);
     const player = new AnimatedEntity(db as never);
     expect(player.initFromMotionTable(MOTION_TABLE)).toBe(true);
     som.registerAnimatedEntity(0x50000001, player, true);
@@ -396,7 +396,7 @@ describe('STREAM.meshless-translucency-lost', () => {
   it('Translucency and DefaultScale received while an object had no parts are used when they are built', () => {
     let resident = false;
     const smr = { createSetupMeshWithOverrides: () => (resident ? onePartGroup() : null), loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data(0x80005001, { translucency: 0.2 });
     som.createObject(d);
     expect(som.getObject(d.guid)!.mesh).toBeNull();
@@ -413,7 +413,7 @@ describe('STREAM.meshless-translucency-lost', () => {
 
   it('a built object takes a live Translucency at once', () => {
     const smr = { createSetupMeshWithOverrides: () => onePartGroup(), loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data(0x80005002);
     som.createObject(d);
     som.setServerTranslucency(d.guid, 0.5);

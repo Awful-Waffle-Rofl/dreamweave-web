@@ -26,7 +26,7 @@ async function makeSOM(setupModelRenderer: Record<string, unknown>, scene: Recor
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   const appearanceManager = { loadPaletteColors: () => null };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+  return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any);
 }
 
 function baseData(overrides: Record<string, unknown> = {}) {

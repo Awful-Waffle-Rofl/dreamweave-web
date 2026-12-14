@@ -121,7 +121,7 @@ function rig() {
   const scene = new THREE.Scene();
   const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ lights: new Map([[0, light()]]), defaultScript: 0x3300067A }) };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   const systems = new Set<{ handle: THREE.Object3D }>();
   const sounds: number[] = [];
   const player = new PhysicsScriptPlayer({

@@ -73,7 +73,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
     a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell: cellDb, portal: portalDb as never, region });
-    som = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
+    som = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager);
     som.setPortalDb(portalDb);
     const blocks = new Set<number>();
     for (const d of recordedCreateObjects()) {

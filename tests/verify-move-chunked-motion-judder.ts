@@ -344,7 +344,7 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
   async function drivePeer(hz: number, motion: Uint8Array): Promise<{ sim: number[]; draw: number[]; yawDraw: number[]; dts: number[]; recordMiss: number; recordFrames: number }> {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => new THREE.Group();
     som.setPlayerGuid(0x50000001);

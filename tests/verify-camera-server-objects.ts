@@ -282,7 +282,7 @@ describe('getViewerBlockersNear: the retail viewer filter', () => {
     loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.3 }], radius: 0.5, height: 1 }),
   };
   const som = () => {
-    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     m.setPlayerGuid(0x50000001);
     return m;
   };
@@ -394,7 +394,7 @@ describe('a part BSP far from its origin is still a candidate', () => {
       createSetupMeshWithOverrides: () => new THREE.Group(),
       loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0.5, height: 1 }),
     };
-    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     m.setPlayerGuid(0x50000001);
     m.objectPhysics = () => far;
     const o = m.createObject(objectData({

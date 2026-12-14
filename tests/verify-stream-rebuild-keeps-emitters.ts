@@ -85,7 +85,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { createSetupMeshWithOverrides: () => builds.shift() ?? portalMesh(3), loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -139,7 +139,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -195,7 +195,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => setup } as any,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        { loadPaletteColors: () => null } as any, scene);
+        { loadPaletteColors: () => null } as any);
       const sounds: Array<{ x: number; y: number; z: number }> = [];
       const systems: ParticleSystem[] = [];
       const player = new PhysicsScriptPlayer({
@@ -243,7 +243,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -343,7 +343,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {

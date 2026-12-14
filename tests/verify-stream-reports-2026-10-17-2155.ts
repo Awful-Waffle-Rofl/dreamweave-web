@@ -404,7 +404,7 @@ describe.skipIf(!haveDat)('1. Mountain Keep 0x01D2: our line of fire against ACE
     const human = setup(0x02000001);
     dread = human;
     const som = (dc: DungeonCollision): ServerObjectManager => {
-      const s = new ServerObjectManager({ loadSetupModel: (id: number) => (id === 0x02000001 ? human : null) } as never, {} as never, new THREE.Scene());
+      const s = new ServerObjectManager({ loadSetupModel: (id: number) => (id === 0x02000001 ? human : null) } as never, {} as never);
       s.missileEnvironmentSweep = (from, to, r) => {
         const h = dc.sweepSphere({ x: from.x, y: from.z, z: from.y }, { x: to.x, y: to.z, z: to.y }, r);
         return h ? { t: h.t, normal: { x: h.normal.x, y: h.normal.z, z: h.normal.y } } : null;

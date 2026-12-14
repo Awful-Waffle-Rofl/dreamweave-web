@@ -46,7 +46,7 @@ function baseObj(guid: number): ServerObject {
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 describe('isSequenceNewer (FAITHFUL.338 wraparound-aware ushort comparison)', () => {

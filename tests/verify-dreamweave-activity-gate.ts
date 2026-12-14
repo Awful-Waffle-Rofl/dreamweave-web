@@ -68,7 +68,7 @@ function fakeEntity() {
 }
 
 function newManager(group: () => THREE.Group = () => new THREE.Group()): ServerObjectManager {
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never);
   (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = group;
   som.setPlayerGuid(PLAYER);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
@@ -283,7 +283,7 @@ describe('an object posed while inactive keeps the pose retail gives it', () => 
   const desc = (seq: number) => ({ guid: GUID3, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq } as never);
   it('an appearance rebuild beyond 96 m poses the new parts from the sequence at once, without stepping it', () => {
     const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const obj = som.createObject({
       guid: GUID3, name: 'Far Partner', weenieClassId: 1, itemType: 0x10, position: { landblock: LB, x: 100, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x02000001,
       motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,

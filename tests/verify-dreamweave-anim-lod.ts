@@ -146,7 +146,7 @@ function creatureMesh(): THREE.Group {
 }
 
 function newManager(loadSetupModel: (id: number) => unknown = () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] })): ServerObjectManager {
-  const som = new ServerObjectManager({ loadSetupModel } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({ loadSetupModel } as never, {} as never);
   (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = creatureMesh;
   som.setPlayerGuid(PLAYER);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);

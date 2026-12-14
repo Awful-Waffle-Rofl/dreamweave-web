@@ -61,7 +61,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('SetPlacementFrame on a built obj
   it('ServerObjectManager.setPlacementFrame re-poses only on a change, and the placement survives for rebuilds', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const posed: number[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).setupModelRenderer = { posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; } };

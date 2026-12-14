@@ -65,7 +65,7 @@ describe('ServerObjectManager fires the Hidden / UnHide scripts on the state edg
       loadSetupModel: () => null,
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const m = new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+    const m = new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any);
     const played: Array<[number, number]> = [];
     m.onHiddenStateScript = (guid, script) => { played.push([guid, script]); };
     return { m, played };

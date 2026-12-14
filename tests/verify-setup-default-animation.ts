@@ -45,7 +45,7 @@ describe.skipIf(!hasDat)('Setup DefaultAnimation loops on an object with no moti
 
   function makeSOM(defaultAnimation: number, defaultMotionTable = 0) {
     const setup = { defaultAnimation, defaultMotionTable, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => {
       const g = new THREE.Group();

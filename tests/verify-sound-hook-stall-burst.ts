@@ -103,7 +103,7 @@ describe.skipIf(!hasDat)('a remote drudge running through a stall plays no burst
 
   it('Drudge (setup 0x020007DD, motion 0x09000008): a 6 s frame fires no run-cycle hook; 1.5 s of frames does', () => {
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager({} as never, {} as never, scene as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     som.setPortalDb(portalDb as never);
     const group = new THREE.Group();
     for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }

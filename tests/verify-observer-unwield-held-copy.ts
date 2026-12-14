@@ -80,7 +80,7 @@ function heldItemCreate(guid: number, location: number, positionSeq: number): Cr
 
 /** An observer client: the real object table and blob gate, with main.ts's held-copy glue mirrored. */
 function observer() {
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({} as never, {} as never);
   (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
     const g = new THREE.Group();
     for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }

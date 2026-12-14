@@ -53,7 +53,7 @@ function createData(guid: number, landblock: number) {
 function som(): ServerObjectManager {
   const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ lights: new Map(), cylSpheres: [], spheres: [] }) };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+  return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
 }
 
 describe('viewerLoadCell — the viewer\'s own cell, however the player reached it', () => {

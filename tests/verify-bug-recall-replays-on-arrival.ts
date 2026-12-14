@@ -46,7 +46,7 @@ function som(): ServerObjectManager {
     loadSetupModel: () => null,
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+  return new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any);
 }
 
 describe('a Hidden edge drops the link animations (set_hidden → RemoveLinkAnimations)', () => {

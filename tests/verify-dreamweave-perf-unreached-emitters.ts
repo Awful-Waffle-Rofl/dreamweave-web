@@ -270,7 +270,7 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
   /** A real ServerObjectManager holding one object with a mesh in unreached room C, optionally a missile; its emitter rides the mesh. */
   function somWith(missile: boolean) {
     const w = world(new THREE.Vector3(5, 1, 0));
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     const mesh = new THREE.Group();
     mesh.position.set(25, 1, 0);
     w.scene.add(mesh);

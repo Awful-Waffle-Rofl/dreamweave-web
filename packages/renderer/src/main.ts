@@ -7366,8 +7366,7 @@ async function main() {
     if (heldDrawn) {
       radius = sel ? sel.radius * heldDrawn.objScale : 0.1; // a held copy is drawn at its own ObjScale
     } else {
-      drawn!.updateWorldMatrix(true, false);
-      radius = sel ? sel.radius * drawn!.getWorldScale(vtiScale).y : 0.1;
+      radius = sel ? sel.radius * drawn!.objScale : 0.1; // the record's ObjScale is the world scale a server object is drawn at
     }
     const frame = vtiFrameInViewport(vtiCenter, radius, vtiCamera, canvasViewport);
     const fellowship = gameUI.fellowship;

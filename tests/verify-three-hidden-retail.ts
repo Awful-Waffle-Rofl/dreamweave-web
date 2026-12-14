@@ -49,7 +49,7 @@ function setupMesh(): THREE.Group {
 }
 
 function rig(physicsState = 0) {
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({} as never, {} as never);
   (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = setupMesh;
   const holder = som.createObject(createData(HOLDER, physicsState))!;
   holder.mesh!.position.set(0, 0, 0);

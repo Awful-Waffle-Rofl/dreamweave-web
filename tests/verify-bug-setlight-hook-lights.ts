@@ -44,7 +44,7 @@ function rig(physicsState: number) {
     loadSetupModel: () => ({ lights: new Map([[0, light()]]) }),
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   const obj = som.createObject({
     guid: 0x80000040, name: 'Flame Bolt', weenieClassId: 1, itemType: 0, setupId: 0x0200040D,
     position: { landblock: 0x01D90108, x: 10, y: 10, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },

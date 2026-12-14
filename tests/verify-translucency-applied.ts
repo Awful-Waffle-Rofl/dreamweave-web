@@ -79,7 +79,7 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
       g.add(part);
       return g;
     }, loadSetupModel: () => null };
-    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     m.createObject({
       guid: GUID, name: 'Ghost', weenieClassId: 1, itemType: 0x10,
       position: { landblock: 0xA9B40102, x: 10, y: 20, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },

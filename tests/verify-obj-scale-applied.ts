@@ -202,7 +202,7 @@ describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale o
     };
     const appearanceManager = { loadPaletteColors: () => null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any);
     return som;
   }
 
@@ -261,7 +261,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => setup };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, { add: () => {}, remove: () => {} } as any);
+    return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   }
   const create = (guid: number, over: Partial<CreateObjectData> = {}) => {
     const wire = parseCreateObject(buildCreateObjectPayload({ guid, hasObjScale: false, objScale: 1 }))!;

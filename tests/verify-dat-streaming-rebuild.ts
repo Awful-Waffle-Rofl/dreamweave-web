@@ -110,7 +110,7 @@ describe('ServerObjectManager.rebuildMesh', () => {
     let builds = 0;
     const smr = { createSetupMeshWithOverrides: () => { builds++; return resident ? new THREE.Group() : null; }, loadSetupModel: () => null };
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, scene);
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data();
     som.createObject(d);
     expect(som.getObject(d.guid)?.mesh).toBeNull();
@@ -126,7 +126,7 @@ describe('ServerObjectManager.rebuildMesh', () => {
     let builds = 0;
     const smr = { createSetupMeshWithOverrides: () => { builds++; return new THREE.Group(); }, loadSetupModel: () => null };
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, scene);
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data({ timestamps: [0, 0, 0, 0, 0, 0, 0, 0, 7] as never });
     som.createObject(d);
     const before = som.getObject(d.guid)!.mesh;

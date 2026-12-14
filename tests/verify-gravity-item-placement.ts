@@ -305,7 +305,7 @@ async function placeAndSettle(world: AcademyWorld, bytes: Uint8Array) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: world.loadSetup };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   // main.ts's wiring: the dungeon world answers for the Academy's interior cells.
   som.setPortalDb(world.portalDb);
   som.setObjectLandingQuery((cell, x, y, z, spheres) => objectLandingZ(

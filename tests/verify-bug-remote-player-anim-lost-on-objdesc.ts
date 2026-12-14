@@ -37,7 +37,7 @@ const frames = [0, 1].map((i) => ({ origin: { x: 0, y: 0, z: 1 + i }, orientatio
 function setup() {
   const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   const obj = som.createObject(baseData())!;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const animated = new AnimatedEntity({} as any);

@@ -26,7 +26,7 @@ import {
 
 function makeSOM(opts: { terrainY?: number } = {}): { som: ServerObjectManager; builds: THREE.Group[]; deleted: number[] } {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({} as any, {} as any);
   const builds: THREE.Group[] = [];
   // A two-part setup group, like SetupModelRenderer builds (parts are direct children).
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

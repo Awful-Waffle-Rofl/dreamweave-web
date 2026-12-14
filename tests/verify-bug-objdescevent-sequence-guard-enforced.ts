@@ -45,7 +45,7 @@ function baseObj(guid: number): ServerObject {
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function objDesc(guid: number, visualDescSequence: number, overrides: Partial<ObjDescEventData> = {}): ObjDescEventData {

@@ -34,7 +34,7 @@ function rig(): ServerObjectManager {
   const w = new WaterMap();
   w.setLandblock(0xa9, 0xb4, new Array(256).fill(1));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...SETUP, cylSpheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...SETUP, cylSpheres: [] }) } as any, {} as any);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (som as any).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(ME);

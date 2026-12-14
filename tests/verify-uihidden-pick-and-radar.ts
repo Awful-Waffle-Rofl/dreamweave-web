@@ -43,7 +43,7 @@ import { acgl2FindUnderRay, type Acgl2PickFeed } from '../packages/renderer/src/
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function makeCreateData(guid: number, objectDescFlags: number): CreateObjectData {

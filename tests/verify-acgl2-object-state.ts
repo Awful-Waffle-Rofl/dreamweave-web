@@ -827,7 +827,7 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     return g;
   };
   const makeSom = (parts: { n: number }): ServerObjectManager =>
-    new ServerObjectManager({ createSetupMeshWithOverrides: () => (parts.n < 0 ? null : group(parts.n)), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    new ServerObjectManager({ createSetupMeshWithOverrides: () => (parts.n < 0 ? null : group(parts.n)), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never);
   const partNodes = (root: THREE.Object3D): THREE.Object3D[] => root.children.filter((c) => /^part_\d+$/.test(c.name));
 
   it('a built object has one live slot per part node, a faded part carries its translucency, and an appearance change re-files the NEW mesh\'s parts', () => {

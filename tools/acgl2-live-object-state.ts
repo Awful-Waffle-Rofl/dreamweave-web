@@ -60,7 +60,7 @@ const stateJs = (guid: number): string => `(() => {
   const r = ob.record, q = [], hid = [], lum = [];
   for (let i = 0; i < r.partCount; i++) { q.push(r.translucencyQ[i]); hid.push(r.partHidden[i]); lum.push(Number.isNaN(r.luminous[i]) ? null : +r.luminous[i].toFixed(3)); }
   let mat = null;
-  if (ob.mesh) ob.mesh.traverse((c) => { if (mat || !c.isMesh) return; const m = Array.isArray(c.material) ? c.material[0] : c.material; if (m) mat = { opacity: m.opacity, transparent: m.transparent, emissive: m.emissive ? +m.emissive.r.toFixed(3) : null, visible: c.visible }; });
+  // No material is read (C1b-3f-5): a server object has no scene node, so "mat" stays null and the record's slots above are the state.
   return { q, hid, lum, live: Number.isNaN(r.liveTranslucency) ? null : r.liveTranslucency, orig: r.translucencyOriginal === undefined ? null : r.translucencyOriginal,
     lit: ob.lightLevels ? { l: ob.lightLevels.luminosity, d: ob.lightLevels.diffuse } : null, drawn: r.drawn, mat };
 })()`;

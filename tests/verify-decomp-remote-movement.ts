@@ -101,7 +101,7 @@ function data(guid: number, over: Partial<CreateObjectData> = {}): CreateObjectD
 
 function rig(opts: { terrainZ?: number; player?: { x: number; y: number } } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (som as any).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(ME);

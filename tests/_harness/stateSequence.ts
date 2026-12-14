@@ -43,7 +43,7 @@ function makeSom(): ServerObjectManager {
     },
     loadSetupModel: () => null,
   };
-  return new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+  return new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
 }
 
 const createData = (translucency: number): never => ({

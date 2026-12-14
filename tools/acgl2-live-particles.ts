@@ -66,7 +66,7 @@ export const PARTICLES_JS = `(() => {
         partMaxDelta = Math.max(partMaxDelta, Math.abs(e.x - p.x), Math.abs(e.y - p.y), Math.abs(e.z - p.z));
       }
     };
-    for (const o of som.getAllObjects().values()) check(o.record, o.mesh, o.guid);
+    for (const o of som.getAllObjects().values()) check(o.record, o.record && o.record.geometry ? o.record : null, o.guid);
     const pre = partChecked, preD = partMaxDelta;
     check(som.records.self, ac.playerModel, som.localPlayerGuid);
     selfClaim = som.records.self.wantPartFrames ?? 0; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet || []).filter((v) => v === 1).length;
