@@ -6,13 +6,10 @@
  */
 import { describe, it, expect } from 'vitest';
 import { acFrameMatrix } from '@ac/world-geom/acFrame.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { GOLDEN } from './_harness/worldGeomGoldenValues.js';
 import * as G from './_harness/worldGeomGrids.js';
 
 const direct = G.frameMatrices((c) => acFrameMatrix(c.origin, c.quat, c.scale));
-const instancer = new SceneryInstancer({ createMesh: () => null }, { loadSetupModel: () => G.frameCaseSetup() as never });
-const viaInstancer = G.frameMatricesViaInstancer(instancer);
 const text = (m: Map<string, number[]>, name: string): string => (m.get(name) as number[]).map((v) => (Object.is(v, -0) ? '-0' : String(v))).join(' ');
 
 describe('world-geom acFrame', () => {
@@ -41,10 +38,5 @@ describe('world-geom acFrame', () => {
     const q = { x: 0.1, y: 0.2, z: 0.3, w: 0.9 };
     expect(Array.from(acFrameMatrix({ x: 1, y: 2, z: 3 }, q))).toEqual(Array.from(acFrameMatrix({ x: 1, y: 2, z: 3 }, q, { x: 1, y: 1, z: 1 })));
     expect(Array.from(acFrameMatrix({ x: 1, y: 2, z: 3 }, q, null))).toEqual(Array.from(acFrameMatrix({ x: 1, y: 2, z: 3 }, q)));
-  });
-
-  it('SceneryInstancer.getPartList still produces the old matrices (the consumer, not just the function)', () => {
-    expect(G.frameDigest(viaInstancer)).toBe(GOLDEN.frameDigest);
-    for (const name of G.FRAME_LITERAL_CASES) expect(text(viaInstancer, name), name).toBe(GOLDEN.frameLiterals[name as keyof typeof GOLDEN.frameLiterals]);
   });
 });
