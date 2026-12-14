@@ -67,7 +67,15 @@ if (item) {
 const pick = await ev<{ distance: number; id: number; toChest: number } | null>(`window.acDebug.ownBodyPickProbe()`);
 verdict('PICK', pick !== null && pick.id === 0 && pick.distance > 0 && pick.distance <= pick.toChest + 1.5, { hit: pick });
 
-// CAST: a self spell in the magic stance
+// CAST: a self spell in the magic stance. A wielded weapon or shield refuses magic mode ("You can't enter magic mode"), so every hand item is unwielded first.
+const castLogs: string[] = [];
+page.on('console', (m) => { const t = m.text(); if (/can't enter magic|magic mode|Heal Self|cast|fizzle|component/i.test(t)) castLogs.push(t.slice(0, 120)); });
+const handNow = await ev<Array<{ slot: string; name: string }>>(`window.acDebug.equipped()`);
+for (const h of handNow.filter((w) => /Weapon|Shield|Held|TwoHand|Ammo|Missile/i.test(w.slot) || /Hammer|Sword|Axe|Dagger|Mace|Spear|Staff|Bow|Shield/i.test(w.name))) {
+  const slotArg = /^0x/i.test(h.slot) ? String(parseInt(h.slot, 16)) : JSON.stringify(h.slot);
+  await ev(`window.acDebug.unwield(${slotArg})`).catch(() => undefined);
+  await page.waitForTimeout(1200);
+}
 await adminCommand(page, '@god');
 await page.waitForTimeout(1200);
 await adminCommand(page, '@addspell 1161');
@@ -76,16 +84,17 @@ if (!(await ev<string>(`JSON.stringify(window.acDebug.equipped() || [])`)).inclu
 await ev(`window.acDebug.equip('Practice Wand', 'Held')`).catch(() => undefined);
 await page.waitForTimeout(3000);
 await ev(`window.acDebug.combatMode('magic')`).catch(() => undefined);
-await page.waitForTimeout(3000);
+await page.waitForTimeout(3500);
 await shot(page, join(out, 'cast-before.png'));
+const equippedAtCast = (await ev<Array<{ name: string }>>(`window.acDebug.equipped()`)).map((e) => e.name);
 const me = await ev<number>(`window.__ac.charGuid`);
 await ev(`window.__ac.castSpell(1161, ${me})`);
-await page.waitForTimeout(1200);
+await page.waitForTimeout(900);
 await shot(page, join(out, 'cast-during.png'));
 await page.waitForTimeout(3500);
 const c = await drawnNow();
-const heldAfter = (await read()).held;
-verdict('CAST', c.drawn, { drawn: c.drawn, heldItems: heldAfter.length });
+const refused = castLogs.some((l) => /can't enter magic/i.test(l));
+verdict('CAST', c.drawn && !refused && equippedAtCast.includes('Practice Wand'), { drawn: c.drawn, refused, wand: equippedAtCast.includes('Practice Wand'), held: (await read()).held.length, logs: castLogs.slice(0, 5) });
 
 // PORTAL: a teleport, then the figure is drawn at the new place
 const p0 = await read();
