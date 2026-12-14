@@ -15,7 +15,7 @@ import { TextureManager } from '../../packages/renderer/src/models/TextureManage
 import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
 import { oneProgOn, elidePartsOn } from '../../packages/renderer/src/dreamweave/perf/perfSwitch.js';
-import { applyPartTransforms, collectPartObjects } from '../../packages/renderer/src/animation/AnimatedEntity.js';
+import { applyPartTransforms, collectPartObjects } from '../../packages/renderer/src/animation/PartNodePose.js';
 import { ExamineFigurePoser } from '../../packages/renderer/src/ui/ExamineFigurePose.js';
 import type { AcFrameVec3 } from '@ac/world-geom/acFrame.js';
 import type { HeldPartFrame } from '@ac/world-geom/heldItem.js';

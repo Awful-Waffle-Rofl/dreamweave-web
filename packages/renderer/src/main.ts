@@ -205,7 +205,6 @@ import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
 import { SkyVeilAdopter } from './dreamweave/acgl2/skyVeilAdopter.js';
-import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
   BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
@@ -3681,8 +3680,8 @@ async function main() {
    * player in CObjectMaint and calls UpdateVisualDesc gated on the
    * ObjectInstance timestamp. Mirrored here: same visualDescSequence gate
    * as ServerObjectManager.updateAppearance, then an in-place part
-   * transplant that preserves the live Group (animation bindings via
-   * refreshParts, wielded attachments, scene membership, transform).
+   * transplant that preserves the live Group (wielded attachments,
+   * scene membership, transform; the animation owns no node).
    */
   /** The own figure's pending new look (applyPlayerAppearance). */
   const playerAppearanceHold = new PreviewBuildHold<THREE.Group>();
@@ -3717,7 +3716,6 @@ async function main() {
         refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
         playerAppearanceDrawn = data;
         playerModelRebuilds++;
-        playerAnimated?.refreshParts();
         // gmPaperDollUI::RecvNotice_PlayerObjDescChanged @ 004a4350 →
         // RedressCreature: the portrait wears the new look at once.
         // PERF.inventory-equip-rebuild - with the look and the worn items, so a weapon / jewelry / cloak
@@ -3765,7 +3763,6 @@ async function main() {
     refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
     playerAppearanceDrawn = app;
     playerModelRebuilds++;
-    playerAnimated?.refreshParts();
     gameUI.onPlayerObjDescChanged();
     refreshSelfExamineFigure?.();
     console.log('[AC:DatStream] player model rebuilt with its streamed files');
@@ -18305,17 +18302,6 @@ async function main() {
         return { creatures: serverObjectManager?.animLodCensus() ?? [], statics };
       },
       /**
-       * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false
-       * force it, null hands it back to the page switch, no argument reports only. `walks` counts owned-walk calls since the last report (the
-       * perf-lab `creature.walk.off` control reads it per frame).
-       */
-      setCreatureWalk: (on?: boolean | null) => {
-        if (on !== undefined) setCreatureWalkOverride(on === null ? null : !!on);
-        const walks = creatureWalkStats.walks;
-        creatureWalkStats.walks = 0;
-        return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
-      },
-      /**
        * DreamWeave perf - A/B: a particle emitter whose parent object stands in an env cell the frame does not draw (PVS) or the camera's portal flood does not reach is left out of
        * the world draw (dreamweave/perf/unreachedEmitters.ts; `?unreachedemitters=0` is the page switch). true / false force it, null hands it back to the page switch, no argument
        * reports only. `hiddenLast` / `examinedLast` are the last gated frame's emitter nodes hidden and examined; `hidden` runs since the page loaded.
@@ -21084,7 +21070,7 @@ async function main() {
                   }
                   playerMotionTableId = motionTableId;
                   if (motionTableId) {
-                    playerAnimated = new AnimatedEntity(playerModel, worldPortalDb);
+                    playerAnimated = new AnimatedEntity(worldPortalDb);
                     const ok = playerAnimated.initFromMotionTable(motionTableId);
                     // CMotionInterp::jump @ 00528780: the jump release ends a MoveTo (use-walk, door / portal approach, melee
                     // charge) before jump_is_allowed, a refused jump included, so it does not resume on landing. Its own
@@ -21131,7 +21117,7 @@ async function main() {
                     // the animation player emits and that gameplay subsystems
                     // can subscribe to. FAITHFUL.193 explicitly handles every
                     // hook type that lands on the player anim — no allowlist gaps.
-                    const hookedPlayer = playerAnimated;
+                    const hookedModel = playerModel;
                     playerAnimated.motionManager.onHook((hook, _frameIdx) => {
                       // BUG.spellcast-effects / BUG.remote-anim-sound-hooks —
                       // the same CAnimHook::Execute path every object takes:
@@ -21143,7 +21129,7 @@ async function main() {
                       // invented Attack1 whoosh it used to add doubled the
                       // swing animations' own sound hooks (715 of the 716
                       // Attack-hook animations carry one).
-                      physicsScriptPlayer.executeHook(hook, scriptAnchor(hookedPlayer.group));
+                      physicsScriptPlayer.executeHook(hook, scriptAnchor(hookedModel));
                     });
 
                     // Register player's AnimatedEntity with SOM so server movement

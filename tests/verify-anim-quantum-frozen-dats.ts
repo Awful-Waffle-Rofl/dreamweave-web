@@ -6,7 +6,6 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { AnimatedEntity, setAnimQuantum } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -15,14 +14,12 @@ afterEach(() => { setAnimQuantum(true); });
 const hasDat = existsSync(DAT_PATHS.portal);
 describe.skipIf(!hasDat)('frozen clock: the knob changes no pose', () => {
   const make = (everyFrame: boolean): AnimatedEntity => {
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    const e = new AnimatedEntity(group, openDat(DAT_PATHS.portal));
+    const e = new AnimatedEntity(openDat(DAT_PATHS.portal));
     expect(e.initFromMotionTable(0x09000001)).toBe(true);
     e.everyFrame = everyFrame;
     return e;
   };
-  const poseOf = (e: AnimatedEntity) => e.group.children.map((c) => [...c.position.toArray(), ...c.quaternion.toArray()]);
+  const poseOf = (e: AnimatedEntity) => e.posedFrames().map((f) => [f.origin.x, f.origin.y, f.origin.z, f.orientation.x, f.orientation.y, f.orientation.z, f.orientation.w]);
 
   it('a standing creature updated with a zero step shows the same parts on the 30 Hz path and the every-frame path', () => {
     const every = make(true), hz30 = make(false);

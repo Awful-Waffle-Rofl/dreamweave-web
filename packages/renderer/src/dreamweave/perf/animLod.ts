@@ -10,13 +10,12 @@
  * What FROZEN means (creatures: ServerObjectManager.updateAnimations; statics: StaticAnimationDriver.update):
  *   - the sequence is not stepped and the parts are not re-posed (no hooks fire either: footsteps and swing sounds of an object more than 80 m away
  *     are inaudible, and the retail 96 m activity gate, activityGate.ts, already skips the same step beyond 96 m);
- *   - the part matrices are not recomposed: every part below the root gets `matrixAutoUpdate = false` after one last compose (freezePoseNodes), so
- *     the scene's per-frame walk (three's, or the creature walk's) only recurses and multiplies when the root moves. The root keeps
- *     `matrixAutoUpdate`, so its position and heading go on updating;
+ *   - the pose stays what it was: the object's part frames (`AnimatedEntity.posedFrames`, the record's part slots) are not rewritten, so acgl2 draws
+ *     the held pose. The root keeps updating, so its position and heading go on;
  *   - a creature still gets its position: the MoveTo step and the physics step (RemotePhysics.update with no sequence offset, so the server's
  *     position nodes still interpolate the body) and the mesh sync run as for any object. Only a standing creature is ever held, though: one
  *     that walks, or is moved by a server position, is engaged (below), so a held body never glides on frozen legs.
- * Unfreezing (inside `lever - hysteresis`, or the creature becomes engaged) re-enables the compose and takes one ordinary step in the same
+ * Unfreezing (inside `lever - hysteresis`, or the creature becomes engaged) takes one ordinary step in the same
  * frame: nothing catches up and nothing pops, the sequence simply continues from where it stopped (the same rule as the 96 m gate, whose
  * reactivation retail does not catch up either).
  *
@@ -44,10 +43,8 @@
  * `setAnimLodOverride` (acDebug.setAnimLod, the perf-lab `anim.lod.off` row) changes the lever live; the value is read every frame, and a creature
  * frozen when it goes to 0 thaws on its next update.
  */
-import * as THREE from 'three';
 import { MotionCommand } from '../../animation/MotionCommands.js';
 import { isDreamWeave } from '../edition.js';
-import { holdOwnedRoot, markFrozenIdentityLeaf } from './creatureWalk.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
 /** The DreamWeave default lever, metres. The owner tunes it; do not change it without them. */
@@ -216,81 +213,7 @@ export function installAnimLodExempt(
   som.animLodExempt = makeAnimLodExempt(selected, () => target() ?? 0);
 }
 
-/**
- * A node hung under a creature's (or a static's) skeleton that the animation does not pose: a wielded item's held copy, a particle
- * or spell-effect emitter, a light, a sprite. Other code moves these by writing their local transform, so the freeze leaves them
- * (and what hangs below them) on three's default walk.
- */
-export function isAttachedNode(n: THREE.Object3D): boolean {
-  if (n.userData?.wieldedGuid !== undefined) return true;
-  const name = n.name;
-  if (name.startsWith('wielded_') || name.startsWith('particle')) return true;
-  const t = n as THREE.Object3D & { isLight?: boolean; isPoints?: boolean; isSprite?: boolean };
-  return t.isLight === true || t.isPoints === true || t.isSprite === true;
-}
-
 /** True when any signal keeps the object animating. */
 export function animLodEngaged(s: EngagedSignals): boolean {
   return s.isPlayer || s.selected || s.motionsPending || s.combatStance || s.moving || s.displaced;
-}
-
-/**
- * Freeze the pose of a subtree: compose every descendant's local matrix from its current transform once (so the matrix agrees with the pose
- * even if the last walk was skipped, e.g. a hidden subtree), then stop recomposing it. The root keeps its own auto-update. Returns the nodes
- * to hand to thawPoseNodes. A node added later is not in the list and keeps three's default.
- */
-export function freezePoseNodes(root: THREE.Object3D, opts?: { self?: boolean; world?: boolean }): THREE.Object3D[] {
-  const nodes: THREE.Object3D[] = [];
-  const hold = (c: THREE.Object3D): void => {
-    if (!c.matrixAutoUpdate) return;
-    c.updateMatrix();
-    c.matrixAutoUpdate = false;
-    nodes.push(c);
-    if (c.children.length === 0 && isIdentityMatrix(c.matrix)) markFrozenIdentityLeaf(c, true);
-  };
-  const visit = (n: THREE.Object3D): void => {
-    for (let i = 0, l = n.children.length; i < l; i++) {
-      const c = n.children[i];
-      if (isAttachedNode(c)) continue; // not posed by the animation: it keeps three's default walk, with whatever hangs under it
-      hold(c);
-      visit(c);
-    }
-  };
-  visit(root);
-  if (opts?.self === true) hold(root);
-  holdOwnedRoot(root, true);
-  if (opts?.world === true) {
-    // The root never moves (a placed static): compute every world matrix once, then keep the walk from multiplying them again. The page's
-    // scene hands three's walk force every frame, which re-multiplies every node whose matrixAutoUpdate is off; matrixWorldAutoUpdate off is what
-    // skips the multiply (the same flag freezeStaticTransform uses).
-    root.updateMatrixWorld(true);
-    const all = opts.self === true ? nodes : [...nodes];
-    for (let i = 0; i < all.length; i++) {
-      const n = all[i] as THREE.Object3D & { [WORLD_HELD]?: true };
-      if (n.matrixWorldAutoUpdate === true) { n.matrixWorldAutoUpdate = false; n[WORLD_HELD] = true; }
-    }
-  }
-  return nodes;
-}
-
-const WORLD_HELD: unique symbol = Symbol('dwAnimLodWorldHeld');
-
-function isIdentityMatrix(m: THREE.Matrix4): boolean {
-  const e = m.elements;
-  return e[0] === 1 && e[5] === 1 && e[10] === 1 && e[15] === 1
-    && e[1] === 0 && e[2] === 0 && e[3] === 0 && e[4] === 0 && e[6] === 0 && e[7] === 0
-    && e[8] === 0 && e[9] === 0 && e[11] === 0 && e[12] === 0 && e[13] === 0 && e[14] === 0;
-}
-
-/** Undo freezePoseNodes: the next walk recomposes the nodes from their (re-posed) local transforms. */
-export function thawPoseNodes(nodes: readonly THREE.Object3D[], root?: THREE.Object3D): void {
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    n.matrixAutoUpdate = true;
-    n.matrixWorldNeedsUpdate = true;
-    markFrozenIdentityLeaf(n, false);
-    const h = n as THREE.Object3D & { [WORLD_HELD]?: true };
-    if (h[WORLD_HELD]) { n.matrixWorldAutoUpdate = true; delete h[WORLD_HELD]; }
-  }
-  if (root) holdOwnedRoot(root, false);
 }

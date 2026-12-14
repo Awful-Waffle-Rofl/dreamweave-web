@@ -39,10 +39,8 @@ import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
-import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
-import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
+import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S } from '../dreamweave/perf/animLod.js';
 import { objectFloodCell } from '../dreamweave/perf/dungeonCellFlood.js';
-import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -66,7 +64,7 @@ import { dropHeldRecord, dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
-import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
+import { AnimatedEntity } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -193,11 +191,8 @@ export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: n
 
 /** One creature's animation-LOD state (dreamweave/perf/animLod.ts). */
 export interface AnimLodRecord {
+  /** Held at its pose: the sequence is not stepped and the part frames are not rewritten. */
   frozen: boolean;
-  /** The mesh the frozen nodes belong to: a rebuilt appearance is a new mesh, and starts unfrozen. */
-  mesh: THREE.Object3D | null;
-  /** The nodes whose matrixAutoUpdate was turned off. */
-  nodes: THREE.Object3D[];
   /** animationTime (s) until which the object counts as engaged. */
   engagedUntil: number;
   /** Where the body stood when it was last seen standing still (animLodDisplaced). */
@@ -778,17 +773,6 @@ export function applyPublicUpdatePropertyIntToHudTarget(
   }
 }
 
-/**
- * ElidedParts: what poses a mesh's parts while its Setup DefaultAnimation loop drives them (no motion table). A dormant
- * part that becomes a node joins the loop's part array, posed from the loop's current frame.
- */
-export function defaultAnimPartHost(d: { player: AnimationPlayer; parts: (THREE.Object3D | null)[] }): PartHost {
-  return {
-    frameOf: (index) => d.player.getPartTransforms()[index],
-    partAdded: (index, node) => { d.parts[index] = node; },
-  };
-}
-
 /** A held object's mesh lifted off its holding part (`part_N`) of a setup group. */
 interface HeldAttachment { partName: string; child: THREE.Object3D }
 
@@ -869,7 +853,7 @@ export class ServerObjectManager {
    * A motion table, when there is one, replaces it. Missiles included:
    * frost / lightning / force bolts, whirling blades, house signs, flags.
    */
-  private defaultAnims = new Map<number, { player: AnimationPlayer; mesh: THREE.Object3D; parts: (THREE.Object3D | null)[] }>();
+  private defaultAnims = new Map<number, { player: AnimationPlayer }>();
   /**
    * STREAM.cold-creature-never-animates — the latest interpreted motion state
    * (CreateObject Movement blob or MovementEvent) of an object that has no
@@ -1767,8 +1751,6 @@ export class ServerObjectManager {
         // updateInteriorVisibility next runs.
         this.applyVisibility(obj);
 
-        // DreamWeave perf (`?creaturewalk=`): the subtree's per-frame matrix walk runs as one plain function (same matrices).
-        ownObjectWalk(obj.mesh);
         this.scene.add(obj.mesh);
 
         // Initialize idle animation if the model has a motion table (skip for missiles)
@@ -2314,15 +2296,12 @@ export class ServerObjectManager {
           // rebuild (retail DoObjDescChanges re-applies it to the new parts).
           obj.mesh.userData[TRANSLUCENCY_ORIGINAL_KEY] = oldTranslucencyOriginal;
           if (oldTranslucency !== 0) setObjectTranslucency(obj.mesh, oldTranslucency);
-          ownObjectWalk(obj.mesh);
           this.scene.add(obj.mesh);
-          // BUG.remote-player-anim-lost-on-objdesc — keep animating: the
-          // AnimatedEntity moves to the new group (the local player's is
-          // re-collected in place by main.ts, not rebuilt here).
+          // BUG.remote-player-anim-lost-on-objdesc — keep animating: the AnimatedEntity owns no node, so the rebuild leaves it
+          // driving the same sequence (the local player's is not rebuilt here).
           const animated = this.animatedObjects.get(obj.guid);
-          if (animated && obj.guid !== this.localPlayerGuid && obj.mesh instanceof THREE.Group) {
-            animated.rebind(obj.mesh);
-            // The new parts hold the object's current pose (retail DoObjDescChanges keeps the sequence), also while the
+          if (animated && obj.guid !== this.localPlayerGuid) {
+            // The new parts show the object's current pose (retail DoObjDescChanges keeps the sequence), also while the
             // activity gate keeps the object from stepping (dreamweave/perf/activityGate.ts).
             animated.poseCurrent();
           }
@@ -3697,11 +3676,9 @@ export class ServerObjectManager {
       const o = this.objects.get(guid);
       if (!o?.mesh || this.animatedObjects.has(guid)) { this.defaultAnims.delete(guid); continue; }
       if (o.lostCell || o.outOfWorld) continue;
-      if (d.mesh !== o.mesh) { d.mesh = o.mesh; d.parts = collectPartObjects(o.mesh); setPartHost(o.mesh, defaultAnimPartHost(d)); }
       // Frozen while Hidden: UpdatePositionInternal @ 00512c30 skips CPartArray::Update.
       if ((o.physicsState & PhysicsState.Hidden) !== 0) continue;
       d.player.update(deltaTime);
-      applyPartTransforms(d.parts, d.player.getPartTransforms());
     }
 
     // Advance the other animations (the local player's, objects not in a cell).
@@ -3731,17 +3708,13 @@ export class ServerObjectManager {
   /**
    * The distance freeze for one creature (an object with a motion table and the Creature item type), called once per frame from
    * updateAnimations. `me` is null when the lever is off or there is no player: any frozen object is thawed. Freezing composes every part's
-   * local matrix once and stops recomposing it (freezePoseNodes); thawing hands it back to three's walk. Returns whether the object is
+   * pose (it is not stepped, so its part frames stay); thawing resumes the sequence the same frame. Returns whether the object is
    * frozen this frame.
    */
   private animLodUpdate(
     obj: ServerObject, body: RemotePhysicsObject, me: { x: number; z: number; y?: number } | null,
   ): boolean {
     const rec = obj.animLod;
-    if (rec && rec.mesh !== obj.mesh) {
-      // The appearance was rebuilt: a new mesh, never frozen. (The old one is gone with its nodes.)
-      rec.frozen = false; rec.mesh = obj.mesh; rec.nodes = [];
-    }
     if (!me) { if (rec?.frozen) this.animLodThaw(rec); return false; }
     if ((obj.itemType & ItemType.Creature) === 0 || !obj.mesh) return false;
     const anim = this.animatedObjects.get(obj.guid);
@@ -3752,7 +3725,7 @@ export class ServerObjectManager {
     const sig = this.animLodSignals; // one scratch object: no allocation per creature per frame
     sig.isPlayer = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
     sig.selected = this.animLodExempt?.(obj.guid) === true;
-    const r = rec ?? (obj.animLod = { frozen: false, mesh: obj.mesh, nodes: [], engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient), deathSeen: false });
+    const r = rec ?? (obj.animLod = { frozen: false, engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient), deathSeen: false });
     // A death with no link into Dead sets neither motionsPending nor the hold (MotionManager.playDeath), so the moment the creature
     // turns dead is a signal of its own (the 3 s tail then covers the fall and the Dead cycle's first frame); once that has played, a
     // dead creature that lingers may freeze again. A streamed animation that missed is only put on the player by its retry.
@@ -3777,7 +3750,7 @@ export class ServerObjectManager {
     if (engaged) r.engagedUntil = this.animationTime + ANIM_LOD_ENGAGED_HOLD_S;
     const frozen = r.engagedUntil <= this.animationTime && animLodFrozen(r.frozen, distSq, animLodDistance());
     if (frozen === r.frozen) return frozen;
-    if (frozen) { r.nodes = freezePoseNodes(obj.mesh); r.frozen = true; animLodStats.freezes++; }
+    if (frozen) { r.frozen = true; animLodStats.freezes++; }
     else this.animLodThaw(r);
     return frozen;
   }
@@ -3802,8 +3775,6 @@ export class ServerObjectManager {
   }
 
   private animLodThaw(r: AnimLodRecord): void {
-    thawPoseNodes(r.nodes, r.mesh ?? undefined);
-    r.nodes = [];
     r.frozen = false;
     animLodStats.thaws++;
   }
@@ -4379,11 +4350,7 @@ export class ServerObjectManager {
     player.play(anim, 0, -1, 30, 1.0, true);
     const guid = obj.guid;
     player.onHook((hook) => this.runObjectHook(guid, hook));
-    const parts = collectPartObjects(obj.mesh);
-    applyPartTransforms(parts, player.getPartTransforms());
-    const entry = { player, mesh: obj.mesh, parts };
-    setPartHost(obj.mesh, defaultAnimPartHost(entry));
-    this.defaultAnims.set(guid, entry);
+    this.defaultAnims.set(guid, { player });
     return true;
   }
 
@@ -4408,7 +4375,7 @@ export class ServerObjectManager {
     obj.motionTableId = motionTableId;
 
     try {
-      const animated = new AnimatedEntity(obj.mesh, this.portalDb);
+      const animated = new AnimatedEntity(this.portalDb);
       const ok = animated.initFromMotionTable(motionTableId);
       if (ok) {
         // InitObjectEnd / set_frame pose the parts from the default state's first frame (CPartArray::SetFrame @ 00519310),
@@ -4418,14 +4385,9 @@ export class ServerObjectManager {
         this.animatedObjects.set(obj.guid, animated);
         this.onAnimatedObjectReady?.(obj, animated.motionManager);
         // CSequence::execute_hooks → CAnimHook::Execute on this object; the
-        // group is read at fire time (an appearance rebuild rebinds it).
+        // object is read at fire time (runObjectHook).
         const guid = obj.guid;
         animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook));
-      } else {
-        // The entity's constructor registered itself as the mesh's part host; it is discarded, so the host goes back to
-        // the DefaultAnimation loop's (or none) instead of a dead sequence's.
-        const loop = this.defaultAnims.get(obj.guid);
-        setPartHost(obj.mesh, loop && loop.mesh === obj.mesh ? defaultAnimPartHost(loop) : null);
       }
     } catch {
       // Animation init failure is non-fatal

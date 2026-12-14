@@ -80,7 +80,7 @@ async function makeDoor(portalDb: unknown, parts: number, table?: MotionTable, a
   const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
   const group = new THREE.Group();
   for (let i = 0; i < parts; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-  const door = new AnimatedEntity(group, portalDb as never);
+  const door = new AnimatedEntity(portalDb as never);
   if (table) {
     door.motionManager.setMotionTable(table);
     (door.motionManager as unknown as { animationCache: Map<number, Animation> }).animationCache.set(DOOR_ANIM, anim!);

@@ -4,7 +4,7 @@
  * clock and a replayed random stream give identical frames), and whose switches can be made to break the picture on purpose.
  * Usage: npx tsx tools/perf-pixel-twin.selftest.ts   (exit 1 on a failed check)
  *
- * The injected differences: the `walk-shifts`, `pcull-hides` and `pfreeze-hides` fakes change the frame when their own switch is on, and the twin must report each in its own comparison.
+ * The injected differences: the `lod-shifts`, `pcull-hides` and `pfreeze-hides` fakes change the frame when their own switch is on, and the twin must report each in its own comparison.
  */
 import vm from 'node:vm';
 import {
@@ -34,7 +34,7 @@ const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: 
 }
 
 // ---- the fake page -------------------------------------------------------------------------------------------------------------
-type Bug = 'none' | 'walk-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides';
+type Bug = 'none' | 'lod-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides';
 interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
 
 const W = 128, H = 64;
@@ -48,9 +48,9 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
   creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
-  const sw: Record<'walk' | 'lod' | 'pcull' | 'pfrz', boolean | null> = { walk: null, lod: null, pcull: null, pfrz: null };
-  const counters = { walks: 0, skipped: 0, evaluated: 0, bounded: 0, frozen: 0 };
-  const on = (k: 'walk' | 'lod' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
+  const sw: Record<'lod' | 'pcull' | 'pfrz', boolean | null> = { lod: null, pcull: null, pfrz: null };
+  const counters = { skipped: 0, evaluated: 0, bounded: 0, frozen: 0 };
+  const on = (k: 'lod' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
   let drawn = 0;
   let M: Math = Math;
@@ -73,14 +73,13 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
       fb[9] = Math.floor(sm.camera.position.v[0] * 1e9) & 255; // a camera-dependent pixel: identical only under a still (or pinned) camera
       for (const c of creatures) {
         if (!c.mesh.visible && bug !== 'control-blind') continue;
-        const shift = bug === 'walk-shifts' && on('walk') && c === creatures[1] ? 1 : 0;
+        const shift = bug === 'lod-shifts' && on('lod') && c === creatures[1] ? 1 : 0;
         const [x0, y0, x1, y1] = c.rect;
         const tint = 0;
         // A wrong particle bound / a wrongly frozen emitter hides creature 2's rectangle (a stand-in for an emitter drawn in view).
         if ((bug === 'pcull-hides' && on('pcull') || bug === 'pfreeze-hides' && on('pfrz')) && c === creatures[1]) continue;
         for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90 + tint; fb[i + 2] = 255 - 30 * c.guid; }
       }
-      if (on('walk')) counters.walks += creatures.length;
     },
   };
   const gl = {
@@ -98,7 +97,6 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     (g.__ac as { sceneManager: { render(): void } }).sceneManager.render();
   }
   const acDebug = {
-    setCreatureWalk: (v?: boolean | null) => { if (v !== undefined) sw.walk = v; const walks = counters.walks; counters.walks = 0; return { on: on('walk'), override: sw.walk, walks }; },
     setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
     setParticleCull: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setParticleCull threw'); if (v !== undefined) sw.pcull = v; const r = { on: on('pcull'), override: sw.pcull, bounded: counters.bounded, emitters: 5 }; counters.bounded = 0; return r; },
     setParticleViewFreeze: (v?: boolean | null) => { if (v !== undefined) sw.pfrz = v; const r = { on: on('pfrz'), override: sw.pfrz, frozenView: counters.frozen, frozenDistance: 0, updates: 5, emitters: 5 }; counters.frozen = 0; return r; },
@@ -141,17 +139,17 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const realNow = p.perf.now, realRandom = p.M().random, renderBefore = p.sm.render;
   const s = p.run<SampleResult>(task);
   const j = judgeSample(s);
-  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'lodVsOff', 'pcullVsOff', 'pfreezeVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
+  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'lodVsOff', 'pcullVsOff', 'pfreezeVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
   const c1 = p.creatures[0];
   const areaOf = (c: Creature): number => (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]);
   check('honest switches: the positive control hid the on-screen creatures (nearest first, all three here) and saw exactly their pixels',
     s.injected?.guid === 1 && s.injected?.count === 3 && s.cmp.injVsOff!.n === p.creatures.reduce((a, c) => a + areaOf(c), 0) && s.cmp.injVsOff!.n >= INJ_MIN_PIXELS, JSON.stringify({ inj: s.injected, d: s.cmp.injVsOff, c1: c1.guid }));
   check('honest switches: each capture frame rendered the world once', Object.values(s.arms).every((a) => a!.renders === 1));
-  check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2, JSON.stringify(s.arms));
+  check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.lodSkipped === 2 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2, JSON.stringify(s.arms));
   check('honest switches: the particle arms took their switch states and report the capture frame\'s own work', s.arms.PCULL!.pcullOn && !s.arms.PFREEZE!.pcullOn && s.arms.PCULL!.pcullBounded === 3 && s.arms.OFF!.pcullBounded === 0
     && s.arms.PFREEZE!.pfreezeOn && !s.arms.PCULL!.pfreezeOn && s.arms.PFREEZE!.pfreezeFrozen === 2 && s.arms.OFF!.pfreezeFrozen === 0 && s.arms.PFREEZE!.pfreezeEmitters === 5, JSON.stringify(s.arms));
   check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
-  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.lod === null && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
+  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.lod === null && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
   check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
   check('formatSampleRow names the verdict', /IDENTICAL$/.test(formatSampleRow(0, 12, s)), formatSampleRow(0, 12, s));
   p.run(UNINSTALL_TWIN_JS);
@@ -159,9 +157,9 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
 }
 
 {
-  const p = installed('walk-shifts');
+  const p = installed('lod-shifts');
   const s = p.run<SampleResult>(task);
-  check('a switch that moves a creature by one pixel is caught in walkVsOff and allVsOff only', s.cmp.walkVsOff!.n > 0 && s.cmp.allVsOff!.n > 0 && s.cmp.lodVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+  check('a switch that moves a creature by one pixel is caught in lodVsOff and allVsOff only', s.cmp.lodVsOff!.n > 0 && s.cmp.allVsOff!.n > 0 && s.cmp.pcullVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
 }
 
 {
@@ -171,7 +169,7 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const c2 = p.creatures[1], area = (c2.rect[2] - c2.rect[0]) * (c2.rect[3] - c2.rect[1]);
   check('a particle draw cull that drops something on screen is caught in pcullVsOff and allVsOff only, with its box',
     s.cmp.pcullVsOff!.n === area && s.cmp.allVsOff!.n === area && JSON.stringify(s.cmp.pcullVsOff!.bbox) === JSON.stringify(rect(c2))
-      && s.cmp.pfreezeVsOff!.n === 0 && s.cmp.walkVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+      && s.cmp.pfreezeVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
 }
 
 {
@@ -229,24 +227,24 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   // A sample that throws mid-arm (inside the INJ arm's draw, its creatures hidden) with overrides the page already had: everything the
   // task installed is put back, and the switches return to the page's own overrides, not to "none".
   const p = installed('none');
-  p.sw.walk = false; p.sw.pcull = true; p.sw.lod = null;
+  p.sw.lod = false; p.sw.pcull = true; p.sw.pfrz = null;
   const realNow = p.perf.now, realRandom = p.M().random;
   const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'INJ') window.__throwInRender = true; }" }));
   p.g.__throwInRender = false;
   check('a sample that throws mid-arm reports failure and puts back the clock, the random stream, render, rAF, the hidden creatures and the page\'s own overrides',
     !s.ok && /the draw threw/.test(s.why ?? '') && p.perf.now === realNow && p.M().random === realRandom && p.sm.render === p.renderBefore
-      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.walk === false && p.sw.pcull === true && p.sw.lod === null,
+      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.lod === false && p.sw.pcull === true && p.sw.pfrz === null,
     JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw, vis: p.creatures.map((c) => c.mesh.visible) }));
 }
 
 {
   // One restoring setter throws: the others are still put back (each setter has its own try).
   const p = installed('none');
-  p.sw.walk = false; p.sw.pcull = null; p.sw.lod = false;
+  p.sw.lod = false; p.sw.pcull = null; p.sw.pfrz = false;
   const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'ALL2') window.__throwSetOff = true; }" }));
   p.g.__throwSetOff = false;
   check('a restoring setter that throws leaves the other switches restored to the page\'s overrides',
-    s.ok && p.sw.walk === false && p.sw.lod === false, JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw }));
+    s.ok && p.sw.lod === false && p.sw.pfrz === false, JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw }));
 }
 
 {

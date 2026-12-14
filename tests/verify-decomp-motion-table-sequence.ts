@@ -250,7 +250,7 @@ describe('DECOMP.style-change-speed — a style change plays at 1.0 and is not c
     const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
     const group = new THREE.Group();
     const p = new THREE.Object3D(); p.name = 'part_0'; group.add(p);
-    const ent = new AnimatedEntity(group, { getFileData: () => null } as never);
+    const ent = new AnimatedEntity({ getFileData: () => null } as never);
     const mm = ent.motionManager;
     mm.setMotionTable(syntheticTable());
     const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;

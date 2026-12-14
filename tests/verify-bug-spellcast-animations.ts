@@ -138,7 +138,7 @@ async function makeCaster(local: boolean) {
   const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
   const group = new THREE.Group();
   const p = new THREE.Object3D(); p.name = 'part_0'; group.add(p);
-  const ent = new AnimatedEntity(group, { getFileData: () => null } as never);
+  const ent = new AnimatedEntity({ getFileData: () => null } as never);
   const mm = ent.motionManager;
   mm.setMotionTable(magicTable());
   const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;
@@ -246,7 +246,7 @@ describe.skipIf(!hasDat)('the real human motion table 0x09000001 — our charact
     const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
     const group = new THREE.Group();
     for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    const ent = new AnimatedEntity(group, portalDb as never);
+    const ent = new AnimatedEntity(portalDb as never);
     expect(ent.initFromMotionTable(0x09000001)).toBe(true);
     const mm = ent.motionManager;
     expect(mm.setStanceFromId(MAGIC)).toBe(true);

@@ -45,7 +45,6 @@ import { setPartMaterialValue } from '../packages/renderer/src/models/PartMateri
 import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 import { attachHeldChild, destroyDrawnTree, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
-import { elidePart, materializePart } from '../packages/renderer/src/models/ElidedParts.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';
@@ -813,27 +812,6 @@ describe('the feed over a record the real writers filled (C1a-2)', () => {
     const n = r.layer.log.length;
     refreshRecord(a.mesh); r.run(2);
     expect(r.layer.log.length).toBe(n);
-  });
-});
-
-describe('a dormant part that becomes a node is filed (ElidedParts)', () => {
-  it('materializePart gives the linked record a live slot for the new part, in its default state', () => {
-    const { root, rec } = figure(2);
-    elidePart(root, 5, { gfxObjId: 0x01000005, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), scale: null });
-    expect(rec.partLive[5] ?? 0).toBe(0);
-    const node = materializePart(root, 5);
-    expect(node).not.toBeNull();
-    expect(rec.partLive[5]).toBe(1);
-    expect(rec.translucencyQ[5]).toBe(0);
-    expect(rec.partHidden[5]).toBe(0);
-    // a write to the new part files too
-    setPartTranslucency(node!, 0.5);
-    expect(rec.translucencyQ[5]).toBeGreaterThan(0);
-  });
-  it('an object with no link: the part is built and nothing is filed', () => {
-    const root = new THREE.Group();
-    elidePart(root, 1, { gfxObjId: 0x01000001, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), scale: null });
-    expect(materializePart(root, 1)).not.toBeNull();
   });
 });
 

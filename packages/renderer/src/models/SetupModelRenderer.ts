@@ -7,11 +7,11 @@ import type { ModelRenderer } from './ModelRenderer.js';
 import { OBJECT_BUILD_SIG_KEY } from './MaterialFactory.js';
 import { disposeOwnedMaterials } from './MaterialOwnership.js';
 import { INVALID_DID, type DegradeLod } from './DegradeLod.js';
-import { getPartPlacements, PLACEMENT_RESTING, type PartPlacement } from './SetupModelGroup.js';
+import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
 import { resolveSetupParts, type ResolvedSetupPart } from '@ac/world-geom/setupParts.js';
 import { LruMap } from '../utils/LruMap.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
-import { elidePart, elidedPartOf, type ElidedPart } from './ElidedParts.js';
+import { elidePart } from './ElidedParts.js';
 
 /**
  * SetupModelRenderer — assembles multi-part SetupModel into Three.js Group.
@@ -24,32 +24,17 @@ function poseSetupPart(part: THREE.Object3D, frame: { origin: { x: number; y: nu
   part.quaternion.set(-frame.orientation.x, -frame.orientation.z, -frame.orientation.y, frame.orientation.w);
 }
 
-/** Scratch node buildSetupMesh poses a dormant part's placement on (poseSetupPart's maths, no allocation per part). */
-const dormantScratch = new THREE.Object3D();
-
-/** What buildSetupMesh would have posed `part_N` with, as a dormant record (ElidedParts): shared by the elided-part build and recordAnchorParts. */
-function dormantPartOf(placement: Pick<PartPlacement, 'frame' | 'scale'>, gfxObjId: number): ElidedPart {
-  poseSetupPart(dormantScratch, placement.frame);
-  dormantScratch.scale.set(1, 1, 1);
-  if (placement.scale) dormantScratch.scale.set(placement.scale.x, placement.scale.z, placement.scale.y);
-  return {
-    gfxObjId,
-    position: dormantScratch.position.clone(),
-    quaternion: dormantScratch.quaternion.clone(),
-    scale: placement.scale ? dormantScratch.scale.clone() : null,
-  };
-}
-
 /**
  * A transform-only anchor (a batched static's DefaultScript, EnvCellRenderer / LandblockObjectStreamer) has no
- * `part_N` nodes, so an emitter whose CreateParticle hook names a part (PhysicsScriptPlayer.emitterParentNode)
- * fell back to the anchor's own frame and lost the part's placement: a Setup whose part rests above the object
+ * `part_N` nodes, so an emitter whose CreateParticle hook names a part
+ * once fell back to the anchor's own frame and lost the part's placement (the emitter now rides the anchor's record, whose part frames
+ * `StaticAnchorRecords` writes from the Setup's rest frames): a Setup whose part rests above the object
  * origin drew its flames that far low (the Viamont Staging Area chandeliers, Setup 0x02000b50: part 0 rests 1.77 m
  * up, its six candle hooks sit 1.33 m below the part). Retail's ParticleEmitter::SetParenting @ 0051c190 rides the
  * CPhysicsPart, which sits at the placement frame.
  *
  * Record the Setup's Resting placement of every part that is not at the object origin as a dormant part
- * (ElidedParts): the node is built only if an emitter asks for it (partOrMaterialize), so a part at the origin (every
+ * (ElidedParts): only its index is recorded, so a part at the origin (every
  * one-part pine) records nothing and keeps the anchor as the frame. An anchor whose script names no part still records
  * its off-origin parts (a few small allocations at build, none per frame).
  * Returns how many parts were recorded.
@@ -59,7 +44,7 @@ export function recordAnchorParts(anchor: THREE.Object3D, setup: Pick<SetupModel
   for (const placement of getPartPlacements(setup)) {
     const o = placement.frame.origin, q = placement.frame.orientation;
     if (o.x === 0 && o.y === 0 && o.z === 0 && q.x === 0 && q.y === 0 && q.z === 0 && q.w === 1) continue;
-    elidePart(anchor, placement.partIndex, dormantPartOf(placement, placement.gfxObjId));
+    elidePart(anchor, placement.partIndex, { gfxObjId: placement.gfxObjId });
     recorded++;
   }
   return recorded;
@@ -190,10 +175,9 @@ export class SetupModelRenderer {
       const gfxObjId = placement.gfxObjId;
 
       // ElidedParts: a part that can never draw (DegradeLod.neverDrawn) is recorded, not built. No mesh, no
-      // DegradeLod registration, no node for the matrix walk; the node comes from materializePart if an emitter
-      // needs it. The effective GfxObj decides: a placeholder an ObjDesc swaps for a real part is built.
+      // DegradeLod registration, no node for the matrix walk; an emitter that rides it reads the object's record. The effective GfxObj decides: a placeholder an ObjDesc swaps for a real part is built.
       if (placement.elided) {
-        elidePart(group, placement.partIndex, dormantPartOf(placement, gfxObjId));
+        elidePart(group, placement.partIndex, { gfxObjId });
         partObjects.push(null);
         continue;
       }
@@ -311,14 +295,7 @@ export class SetupModelRenderer {
     if (!setup) return false;
     for (const placement of getPartPlacements(setup, placementKey)) {
       const part = group.getObjectByName(`part_${placement.partIndex}`);
-      if (part && part.parent === group) { poseSetupPart(part, placement.frame); continue; }
-      // A dormant part holds the pose a later materializePart starts from.
-      const rec = elidedPartOf(group, placement.partIndex);
-      if (rec) {
-        poseSetupPart(dormantScratch, placement.frame);
-        rec.position.copy(dormantScratch.position);
-        rec.quaternion.copy(dormantScratch.quaternion);
-      }
+      if (part && part.parent === group) poseSetupPart(part, placement.frame);
     }
     return true;
   }

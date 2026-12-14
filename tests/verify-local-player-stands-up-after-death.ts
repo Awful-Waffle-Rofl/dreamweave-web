@@ -49,7 +49,7 @@ describe.skipIf(!hasDat)('the server stands our own character back up after a de
     const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
     const group = new THREE.Group();
     const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
-    const entity = new AnimatedEntity(group, db as never);
+    const entity = new AnimatedEntity(db as never);
     expect(entity.initFromMotionTable(0x09000001)).toBe(true);
     entity.motionManager.setStanceFromId(MotionStance.NonCombat);
     const guid = 0x50000001;

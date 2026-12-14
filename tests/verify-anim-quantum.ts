@@ -4,7 +4,6 @@
  * pose. Driven through AnimatedEntity with a stubbed MotionManager, so no dat is needed.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { AnimatedEntity, POSE_MIN_QUANTUM, animQuantumEnabled, setAnimQuantum, animQuantumAll, setAnimQuantumAll, animQuantumBlend, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
@@ -17,11 +16,9 @@ function frame(x: number): Frame {
 
 /** An entity with one part whose pose is `pose.x` (the stubbed player's current frame), counting the sequence steps. */
 function rig() {
-  const group = new THREE.Group();
-  const part = new THREE.Object3D();
-  part.name = 'part_0';
-  group.add(part);
-  const e = new AnimatedEntity(group, {} as DatDatabase);
+  const e = new AnimatedEntity({} as DatDatabase);
+  // What the pose shows for part 0: the frames the object's record is written from (AnimatedEntity owns no node).
+  const part = { get position() { return { x: e.posedFrames()[0].origin.x }; } };
   const pose = { x: 0, steps: 0, blend: 0 };
   Object.assign(e.motionManager, {
     update: () => { pose.steps++; },
@@ -109,15 +106,16 @@ describe('animquantum: pose recompose quantum', () => {
     expect(e.posedFrames()[0].origin.x).toBe(6);
   });
 
-  it('poseCurrent refreshes the held pose and restarts the carry; refreshParts drops it', () => {
+  it('poseCurrent drops the held pose: the sequence's current frame shows now and the next 30 Hz tick writes at once', () => {
     const { e, part, pose } = rig();
     setAnimQuantum(true);
     pose.x = 1; e.updateQuantised(0.01);
     pose.x = 2; e.poseCurrent();
-    expect(part.position.x).toBe(2);
+    expect(part.position.x).toBe(2); // the held pose is gone: the live frame shows
     expect(e.posedFrames()[0].origin.x).toBe(2);
-    pose.x = 3; e.refreshParts();
-    pose.x = 4; e.updateQuantised(0.001); // nothing held after a part refresh: posed at once
+    pose.x = 4; e.updateQuantised(0.001); // nothing held after poseCurrent: posed at once
+    expect(part.position.x).toBe(4);
+    pose.x = 7; e.updateQuantised(0.001); // and held again from there
     expect(part.position.x).toBe(4);
   });
 

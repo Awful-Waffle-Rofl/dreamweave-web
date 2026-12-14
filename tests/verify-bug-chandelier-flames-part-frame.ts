@@ -5,7 +5,8 @@
  * The Setup's one part rests 1.77 m above the object origin (Resting placement 0x65), and its DefaultScript
  * 0x33000bb5 puts six CreateParticle hooks on part 0, each 1.33 m below the part. A batched (instanced) static plays
  * that script on a transform-only anchor with no `part_N` node, so PhysicsScriptPlayer.emitterParentNode fell back to
- * the anchor and the part's placement was lost. recordAnchorParts keeps it as a dormant part the emitter materializes.
+ * the anchor and the part's placement was lost. C3-sc moved the anchor onto an ObjectRecord (world/StaticAnchorRecords) that
+ * carries the Setup's rest part frames, and a part-attached emitter reads its part's frame from that record.
  *
  * These pin the world position the particle system RECEIVES (the spawn point and the frame source it follows), not the
  * records the fix writes.
@@ -14,8 +15,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
-import { recordAnchorParts } from '@ac/renderer/models/SetupModelRenderer.js';
-import { elidedPartIndices, partOrMaterialize } from '@ac/renderer/models/ElidedParts.js';
+import { StaticAnchorRecords } from '@ac/renderer/world/StaticAnchorRecords.js';
 import { STATIC_SCRIPT_KEY } from '@ac/renderer/world/StaticScriptDriver.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
@@ -77,7 +77,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     const anchor = new THREE.Object3D();
     anchor.position.set(10, 20, 30);
     scene.add(anchor);
-    recordAnchorParts(anchor, setup);
+    new StaticAnchorRecords().link(anchor, setup);
     player.playInternal(scriptOf([createOn(0, 0.72, 0.03, -1.33)]), scriptAnchor(anchor));
     expect(spawns).toHaveLength(1);
     // AC (0.72, 0.03, 1.77 - 1.33) -> three (x, z, y) on an anchor at (10, 20, 30).
@@ -86,17 +86,17 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     expect(spawns[0].start.x).toBeCloseTo(10.72, 5);
   });
 
-  it('a part at the origin and a whole-object hook keep the anchor frame (no node, no cost)', () => {
+  it('a part at the origin and a whole-object hook keep the anchor frame', () => {
     const { player, spawns } = rig();
     const scene = new THREE.Scene();
     const anchor = new THREE.Object3D();
     anchor.position.set(1, 2, 3);
     scene.add(anchor);
-    expect(recordAnchorParts(anchor, setup)).toBe(1); // part 1 sits at the origin: nothing recorded for it
-    expect(elidedPartIndices(anchor)).toEqual([0]);
+    const rec = new StaticAnchorRecords().link(anchor, setup);
+    expect(rec.partPos[1]).toBeCloseTo(1.77, 9); // part 0 rests 1.77 m up (AC z is three y)
+    expect(rec.partPos[4]).toBe(0); // part 1 sits at the origin
     player.playInternal(scriptOf([createOn(1, 0, 0, 0.5), createOn(0xffffffff, 0, 0, 0.5)]), scriptAnchor(anchor));
     expect(spawns.map(s => s.world.y)).toEqual([expect.closeTo(2.5, 5), expect.closeTo(2.5, 5)]);
-    expect(anchor.children).toHaveLength(0);
   });
 
   it('an anchor that is turned follows its part: the offset rotates with the object', () => {
@@ -105,7 +105,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     const anchor = new THREE.Object3D();
     anchor.rotation.y = Math.PI / 2; // a quarter turn about up
     scene.add(anchor);
-    recordAnchorParts(anchor, setup);
+    new StaticAnchorRecords().link(anchor, setup);
     player.playInternal(scriptOf([createOn(0, 1, 0, -1.33)]), scriptAnchor(anchor));
     // AC x (three x) 1 m turned a quarter about Y lands on three -z; height unchanged by the turn.
     expect(spawns[0].world.x).toBeCloseTo(0, 5);
@@ -113,7 +113,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     expect(spawns[0].world.y).toBeCloseTo(1.77 - 1.33, 5);
   });
 
-  it('a rotated part turns the hook offset with it, a scaled part keeps its scale on the node (orientation and scale are pinned)', () => {
+  it('a rotated part turns the hook offset with it (orientation is pinned; a part's scale never moves an emitter)', () => {
     const c = Math.SQRT1_2;
     const turned = { // AC: part 0 at (0.5, 0, 1) turned 90 degrees about AC z; part 1 at (0, 2, 0), default scale (2, 3, 4)
       parts: [0x01000001, 0x01000002], parentIndex: [] as number[],
@@ -129,7 +129,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     anchor.position.set(10, 20, 30);
     anchor.rotation.y = 0.5; // the object itself is turned too
     scene.add(anchor);
-    recordAnchorParts(anchor, turned);
+    const rec = new StaticAnchorRecords().link(anchor, turned);
     player.playInternal(scriptOf([createOn(0, 1, 0, 0), createOn(1, 0, 0, 1)]), scriptAnchor(anchor));
     // Hook 0: AC offset (1,0,0) turned 90 about z is AC (0,1,0); plus the part's (0.5,0,1) -> AC (0.5, 1, 1) -> three (0.5, 1, 1).
     // Hook 1: part 1 at AC (0,2,0) + offset (0,0,1) -> AC (0, 2, 1) -> three (0, 1, 2). Scale never moves an emitter.
@@ -139,11 +139,8 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
       expect(spawns[i].world.distanceTo(want)).toBeLessThan(1e-5);
       expect(new THREE.Vector3(spawns[i].start.x, spawns[i].start.y, spawns[i].start.z).distanceTo(want)).toBeLessThan(1e-5);
     }
-    // The nodes the emitters ride carry the placement the per-object mesh would pose (swap y/z, negate the vector part, scale y/z swapped).
-    const p0 = partOrMaterialize(anchor, 0)!, p1 = partOrMaterialize(anchor, 1)!;
-    expect(p0.quaternion.toArray()).toEqual([expect.closeTo(0, 6), expect.closeTo(-c, 6), expect.closeTo(0, 6), expect.closeTo(c, 6)]);
-    expect(p1.scale.toArray()).toEqual([2, 4, 3]);
-    expect(p0.scale.toArray()).toEqual([1, 1, 1]);
+    // The record the emitters ride carries the placement the per-object mesh would pose (swap y/z, negate the vector part).
+    expect(rec.partQuat[0]).toBeCloseTo(0, 6); expect(rec.partQuat[1]).toBeCloseTo(-c, 6); expect(rec.partQuat[2]).toBeCloseTo(0, 6); expect(rec.partQuat[3]).toBeCloseTo(c, 6);
   });
 });
 
@@ -182,7 +179,9 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
     const script = PS.read(new DatReader(portalDb.getFileData(CHANDELIER_SCRIPT)!));
     found.offsets = script.steps.map(s => (s.hook as unknown as { offset: { origin: { x: number; y: number; z: number } } }).offset.origin);
     const { player, spawns } = rig();
-    for (const a of found.anchors) player.playInternal(script, scriptAnchor(a));
+    const records = new StaticAnchorRecords();
+    const setupOf = setupRenderer.loadSetupModel(CHANDELIER)!;
+    for (const a of found.anchors) { records.link(a, setupOf); player.playInternal(script, scriptAnchor(a)); }
     found.spawns = spawns;
   }, 120_000);
 
@@ -233,28 +232,27 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the anchor path ma
 
   const near = (a: ArrayLike<number>, b: ArrayLike<number>) => { for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 1e-5) return false; return true; };
 
-  it('every part node an emitter would ride has the position, quaternion and scale createSetupMesh gives part_N (sample: 300 scripted Setups plus every scaled one)', () => {
+  it('every part frame an emitter would ride (the anchor record) has the position and quaternion createSetupMesh gives part_N (sample: 300 scripted Setups plus every scaled one)', () => {
     const scaled = dat.setups.filter(s => s.setup.defaultScale.some(v => v.x !== 1 || v.y !== 1 || v.z !== 1));
     const sample = [...new Set([...dat.setups.slice(0, 300), ...scaled])];
     expect(scaled.length).toBeGreaterThan(10); // the scale path is in the sample, not just identity parts
     let compared = 0, rotated = 0;
     const bad: string[] = [];
+    const records = new StaticAnchorRecords();
     for (const { id, setup } of sample) {
       const mesh = dat.renderer.createSetupMesh(id);
-      const anchor = new THREE.Object3D();
-      recordAnchorParts(anchor, setup);
+      const rec = records.link(new THREE.Object3D(), setup);
       for (let n = 0; n < setup.parts.length; n++) {
         const real = mesh?.children.find(c => c.name === `part_${n}`);
         if (!real) continue; // a part with no drawable mesh has nothing to compare against
-        const node = partOrMaterialize(anchor, n);
-        if (!node) {
+        if (n >= rec.partFrameSet.length || rec.partFrameSet[n] === 0) {
           // Not recorded: the part rests at the object origin, so the anchor itself is the right frame.
           if (!near(real.position.toArray(), [0, 0, 0]) || !near(real.quaternion.toArray(), [0, 0, 0, 1])) bad.push(`${id.toString(16)} part ${n} unrecorded but placed`);
           continue;
         }
         compared++;
         if (Math.abs(real.quaternion.w - 1) > 1e-6) rotated++;
-        if (!near(node.position.toArray(), real.position.toArray()) || !near(node.quaternion.toArray(), real.quaternion.toArray()) || !near(node.scale.toArray(), real.scale.toArray())) bad.push(`${id.toString(16)} part ${n}`);
+        if (!near(rec.partPos.subarray(n * 3, n * 3 + 3), real.position.toArray()) || !near(rec.partQuat.subarray(n * 4, n * 4 + 4), real.quaternion.toArray())) bad.push(`${id.toString(16)} part ${n}`);
       }
     }
     expect(bad).toEqual([]);
@@ -274,17 +272,18 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the anchor path ma
     const setup = dat.renderer.loadSetupModel(id)!;
     const script = dat.script(setup.defaultScript);
     const place = (o: THREE.Object3D) => { o.position.set(7, 3, -4); o.rotation.set(0.1, 0.9, 0); o.scale.set(1, 1, 1); };
-    const run = (make: () => THREE.Object3D) => {
+    const run = (make: () => THREE.Object3D, linked = false) => {
       const { player, spawns } = rig();
       const scene = new THREE.Scene();
       const o = make();
       place(o);
       scene.add(o);
+      if (linked) new StaticAnchorRecords().link(o, setup);
       player.playInternal(script, scriptAnchor(o));
       return spawns;
     };
     const perObject = run(() => dat.renderer.createSetupMesh(id)!);
-    const batched = run(() => { const a = new THREE.Object3D(); recordAnchorParts(a, setup); return a; });
+    const batched = run(() => new THREE.Object3D(), true);
     const bare = run(() => new THREE.Object3D()); // what the anchor path drew before the fix
     expect(batched.length).toBe(perObject.length);
     expect(batched.length).toBeGreaterThan(0);

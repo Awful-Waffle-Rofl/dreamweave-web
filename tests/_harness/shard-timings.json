@@ -823,7 +823,6 @@
   "tests/verify-dreamweave-nav-wire.ts": 0,
   "tests/verify-dreamweave-onboarding.ts": 2.1,
   "tests/verify-dreamweave-per-ip-world.ts": 0,
-  "tests/verify-dreamweave-perf-creature-walk.ts": 0,
   "tests/verify-dreamweave-perf-dungeon-cell-flood.ts": 0.1,
   "tests/verify-dreamweave-perf-lod-fast.ts": 0.2,
   "tests/verify-dreamweave-perf-particle-cull.ts": 0.1,
