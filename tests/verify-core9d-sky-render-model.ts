@@ -212,13 +212,15 @@ describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws 
     sky.updateTimeOfDay(0.5);
     expect(Array.from(day.top)).toEqual([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]);
     expect(Array.from(day.bottom)).toEqual([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]);
-    // a second sky at another time of day, with its own record: the colours follow the clock and each sky writes only its own record
-    const night = createSkyGradientRecord();
-    const nightSky = makeSunnySky(night);
-    nightSky.updateTimeOfDay(0.0);
-    expect(Array.from(night.top)).toEqual([nightSky.skyColor.r, nightSky.skyColor.g, nightSky.skyColor.b]);
-    expect(Array.from(night.top)).not.toEqual(Array.from(day.top));
-    expect(Array.from(night.bottom)).not.toEqual(Array.from(day.bottom));
+    // the no-DAT fallback sky writes the record too, and its colours follow the clock (noon against midnight)
+    const noon = createSkyGradientRecord(), midnight = createSkyGradientRecord();
+    const noonSky = new SkyboxRenderer(null, null, noon), midnightSky = new SkyboxRenderer(null, null, midnight);
+    noonSky.updateTimeOfDay(0.5);
+    midnightSky.updateTimeOfDay(0.0);
+    expect(Array.from(noon.top)).toEqual([noonSky.skyColor.r, noonSky.skyColor.g, noonSky.skyColor.b]);
+    expect(Array.from(midnight.bottom)).toEqual([midnightSky.horizonColor.r, midnightSky.horizonColor.g, midnightSky.horizonColor.b]);
+    expect(Array.from(midnight.top)).not.toEqual(Array.from(noon.top));
+    expect(Array.from(midnight.bottom)).not.toEqual(Array.from(noon.bottom));
   });
 
   it('is off in a sealed interior and on again after', () => {
