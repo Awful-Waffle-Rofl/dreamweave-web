@@ -144,9 +144,10 @@ async function main(): Promise<number> {
             return { width: c.width, height: c.height, drawn };
           })()`) as { width: number; height: number; drawn: number };
           // The browser's own favicon request 404s once per profile and logs "Failed to load resource": not the page's error. Any other 404 stays one.
+          const seenBeforeProbe = [...errors]; // the probe's own fetch of /favicon.ico below logs a console 404 of its own: it must not count
           const iconInfo = await page.evaluate(`(async () => ({ iconLink: !!document.querySelector('link[rel~="icon"]'), faviconStatus: await fetch('/favicon.ico').then((r) => r.status, () => -1) }))()`) as { iconLink: boolean; faviconStatus: number };
           let favicons = notFound.filter((u) => u === '/favicon.ico').length + (!iconInfo.iconLink && iconInfo.faviconStatus === 404 ? 1 : 0);
-          const realErrors = errors.filter((e) => { if (favicons > 0 && /Failed to load resource.*404/.test(e)) { favicons--; return false; } return true; });
+          const realErrors = seenBeforeProbe.filter((e) => { if (favicons > 0 && /Failed to load resource.*404/.test(e)) { favicons--; return false; } return true; });
           const extra: Record<string, unknown> = {};
           if (probe && zoom === 0) extra.probe = await page.evaluate(PROBE_JS);
           if (timing && zoom === 0) extra.timing = await page.evaluate(TIMING_JS);
