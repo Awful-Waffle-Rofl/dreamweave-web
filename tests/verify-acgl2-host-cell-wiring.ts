@@ -10,7 +10,6 @@ import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { Acgl2CellFeedHub, type CellFrame, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.ts';
 import { viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
 import { retailLightRange } from '@ac/world-geom/lightingMath.js';
@@ -45,7 +44,7 @@ function cellGroup() {
   const geom = new THREE.Mesh(); geom.userData.cellGeometry = true;
   const pool = new THREE.Mesh(); pool.name = 'envfurninst';
   const plain = new THREE.Group(); const plainMesh = new THREE.Mesh(); const plainLight = new THREE.PointLight(); plain.add(plainMesh, plainLight);
-  const animated = new THREE.Group(); animated.userData[STATIC_ANIM_KEY] = 5; const animMesh = new THREE.Mesh(); animated.add(animMesh);
+  const animated = new THREE.Group(); const animMesh = new THREE.Mesh(); animated.add(animMesh);
   const anchor = new THREE.Object3D(); const anchorLight = new THREE.PointLight(); anchor.add(anchorLight);
   g.add(geom, pool, plain, animated, anchor);
   return { g, geom, pool, plain, plainMesh, plainLight, animated, animMesh, anchor, anchorLight };

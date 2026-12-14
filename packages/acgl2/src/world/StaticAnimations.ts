@@ -15,8 +15,8 @@
  *     4. `dt > 2.0` (HUGE_QUANTUM): `update_time = now`, no step;
  *     5. else `CPartArray::Update(dt)` (no root motion), `UpdatePartsInternal`, then `process_hooks`; `update_time = now`.
  *   Step 4 and the step itself are the shared `@ac/world-geom` stepper (`staticStepAllowed`, `StaticDefaultAnimation`); steps 2 and 3 are the
- *   pacing this layer adds around it. The three.js driver (`world/StaticAnimationDriver.ts`) steps every frame; `minQuantum: 0` gives that
- *   behaviour (the golden tests compare acgl2 with three.js in that mode, and then in retail's paced mode against the same recorded frames).
+ *   pacing this layer adds around it. The (deleted) three.js driver stepped every frame; `minQuantum: 0` gives that
+ *   behaviour (the golden tests compare acgl2 with the poses it gave, recorded, in that mode, and then in retail's paced mode against the same recorded frames).
  *   A retail static's `update_time` starts at `Timer::cur_time` when the object is created (`CPhysicsObj::InitObjectBegin @ 0050ff80`), so its
  *   first step is one quantum or more after creation; here the clock starts at the first `update` after `tryAdd` (at most one frame later).
  *
@@ -30,18 +30,17 @@
  * (`SetOmegaHook::Execute @ 00526f30` -> `CPhysicsObj::set_omega @ 0050f6d0`), and each step the object's frame is rotated by it
  * (`Frame::grotate @ 005357a0`, called from `animate_static_object @ 00513df0` before `process_hooks`). The angle is |omega| per STEP with no
  * `* dt` (see `setSpin`), so a spin turns up to 30 |omega| radians a second (20 to 30 at typical frame rates: a step is the first `UseTime` at least 1/30 s after the last). This layer rotates the entry matrix's 3x3
- * (the position is unchanged) and re-poses the parts. Three.js's `PhysicsScriptPlayer` spins a looping static the same way since #491;
- * `tests/verify-acgl2-static-anim-dat.ts` pins the agreement.
+ * (the position is unchanged) and re-poses the parts. The script player's per-static spin branch (#491) is gone (C3-z); this layer is the only spin of a looping static,
+ * pinned against the decompiled arithmetic by `tests/verify-acgl2-static-anim-dat.ts`.
  *
  * Cell stabs (C3-an): an EnvCell static object is the same retail STATIC `CPhysicsObj` (`CEnvCell::init_static_objects @ 0052c350` -> `makeObject @ 00513970`), so it
  * loops the same way through the same stepper. `tryAddCell` holds one filed in its env cells' part lists (the owner and the cells its parts reach into, as a stab's static
  * parts are: the band's `cells` argument, handed with every pose); `removeCell` gives them back when the cell unloads. A cell stab belongs to its cell, never to a block slot
  * (`removeSlot` skips it), because a block that holds open cells keeps its slot while its objects come and go.
  *
- * What stays on three.js (not held; `tryAdd` returns false and the loader files nothing): an animation with a hook that restyles the
- * object (TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), whose effect lives on three's
- * object (`PhysicsScriptPlayer`); an animation that is missing, empty or unreadable; a full band. Sounds, particles and lights of a held
- * static are still three's (its driver keeps running and fires the hooks).
+ * Not held (`tryAdd` returns false; C3-z: the loader files the object at its Resting frame, since no three.js is left to draw it): an animation with a hook that restyles the
+ * object (TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), which no host implements on a static; an animation that is missing, empty or
+ * unreadable; a full band. Sounds and a script anchor's particles of a held static are the host's StaticAnimationDriver's (it fires the animation's hooks on the static's record).
  */
 import { structuralMisses } from './MissGate.js';
 import { StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom';

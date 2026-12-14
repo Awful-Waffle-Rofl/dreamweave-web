@@ -73,7 +73,7 @@ import { DegradeLod } from './models/DegradeLod.js';
 import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrainAmbience.js';
 import { TerrainStreamer } from './terrain/TerrainStreamer.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
-import { SceneryInstancer } from './terrain/SceneryInstancer.js';
+import { createSceneryModelGate } from './world/sceneryModelGate.js';
 import { collectLiveResources } from './models/ResourceSweep.js';
 import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { ChatPoseTable } from '@ac/dat-parser/file-types/ChatPoseTable.js';
@@ -85,6 +85,7 @@ import { TabooTable } from '@ac/dat-parser/file-types/TabooTable.js';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
 import { scriptAnchor, scriptAnchorNode } from './effects/ScriptAnchors.js';
+import { disposeObjectTree } from './models/MaterialOwnership.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
@@ -96,7 +97,7 @@ import { resolveEmitterSprite } from './effects/EmitterSprite.js';
 import { TextureManager } from './models/TextureManager.js';
 import { MaterialFactory } from './models/MaterialFactory.js';
 import { ModelRenderer } from './models/ModelRenderer.js';
-import { SetupModelRenderer } from './models/SetupModelRenderer.js';
+import { SetupModelRenderer, recordAnchorParts } from './models/SetupModelRenderer.js';
 import { SkyboxRenderer, aceEmuTicksNow } from './effects/SkyboxRenderer.js';
 import { SpellEffects } from './effects/SpellEffects.js';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from './effects/HiddenStateScripts.js';
@@ -162,7 +163,6 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
-import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
@@ -382,7 +382,7 @@ import { buildCreatureExaminePage } from './ui/examine/CreatureAppraisalText.js'
 import { createExamineResolvers } from './ui/examine/examineResolvers.js';
 import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
 import { LandblockObjectStreamer, ringContentReadings } from './world/LandblockObjectStreamer.js';
-import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScriptDriver.js';
+import { StaticScriptDriver, staticScriptStartBudget, tagStaticScriptAnchor } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
@@ -2725,9 +2725,11 @@ async function main() {
     });
   }
 
-  // CORE.14/.14.a — one shared instancer batches both landscape scenery and
-  // landblock statics (templates/part lists are per-GfxObj and common to both).
-  const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
+  // C3-z: whether a scenery object has anything to draw (what gates its collision): some part GfxObj has a triangle (ModelRenderer.getGeometry: data only, no three mesh).
+  const sceneryHasModel = createSceneryModelGate({
+    loadSetupModel: (id) => setupModelRenderer.loadSetupModel(id),
+    hasGeometry: (id) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0,
+  });
   // PERF.1 — cross-landblock pools: one InstancedMesh per distinct (GfxObj,
   // submesh) pair across ALL loaded landblocks (~56 pairs at Holtburg vs
   // ~1,220 per-landblock batches). Blocks stream instance ranges in/out;
@@ -2819,6 +2821,16 @@ async function main() {
     // emitters, nested scripts) starts once resident, not never.
     scriptPending: scriptId => worldStreamingDats?.pendingFor(() => loadPhysicsScript(scriptId), [fileKey('portal', scriptId)]) ?? null,
   });
+  // SWEEP1006B (C3-z) - a DAT static's DefaultAnimation loops in acgl2 (StaticAnimations: landblock statics, scenery and cell stabs, drawn and stepped there). This driver keeps
+  // what acgl2 does not do: the animation's hooks (an ambient sound, a script anchor's part emitters) run on the static's record through the script player. No mesh, no scene graph.
+  const staticAnimations = new StaticAnimationDriver({
+    loadAnimation: id => setupModelRenderer.loadAnimation(id),
+    onHook: (hook, rec) => physicsScriptPlayer.executeHook(hook, rec),
+    // STATIC.anim-retry-cap - a streamed miss starts on arrival, however late.
+    animationPending: id => worldStreamingDats?.pendingFor(() => setupModelRenderer.loadAnimation(id), [fileKey('portal', id)]) ?? null,
+    acquirePlain: (pose, setup) => staticAnchorRecords.acquirePlain(pose, setup),
+    releasePlain: rec => { staticAnchorRecords.releasePlain(rec); },
+  });
   dungeonRenderer.staticScripts = staticScripts;
   // C3-sc / C3-cl: a streamed dungeon cell's script anchors' emitters ride records too (world/StaticAnchorRecords), linked as the cell streams in.
   dungeonRenderer.anchorRecords = staticAnchorRecords;
@@ -2830,7 +2842,6 @@ async function main() {
     const live = collectLiveResources([sceneManager.scene]);
     const out = {
       families,
-      templates: sceneryInstancer.sweep(live.geometries),
       materials: materialFactory.sweep(live.materials),
       textures: textureManager.sweep(live.textures),
     };
@@ -2839,8 +2850,23 @@ async function main() {
   };
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: o => { sceneManager.add(o); },
-    removeFromScene: o => { sceneManager.scene.remove(o); },
+    addToScene: o => { sceneManager.add(o as THREE.Object3D); },
+    // The streamer's nodes are script anchors (transform only), a cell's anchor group and portal punches: only a punch owns geometry and a material, and disposeObjectTree frees just those.
+    removeFromScene: o => { sceneManager.scene.remove(o as THREE.Object3D); disposeObjectTree(o as THREE.Object3D); },
+    // C3-z: a static's / scenery piece's script anchor is a transform-only node at its frame, tagged for the static script driver, carrying the Setup's part placements for part emitters.
+    scriptAnchors: {
+      create: (spec) => {
+        const anchor = new THREE.Object3D();
+        anchor.name = spec.name;
+        anchor.position.set(spec.pose[0], spec.pose[1], spec.pose[2]);
+        anchor.quaternion.set(spec.pose[3], spec.pose[4], spec.pose[5], spec.pose[6]);
+        if (spec.pose[7] !== 1) anchor.scale.setScalar(spec.pose[7]);
+        tagStaticScriptAnchor(anchor, spec.setupId, spec.scriptId);
+        recordAnchorParts(anchor, spec.setup);
+        return anchor;
+      },
+    },
+    animations: staticAnimations,
     // A block's objects being shown / hidden is told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the objects from the dats itself).
     objectsShown: (blockKey, shown) => acgl2Hub.objectsShown(fileIdOfBlockKey(blockKey), shown),
     // C3-sc: the static and scenery script anchors' emitters ride records (world/StaticAnchorRecords), synced once a frame after the script player.
@@ -2860,7 +2886,7 @@ async function main() {
     ...(regionDesc?.sceneInfo ? {
       buildScenery: createLandblockSceneryBuilder({
         cellDb, portalDb: worldPortalDb, regionDesc,
-        hasModel: id => sceneryInstancer.hasModel(id),
+        hasModel: sceneryHasModel,
         objectPhysics,
         collision: outdoorCollision,
         warn: streamingWarn,
@@ -2893,8 +2919,6 @@ async function main() {
     // below re-radii it); PERF.5 — objects draw only on its retail
     // full-detail ring (LandscapeDrawDistance.objectRingRadius).
     loadRadius: initialLandscapeDrawDistance,
-    // DreamWeave Enhanced Graphics: statics and unloads reach dreamweave/gfx/worldHooks.ts.
-    ...(isDreamWeave() ? gfxStreamerDeps() : {}),
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects);
@@ -2996,22 +3020,6 @@ async function main() {
   });
   particleView.blockZRange = (bx, by) => particleBlockZ.lookup(bx, by);
 
-  // SWEEP1006B — the DAT statics that THREE still draws loop here: acgl2's own layer (StaticAnimations, cell stabs included since C3-an) loops
-  // what it holds, and this driver keeps only the statics it refuses (hooks that restyle the object, a full band) and the script anchors'
-  // trees. They loop their Setup DefaultAnimation (CPartArray::InitDefaults →
-  // CPhysics::AddStaticAnimatingObject → animate_static_object each
-  // UseTime), hooks included. Every tree the streamers attach / detach for
-  // the DefaultScripts goes here too; advanced in the frame loop.
-  const staticAnimations = new StaticAnimationDriver({
-    loadAnimation: id => setupModelRenderer.loadAnimation(id),
-    onHook: (hook, anchor) => physicsScriptPlayer.executeHook(hook, scriptAnchor(anchor)),
-    // STATIC.anim-retry-cap — a streamed miss starts on arrival, however late.
-    animationPending: id => worldStreamingDats?.pendingFor(() => setupModelRenderer.loadAnimation(id), [fileKey('portal', id)]) ?? null,
-    // dreamweave/perf/animLod.ts: a looping static far from the player holds its pose.
-    lodDistance: animLodDistance,
-    viewer: () => (gameStarted ? { x: playerWorldX, y: playerFeetY, z: playerWorldZ } : null),
-  });
-  staticScripts.animations = staticAnimations;
 
   // CORE.9 / GAP.3 — weather is DAT-driven: the sky's day group (CORE.17.r:
   // the retail hash of the server clock's absolute day, stepping at each
@@ -18323,12 +18331,8 @@ async function main() {
       },
       /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */
       animLodCensus: () => {
+        // C3-z: looping statics are acgl2's, with no node to freeze by distance (retail has no such gate): the static rows are empty.
         const statics: Array<{ d: number; frozen: boolean; setupId: number }> = [];
-        const v = gameStarted ? { x: playerWorldX, y: playerFeetY, z: playerWorldZ } : null;
-        if (v) staticAnimations.forEachRunning((node, frozen) => {
-          const e = node.matrixWorld.elements;
-          statics.push({ d: Math.hypot(v.x - e[12], v.y - e[13], v.z - e[14]), frozen, setupId: (node.userData?.setupId ?? 0) >>> 0 });
-        });
         return { creatures: serverObjectManager?.animLodCensus() ?? [], statics };
       },
       /**
@@ -18753,7 +18757,6 @@ async function main() {
       staticScripts: () => staticScripts.count,
       /** SWEEP1006B — DAT statics looping their Setup DefaultAnimation. */
       staticAnimations: () => staticAnimations.count,
-      staticAnimating: (node: THREE.Object3D) => staticAnimations.isAnimating(node),
       playScriptOn: (scriptId: number, guid: number) => {
         // Our own guid anchors on the player model, as a server PlayScript does (playScriptSink.target).
         const anchor = playScriptSink.target(guid)?.anchor;

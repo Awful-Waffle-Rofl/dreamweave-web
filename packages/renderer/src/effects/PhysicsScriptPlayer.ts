@@ -12,8 +12,7 @@ import {
   type TextureVelocityHookData, type TextureVelocityPartHookData, type SoundTableHookData,
   type DefaultScriptPartHookData,
 } from '@ac/dat-parser/file-types/AnimationHook.js';
-import { HUGE_QUANTUM, MIN_QUANTUM } from '@ac/shared';
-import { STATIC_ANIM_KEY } from '../world/StaticAnimationDriver.js';
+import { HUGE_QUANTUM } from '@ac/shared';
 import type { PhysicsScript } from '@ac/dat-parser';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { SpellEffects } from './SpellEffects.js';
@@ -326,9 +325,6 @@ interface GfxVelocity {
 /** Part-node userData key the SetupModelRenderer tags with the part's GfxObj DID. */
 export const PART_GFXOBJ_KEY = 'gfxObjId';
 
-/** `F_EPSILON` as `Frame::grotate @ 005357a0` compares it: an omega vector shorter than this turns nothing. */
-const STATIC_SPIN_EPSILON = 0.0002;
-
 export class PhysicsScriptPlayer {
   private deps: PhysicsScriptDeps;
   /**
@@ -336,8 +332,6 @@ export class PhysicsScriptPlayer {
    * call removeOmega(anchor) to stop spinning.
    */
   private omegaAnchors: Set<ObjectRecord> = new Set();
-  /** Per looping static with a spin: the time since its last spin step (animate_static_object's own update_time, as a span). */
-  private staticSpinClock = new WeakMap<THREE.Object3D, number>();
   /**
    * DECOMP.texture-velocity-shared — CPhysics::texture_velocity_gids: one
    * entry per GfxObj (keyed by its DID; a part node with no DID tag is its
@@ -620,8 +614,8 @@ export class PhysicsScriptPlayer {
     this.updateTexVelocity(dt);
     // SOUND.hook-stall-burst — a MOVER's omega spin is CPhysicsObj::
     // UpdatePhysicsInternal, inside update_object, which a step over
-    // HUGE_QUANTUM skips; a looping static's is animate_static_object's
-    // grotate (see the loop below), gated by its own clock. The script clock
+    // HUGE_QUANTUM skips (a looping static's spin is acgl2's, StaticAnimations:
+    // animate_static_object's grotate, gated by its own clock). The script clock
     // below is not: ScriptManager::
     // UpdateScripts and FPHook::Execute read absolute time, so overdue
     // script hooks still run on return (UpdateTexVelocity takes the raw delta).
@@ -637,21 +631,6 @@ export class PhysicsScriptPlayer {
         // Axis-angle rotation: angle = |omega| * dt, axis = omega normalized.
         const len = Math.sqrt(omega.x * omega.x + omega.y * omega.y + omega.z * omega.z);
         if (len === 0) { this.omegaAnchors.delete(rec); continue; }
-        if (anchor.userData[STATIC_ANIM_KEY]) { // the StaticAnimationDriver's own test of a looping static (a 0 animation id is not one)
-          // A looping DAT static (StaticAnimationDriver): CPhysics::UseTime @ 00509950 -> animate_static_object @ 00513df0 calls
-          // Frame::grotate @ 005357a0 with m_omegaVector ITSELF (no * dt: the angle is |omega| radians per STEP), at most once per
-          // MIN_QUANTUM (1/30 s) of the object's own clock; a span over HUGE_QUANTUM only resets that clock. grotate ignores a vector
-          // shorter than F_EPSILON. The axis maps AC -> Y-up as every orientation does (acFrame.ts: (x, y, z, w) -> (-x, -z, -y, w)).
-          const clock = (this.staticSpinClock.get(anchor) ?? 0) + dt;
-          if (clock > HUGE_QUANTUM) { this.staticSpinClock.set(anchor, 0); continue; }
-          if (clock < MIN_QUANTUM) { this.staticSpinClock.set(anchor, clock); continue; }
-          this.staticSpinClock.set(anchor, 0);
-          if (!(len * len >= STATIC_SPIN_EPSILON * STATIC_SPIN_EPSILON)) continue;
-          tmpVec.set(-omega.x / len, -omega.z / len, -omega.y / len);
-          tmpQuat.setFromAxisAngle(tmpVec, len);
-          anchor.quaternion.multiplyQuaternions(tmpQuat, anchor.quaternion);
-          continue;
-        }
         // A mover: CPhysicsObj::UpdatePhysicsInternal @ 00510700 grotates by omega * dt, skipped on a step over HUGE_QUANTUM.
         if (dt > HUGE_QUANTUM) continue;
         // AC Z-up → THREE Y-up: swap Y and Z.

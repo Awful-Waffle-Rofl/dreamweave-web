@@ -9,8 +9,11 @@ import { writePartFrames, type PartFrameLike } from './PartFrameWriter.js';
  * A landblock static or a piece of landscape scenery whose Setup has a DefaultScript (a torch, a chandelier, a chimney, a snow pine) keeps a script ANCHOR: the
  * key every `PhysicsScriptPlayer` table is filed under (still an Object3D until C1b-3 re-keys the player). The anchor is no longer where the emitter reads its frame.
  * Each anchor is linked to an `ObjectRecord` (`PartRecordLink.linkPartRecord`, the link C5b's `RecordEmitterFrame` already follows): the root's pose, and every
- * part's rest frame from the Setup, written once when the anchor is placed. `sync()` keeps the record on the anchor for what moves it afterwards: a looping static's
- * spin, a ScaleHook, and, for an anchor with a live part emitter (`wantPartFrames`), the animation step's part poses read off its `part_N` children.
+ * part's rest frame from the Setup, written once when the anchor is placed. `sync()` keeps the record on the anchor for what moves it afterwards (a ScaleHook, a hook's move).
+ * A looping static's animated part frames are written by the `StaticAnimationDriver` (C3-z: no `part_N` node is read any more; the animated meshes are gone).
+ *
+ * A static that has an animation but no script has no anchor node at all (C3-z): `acquirePlain` gives it a record of the same private store, never linked to a node, so the
+ * script player runs its animation's hooks on the record alone (a sound at the record's position, nothing node-bound).
  *
  * The records come from a private store, never the server objects' store, so acgl2's object feed does not see them: nothing is drawn from a static record, it is the
  * emitter's parent frame only. `unlink` hands the record back (the store resets it, `epoch` moves, an emitter still riding it ends) and is the only release: a
@@ -24,8 +27,6 @@ export interface AnchorNode {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
   readonly quaternion: { readonly x: number; readonly y: number; readonly z: number; readonly w: number };
   readonly scale: { readonly x: number };
-  readonly children: ArrayLike<AnchorNode>;
-  readonly name: string;
 }
 
 /** The Setup fields the rest frames come from. */
@@ -39,29 +40,22 @@ interface Entry {
   index: number;
 }
 
-/** `part_<n>`'s n, or -1: no regular expression, so the per-frame walk of a part emitter's anchor allocates nothing. */
-function partIndexOfName(name: string): number {
-  if (name.length < 6 || name.charCodeAt(0) !== 112 || name.charCodeAt(4) !== 95 || !name.startsWith('part_')) return -1;
-  let n = 0;
-  for (let i = 5; i < name.length; i++) {
-    const c = name.charCodeAt(i) - 48;
-    if (c < 0 || c > 9) return -1;
-    n = n * 10 + c;
-  }
-  return n;
-}
-
 export class StaticAnchorRecords {
   /** The private store: not the server objects' (acgl2 reads those). */
   readonly store = new ObjectRecordStore();
   private nextGuid = 1;
   private readonly entries: Entry[] = [];
   private readonly byAnchor = new Map<object, Entry>();
+  /** Node-less records (`acquirePlain`) and their guids. */
+  private readonly plain = new Map<ObjectRecord, number>();
   /** A Setup's rest frames, by Setup object: many anchors share one Setup. */
   private readonly restBySetup = new WeakMap<object, PartFrameLike[]>();
 
-  /** Anchors linked now. */
+  /** Anchors linked now (plain records not counted). */
   get size(): number { return this.entries.length; }
+
+  /** Node-less records held now. */
+  get plainSize(): number { return this.plain.size; }
 
   /** The record of `anchor`, or undefined. */
   recordOf(anchor: object): ObjectRecord | undefined { return this.byAnchor.get(anchor)?.rec; }
@@ -97,38 +91,46 @@ export class StaticAnchorRecords {
     return true;
   }
 
-  /** Take the part-frame requests of emitters starting on this store's anchors (`requestPartFrames`): their frames are written for THIS frame, before the first read. */
+  /**
+   * A record with no node (a static that only animates): the pose [px, py, pz, qx, qy, qz, qw, scale] and the Setup's rest part frames, in the private store. Hand it back
+   * with `releasePlain`.
+   */
+  acquirePlain(pose: ArrayLike<number>, setup: AnchorSetup | null): ObjectRecord {
+    const guid = this.nextGuid++;
+    const rec = this.store.acquire(guid);
+    rec.drawn = true;
+    rec.pos[0] = pose[0]; rec.pos[1] = pose[1]; rec.pos[2] = pose[2];
+    rec.quat[0] = pose[3]; rec.quat[1] = pose[4]; rec.quat[2] = pose[5]; rec.quat[3] = pose[6];
+    rec.objScale = pose[7];
+    if (setup) writePartFrames(rec, null, this.restFrames(setup), 0);
+    this.plain.set(rec, guid);
+    return rec;
+  }
+
+  /** The record of `acquirePlain` goes back (an emitter or script still riding it ends). False when it was not held here. */
+  releasePlain(rec: ObjectRecord): boolean {
+    const guid = this.plain.get(rec);
+    if (guid === undefined) return false;
+    this.plain.delete(rec);
+    this.store.remove(guid);
+    return true;
+  }
+
+  /** Take the part-frame requests of emitters starting on this store's anchors (`requestPartFrames`): the root pose is written for THIS frame, before the first read. */
   installPublisher(): void {
     setStaticPartFramePublisher((root, rec) => {
       const entry = this.byAnchor.get(root);
-      if (entry !== undefined && entry.rec === rec) { this.copyRoot(entry.anchor, rec); this.copyParts(entry); }
+      if (entry !== undefined && entry.rec === rec) this.copyRoot(entry.anchor, rec);
     });
   }
 
   /**
-   * Copy what moved an anchor since the last call into its record. Run once a frame, after the script player and the static animation step have run, so the next
-   * particle update reads the pose the nodes ended the frame at (the pose the node path read). Allocates nothing.
+   * Copy what moved an anchor since the last call into its record. Run once a frame, after the script player has run, so the next particle update reads the pose the
+   * nodes ended the frame at. Allocates nothing.
    */
   sync(): void {
     const list = this.entries;
-    for (let i = 0; i < list.length; i++) {
-      const e = list[i], a = e.anchor, rec = e.rec;
-      this.copyRoot(a, rec);
-      if (rec.wantPartFrames > 0) this.copyParts(e);
-    }
-  }
-
-  /** The anchor's `part_N` children's local frames into the record (a part with no node keeps its rest frame). */
-  private copyParts(e: Entry): void {
-    const kids = e.anchor.children, rec = e.rec;
-    for (let k = 0; k < kids.length; k++) {
-      const kid = kids[k];
-      const idx = partIndexOfName(kid.name);
-      if (idx < 0) continue;
-      rec.ensurePartFrames(idx + 1);
-      const p = kid.position, q = kid.quaternion;
-      rec.setPartFrame(idx, p.x, p.y, p.z, q.x, q.y, q.z, q.w);
-    }
+    for (let i = 0; i < list.length; i++) this.copyRoot(list[i].anchor, list[i].rec);
   }
 
   /** Every anchor leaves (a teardown): all records go back. */
@@ -136,6 +138,7 @@ export class StaticAnchorRecords {
     for (const e of this.entries) unlinkPartRecord(e.anchor);
     this.entries.length = 0;
     this.byAnchor.clear();
+    this.plain.clear();
     this.store.clear();
   }
 

@@ -1,8 +1,10 @@
 /**
  * @ac/acgl2 default-animation statics (A4.3), no dats: hand-built models and a hand-built Animation.
  *
- * What is compared with what: every expected pose in this file comes from the THREE.JS path, run live in the test (the renderer's own
- * `StaticAnimationDriver` over `part_N` Object3Ds, read back as position and quaternion, composed with three's `Matrix4.compose`), never from acgl2.
+ * What is compared with what: every expected pose in this file comes from the THREE.JS path (the renderer's old `StaticAnimationDriver` over `part_N` Object3Ds, read
+ * back as position and quaternion, composed with three's `Matrix4.compose`), never from acgl2. C3-z deleted that driver, so the poses are the ones it gave, recorded at
+ * origin/acgl2 f4c56d02 into tests/fixtures/acgl2-static-anim-handbuilt-golden.json (ENTRY x each part's local matrix, per step, for the four clocks below; the test
+ * asserts its own clocks equal the recorded ones, so a drifted clock cannot pass against a stale pose).
  * The real-dat version of the same comparison, against frames recorded from three by tools/record-static-anim-golden.ts, is
  * tests/verify-acgl2-static-anim-dat.ts. The pacing table below is hand-derived from `CPhysicsObj::animate_static_object @ 00513df0` (the gate
  * order is in StaticAnimations.ts's header), not from the code under test.
@@ -12,21 +14,24 @@
  * `dt < quantum` removed (the pacing table); `staticStepAllowed` removed (the HUGE_QUANTUM row).
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { readFileSync } from 'node:fs';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { MIN_QUANTUM, PIPE_MESH_OPAQUE, StaticAnimations, animationNeedsHost, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { addChain, addMesh, blockId, frame, makeRec, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { StaticDefaultAnimation } from '../packages/world-geom/src/staticAnimation.js';
-import { acFrameMatrix } from '../packages/world-geom/src/acFrame.js';
+import { acFrameMatrix, mul4Into } from '../packages/world-geom/src/acFrame.js';
 import { allocPerFrame, describeAlloc, positiveControl, CONTROL_MIN_BYTES_PER_FRAME } from './_harness/allocProbe.ts';
 import { syntheticAnim } from './_harness/worldGeomStaticAnimGrids.ts';
 
 const PARTS = 3;
 const SCALES = [{ x: 1.5, y: 0.5, z: 2 }, null, { x: 0.8, y: 0.8, z: 0.8 }];
-/** The entry: a turn about Y and a place inside block (0, 0). */
-const ENTRY = new THREE.Matrix4().compose(new THREE.Vector3(50.5, 3.25, 80.75), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7), new THREE.Vector3(1, 1, 1));
+/** The entry: a turn about Y (0.7 rad) and a place inside block (0, 0); a column-major matrix, scale 1 (what three's `Matrix4.compose` gave). */
+const ENTRY = { elements: ((): number[] => {
+  const c = Math.cos(0.7), sn = Math.sin(0.7);
+  return [c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 50.5, 3.25, 80.75, 1];
+})() };
+const GOLD = JSON.parse(readFileSync(new URL('./fixtures/acgl2-static-anim-handbuilt-golden.json', import.meta.url), 'utf8')) as Record<string, { dts: number[]; poses: number[][][] }>;
 
 /** syntheticAnim without hooks. */
 function plainAnim(parts: number, n: number): Animation {
@@ -41,27 +46,10 @@ function build(r: Rig, n = PARTS): ObjectRec {
   return makeRec(0x02000001, Array.from({ length: n }, () => chain), { scales: SCALES.slice(0, n) });
 }
 
-/** What three holds for the object after `dts` steps of its driver: each part's world matrix (ENTRY x the part Object3D's local matrix), per step. */
-function threePoses(anim: Animation, dts: number[], n = PARTS): Float64Array[][] {
-  const root = new THREE.Group();
-  const nodes: THREE.Object3D[] = [];
-  for (let i = 0; i < n; i++) {
-    const p = new THREE.Group();
-    p.name = `part_${i}`;
-    const s = SCALES[i];
-    if (s) p.scale.set(s.x, s.z, s.y);
-    root.add(p); nodes.push(p);
-  }
-  tagStaticDefaultAnimation(root, 0x02000001, anim.id);
-  const driver = new StaticAnimationDriver({ loadAnimation: () => anim });
-  driver.attach(root);
-  const read = (): Float64Array[] => nodes.map((p) => {
-    p.updateMatrix();
-    return Float64Array.from(new THREE.Matrix4().multiplyMatrices(ENTRY, p.matrix).elements);
-  });
-  const out = [read()];
-  for (const dt of dts) { driver.update(dt); out.push(read()); }
-  return out;
+/** What three held for the object after `dts` steps of its driver (recorded): each part's world matrix per step. The clock must be the recorded one. */
+function threePoses(key: string, dts: number[]): Float64Array[][] {
+  expect(dts, `the clock of '${key}' is the recorded one`).toEqual(GOLD[key].dts);
+  return GOLD[key].poses.map((step) => step.map((m) => Float64Array.from(m)));
 }
 
 function expectWorld(r: Rig, h: number, expected: Float64Array[], where: string): void {
@@ -88,7 +76,7 @@ describe('static animations: acgl2 against the three.js driver (live)', () => {
     const times: number[] = [0];
     for (let k = 1; k <= 80; k++) times.push(times[k - 1] + [0.0161, 0.0333, 0.2, 0.0713, 0.0161][k % 5]);
     const dts = times.slice(1).map((t, k) => t - times[k]);
-    const want = threePoses(anim, dts);
+    const want = threePoses('varied', dts);
     sa.update(times[0]); // the clock starts
     expectWorld(r, h, want[0], 'build pose');
     let moved = 0;
@@ -110,7 +98,7 @@ describe('static animations: acgl2 against the three.js driver (live)', () => {
     const DT = 0.0161, N = 60;
     const times: number[] = [0];
     for (let k = 1; k <= N; k++) times.push(k * DT);
-    const want = threePoses(anim, times.slice(1).map((t, k) => t - times[k]));
+    const want = threePoses('pacing', times.slice(1).map((t, k) => t - times[k]));
     sa.update(times[0]);
     for (let k = 1; k <= N; k++) {
       sa.update(times[k]);
@@ -140,7 +128,7 @@ describe('static animations: acgl2 against the three.js driver (live)', () => {
     sa.update(t0 + 0.0001 + 0.034 + 2.5 + 0.04); // dt 0.04: a normal step again, the 2.5 s gap is gone
     expect(sa.stats).toMatchObject({ stepped: 2, paced: 1, resets: 2 });
     const dt2 = (t0 + 0.0001 + 0.034 + 2.5 + 0.04) - (t0 + 0.0001 + 0.034 + 2.5);
-    const want = threePoses(anim, [dt1, dt2]);
+    const want = threePoses('gate', [dt1, dt2]);
     expectWorld(r, h, want[2], 'after the two real steps');
   });
 
@@ -150,7 +138,7 @@ describe('static animations: acgl2 against the three.js driver (live)', () => {
     const { sa, h } = held(r, anim, 0);
     const dts: number[] = [];
     for (let k = 0; k < 40; k++) dts.push(0.0333);
-    const want = threePoses(anim, dts);
+    const want = threePoses('undrawn', dts);
     // The camera looks away: nothing of the object is in the view for the whole run.
     const away = frame([60, 5, 400]); // the object (z about 80) is behind this camera (it looks toward +z)
     let t = 0;
@@ -300,8 +288,8 @@ describe('static animations: SetOmega spin (Frame::grotate per step, retail)', (
       const parts = partFrames(8, dtSec);
       for (let j = 1; j <= 8; j++) {
         let q = q0; for (let i = 0; i < j - 1; i++) q = grotate(q, omega);
-        const want = new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().fromArray(entryAc(q)), new THREE.Matrix4().fromArray(parts[j - 1]));
-        for (let c = 0; c < 16; c++) expect(Math.abs(mats[j - 1][c] - want.elements[c]), `step ${j} element ${c}`).toBeLessThan(1e-9);
+        const want = mul4Into(new Float64Array(16), entryAc(q), parts[j - 1]);
+        for (let c = 0; c < 16; c++) expect(Math.abs(mats[j - 1][c] - want[c]), `step ${j} element ${c}`).toBeLessThan(1e-9);
       }
       expect(sa.stats.spun).toBe(7);
     });
@@ -337,8 +325,9 @@ describe('static animations: allocation', () => {
     const anim = plainAnim(PARTS, 14);
     const sa = new StaticAnimations(r.w.dyn!, () => anim, 0);
     for (let k = 0; k < 12; k++) {
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(20 + k * 9, 3, 60 + (k % 4) * 8), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), k * 0.4), new THREE.Vector3(1, 1, 1));
-      expect(sa.tryAdd(0, 0x02000001, 1, build(r), m.elements)).toBe(true);
+      const c = Math.cos(k * 0.4), sn = Math.sin(k * 0.4);
+      const m = [c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 20 + k * 9, 3, 60 + (k % 4) * 8, 1]; // a turn about Y and a place
+      expect(sa.tryAdd(0, 0x02000001, 1, build(r), m)).toBe(true);
     }
     const f = frame([60, 5, -30]);
     // The clock is a typed-array element (a captured `let` holding a double allocates 16 B a store: README "Allocation rules").

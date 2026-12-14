@@ -8,7 +8,7 @@
  *     from the stab and animation definitions below (frames, the 1/30 s quantum, the 2 s rule), never from CellLoader's output.
  *   - Real dats (needs DAT files): tests/fixtures/acgl2-cell-stab-anim-golden.json holds, for real animated cell stabs (one in landblock 0x0007, one with a script as well, one
  *     with three or more parts), what the three.js renderer's own `StaticAnimationDriver` left on every part after each step of a fixed clock and the stab's old placement
- *     (tools/record-cell-stab-anim-golden.ts: the driver the pre-acgl2 client, fdf0e334, looped cell stabs with). Nothing acgl2 computed is in it. Here the same cells are
+ *     (recorded at f4c56d02 by tools/record-cell-stab-anim-golden.ts, deleted with the driver it ran: the driver the pre-acgl2 client, fdf0e334, looped cell stabs with). Nothing acgl2 computed is in it. Here the same cells are
  *     loaded through `Acgl2.loadCell` over the real dats and every part's world matrix is compared with the recording, in both step modes.
  *
  * Mutation proofs (each run in a `cp -a` copy, restored by copy, killed by the test named): `DEFAULT_STAB_POLICY.fileAnimated` back to false (the policy test, the held
