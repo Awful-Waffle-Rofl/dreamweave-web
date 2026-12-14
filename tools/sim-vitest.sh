@@ -63,7 +63,7 @@ else
     export ACJS_GATE_TRACE_DIR="$out/trace"
     export ACJS_GATE_UNHANDLED_FILE="$out/unhandled.json"
     # the ambient switches the tracer treats as inert are pinned, so a pass means the same on every machine
-    export TZ=UTC; unset CI
+    export TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8; unset CI
     extra=()
     if [ -n "$skip_gz" ]; then
       if [ -n "$cache_major" ] && [ "$(node -p 'process.versions.node.split(".")[0]')" != "$cache_major" ]; then

@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
@@ -244,6 +244,9 @@ async function main() {
   return 2;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) { // not `file://${argv[1]}`: a path with a space is %20-encoded in import.meta.url, and main would silently never run
+// Compare real paths: `file://${argv[1]}` never matches a path with a space (%20 in import.meta.url), and Node puts the REAL path of the
+// main module in import.meta.url, so a symlinked checkout never matched argv[1] either; main would silently never run.
+const isMain = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; } })();
+if (isMain) {
   main().then((c) => process.exit(c), (e) => { console.error(`gate-cache: ${e && e.message ? e.message : e}`); process.exit(2); });
 }

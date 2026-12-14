@@ -149,7 +149,7 @@ export const CONFIG_ENTRIES = ['vitest.config.ts', 'tests/_harness/suite-guard.t
  */
 export const ENV_ALLOW = [
   /^ACJS_DAT_(DIR|SETS_DIR)$/, /^ACJS_TEST_(LOCK|WORKERS)$/, /^ACJS_SKIP_PERF_SELFTESTS$/, /^ACJS_GATE_/, /^PERF_(RESTORE|GOD)_OWED_FILE$/,
-  /^NODE(_|$)/, /^VITEST/, /^VITE_/, /^npm_/, /^(CI|HOME|USER|LOGNAME|PATH|PWD|OLDPWD|SHELL|TERM|COLORTERM|TZ|LANG|LANGUAGE|TMPDIR|TMP|TEMP|DEBUG|FORCE_COLOR|NO_COLOR|MODE|BASE_URL|PROD|DEV|SSR|TEST|INIT_CWD|SHLVL|_)$/,
+  /^NODE(_|$)/, /^VITEST/, /^VITE_(USER_NODE_ENV|DEBUG_FILTER|NAME)$/, /^npm_/, /^(CI|HOME|USER|LOGNAME|PATH|PWD|OLDPWD|SHELL|TERM|COLORTERM|TZ|LANG|LANGUAGE|TMPDIR|TMP|TEMP|DEBUG|FORCE_COLOR|NO_COLOR|MODE|BASE_URL|PROD|DEV|SSR|TEST|INIT_CWD|SHLVL|_)$/,
   /^LC_/,
   // read by the libraries every worker loads (vite, ws, graceful-fs, chokidar, esbuild, playwright-core, ...): measured on the 485-file wide set
   // (a seed run flagged 266 files, 224 of them for these names alone), none of them is a project switch

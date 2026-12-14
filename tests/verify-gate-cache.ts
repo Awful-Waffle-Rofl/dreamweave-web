@@ -346,6 +346,9 @@ describe('run-time read tracer (child process)', () => {
     expect(runTrace("void process.env.BRIDGE_ERA_PROBE;").trace.flags).toContain('env:BRIDGE_ERA_PROBE');
     expect(runTrace("void process.env.UB_MAP_SOMETHING; void process.env.JUDDER_REPORT;").trace.flags).toEqual(expect.arrayContaining(['env:UB_MAP_SOMETHING', 'env:JUDDER_REPORT']));
     expect(runTrace("void process.env.FORCE_COLOR; void process.env.TZ; void process.env.CI;").trace.flags).toEqual([]);
+    // VITE_ is not allowed wholesale: the project's own switches flag, the names Vite itself reads do not
+    expect(runTrace("void process.env.VITE_ACJS_EDITION; void process.env.VITE_ACJS_URL_OVERRIDES;").trace.flags).toEqual(expect.arrayContaining(['env:VITE_ACJS_EDITION', 'env:VITE_ACJS_URL_OVERRIDES']));
+    expect(runTrace("void process.env.VITE_USER_NODE_ENV; void process.env.VITE_DEBUG_FILTER;").trace.flags).toEqual([]);
     expect(runTrace("void process.env.HOME; void process.env.ACJS_DAT_DIR;").trace.flags).toEqual([]);
     expect(runTrace("fs.writeFileSync('../outside.txt', 'x'); fs.readFileSync('../outside.txt');").trace.flags.some((f: string) => f.startsWith('external:'))).toBe(true);
   });
@@ -711,5 +714,41 @@ describe('store hygiene, entry age and the milestone report', () => {
     expect(sets.milestone.files).not.toContain(synth);
     expect(sets.milestone.files).toContain('tests/verify-world-geom-cellgeom.ts');
     expect(sets.wide.filters.some((f: string) => synth.startsWith(f))).toBe(true);
+  });
+});
+
+describe('job environment pins and CLI entry through a symlink', () => {
+  it('MUTATION cache mode pins TZ, LANG and LC_ALL and unsets CI whatever the machine had', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-pin-'));
+    dirs.push(d);
+    fs.mkdirSync(path.join(d, 'tools'), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, 'tools/sim-vitest.sh'), path.join(d, 'tools/sim-vitest.sh'));
+    fs.mkdirSync(path.join(d, 'node_modules/.bin'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'node_modules/.bin/vitest'), '#!/bin/bash\n', { mode: 0o755 });
+    fs.mkdirSync(path.join(d, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'bin/npx'), '#!/bin/bash\necho "PIN TZ=$TZ LANG=$LANG LC_ALL=$LC_ALL CI=${CI-unset}"\nexit 0\n', { mode: 0o755 });
+    fs.mkdirSync(path.join(d, 'dats'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'dats/client_portal.dat'), 'x');
+    const out = spawnSync('bash', [path.join(d, 'tools/sim-vitest.sh'), '--cache-trace', '--', 'tests/verify-x.ts'], {
+      cwd: d, encoding: 'utf8',
+      env: { ...process.env, PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, CI: '1', TZ: 'America/Los_Angeles', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8', ACJS_DAT_DIR: path.join(d, 'dats') },
+    });
+    expect(out.stdout + out.stderr).toContain('PIN TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=unset');
+  });
+
+  it('MUTATION the CLI runs when its checkout is reached through a symlink (and through a path with a space)', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gate cli-'));
+    dirs.push(base);
+    const real = path.join(base, 'real');
+    fs.mkdirSync(path.join(real, 'tools/lib'), { recursive: true });
+    for (const f of ['tools/gate-cache.mjs', 'tools/lib/gate-cache.mjs', 'tools/lib/gate-cache-closure.mjs']) fs.copyFileSync(path.join(REPO_ROOT, f), path.join(real, f));
+    const link = path.join(base, 'link');
+    fs.symlinkSync(real, link);
+    const store = path.join(base, 'store');
+    for (const root of [real, link]) {
+      const out = spawnSync(process.execPath, [path.join(root, 'tools/gate-cache.mjs'), 'stats'], { cwd: base, encoding: 'utf8', env: { ...process.env, ACJS_GATE_CACHE_DIR: store } });
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout, `via ${root}`).toContain('vitest entries=');
+    }
   });
 });
