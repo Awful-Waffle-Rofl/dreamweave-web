@@ -13,7 +13,8 @@
  * `visible`, the part's `acDegrade.level`, and the quaternion (billboard holders). Then a plain-graph billboard chain.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as THREE from 'three';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
@@ -226,6 +227,61 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
     // The reach resample fired: some group was re-evaluated because a motion took its parts past the reach its range was built with.
     expect(B.lod.groupCensus().reachResamples, 'groups re-evaluated by the reach resample').toBeGreaterThan(0);
   });
+
+  // C1b-3c: DegradeLod reads an animated creature's part poses from the object's RECORD (nothing poses a server object's part nodes any more). The golden is the per-frame digest
+  // of every node's visible flag, degrade level and (non-part) quaternion, recorded from the code at the base of C1b-3c, where AnimatedEntity posed the part nodes and DegradeLod
+  // measured those. A creature mid-walk, run, attack and death at degrade distance 0 and 20 changes levels with its limbs' reach, so a rest pose (the old nodes never posed)
+  // gives a different digest series.
+  const POSE_GOLDEN = JSON.parse(readFileSync(new URL('./fixtures/c1b3c-degrade-pose-golden.json', import.meta.url), 'utf8')) as { runs: Record<string, { digests: string[]; distinct: number }> };
+  const poseDigest = (roots: readonly THREE.Object3D[]): string => {
+    const out: string[] = [];
+    roots.forEach((root, ri) => {
+      let i = 0;
+      root.traverse((o) => {
+        const lvl = (o.userData.acDegrade as { level?: number } | undefined)?.level;
+        const q = o.quaternion;
+        const isPart = /^part_\d+$/.test(o.name);
+        out.push(`${ri}/${i++} ${o.visible ? 1 : 0} ${lvl ?? '-'} ${isPart ? '' : [q.x, q.y, q.z, q.w].map((v) => (Math.round(v * 1e6) / 1e6 + 0).toFixed(6)).join(',')}`);
+      });
+    });
+    return createHash('sha1').update(out.join('\n')).digest('hex').slice(0, 16);
+  };
+  for (const fast of [false, true]) for (const dd of [0, 20]) it(`animated creatures: the degrade levels and holder orientations equal the old node path's (golden), fast=${fast} degrade distance ${dd}`, () => {
+    setLodFastOverride(fast);
+    const W = world(portal);
+    W.lod.setPrefs({ degradeDistance: dd });
+    const roots: THREE.Object3D[] = [], spots: THREE.Vector3[] = [], guids: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const c = CREATURES[i % CREATURES.length], guid = 0x80003000 + i;
+      const ang = i * 2.399963, d = 1.5 + i * 0.9;
+      const at = new THREE.Vector3(Math.sin(ang) * d, 0, Math.cos(ang) * d);
+      const a = create(W.som, c, guid);
+      a.position.copy(at);
+      roots.push(a); spots.push(at); guids.push(guid);
+    }
+    const viewer = new THREE.Vector3();
+    const want = POSE_GOLDEN.runs[`fast=${fast},dd=${dd}`];
+    const got: string[] = [];
+    for (let f = 0; f < 720; f++) {
+      const all = (fn: (m: NonNullable<ReturnType<ServerObjectManager['getAnimated']>>['motionManager'], i: number) => void): void => {
+        guids.forEach((g, i) => { const e = W.som.getAnimated(g); if (e) fn(e.motionManager, i); });
+      };
+      if (f === 60) all((m, i) => { m.setForwardMotion(i % 2 ? MotionCommand.RunForward : MotionCommand.WalkForward, 1); });
+      if (f === 200) all((m) => { m.setForwardMotion(MotionCommand.Ready, 1); m.setStance(MotionCommand.HandCombat); });
+      if (f >= 240 && f < 480 && f % 40 === 0) all((m, i) => { m.queueAction([MotionCommand.AttackHigh1, MotionCommand.AttackMed1, MotionCommand.AttackLow1][(i + f / 40) % 3], 1); });
+      if (f === 500) all((m) => { m.playDeath(MotionCommand.Dead & 0xffff, 1); });
+      W.som.updateAnimations(1 / 30);
+      for (let i = 0; i < spots.length; i++) roots[i].position.copy(spots[i]);
+      W.scene.updateMatrixWorld();
+      viewer.set(Math.sin(f * 0.01) * 3, 1.6, 8 + Math.sin(f * 0.004) * 5);
+      W.lod.updateParts(viewer, W.scene);
+      got.push(poseDigest(roots));
+    }
+    expect(new Set(got).size, 'not a constant series').toBe(want.distinct);
+    const firstBad = got.findIndex((d, f) => d !== want.digests[f]);
+    expect(firstBad, `first frame whose digest differs from the golden`).toBe(-1);
+    if (fast) expect(W.lod.groupCensus().reachResamples, 'the reach resample fired on the real pose').toBeGreaterThan(0);
+  }, 240_000);
 });
 
 describe('lod fast (plain graphs)', () => {
