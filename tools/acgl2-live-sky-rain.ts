@@ -11,6 +11,8 @@
  * nearly never on screen at a sampled frame; its EMITTER is. The rain streaks themselves are sky dome meshes (not particles), so a screenshot is the only check of those.
  *
  * Output: `<runs-dir>/<label>/sky-rain.json`, `sky-rain-peak.png`, `sky-rain-last.png`. Exit 0 when ok, 4 when not, 3 when the page did not load or has no acgl2 contract.
+ * The peak PNG is best effort: a WebGL canvas read outside the frame that drew it (the buffer is not preserved) can come back blank. It showed the full-screen lightning flash on the
+ * first live run (job 20261214064935-c7c339), so it worked there, but a blank peak PNG is not a failed check; the layer stats in the json are the verdict.
  * `--min-before-instances` (default 1), `--min-after-emitters` (default 1), `--min-after-instances` (default 0). Never reads `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -44,7 +46,11 @@ export const SAMPLE_JS = (ms: number): string => `(async () => {
   let layers = null, frames = 0, bestAfter = 0, peakUrl = null;
   const gl = window.__ac.sceneManager.renderer.getContext(), canvas = gl.canvas;
   while (performance.now() - t0 < ${ms}) {
-    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    // Race each frame against a 1 s timer: a tab that gets no frames (hidden, throttled) still ends at the sample time, with those frames uncounted.
+    let timer = 0;
+    const fired = await Promise.race([new Promise((r) => requestAnimationFrame(() => r(true))), new Promise((r) => { timer = setTimeout(() => r(false), 1000); })]);
+    clearTimeout(timer);
+    if (!fired) continue;
     const ls = layersOf(); if (!ls) continue;
     if (!layers) layers = ls.map(peak);
     frames++;

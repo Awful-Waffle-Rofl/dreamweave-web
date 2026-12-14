@@ -38,6 +38,25 @@ describe('acgl2-live-sky-rain verdict', () => {
   });
 });
 
+describe('SAMPLE_JS sampling loop', () => {
+  /** Run the page task in Node with page stubs; `raf` decides whether frames ever fire. */
+  const run = (raf: (cb: () => void) => void, ms: number): Promise<{ frames: number; layers: unknown; peakUrl: string | null }> => {
+    const stats = { emitters: 1, instances: 1 };
+    const win = { __ac: { acgl2: { debugInstance: () => ({ skyParticles: [{ stats }, { stats }] }) }, sceneManager: { renderer: { getContext: () => ({ canvas: { toDataURL: () => 'data:image/png;base64,' } }) } } } };
+    return new Function('window', 'requestAnimationFrame', `return ${SAMPLE_JS(ms)};`)(win, raf) as Promise<{ frames: number; layers: unknown; peakUrl: string | null }>;
+  };
+  it('a tab that gets no animation frame still ends at the sample time, with frames 0', async () => {
+    const r = await run(() => { /* the frame never fires */ }, 50);
+    expect(r.frames).toBe(0);
+    expect(r.layers).toBeNull();
+  }, 10_000);
+  it('with frames firing it counts them and the layer peaks', async () => {
+    const r = await run((cb) => { setTimeout(cb, 1); }, 60);
+    expect(r.frames).toBeGreaterThan(0);
+    expect((r.layers as Array<{ maxInstances: number }>)[0].maxInstances).toBe(1);
+  }, 10_000);
+});
+
 describe('eastham-square-rain scenario', () => {
   const s = loadScenario('eastham-square-rain');
   it('pins a Rainy day group, a time inside the thunder window and shown sky emitters', () => {
