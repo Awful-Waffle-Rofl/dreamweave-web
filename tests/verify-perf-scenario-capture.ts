@@ -27,7 +27,7 @@ import { applyPinsJs, judgePins, type PinState, parseScenario, serializeScenario
 import { cameraZoomToJs } from '../tools/lib/camera-pins.ts';
 import { runInNewContext } from 'node:vm';
 import type { PlayerPosition } from '../packages/renderer/src/network/MovementSync.ts';
-import type { DegradePrefs } from '../packages/renderer/src/models/DegradeLod.ts';
+import type { DegradePrefs } from '@ac/world-geom/degrade.js';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cmdCheck, cmdImport } from '../tools/perf-scenario.ts';
 

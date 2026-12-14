@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
@@ -10,7 +9,7 @@ import {
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
 import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
 import {
-  BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS, boomCylinderBest, boomLandContactCounts, boomMeshDistanceXyz, boomRayAnswer, type BoomApart,
+  BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS, boomCylinderBest, boomLandContactCounts, boomMeshDistanceXyz, boomRayAnswer, type BoomApart, type BoomVec3,
 } from '@ac/world-geom/cameraBoom.js';
 import { rayPartVisitHits, type PickRay } from '@ac/world-geom/pickGeom.js';
 import { CollisionPartRecord, type CollisionPart } from '@ac/world-geom/records/collisionParts.js';
@@ -477,7 +476,8 @@ function planeRestLift(poly: PhysicsPolygon, center: { x: number; y: number; z: 
   if (nUp <= PHYSICS_EPSILON) return null;
   return (radius - (n.x * center.x + n.y * center.y + n.z * center.z + poly.plane.distance)) / nUp;
 }
-const scratchLanding = new THREE.Vector3();
+/** getAdjustedMovement's landing probe position, one object for every call (plain x, y, z: the collision reads positions, never methods). */
+const scratchLanding: BoomVec3 = { x: 0, y: 0, z: 0 };
 /** riseLimit's sweep step (m): a few cm of headroom lost at most. */
 const RISE_STEP_M = 0.05;
 /** riseLimit: a face stops the rise when its normal points down by more than this (cos): ceilings, not walls. */
@@ -1489,7 +1489,7 @@ export class DungeonCollision {
    * For BSP cells: tests sphere at proposed destination position.
    * Falls back to raycaster for outdoor collision.
    */
-  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
+  getAdjustedMovement(pos: BoomVec3, deltaX: number, deltaZ: number): [number, number] {
     this.lastStepUp = 0;
     if (Math.abs(deltaX) < 0.001 && Math.abs(deltaZ) < 0.001) return [deltaX, deltaZ];
 
@@ -1533,7 +1533,7 @@ export class DungeonCollision {
    * is within StepUpHeight is a step up tried, otherwise the body slides.
    */
   private obstacleTestMovement(
-    pos: THREE.Vector3,
+    pos: BoomVec3,
     deltaX: number,
     deltaZ: number,
   ): { nx: number; nz: number; sphere: number; rise: number } | null {
@@ -1600,7 +1600,7 @@ export class DungeonCollision {
     return null;
   }
 
-  private bspGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
+  private bspGetAdjustedMovement(pos: BoomVec3, deltaX: number, deltaZ: number): [number, number] {
     // Convert movement to AC Z-up: Three.js (dX, 0, dZ) → AC (dX, dZ, 0)
     const acMovement = { x: deltaX, y: deltaZ, z: 0 };
 
@@ -1934,7 +1934,7 @@ export class DungeonCollision {
    * walkable at FloorZ, so the raised body no longer climbs it.
    */
   private bspStepUp(
-    pos: THREE.Vector3, deltaX: number, deltaZ: number,
+    pos: BoomVec3, deltaX: number, deltaZ: number,
   ): number | null {
     const destX = pos.x + deltaX;
     const destZ = pos.z + deltaZ;
@@ -2000,7 +2000,8 @@ export class DungeonCollision {
     const lift = gz - footY;
     const baseY = pos.y + lift;
     if (!this.bodyFitsAt(gx, gy, baseY)) return null;
-    if (this.obstacleTestMovement(scratchLanding.set(pos.x, baseY, pos.z), deltaX, deltaZ)) return null;
+    scratchLanding.x = pos.x; scratchLanding.y = baseY; scratchLanding.z = pos.z;
+    if (this.obstacleTestMovement(scratchLanding, deltaX, deltaZ)) return null;
     return lift;
   }
 
@@ -2238,7 +2239,7 @@ export class DungeonCollision {
    * `worldPos.y` is the floor-relative base Y the spheres are stacked above.
    */
   private bspTestMovement(
-    worldPos: THREE.Vector3,
+    worldPos: BoomVec3,
     dxWorld: number,
     dzWorld: number,
     acMovement: { x: number; y: number; z: number },
@@ -2930,7 +2931,7 @@ export class DungeonCollision {
    * passes CAMERA_MIN_BOOM (retail has no minimum).
    */
   getCameraDistance(
-    playerPos: THREE.Vector3, behindX: number, behindZ: number, maxDist: number, behindY = 0, landFrom = 0,
+    playerPos: BoomVec3, behindX: number, behindZ: number, maxDist: number, behindY = 0, landFrom = 0,
     minBoom = 0.5,
   ): number {
     const hLen = Math.sqrt(behindX * behindX + behindZ * behindZ);
@@ -3030,7 +3031,7 @@ export class DungeonCollision {
    * against the ray's whole length.
    */
   viewerSphereContact(
-    pivot: THREE.Vector3, dx: number, dy: number, dz: number, limit: number, surface?: { landFrom: number },
+    pivot: BoomVec3, dx: number, dy: number, dz: number, limit: number, surface?: { landFrom: number },
   ): number {
     if (!(limit > 0)) return limit;
     const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
@@ -3069,7 +3070,7 @@ export class DungeonCollision {
   }
 
   /** viewerSphereContact's probe: the sphere `s` m along the boom, moved a millimetre further, meets something it moves into. */
-  private viewerTouchedAt(pivot: THREE.Vector3, dx: number, dy: number, dz: number, s: number): boolean {
+  private viewerTouchedAt(pivot: BoomVec3, dx: number, dy: number, dz: number, s: number): boolean {
     const c = this.viewerProbeFrom, e = this.viewerProbeTo;
     c.x = pivot.x + dx * s; c.y = pivot.y + dy * s; c.z = pivot.z + dz * s;
     e.x = c.x + dx * VIEWER_PROBE_STEP; e.y = c.y + dy * VIEWER_PROBE_STEP; e.z = c.z + dz * VIEWER_PROBE_STEP;
@@ -3135,7 +3136,7 @@ export class DungeonCollision {
     cands.length = 0;
   }
 
-  private raycastGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
+  private raycastGetAdjustedMovement(pos: BoomVec3, deltaX: number, deltaZ: number): [number, number] {
     if (this.collisionParts.count === 0) return [deltaX, deltaZ];
     if (!this.castMovement(pos, deltaX, deltaZ)) return [deltaX, deltaZ];
 
@@ -3159,7 +3160,7 @@ export class DungeonCollision {
   }
 
   /** The wall (a hit whose normal is not a floor's) in the way of a move: leaves its horizontal normal in castNormalX / Z; false when clear. */
-  private castMovement(pos: THREE.Vector3, dx: number, dz: number): boolean {
+  private castMovement(pos: BoomVec3, dx: number, dz: number): boolean {
     const moveLen = Math.sqrt(dx * dx + dz * dz);
     if (moveLen < 0.001) return false;
     const dirX = dx / moveLen, dirZ = dz / moveLen;

@@ -26,6 +26,12 @@ export interface RgbaImage {
   height: number;
 }
 
+/**
+ * A lazy decoder for a SurfaceTexture's level-0 (highres) image: read from client_highres.dat (or portal.dat) only when
+ * Very High first asks for it. Returns null when the level does not exist.
+ */
+export type HiResSource = () => RgbaImage | null;
+
 /** Which SurfaceTexture level to decode: the portal level (retail's High, the last entry) or level 0 (the highres level). */
 export type SurfaceTextureLevel = 'portal' | 'hires';
 

@@ -26,7 +26,7 @@ import { type FileKey, fileKey, splitFileKey } from '../../dat/streaming/DatStor
 import { PREWORLD_LAYOUTS } from '../../dat/streaming/StreamingDats.js';
 import { CHARGEN_LAYOUTS, inWorldLayoutIds } from '../../dat/streaming/WorldSplit.js';
 import { type ChargenPrefetchSources, chargenAppearanceIds, chargenBaseIds } from '../../models/ChargenPrefetch.js';
-import { regionDetailSurfaces } from '../../models/DetailTexturing.js';
+import { regionDetailSurfaces } from '@ac/world-geom/detailSurfaces.js';
 import { PATCH_SPLASH_DAT_FILES, patchSplashDependencies } from '../../ui/PatchScreen.js';
 import { MAP_HOUSE_ICON_MEDIA } from '../../ui/MapMarkers.js';
 import type { LocalChainReader, LocalDatDirectory } from './types.js';

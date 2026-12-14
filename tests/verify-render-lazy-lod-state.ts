@@ -11,7 +11,8 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
-import { applyRetailLighting, retailLightingKindOf, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';

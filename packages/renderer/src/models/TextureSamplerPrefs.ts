@@ -2,14 +2,8 @@ import * as THREE from 'three';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
   RETAIL_MIN_TEX_SIZE, isPalettedImage, markPalettedImage, shiftedTextureSize, boxDownsampleRGBA, downsampleRGBA,
-  scaleRGBAForShift, cropRGBA, pointSubsampleRGBA, type RgbaImage,
+  scaleRGBAForShift, cropRGBA, pointSubsampleRGBA, type RgbaImage, type HiResSource,
 } from '@ac/world-geom/TextureDecoder.js';
-
-// The three.js-free image helpers moved to @ac/world-geom (TextureDecoder); every old import path keeps working.
-export {
-  isPalettedImage, markPalettedImage, shiftedTextureSize, boxDownsampleRGBA, downsampleRGBA,
-  scaleRGBAForShift, cropRGBA, pointSubsampleRGBA, type RgbaImage,
-};
 
 /**
  * CORE.17.h.g.c — the Config tab's Rendering Quality texture preferences
@@ -118,8 +112,6 @@ export const RETAIL_DEFAULT_ENVIRONMENT_TEXTURE_DETAIL = 1;
 
 /** RenderDeviceD3D::BeginScene: D3DSAMP_MIPMAPLODBIAS for Sharp. */
 export const SHARP_MIP_LOD_BIAS = -1.4;
-/** ImgTex::min_tex_size (.data 0x81e918) - lives with the decoder (@ac/world-geom), re-exported here. */
-export { RETAIL_MIN_TEX_SIZE };
 /** ImageShift (.rdata 0x7c638c), indexed by the landscape texture scale. */
 export const LANDSCAPE_IMAGE_SHIFT: readonly number[] = [0, 1, 2, 4, 8];
 /** DDDManager.HiFi_String_As_Int ("HiFi") — the DBCache id RenderTexture::ShouldDropHighDetail probes for client_highres.dat. */
@@ -378,13 +370,6 @@ export function markSamplerBias(material: THREE.Material): void {
 }
 
 // ── The live preference set + texture registry ────────────────────────────
-
-/**
- * A lazy decoder for a SurfaceTexture's level-0 (highres) image — the
- * TextureManager reads it from client_highres.dat (or portal.dat) only when
- * Very High first asks for it. Returns null when the level does not exist.
- */
-export type HiResSource = () => RgbaImage | null;
 
 export interface RegisterOptions {
   /** The level-0 source for an environment texture (ignored for landscape textures). */

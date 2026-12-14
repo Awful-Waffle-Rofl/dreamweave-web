@@ -14,7 +14,6 @@
  * real tunnel walk is in verify-bug-holtburg-statue-tunnel-wall.ts.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 
 type V3 = [number, number, number];
@@ -78,7 +77,7 @@ function world(withPortals: boolean, ...shellWalls: number[]): DungeonCollision 
 }
 
 /** One 0.1 m step west from AC (x, 0) with the feet at z 0 (THREE: x, y up, z = AC y). */
-const stepWest = (dc: DungeonCollision, x: number) => dc.getAdjustedMovement(new THREE.Vector3(x, 0, 0), -0.1, 0)[0];
+const stepWest = (dc: DungeonCollision, x: number) => dc.getAdjustedMovement({ x: x, y: 0, z: 0 }, -0.1, 0)[0];
 
 describe('building shells from inside an env cell (BUG.bunker-sealed-at-ground)', () => {
   it('deep in the cell, away from its outside portal\'s plane, a shell wall is no wall', () => {
@@ -122,7 +121,7 @@ describe('the sliding normal a blocked step leaves (BUG.ramp-sliding-normal-stuc
 
   it('a wall the step runs into is the sliding normal', () => {
     const dc = only(wallAt(0));
-    dc.getAdjustedMovement(new THREE.Vector3(0.55, 0, 0), -0.1, 0.05);
+    dc.getAdjustedMovement({ x: 0.55, y: 0, z: 0 }, -0.1, 0.05);
     expect(dc.collisionNormal).not.toBeNull();
     expect(dc.collisionNormal!.x).toBeCloseTo(1, 6);
   });
@@ -130,7 +129,7 @@ describe('the sliding normal a blocked step leaves (BUG.ramp-sliding-normal-stuc
   it('a walkable ramp face the feet run into (its step-up refused) is not', () => {
     // A 36° ramp (normal z 0.81) rising westward from x 0: 2 m up over 2.75 m, too high to step onto at once.
     const dc = only([[0, -2, 0], [0, 2, 0], [-2.75, 2, 2], [-2.75, -2, 2]]);
-    dc.getAdjustedMovement(new THREE.Vector3(0.6, -1.5, 0), -0.3, 0);
+    dc.getAdjustedMovement({ x: 0.6, y: -1.5, z: 0 }, -0.3, 0);
     expect(dc.collisionNormal).toBeNull();
   });
 });

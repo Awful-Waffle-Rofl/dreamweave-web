@@ -41,7 +41,8 @@
 
 import * as THREE from 'three';
 import { partMeshes } from '../models/ObjectTranslucency.js';
-import { applyRetailLighting, isCellDelayedVariant, retailLightingKindOf, setMaterialLuminosity, srgbToLinear } from '../models/RetailLighting.js';
+import { applyRetailLighting, isCellDelayedVariant, setMaterialLuminosity } from '../models/RetailLighting.js';
+import { retailLightingKindOf, srgbToLinear } from '@ac/world-geom/lightingMath.js';
 
 /** `SearchReason` (acclient.pdb): why the SmartBox looked for an object. */
 export const enum SearchReason {

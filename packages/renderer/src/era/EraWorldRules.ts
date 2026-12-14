@@ -7,7 +7,8 @@
  */
 import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
-import type { LightColourRule, PointLightRule } from '../models/RetailLighting.js';
+import type { PointLightRule } from '../models/RetailLighting.js';
+import type { LightColourRule } from '@ac/world-geom/lightingMath.js';
 
 /** Which lights make the world pool: the end-of-retail rule or the 1999 client's (caps `ac1999LightCapsOf` in @ac/world-geom). */
 export type LightPoolRule = 'eor' | 'ac1999';
@@ -126,7 +127,7 @@ export interface EraWorldRules {
    */
   textureSampling: TextureSamplingRule;
   /**
-   * What a light's colour does (RetailLighting.lightColourRule). End of retail: 'rgb', colour ×
+   * What a light's colour does (world-geom lightingMath lightColourRule). End of retail: 'rgb', colour ×
    * level per channel. 1999: 'intensityOnly', one intensity per vertex and no light colour read
    * (0x5832b0 / 0x5832f0 / 0x583330 into vertex + 0x44, the scalar landscape arm of 0x47d8a0, the
    * grey diffuse of 0x5836e0): every light draws white at its own level.

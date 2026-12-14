@@ -14,9 +14,8 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
-import {
-  DegradeLod, DegradeMode, partScaleZ, selectDegradeLevel, RETAIL_DEGRADE_PREFS, type DegradeChain,
-} from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, partScaleZ, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeMode, selectDegradeLevel, RETAIL_DEGRADE_PREFS } from '@ac/world-geom/degrade.js';
 
 function rng(seed: number): () => number {
   let s = seed >>> 0;

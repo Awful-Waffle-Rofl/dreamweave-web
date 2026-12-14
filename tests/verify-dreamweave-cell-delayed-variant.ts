@@ -5,7 +5,8 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
-import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, retailLightingKindOf, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { copyLitMaterial } from '../packages/renderer/src/world/SelectionLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';

@@ -1849,7 +1849,6 @@ describe('the local player (A4.7b)', () => {
     const NPC = 0x80000200;
     /** What the host's ServerObjectManager answers for: the world's objects, never the local player. */
     const hostObjects = (r: Rig): Acgl2PickObjects => ({
-      pickNearest: () => null,
       getAllObjects: () => new Map([...r.world.keys()].map((g) => [g, { guid: g, uiHidden: false } as unknown as ServerObject])),
     });
     const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
@@ -1882,22 +1881,22 @@ describe('the local player (A4.7b)', () => {
       const own: OwnPickHit = { guid: 0, distance: 0 };
       const holds = (g: number): boolean => g === 0x80000011;
       hits(r, [[me, 6], [other, 2]]);
-      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own);
+      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc, true, own);
       expect(front?.obj.guid).toBe(NPC);
       expect(front?.distance).toBe(2);
       expect(own.guid).toBe(0); // the NPC is nearer: no own hit
       expect(ownFindUnderRay(own, GUID, true, front?.distance, holds)).toBeNull();
       hits(r, [[me, 2], [other, 6]]);
-      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own)).toBeNull();
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, true, own)).toBeNull();
       expect(own).toEqual({ guid: GUID, distance: 2 });
       expect(ownFindUnderRay(own, GUID, true, undefined, holds)).toEqual({ id: 0, distance: 2 }); // the body
       hits(r, [[sword, 1.5], [me, 2], [other, 6]]);
-      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own)).toBeNull();
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, true, own)).toBeNull();
       expect(ownFindUnderRay(own, GUID, true, undefined, holds)).toEqual({ id: 0x80000011, distance: 1.5 }); // the sword in the player's hand
       expect(ownFindUnderRay(own, GUID, false, undefined, holds)).toBeNull(); // a faded-out player is not found
       // The out-parameter is cleared by the next find: a ray that hits nothing leaves no own hit behind.
       hits(r, []);
-      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own)).toBeNull();
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, true, own)).toBeNull();
       expect(own.guid).toBe(0);
       expect(w.guid).toBe(GUID);
     });

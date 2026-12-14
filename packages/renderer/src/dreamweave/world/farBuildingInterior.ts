@@ -23,7 +23,7 @@
  */
 import { mat4, vec3 } from '@ac/world-geom/math/index.js';
 import type { DegradeChain } from '../../models/DegradeLod.js';
-import { INVALID_DID } from '../../models/DegradeLod.js';
+import { INVALID_DID } from '@ac/world-geom/degrade.js';
 import { getPartPlacements } from '../../models/SetupModelGroup.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import { collectDrawingPortalPolys, type BuildingInteriorLod } from '../../world/buildingCells.js';

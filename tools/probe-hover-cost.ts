@@ -5,8 +5,6 @@
  * frame the pointer is over the 3D view). Measured in one session, Holtburg:
  *  - frame rate with the pointer over the 3D view (a find every frame) vs
  *    over the chat window (no find), alternated three times each;
- *  - the mean cost of one getObjectAtScreenPos ray (1000 calls at the
- *    view's centre).
  * Writes verification/perf/hover-cost-<utc>.json.
  *
  * Usage: AC_BASE=http://localhost:3000/ npx tsx tools/probe-hover-cost.ts [--secs N]
@@ -31,26 +29,16 @@ async function main(): Promise<void> {
     const sample = async (pt: { x: number; y: number }) => {
       await P.mouse.move(pt.x, pt.y);
       await P.waitForTimeout(800);
-      return P.evaluate(`new Promise((done) => { const som = window.__ac.serverObjectManager; const orig = som.getObjectAtScreenPos.bind(som);
-        let finds = 0; som.getObjectAtScreenPos = (rc) => { finds++; return orig(rc); };
+      return P.evaluate(`new Promise((done) => {
         const d = []; let last = performance.now(); let live = true;
         const tick = (t) => { if (!live) return; d.push(t - last); last = t; requestAnimationFrame(tick); }; requestAnimationFrame(tick);
-        setTimeout(() => { live = false; som.getObjectAtScreenPos = orig; d.shift(); d.sort((a, b) => a - b);
+        setTimeout(() => { live = false; d.shift(); d.sort((a, b) => a - b);
           const mean = d.reduce((a, b) => a + b, 0) / d.length;
-          done({ frames: d.length, finds, fps: +(1000 / mean).toFixed(1), p95ms: +d[Math.floor(d.length * 0.95)].toFixed(2) }); }, ${SECS * 1000}); })`) as Promise<{ frames: number; finds: number; fps: number; p95ms: number }>;
+          done({ frames: d.length, fps: +(1000 / mean).toFixed(1), p95ms: +d[Math.floor(d.length * 0.95)].toFixed(2) }); }, ${SECS * 1000}); })`) as Promise<{ frames: number; fps: number; p95ms: number }>;
     };
     const over: unknown[] = []; const off: unknown[] = [];
     for (let i = 0; i < 3; i++) { over.push(await sample(view)); off.push(await sample(chat)); }
-    await P.mouse.move(view.x, view.y);
-    const perCall = await P.evaluate(`(() => { const ac = window.__ac; const som = ac.serverObjectManager;
-      // Reuse the game's own raycaster via one real find (captured from the hover path).
-      let rc = null; const orig = som.getObjectAtScreenPos.bind(som);
-      som.getObjectAtScreenPos = (r) => { rc = r; return orig(r); };
-      return new Promise((done) => setTimeout(() => { som.getObjectAtScreenPos = orig;
-        if (!rc) { done(null); return; }
-        const t0 = performance.now(); for (let i = 0; i < 1000; i++) orig(rc); const ms = (performance.now() - t0) / 1000;
-        done({ msPerFind: +ms.toFixed(4), objects: som.objects.size }); }, 300)); })()`);
-    const out = { at: new Date().toISOString(), renderer: gl, secs: SECS, overView: over, overChat: off, perCall };
+    const out = { at: new Date().toISOString(), renderer: gl, secs: SECS, overView: over, overChat: off };
     console.log(JSON.stringify(out, null, 1));
     mkdirSync('verification/perf', { recursive: true });
     writeFileSync(`verification/perf/hover-cost-${out.at.replace(/[:.]/g, '-')}.json`, JSON.stringify(out, null, 2));

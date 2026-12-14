@@ -17,7 +17,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import {
   makePlane, posHitsSphere, collectWalkableFloorHeights, FLOOR_WALKABLE_Z,
   type CollisionBSPNode, type PhysicsPolygon,
@@ -91,7 +90,7 @@ describe('BUG.moveto-wall-climb-flying-target — the walkable allowance of a bo
     let x = 2;
     let y = 0;
     for (let i = 0; i < 40; i++) {
-      const [ax] = dc.getAdjustedMovement(new THREE.Vector3(x, y, 0), -0.1, 0);
+      const [ax] = dc.getAdjustedMovement({ x: x, y: y, z: 0 }, -0.1, 0);
       x += ax;
       y = dc.getFloorHeight(x, 0, y + dc.lastStepUp) ?? y;
     }

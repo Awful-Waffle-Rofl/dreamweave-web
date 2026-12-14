@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
-import { CELL_LIGHTING_KEY, eraLightColor, lightColourRule, retailDynamicLightDecay, retailLightRange, retailStaticLightDecay } from '../models/RetailLighting.js';
+import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
+import { eraLightColor, lightColourRule, retailDynamicLightDecay, retailLightRange, retailStaticLightDecay } from '@ac/world-geom/lightingMath.js';
 
 /**
  * ObjectLights — a physics object's own Setup lights (BUG.server-object-setup-lights).
@@ -239,7 +240,8 @@ export type ObjectLightTint = readonly [number, number, number] | null;
 /** The light's colour: the era's colour, or `tint` for a white DAT light under the colour rule. */
 export function tintedLightColor(argb: number, tint: ObjectLightTint): THREE.Color {
   if (tint && (argb & 0xffffff) === 0xffffff && lightColourRule.value === 'rgb') return new THREE.Color().setRGB(tint[0], tint[1], tint[2]);
-  return eraLightColor(argb);
+  const [r, g, b] = eraLightColor(argb);
+  return new THREE.Color().setRGB(r, g, b);
 }
 
 /** `CPartArray::DestroyLights` — remove the object's lights (and release them from the pool). */

@@ -17,11 +17,9 @@ import { heldCopiesUnder, heldCopyGuidAt } from '../models/WieldedItemVisual.js'
  *
  * Here a held item is a copy of its mesh hung on the holder's part (`wielded_*`, WieldedItemVisual). A Hidden holder's
  * DIRECT copies are hidden with `visible = false` (an item held by one of them goes with it: a deviation, no state ACE
- * sends gives a Hidden holder a nested item) and flagged, because three's raycast does not look at `visible`.
+ * sends gives a Hidden holder a nested item). The mouse find reads acgl2's drawn parts, so a hidden copy is not found.
  */
 
-/** userData flag on a held copy that a Hidden holder hid. */
-export const HELD_HIDDEN_BY_HOLDER_KEY = 'acHeldHiddenByHolder';
 /** userData flag on an object root: this module has hidden (or is tracking) held copies of it. */
 export const HIDDEN_DRAW_ACTIVE_KEY = 'acHiddenDrawActive';
 
@@ -49,28 +47,8 @@ export function syncHeldCopiesForHidden(root: THREE.Object3D, hidden: boolean): 
   if (!hidden && !active) return;
   if (typeof root.traverse !== 'function') return; // a bare stand-in node (a test double) holds no copies
   for (const c of directHeldCopies(root)) {
-    if (hidden) {
-      c.visible = false;
-      c.userData[HELD_HIDDEN_BY_HOLDER_KEY] = true;
-    } else {
-      c.visible = true;
-      delete c.userData[HELD_HIDDEN_BY_HOLDER_KEY];
-    }
+    c.visible = !hidden;
   }
   if (hidden) ud[HIDDEN_DRAW_ACTIVE_KEY] = true;
   else delete ud[HIDDEN_DRAW_ACTIVE_KEY];
-}
-
-/** Whether a raycast hit lies under a held copy a Hidden holder hid (retail's select pass cannot find a no-draw part: CPhysicsPart::Draw @ 0050d7a0). */
-export function hitUnderHiddenCopy(hit: THREE.Object3D, root: THREE.Object3D): boolean {
-  for (let n: THREE.Object3D | null = hit; n && n !== root; n = n.parent) {
-    if (n.userData?.[HELD_HIDDEN_BY_HOLDER_KEY] === true) return true;
-  }
-  return false;
-}
-
-/** The first intersection (nearest first) that is not under a hidden held copy, or undefined. */
-export function firstDrawnHit<T extends { object: THREE.Object3D }>(hits: readonly T[], root: THREE.Object3D): T | undefined {
-  for (const h of hits) if (!hitUnderHiddenCopy(h.object, root)) return h;
-  return undefined;
 }

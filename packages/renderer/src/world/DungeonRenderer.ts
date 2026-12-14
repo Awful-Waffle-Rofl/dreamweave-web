@@ -300,6 +300,10 @@ export class DungeonRenderer {
     for (const [cellId, slot] of this.record.cells) {
       const idx = cellId & 0xffff;
       slot.visible = pvs === null || idx === curIdx || pvs.has(idx);
+      // C3-an: the cell's script-anchor group follows its slot, so the static script driver's emitter visibility (`effectivelyVisible`) hides the torch flames of a cell the PVS
+      // left out, as `LandblockObjectStreamer.syncCellAnchorVisibility` does for a surface cell (a group made visible once and never synced kept them drawn).
+      const group = this.loadedCellMeshes.get(cellId);
+      if (group !== undefined && group.visible !== slot.visible) group.visible = slot.visible;
     }
   }
 

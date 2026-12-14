@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createOwnFind, ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.js';
-import { acgl2FindUnderRay, mergeFinds, type Acgl2PickFeed, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.js';
+import { acgl2FindUnderRay, type Acgl2PickFeed, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.js';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 const SELF = 0x50000001, SWORD = 0x80000011, NPC = 0x80000200;
@@ -38,56 +38,59 @@ describe('the host\'s find in order: acgl2FindUnderRay fills `own`, ownFindUnder
   const ray = { ray: { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }, near: 0, far: Infinity } as never;
   const npc = { guid: NPC, uiHidden: false } as unknown as ServerObject;
   const hidden = { guid: 0x80000300, uiHidden: true } as unknown as ServerObject;
-  const objects = (three: { obj: ServerObject; distance: number } | null): Acgl2PickObjects => ({
-    pickNearest: () => three,
+  const objects = (): Acgl2PickObjects => ({
     getAllObjects: () => new Map<number, ServerObject>([[NPC, npc], [0x80000300, hidden]]),
   });
-  const feed = (answer: { guid: number; distance: number } | null): Acgl2PickFeed => ({ attached: true, isDrawn: () => true, pick: () => answer });
-  const find = (answer: { guid: number; distance: number } | null, three: { obj: ServerObject; distance: number } | null, own: OwnPickHit, threeOff = true) => {
-    const pick = acgl2FindUnderRay(feed(answer), objects(three), ray, threeOff, true, own);
+  const feed = (answer: { guid: number; distance: number } | null): Acgl2PickFeed => ({ attached: true, pick: () => answer });
+  const find = (answer: { guid: number; distance: number } | null, own: OwnPickHit, drewFrame = true) => {
+    const pick = acgl2FindUnderRay(feed(answer), objects(), ray, drewFrame, own);
     return { pick, self: createOwnFind({ selfGuid: () => SELF, findable: () => true, holds }, own)(pick?.distance) };
   };
 
   it('the player nearest: no server object, an own hit that is found', () => {
     const own: OwnPickHit = { guid: -1, distance: -1 };
-    const r = find({ guid: SELF, distance: 2 }, null, own);
+    const r = find({ guid: SELF, distance: 2 }, own);
     expect(r.pick).toBeNull();
     expect(r.self).toEqual({ id: 0, distance: 2 });
   });
   it('a server object nearest: it is the find, there is no own hit', () => {
     const own: OwnPickHit = { guid: SELF, distance: 9 }; // left over from an earlier find: cleared
-    const r = find({ guid: NPC, distance: 2 }, null, own);
+    const r = find({ guid: NPC, distance: 2 }, own);
     expect(r.pick?.obj.guid).toBe(NPC);
     expect(own.guid).toBe(0);
     expect(r.self).toBeNull();
   });
   it('the item in the hand nearest answers as the item; a held item of another holder is a ServerObject and is not an own hit', () => {
     const own: OwnPickHit = { guid: 0, distance: 0 };
-    expect(find({ guid: SWORD, distance: 1.5 }, null, own).self).toEqual({ id: SWORD, distance: 1.5 });
-    const objs: Acgl2PickObjects = { pickNearest: () => null, getAllObjects: () => new Map<number, ServerObject>([[0x80000400, { guid: 0x80000400, uiHidden: false } as unknown as ServerObject]]) };
-    const pick = acgl2FindUnderRay(feed({ guid: 0x80000400, distance: 1 }), objs, ray, true, true, own);
+    expect(find({ guid: SWORD, distance: 1.5 }, own).self).toEqual({ id: SWORD, distance: 1.5 });
+    const objs: Acgl2PickObjects = { getAllObjects: () => new Map<number, ServerObject>([[0x80000400, { guid: 0x80000400, uiHidden: false } as unknown as ServerObject]]) };
+    const pick = acgl2FindUnderRay(feed({ guid: 0x80000400, distance: 1 }), objs, ray, true, own);
     expect(pick?.obj.guid).toBe(0x80000400);
     expect(own.guid).toBe(0);
   });
-  it('with three still answering (threeOff false): a server object three finds nearer than the player beats it; farther, the player wins', () => {
+  it('a server object nearer than the player is the nearest layer hit, so the player behind it is no own hit; a server object behind the player leaves the player the find', () => {
     const own: OwnPickHit = { guid: 0, distance: 0 };
-    const near = { obj: npc, distance: 1 }, far = { obj: npc, distance: 5 };
-    expect(find({ guid: SELF, distance: 2 }, near, own, false).self).toBeNull();
-    expect(find({ guid: SELF, distance: 2 }, far, own, false).self).toEqual({ id: 0, distance: 2 });
+    // acgl2's layer answers the nearest part of everything it drew: the order is the layer's, not a comparison made here
+    expect(find({ guid: NPC, distance: 1 }, own).self).toBeNull();
+    expect(own.guid).toBe(0);
+    expect(find({ guid: SELF, distance: 2 }, own).self).toEqual({ id: 0, distance: 2 });
   });
   it('a UI-hidden object nearest is nothing found and the player behind it is not found either (retail 004e5ad0: the nearest object found is nothing, it does not fall through)', () => {
     const own: OwnPickHit = { guid: 0, distance: 0 };
-    const r = find({ guid: 0x80000300, distance: 1 }, null, own);
+    const r = find({ guid: 0x80000300, distance: 1 }, own);
     expect(r.pick).toBeNull();
     expect(r.self).toBeNull();
-    expect(mergeFinds({ obj: hidden, distance: 1 }, null)).toBeNull();
-  });
-  it('the layer answering nothing (a frame acgl2 did not draw, no feed) leaves no own hit', () => {
-    const own: OwnPickHit = { guid: SELF, distance: 1 };
-    expect(find(null, null, own).self).toBeNull();
     expect(own.guid).toBe(0);
+  });
+  it('the layer answering nothing (no feed, a frame acgl2 did not draw: the answer is stale) leaves no own hit', () => {
+    const own: OwnPickHit = { guid: SELF, distance: 1 };
+    expect(find(null, own).self).toBeNull();
+    expect(own.guid).toBe(0);
+    const stale: OwnPickHit = { guid: SELF, distance: 1 };
+    expect(find({ guid: SELF, distance: 2 }, stale, false).self).toBeNull(); // positive control: the same answer on a drawn frame is found (the first case)
+    expect(stale.guid).toBe(0);
     const own2: OwnPickHit = { guid: SELF, distance: 1 };
-    expect(acgl2FindUnderRay(null, objects(null), ray, false, true, own2)).toBeNull();
+    expect(acgl2FindUnderRay(null, objects(), ray, true, own2)).toBeNull();
     expect(own2.guid).toBe(0);
   });
 });

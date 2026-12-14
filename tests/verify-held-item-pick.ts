@@ -9,11 +9,12 @@
  * physobj id — a ray on the sword finds the sword (and the player's own
  * sword, in third person, finds that sword rather than the player).
  *
- * Real THREE meshes and raycaster; the real ServerObjectManager pick.
+ * The find over three's raycast of a holder's meshes (ServerObjectManager.pickAtScreenPos) is deleted (P5): acgl2 answers the find, and its feed gives a held copy's
+ * handle the ITEM's guid and a hit on the holder's own part the holder's (tests/verify-acgl2-pick.ts "a held item answers with the ITEM's handle", the
+ * object feed's pick tests). What stays here is the held-copy tree itself (heldCopyGuidAt, lighting, scale, translucency) on real THREE meshes.
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { ObjectDescriptionFlag } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, rescaleHeldCopiesForHolder } from '../packages/renderer/src/models/WieldedItemVisual.js';
@@ -83,44 +84,6 @@ function world(items: number[], known: number[], flags: Record<number, number> =
 }
 
 const ray = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
-const rayBodyOnly = new THREE.Raycaster(new THREE.Vector3(0, 0, -10), new THREE.Vector3(0, 0, 1));
-
-describe('BUG.held-item-unpickable — a ray on a held copy finds the held item', () => {
-  it("another player's wielded sword is found, not the player", () => {
-    const som = world([SWORD], [SWORD]);
-    const pick = som.pickAtScreenPos(ray);
-    expect(pick?.obj.guid).toBe(SWORD);
-    expect(pick?.distance).toBeCloseTo(7.5);
-    expect(som.getObjectAtScreenPos(ray)?.guid).toBe(SWORD);
-  });
-
-  it('a ray on the body still finds the holder', () => {
-    const som = world([SWORD], [SWORD]);
-    // From behind: the body box (z=0) is the first part hit.
-    expect(som.getObjectAtScreenPos(rayBodyOnly)?.guid).toBe(HOLDER);
-  });
-
-  it('the innermost held item wins (the dart on the atlatl)', () => {
-    const som = world([SWORD, DART], [SWORD, DART]);
-    // The dart's box sits inside the sword copy at the same spot: the ray
-    // hits the sword's box first (it is listed first in traversal); a hit
-    // on the dart's own geometry resolves to the dart.
-    const root = som.getObject(HOLDER)!.mesh!;
-    const dartBox = root.getObjectByProperty('name', 'wielded_1')!.children
-      .find(c => c.name === 'wielded_1')!.children[0];
-    expect(heldCopyGuidAt(dartBox, root)).toBe(DART);
-  });
-
-  it('an unknown held item falls back to its holder', () => {
-    const som = world([SWORD], []);
-    expect(som.getObjectAtScreenPos(ray)?.guid).toBe(HOLDER);
-  });
-
-  it('a UI-hidden held item is nothing found (004e5ad0), not its holder', () => {
-    const som = world([SWORD], [SWORD], { [SWORD]: ObjectDescriptionFlag.UiHidden });
-    expect(som.pickAtScreenPos(ray)).toBeNull();
-  });
-});
 
 describe('heldCopyGuidAt', () => {
   it("is 0 for the holder's own parts and stops at the root", () => {

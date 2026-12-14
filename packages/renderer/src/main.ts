@@ -573,7 +573,8 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { enableRetailExtensionTracking, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { lightColourRule } from '@ac/world-geom/lightingMath.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2741,10 +2742,9 @@ async function main() {
   // The renderer is acgl2 with three off in every build; every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
   const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err), landblockEvents);
-  // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
+  // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = nothing is found.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
-  // M6: three draws nothing (always: the hook stays installed), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
-  let acgl2ThreeOff: () => boolean = () => false;
+  // acgl2 drew the last frame to the end: read at every pick (the find answers from acgl2's data only while it is true).
   let acgl2DrewFrame: () => boolean = () => true;
   const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
@@ -2996,8 +2996,9 @@ async function main() {
   });
   particleView.blockZRange = (bx, by) => particleBlockZ.lookup(bx, by);
 
-  // SWEEP1006B — DAT statics (cell stabs, landblock objects, scenery) loop
-  // their Setup DefaultAnimation (CPartArray::InitDefaults →
+  // SWEEP1006B — the DAT statics that THREE still draws loop here: acgl2's own layer (StaticAnimations, cell stabs included since C3-an) loops
+  // what it holds, and this driver keeps only the statics it refuses (hooks that restyle the object, a full band) and the script anchors'
+  // trees. They loop their Setup DefaultAnimation (CPartArray::InitDefaults →
   // CPhysics::AddStaticAnimatingObject → animate_static_object each
   // UseTime), hooks included. Every tree the streamers attach / detach for
   // the DefaultScripts goes here too; advanced in the frame loop.
@@ -4783,7 +4784,7 @@ async function main() {
    * third-person) model is the nearest hit — the player, or the item it
    * holds when the hit is on a held copy (the sword in our hand is its own
    * object, acgl2's layer pick names it) — else the nearest server object, a held item
-   * of another holder included (pickAtScreenPos). Every 3D gesture's find
+   * of another holder included (acgl2FindUnderRay). Every 3D gesture's find
    * goes through here: select press, double-click, right-click examine, the
    * armed target mode and the mouse-over.
    */
@@ -4804,8 +4805,8 @@ async function main() {
     return selfPosScratch;
   };
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
-    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
+    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); what it did not draw is absent.
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2DrewFrame(), ownPickHit) : null;
     const self = ownFindOf(pick?.distance);
     if (self) {
       const held = heldItemById(self.id);
@@ -7632,8 +7633,8 @@ async function main() {
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
-    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
+    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); what it did not draw is absent.
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2DrewFrame(), ownPickHit) : null;
     const hit = pick?.obj ?? null;
     if (aceCharGuid) {
       const self = ownFindOf(pick?.distance);
@@ -18187,7 +18188,7 @@ async function main() {
         const cam = sceneManager.camera.position;
         if (!aimHeld) {
           const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
-          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
+          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2DrewFrame(), ownPickHit);
           const hit = ownFindOf(undefined);
           return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest), heldGuid: 0 } : null;
         }
@@ -18205,7 +18206,7 @@ async function main() {
             const o = chest.clone().addScaledVector(out, 2.5).addScaledVector(across, i * 0.04);
             o.y += j * 0.04;
             const rc = new THREE.Raycaster(o, out.clone().negate());
-            acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
+            acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2DrewFrame(), ownPickHit);
             if (ownPickHit.guid !== 0) seen.add(ownPickHit.guid);
             const hit = ownFindOf(undefined);
             if (hit && hit.id === heldGuid) return { distance: hit.distance, id: hit.id, toChest: 2.5, heldGuid, rays };
@@ -24117,7 +24118,6 @@ async function main() {
     acgl2SceneViews = acgl2Install.sceneViews;
     acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
-    acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg && acgl2DiagTools) {

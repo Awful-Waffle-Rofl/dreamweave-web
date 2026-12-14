@@ -1,10 +1,10 @@
 /**
- * Scenes and rays for the @ac/world-geom pick golden test (tests/verify-world-geom-pick.ts) and its generator
- * (tools/wg-pick-golden-gen.ts).
+ * Scenes and rays for the @ac/world-geom pick golden test (tests/verify-world-geom-pick.ts).
  *
- * The question: for a crowd of server objects (parts, held copies, the player's own model) and a ray, which object does
- * ServerObjectManager.pickAtScreenPos find, how far, and does PickOcclusion say the player is found first. The old answer
- * is read off the shipped three.js path: the real ServerObjectManager over real THREE meshes and a real Raycaster.
+ * The question: for a crowd of server objects (parts, held copies, the player's own model) and a ray, which object is found,
+ * how far, and is the player found first. The pinned answers (tests/_harness/worldGeomPickGoldenValues.ts) were recorded from
+ * the three.js path (the real ServerObjectManager over real THREE meshes and a real Raycaster) before that path was deleted (P5);
+ * the scenes here are what the pure functions are fed (tests/_harness/worldGeomPickParts.ts).
  *
  * Two scenes:
  *  - synthetic (always runs): hand-built boxes, tetrahedra, single- and double-sided quads, scaled and rotated roots, a
@@ -14,7 +14,6 @@
  * Rays: a screen grid and aimed rays from two cameras (through the real SceneManager camera, mirror included), rays
  * down and across every object, rays that start inside an object, grazing and near/far-limited rays.
  *
- * This file imports nothing from the extraction: it must run at the pre-extraction commit.
  */
 import * as THREE from 'three';
 import { ObjectDescriptionFlag } from '@ac/shared';
@@ -27,11 +26,6 @@ import { TextureManager } from '../../packages/renderer/src/models/TextureManage
 import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
-import { ownBodyParts, pickRayOf, selfHitUnderRay } from './oldOwnBodyPick.js';
-import { nearestPartHit, occluderNearer } from '@ac/world-geom/pickGeom.js';
-import { heldCopyGuidAt } from '../../packages/renderer/src/models/WieldedItemVisual.js';
-import { setPickPrefilterOverride } from '../../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
-import { canon } from './worldGeomGolden.js';
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -366,47 +360,6 @@ export function raycasterOf(c: RayCase): THREE.Raycaster {
   const dir = new THREE.Vector3(...c.direction).normalize();
   const rc = new THREE.Raycaster(new THREE.Vector3(...c.origin), dir, c.near, c.far);
   return rc;
-}
-
-// ---------------------------------------------------------------- the old answer
-
-/** The old answer for one ray, as one canonical line: the pick, the self rule with and without a target, and the occluder rule. */
-export function oldAnswerLine(scene: PickScene, c: RayCase, selfVisible: boolean): string {
-  scene.self.visible = selfVisible;
-  const rc = raycasterOf(c);
-  setPickPrefilterOverride(false);
-  const off = scene.som.pickAtScreenPos(rc);
-  setPickPrefilterOverride(true);
-  const on = scene.som.pickAtScreenPos(rc);
-  setPickPrefilterOverride(null);
-  const a = off ? `${off.obj.guid}@${canon(off.distance)}` : 'none';
-  const b = on ? `${on.obj.guid}@${canon(on.distance)}` : 'none';
-  if (a !== b) throw new Error(`${c.name}: the pick pre-filter changed the answer (${a} vs ${b})`);
-  // The shipped own-body find: the player's model as plain parts (OwnBodyPick), cast with the pick's own distance as the comparison.
-  const selfParts = selfVisible ? ownBodyParts(scene.self, (n) => heldCopyGuidAt(n as THREE.Object3D, scene.self)) : null;
-  const pr = pickRayOf(rc);
-  const selfHit = selfHitUnderRay(pr, selfParts, off?.distance);
-  const selfAlone = selfHitUnderRay(pr, selfParts, undefined);
-  const heldOnSelf = selfAlone ? selfAlone.id : 0;
-  const target = off ? scene.som.getObject(off.obj.guid)?.mesh : undefined;
-  const targetDistance = target ? rc.intersectObject(target, true)[0]?.distance : undefined;
-  const occ = !!(selfParts && target && occluderNearer(nearestPartHit(pr, selfParts)?.distance, targetDistance));
-  const finds = !!selfHitUnderRay(pr, selfParts, targetDistance);
-  return [
-    a,
-    `self:${selfHit ? canon(selfHit.distance) : 'none'}`,
-    `alone:${selfAlone ? `${canon(selfAlone.distance)}/${heldOnSelf}` : 'none'}`,
-    `occ:${occ ? 1 : 0}${finds ? 1 : 0}`,
-  ].join(' ');
-}
-
-/** Every ray's old answer, the player's model visible then hidden. */
-export function oldAnswers(scene: PickScene): Record<string, string> {
-  const out: Record<string, string> = {};
-  const rays = raysFor(scene);
-  for (const visible of [true, false]) for (const c of rays) out[`${visible ? 'v' : 'h'} ${c.name}`] = oldAnswerLine(scene, c, visible);
-  scene.self.visible = true;
-  return out;
 }
 
 export type { Placed, HeldSpec };

@@ -17,21 +17,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import {
-  applyRetailLighting,
-  isRetailLit,
-  patchLambertFragment,
-  patchLambertVertex,
-  retailLightSum,
-  retailShade,
-  retailObjectAmbientScale,
-  setRetailLightLevels,
-  currentObjectAmbientScale,
-  linearToSrgb,
-  srgbToLinear,
-  LSCAPE_LIGHT_MINIMUM,
-  RETAIL_LIGHTING_CACHE_KEY,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, isRetailLit, patchLambertFragment, patchLambertVertex } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightSum, retailShade, retailObjectAmbientScale, setRetailLightLevels, currentObjectAmbientScale, linearToSrgb, srgbToLinear, LSCAPE_LIGHT_MINIMUM, RETAIL_LIGHTING_CACHE_KEY } from '@ac/world-geom/lightingMath.js';
 import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';

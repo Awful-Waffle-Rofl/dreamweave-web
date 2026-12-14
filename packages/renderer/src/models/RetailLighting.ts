@@ -77,12 +77,10 @@ import {
   LAND_DETAIL_FADE_UNIFORM,
 } from './DetailTexturing.js';
 import {
-  AC1999_POINT_WRAP_BIAS, AC1999_POINT_WRAP_SCALE, RETAIL_F_EPSILON, RETAIL_LIGHT_POINT_RANGE, RETAIL_LIGHT_RANGE_ADJUST, RETAIL_STATIC_RANGE_SCALE, retailObjectAmbientScale,
+  AC1999_POINT_WRAP_BIAS, AC1999_POINT_WRAP_SCALE, RETAIL_F_EPSILON, RETAIL_LIGHT_POINT_RANGE, RETAIL_LIGHT_RANGE_ADJUST, RETAIL_STATIC_RANGE_SCALE,
+  type RetailLightingKind, ac1999PointLight, isCellLightingKind, objectAmbientScaleState, retailHardwarePointLight,
+  retailLightingCacheKey, retailLightingKinds, retailStaticPointLight,
 } from '@ac/world-geom/lightingMath.js';
-
-// The retail lighting maths is three-free and lives in @ac/world-geom (shared with the acgl2 renderer); everything
-// it exports stays importable from here.
-export * from '@ac/world-geom/lightingMath.js';
 
 /**
  * VISUAL.dungeon-lighting-saturation — the `cellobject` uniform holding the
@@ -109,42 +107,6 @@ export function rawByteColor(argb: number): THREE.Color {
 }
 
 /**
- * What a light's colour does in the era's client (EraWorldRules.lightColour).
- *
- * - `'rgb'` (end of retail and the classic eras): every light is colour × level, per channel
- *   (CLandBlockStruct::calc_lighting @ 00531700, config_hardware_light @ 0059ad30).
- * - `'intensityOnly'` (AC1999, BUG.ac1999-grey-lighting): the 1999 client lights a vertex with ONE
- *   float at vertex + 0x44. The sun adds max(0, N·sunlight) (0x5832b0), a directional light its
- *   intensity (+0x48) × N·L (0x5832f0), a point light its intensity × geometry within range
- *   (+0x4c, 0x583330); no light colour is read. The landscape's lighting is the scalar arm of
- *   0x47d8a0 (ambient_level + max(0, N·sunlight), clamped to 1): its coloured arm (ambient_color
- *   / sunlight_color into a packed vertex diffuse) runs only for vertex type 2, which needs
- *   0x62f548, set only by render modes 5-8 (0x403990); WinMain only ever passes mode 3 or 4
- *   (0x401d1d / 0x401d30). The object ambient is the scalar level (0x40f585 → 0x652be8); the
- *   colour 0x652bec is read only by a D3D light setup at 0x584ff0, and the only draws that could
- *   use D3D lights (0x585a03 / 0x585a39, untransformed) OR in D3DDP_DONOTLIGHT (0x8, at 0x5859f0 /
- *   0x585a21). The pre-lit D3D draw (0x5836e0, FVF 0x1c4) then writes I·255 into R, G and B of a
- *   textured polygon's diffuse (a solid-colour polygon gets the surface colour × I). So every
- *   light is white at its own level. (The 1999 region's day groups carry 0xDCDCDC for both colours
- *   at every keyframe, so a coloured lane drew them at 86 %.)
- */
-export type LightColourRule = 'rgb' | 'intensityOnly';
-
-/** The era's light-colour rule, set once at boot (main.ts from EraWorldRules.lightColour). */
-export const lightColourRule: { value: LightColourRule } = { value: 'rgb' };
-
-/** Into `target`: a light's colour as the era's client used it (`rawByteColor`, or white). */
-export function eraLightColorInto(target: THREE.Color, argb: number, rule: LightColourRule = lightColourRule.value): THREE.Color {
-  if (rule === 'intensityOnly') return target.setRGB(1, 1, 1);
-  return target.setRGB(((argb >> 16) & 0xff) / 255, ((argb >> 8) & 0xff) / 255, (argb & 0xff) / 255);
-}
-
-/** A DAT light's colour as the era's client used it: `rawByteColor`, or white under 'intensityOnly'. */
-export function eraLightColor(argb: number, rule: LightColourRule = lightColourRule.value): THREE.Color {
-  return eraLightColorInto(new THREE.Color(), argb, rule);
-}
-
-/**
  * How a point light falls off in the era's client (EraWorldRules.pointLight,
  * BUG.ac1999-point-light-falloff).
  *
@@ -166,85 +128,17 @@ export type PointLightRule = 'd3d' | 'software1999';
 export const pointLightRule: { value: PointLightRule } = { value: 'd3d' };
 
 /**
- * The four lighting sets retail drew with, keyed by WHAT is drawn — the
- * `Render::useSunlightSet` state is a property of the draw pass, and every
- * draw pass is decided by the geometry class (CORE.17.q.b):
- *
- *  - `landscape` — `LScape::draw` under `useSunlightSet(1)`: sun + ambient
- *    per vertex (`CLandBlockStruct::calc_lighting`), no point lights.
- *  - `object` — everything else in the landscape pass (`RenderDeviceD3D::
- *    DrawBlock` @ 005a17c0 → the land cells' objects, `DrawBuilding` @
- *    0059f2a0): the sun is the ONLY active hardware light
- *    (`useSunlightSet` @ 0054d450 → `add_active_light(-1, 0)`), and
- *    `DrawMeshInternal` @ 0059f360 runs `minimize_object_lighting` only
- *    when `useSunlight == 0` — so an outdoor object takes no pool light.
- *  - `envcell` — cell geometry, always drawn by `PView::DrawCells` @
- *    005a4840 after `useSunlightSet(0)` + `restore_all_lighting`: no sun;
- *    static DAT lights through calc_point_light, dynamic through the
- *    hardware path.
- *  - `cellobject` — the objects INSIDE env cells (`DrawCells` draws each
- *    cell's objects through `DrawObjCell` @ 005a1a40 in the same
- *    `useSunlightSet(0)` span): no sun; the pool lights through the
- *    hardware path (`minimize_object_lighting` @ 0054d480).
- *
- * `DrawCells` runs for BOTH viewer cases — `PView::DrawInside` @ 005a5860
- * when the viewer is in a cell (`SmartBox::RenderNormalMode` @ 00453aa0,
- * device slot +0x48) and `PView::DrawPortal` @ 005a5ab0 when an outdoor
- * viewer looks through a building portal (the LScape pass draws the portal
- * polygon, constructs the view and calls `DrawCells(this, 1)`). So a
- * SeenOutside cottage interior and the furniture / creatures / player in
- * it never see the sun, from inside or from the street.
- */
-export type RetailLightingKind = 'landscape' | 'object' | 'envcell' | 'cellobject' | 'sky';
-
-/** The kinds drawn inside `PView::DrawCells`'s `useSunlightSet(0)` span. */
-export function isCellLightingKind(kind: RetailLightingKind): boolean {
-  return kind === 'envcell' || kind === 'cellobject';
-}
-
-/** Program cache key prefix; the kind is appended (landscape GLSL differs — see AC_LANDSCAPE). */
-export const RETAIL_LIGHTING_CACHE_KEY = 'acRetailLighting';
-
-export function retailLightingCacheKey(kind: RetailLightingKind): string {
-  return `${RETAIL_LIGHTING_CACHE_KEY}:${kind}`;
-}
-
-/**
  * Shared uniforms. `object` materials multiply the scene ambient (which
  * carries the LANDSCAPE value, `ambient_color · ambient_level`) by
  * `(ambient_level + 0.2·dir_bright) / ambient_level`; landscape stays at 1.
  * One object per kind, mutated in place, so a single per-frame update
  * reaches every compiled material.
  */
-const objectAmbientScale = { value: 1.0 };
 const landscapeAmbientScale = { value: 1.0 };
 
-/** Materials that carry the patch, by kind (a WeakMap, not userData:
- *  `Material.clone()` copies userData but NOT onBeforeCompile, so a clone
- *  must be re-patched). */
-const patched = new WeakMap<THREE.Material, RetailLightingKind>();
-
-/** Per light tick: publish the DAT-derived levels to the object materials. */
-export function setRetailLightLevels(dirBright: number, ambLevel: number): void {
-  objectAmbientScale.value = retailObjectAmbientScale(dirBright, ambLevel);
-}
-
-/** Set the object ambient scale directly: a worker's copy of this module, which receives the value, not the light levels. */
-export function setObjectAmbientScale(scale: number): void {
-  objectAmbientScale.value = scale;
-}
-
-export function currentObjectAmbientScale(): number {
-  return objectAmbientScale.value;
-}
 
 export function isRetailLit(material: THREE.Material): boolean {
-  return patched.has(material);
-}
-
-/** The kind a material was patched with (undefined = not retail-lit). */
-export function retailLightingKindOf(material: THREE.Material): RetailLightingKind | undefined {
-  return patched.get(material);
+  return retailLightingKinds.has(material);
 }
 
 /**
@@ -256,8 +150,8 @@ export function inheritRetailLighting(src: THREE.Material, dst: THREE.Material):
   dst.onBeforeCompile = src.onBeforeCompile;
   dst.customProgramCacheKey = src.customProgramCacheKey;
   trackPatched(dst);
-  const kind = patched.get(src);
-  if (kind) { patched.set(dst, kind); markSamplerBias(dst); }
+  const kind = retailLightingKinds.get(src);
+  if (kind) { retailLightingKinds.set(dst, kind); markSamplerBias(dst); }
   dst.needsUpdate = true;
 }
 
@@ -669,10 +563,10 @@ export function applyRetailLighting<T extends THREE.Material>(
   // also the faithful draw.
   material.forceSinglePass = true;
   if (!(material instanceof THREE.MeshLambertMaterial)) return applySamplerBias(material);
-  if (patched.has(material)) return material;
+  if (retailLightingKinds.has(material)) return material;
   // Objects and cells share SmartBox::SetWorldAmbientLight's calc_object_light level
   // (CellManager::ChangePosition sets it for outdoor and seen_outside cells alike).
-  const scale = kind === 'landscape' ? landscapeAmbientScale : objectAmbientScale;
+  const scale = kind === 'landscape' ? landscapeAmbientScale : objectAmbientScaleState;
   const detailUniforms = detail ? detailTexturing.uniformsFor(detail) : null;
   // webac#23 — every landscape program carries the landscape pass in an era whose client had it
   // (EraWorldRules.landscapeDetailTextures, set before the terrain is built); elsewhere none.
@@ -718,7 +612,7 @@ export function applyRetailLighting<T extends THREE.Material>(
     ? () => cacheKey + retailShaderExtensionKey + (retailShaderExtension?.skipsCellDelayed?.() === true ? '|celldelayed' : '')
     : () => cacheKey + retailShaderExtensionKey;
   material.needsUpdate = true;
-  patched.set(material, kind);
+  retailLightingKinds.set(material, kind);
   trackPatched(material);
   markSamplerBias(material);
   if (detail) markDetail(material, detail);
@@ -853,7 +747,7 @@ export function cellObjectVariantOf<T extends THREE.Material | THREE.Material[]>
   const mat = material as THREE.Material;
   if (!(mat instanceof THREE.MeshLambertMaterial)) return material;
   if (drawsFromDelayedList(mat)) return cellDelayedVariantOf(mat) as T;
-  const kind = patched.get(mat);
+  const kind = retailLightingKinds.get(mat);
   if (kind !== undefined && isCellLightingKind(kind)) return material;
   const sphere = geometry?.userData?.[DRAWING_SPHERE_KEY] as readonly number[] | undefined;
   const key = sphere ? sphere.join(',') : '';
@@ -890,7 +784,7 @@ export function isCellDelayedVariant(material: THREE.Material): boolean {
  * as `object` (unlit, already a cell kind, landscape) comes back unchanged.
  */
 function cellDelayedVariantOf(mat: THREE.MeshLambertMaterial): THREE.Material {
-  if (patched.get(mat) !== 'object' || cellDelayedMade.has(mat)) return mat; // a variant asked again (a forced re-swap while in a cell) is its own answer, never a variant of a variant
+  if (retailLightingKinds.get(mat) !== 'object' || cellDelayedMade.has(mat)) return mat; // a variant asked again (a forced re-swap while in a cell) is its own answer, never a variant of a variant
   let variant = cellDelayedVariants.get(mat);
   if (!variant) {
     variant = applyRetailLighting(mat.clone(), 'object', detailKindOf(mat) ?? undefined, { cellDelayed: true });
