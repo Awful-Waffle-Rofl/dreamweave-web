@@ -3,6 +3,12 @@
  * character-creation views, the examine portrait). The core owns the framebuffer, a colour renderbuffer (RGBA8) and a depth renderbuffer (DEPTH_COMPONENT24),
  * keeps them across calls of the same size, builds them again after a lost context, and `read` copies the picture into a buffer the caller owns.
  *
+ * MULTISAMPLING: when the context offers it (MAX_SAMPLES > 0) the draw goes to a 4x (or the most the context has) multisample colour + depth renderbuffer pair
+ * and `read` first resolves it (`blitFramebuffer`, COLOR only, same rect, NEAREST) into a single-sample framebuffer that `readPixels` then reads: the retail
+ * client's antialiased edges, which a hidden canvas's `antialias` attribute cannot give an offscreen target (it only multisamples the DEFAULT framebuffer).
+ * With MAX_SAMPLES 0 the target is the single-sample pair and `read` reads it directly. The resolve averages the PREMULTIPLIED colour the blend wrote, so an
+ * edge pixel's coverage alpha is intermediate and `read`'s un-premultiply gives the straight colour.
+ *
  *   const off = vp.offscreen(width, height);            // the same object while the size is unchanged
  *   vp.render(off.target, timeSec);                     // draws into the target (the whole target is the viewport's rect)
  *   off.read(imageData.data);                           // top row first, RGBA, straight alpha, display-encoded colour: `putImageData` as it is (a Uint8ClampedArray is fine)
@@ -58,6 +64,8 @@ export interface ViewportTarget {
 export interface OffscreenView {
   readonly width: number;
   readonly height: number;
+  /** The sample count of the render target: 4 (or the context's MAX_SAMPLES when lower) where the context multisamples, else 0 (single sample). */
+  readonly samples: number;
   /** Pass to `Viewport.render`. Reading `framebuffer` rebuilds the GL objects after a lost context; it throws once the target was replaced by another size or disposed. */
   readonly target: ViewportTarget;
   /**
@@ -69,11 +77,20 @@ export interface OffscreenView {
   read(into: Uint8Array | Uint8ClampedArray): boolean;
 }
 
+/** The multisample count asked for (the context's MAX_SAMPLES caps it; WebGL2 guarantees at least 4 where multisampling exists at all). */
+const MSAA_SAMPLES = 4;
+
 export class ViewportOffscreen implements OffscreenView {
   readonly target: ViewportTarget;
+  /** The framebuffer a render draws into: multisample when `samples` > 0, else the same single-sample framebuffer `read` reads. */
   private fb: WebGLFramebuffer | null = null;
   private colour: WebGLRenderbuffer | null = null;
   private depth: WebGLRenderbuffer | null = null;
+  /** Multisample only: the single-sample framebuffer the resolve blit writes and `readPixels` reads, and its colour renderbuffer. */
+  private resolveFb: WebGLFramebuffer | null = null;
+  private resolveColour: WebGLRenderbuffer | null = null;
+  /** The sample count of the render target (0 = single sample), fixed at construction from MAX_SAMPLES. */
+  readonly samples: number;
   private built = false;
   private dead = false;
   private view: Uint8Array | null = null;
@@ -83,6 +100,8 @@ export class ViewportOffscreen implements OffscreenView {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) throw new Error(`acgl2: an offscreen target needs a positive integer size (got ${width} x ${height})`);
     const max = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as unknown;
     if (typeof max === 'number' && (width > max || height > max)) throw new Error(`acgl2: an offscreen target of ${width} x ${height} exceeds MAX_RENDERBUFFER_SIZE ${max}`);
+    const maxSamples = gl.getParameter(gl.MAX_SAMPLES) as unknown;
+    this.samples = typeof maxSamples === 'number' && maxSamples > 0 ? Math.min(MSAA_SAMPLES, maxSamples) : 0;
     const self = this;
     this.target = { get framebuffer() { return self.ensure(); }, image: true, width, height };
     this.ensure(); // built now: a failure (an incomplete framebuffer) is reported by the call that asked for the target
@@ -96,24 +115,37 @@ export class ViewportOffscreen implements OffscreenView {
   }
 
   private build(): void {
-    const gl = this.gl, w = this.width, h = this.height;
+    const gl = this.gl, w = this.width, h = this.height, n = this.samples;
     const fb = gl.createFramebuffer(), colour = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
+    // The multisample pair (or the plain pair when the context has no multisampling) is what a render draws into.
     gl.bindRenderbuffer(gl.RENDERBUFFER, colour);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+    if (n > 0) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.RGBA8, w, h); else gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    if (n > 0) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, w, h); else gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colour);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    let status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    // The resolve target (multisample only): a single-sample colour renderbuffer the blit writes and `readPixels` reads (no depth: a COLOR blit).
+    let resolveFb: WebGLFramebuffer | null = null, resolveColour: WebGLRenderbuffer | null = null;
+    if (n > 0 && status === gl.FRAMEBUFFER_COMPLETE) {
+      resolveFb = gl.createFramebuffer(); resolveColour = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, resolveColour);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFb);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, resolveColour);
+      status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    }
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.cache.invalidate(); // raw binds above: the cache's shadow of the draw framebuffer is no longer true
     if (status !== gl.FRAMEBUFFER_COMPLETE) {
       gl.deleteFramebuffer(fb); gl.deleteRenderbuffer(colour); gl.deleteRenderbuffer(depth);
+      if (resolveFb) gl.deleteFramebuffer(resolveFb);
+      if (resolveColour) gl.deleteRenderbuffer(resolveColour);
       throw new Error(`acgl2: the ${w} x ${h} offscreen framebuffer is incomplete (status 0x${(status as number).toString(16)})`);
     }
-    this.fb = fb; this.colour = colour; this.depth = depth; this.built = true;
+    this.fb = fb; this.colour = colour; this.depth = depth; this.resolveFb = resolveFb; this.resolveColour = resolveColour; this.built = true;
   }
 
   read(into: Uint8Array | Uint8ClampedArray): boolean {
@@ -129,7 +161,8 @@ export class ViewportOffscreen implements OffscreenView {
       if (this.view === null || this.viewOf !== into) { this.view = new Uint8Array(into.buffer, into.byteOffset, into.byteLength); this.viewOf = into; }
       u8 = this.view;
     }
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb);
+    if (this.resolveFb !== null) this.resolve();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.resolveFb ?? this.fb);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, u8);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     // GL rows run bottom to top, ImageData's top to bottom: swap them in place (no scratch row, so nothing is allocated).
@@ -149,14 +182,34 @@ export class ViewportOffscreen implements OffscreenView {
     return true;
   }
 
+  /**
+   * Multisample resolve: the whole target, COLOR only, same rect (a multisample blit may not scale or flip), NEAREST. A blit is cut by the scissor test, which the
+   * renderer may have left on: it is turned off for the blit and put back. The raw draw-framebuffer bind makes the cache's shadow of it untrue.
+   */
+  private resolve(): void {
+    const gl = this.gl, w = this.width, h = this.height;
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    if (scissor) gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.resolveFb);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    if (scissor) gl.enable(gl.SCISSOR_TEST);
+    this.cache.invalidate();
+  }
+
   /** The context was lost and restored: the objects are gone (not deleted: they belong to the old context); the next use builds them again. */
-  contextLost(): void { this.fb = null; this.colour = null; this.depth = null; this.built = false; }
+  contextLost(): void { this.fb = null; this.colour = null; this.depth = null; this.resolveFb = null; this.resolveColour = null; this.built = false; }
 
   /** Give the GL objects back. The target is dead for good: `framebuffer` and `read` throw afterwards, so a stale `target` can never fall through to the canvas. */
   dispose(): void {
     if (this.dead) return;
     this.dead = true;
-    if (this.built) { this.gl.deleteFramebuffer(this.fb); this.gl.deleteRenderbuffer(this.colour); this.gl.deleteRenderbuffer(this.depth); }
-    this.fb = null; this.colour = null; this.depth = null; this.built = false;
+    if (this.built) {
+      this.gl.deleteFramebuffer(this.fb); this.gl.deleteRenderbuffer(this.colour); this.gl.deleteRenderbuffer(this.depth);
+      if (this.resolveFb) this.gl.deleteFramebuffer(this.resolveFb);
+      if (this.resolveColour) this.gl.deleteRenderbuffer(this.resolveColour);
+    }
+    this.fb = null; this.colour = null; this.depth = null; this.resolveFb = null; this.resolveColour = null; this.built = false;
   }
 }

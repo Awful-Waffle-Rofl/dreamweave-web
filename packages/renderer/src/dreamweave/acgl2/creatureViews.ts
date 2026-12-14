@@ -214,9 +214,11 @@ class ViewImpl implements CreatureView {
   setFigure(f: CreatureFigure): boolean {
     if (!this.usable()) return false;
     try {
-      this.dropFigure();
+      // Build the new figure BEFORE the old one goes: a build the viewport or the appearance layer refuses leaves the previous figure, its items and its
+      // emitters on the view (the picture keeps animating) instead of leaving the view empty.
       const h = this.build(f);
       if (h < 0) return false;
+      this.dropFigure();
       this.figure = h;
       return true;
     } catch (err) {

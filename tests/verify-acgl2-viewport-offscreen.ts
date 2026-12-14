@@ -330,3 +330,110 @@ describe('imageBlend: the alpha factors of an image target, per pipeline of the 
     expect(checked).toBe(8); // clip, alpha, alpha-add, add-one and their four cell twins
   });
 });
+
+describe('OffscreenView multisampling (the retail client\'s antialiased edges; the real-pixel counterpart is the smoke page\'s "viewport offscreen: MSAA" scenario)', () => {
+  function msRig(samples: number) {
+    const r = rig();
+    r.fake.setOptions({ maxSamples: samples });
+    return r;
+  }
+
+  it('MAX_SAMPLES 4: the render target is a 4-sample colour + depth renderbuffer pair, and a single-sample colour renderbuffer is the resolve target', () => {
+    const r = msRig(8);
+    const from = r.fake.log.length;
+    const off = r.vp.offscreen(48, 32);
+    const log = r.fake.since(from);
+    const gl = r.gl;
+    expect(callsOf(log, 'renderbufferStorageMultisample').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, 4, gl.RGBA8, 48, 32], [gl.RENDERBUFFER, 4, gl.DEPTH_COMPONENT24, 48, 32]]);
+    expect(callsOf(log, 'renderbufferStorage').map((c) => c.args)).toEqual([[gl.RENDERBUFFER, gl.RGBA8, 48, 32]]); // the resolve colour
+    expect(r.made('framebuffer')).toHaveLength(2);
+    expect(r.made('renderbuffer')).toHaveLength(3);
+    expect(callsOf(log, 'checkFramebufferStatus')).toHaveLength(2);
+    expect(off.target.framebuffer).toBe(r.made('framebuffer')[0]); // a render draws into the multisample framebuffer
+  });
+
+  it('the sample count is the context\'s when it has fewer than 4', () => {
+    const r = msRig(2);
+    const from = r.fake.log.length;
+    r.vp.offscreen(16, 16);
+    expect(callsOf(r.fake.since(from), 'renderbufferStorageMultisample').map((c) => c.args[1])).toEqual([2, 2]);
+  });
+
+  it('read resolves BEFORE it reads: a COLOR blit of the whole target from the multisample framebuffer into the resolve framebuffer, then readPixels from the resolve one', () => {
+    const r = msRig(4);
+    const off = r.vp.offscreen(48, 32);
+    const [msFb, resolveFb] = r.made('framebuffer');
+    const from = r.fake.log.length;
+    expect(off.read(new Uint8Array(48 * 32 * 4))).toBe(true);
+    const log = r.fake.since(from);
+    const gl = r.gl;
+    const names = log.map((c) => c.name);
+    const blit = names.indexOf('blitFramebuffer'), read = names.indexOf('readPixels');
+    expect(blit).toBeGreaterThanOrEqual(0);
+    expect(read).toBeGreaterThan(blit);
+    expect(log[blit].args).toEqual([0, 0, 48, 32, 0, 0, 48, 32, gl.COLOR_BUFFER_BIT, gl.NEAREST]);
+    // what was bound when the blit and the read ran
+    const binds = (upTo: number) => log.slice(0, upTo).filter((c) => c.name === 'bindFramebuffer');
+    const lastBind = (upTo: number, target: number) => binds(upTo).filter((c) => c.args[0] === target).pop()!.args[1];
+    expect(lastBind(blit, gl.READ_FRAMEBUFFER)).toBe(msFb);
+    expect(lastBind(blit, gl.DRAW_FRAMEBUFFER)).toBe(resolveFb);
+    expect(lastBind(read, gl.READ_FRAMEBUFFER)).toBe(resolveFb);
+    // and the draw framebuffer is the default again afterwards
+    expect(lastBind(names.length, gl.DRAW_FRAMEBUFFER)).toBeNull();
+  });
+
+  it('the blit runs with the scissor test off (a left-on scissor would cut it) and puts it back; with it already off it touches nothing', () => {
+    const r = msRig(4);
+    const off = r.vp.offscreen(8, 8);
+    const into = new Uint8Array(8 * 8 * 4);
+    const gl = r.gl as unknown as { isEnabled: (cap: number) => boolean };
+    let from = r.fake.log.length;
+    gl.isEnabled = () => true;
+    off.read(into);
+    const on = r.fake.since(from).filter((c) => c.name === 'disable' || c.name === 'enable' || c.name === 'blitFramebuffer').map((c) => `${c.name}${c.name === 'blitFramebuffer' ? '' : ' ' + c.args[0]}`);
+    expect(on).toEqual([`disable ${r.gl.SCISSOR_TEST}`, 'blitFramebuffer', `enable ${r.gl.SCISSOR_TEST}`]);
+    from = r.fake.log.length;
+    gl.isEnabled = () => false;
+    off.read(into);
+    expect(r.fake.since(from).filter((c) => c.name === 'disable' || c.name === 'enable')).toHaveLength(0);
+  });
+
+  it('MAX_SAMPLES 0: single sample as before: no multisample storage, no blit, the read comes straight from the render framebuffer', () => {
+    const r = msRig(0);
+    const from = r.fake.log.length;
+    const off = r.vp.offscreen(48, 32);
+    off.read(new Uint8Array(48 * 32 * 4));
+    const log = r.fake.since(from);
+    expect(callsOf(log, 'renderbufferStorageMultisample')).toHaveLength(0);
+    expect(callsOf(log, 'blitFramebuffer')).toHaveLength(0);
+    expect(r.made('framebuffer')).toHaveLength(1);
+    const readBind = callsOf(log, 'bindFramebuffer').filter((c) => c.args[0] === r.gl.READ_FRAMEBUFFER)[0];
+    expect(readBind.args[1]).toBe(r.made('framebuffer')[0]);
+  });
+
+  it('every object of the pair is given back on a size change and on dispose, and built again after a lost context', () => {
+    const r = msRig(4);
+    const a = r.vp.offscreen(16, 16);
+    r.vp.offscreen(32, 32);
+    expect(r.freed('framebuffer')).toHaveLength(2);
+    expect(r.freed('renderbuffer')).toHaveLength(3);
+    expect(() => a.read(new Uint8Array(16 * 16 * 4))).toThrow(/replaced|disposed/);
+    const b = r.vp.offscreen(32, 32);
+    r.vp.contextLost();
+    expect(b.read(new Uint8Array(32 * 32 * 4))).toBe(false);
+    b.target.framebuffer; // what `render` reads first: builds the pair again
+    expect(r.made('framebuffer')).toHaveLength(4);
+    expect(b.read(new Uint8Array(32 * 32 * 4))).toBe(true);
+    r.vp.dispose();
+    expect(r.freed('framebuffer')).toHaveLength(4);
+    expect(r.freed('renderbuffer')).toHaveLength(6);
+  });
+
+  it('an incomplete multisample framebuffer leaks nothing', () => {
+    const r = msRig(4);
+    r.fake.setOptions({ incompleteFramebuffer: true });
+    expect(() => r.vp.offscreen(8, 8)).toThrow(/incomplete/);
+    expect(r.freed('framebuffer')).toHaveLength(1);
+    expect(r.freed('renderbuffer')).toHaveLength(2);
+  });
+});

@@ -33,10 +33,15 @@ export interface PreviewEffects {
   attach(view: EffectsView, setupId: number): boolean;
   /** Stop and remove everything the figure's scripts made. */
   detach(): void;
+  /** The emitters the scripts started on the current figure, in order (the last 64): a probe's and a test's view of what the doll was given to draw. */
+  started(): readonly EmitterStart[];
   /** Advance by `dt` seconds. True while anything is live (the view must keep drawing and stepping its particles). */
   update(dt: number): boolean;
   dispose(): void;
 }
+
+/** One CreateParticle the runner turned into a started emitter. */
+export interface EmitterStart { emitterInfoId: number; part: number; offset: { x: number; y: number; z: number } | null; handle: number }
 
 /** The DAT reads the effects make: the preview's resident store. */
 export interface PreviewEffectsSources {
@@ -70,6 +75,7 @@ export function createPreviewEffects(src: PreviewEffectsSources): PreviewEffects
   const byId = new Map<number, number>();
   /** Emitters with no id (never addressed again): live until they finish. */
   const anonymous: number[] = [];
+  const startedLog: EmitterStart[] = [];
   let budget = MAX_HOOKS_PER_PASS;
   let disposed = false;
 
@@ -90,7 +96,9 @@ export function createPreviewEffects(src: PreviewEffectsSources): PreviewEffects
         if (id !== 0) destroyId(id);
         const part = (d.partIndex >>> 0) === WHOLE_OBJECT ? -1 : d.partIndex;
         const o = d.offset?.origin;
-        const h = view.startEmitter(d.emitterInfoId >>> 0, part, o ? { x: o.x, y: o.y, z: o.z } : null);
+        const offset = o ? { x: o.x, y: o.y, z: o.z } : null;
+        const h = view.startEmitter(d.emitterInfoId >>> 0, part, offset);
+        if (h > 0) { startedLog.push({ emitterInfoId: d.emitterInfoId >>> 0, part, offset, handle: h }); if (startedLog.length > 64) startedLog.shift(); }
         if (h > 0) { if (id !== 0) byId.set(id, h); else anonymous.push(h); }
         break;
       }
@@ -139,6 +147,7 @@ export function createPreviewEffects(src: PreviewEffectsSources): PreviewEffects
       if (!script) return false;
       view = v;
       clock = 0;
+      startedLog.length = 0;
       // Hooks fire in the script's own order (startTime, then stored order): the data is sorted already, but a stable sort costs nothing.
       const sorted = new PhysicsScript();
       sorted.id = script.id;
@@ -153,6 +162,7 @@ export function createPreviewEffects(src: PreviewEffectsSources): PreviewEffects
       anonymous.length = 0;
       view = null; // the view's own figure drop destroys its emitters
     },
+    started: () => startedLog,
     update(dt) {
       if (disposed || !view) return false;
       if (dt > 0) { clock += dt; pump(); }

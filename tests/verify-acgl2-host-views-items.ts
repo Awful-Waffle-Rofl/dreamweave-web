@@ -110,6 +110,37 @@ describe('creature view: held items', () => {
   });
 });
 
+describe('creature view: a refused figure leaves the previous one', () => {
+  it('a new figure the viewport refuses keeps the old figure, its items and its emitters (nothing is removed or destroyed); a good one replaces them', () => {
+    const r = rig();
+    const v = r.host.open('chargen')!;
+    v.setFigure(FIG);
+    v.attachItem(SWORD, 1, 1);
+    const e = v.startEmitter(0x32000001, 0, null);
+    r.log.length = 0;
+    r.state.createOk = false;
+    expect(v.setFigure({ setupId: 0x02000002 })).toBe(false);
+    expect(r.log.filter((l) => l.startsWith('remove') || l.startsWith('destroy'))).toEqual([]);
+    expect(v.emitterLive(e)).toBe(true);
+    expect(v.setPose(null, 0)).toBe(true); // still posable: the old handle is still the figure
+    r.state.createOk = true;
+    expect(v.setFigure({ setupId: 0x02000002 })).toBe(true);
+    expect(r.log.filter((l) => l.startsWith('remove') || l.startsWith('destroy')).length).toBe(3); // emitter, item, figure
+    expect(v.emitterLive(e)).toBe(false);
+  });
+
+  it('a dress the appearance layer refuses is the same: the old figure stays', () => {
+    const r = rig();
+    const v = r.host.open('chargen')!;
+    v.setFigure(FIG);
+    r.state.dressOk = false;
+    r.log.length = 0;
+    expect(v.setFigure({ setupId: 0x02000002, appearance: SWORD.appearance })).toBe(false);
+    expect(r.log.filter((l) => l.startsWith('remove') && !l.startsWith('remove 11'))).toEqual([]); // only the half-built new object (11) goes
+    expect(v.setPose(null, 0)).toBe(true);
+  });
+});
+
 describe('creature view: emitters', () => {
   it('startEmitter starts on the figure object\'s handle (outside the land cell) and answers the emitter; no figure answers 0', () => {
     const r = rig();

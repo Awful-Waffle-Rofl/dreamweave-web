@@ -55,7 +55,7 @@ const stillAnimator: PreviewAnimator = {
   bindHeritage: () => undefined, frames: () => [], start: () => true, stop: () => true, update: () => false, playing: false, currentMode: 'idle', dispose: () => undefined,
 };
 
-const noEffects: PreviewEffects = { attach: () => false, detach: () => undefined, update: () => false, dispose: () => undefined };
+const noEffects: PreviewEffects = { attach: () => false, detach: () => undefined, started: () => [], update: () => false, dispose: () => undefined };
 
 /** A view that records the figures and cameras it is handed, and answers emitter starts. */
 function fakeView() {

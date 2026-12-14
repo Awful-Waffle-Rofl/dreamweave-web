@@ -821,6 +821,16 @@ function main(): unknown {
     const recA: ObjectRec = { objId: 0x01000002, parts: [{ gfxId: 0x01000002, chain: 1, local: Float64Array.from(ident()), index: 0, scale: null }], key: 2, refs: 0 };
     const recC: ObjectRec = { objId: 0x01000003, parts: [{ gfxId: 0x01000003, chain: 2, local: Float64Array.from(ident()), index: 0, scale: null }], key: 3, refs: 0 };
     const lib = { batches, meshes, chains, setupOf: () => null, objectFor: (id: number) => (id === 0x01000002 ? recA : id === 0x01000003 ? recC : rec), objectForParts: () => null } as unknown as ModelLib;
+    // a fourth model for the flat-grey sRGB pin: the same triangle through the opaque pipeline, texel (160, 160, 160) (surface row 9)
+    const imgG = ga.textures!.acquire('vp-grey', { width: 4, height: 4 }, solid(160, 160, 160, 255))!;
+    ga.surfaces!.set(9, { bucket: imgG.bucket, layer: imgG.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const bG = ga.arena!.add(geo, () => ({ slot: 9, list: 'opaque' })).batches[0];
+    batches.push(PIPE_MESH_OPAQUE, imgG.bucket, 9, bG.firstIndex, bG.count);
+    meshes.push({ batchStart: 3, batchEnd: 4, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 });
+    chains.push({ gfxId: 0x01000004, degrades: null, levelMesh: Int32Array.from([3]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 3, key: 3, refs: 1, dead: false });
+    const recG: ObjectRec = { objId: 0x01000004, parts: [{ gfxId: 0x01000004, chain: 3, local: Float64Array.from(ident()), index: 0, scale: null }], key: 4, refs: 0 };
+    const objectForBase = lib.objectFor.bind(lib);
+    (lib as unknown as { objectFor: (id: number) => ObjectRec }).objectFor = (id: number): ObjectRec => (id === 0x01000004 ? recG : objectForBase(id));
     const host: ViewportHost = {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
@@ -1004,6 +1014,52 @@ function main(): unknown {
       const sc = [s4('cutout figure: alpha is the texel alpha (160), colour straight (the lit colour, not brightened by 255 / 160)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 160])];
       results.push({ name: 'viewport offscreen: an alpha-tested (clip) surface keeps its straight colour at its fractional alpha', samples: sc, ok: okC && sc.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
       vpC.dispose();
+
+      // MSAA (the front door doll's antialiased edges): the same opaque triangle, turned so its edges are slanted, at a size that fills the picture. With multisampling the resolve
+      // gives the edge pixels a coverage alpha BETWEEN 0 and 255 whose straight colour is still the lit colour; a single-sample target has only 0 and 255. The device's own
+      // sample count is `samples` (0 = no multisampling: the check then only reports it).
+      const BW = 96, BH = 96;
+      const vpM = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+      vpM.setCamera([0, -3, 0], 0);
+      vpM.setLight([0, 1, 0], 0.5);
+      const hM = vpM.objects.create({ setupId: 0x01000001, objScale: 0.9 });
+      vpM.objects.setPose(hM, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      const offM = vpM.offscreen(BW, BH);
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      vpM.render(offM.target, 0);
+      g.err('viewport offscreen msaa render');
+      const bufM = new Uint8Array(BW * BH * 4);
+      const okM = offM.read(bufM);
+      g.err('viewport offscreen msaa read');
+      let partial = 0, wrongColour = 0, full = 0, empty = 0;
+      for (let i = 0; i < BW * BH * 4; i += 4) {
+        const a = bufM[i + 3];
+        if (a === 255) { full++; continue; }
+        if (a === 0) { empty++; continue; }
+        partial++;
+        if (a >= 64 && (Math.abs(bufM[i] - LIT[0]) > 6 || Math.abs(bufM[i + 1] - LIT[1]) > 6 || Math.abs(bufM[i + 2] - LIT[2]) > 6)) wrongColour++;
+      }
+      const samplesN = (offM as unknown as { samples?: number }).samples ?? 0;
+      const msaaOk = okM && full > 100 && empty > 100 && (samplesN === 0 || (partial >= 40 && wrongColour === 0));
+      results.push({ name: 'viewport offscreen: MSAA gives the silhouette edge pixels an intermediate alpha with the straight lit colour (device samples ' + samplesN + ')', samples: [], ok: msaaOk,
+        note: `samples ${samplesN}; full ${full}, empty ${empty}, partial-alpha ${partial}, partial pixels with a wrong colour ${wrongColour}` });
+      vpM.dispose();
+
+      // a flat grey: texel (160, 160, 160) x lighting 0.8 = display byte 128 in R, G and B. The target is plain RGBA8 holding the gamma-space product as it is (acgl2's colour is
+      // retail's display-space product); a decode-then-encode (the old CPU path applied to a display target) would read ~55 or ~188, and an extra shader encode ~188.
+      const vpG = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+      vpG.setCamera([0, -3, 0], 0);
+      vpG.setLight([0, 1, 0], 0.5);
+      const hG = vpG.objects.create({ setupId: 0x01000004, objScale: 0.6 });
+      vpG.objects.setPose(hG, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      const offG = vpG.offscreen(OW, OH);
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      vpG.render(offG.target, 0);
+      g.err('viewport offscreen grey render');
+      const okG = offG.read(into);
+      const sg = [s4('flat grey figure: R, G and B are the lit grey (128) as the target holds it, alpha 255', into, 24, 16, [128, 128, 128, 255])];
+      results.push({ name: 'viewport offscreen: a flat grey reads back as the same grey bytes (single sRGB encode, none on the CPU)', samples: sg, ok: okG && sg.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
+      vpG.dispose();
     }
 
     // 5. a scene viewport (C11): a free look-at camera and the viewport's own marker pass, drawn into an offscreen image like the Dungeon 3D View does. The camera is in the

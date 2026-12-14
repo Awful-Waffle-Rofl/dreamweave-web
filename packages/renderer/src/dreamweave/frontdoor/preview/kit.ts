@@ -25,7 +25,7 @@ import { ChargenViewAnimator } from '../../../ui/ChargenViewAnimation.js';
 import { blankViewCanvas, type CreatureView } from '../../acgl2/creatureViews.js';
 import { ChargenSetFetcher, type FetchFn } from './fetcher.js';
 import { PreviewFigures, type CharacterLook, type LookOwner } from './figure.js';
-import { createPreviewEffects, type PreviewEffects } from './effects.js';
+import { createPreviewEffects, type EmitterStart, type PreviewEffects } from './effects.js';
 import { figureSwatchData, resolveSwatches, type SwatchRef } from './swatches.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type LookOptions, type PreviewStatus, type ShowResult, type ShownFigure, type StatusListener } from './controller.js';
 import type { LocalPortalLike } from './localPortal.js';
@@ -100,7 +100,7 @@ interface PreviewBase {
   /** Free what the kit created (the stage and its instance, caches, listeners). Idempotent. */
   dispose(): void;
   /** Probe / dev access. */
-  readonly debug: { fetcher: ChargenSetFetcher; controller: PreviewController; stage(): PreviewStage | null; frames(): number; heading(): number; /** Settles once the stage is up or has failed. */ ready: Promise<void> };
+  readonly debug: { fetcher: ChargenSetFetcher; controller: PreviewController; stage(): PreviewStage | null; /** The doll's open view (a probe's handle for timing a draw). */ view(): CreatureView | null; /** The emitters the figure's DefaultScript started. */ effectsStarted(): readonly EmitterStart[]; frames(): number; heading(): number; /** Settles once the stage is up or has failed. */ ready: Promise<void> };
 }
 
 export interface CharacterPreview extends PreviewBase {
@@ -281,6 +281,8 @@ class PreviewView {
   headingDegrees(): number { return this.heading; }
 
   currentStage(): PreviewStage | null { return this.stage; }
+  currentView(): CreatureView | null { return this.view !== null && !this.view.closed ? this.view : null; }
+  effectsStarted(): readonly EmitterStart[] { return this.effects.started(); }
 
   dispose(): void {
     if (this.disposed) return;
@@ -323,10 +325,11 @@ class PreviewView {
     // are authored for the scaled body and ride the part's unscaled frame (the Empyrean eye glow sat on the forehead of an unscaled head).
     // draw() scales the camera by the same factor, so the body frames exactly as the retail creator's camera table has it.
     const scale = f.objScale !== undefined && Number.isFinite(f.objScale) && f.objScale > 0 ? f.objScale : 1;
-    this.effects.detach();
+    // The view builds the new figure before it drops the old one, so a refused show leaves the previous figure (and its script) on the view.
     let ok = view.setFigure({ ...f.figure, objScale: scale });
-    this.hasFigure = ok;
+    this.hasFigure = ok || (this.hasFigure && !view.closed);
     if (ok) {
+      this.effects.detach(); // the old figure's script state goes with its emitters (the view's drop destroyed those)
       this.objScale = scale;
       this.shownFigure = f;
       // Best effort, item by item: an item that does not hang is simply not drawn.
@@ -520,7 +523,7 @@ function base(v: PreviewView): PreviewBase {
     zoom: (s) => v.zoom(s),
     onStatus: (cb) => v.onStatus(cb),
     dispose: () => v.dispose(),
-    debug: { fetcher: v.fetcher, controller: v.controller, stage: () => v.currentStage(), frames: () => v.frames(), heading: () => v.headingDegrees(), ready: v.ready },
+    debug: { fetcher: v.fetcher, controller: v.controller, stage: () => v.currentStage(), view: () => v.currentView(), effectsStarted: () => v.effectsStarted(), frames: () => v.frames(), heading: () => v.headingDegrees(), ready: v.ready },
   };
 }
 

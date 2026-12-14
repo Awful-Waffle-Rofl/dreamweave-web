@@ -55,6 +55,7 @@ function fakeEffects() {
     current: null as unknown,
     attach(view: unknown, setupId: number) { e.attached.push([view, setupId]); e.current = view; return true; },
     detach() { e.detaches++; e.current = null; },
+    started: () => [] as never[],
     update(dt: number) { e.updates.push(dt); return e.live && e.current !== null; },
     dispose() { e.disposed++; },
   };
@@ -359,5 +360,57 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     expect(v.starts.map((s) => s.id)).toEqual([0x320002c2]);
     expect(fx.update(1 / 30)).toBe(true);
     fx.dispose();
+  });
+});
+
+describe('front door preview kit with the real script runner: what a replaced or refused figure leaves behind', () => {
+  /** A kit over the REAL runner (synthetic scripts) and a view that records every emitter call; `refuse` makes the next setFigure answer false. */
+  async function makeReal(scripts: Record<number, StepSpec[]>) {
+    const canvas = fakeCanvas();
+    const rec = recordingView();
+    const view = Object.assign(fakeView(), { refuse: false }, rec) as unknown as ReturnType<typeof fakeView> & typeof rec & { refuse: boolean };
+    view.setFigure = (() => !view.refuse) as never;
+    const stage: PreviewStage = { open: () => view as unknown as CreatureView, lost: false, dispose: () => undefined };
+    const frames = fakeFrames();
+    const effects = runner(scripts);
+    let show!: (f: unknown) => unknown;
+    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch: vi.fn(), env: { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false },
+      frames: frames.sched, ResizeObserver: null, devicePixelRatio: () => 1,
+      createStage: () => Promise.resolve(stage),
+      createAnimator: () => stillAnimator,
+      createEffects: () => effects,
+      createController: (figures, s, env) => { show = s as never; return new PreviewController(figures, s, env); },
+    });
+    await kit.debug.ready;
+    frames.step();
+    const showFig = (setupId: number) => show({ figure: { setupId }, held: [], heritage: 5, gender: 1, kind: 'appearance', setupId }) as { ok: boolean };
+    return { kit, view, frames, effects, showFig };
+  }
+
+  const SCRIPT = { 0x33000001: [{ t: 0, create: { info: 0x32000001, part: 3, id: 0 } }, { t: 0.5, create: { info: 0x32000002, part: 3, id: 0 } }] as StepSpec[] };
+
+  it('a replaced figure takes its script with it: a hook the old script had still pending never fires on the new figure', async () => {
+    const { kit, view, frames, showFig } = await makeReal(SCRIPT);
+    expect(showFig(7).ok).toBe(true);
+    expect(view.starts.map((s) => s.id)).toEqual([0x32000001]); // the time-zero hook; the 0.5 s one is pending
+    expect(showFig(8).ok).toBe(true); // a figure with no script
+    for (let i = 0; i < 60; i++) frames.step(); // a second of frames
+    expect(view.starts.map((s) => s.id)).toEqual([0x32000001]); // the pending hook did not fire on the new figure
+    kit.dispose();
+  });
+
+  it('a figure the view refuses leaves the previous figure and its script running: the doll keeps drawing and the pending hook still fires', async () => {
+    const { kit, view, frames, showFig } = await makeReal(SCRIPT);
+    expect(showFig(7).ok).toBe(true);
+    const draws = view.draws;
+    view.refuse = true;
+    expect(showFig(8).ok).toBe(false);
+    for (let i = 0; i < 60; i++) frames.step();
+    expect(view.draws).toBeGreaterThan(draws); // still drawn: not frozen, not blank
+    expect(view.starts.map((s) => s.id)).toEqual([0x32000001, 0x32000002]); // the old script ran on
+    view.refuse = false;
+    expect(showFig(8).ok).toBe(true); // and a later good show replaces it normally
+    kit.dispose();
   });
 });

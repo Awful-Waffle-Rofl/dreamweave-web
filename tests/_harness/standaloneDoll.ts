@@ -14,10 +14,11 @@ export function standaloneDoll(dats: { getFileData(id: number): ArrayBuffer | nu
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
   if (a.finishPrograms() !== null) throw new Error('acgl2 programs did not link on the fake GL');
   a.attachDats({ portal: dats, cell: { getFileData: () => null }, region: { terrainInfo: { landSurfaces: { texMerge: null } }, skyInfo: null } } as never);
-  const stage = wrapInstance(a as never, fake.gl, new EventTarget(), { onLost() {}, onRestored() {} });
+  const events = new EventTarget();
+  const stage = wrapInstance(a as never, fake.gl, events, { onLost() {}, onRestored() {} });
   const view = stage.open() as CreatureView;
   if (!view) throw new Error('the standalone stage has no view');
-  const canvas = { width: 64, height: 64, getContext: () => ({ putImageData() {}, createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }) }) };
+  const canvas = { width: 64, height: 64, puts: 0, getContext: () => ({ putImageData() { canvas.puts++; }, createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }) }) };
   const draw = (): void => { try { view.draw(canvas as never); } catch { /* the fake canvas cannot take pixels: the reads happened before */ } };
   return {
     /** Show `figure` and draw once; the files the instance asked for that were not resident. */
@@ -33,6 +34,9 @@ export function standaloneDoll(dats: { getFileData(id: number): ArrayBuffer | nu
       return takeMisses();
     },
     view,
+    /** The fake context and the event target the stage listens on (a test fires context loss and restore on it); the 2D canvas the view draws into counts its `puts`. */
+    context: { fake, events },
+    canvas,
     draw,
     dispose: () => stage.dispose(),
   };
