@@ -404,7 +404,7 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
 {
   const p = fakePage(setDbg([]));
   throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
-  const w = p.run(warmVariantJs(variantSpec('high'))) as { active: string; warmMs: number };
+  const w = p.run(warmVariantJs(variantSpec('fx:direct'))) as { active: string; warmMs: number };
   eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
 }
 {

@@ -25,9 +25,10 @@ import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copySta
 export const ACGL2_HANDLE_KEY = 'acgl2';
 
 /** What the player reads when acgl2 cannot draw the world (it cannot install, the device was lost, the context did not come back). The world is blank behind it: there is no three.js fallback. */
+export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the page to restore it.';
+
 /** Frames the shadow may stay off before acgl2's near map is freed (about 5 s at 60 fps; the three pass it replaces freed its map after 5 s). */
 export const SHADOW_IDLE_FRAMES = 300;
-export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the page to restore it.';
 
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
 export interface Acgl2Instance extends Acgl2FrameApi {

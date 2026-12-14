@@ -183,6 +183,25 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     expect(on.calls.some((c) => c.startsWith('casters'))).toBe(true);
   });
 
+  it('a frame that draws resets the idle count: 299 idle, one drawing frame, 299 idle release nothing; the next idle frame releases once', async () => {
+    const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=1');
+    const claimed = shadowRecord.takeover;
+    expect(claimed).not.toBeNull();
+    let releases = 0, draws = 0;
+    const idle = (n: number): void => {
+      for (let i = 0; i < n; i++) { shadowRecord.takeover = () => false; shadowRecord.reset(); r.frame(); if (r.calls.includes('releaseMap')) releases++; }
+    };
+    const draw = (): void => { shadowRecord.takeover = claimed; shadowRecord.reset(); r.frame(); if (r.calls.some((c) => c.startsWith('casters'))) draws++; if (r.calls.includes('releaseMap')) releases++; };
+    idle(SHADOW_IDLE_FRAMES - 1);
+    expect([releases, draws]).toEqual([0, 0]);
+    draw();
+    expect([releases, draws]).toEqual([0, 1]);
+    idle(SHADOW_IDLE_FRAMES - 1);
+    expect(releases).toBe(0); // without the reset the count would have carried over and released at the first idle frame after the draw
+    idle(1);
+    expect(releases).toBe(1);
+  });
+
   it('gate matrix under threeOff: the shadow is drawn exactly when the tier carries the shadows effect and the knob is not 0 (no knob = on, =1 = on, =0 = off); every cell leaves three untouched', async () => {
     const tiers: GfxPreset[] = ['classic', 'low', 'medium', 'high'];
     const knobs: Array<[string, boolean]> = [['', true], ['&acgl2shadow=1', true], ['&acgl2shadow=0', false]];
