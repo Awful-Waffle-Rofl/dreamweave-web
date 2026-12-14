@@ -78,12 +78,11 @@ export function terrainHeightAt(world: CensusWorld, x: number, z: number): numbe
 
 /**
  * Stream terrain and landblock objects around the player and settle every queued load (main.ts:22298-22325:
- * terrainRenderer.update, streamAround, pump). The live game pumps under a time budget over many frames; the
+ * terrainStreamer.update, streamAround, pump). The live game pumps under a time budget over many frames; the
  * census pumps until nothing more builds, which is the settled scene a parked player sees.
  */
 export function streamSettled(world: CensusWorld, x: number, z: number, yaw: number): void {
-  world.terrainRenderer.update(x, z);
-  world.terrainRenderer.finishDeferredVisuals();
+  world.terrainStreamer.update(x, z);
   const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(x, z);
   world.landblockObjects.streamAround(bx, by);
   const viewer = { x, z, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) };

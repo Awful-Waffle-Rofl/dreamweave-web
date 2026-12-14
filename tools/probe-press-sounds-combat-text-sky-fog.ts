@@ -216,11 +216,11 @@ async function main(): Promise<void> {
   await adminCommand(page, '@telepoi holtburg');
   await page.waitForTimeout(25_000);
   await page.mouse.move(700, 300);
-  const skyFog = `(() => { const p = window.__ac.physicsScriptPlayer; const out = [];
-    for (const s of p.skyEmitters) { const f = []; s.object3D.traverse((o) => { if (o.isMesh) f.push(o.material.fog); });
-      out.push({ name: s.object3D.name, fogEnabled: s.fogEnabled, additive: s.draws.map((d) => d.surface.additive), materialFog: f }); }
-    const sm = { fogged: 0, unfogged: 0 }; const g = window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (g) g.traverse((o) => { if (o.isMesh) { if (o.material.fog) sm.fogged++; else sm.unfogged++; } });
-    return { override: p.skyFogOverrideActive, sceneFog: !!window.__ac.sceneManager.scene.fog, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
+  // Sky emitters are acgl2's (C5a): three builds none, so the fog state read is each sky particle layer's `partFogMode` (1 = unfogged, 2 = the override's depth rule).
+  const skyFog = `(() => { const g = window.__ac.acgl2 && typeof window.__ac.acgl2.debugInstance === 'function' ? window.__ac.acgl2.debugInstance() : null;
+    const out = g && g.skyParticles ? g.skyParticles.map((l, i) => ({ layer: i, partFogMode: l.partFogMode, emitters: l.stats.emitters })) : [];
+    const sm = { fogged: 0, unfogged: 0 }; const sg = window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (sg) sg.traverse((o) => { if (o.isMesh) { if (o.material.fog) sm.fogged++; else sm.unfogged++; } });
+    return { sceneFog: !!window.__ac.sceneManager.scene.fog, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
   const fogBefore = await page.evaluate(skyFog);
   await page.screenshot({ path: `${OUT}/sky-before.jpg` });
   await adminCommand(page, '@setlbenviron RedFog');

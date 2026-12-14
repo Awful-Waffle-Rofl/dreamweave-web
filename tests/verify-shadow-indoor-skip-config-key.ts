@@ -1,6 +1,6 @@
 /**
- * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch, config.json `"shadowIndoorSkip": false` (the shape of `"backdropClip": false`, `"doorwayPlanes": false` and
- * `"terrainCull": false`). Off, the skip (dreamweave/gfx/shadows/indoorSkip.ts) stands down for every player of that deployment with no rebuild; the sun pass then runs on every
+ * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch, config.json `"shadowIndoorSkip": false` (the shape of `"backdropClip": false` and
+ * `"doorwayPlanes": false`). Off, the skip (dreamweave/gfx/shadows/indoorSkip.ts) stands down for every player of that deployment with no rebuild; the sun pass then runs on every
  * frame the preset asks for it, as before the skip existed.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.

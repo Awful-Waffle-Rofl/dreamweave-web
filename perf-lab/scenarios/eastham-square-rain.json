@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "eastham-square-rain",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "heading": 0,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.45,
+    "dayGroup": "Rainy",
+    "skyEmitters": "shown"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "The eastham-square outdoor spot under a Rainy day group inside the storm window, with the sky emitters shown: the acgl2 sky particle check (tools/acgl2-live-sky-rain.ts, tools/acgl2-live-particles.ts --min-sky-instances 1). Why these pins: every region day group carries the always-on drifter Setup 0x2000714 (3 emitters 0x32000455-57, before the world), and the Rainy groups add after-world weather Setups (properties 0xd) whose windows are strict (begin < t < end, SkyDesc::GetSky): the thunder and lightning carrier 0x2000ba6 (script 0x33000453, emitter 0x320002c2, a 10 ms flash) is open in 0.03-0.19, 0.91-0.98 and 0.40-0.50, so 0.45 is inside it and 0.5 (the other eastham scenes) is not. The rain streaks themselves are sky dome meshes, not particles. Sky emitters shown, because the other scenarios hide them. Outdoors, so the after-world sky pass draws."
+}

@@ -1,7 +1,7 @@
 /**
  * DreamWeave perf (release-frame split): the shared parser for the split's
  * per-candidate URL switches (`?drainslice=`, and the later
- * `?collisionfirst=` / `?terrainslice=` / `?firstpumpskip=` /
+ * `?collisionfirst=` / `?firstpumpskip=` /
  * `?audioearly=`). The same shape as ArrivalRing's arrivalSliceOn:
  *
  *   - `0` / `false` / `off` / `no` turns the switch off on every build;

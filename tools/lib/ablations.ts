@@ -17,7 +17,7 @@
  *             method for objects.anim and hud.hidden.
  *
  * Handles used, all already on `window.__ac` (packages/renderer/src/main.ts, the `exposeDebugGlobal('__ac', {...})` block): serverObjectManager,
- * landblockObjects, terrainRenderer, skybox, gameUI and sceneManager. Because every one is reachable, no entry needs a game-side hook:
+ * landblockObjects, terrainStreamer, skybox, gameUI and sceneManager. Because every one is reachable, no entry needs a game-side hook:
  * `updateBuildingShells` (main.ts) is a one-line forwarder to `landblockObjects.updateBuildingShells`, which is a bounding-box loop and not a
  * draw cost, so it is not an ablation.
  *
@@ -290,9 +290,6 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The terrain pool meshes in the scene (TerrainRenderer.poolMeshes: base, then road and blend overlays). */
-export const TERRAIN_ROOTS_JS = `() => { const t = window.__ac.terrainRenderer; return t ? t.poolMeshes() : []; }`;
-
 /** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup) and the Enhanced Veil's sphere and stars (dw_veil_sky, dw_veil_stars). */
 export const SKY_ROOTS_JS = `() => {
   const sb = window.__ac.skybox; const out = [];
@@ -443,24 +440,26 @@ const renderNull: Ablation = {
 };
 
 /**
- * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in, read from the scene. An emitter's
- * `drawRoot` (the root's first child, effects/ParticleSystem.ts) is hidden while the emitter is on the frozen path (degraded out beyond its degrade distance, or - in a build that has the
- * in-view rule - its cell out of view), so `frozen` counts hidden draw roots, `frozenView` those a build tagged `userData.frozenBy === 'view'`, `idle` visible ones with no instance to draw,
- * and `drawing` visible ones with at least one. `instances` and `draws` are the instances and the draws (meshes with a nonzero count) of the drawing emitters. Counts are context, never cost.
+ * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in. Three builds no particle meshes
+ * any more (C5a), so the per-emitter state is the root's own: `rootHidden` counts hidden roots (hidden or suspended owners), `frozen` the visible roots on the frozen path (degraded out
+ * beyond the degrade distance, or - in a build that has the in-view rule - their cell out of view; `userData.frozenBy`), `frozenView` those tagged 'view', and `drawing` the visible,
+ * unfrozen ones (acgl2 lays these out; an emitter with no live particle yet is counted too). `instances` and `draws` are acgl2's own books for the world emitters (`debugInstance().particles.stats`
+ * `instances` and `records`), 0 when the page has no instance. Counts are context, never cost.
  */
 export const PARTICLE_CENSUS_JS = `(() => {
-  const scene = window.__ac.sceneManager.scene;
-  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, idle: 0, rootHidden: 0, instances: 0, draws: 0 };
+  const ac = window.__ac, scene = ac.sceneManager.scene;
+  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, rootHidden: 0, instances: 0, draws: 0 };
   scene.traverse((o) => {
     if (!/^particles_/.test(o.name)) return;
     c.total++;
-    const dr = o.children[0];
     if (!o.visible) { c.rootHidden++; return; }
-    if (dr && dr.visible === false) { c.frozen++; if (o.userData && o.userData.frozenBy === 'view') c.frozenView++; return; }
-    let inst = 0, draws = 0;
-    if (dr) for (const m of dr.children) if (m.count > 0) { inst += m.count; draws++; }
-    if (inst > 0) { c.drawing++; c.instances += inst; c.draws += draws; } else c.idle++;
+    const by = o.userData && o.userData.frozenBy;
+    if (by) { c.frozen++; if (by === 'view') c.frozenView++; return; }
+    c.drawing++;
   });
+  const g = ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+  const st = g && g.particles ? g.particles.stats : null;
+  if (st) { c.instances = st.instances; c.draws = st.records; }
   return c;
 })()`;
 
@@ -557,7 +556,7 @@ const objectsCullCastersOff: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
  * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is ON by default (owner ruling 2026-12-06), so the row opens the page with ?doorwayflood=0&doorwayquery=0&doorclose=0 (baseParams: the base arm lacks the flood AND both occlusion rules, rule 1 turning on with the flood and rule 2 hiding rooms of its own, so the delta is the flood alone; apply refuses when either rule is on) and this entry turns it ON (a
  * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
  * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
@@ -620,7 +619,7 @@ const doorwayFlood: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
  * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
  * on and live (it is on by default; the page is opened with `?doorwayquery=0&doorclose=0` through baseParams, so BOTH arms run the flood, rule 1 is off in both, and only the ablated arm runs rule 2; apply refuses when rule 1 is on), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`):
  * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
@@ -684,7 +683,7 @@ const doorwayQuery: Ablation = {
 /**
  * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs, the indoor backdrop clip held off (the flood and both occlusion rules are on by default).
  * The stage is ON by default in DreamWeave (owner ruling after the PR #312 live proof), so the row opens the page with ?doorwayplanes=0 (baseParams: off in the base arm, and the config kill
- * switch cannot turn it on), as terrain.cull does. This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
+ * switch cannot turn it on), This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
  * object parts the rectangle cull KEPT are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included. A removes-work entry. Apply remembers
  * the override and the dry flag, and REFUSES when the stage is already on in the page (the base arm must lack it: it is on by default, so ?doorwayplanes=0 opens it off), when the page is in dry mode (`?doorwayplanesdry=1`: it tags and hides nothing), and
  * when the stage culls nothing at this spot (`planesCulled` 0: indoors, no doorway in view, or nothing left for it to hide), because the row would then measure the toggle, not the stage.
@@ -740,7 +739,7 @@ const doorwayPlanes: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
  * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
  * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
@@ -999,103 +998,6 @@ const interiorsHidden: Ablation = {
   }`),
   revert: stubRevert('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render'),
   control: { quantity: 'draws per frame under the interior cell groups', observe: observeDrawsJs(ENVCELL_ROOTS_JS), expect: { kind: 'zero' } },
-};
-
-/**
- * terrain.cull: the perf-lab candidate terrain frustum culling (dreamweave/perf/terrainCull.ts, PR #310). The flag is ON by default in DreamWeave (owner ruling), so the row opens the page with
- * ?terraincull=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on) and this entry turns it ON for the pooled base and overlay meshes
- * (`window.__ac.terrainRenderer.setTerrainFrustumCull(true)`, which flips frustumCulled on every pool mesh already built; later meshes pick the flag up from the pool).
- * A removes-work entry (like doorway.flood): its delta is the cost of the terrain draws three stops submitting, not a saving put back. Apply REFUSES when a pool mesh is
- * already frustum-culled in the base arm (the row would measure nothing); revert turns the culling off again, which is what apply found.
- *
- * The control counts the terrain pool draws (renderBufferDirect calls with a scene, so not the shadow pass, of the meshes in TerrainRenderer.poolMeshes()) per frame;
- * with the culling on that count must drop by TERRAIN_CULL_CONTROL_DROP. A pose that sees every pool mesh makes the base count equal the ablated one and the control fails, which is correct.
- */
-const TERRAIN_CULL_NAME = 'terrain.cull';
-const TERRAIN_CULL_CONTROL_DROP = 0.02;
-
-const terrainCull: Ablation = {
-  name: TERRAIN_CULL_NAME,
-  describe: 'turns terrain frustum culling ON for the pooled base and overlay meshes (terrainRenderer.setTerrainFrustumCull(true); the page is opened with ?terraincull=0, the flag being on by default): pool meshes whose bounding sphere is outside the view frustum stop being submitted; nothing else changes (the horizon ring and every other kind are untouched)',
-  baseParams: [['terraincull', '0'], ['backdropclip', '0']],
-  apply: `(() => {
-    const t = window.__ac && window.__ac.terrainRenderer; if (!t || typeof t.setTerrainFrustumCull !== 'function' || typeof t.poolMeshes !== 'function') throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrainRenderer.setTerrainFrustumCull or poolMeshes is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_CULL_NAME)}]) { t.setTerrainFrustumCull(true); return { already: true, touched: [] }; }
-    const meshes = t.poolMeshes(); if (!meshes.length) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': no terrain pool mesh is in the scene, so the row would measure nothing');
-    if (meshes.some((m) => m.frustumCulled)) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrain frustum culling is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?terraincull=0 (perf-ablate adds it unless --param terraincull= says otherwise)');
-    S[${JSON.stringify(TERRAIN_CULL_NAME)}] = { was: false };
-    t.setTerrainFrustumCull(true);
-    return { was: false, on: true, poolMeshes: meshes.length, culledFlag: t.poolMeshes().filter((m) => m.frustumCulled).length, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TERRAIN_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const t = window.__ac && window.__ac.terrainRenderer; if (t && typeof t.setTerrainFrustumCull === 'function') t.setTerrainFrustumCull(rec.was);
-    delete S[${JSON.stringify(TERRAIN_CULL_NAME)}];
-    return { restored: !!t && t.poolMeshes().every((m) => m.frustumCulled === rec.was), replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world draws per frame of the terrain pool meshes (base, road and blend overlays)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const pool = new Set((${TERRAIN_ROOTS_JS})());
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null && pool.has(object)) n++;
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: TERRAIN_CULL_CONTROL_DROP },
-  },
-};
-
-/**
- * terrain.overlayarray (perf/draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's blend and road buckets folded into one texture-array draw per rank and texture class.
- * ON by default in DreamWeave (the owner accepted the residual pixel differences); the row opens the page with ?overlayarray=0 (baseParams: the base arm draws one mesh per bucket) and apply turns it ON through acDebug.setOverlayArray, which
- * regroups the pool at once. Revert hands the switch back to the page (null), so the row ends where it began. The control counts the terrain pool's draws per frame, which fall by about two thirds.
- */
-const TERRAIN_OVERLAYARRAY_NAME = 'terrain.overlayarray';
-const TERRAIN_OVERLAYARRAY_CONTROL_DROP = 0.2;
-
-const terrainOverlayArray: Ablation = {
-  name: TERRAIN_OVERLAYARRAY_NAME,
-  describe: 'folds the terrain overlay buckets (blend layers and alpha roads) into one texture-array draw per rank and texture class (acDebug.setOverlayArray(true); the page is opened with ?overlayarray=0, so the base arm is the unmerged pool whatever the default is): the same picture to the eye (a few hundred pixels differ at far edges and over water) from far fewer draws and material binds; water-type overlays and the opaque road are not folded',
-  baseParams: [['overlayarray', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setOverlayArray !== 'function') throw new Error(${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)} + ': acDebug.setOverlayArray is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}]) { d.setOverlayArray(true); return { already: true, touched: [] }; }
-    const cur = d.setOverlayArray();
-    if (cur.on) throw new Error(${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)} + ': the overlay array merge is already on in the base arm, so the row would measure nothing: open the page with ?overlayarray=0 (perf-ablate adds it unless --param overlayarray= says otherwise)');
-    S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}] = { was: cur.override };
-    const r = d.setOverlayArray(true);
-    return { was: cur.override, on: r.on, groups: r.groups, arrays: r.arrays, layers: r.layers, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setOverlayArray === 'function' ? d.setOverlayArray(rec.was) : null;
-    delete S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world draws per frame of the terrain pool meshes (base, road and blend overlays, merged or not)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const pool = new Set((${TERRAIN_ROOTS_JS})());
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null && pool.has(object)) n++;
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: TERRAIN_OVERLAYARRAY_CONTROL_DROP },
-  },
 };
 
 /**
@@ -1865,11 +1767,11 @@ function shadowPassObserve(countJs: string, returnJs: string, opts: { frameMul?:
   })()`;
 }
 
-/** The census every caster row's apply reports (info.census): castShadow meshes by class, and how many terrain pool meshes cast (none should: terrain is kind 'landscape'). */
+/** The census every caster row's apply reports (info.census): castShadow meshes by class. */
 const SHADOW_CENSUS_JS = `{
-    const classify = (${SHADOW_CLASSIFIER_JS})(); const cen = {}; let terrain = 0; const terr = new Set((${TERRAIN_ROOTS_JS})());
-    ${SCENE}.traverse((o) => { if (o.isMesh && o.castShadow === true) { const c = classify(o); cen[c] = (cen[c] || 0) + 1; if (terr.has(o)) terrain++; } });
-    info.census = { casters: cen, terrainCasting: terrain };
+    const classify = (${SHADOW_CLASSIFIER_JS})(); const cen = {}; 
+    ${SCENE}.traverse((o) => { if (o.isMesh && o.castShadow === true) { const c = classify(o); cen[c] = (cen[c] || 0) + 1 } });
+    info.census = { casters: cen };
   }`;
 
 /** One caster row: a stub on shadowMap.render that drops (or alters) the draws `bodyJs` names. */
@@ -1905,7 +1807,7 @@ const SHADOW_CLASS_WHAT: Record<ShadowClass, string> = {
 };
 const shadowClassRow = (cls: ShadowClass): Ablation => shadowCasterRow({
   name: `shadows.casters.${cls}.off`,
-  describe: `drops the shadow-pass draws of ${SHADOW_CLASS_WHAT[cls]}, in both cascades; the classes partition the casters (objects, player, scenery, statics, buildings, other), so the six deltas should sum to about shadows.off minus the pass's fixed cost (clears, target switch); ${SHADOW_ROW_NOTE}. Terrain is not a class: it never casts (kind 'landscape', shadows/casters.ts casterClassOf), and every caster row's apply info carries census.terrainCasting to prove it on the page`,
+  describe: `drops the shadow-pass draws of ${SHADOW_CLASS_WHAT[cls]}, in both cascades; the classes partition the casters (objects, player, scenery, statics, buildings, other), so the six deltas should sum to about shadows.off minus the pass's fixed cost (clears, target switch); ${SHADOW_ROW_NOTE}. Terrain is not a class: it never casts (kind 'landscape', shadows/casters.ts casterClassOf)`,
   bodyJs: `if (classify(obj) === '${cls}') { rec.swallowed++; return; }`,
   quantity: `${cls} shadow caster draws per frame that reached the GL`,
   countJs: `if (classify(obj) === '${cls}') n++;`,
@@ -2216,7 +2118,6 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes (the ones tagged with the land-cell key); interior EnvCell meshes are not touched', BUILDING_ROOTS_JS),
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
-  hiddenKind('terrain.hidden', 'hides the terrain pool meshes (base, road and blend overlays); the horizon ring (dw-horizon-sector) is not touched', TERRAIN_ROOTS_JS),
   particlesHidden,
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
@@ -2229,8 +2130,6 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayFlood,
   doorwayQuery,
   doorwayDoorclose,
-  terrainCull,
-  terrainOverlayArray,
   drawOpaqueSort,
   doorwayPlanes,
   indoorBackdropClip,
@@ -2306,12 +2205,10 @@ export function fingerprintTask(): string {
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
       'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
-      // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
-      'acDebug.overlayArray': dbg && typeof dbg.setOverlayArray === 'function' ? String(dbg.setOverlayArray().override) : 'none',
+      // perf/draw-merge: the opaque program sort (draw.opaquesort).
       'acDebug.opaqueSort': dbg && typeof dbg.setOpaqueProgramSort === 'function' ? String(dbg.setOpaqueProgramSort().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
-      'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check
       'serverObjectManager.remoteTransitionWorld': ac.serverObjectManager && 'remoteTransitionWorld' in ac.serverObjectManager ? (ac.serverObjectManager.remoteTransitionWorld === null ? 'null' : 'set') : 'none',
       'gameUI.appendLineToTab': own(ac.gameUI, 'appendLineToTab') ? idOf(ac.gameUI.appendLineToTab) : 'proto',
       'combatOverlay.frame': ac.combatOverlay ? (own(ac.combatOverlay, 'frame') ? idOf(ac.combatOverlay.frame) : 'proto') : 'none',

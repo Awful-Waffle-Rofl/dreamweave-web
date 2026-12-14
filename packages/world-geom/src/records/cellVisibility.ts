@@ -1,10 +1,16 @@
+import { floodIndoorView, type ClipRect, type FloodView, type PortalGraph } from '../portalFlood.js';
+
 /**
  * The cell-visibility record: the three-free data acgl2's env-cell feed (dreamweave/acgl2/cellFeed.ts) builds each frame and hands to acgl2. C2-0 holds the
  * allocation-free id and rectangle sets and the camera arrays the feed's sources read; later slices (C2-dg, C2-sf, C2-in) add the drawn, stab and pool state.
  *
  * WRITERS: `Acgl2CellFeedHub.build` / `sync` / `dropStale` / `forgetStamp` (cellFeed.ts) are the only code that mutates a CellIdSet or CellRects in production.
  * READERS: acgl2's cell frame (`setCellFrame`: `ids[0 .. count)` and `CellRects.vals`), `Acgl2CellFeedHub.lastFrame` (debug report, tests).
- * Three-free: this file imports nothing.
+ * Three-free: this file imports only world-geom's portalFlood (itself three-free).
+ *
+ * C2-in adds the INDOOR VIEW: `IndoorViewRecord` (the viewer's block, its PVS cells, its cell and the portals of those cells) and `floodIndoorClips`, which runs the retail
+ * portal flood on the camera arrays instead of a three camera. WRITER of the record: main.ts `updateIndoorView` (beside the SceneManager.indoorView context three's own
+ * indoor draw still reads until C13). READERS: the feed's `indoorView` / `indoorClip` sources (main.ts, the acgl2 cell sources block).
  */
 
 /** The camera of a cell-feed frame as plain arrays, the ones `FrameInput` carries: `view` is the f64 view matrix (column-major, the AC -> Y-up mirror in its row 0), `proj` the plain perspective, `cameraPos` the f64 eye. Reused by its writer; valid for the call. */
@@ -77,4 +83,55 @@ export class CellRects {
   /** The index of the cell's rect in `ids` / `vals`, or -1 when the cell has none this frame (it draws unclipped). */
   indexOf(id: number): number { return this.members.has(id) ? this.slot.get(id)! : -1; }
   forget(id: number): void { this.members.forget(id); this.slot.delete(id); }
+}
+
+const NO_CELLS: ReadonlySet<number> = new Set<number>();
+
+/**
+ * The indoor view as the cell feed reads it: set every frame the camera stands in a surface cell that sees outside, cleared otherwise. `cells` is the viewer's cell and its PVS
+ * (low 16 bits), `portalGraph` the portals of those cells (null while a cell's data is still loading), `viewerCell` the camera's cell index. The record keeps what it is given
+ * (no copy): the writer hands over a set and a graph it does not mutate afterwards.
+ */
+export class IndoorViewRecord {
+  active = false;
+  blockKey = 0;
+  viewerCell = 0;
+  cells: ReadonlySet<number> = NO_CELLS;
+  portalGraph: PortalGraph | null = null;
+
+  set(blockKey: number, cells: ReadonlySet<number>, viewerCell: number, portalGraph: PortalGraph | null): void {
+    this.active = true;
+    this.blockKey = blockKey;
+    this.cells = cells;
+    this.viewerCell = viewerCell;
+    this.portalGraph = portalGraph;
+  }
+  clear(): void {
+    this.active = false;
+    this.blockKey = 0;
+    this.viewerCell = 0;
+    this.cells = NO_CELLS;
+    this.portalGraph = null;
+  }
+}
+
+const floodViewProj = new Float64Array(16);
+const floodEye = { x: 0, y: 0, z: 0 };
+const floodView: FloodView = { e: floodViewProj, eye: floodEye };
+
+/**
+ * The portal flood of the indoor view from the camera arrays, into `out` (keyed by cell index, low 16 bits): PView::ConstructView as screen rectangles
+ * (portalFlood.floodIndoorView). Null when the record has no portal data or its viewer cell is not in the graph, leaving `out` untouched.
+ * The clip transform is `proj * view` in f64 (the arrays carry the mirror in `view`, so the product is the one three draws with); the eye is `cameraPos`
+ * in AC coordinates (three (X, Y, Z) = AC (x, z, y)).
+ */
+export function floodIndoorClips(rec: Pick<IndoorViewRecord, 'viewerCell' | 'portalGraph'> | null, cam: CellCamera, out: Map<number, ClipRect>): Map<number, ClipRect> | null {
+  if (!rec || !rec.portalGraph || !rec.portalGraph.has(rec.viewerCell)) return null;
+  const p = cam.proj, v = cam.view, o = floodViewProj;
+  for (let c = 0; c < 4; c++) {
+    const v0 = v[c * 4], v1 = v[c * 4 + 1], v2 = v[c * 4 + 2], v3 = v[c * 4 + 3];
+    for (let r = 0; r < 4; r++) o[c * 4 + r] = p[r] * v0 + p[4 + r] * v1 + p[8 + r] * v2 + p[12 + r] * v3;
+  }
+  floodEye.x = cam.cameraPos[0]; floodEye.y = cam.cameraPos[2]; floodEye.z = cam.cameraPos[1];
+  return floodIndoorView(rec.viewerCell, rec.portalGraph, floodView, out);
 }
