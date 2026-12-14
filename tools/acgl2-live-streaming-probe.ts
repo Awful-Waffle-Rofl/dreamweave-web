@@ -52,7 +52,7 @@ export async function main(argv: string[]): Promise<number> {
       const j = judgeProbe(rep, streaming, allowNoModel);
       writeFileSync(join(dir, 'streaming-probe.json'), JSON.stringify({ scenario: scenarioName, streaming, verdict: j, report: rep }, null, 1) + '\n');
       const t = rep.totals;
-      console.log(`STREAM_PROBE verdict=${j.verdict} streaming=${streaming} cells=${t?.cells ?? 0} filed=${t?.filed ?? 0} noModel=${t?.unfiled.noModel ?? 0} animated=${t?.unfiled.animated ?? 0} cellParts=${t?.cellParts ?? 0} refusedNoData=${rep.loaderStats?.noData ?? 0} unresolved=${rep.unresolved ?? -1} storeSeen=${rep.storeSeen} threeOff=${rep.knobs?.threeOff ?? 'n/a'} (${j.why})`);
+      console.log(`STREAM_PROBE verdict=${j.verdict} streaming=${streaming} cells=${t?.cells ?? 0} filed=${t?.filed ?? 0} noModel=${t?.unfiled.noModel ?? 0} animated=${t?.unfiled.animated ?? 0} cellParts=${t?.cellParts ?? 0} refusedNoData=${rep.loaderStats?.noData ?? 0} unresolved=${rep.unresolved ?? -1} misses=${rep.misses ?? -1} arrivals=${rep.arrivalNotices ?? -1} storeSeen=${rep.storeSeen} threeOff=${rep.knobs?.threeOff ?? 'n/a'} (${j.why})`);
       return j.verdict === 'pass' ? 0 : j.verdict === 'fail' ? 1 : 3;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

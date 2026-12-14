@@ -7,6 +7,7 @@ export const PROBE_JS = `(() => {
   const unresolved = typeof window.__missUnresolved === 'function' ? window.__missUnresolved().length : null;
   const ds = window.__datStream, st = ds && ds.store ? ds.store : null;
   const out = { haveInstance: !!inst, haveCellLoader: !!cl, unresolved, storeSeen: !!st, storeFailed: st ? !!st.failed : null,
+    misses: st && st.stats ? st.stats.misses : null, arrivalNotices: st && st.counters ? st.counters.arrivalNotices : null,
     knobs: ac && ac.acgl2 && ac.acgl2.knobs ? { threeOff: !!ac.acgl2.knobs.threeOff } : null, cells: [], totals: null, loaderStats: null };
   if (!cl) return out;
   const unfiled = { animated: 0, scripted: 0, noModel: 0, noGeometry: 0 };
@@ -25,6 +26,8 @@ export const PROBE_JS = `(() => {
 
 export interface ProbeReport {
   haveInstance: boolean; haveCellLoader: boolean; unresolved: number | null; storeSeen: boolean; storeFailed: boolean | null;
+  /** The store's own counters: files that read as "not yet" (misses) and arrival signals sent. Null without a store. */
+  misses: number | null; arrivalNotices: number | null;
   knobs: { threeOff: boolean } | null;
   cells: Array<{ id: number; filed: number; unfiled: Record<string, number> }>;
   totals: { cells: number; filed: number; unfiled: Record<string, number>; cellParts: number } | null;
@@ -36,6 +39,7 @@ export function judgeProbe(r: ProbeReport, streaming: boolean, allowNoModel: num
   if (!r.haveInstance || !r.haveCellLoader) return { verdict: 'inconclusive', why: 'no acgl2 instance or cell loader on the page (a player build, or acgl2 not on)' };
   if (!r.totals || r.totals.cells === 0) return { verdict: 'inconclusive', why: 'no env cell is loaded in acgl2' };
   if (streaming && !r.storeSeen) return { verdict: 'inconclusive', why: 'streaming was asked for but the page has no local dat store' };
+  if (streaming && !(r.misses !== null && r.misses > 0)) return { verdict: 'inconclusive', why: 'the store saw no miss, so no file arrived late and this run proves nothing about it' };
   if (streaming && r.storeFailed) return { verdict: 'fail', why: 'the dat store failed' };
   if (r.unresolved !== null && r.unresolved > 0) return { verdict: 'inconclusive', why: `${r.unresolved} dat misses are still unresolved` };
   if (r.totals.unfiled.noModel > allowNoModel) return { verdict: 'fail', why: `${r.totals.unfiled.noModel} stabs are unfiled for noModel (allowed ${allowNoModel})` };

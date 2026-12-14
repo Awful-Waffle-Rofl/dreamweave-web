@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { judgeProbe, type ProbeReport } from '../tools/lib/acgl2-live-streaming-lib.ts';
 
 const base = (over: Partial<ProbeReport> = {}): ProbeReport => ({
-  haveInstance: true, haveCellLoader: true, unresolved: 0, storeSeen: true, storeFailed: false, knobs: { threeOff: true },
+  haveInstance: true, haveCellLoader: true, unresolved: 0, storeSeen: true, storeFailed: false, misses: 40, arrivalNotices: 12, knobs: { threeOff: true },
   cells: [{ id: 0x86020115, filed: 3, unfiled: { animated: 1, scripted: 0, noModel: 0, noGeometry: 0 } }],
   totals: { cells: 1, filed: 3, unfiled: { animated: 1, scripted: 0, noModel: 0, noGeometry: 0 }, cellParts: 4 },
   loaderStats: { noData: 2, refused: 0, stabs: 3, cells: 1 },
@@ -26,6 +26,10 @@ describe('judgeProbe', () => {
     expect(judgeProbe(base({ storeSeen: false }), false, 0).verdict).toBe('pass'); // the whole-file control has no store
     expect(judgeProbe(base({ unresolved: 4 }), true, 0).verdict).toBe('inconclusive');
     expect(judgeProbe(base({ totals: { cells: 1, filed: 0, unfiled: { animated: 0, scripted: 0, noModel: 0, noGeometry: 0 }, cellParts: 1 } }), true, 0).verdict).toBe('inconclusive');
+  });
+  it('is inconclusive when streaming saw no miss at all: nothing arrived late, so a clean stab count proves nothing', () => {
+    expect(judgeProbe(base({ misses: 0 }), true, 0).verdict).toBe('inconclusive');
+    expect(judgeProbe(base({ misses: null, storeSeen: false }), false, 0).verdict).toBe('pass'); // the whole-file control needs none
   });
   it('fails a run whose dat store failed (a failed store clears its unresolved set, so it would otherwise read clean)', () => {
     expect(judgeProbe(base({ storeFailed: true }), true, 0).verdict).toBe('fail');
