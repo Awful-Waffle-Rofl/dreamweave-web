@@ -1,6 +1,6 @@
 # acgl2 threeOff: what the host still spends CPU on (M6 step 9 recon)
 
-Under `?acgl2threeoff=1` (`threeOffOn()`, `gfx/shadows/live.ts`) three draws nothing, and the census gate (`tools/acgl2-three-census.ts --expect-zero`) proves it. This note answers the follow-up question: of the CPU the host still spends per frame, how much exists only to serve three's draw? Short answer: very little of it, and none of the larger items can be dropped on the evidence available. No skip is shipped with this note; the tools that produced the numbers are.
+Under `?acgl2threeoff=1` (the acgl2 world draw hook, `dreamweave/acgl2/install.ts`; the `threeOffOn()` gate this note was written under is deleted) three draws nothing, and the census gate (`tools/acgl2-three-census.ts --expect-zero`) proves it. This note answers the follow-up question: of the CPU the host still spends per frame, how much exists only to serve three's draw? Short answer: very little of it, and none of the larger items can be dropped on the evidence available. No skip is shipped with this note; the tools that produced the numbers are.
 
 ## Sources
 

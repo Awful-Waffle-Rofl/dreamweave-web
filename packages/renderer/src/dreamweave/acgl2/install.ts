@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
-import { noteThreeOffFrame, threeOffGate } from '../gfx/shadows/live.js';
+import { noteAcgl2Frame } from './frameCount.js';
 import { Acgl2FrameError, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
@@ -508,9 +508,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   });
 
-  /** `threeOffGate`: this page's frames are drawn by acgl2 alone (the hook is the one in the scene host). */
+  /** This page's frames are drawn by acgl2 alone (the hook is the one in the scene host); `Acgl2Installation.threeDrawsNothing`. */
   const threeOffActive = (): boolean => host.worldDrawHook === hook;
-  threeOffGate.active = threeOffActive;
 
   /**
    * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
@@ -529,7 +528,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
-    shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
+    shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (perf/offscreenWiring.ts)
     // A frame acgl2 cannot draw is the matrix walk and a clear: acgl2 is off or not built, the context is lost, the view has no feed (indoors without the cell feed), or the camera
     // lacks the world mirror (acgl2's winding assumes it; every real camera has it, CORE.18). Nothing is handed to three.
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
@@ -539,7 +538,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): the matrix walk and a clear, no three draw.
       try {
         drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now, fog: deps.sources.fog });
-        noteThreeOffFrame();
+        noteAcgl2Frame();
       } catch (err) {
         // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
         if (contextLost) log('[acgl2] clear frame threw', err);
@@ -645,7 +644,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
         shadow: () => shadowStep(a), fog: deps.sources.fog,
       });
-      noteThreeOffFrame();
+      noteAcgl2Frame();
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);
       drewLastFrame = true;
@@ -755,7 +754,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       hub.detach();
       deps.cells?.hub.detach();
       deps.objects?.feed.detach();
-      if (threeOffGate.active === threeOffActive) threeOffGate.active = null;
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const bag = deps.debugBag();

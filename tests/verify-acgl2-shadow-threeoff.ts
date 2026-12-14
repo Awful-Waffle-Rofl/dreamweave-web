@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { SH_NEAR_MAP_SIZE } from '@ac/world-geom/shadowFit.js';
-import { casterShadowsLive, sunShadowsLive, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.ts';
 import { installShadows, installSunAim, ShadowHost } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.ts';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -20,7 +19,7 @@ import { installAcgl2, SHADOW_IDLE_FRAMES, type Acgl2Instance, type Acgl2SceneHo
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 
-afterEach(() => { sunShadowsLive.on = false; shadowRecord.reset(); shadowRecord.takeover = null; shadowRecord.onFit = null; threeOffGate.active = null; });
+afterEach(() => { shadowRecord.reset(); shadowRecord.takeover = null; shadowRecord.onFit = null; });
 
 const SHADOWS_ON: GfxEffects = { ...NO_EFFECTS, shadows: true };
 
@@ -114,7 +113,6 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
   it('the hook runs in a threeOff frame', async () => {
     const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=1');
     expect(r.gfx.pipeline.frameHookIds).toContain('shadows');
-    expect(threeOffOn()).toBe(true);
   });
 
   it.each(['?acgl2=1&acgl2threeoff=1', '?acgl2=1&acgl2threeoff=1&acgl2shadow=1'])('with threeOff and the shadow on (%s): zero three render/compile/shadow-map calls, the fit reaches acgl2 (its casters draw into the near map with the fitted matrix, then the receiver is set), the near-caster net hears the fit', async (search) => {
@@ -141,7 +139,6 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       expect(got).toEqual(Array.from(twin.map));
       // The state the readers see between frames: acgl2 drew its casters.
       expect(shadowRecord.drawn).toBe(true);
-      expect(casterShadowsLive()).toBe(true);
     } finally { setNearHook(prevHook); }
   });
 
@@ -156,9 +153,8 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     expect(r.leaks).toEqual([]);
   });
 
-  it('control, ?acgl2shadow=0 under threeOff at High: nothing is fitted or drawn, still no three call (three\'s pass must not run), and the readers see no live caster', async () => {
+  it('control, ?acgl2shadow=0 under threeOff at High: nothing is fitted or drawn, still no three call (three\'s pass must not run), and the map is not drawn', async () => {
     const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=0');
-    sunShadowsLive.on = true; // three's own gate is on (effects carry shadows); it must not matter under threeOff
     shadowRecord.reset();
     r.frame();
     expect(r.leaks).toEqual([]);
@@ -166,7 +162,6 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     expect(r.calls.filter((c) => c.startsWith('casters') || c.startsWith('receiver'))).toEqual([]);
     expect(r.calls).toContain('drawOpaque');
     expect(shadowRecord.drawn).toBe(false);
-    expect(casterShadowsLive()).toBe(false);
   });
 
   it('shadows idle for SHADOW_IDLE_FRAMES frames: the map is released once, on that frame and not before; a frame that draws resets the count', async () => {
@@ -219,17 +214,8 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       expect(shadowRecord.drawn, label).toBe(want);
       expect(r.calls, label).toContain('drawOpaque');
       r.inst.setEnabled(false);
-      shadowRecord.takeover = null; threeOffGate.active = null; shadowRecord.drawn = false; shadowRecord.reset();
+      shadowRecord.takeover = null; shadowRecord.drawn = false; shadowRecord.reset();
     }
-  });
-
-  it('without threeOff the same casters-live reader is three\'s gate again', () => {
-    expect(threeOffOn()).toBe(false);
-    sunShadowsLive.on = true;
-    expect(casterShadowsLive()).toBe(true);
-    sunShadowsLive.on = false;
-    shadowRecord.drawn = true; // a stale acgl2 flag is ignored while three draws
-    expect(casterShadowsLive()).toBe(false);
   });
 });
 

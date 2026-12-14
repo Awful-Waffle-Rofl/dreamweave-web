@@ -18,7 +18,7 @@ import {
   CENSUS_CAPTURE_SRC, PASS_NOTES, SUBSYSTEM_SRC, analyzeCensus, cellHex, envCellRole, formatCensusSummary, isAddressable, isInteriorCell, rootInView, materialWritesStencil, parseServerName, punchRole, serverRootOf,
   type CensusDrawRow, type CensusMaterial, type CensusObject, type CensusRecord, type PassKind,
 } from '../tools/lib/visibility-census-lib.ts';
-import { EXIT_FALSE_CULL, EXIT_REFUSED, EXIT_UNTRUSTED, EXIT_USAGE, MAX_FRAMES, parseArgs, runCensus, visibilityCensusTask, type CensusDeps, type CensusOptions } from '../tools/visibility-census.ts';
+import { EXIT_REFUSED, EXIT_UNTRUSTED, EXIT_USAGE, MAX_FRAMES, parseArgs, runCensus, visibilityCensusTask, type CensusDeps, type CensusOptions } from '../tools/visibility-census.ts';
 import type { PerfScenario } from '../tools/lib/perf-scenario.ts';
 
 type Capture = (renderer: unknown, scene: unknown, frames: number, next: () => Promise<void>, subsystemSrc: string, resolveMs: number) => Promise<CensusRecord>;
@@ -431,7 +431,7 @@ describe('helpers: what the numbers are keyed on', () => {
 // The CLI
 
 const scenario = { name: 'town-40fps', pins: { degmul: 0, renderAdapt: 0 } } as unknown as PerfScenario;
-const opts = (over: Partial<CensusOptions> = {}): CensusOptions => ({ scenario: 'town-40fps', frames: 2, outDir: '/nonexistent-out-dir-never-written', json: false, attended: true, failOnFalseCull: false, params: [], label: null, ...over });
+const opts = (over: Partial<CensusOptions> = {}): CensusOptions => ({ scenario: 'town-40fps', frames: 2, outDir: '/nonexistent-out-dir-never-written', json: false, attended: true, params: [], label: null, ...over });
 
 const deps = (rec: CensusRecord | Error, over: Partial<CensusDeps> = {}): CensusDeps & { logs: string[] } => {
   const logs: string[] = [];
@@ -483,24 +483,6 @@ describe('visibility-census CLI: arguments, exit codes, the written file', () =>
       expect(out.file).toBeNull();
     }
     await expect(runCensus(opts(), deps(new Error('something else')))).rejects.toThrow(/something else/);
-  });
-
-  it('--fail-on-false-cull exits 5 with the file written, and exits 0 without the flag', async () => {
-    const rig = makeRig();
-    const tagged = rig.mesh('vis_tagged'); tagged.userData.dwWouldCull = true;
-    const rec = await run(rig, 2);
-    const { mkdtempSync, rmSync, readdirSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
-    const dir = mkdtempSync(join(tmpdir(), 'vc-test-'));
-    try {
-      const off = await runCensus(opts({ outDir: dir }), deps(rec));
-      expect(off.exitCode).toBe(0);
-      const on = await runCensus(opts({ outDir: dir, failOnFalseCull: true }), deps(rec));
-      expect(on.exitCode).toBe(EXIT_FALSE_CULL);
-      expect(on.file?.analysis.wouldCull.falseCulls).toBe(1);
-      expect(readdirSync(dir).length).toBeGreaterThan(0);
-      expect(parseArgs(['--scenario', 'x', '--fail-on-false-cull']).failOnFalseCull).toBe(true);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('a failed control exits 4 and the file is still written', async () => {
@@ -870,25 +852,6 @@ describe('review F2: the removal set is per object, across slots, sides, passes 
   });
 });
 
-describe('review F3: --fail-on-false-cull does not pass on nothing', () => {
-  it('exits 4 when no draw carried the tag, 5 when a tagged draw had samples, 0 when tagged draws were all zero', async () => {
-    const mk = (tag: boolean, state: number) => {
-      const s = new Synth(2);
-      const o = s.obj('vis_prop', ENV);
-      for (const f of [0, 1]) s.draw(o, s.pass(f, 'main'), f, state, 1, -1, tag ? 1 : undefined);
-      return s.rec;
-    };
-    const none = deps(mk(false, 0));
-    expect(await census(mk(false, 0), { failOnFalseCull: true }, none)).toBe(EXIT_UNTRUSTED);
-    expect(none.logs.join('\n')).toMatch(/no draw carried dwWouldCull/);
-    expect(await census(mk(false, 0), { failOnFalseCull: false })).toBe(0); // without the flag nothing is required
-    expect(await census(mk(true, 1), { failOnFalseCull: true })).toBe(EXIT_FALSE_CULL);
-    const ok = deps(mk(true, 0));
-    expect(await census(mk(true, 0), { failOnFalseCull: true }, ok)).toBe(0);
-    expect(ok.logs.join('\n')).toMatch(/1 distinct tagged draws, 0 false culls/);
-  });
-});
-
 describe('review F4: controls for the depth and stencil path', () => {
   it('the capture builds six controls: the occluder is nearer than the quad behind it, both tiny, last, double-sided in a single pass; the near-plane quad tests depth; the stencil one fails the stencil test', async () => {
     const rig = makeRig();
@@ -1051,11 +1014,5 @@ describe('dry-run kept casters (doorway flood oracle): shadow-pass samples of a 
     const a = analyzeCensus(rig(1, 1, 0).rec);
     expect(a.wouldCull.falseCulls).toBe(1);
     expect(a.wouldCull.casterKeptShadowSamples).toBe(0);
-  });
-
-  it('--fail-on-false-cull: exit 0 for the shadow-only sample, EXIT_FALSE_CULL for a main-pass sample, and exit 5 for a plain tag in the shadow pass', async () => {
-    expect(await census(rig(2, 2, 0).rec, { failOnFalseCull: true })).toBe(0);
-    expect(await census(rig(2, 2, 1).rec, { failOnFalseCull: true })).toBe(EXIT_FALSE_CULL);
-    expect(await census(rig(1, 1, 0).rec, { failOnFalseCull: true })).toBe(EXIT_FALSE_CULL);
   });
 });
