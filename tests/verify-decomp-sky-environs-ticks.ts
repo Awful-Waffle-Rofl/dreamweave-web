@@ -58,8 +58,8 @@ const RED_OVERRIDE: EnvironOverride = {
   ambientColor: RED.ambientColor, ambientLevel: RED.ambientLevel,
 };
 
-const rawBytes = (c: THREE.Color): [number, number, number] =>
-  [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)];
+const rawBytes = (c: ArrayLike<number>): [number, number, number] =>
+  [Math.round(c[0] * 255), Math.round(c[1] * 255), Math.round(c[2] * 255)];
 const srgbBytes = (c: THREE.Color): [number, number, number] => {
   const s = c.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
   return [Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255)];
@@ -70,12 +70,12 @@ describe('S6 DECOMP.lighting-tick-cadence — LScape::UseTime ticks', () => {
     const { sky } = makeSky({ dayLength: 100 }); // fast day so the curve moves visibly
     sky.syncGameClock(0);
     sky.update(0.016); // first frame: both timers are 0 → fog + light tick
-    const lit0 = sky.ambient.intensity;
+    const lit0 = sky.lights.ambientIntensity;
     for (let i = 0; i < 60; i++) sky.update(0.1); // 6 s later: the clock moved, no light tick yet
     expect(sky.currentTimeOfDay).toBeGreaterThan(0.05);
-    expect(sky.ambient.intensity).toBe(lit0);
+    expect(sky.lights.ambientIntensity).toBe(lit0);
     for (let i = 0; i < 110; i++) sky.update(0.1); // 17 s: past next_light_tick → a light tick
-    expect(sky.ambient.intensity).not.toBe(lit0);
+    expect(sky.lights.ambientIntensity).not.toBe(lit0);
   });
 
   it('the fog updates every tick_size (0.8 s), in between it holds', () => {
@@ -93,12 +93,12 @@ describe('S6 DECOMP.lighting-tick-cadence — LScape::UseTime ticks', () => {
     const { sky } = makeSky({ dayLength: 100 });
     sky.syncGameClock(0);
     sky.update(0.016);
-    const lit0 = sky.ambient.intensity;
+    const lit0 = sky.lights.ambientIntensity;
     for (let i = 0; i < 30; i++) sky.update(0.1);
-    expect(sky.ambient.intensity).toBe(lit0);
+    expect(sky.lights.ambientIntensity).toBe(lit0);
     sky.setForceDaylight(false); // LScape::SetDay(0) still resets the timers
     sky.update(0.016);
-    expect(sky.ambient.intensity).not.toBe(lit0);
+    expect(sky.lights.ambientIntensity).not.toBe(lit0);
   });
 
   it('EoL DAT cadence is the one the sky reads', () => {
@@ -118,10 +118,10 @@ describe('S2 DECOMP.environs-ambient-additive — the override REPLACES the ambi
     expect(sky.environOverrideTransition).toBeGreaterThanOrEqual(1);
     sky.resetTickTimers();
     sky.update(0.016); // a light tick at full transition
-    expect(sky.ambient.intensity).toBeCloseTo(0.4, 6);
-    expect(rawBytes(sky.ambient.color)).toEqual([0x96, 0x00, 0x00]);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.4, 6);
+    expect(rawBytes(sky.lights.ambientColor)).toEqual([0x96, 0x00, 0x00]);
     // SetWorldAmbientLight(level + 0.2·|sun|): the level is the override's 0.4, not day 0.35 (+0.4)
-    const dir = sky.directionalLight.intensity;
+    const dir = sky.lights.sunIntensity;
     expect(currentObjectAmbientScale()).toBeCloseTo((0.4 + 0.2 * dir) / 0.4, 5);
   });
 
@@ -139,7 +139,7 @@ describe('S2 DECOMP.environs-ambient-additive — the override REPLACES the ambi
     sky.resetTickTimers();
     sky.update(0.016);
     expect(sky.environOverrideState).toBeNull();
-    expect(rawBytes(sky.ambient.color)).toEqual([0xe6, 0xe6, 0xff]);
+    expect(rawBytes(sky.lights.ambientColor)).toEqual([0xe6, 0xe6, 0xff]);
   });
 });
 
@@ -204,8 +204,8 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     sky.setForceDaylight(true);
     sky.update(0.016);
     expect(sky.currentTimeOfDay).toBeLessThan(0.01); // clock not clamped
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.8, 6); // noon sun
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 6); // noon ambient
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.8, 6); // noon sun
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 6); // noon ambient
     expect(fog.far).toBeCloseTo(400, 0); // midnight fog
     expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
   });
@@ -225,8 +225,8 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     for (let i = 0; i < 40; i++) sky.update(0.8);
     sky.setForceDaylight(true);
     sky.update(0.016);
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 6);
-    expect(rawBytes(sky.ambient.color)).toEqual([0xe6, 0xe6, 0xff]);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 6);
+    expect(rawBytes(sky.lights.ambientColor)).toEqual([0xe6, 0xe6, 0xff]);
   });
 
   it('turning it off re-lights from the real clock on the next frame', () => {
@@ -236,8 +236,8 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     sky.update(0.016);
     sky.setForceDaylight(false);
     sky.update(0.016);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 3);
-    expect(sky.ambient.intensity).toBeCloseTo(Math.max(0.4, LSCAPE_LIGHT_MINIMUM), 3);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.25, 3);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(Math.max(0.4, LSCAPE_LIGHT_MINIMUM), 3);
   });
 });
 

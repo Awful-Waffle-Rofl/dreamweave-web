@@ -57,7 +57,6 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
-  const sun = new THREE.DirectionalLight(); scene.add(sun);
   const c = cellGroup(); scene.add(c.g);
   const c2 = cellGroup(); if (second) scene.add(c2.g);
   const refuse = new Set<number>();
@@ -88,7 +87,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const inst = installAcgl2({
     host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => state.outdoors,
     cells: {
       hub: cellHub, sources,

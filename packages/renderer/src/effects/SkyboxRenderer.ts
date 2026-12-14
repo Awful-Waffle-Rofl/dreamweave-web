@@ -7,7 +7,7 @@ import {
   applyRetailLighting, setSkyDiffuse, lightColourRule,
 } from '../models/RetailLighting.js';
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
-import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
+import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, resetSkyLightsToStart, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
@@ -254,6 +254,7 @@ export class SkyboxRenderer {
   constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient) {
     // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
     this.publishGradient();
+    resetSkyLightsToStart(this.lightsRec); // a new renderer starts from the pre-tick lights, as its own three lights did
 
     if (gameTime && gameTime.dayLength > 0) {
       this.dayDuration = gameTime.dayLength;

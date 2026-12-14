@@ -5,6 +5,7 @@
  * (The knob, the record and the install step in a three frame are verify-acgl2-shadow-host.ts.)
  */
 import * as THREE from 'three';
+import { createSkyLightsRecord, setSunDir } from '@ac/world-geom/records/skyLight.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -48,7 +49,7 @@ function installRig(calls: string[], search = '') {
   mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
-  const sunLight = new THREE.DirectionalLight(); scene.add(sunLight);
+  const sunLight = createSkyLightsRecord();
   // The raw GL calls of the threeOff clear (bindFramebuffer, viewport, clear, ...) are no-ops.
   const gl = new Proxy({} as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : () => undefined) });
   /** Every three render, compile or shadow-map call the renderer was asked for (a threeOff frame must leave it empty). */
@@ -65,7 +66,7 @@ function installRig(calls: string[], search = '') {
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { sun: sunLight, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: (...a: unknown[]) => { logs.push(a.map(String).join(' ')); }, now: () => 0,
   });
@@ -91,7 +92,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
   async function threeOffRig(search: string, tier: GfxPreset = 'high') {
     const calls: string[] = [];
     const r = installRig(calls, search);
-    r.sunLight.position.set(Math.sqrt(1 - 0.8 * 0.8) * 200, 0.8 * 200, 0);
+    setSunDir(r.sunLight, Math.sqrt(1 - 0.8 * 0.8), 0.8, 0); r.sunLight.sunIntensity = 1;
     r.camera.position.set(10, 3, -4);
     r.camera.updateMatrixWorld(true);
     const gfx = installEnhancedGraphics({

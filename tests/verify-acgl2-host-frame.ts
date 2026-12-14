@@ -8,7 +8,7 @@ import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
+import { createSkyFogRecord, createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 
 describe('acgl2 host frame: which targets are display-encoded', () => {
   it('outputSrgb follows three\'s own output encode: the canvas and the sRGB-tagged XR scene target (8-bit or HalfFloat) are display-encoded, an ordinary target is linear', () => {
@@ -36,10 +36,11 @@ describe('FrameInputBuilder', () => {
     camera.position.set(123456.789, 12.5, -98765.4321);
     camera.rotation.y = 0.7;
     camera.updateMatrixWorld();
-    const sun = new THREE.DirectionalLight(); sun.position.set(0, 200, 0); sun.color.setRGB(0.5, 0.25, 1); sun.intensity = 0.8;
-    const ambient = new THREE.AmbientLight(); ambient.color.setRGB(0.2, 0.4, 0.6); ambient.intensity = 0.5;
-    const b = new FrameInputBuilder({ camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1, fog });
-    return { scene, camera, sun, ambient, b, fog };
+    const lights = createSkyLightsRecord();
+    setSunDir(lights, 0, 200, 0); lights.sunColor.set([0.5, 0.25, 1]); lights.sunIntensity = 0.8;
+    lights.ambientColor.set([0.2, 0.4, 0.6]); lights.ambientIntensity = 0.5; lights.objectAmbientScale = 1.5;
+    const b = new FrameInputBuilder({ camera, lights, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1, fog });
+    return { scene, camera, lights, b, fog };
   }
 
   it('the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform', () => {
@@ -89,6 +90,20 @@ describe('FrameInputBuilder', () => {
     expect(b.mirrored).toBe(false);
   });
 
+  it('the lights record is read live every build, into the same arrays (no per-frame allocation), and a record the builder was not given is not read', () => {
+    const { b, lights } = world();
+    const f1 = b.build(true);
+    const sunDirArr = f1.env.sunDir, sunColArr = f1.env.sunColor, ambArr = f1.env.ambient;
+    lights.sunIntensity = 0.5; lights.ambientColor.set([1, 0, 0]); lights.ambientIntensity = 0.25; lights.objectAmbientScale = 2;
+    setSunDir(lights, 1, 0, 0);
+    const f2 = b.build(true);
+    expect(f2.env.sunDir).toBe(sunDirArr); expect(f2.env.sunColor).toBe(sunColArr); expect(f2.env.ambient).toBe(ambArr);
+    expect(Array.from(f2.env.sunDir)).toEqual([1, 0, 0]);
+    expect(Array.from(f2.env.sunColor)).toEqual([0.5 * 0.5, 0.25 * 0.5, 1 * 0.5].map(Math.fround));
+    expect(Array.from(f2.env.ambient)).toEqual([0.25, 0, 0]);
+    expect(f2.env.objectAmbientScale).toBe(2);
+  });
+
   it('sun, ambient and the object ambient scale are the retail values the lights carry', () => {
     const { b } = world();
     const f = b.build(true);
@@ -104,9 +119,8 @@ describe('FrameInputBuilder', () => {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera();
     mirrorCameraX(camera);
-    const sun = new THREE.DirectionalLight(); scene.add(sun);
     let texScale = 0.5, aniso = 16;
-    const b = new FrameInputBuilder({ camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => texScale, anisotropy: () => aniso });
+    const b = new FrameInputBuilder({ camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => texScale, anisotropy: () => aniso });
     let f = b.build(true);
     expect(f.landscapeTexScale).toBe(0.5);
     expect(f.anisotropy).toBe(16);
@@ -120,8 +134,7 @@ describe('FrameInputBuilder', () => {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera();
     mirrorCameraX(camera);
-    const sun = new THREE.DirectionalLight(); scene.add(sun);
-    const base = { camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
+    const base = { camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
     const bare = new FrameInputBuilder(base).build(true);
     expect([bare.mipFilter, bare.mipBias, bare.environmentTextureShift, bare.farLodScheme, bare.detailTexturing, bare.landscapeDetailTextures, bare.multiPassAlpha])
       .toEqual(['linear', 0, 0, 'retail', false, true, false]); // detailTexturing false: what a host that never heard of the option draws

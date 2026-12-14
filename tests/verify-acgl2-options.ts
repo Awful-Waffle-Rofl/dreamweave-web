@@ -58,7 +58,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   const builder = new FrameInputBuilder({
     camera,
     ...acgl2FrameSources({
-      sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
+      degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
       farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
     }),
   });

@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
+import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 import { GfxPipeline, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -700,8 +701,8 @@ describe('Wave B seam: the world env', () => {
   });
 
   it('createGfxWorldEnv reads main\'s objects live, including the ones created late', () => {
-    const sun = new THREE.DirectionalLight();
-    const sky = { directionalLight: sun, isSealedInterior: false };
+    const sun = createSkyLightsRecord();
+    const sky = { lights: sun, isSealedInterior: false };
     let som: { getAllObjects(): Map<number, never> } | null = null;
     let player: THREE.Object3D | null = null;
     const items = [{ id: 7, uiEffects: 0x20 }, { id: 8 }];
@@ -1424,9 +1425,8 @@ describe('Water seam: the world env sources', () => {
   });
 
   it('createGfxWorldEnv forwards the indoor view, ambient, sky colours, terrain live; absent sources read empty', () => {
-    const ambient = new THREE.AmbientLight();
     const horizon = new THREE.Color(0.2, 0.3, 0.4), zenith = new THREE.Color(0.1, 0.1, 0.3);
-    const sky = { directionalLight: null, isSealedInterior: false, ambient, horizonColor: horizon, skyColor: zenith };
+    const sky = { lights: null, isSealedInterior: false, horizonColor: horizon, skyColor: zenith };
     let indoor: object | null = null;
     const blocks = new Map([[0x7f7fffff, { cellTerrainTypes: [], cellCornerTerrainTypes: [], geometry: { positions: new Float32Array(0) } }]]);
     let terrain: { getLoadedMeshes(): typeof blocks; getLoadRadius(): number } | null = null;
