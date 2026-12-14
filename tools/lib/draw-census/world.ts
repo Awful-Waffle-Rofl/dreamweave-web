@@ -31,7 +31,6 @@ import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainMa
 import { TerrainStreamer } from '../../../packages/renderer/src/terrain/TerrainStreamer.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { EnvCellRenderer } from '../../../packages/renderer/src/world/EnvCellRenderer.js';
 import { DungeonCollision } from '../../../packages/renderer/src/world/DungeonCollision.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../../../packages/renderer/src/world/ObjectCollision.js';
@@ -123,11 +122,6 @@ export interface CensusWorld {
   textureManager: TextureManager;
   appearanceManager: AppearanceManager;
   degradeLod: DegradeLod;
-  sceneryPool: SceneryInstancePool;
-  staticsPool: SceneryInstancePool;
-  buildingsPool: SceneryInstancePool;
-  pooledBuildingMeshes: Set<THREE.Object3D>;
-  readonly pooledBuildingVersion: number;
   outdoorCollision: DungeonCollision;
   /** Entries each shown block handed each pool (the streamer's input, as landblock-content-census counts it). */
   entryCounts: { statics: Map<number, number>; buildings: Map<number, number>; scenery: Map<number, number> };
@@ -188,28 +182,8 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     detailTexturing.loadSurfaces(texMerge, textureManager);
   }
 
-  // main.ts:2515-2528 - the shared instancer and the root-level pools (frozen once attached).
+  // The scenery builder's model check (the world's scenery, statics and buildings are acgl2's: no three pools).
   const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-  const poolAdd = (m: THREE.Object3D): void => { sceneManager.add(m); freezeStaticTransform(m); };
-  const poolRemove = (m: THREE.Object3D): void => { sceneManager.scene.remove(m); };
-  const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
-  const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
-  // main.ts:2539-2542 - cell furniture through the shared instancer and the degrade system.
-  envCellRenderer.setInstancer(sceneryInstancer);
-  envCellRenderer.setDegradeLod(degradeLod);
-  // main.ts:2543-2562 - building shells: their own building-pass instancer, detail variants, tracked for the mirror.
-  const pooledBuildingMeshes = new Set<THREE.Object3D>();
-  let pooledBuildingVersion = 0;
-  const buildingInstancer = new SceneryInstancer(
-    { createMesh: (id: number) => modelRenderer.createMesh(id, undefined, undefined, true) },
-    setupModelRenderer,
-  );
-  const buildingsPool = new SceneryInstancePool(
-    buildingInstancer, 'bldginst',
-    (m) => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; },
-    (m) => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; },
-    { materialFor: (m) => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
-  );
 
   // main.ts:2570-2588 - per-object physics models (no streamed misses here: whole DATs).
   const objectPhysicsCache = new Map<number, ObjectPhysicsModel | null>();
@@ -282,8 +256,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const world: CensusWorld = {
     sceneManager, renderer, stub, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
     setupModelRenderer, modelRenderer, materialFactory, textureManager, appearanceManager, degradeLod,
-    sceneryPool, staticsPool, buildingsPool, pooledBuildingMeshes,
-    get pooledBuildingVersion() { return pooledBuildingVersion; },
     outdoorCollision, entryCounts, skybox, viewerLight, options,
     setDrawDistance(blocks: number): void {
       // main.ts:3229-3234 applyLandscapeDrawDistance (the frame step re-centres terrain and objects).

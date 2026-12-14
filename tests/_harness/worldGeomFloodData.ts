@@ -27,7 +27,6 @@ export async function openFloodData(dats: { portalDb: DatDatabase; cellDb: DatDa
   const mr = new ModelRenderer(portalDb, mf);
   const sr = new SetupModelRenderer(portalDb, mr);
   const ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-  ecr.setInstancer(new SceneryInstancer(mr, sr));
   const dr = new DungeonRenderer(cellDb, ecr);
   const ids = dr.findInteriorCells((((block << 16) | 0xffff) >>> 0)).sort((a, b) => a - b);
   return { ids, data: (id) => ecr.getCellCollisionData(id) };

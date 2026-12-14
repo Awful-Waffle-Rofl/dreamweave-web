@@ -163,7 +163,6 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
     const { PhysicsScript: PS } = await import('@ac/dat-parser');
     const { DatReader } = await import('@ac/dat-parser/DatReader.js');
     const portalDb = openDat(DAT_PATHS.portal);
@@ -172,11 +171,10 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
     const modelRenderer = new ModelRenderer(portalDb, materialFactory);
     const setupRenderer = new SetupModelRenderer(portalDb, modelRenderer);
     const ecr = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupRenderer, modelRenderer);
-    ecr.setInstancer(new SceneryInstancer(modelRenderer, setupRenderer)); // the batched path the player's client takes
     const stab = ecr.loadEnvCell(CELL_ID)!.staticObjects.find(s => s.id === CHANDELIER)!;
     found.stabZ = stab.frame.origin.z;
     found.stabOrigin = { x: stab.frame.origin.x, y: stab.frame.origin.y };
-    const group = ecr.createCellMesh(CELL_ID)!;
+    const group = ecr.createCellAnchors(CELL_ID)!;
     const scene = new THREE.Scene();
     scene.add(group);
     scene.updateMatrixWorld(true);
@@ -188,7 +186,7 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
     found.spawns = spawns;
   }, 120_000);
 
-  it('the cell has a chandelier anchor on the batched path, with its candle flames above the object origin', () => {
+  it('the cell has a chandelier anchor, with its candle flames above the object origin', () => {
     expect(found.anchors).toHaveLength(1);
     expect(found.offsets).toHaveLength(6);
     expect(found.spawns).toHaveLength(6);

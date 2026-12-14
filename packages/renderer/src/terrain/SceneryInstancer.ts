@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { prepareSurfaceMesh } from '../models/MaterialFactory.js';
 import type { SceneryPlacement } from './SceneryGenerator.js';
 import { getPartPlacements } from '../models/SetupModelGroup.js';
 import { acFrameMatrix } from '@ac/world-geom/acFrame.js';
@@ -43,19 +42,6 @@ export interface TemplateSubmesh {
   material: THREE.Material | THREE.Material[];
   /** The source sub-mesh's renderOrder (the clip band / batch order — MaterialFactory.prepareSurfaceMesh). */
   renderOrder?: number;
-}
-
-/** One (GfxObj, submesh) bucket of world-space instance matrices. */
-export interface SubmeshInstances {
-  gfxObjId: number;
-  /** Index of the submesh within the GfxObj's template list. */
-  tplIdx: number;
-  template: TemplateSubmesh;
-  matrices: THREE.Matrix4[];
-  /** CORE.17.h.g.c.c.a — the owning object's origin (entry matrix
-   *  translation) per matrix: CPhysicsObj::m_position for the degrade
-   *  system's object-distance branch. */
-  origins: THREE.Vector3[];
 }
 
 /** A GfxObj to instance at a model-local transform (part placement frame). */
@@ -124,88 +110,6 @@ export class SceneryInstancer {
   }
 
   /**
-   * Build the instanced meshes for one landblock's scenery placements.
-   * Returns Object3Ds ready to add to the scene; each is flagged
-   * `userData.sharedResources` so landblock disposal must NOT dispose its
-   * geometry/material (both are shared across landblocks).
-   */
-  buildLandblockInstances(
-    placements: SceneryPlacement[],
-    worldOffsetX: number,
-    worldOffsetZ: number,
-  ): THREE.Object3D[] {
-    const entries: InstanceEntry[] = placements.map(p => ({
-      objId: p.objId,
-      matrix: SceneryInstancer.placementMatrix(p, worldOffsetX, worldOffsetZ),
-    }));
-    return this.buildInstances(entries, 'sceneryinst');
-  }
-
-  /**
-   * CORE.14.a — generic instancing: batch arbitrary Setup/GfxObj placements
-   * (each an objId at a final world matrix) into InstancedMeshes, one per
-   * (GfxObj, surface submesh) across all entries. Used for landblock static
-   * objects (wells, fences, carts) in addition to scenery; the caller keeps
-   * batches per-landblock so culling granularity matches the un-batched path.
-   */
-  buildInstances(entries: InstanceEntry[], namePrefix: string): THREE.Object3D[] {
-    const out: THREE.Object3D[] = [];
-    for (const { gfxObjId, template, matrices } of this.collectSubmeshInstances(entries)) {
-      const inst = new THREE.InstancedMesh(template.geometry, template.material, matrices.length);
-      inst.name = `${namePrefix}_${gfxObjId.toString(16).padStart(8, '0')}`;
-      inst.userData.sharedResources = true;
-      prepareSurfaceMesh(inst);
-      inst.renderOrder = template.renderOrder ?? inst.renderOrder;
-      for (let i = 0; i < matrices.length; i++) inst.setMatrixAt(i, matrices[i]);
-      inst.instanceMatrix.needsUpdate = true;
-      // Static scenery never re-writes matrices after build.
-      inst.instanceMatrix.setUsage(THREE.StaticDrawUsage);
-      inst.computeBoundingSphere();
-      out.push(inst);
-    }
-    return out;
-  }
-
-  /**
-   * PERF.1 — bucket arbitrary Setup/GfxObj placements into per-(GfxObj,
-   * submesh) world-matrix lists. Shared by the per-landblock builder above
-   * and the cross-landblock SceneryInstancePool; the matrices are the exact
-   * entry matrix × part placement frame products the un-batched path applied.
-   */
-  collectSubmeshInstances(entries: InstanceEntry[]): SubmeshInstances[] {
-    // Bucket final matrices (+ owning-object origins) by gfxObjId.
-    const buckets = new Map<number, { matrices: THREE.Matrix4[]; origins: THREE.Vector3[] }>();
-    const scratch = new THREE.Matrix4();
-
-    for (const e of entries) {
-      const parts = this.getPartList(e.objId);
-      if (!parts || parts.length === 0) continue;
-      const origin = new THREE.Vector3().setFromMatrixPosition(e.matrix);
-      for (const part of parts) {
-        if ((this.getTemplates(part.gfxObjId)?.length ?? 0) === 0) continue;
-        const final = scratch.multiplyMatrices(e.matrix, part.localMatrix).clone();
-        let bucket = buckets.get(part.gfxObjId);
-        if (!bucket) {
-          bucket = { matrices: [], origins: [] };
-          buckets.set(part.gfxObjId, bucket);
-        }
-        bucket.matrices.push(final);
-        bucket.origins.push(origin);
-      }
-    }
-
-    const out: SubmeshInstances[] = [];
-    for (const [gfxObjId, { matrices, origins }] of buckets) {
-      const templates = this.getTemplates(gfxObjId);
-      if (!templates) continue;
-      for (let tplIdx = 0; tplIdx < templates.length; tplIdx++) {
-        out.push({ gfxObjId, tplIdx, template: templates[tplIdx], matrices, origins });
-      }
-    }
-    return out;
-  }
-
-  /**
    * Flatten a scenery objId (Setup 0x02… or GfxObj 0x01…) into GfxObj parts
    * with their model-local transforms — the same frames SetupModelRenderer
    * applies to its `part_N` children (AC Z-up → three Y-up swap included).
@@ -235,16 +139,6 @@ export class SceneryInstancer {
     // RELEASE.dat-streaming — never cache a part list built across a streamed-DAT miss.
     if (noDatMissSince(epoch)) this.partLists.set(objId, parts);
     return parts;
-  }
-
-  /**
-   * CORE.17.h.g.c.c — public template access for the pool's degrade levels:
-   * a LOD GfxObj is drawn through the same shared submesh templates as any
-   * other GfxObj (and lists the identical surfaces as its level 0, so the
-   * materials are the level-0 materials — CPhysicsPart::SetGfxObjArray).
-   */
-  templatesFor(gfxObjId: number): TemplateSubmesh[] | null {
-    return this.getTemplates(gfxObjId);
   }
 
   /**

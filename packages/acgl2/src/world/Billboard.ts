@@ -4,8 +4,8 @@
  * three.js renderer); this file only decomposes a part's world matrix once at load and composes the re-oriented matrix per frame.
  *
  * The arithmetic is, operation for operation, three.js `Matrix4.decompose` / `Matrix4.compose` / `Quaternion.setFromRotationMatrix`, the calls the
- * three.js scenery pool makes (`SceneryInstancePool.orientRow`: decompose the master matrix, swap the rotation for `billboardRotation`, compose
- * with the same position and scale), so the two renderers draw the same pose.
+ * three.js scenery pool made (deleted in C3-sc / C3-cl; `SceneryInstancePool.orientRow`: decompose the master matrix, swap the rotation for `billboardRotation`, compose
+ * with the same position and scale), so acgl2 draws the pose that renderer drew.
  *
  * Everything here writes into caller-owned scratch: nothing allocates, so the per-frame pass stays allocation-free.
  */
