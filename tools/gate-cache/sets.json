@@ -1,0 +1,29 @@
+{
+  "comment": "Named vitest sets for tools/gate-vitest.sh --set. wide = the lander's per-batch prefix set (formerly the VT line of gate-submit.sh) minus the milestone files. milestone = the slow real-dat files, run once per milestone and on demand (rule 14 of the B brief plus four more named by the owner on 2026-12-14). Nothing here deletes or weakens a test: a milestone file is the same file, run on a different schedule.",
+  "wide": {
+    "filters": [
+      "tests/verify-acgl2-", "tests/verify-dreamweave-", "tests/verify-anim", "tests/verify-world-geom", "tests/verify-particle", "tests/verify-gfx-",
+      "tests/verify-perf", "tests/verify-test-suite-hygiene.ts", "tests/verify-orphan-imports", "tests/verify-three-import-ratchet.ts",
+      "tests/verify-combat", "tests/verify-quest", "tests/verify-inventory", "tests/verify-cloaked"
+    ]
+  },
+  "milestone": {
+    "files": [
+      "tests/verify-acgl2-static-anim-dat.ts",
+      "tests/verify-dreamweave-autoplay-planner-core.ts",
+      "tests/verify-dreamweave-autoplay-planner-client.ts",
+      "tests/verify-dreamweave-autoplay-route-path.ts",
+      "tests/verify-dreamweave-autoplay-tour.ts",
+      "tests/verify-dreamweave-dungeon3d-mesh.ts",
+      "tests/verify-dreamweave-dungeon3d-model.ts",
+      "tests/verify-far-building-interior.ts",
+      "tests/verify-stream-shops.ts",
+      "tests/verify-stream-reports-2026-10-18-2132.ts",
+      "tests/verify-dreamweave-worldmap-bake-dat.ts",
+      "tests/verify-world-geom-cellgeom.ts",
+      "tests/verify-bug-dungeon-login-black.ts",
+      "tests/verify-dreamweave-folder-dat-version.ts",
+      "tests/verify-bug-remote-running-jump-snapback.ts"
+    ]
+  }
+}
