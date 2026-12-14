@@ -112,9 +112,8 @@ export async function main(argv: string[]): Promise<number> {
       const went = await deps.goto(page, fromSc);
       if (!went.arrived) { log(`[acgl2-tunnel] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
-      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.setAcgl2 === 'function' && window.__ac && window.__ac.gameUI)`);
-      if (!has) { log('[acgl2-tunnel] the page has no acDebug.setAcgl2 / __ac.gameUI (a player build)'); return 3; }
-      await page.evaluate(`window.acDebug.setAcgl2(true)`);
+      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.gameUI)`);
+      if (!has) { log('[acgl2-tunnel] the page has no acDebug.acgl2Info / __ac.gameUI (a player build)'); return 3; }
       for (let i = 0; i < 40; i++) { if (await page.evaluate(`!!(window.acDebug.acgl2Info && window.acDebug.acgl2Info().built)`)) break; await page.waitForTimeout(1000); }
       await page.waitForTimeout(settleMs);
       await page.evaluate(SAMPLER_JS);
