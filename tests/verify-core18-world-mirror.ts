@@ -164,7 +164,8 @@ describe('CORE.18 — front faces survive the mirror (culling hook + mesh windin
     };
     installMirrorAwareCulling(fake);
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    fake.renderBufferDirect(sm.camera, null, mesh.geometry, mesh.material as THREE.Material, mesh, null);
+    // The hook keys on the camera three is handed: the world camera no longer goes through a three renderer (C13b), so this is the preview kit's mirrored camera (mirrorCameraX), the hook's remaining user.
+    fake.renderBufferDirect(mirrorCameraX(new THREE.PerspectiveCamera()), null, mesh.geometry, mesh.material as THREE.Material, mesh, null);
     expect(seen).toEqual([true]);
   });
 
