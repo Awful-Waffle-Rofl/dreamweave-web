@@ -3,6 +3,7 @@
  * retail sun light, and the sky group as SkyboxRenderer builds it around a viewer with the retail sun disc in it.
  */
 import * as THREE from 'three';
+import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '../../packages/world-geom/src/records/skyLight.js';
 import { SUN_GFX_ID } from '../../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 
 export const DEG = Math.PI / 180;
@@ -14,17 +15,18 @@ export const elOf = (v: THREE.Vector3): number => Math.asin(v.clone().normalize(
 export const azOf = (v: THREE.Vector3): number => ((Math.atan2(v.x, v.z) / DEG) + 360) % 360;
 export const angleDeg = (a: THREE.Vector3, b: THREE.Vector3): number => a.clone().normalize().angleTo(b.clone().normalize()) / DEG;
 
-/** A retail sun light at (el, az), 200 m from its target as SkyboxRenderer places it. */
-export function retailSun(el: number, az: number, intensity = 0.78): THREE.DirectionalLight {
-  const s = new THREE.DirectionalLight(0xffffff, intensity);
-  s.position.copy(dirAt(el, az)).multiplyScalar(200);
-  return s;
+/** A lights record with a retail sun at (el, az), as SkyboxRenderer's light tick writes it. */
+export function retailSun(el: number, az: number, intensity = 0.78): SkyLightsRecord {
+  const rec = createSkyLightsRecord();
+  const d = dirAt(el, az);
+  setSunDir(rec, d.x, d.y, d.z);
+  rec.sunIntensity = intensity;
+  return rec;
 }
 
-/** The world direction of a light (matrixWorld position minus its target's), as three hands it to shading. */
-export function lightDir(l: THREE.DirectionalLight): THREE.Vector3 {
-  l.updateMatrixWorld(); l.target.updateMatrixWorld();
-  return new THREE.Vector3().setFromMatrixPosition(l.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(l.target.matrixWorld)).normalize();
+/** The world direction of the record's sun (unit, toward the sun). */
+export function lightDir(l: SkyLightsRecord): THREE.Vector3 {
+  return new THREE.Vector3(l.sunDir[0], l.sunDir[1], l.sunDir[2]);
 }
 
 export interface SkyWithSunOptions { visible?: boolean; window?: [number, number] }

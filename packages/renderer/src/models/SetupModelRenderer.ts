@@ -11,7 +11,7 @@ import { getPartPlacements, PLACEMENT_RESTING, type PartPlacement } from './Setu
 import { resolveSetupParts, type ResolvedSetupPart } from '@ac/world-geom/setupParts.js';
 import { LruMap } from '../utils/LruMap.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
-import { elidePart, elidedPartIndices, elidedPartOf, type ElidedPart } from './ElidedParts.js';
+import { elidePart, elidedPartOf, type ElidedPart } from './ElidedParts.js';
 
 /**
  * SetupModelRenderer — assembles multi-part SetupModel into Three.js Group.
@@ -299,32 +299,6 @@ export class SetupModelRenderer {
       if (warm) warm.traverse(o => { if ((o as THREE.Mesh).isMesh) disposeOwnedMaterials((o as THREE.Mesh).material); });
     }
     return built;
-  }
-
-  /**
-   * ElidedParts: give `target` (an Object3D.clone of `source`, which carries no dormant records) the parts `source` holds
-   * dormant, built in full. Retail's CPartArray::GetBoundingBox (@ 00518ef0) grows its box over every non-null part
-   * whatever it draws, and the examine figure frames itself from that box, so a figure cloned from an elided mesh must
-   * hold the same parts the old build had (the examine camera for setup 0x02000d7d moves 1.57 m without them). The
-   * part is not registered with DegradeLod and draws nothing (it never could); the figure's poser poses it like any
-   * `part_N`.
-   */
-  restoreDormantParts(source: THREE.Object3D, target: THREE.Object3D): number {
-    let restored = 0;
-    for (const index of elidedPartIndices(source)) {
-      const rec = elidedPartOf(source, index);
-      if (!rec || target.getObjectByName(`part_${index}`)) continue;
-      const part = this.modelRenderer.createMesh(rec.gfxObjId);
-      if (!part) continue;
-      part.name = `part_${index}`;
-      part.userData.gfxObjId = rec.gfxObjId;
-      part.position.copy(rec.position);
-      part.quaternion.copy(rec.quaternion);
-      if (rec.scale) part.scale.copy(rec.scale);
-      target.add(part);
-      restored++;
-    }
-    return restored;
   }
 
   /**

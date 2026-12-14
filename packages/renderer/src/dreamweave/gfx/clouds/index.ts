@@ -91,9 +91,7 @@ export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void, re
       const sun = ctx.env.sun();
       let sx = 0, sy = 1, sz = 0, strength = 0;
       if (sun) {
-        sx = sun.position.x - sun.target.position.x; sy = sun.position.y - sun.target.position.y; sz = sun.position.z - sun.target.position.z;
-        const len = Math.sqrt(sx * sx + sy * sy + sz * sz);
-        if (len > 0) { sx /= len; sy /= len; sz /= len; }
+        sx = sun.sunDir[0]; sy = sun.sunDir[1]; sz = sun.sunDir[2];
         strength = Math.min(1, Math.max(0, sy * 5));
       }
       record.sunDir[0] = sx; record.sunDir[1] = sy; record.sunDir[2] = sz;

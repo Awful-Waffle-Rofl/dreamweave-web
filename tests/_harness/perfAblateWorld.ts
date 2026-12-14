@@ -33,7 +33,6 @@ import * as THREE from 'three';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 /** The deleted door tracker's hysteresis (it lived in dreamweave/world/doorwayDoors.ts); the fake's inert door rows still count to it. */
 const DOOR_CLOSE_AFTER_FRAMES = 2;
-import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
 import { mulberry32 } from '../../tools/lib/perf-stats.ts';
@@ -111,12 +110,6 @@ export interface WorldSpec {
    */
   indoorShadowSkip?: boolean;
 
-  /**
-   * The scene's DAT light pool (`__ac.datLightBudget`, effects/DatLightBudget.ts: the REAL class over a light group of its own, not under the scene). Default 70 static lights
-   * and 4 dynamic ones, fixedLightCount on like main.ts, the viewer light registered as the one external light. `loopMsPerLight` (default 0, so the older rows' numbers are
-   * unchanged) charges the render phase that many ms per point light the budget hands three.js, the per-vertex loop's cost model.
-   */
-  lightPool?: { statics?: number; dynamics?: number; loopMsPerLight?: number };
   /**
    * The fight-only work (rows remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off). Absent = a world with the DEFAULT activity below and every cost 0, so
    * the older rows' numbers are unchanged; `idle: true` is the standing ml-fight-replay crowd (nothing moves, no line is appended, the overlay is off, no emitter is live).
@@ -249,20 +242,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const acgl2Draws = 12;
   // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
   let creatureWalkOverride: boolean | null = null;
-  // acDebug.setOffscreenObjects (main.ts, dreamweave/perf/offscreenObjects.ts): the DreamWeave page default is on; the fake camera sees every
-  // other visible server root, so `skipped` counts the rest per render, reset by each report.
-  let offscreenOverride: boolean | null = null;
-  let offscreenSkipped = 0;
-  // acDebug.setUnreachedObjects (main.ts, dreamweave/perf/unreachedCells.ts): the DreamWeave page default is on; the fake dungeon has unreached objects while it is.
-  let unreachedOverride: boolean | null = null;
   let unreachedEmittersOverride: boolean | null = null;
-  let offscreenUnreached = 0;
-  const unreachedLive = (): boolean => unreachedOverride ?? true;
   // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
   let dungeonCellFloodOverride: boolean | null = null;
   let dungeonCellFloodTotal = 0;
   const dungeonCellFloodLive = (): boolean => dungeonCellFloodOverride ?? true;
-  const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
   let lodFastOverride: boolean | null = null;
@@ -556,7 +540,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const sceneManager = new FakeSceneManager();
 
-  setFillerSkipEnabled(true); // module state: every world starts on the shipped default
   // perf/indoor-shadow-skip: the switch (on by default in DreamWeave) and the frames it held the sun pass off.
   let indoorSkipOn = true; let indoorSkipped = 0;
   const indoorSkipNow = (): boolean => spec.indoorShadowSkip === true && indoorSkipOn;
@@ -570,38 +553,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     }),
   } : undefined;
   const framePhases = new FramePhaseTimer(() => clock, true);
-  const lightRoot = new THREE.Group();
-  const datLightBudget = new DatLightBudget(lightRoot, { fixedLightCount: true });
-  {
-    const pool = spec.lightPool ?? {};
-    const mk = (i: number, dynamic: boolean): void => {
-      const l = new THREE.PointLight(0xffffff, 1, 10, 1);
-      l.position.set(i * 3, 0, 0); l.userData.datLight = true; if (dynamic) l.userData.datLightDynamic = true; l.visible = false; lightRoot.add(l);
-    };
-    for (let i = 0; i < (pool.statics ?? 70); i++) mk(i, false);
-    for (let i = 0; i < (pool.dynamics ?? 4); i++) mk(i, true);
-    const viewer = new THREE.PointLight(0xffffff, 1, 10, 1); lightRoot.add(viewer);
-    datLightBudget.registerExternalLight(viewer);
-  }
-  const lightOrigin = new THREE.Vector3();
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
-      setOffscreenObjects: (on?: boolean | null) => {
-        if (on !== undefined) offscreenOverride = on === null ? null : !!on;
-        const skipped = offscreenSkipped; offscreenSkipped = 0;
-        const unreached = offscreenUnreached; offscreenUnreached = 0;
-        return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
-      },
       setDungeonCellFlood: (on?: boolean | null) => {
         if (on !== undefined) dungeonCellFloodOverride = on === null ? null : !!on;
         return { on: dungeonCellFloodLive(), override: dungeonCellFloodOverride, applied: 0, hiddenTotal: dungeonCellFloodTotal, shownTotal: 0, hiddenLast: 0, shownLast: 0, blackGuard: 0 };
-      },
-      setUnreachedObjects: (on?: boolean | null) => {
-        if (on !== undefined) unreachedOverride = on === null ? null : !!on;
-        return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
       },
       // acDebug.setUnreachedEmitters (main.ts, dreamweave/perf/unreachedEmitters.ts): an override-only fake; the fingerprint records it (tools/lib/ablations.ts).
       setUnreachedEmitters: (on?: boolean | null) => {
@@ -685,7 +644,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       cellVisibility: () => ({ camCell: 0x70133, pvs: [0x133, 0x140], flood: [0x133], graphCells: 2 }),
       dungeonCollision: { findCellContaining: (x: number, _z: number, _y: number, lb: number): number => ((lb & 0xffff0000) | (x < 10 ? 0x133 : 0x140)) >>> 0 },
       ...(spec.acgl2 ? { acgl2: acgl2State } : {}),
-      framePhases, sceneManager, datLightBudget, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
+      framePhases, sceneManager, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       skybox: { skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
@@ -732,8 +691,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (queryLive()) for (const m of queryHidden) m.visible = false;
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
-    datLightBudget.update(lightOrigin, clock, RETAIL_MAX_LIGHT_CAPS); // main.ts: the light budget, before the draw
-    if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * (datLightBudget.totalLights - datLightBudget.fillerSkippedCount)); // the per-vertex light loop, in the render phase (a skipped filler is one compare: free here)
     sceneManager.render();
     if (spec.acgl2) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
@@ -743,9 +700,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
     if (particleCullLive()) for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible) particleBounded++;
     if (particleFreezeLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible && (k++ & 1) === 1) particleFrozenView++; }
-    if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     if (dungeonCellFloodLive()) dungeonCellFloodTotal += 2;
-    if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;

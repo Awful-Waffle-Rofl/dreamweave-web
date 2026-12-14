@@ -119,8 +119,6 @@ export function handleLeaks(baseline: Record<string, string>, now: Record<string
  */
 export const OVERRIDE_SETTERS: Readonly<Record<string, { setter: string; dry: boolean }>> = {
   'acDebug.creatureWalk': { setter: 'setCreatureWalk', dry: false },
-  'acDebug.offscreenObjects': { setter: 'setOffscreenObjects', dry: false },
-  'acDebug.unreachedObjects': { setter: 'setUnreachedObjects', dry: false },
   'acDebug.unreachedEmitters': { setter: 'setUnreachedEmitters', dry: false },
   'acDebug.lodFast': { setter: 'setLodFast', dry: false },
   'acDebug.animLod': { setter: 'setAnimLod', dry: false },

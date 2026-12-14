@@ -43,9 +43,9 @@ async function main() {
   await page.evaluate((y) => (window as any).acDebug?.setPlayerYaw?.(y), 0);
   await step('noon_asis', '0', 'probe-noon');
   await step('night', '(() => { window.acDebug.freezeTimeOfDay(0.0); })()', 'probe-night');
-  await step('noon_skyAmbientHidden', '(() => { window.acDebug.freezeTimeOfDay(0.5); window.__ac.skybox.ambient.visible = false; })()');
-  await step('noon_skyAmbientHidden_viewer0', '(() => { window.__ac.viewerLight.intensity = 0; })()', 'probe-noambient-noviewer');
-  await step('noon_datLightsOff_only', '(() => { window.__ac.skybox.ambient.visible = true; window.__ac.viewerLight.intensity = 2.25; window.__ac.sceneManager.scene.traverse((o) => { if (o.isPointLight && o.userData.datLight) o.visible = false; }); window.__ac.datLightBudget.update = () => {}; })()', 'probe-nolights');
+  await step('noon_skyAmbientHidden', '(() => { window.acDebug.freezeTimeOfDay(0.5); window.__ac.skyLights.ambientIntensity = 0; })()');
+  await step('noon_skyAmbientHidden_viewer0', '(() => { window.__ac.skyLights.viewer[6] = 0; })()', 'probe-noambient-noviewer');
+  await step('noon_datLightsOff_only', '(() => { window.__ac.skyLights.ambientIntensity = 0.5; window.__ac.skyLights.viewer[6] = 2.25; window.__ac.sceneManager.scene.traverse((o) => { if (o.isPointLight && o.userData.datLight) o.visible = false; }); window.__ac.datLightBudget.update = () => {}; })()', 'probe-nolights');
   writeFileSync(`${OUT}/probe-samples.json`, JSON.stringify({ teleport: TELEPORT, where, lights, boxes: BOXES, results }, null, 2));
   await browser.close();
 }

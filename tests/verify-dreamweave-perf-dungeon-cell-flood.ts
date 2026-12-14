@@ -6,7 +6,7 @@
  *   - the PVS-visible cells the flood does not reach are left out; a cell the PVS hid but the flood reaches is drawn; the player's own cell stays;
  *   - every missing input leaves the PVS slots alone: switch off, not in a dungeon, no flood answer, an empty answer, and a rule that would leave nothing drawn;
  *   - the flood runs for this consumer with the objects switch off (the shared `enabled` input).
- * The three consumers further down (OffscreenObjects, UnreachedEmitters) are still three-side until C2-ob; their cameras are converted to the arrays by the shared CellCameraArrays.
+ * The two consumers further down (the server objects' cull, ServerObjectManager.applyFloodCull, and UnreachedEmitters) read the same drawn-cell answer; their cameras are converted to the arrays by the shared CellCameraArrays.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -15,11 +15,11 @@ import { DungeonViewRecord, type CellCamera } from '@ac/world-geom/records/cellV
 import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
-import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
-import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { installHiddenSubtreeMatrixSkip, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { addObject, makeSom, newFrame } from './_harness/floodCullFixture.ts';
 import { CellFloodFrame, DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
-import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
+import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { OVERLAP_EPSILON, boxesOverlap, cellStaticSpill, worldBoxOfPart, type Box, type SpillSources } from '../packages/renderer/src/world/cellStaticSpill.js';
 
@@ -105,7 +105,7 @@ function frame(r: Rig, cam: THREE.Camera): number[] {
 }
 
 beforeEach(() => { setDungeonCellFloodOverride(true); });
-afterEach(() => { setDungeonCellFloodOverride(null); setUnreachedObjectsOverride(null); });
+afterEach(() => { setDungeonCellFloodOverride(null); });
 
 describe('DungeonCellFlood: what the cell feed draws', () => {
   it('facing the doorways draws the cells in line and not the unconnected one; facing away only the camera cell', () => {
@@ -257,10 +257,7 @@ describe('createDungeonCameraCell: the held camera cell across a teleport', () =
 });
 
 describe('the shared flood input', () => {
-  it('UnreachedFlood answers with the objects switch off when the page says the flood is enabled (the dungeon cells consume it)', () => {
-    setUnreachedObjectsOverride(false);
-    const objectsOnly = new UnreachedFlood({ cameraCell: () => LB | A, visibleCells: () => [B, C], cellData });
-    expect(objectsOnly.reachedCells(arr(cameraIn('toward')))).toBeNull();
+  it('UnreachedFlood answers when the page says the flood is enabled (the dungeon cells consume it) and not when it says no', () => {
     const shared = new UnreachedFlood({ cameraCell: () => LB | A, visibleCells: () => [B, C], cellData, enabled: () => true });
     expect([...shared.reachedCells(arr(cameraIn('toward')))!].sort()).toEqual([A, B, C]);
     const neither = new UnreachedFlood({ cameraCell: () => LB | A, visibleCells: () => [B, C], cellData, enabled: () => false });
@@ -460,10 +457,10 @@ describe('cellStaticSpill: the cells a cell\'s statics overlap, walked out throu
 
 // ---------------------------------------------------------------------------------------------------------------
 describe('server objects and emitters read the same drawn-cell answer as the cell groups', () => {
-  beforeEach(() => { setOffscreenObjectsOverride(true); setUnreachedEmittersOverride(true); });
-  afterEach(() => { setOffscreenObjectsOverride(null); setUnreachedEmittersOverride(null); });
+  beforeEach(() => { setUnreachedEmittersOverride(true); });
+  afterEach(() => { setUnreachedEmittersOverride(null); });
 
-  /** The page's wiring (main.ts): one flood answer per frame, the drawn-cell answer as the objects' and emitters' flood, the frame order beginFrame -> decide -> run(apply, draw, restore). */
+  /** The page's wiring (main.ts): one flood answer per frame, the drawn-cell answer as the objects' and emitters' flood, the frame order beginFrame -> the objects' cull -> run(apply, draw, restore). */
   function pageRig(over: { spill?: Record<number, readonly number[]>; wireDrawn?: boolean } = {}) {
     // The page's own wiring object (main.ts builds the same: a CellFloodFrame over the flood, bound to the rule, its consumerCells handed to the objects and emitters).
     let floods = 0;
@@ -481,44 +478,45 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     const roots = new Map<number, THREE.Group>();
     const nodes = new Map<number, THREE.Object3D>();
     const systems: { ownerCellId: number; node: THREE.Object3D }[] = [];
-    const list: { mesh: THREE.Object3D; itemType: number }[] = [];
+    const { som } = makeSom(scene);
     [A, B, C, D].forEach((c, i) => {
       const root = new THREE.Group();
       const part = new THREE.Group(); part.name = 'part_0'; part.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.4), new THREE.MeshBasicMaterial())); root.add(part);
       root.position.set(2 - i * 1.5, 0.5, 0);
       root.userData.objCellId = (LB | c) >>> 0;
       scene.add(root);
-      roots.set(c, root); list.push({ mesh: root, itemType: 0x10 });
+      roots.set(c, root);
+      // The server object the manager culls: its mesh is the root (a scene child), its record is what the feed reads.
+      addObject(som, scene, c, (LB | c) >>> 0, root);
       const node = new THREE.Object3D();
       scene.add(node);
       nodes.set(c, node); systems.push({ ownerCellId: (LB | c) >>> 0, node });
     });
     scene.updateMatrixWorld();
-    const off = new OffscreenObjects({
-      scene, objects: () => list, hooks: { setVisibleQuiet, refreshSubtree },
-      floodCells: floodFor, cellOf: (root) => objectFloodCell((root.userData.objCellId as number) & 0xffff, playerCellForFlood(r.state.active, r.state.player)),
-    });
     const emit = new UnreachedEmitters({
       emitters: () => ({ forEachSystem: (visit) => { for (const s of systems) visit(s, s.node); } }),
       floodCells: floodFor, cellDrawn: () => undefined, playerCell: () => playerCellForFlood(r.state.active, r.state.player), setVisibleQuiet,
     });
     interface Seen { groups: number[]; objects: number[]; emitters: number[] }
-    /** One page frame, in main.ts's order: tick, beginFrame, decide (before the group pass), then run(apply, objects' draw, emitters' draw, restore); what the draw sees. */
+    /** One page frame, in main.ts's order: tick, beginFrame, the objects' cull (before the group pass), then settle, the feed and the emitters' draw; what the draw sees. */
     const frameAt = (cam: THREE.Camera): Seen => {
       let seen: Seen = { groups: [], objects: [], emitters: [] };
       wiring.beginFrame();
       scene.updateMatrixWorld();
-      off.decide(cam);
+      newFrame(som);
+      som.applyFloodCull(floodFor(cam), playerCellForFlood(r.state.active, r.state.player));
       const a = arr(cam);
       r.rule.settle(a);
       buildFeed(r, a);
-      off.draw(cam, false, () => emit.draw(cam, false, () => {
+      emit.draw(cam, false, () => {
         const idsOf = (m: Map<number, THREE.Object3D>): number[] => [...m].filter(([, o]) => o.visible).map(([c]) => c).sort();
-        seen = { groups: feedDrawn(r), objects: idsOf(roots), emitters: idsOf(nodes) };
-      }));
+        // An object draws when its record says so (the object feed's rule): the manager's cull wrote it.
+        const objects = [A, B, C, D].filter((c) => som.getObject(c)!.record!.drawn).sort();
+        seen = { groups: feedDrawn(r), objects, emitters: idsOf(nodes) };
+      });
       return seen;
     };
-    return { r, frameAt, roots, nodes, wiring, floods: () => floods };
+    return { r, frameAt, roots, nodes, wiring, som, floods: () => floods };
   }
 
   it('a cell\'s group, its server objects and its emitters draw together: B\'s statics spill into the camera\'s room A, so B draws whole; C and D hide whole', () => {
@@ -526,9 +524,9 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     const seen = p.frameAt(cameraIn('away'));
     expect(seen).toEqual({ groups: [A, B], objects: [A, B], emitters: [A, B] });
     expect(p.floods()).toBe(1);                                          // the one flood answer serves the groups, the objects and the emitters
-    // Everything is back after the draw.
+    // The emitters are back after the draw; the objects' roots were never hidden (the verdict is the record's, not `visible`).
     expect([...p.roots.values()].every((o) => o.visible) && [...p.nodes.values()].every((o) => o.visible)).toBe(true);
-    expect([A, B, C, D].map((c) => isOffscreenSuppressed(p.roots.get(c)!))).toEqual([false, false, true, true]);
+    expect([A, B, C, D].map((c) => p.som.getObject(c)!._culledByCell === true)).toEqual([false, false, true, true]);
   });
 
   it('control: with no spill the same frame hides B whole (group, object and emitter)', () => {
@@ -786,30 +784,17 @@ describe.skipIf(!haveDat)('DungeonCellFlood on the real grand staircase of 0x8A0
     for (const p of spillOnly) expect(p.flood?.has(0x1c9) ?? false, `y ${p.y} back ${p.back}`).toBe(false);
   });
 
-  it('a creature standing on the stair (cell 0x01C9) in front of a camera in 0x01C8 is drawn with the drawn-cell answer and was suppressed by the plain flood', async () => {
-    const { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } = await import('../packages/renderer/src/dreamweave/perf/offscreenObjects.js');
-    const { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } = await import('../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js');
+  it('a creature standing on the stair (cell 0x01C9) in front of a camera in 0x01C8 is drawn with the drawn-cell answer and was culled by the plain flood', () => {
     const spillOnly = poses().filter((p) => p.stairInView && p.owner.with && !p.owner.without && (p.cameraCell & 0xffff) === 0x1c8);
     expect(spillOnly.length).toBeGreaterThan(0);
     const p = spillOnly[0];
-    const suppressedWith = (set: ReadonlySet<number> | null): boolean => {
-      setOffscreenObjectsOverride(true);
-      try {
-        const scene = new THREE.Scene();
-        installHiddenSubtreeMatrixSkip(scene);
-        const root = new THREE.Group();
-        const part = new THREE.Group(); part.name = 'part_0'; part.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.4), new THREE.MeshBasicMaterial())); root.add(part);
-        const fwd = new THREE.Vector3(); p.cam.getWorldDirection(fwd);
-        root.position.copy(p.cam.position).addScaledVector(fwd, 4);   // in front of the camera: inside the frustum
-        root.userData.objCellId = STAIR_OWNER;
-        scene.add(root);
-        scene.updateMatrixWorld();
-        const off = new OffscreenObjects({ scene, objects: () => [{ mesh: root, itemType: 0x10 }], hooks: { setVisibleQuiet, refreshSubtree }, floodCells: () => set, cellOf: (r) => ((r.userData.objCellId as number) & 0xffff) });
-        off.decide(p.cam);
-        return isOffscreenSuppressed(root);
-      } finally { setOffscreenObjectsOverride(null); }
+    const culledWith = (set: ReadonlySet<number> | null): boolean => {
+      const { som, scene } = makeSom();
+      const o = addObject(som, scene, 1, STAIR_OWNER);
+      som.applyFloodCull(set, 0);
+      return o.record!.drawn === false;
     };
-    expect(suppressedWith(p.flood)).toBe(true);    // before: the raw flood does not reach the owner cell
-    expect(suppressedWith(p.drawn)).toBe(false);   // now: the drawn-cell answer
+    expect(culledWith(p.flood)).toBe(true);    // before: the raw flood does not reach the owner cell
+    expect(culledWith(p.drawn)).toBe(false);   // now: the drawn-cell answer
   });
 });
