@@ -22055,6 +22055,8 @@ async function main() {
     guid, o.setupId, o.record?.objScale ?? o.physics?.scale ?? 1, o, () => serverObjectManager?.partFramesOf(guid) ?? null, o.placement ?? PLACEMENT_RESTING,
   );
   let nametagsAt = 0;
+  /** Diagnostics only (`acDebug.nametagHeights()`): the last chosen-source list's drawn objects and the height the tag rule used for each (a live A/B of the nametag height reads it). */
+  let nametagSourcesDiag: Array<{ guid: number; name: string; base: string; height: number }> = [];
   /** Diagnostics only (`acDebug.nametagsProbe(true)`): UB's default settings with Nametags on, so a live run shows the tags without the plugin windows. */
   let nametagsProbe = false;
   /** Diagnostics only: synthetic tagged spots placed ahead of the camera by `acDebug.nametagsProbe(true, { ahead: [3, 25] })` (guid, name, world point); read by `objectWorldPos` and the source list below. */
@@ -22096,6 +22098,7 @@ async function main() {
         const p = nametagOut;
         sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
+      if (DW_DIAG_BUILD) nametagSourcesDiag = sources.map((x) => ({ guid: x.guid, name: x.name, base: x.base, height: x.height }));
       if (DW_DIAG_BUILD) for (const [guid, sp] of nametagProbeSpots) sources.push({ guid, name: sp.name, base: 'Npc', x: sp.x, y: sp.y, z: sp.z, height: 1.8, appraisal: null });
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
       const selfPos = { x: 0, y: 0, z: 0 };
@@ -24149,6 +24152,12 @@ async function main() {
       };
       /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
       dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count, probeSpots: nametagProbeSpots.size });
+      /** `acDebug.nametagHeights()`: every drawn tagged object's height as the tag rule took it at the last chooser pass (4 Hz, only while nametags are on), and the own character's drawn height measure now. */
+      dbg.nametagHeights = () => ({
+        on: nametagsOn,
+        sources: nametagSourcesDiag,
+        self: nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(aceCharGuid ?? myPlayerGuid ?? 0) ?? null, playerPlacement),
+      });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**
        * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with
