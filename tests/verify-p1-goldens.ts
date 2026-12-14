@@ -30,6 +30,9 @@ describe('P1a held-copy matrix goldens', () => {
 
 describe('P1b SOM.buildMesh override goldens', () => {
   const g = fixture('som-buildmesh-overrides-golden.json');
+  it('were generated at the DreamWeave edition defaults, and record them as the 7th and 8th arguments', () => {
+    for (const c of g.cases) { expect(c.oneProg, String(c.label)).toBe(true); expect(c.elide, String(c.label)).toBe(true); }
+  });
   it('records its generation sha and holds the 11 cases', () => {
     expect(g.generationSha).toMatch(SHA);
     expect(g.source).toContain(g.generationSha);
@@ -50,10 +53,22 @@ describe('P1b SOM.buildMesh override goldens', () => {
 
 describe('P1c nametag height goldens', () => {
   const g = fixture('nametag-height-golden.json');
-  it('records its generation sha and holds the 18 setups of the examine-figure box golden plus 3 placement / held-child cases', () => {
+  const byLabel = (start: string) => g.cases.find((c) => String(c.label).startsWith(start))!;
+  it('were generated at the DreamWeave edition defaults (one-program on, never-drawn parts elided)', () => {
+    expect(g.oneProg).toBe(true);
+    expect(g.elide).toBe(true);
+  });
+  it('each live-shape case against its control: a held item that rises above the head changes the height; a non-zero placement of a one-placement setup does not', () => {
+    const control = byLabel('control: human female').height as number;
+    for (const label of ['human female, held item 0x020000a9 scale 4', 'human female, held item 0x020000ce scale 4']) {
+      expect(byLabel(label).height as number, label).toBeGreaterThan(control + 0.5);
+    }
+    expect(byLabel('human male, placement 3').height).toBe(byLabel('no frames (motion table 0) human').height);
+  });
+  it('records its generation sha and holds the 18 setups of the examine-figure box golden plus 4 placement / control / held-child cases', () => {
     expect(g.generationSha).toMatch(SHA);
     expect(g.source).toContain(g.generationSha);
-    expect(g.cases.length).toBe(21);
+    expect(g.cases.length).toBe(22);
   });
   it('every case has a finite height of at least 0.3, or 0 when the box is empty', () => {
     for (const c of g.cases) {

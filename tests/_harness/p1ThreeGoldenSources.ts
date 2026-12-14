@@ -121,7 +121,7 @@ export function nametagRig(portal: DatDatabase): NametagRig {
 export const NAMETAG_POS: [number, number, number] = [30, 7, -12];
 
 /**
- * main.ts nametagMeshHeight on a fresh world mesh (SOM.buildMesh's createSetupMeshWithOverrides call with the live elide and
+ * main.ts nametagMeshHeight on a fresh world mesh (SOM.buildMesh's createSetupMeshWithOverrides call with the DreamWeave edition elide and
  * one-program defaults, root scale = ObjScale, standing in its motion table's default-state rest frame like the examine figure):
  * `Box3.setFromObject`, empty = 0, else `max(0.3, box.max.y - worldY)`.
  *
