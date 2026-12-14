@@ -6,7 +6,7 @@
  * the CPU copy held per layer; GL has no cheap layer copy). Mip chains are complete: the caller gives level 0 (a box-filtered
  * chain is built here, averaging in GAMMA space like retail's D3D9 mip generation) or the whole chain.
  *
- * Limits (policy follows the renderer's objectBatch/textureArrayGroup.ts, but every number derives from the device):
+ * Limits (policy follows the renderer's former object batch, but every number derives from the device):
  *  - layers per bucket <= min(MAX_ARRAY_TEXTURE_LAYERS, floor(MAX_GROUP_BYTES / (w*h*4))); a bucket whose single layer would
  *    exceed MAX_GROUP_BYTES, or an image wider/taller than MAX_TEXTURE_SIZE, is refused (acquire returns null);
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).

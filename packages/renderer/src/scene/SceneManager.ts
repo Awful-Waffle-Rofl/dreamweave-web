@@ -365,9 +365,6 @@ export class SceneManager {
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
-  /** DreamWeave perf (dreamweave/perf/objectBatch): run once per drawn frame, after the caller's doorway cull, before the frame hook and any pass. Null (the default) = nothing. */
-  preDrawHook: (() => void) | null = null;
-
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   /**
@@ -398,9 +395,6 @@ export class SceneManager {
       return;
     }
     this.renderSerial++;
-    // DreamWeave perf (objbatch, DreamWeave default on): the object batch reclassifies parts after the doorway cull and before any pass draws.
-    // acgl2 threeOff: the hook itself stands down (perf/objectBatch/index.ts: three draws nothing, so the batch releases its parts once and stops walking).
-    if (this.preDrawHook) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;

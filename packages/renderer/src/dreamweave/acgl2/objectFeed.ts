@@ -333,9 +333,6 @@ function nextRetryDelay(delay: number, character: boolean, refusals = 0): number
 const MARK_REFS = new WeakMap<THREE.Object3D, number>();
 
 const PART_PREFIX = 'part_';
-/** The frame number the feed last posed a root in (written on the root; `drewRoot` compares it with the feed's own frame). */
-const DRAWN_FRAME: unique symbol = Symbol('acgl2DrawnFrame');
-type DrawnStamped = THREE.Object3D & { [DRAWN_FRAME]?: number };
 const WIELDED_PREFIX = 'wielded_';
 
 /** The Setup part index of a `part_<n>` node name, or -1. Reads the characters; allocates nothing. */
@@ -440,8 +437,7 @@ export class Acgl2ObjectFeed {
   private gen = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
-  /** The records drawn this frame (posed and filed, in walk order; the host hides their parts): `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
-  private readonly drawnRecs: ObjRec[] = [];
+  /** The count of records drawn this frame (posed and filed, in walk order). */
   private drawnN = 0;
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
@@ -579,34 +575,6 @@ export class Acgl2ObjectFeed {
     this.visitSelf(knobs);
   }
 
-  /**
-   * Append the three.js nodes acgl2 drew this frame to `out`: the host hides them for three's main pass. The `part_N` children of each drawn object, or, for an
-   * object `detach` accepts (`?acgl2detach=1`, see the install), its ROOT alone: three's walks then stop at the root (no matrix walk of its subtree, no descent in
-   * projectObject, no per-part visibility toggle). The local player is never detached (its root carries the viewer fade and its model's own readers).
-   */
-  drawables(out: THREE.Object3D[], detach?: (root: THREE.Object3D) => boolean): void {
-    const list = this.drawnRecs;
-    for (let i = 0; i < this.drawnN; i++) {
-      const rec = list[i];
-      const mesh = rec.mesh;
-      if (!mesh) continue;
-      if (detach !== undefined && !rec.self && detach(mesh)) { if (mesh.visible) out.push(mesh); continue; }
-      const kids = mesh.children;
-      for (let k = 0; k < kids.length; k++) {
-        const c = kids[k];
-        if (c.visible && c.name.startsWith(PART_PREFIX)) out.push(c);
-      }
-    }
-  }
-
-  /**
-   * Whether the last `update` filed and posed the object whose root is `root` (not the local player): what the object batch asks BEFORE this frame's update,
-   * to leave an object out of its walk that acgl2 drew last frame. Reads a stamp the pose wrote on the root, so it costs no map lookup.
-   */
-  drewRoot(root: THREE.Object3D): boolean {
-    return this.target !== null && (root as DrawnStamped)[DRAWN_FRAME] === this.frame;
-  }
-
   // ---- the walk ------------------------------------------------------------------------------------------------------------------
 
   private readonly visit = (obj: FeedObject, guid: number): void => {
@@ -711,8 +679,7 @@ export class Acgl2ObjectFeed {
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch, mixed, mesh);
     rec.posed = true;
-    (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
-    this.drawnRecs[this.drawnN++] = rec;
+    this.drawnN++;
     if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
   }
 
@@ -1000,7 +967,6 @@ export class Acgl2ObjectFeed {
     this.selfRec = null;
     this.player = null;
     this.guidOfHandle.clear();
-    this.drawnRecs.length = 0;
     this.drawnN = 0;
   }
 

@@ -1,10 +1,6 @@
-import { viewKnobsFromSearch, type Acgl2ViewKnobs } from './creatureViews.js';
-
 export interface RendererChoice {
   /** acgl2 is the only renderer a player gets: there is no opt-out, no stored choice and no fallback (a failure is a blank world and a notice, install.ts). */
   renderer: 'acgl2';
-  /** acgl2 is the only drawer of the world frame (the handle's `knobs.threeOff` start value). Always true from `rendererChoice`; the field stays so the install tests can hand a rig a three-in-the-frame start (tests/_harness/acgl2LegacyInstall.ts) until the three code is deleted. */
-  threeOff: boolean;
 }
 
 /**
@@ -13,7 +9,7 @@ export interface RendererChoice {
  * back into the frame (the A/B tools compare a parent build with a candidate build, never three with acgl2).
  */
 export function rendererChoice(): RendererChoice {
-  return { renderer: 'acgl2', threeOff: true };
+  return { renderer: 'acgl2' };
 }
 
 /**
@@ -103,22 +99,6 @@ export interface Acgl2ObjectKnobs {
   /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
   partWatch?: boolean;
   /**
-   * `?acgl2detach=1` (default off): for an object acgl2 drew, the host hides its ROOT from three's main pass instead of its parts, and the object batch leaves it out of
-   * its walk (hypothesis H2: three's per-frame work for objects acgl2 draws). Only while the sun shadow pass is off (three's casters need the parts' matrices), and never
-   * for the local player or an object holding a light.
-   */
-  detach?: boolean;
-  /**
-   * `?acgl2batchskip=0` turns it off (default ON): the object batch leaves out the roots acgl2 drew last frame (the batch otherwise still shows their instances, which draws them a second time).
-   * Unlike `detach` it applies while the sun shadow pass is on (the casters are the parts, not the batch). `detach` implies it.
-   */
-  batchSkip?: boolean;
-  /**
-   * `?acgl2batchempty=0` turns it off (default ON): the object batch hides a class's BatchedMesh while none of its instances is shown. With `batchSkip` on, every class whose roots acgl2 drew is
-   * left with no instance, and three still ran its draw path for it (program and uniform setup) to draw nothing. No pixel changes (a draw of no instance writes none).
-   */
-  batchEmpty?: boolean;
-  /**
    * H4 (default 0 = off). `?acgl2dynfeed=1` (or 1 here): the dynamic band composes a part's matrix only when its entry matrix, animation frame or env cells changed since
    * it was last composed (`DynamicParts.skipUnchanged`); the matrices the band holds are the same either way (A/B arm `acgl2-dynfeed`). `?acgl2dynfeed=2`: also
    * `DynamicParts.paddedFiling` (a part that moves inside the circle it was filed with is not re-filed; A/B arm `acgl2-dynfeed2`).
@@ -136,9 +116,6 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const objects = q.get('acgl2objects');
   const recolourParam = q.get('acgl2recolour');
   const watchParam = q.get('acgl2partwatch');
-  const detachParam = q.get('acgl2detach');
-  const batchSkipParam = q.get('acgl2batchskip');
-  const batchEmptyParam = q.get('acgl2batchempty');
   const dynFeedParam = q.get('acgl2dynfeed');
   const listFixParam = q.get('acgl2listfix');
   const feedFxParam = q.get('acgl2feedfx');
@@ -153,9 +130,6 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
-    detach: flag(detachParam),
-    batchSkip: !(batchSkipParam !== null && /^(0|false|off|no)$/i.test(batchSkipParam.trim())),
-    batchEmpty: !(batchEmptyParam !== null && /^(0|false|off|no)$/i.test(batchEmptyParam.trim())),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
     feedFx: !(feedFxParam !== null && /^(0|false|off|no)$/i.test(feedFxParam.trim())),
@@ -201,109 +175,26 @@ export interface Acgl2Handle {
 }
 
 export interface Acgl2Knobs {
-  /** The CreatureMode views (A4.8c.2): which kinds acgl2 draws, see creatureViews.ts `Acgl2ViewKnobs`. */
-  views: Acgl2ViewKnobs;
-  /** Do not hide the ported roots from three's main pass (three draws its own world as well as acgl2). With the cell feed attached acgl2 still draws the cells, and three's cell drawables are not hidden either, so every cell renders twice: a debug A/B only. */
-  noPorted: boolean;
   /** Return from the frame early, after the named step (the rest of the frame is not drawn): what the frame holds at that point. */
   stopAfter: 'none' | 'sky' | 'opaque' | 'main';
-  /** Draw three's sun shadow maps with the ported roots in them, as before the host-tax work (the A/B arm `acgl2-legacy`). */
-  keepShadowCasters: boolean;
-  /** Render the sky pre-pass through the world scene with everything else hidden, as before the host-tax work (the A/B arm `acgl2-legacy`). */
-  legacyPrepass: boolean;
-  /** Draw the sky with three.js as before A4.5 (the A/B arm for the sky): the pre-pass keeps the sky objects and acgl2 draws no sky pass. */
-  threeSky: boolean;
   /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
   objects: Acgl2ObjectKnobs;
   /** GPU bisect (H5): while acgl2 draws sky pass 0, its opaque pass and its alpha pass (NOT sky pass 1, which runs after the three main pass), `discard` turns RASTERIZER_DISCARD on (vertex work only, no fragments) and `scissor` clips to one pixel (setup and clipping, almost no fragments). A measurement arm, never a look. */
   gpuProbe: 'none' | 'discard' | 'scissor';
-  /** The world emitters (A4.4c): acgl2 draws the particle systems of statics, scenery, server objects and the player (default on). `?acgl2particles=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
-  particles: boolean;
-  /** The horizon ring (M6): acgl2 draws DreamWeave's distant terrain ring that three.js builds (default on). `?acgl2horizon=0` (also `off`, `false`, `no`) keeps it on three; read every frame. */
-  horizon: boolean;
-  /** The world markers (M6): acgl2 draws the quest glyphs, pin and Nav beams, labels and Patrol's rings after its alpha pass (default on). `?acgl2markers=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
-  markers: boolean;
-  /**
-   * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default ON). `?acgl2sky=0`
-   * (also `off`, `false`, `no`) turns it off (a diagnostic, debug builds only): the gradient and the pre-pass stay on three (the sky objects stay acgl2's: `threeSky` is the knob for those).
-   * Under `threeOff` it is forced on whatever the knob says (three has no pre-pass to keep the gradient in); read every frame.
-   */
-  sky: boolean;
   /**
    * The lightweight sun shadow (M6, default OFF): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one
    * hardware-PCF tap. On a frame where it runs, three's shadow pass does not run at all (no far cascade, no caster draws, no traversal); the host fits the near cascade
    * itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`); read every frame.
    */
   shadow: boolean;
-  /**
-   * The cloud detail (M6, a sky layer port): acgl2 draws DreamWeave's `clouds` effect on the cloud layers of the sky objects (default ON). `?acgl2skyclouds=0` (also `off`,
-   * `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `clouds` layer is on. Forced on under `threeOff`; read every frame.
-   */
-  skyClouds: boolean;
-  /**
-   * The sky detail (M6, a sky layer port): acgl2 draws DreamWeave's `skydetail` effect (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale; default ON).
-   * `?acgl2skydetail=0` (also `off`, `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `skydetail` layer is on. Forced on under `threeOff`; read every frame.
-   */
-  skyDetail: boolean;
-  /**
-   * The Veil (M6, a sky layer port): acgl2 draws DreamWeave's `sky` effect (the Veil night sky: the baked cube sphere and the star points) at the retail star dome's place (default ON).
-   * `?acgl2skyveil=0` (also `off`, `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `sky` layer is on. Forced on under `threeOff`; read every frame.
-   */
-  skyVeil: boolean;
-  /**
-   * M6 step 5: three.js renders NOTHING in the world frame (default ON from the page's renderer choice, no URL parameter sets it; a test rig may start it off); read every frame. The frame is the matrix walk, an acgl2 clear
-   * to the fog colour, the sky, the world and the overlay hook; what acgl2 cannot draw is absent that frame and is never handed to three (no `plain()` hand-back, no hide lists, no pre-pass,
-   * no Enhanced scene target or composite). `threeSky` and `legacyPrepass` have no meaning under it.
-   */
+  /** three.js renders NOTHING in the world frame: always true (the page's only mode), kept as the contract the perf tools and live probes read. */
   threeOff: boolean;
-}
-
-/** `?acgl2skyveil=0` (also `off`, `false`, `no`) keeps the sky on three while the `sky` layer is on; anything else, or no parameter, lets acgl2 draw the Veil. */
-export function acgl2SkyVeilFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2skyveil');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
-}
-
-/** `?acgl2skydetail=0` (also `off`, `false`, `no`) keeps the sky on three while the `skydetail` layer is on; anything else, or no parameter, lets acgl2 draw the sky detail. */
-export function acgl2SkyDetailFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2skydetail');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
-}
-
-/** `?acgl2skyclouds=0` (also `off`, `false`, `no`) keeps the sky on three while the `clouds` layer is on; anything else, or no parameter, lets acgl2 draw the cloud detail. */
-export function acgl2SkyCloudsFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2skyclouds');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
-}
-
-/** `?acgl2sky=0` (also `off`, `false`, `no`) keeps the sky gradient and the pre-pass on three; anything else, or no parameter, lets acgl2 take them (under `threeOff` the takeover is forced on regardless). */
-export function acgl2SkyFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2sky');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
 /** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */
 export function acgl2ShadowFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2shadow');
   return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
-}
-
-/** `?acgl2horizon=0` (also `off`, `false`, `no`) keeps the horizon ring on three; anything else, or no parameter, lets acgl2 draw it. */
-export function acgl2HorizonFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2horizon');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
-}
-
-/** `?acgl2markers=0` (also `off`, `false`, `no`) keeps the world markers on three; anything else, or no parameter, lets acgl2 draw them. */
-export function acgl2MarkersFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2markers');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
-}
-
-/** `?acgl2particles=0` (also `off`, `false`, `no`) keeps the world emitters on three; anything else, or no parameter, lets acgl2 draw them. */
-export function acgl2ParticlesFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2particles');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -315,8 +206,8 @@ export function zeroStats(): Acgl2HandleStats {
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
-export function createAcgl2Handle(search = '', choice: RendererChoice = rendererChoice()): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: choice.threeOff, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+export function createAcgl2Handle(search = ''): Acgl2Handle {
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', shadow: acgl2ShadowFromSearch(search), threeOff: true, objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
