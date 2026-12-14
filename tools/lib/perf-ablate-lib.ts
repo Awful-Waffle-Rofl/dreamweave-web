@@ -684,7 +684,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
       // The MEAN GPU ms per frame beside the median above: a pass that runs on some frames only (the far shadow cascade, every 4th) is invisible to a median.
       gpuMean: { base: meanCost(baseFrames, 'gpuMs'), ablated: meanCost(ablFrames, 'gpuMs') },
       // acgl2's own CPU ms per frame (mean over the frames that carry render.acgl2; null = the page has no acgl2, never 0) and its draw / GL-call medians. render.acgl2 is not a METRIC_KEYS member and is not part of `work`: it is
-      // reported here so a renderer.acgl2 delta can be read against acgl2's own time (see the renderer.acgl2 row's describe).
+      // reported here so any row's delta can be read against acgl2's own time.
       acgl2Ms: { base: meanCost(baseFrames, ACGL2_KEY), ablated: meanCost(ablFrames, ACGL2_KEY) },
       acgl2Draws: { base: ctxMedian(baseFrames, 'acgl2Draws'), ablated: ctxMedian(ablFrames, 'acgl2Draws') },
       acgl2GlCalls: { base: ctxMedian(baseFrames, 'acgl2GlCalls'), ablated: ctxMedian(ablFrames, 'acgl2GlCalls') },

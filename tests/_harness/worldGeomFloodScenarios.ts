@@ -11,10 +11,10 @@
  *
  * Coordinates: poses are in AC world coordinates (x east, y north, z up); the camera is built at three (x, z, y).
  */
-import * as THREE from 'three';
-import { mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { mat4 } from '@ac/world-geom/math/index.js';
+import { cameraProjectionInto, cameraViewMatrixInto } from '@ac/world-geom/cameraMatrices.js';
 import type { CellPortalData, CellPortalView, ClipRect } from '@ac/world-geom/portalFlood.js';
-import type * as RendererDoorwayFlood from '../../packages/renderer/src/dreamweave/world/doorwayFlood.js';
+import type * as WorldGeomDoorway from '@ac/world-geom/doorwayFlood.js';
 import { SYNTH_BLOCK, type FloodData } from './worldGeomFloodData.js';
 import { Digest, canon } from './worldGeomFloodGolden.js';
 
@@ -38,25 +38,67 @@ export interface PoseSpec {
 
 export interface Pose {
   spec: PoseSpec;
-  camera: THREE.PerspectiveCamera;
-  viewProj: THREE.Matrix4;
-  /** What the carved flood reads: the view-projection elements and the eye in AC coordinates (the same elements the renderer's floodViewOf reads). */
+  /** What the carved flood reads: the view-projection elements and the eye in AC coordinates. */
   view: { e: ArrayLike<number>; eye: V3 };
 }
 
-export function buildPose(spec: PoseSpec): Pose {
-  const camera = new THREE.PerspectiveCamera(spec.fov, spec.aspect, 0.1, 1000);
-  if (spec.mirror) mirrorCameraX(camera);
-  if (spec.roll) camera.up.set(Math.sin(spec.roll), Math.cos(spec.roll), 0);
-  camera.position.set(spec.pos[0], spec.pos[2], spec.pos[1]);
-  camera.lookAt(spec.target[0], spec.target[2], spec.target[1]);
-  camera.updateMatrixWorld(true);
-  const viewProj = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  const p = camera.matrixWorld.elements;
-  return { spec, camera, viewProj, view: { e: viewProj.elements, eye: { x: p[12], y: p[14], z: p[13] } } };
+type V = [number, number, number];
+/** Vector3.normalize (three: multiplyScalar(1 / (length || 1))). */
+function norm(v: V): V { const k = 1 / (Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1); return [v[0] * k, v[1] * k, v[2] * k]; }
+const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+/** The rotation block of three's Matrix4.lookAt(eye, target, up), as the 16-element column-major matrix with the rest zero. */
+function lookAtRotation(eye: V, target: V, up: V): Float64Array {
+  let z: V = [eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]];
+  if (z[0] * z[0] + z[1] * z[1] + z[2] * z[2] === 0) z[2] = 1;
+  z = norm(z);
+  let x = cross(up, z);
+  if (x[0] * x[0] + x[1] * x[1] + x[2] * x[2] === 0) {
+    if (Math.abs(up[2]) === 1) z[0] += 0.0001; else z[2] += 0.0001;
+    z = norm(z);
+    x = cross(up, z);
+  }
+  x = norm(x);
+  const y = cross(z, x);
+  const te = new Float64Array(16);
+  te[0] = x[0]; te[4] = y[0]; te[8] = z[0];
+  te[1] = x[1]; te[5] = y[1]; te[9] = z[1];
+  te[2] = x[2]; te[6] = y[2]; te[10] = z[2];
+  return te;
 }
 
-type DoorwayMod = Omit<typeof RendererDoorwayFlood, 'floodViewOf'>;
+/** Quaternion.setFromRotationMatrix (the three.js algorithm), over the rotation block of a column-major matrix. */
+function quatFromRotation(te: ArrayLike<number>): [number, number, number, number] {
+  const m11 = te[0], m12 = te[4], m13 = te[8], m21 = te[1], m22 = te[5], m23 = te[9], m31 = te[2], m32 = te[6], m33 = te[10];
+  const trace = m11 + m22 + m33;
+  if (trace > 0) {
+    const s = 0.5 / Math.sqrt(trace + 1);
+    return [(m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25 / s];
+  }
+  if (m11 > m22 && m11 > m33) {
+    const s = 2 * Math.sqrt(1 + m11 - m22 - m33);
+    return [0.25 * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s];
+  }
+  if (m22 > m33) {
+    const s = 2 * Math.sqrt(1 + m22 - m11 - m33);
+    return [(m12 + m21) / s, 0.25 * s, (m23 + m32) / s, (m13 - m31) / s];
+  }
+  const s = 2 * Math.sqrt(1 + m33 - m11 - m22);
+  return [(m13 + m31) / s, (m23 + m32) / s, 0.25 * s, (m21 - m12) / s];
+}
+
+/** The pose's camera as plain f64 matrices (render space is Y-up: AC (x, y, z) is (x, z, y)): perspective (near 0.1, far 1000, mirrored when asked) times the view. */
+export function buildPose(spec: PoseSpec): Pose {
+  const up: V = spec.roll ? [Math.sin(spec.roll), Math.cos(spec.roll), 0] : [0, 1, 0];
+  const eye: V = [spec.pos[0], spec.pos[2], spec.pos[1]];
+  const look = lookAtRotation(eye, [spec.target[0], spec.target[2], spec.target[1]], up);
+  const q = quatFromRotation(look);
+  const view = cameraViewMatrixInto(new Float64Array(16), { position: { x: eye[0], y: eye[1], z: eye[2] }, quaternion: { x: q[0], y: q[1], z: q[2], w: q[3] } });
+  const proj = cameraProjectionInto(new Float64Array(16), spec.fov, spec.aspect, 0.1, 1000, spec.mirror);
+  const viewProj = mat4.multiply(new Float64Array(16), proj, view);
+  return { spec, view: { e: viewProj, eye: { x: spec.pos[0], y: spec.pos[1], z: spec.pos[2] } } };
+}
+
+type DoorwayMod = typeof WorldGeomDoorway;
 
 /** One implementation of the flood functions, adapted to take a Pose. */
 export interface FloodImpl {

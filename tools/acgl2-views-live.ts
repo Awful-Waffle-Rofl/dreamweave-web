@@ -87,6 +87,7 @@ async function world(): Promise<void> {
   await adminCommand(page, '@barbershop');
   await page.waitForTimeout(5000);
   results.barberOpen = await page.evaluate(`!!document.querySelector('[data-element-id="0x10000599"]')`);
+  results.barberInk = await inkOf(page, 'canvas[data-barber-view]');
   await shot(page, `${OUT}/3-barber.png`);
   await adminCommand(page, '@smite all');
   await s.browser.close();
@@ -98,6 +99,12 @@ async function main(): Promise<void> {
   writeFileSync(`${OUT}/result.json`, JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));
   const blank = ['paperdollInk', 'examineInk', 'selfExamineInk'].filter((k) => !Array.isArray(results[k]) || !(results[k] as number[]).some((n) => n > 0));
-  if (blank.length > 0 || !results.barberOpen) { console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber'); process.exit(4); }
+  const g = results.selfExamineGuid as { cur: number; self: number } | undefined;
+  const selfOk = !!g && g.self !== undefined && g.cur === g.self; // the self-examine really examined the local player
+  const barberInk = Array.isArray(results.barberInk) && (results.barberInk as number[]).some((n) => n > 0);
+  if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk) {
+    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target');
+    process.exit(4);
+  }
 }
 main().catch((e) => { console.error(e); process.exit(1); });

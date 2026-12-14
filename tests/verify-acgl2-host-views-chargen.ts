@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import {
   CreatureViewsHost,
-  type Acgl2ViewKnobs, type Acgl2ViewportLike, type CreatureViewHostDeps,
+  type Acgl2ViewportLike, type CreatureViewHostDeps,
 } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { lookToFigure } from '../packages/renderer/src/ui/CharacterLookFigure.ts';
 import type { CharacterLook } from '../packages/renderer/src/models/CharacterModelBuilder.ts';
@@ -30,7 +30,7 @@ const LOOK_B: CharacterLook = { ...LOOK, partChanges: new Map([[2, 0x01000077]])
 interface Rig {
   host: CreatureViewsHost;
   log: string[];
-  state: { knobs: Acgl2ViewKnobs; readOk: boolean; complete: boolean; opens: number; placeOk: boolean };
+  state: { wanted: boolean; readOk: boolean; complete: boolean; opens: number; placeOk: boolean };
   created: Array<Record<string, unknown>>;
   dressed: unknown[];
   framesSeen: unknown[];
@@ -43,7 +43,7 @@ function rig(quiet = false): Rig {
   const created: Array<Record<string, unknown>> = [];
   const dressed: unknown[] = [];
   const framesSeen: unknown[] = [];
-  const state: Rig['state'] = { knobs: { paperdoll: true, examine: true, chargen: true, barber: true }, readOk: true, complete: true, opens: 0, placeOk: true };
+  const state: Rig['state'] = { wanted: true, readOk: true, complete: true, opens: 0, placeOk: true };
   const target = {};
   const vp: Acgl2ViewportLike = {
     objects: {
@@ -65,10 +65,8 @@ function rig(quiet = false): Rig {
   };
   const deps: CreatureViewHostDeps = {
     instance: () => instance as never,
-    wanted: () => true,
+    wanted: () => state.wanted,
     contextLost: () => false,
-    knobs: () => state.knobs,
-    disableViews: () => { const k = state.knobs; k.paperdoll = k.examine = k.chargen = k.barber = false; },
     resetState: () => {},
     log: () => {},
   };
@@ -168,7 +166,7 @@ describe('GameUI chargen views through acgl2', () => {
 
   describe('a refused view leaves the canvas empty (no other draw)', () => {
     it.each([
-      ['the knob is off (open answers null)', (r: Rig) => { r.state.knobs.chargen = false; }],
+      ['the switch is not wanted (open answers null)', (r: Rig) => { r.state.wanted = false; }],
       ['the figure dresses only in part', (r: Rig) => { r.state.complete = false; }],
       ['the readback fails (a lost context)', (r: Rig) => { r.state.readOk = false; }],
     ])('%s', (_why, apply) => {
@@ -178,7 +176,7 @@ describe('GameUI chargen views through acgl2', () => {
       ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
       expect(calls.model).toBe(0); // no three.js model is built
       expect(r.log).toContain('clear'); // the canvas was emptied
-      if (r.state.knobs.chargen === false) expect(r.state.opens).toBe(0);
+      if (!r.state.wanted) expect(r.state.opens).toBe(0);
     });
 
     it('no creature views on the host: the canvas is emptied and nothing else happens', () => {

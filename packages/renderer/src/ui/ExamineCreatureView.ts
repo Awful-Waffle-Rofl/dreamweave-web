@@ -43,7 +43,7 @@ export class ExamineAcgl2View {
 
   /**
    * Draw `guid`'s figure into `canvas`, the camera framed from the AC bounding box `min`..`max` of the headed figure. False: nothing was drawn and the
-   * caller draws with three.js.
+   * caller leaves the canvas empty (`blankViewCanvas`).
    */
   draw(canvas: HTMLCanvasElement, guid: number, min: AcVec3, max: AcVec3): boolean {
     const views = this.deps.views();

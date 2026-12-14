@@ -5,12 +5,10 @@
  * publishes to haze, the preset gate (Medium and up), the hide in map view, sealed interiors and arrivals. Its sectors are three Meshes under one plain root
  * (`HORIZON_ROOT_NAME`) that is visible only between the hook's `before` and `after`. There is no second simulation: once per acgl2 frame this adopter walks
  * that root and mirrors its meshes into acgl2's `HorizonRing` - a mesh seen for the first time, or one whose geometry object was replaced (a rebuilt sector),
- * is copied across; a mesh that left the root is dropped - and tells acgl2 to draw them (`active`). The root is then left out of three's main pass (the
- * caller hides it for that pass, as it does the ported roots), so nothing is drawn twice.
+ * is copied across; a mesh that left the root is dropped - and tells acgl2 to draw them (`active`).
  *
- * Hand-back is per frame and total, as for the world particles: a frame this adopter does not take (acgl2 off, a lost context, an indoor view with no
- * cell feed, `?acgl2horizon=0` / `knobs.horizon` false, the root hidden by the installer, the `horizonProbe` debug material, a sector acgl2 cannot take)
- * leaves `active` false and the root visible to three, which draws its own ring exactly as before.
+ * A frame this adopter does not take (acgl2 off, a lost context, an indoor view with no cell feed, the root hidden by the installer, the `horizonProbe` debug material, a
+ * sector acgl2 cannot take) leaves `active` false: the ring is absent that frame.
  *
  * Differences from three's draw (README "Horizon ring"): acgl2's lighting is the landscape sum only (no hemisphere tint, HDR ceiling or light set, none of
  * which acgl2's terrain takes either), and the fog is the plain fog colour (the haze colour tint and its sky probe are dropped, docs/acgl2-dropped-enhanced.md section 14).
@@ -54,17 +52,17 @@ export class HorizonAdopter {
 
   /**
    * Once per frame acgl2 draws, after three's horizon hook ran (the root's visibility is this frame's) and before acgl2's `drawOpaque`. `target` null (acgl2
-   * has no ring, or the knob is off) is `release()`. Returns the root three must leave out of its main pass, or null when three draws the ring (or there is none).
+   * has no ring) is `release()`.
    */
-  frame(target: HorizonRingTarget | null): THREE.Object3D | null {
-    if (target === null) { this.release(); return null; }
+  frame(target: HorizonRingTarget | null): void {
+    if (target === null) { this.release(); return; }
     if (this.target !== target) {
       if (this.target) this.target.active = false;
       if (this.mirroredInto !== target) this.forget(); // a different instance starts empty: copy everything again
       this.target = target; this.mirroredInto = target;
     }
     const root = this.source.root();
-    if (root === null || root.parent === null || !root.visible) { target.active = false; return null; }
+    if (root === null || root.parent === null || !root.visible) { target.active = false; return; }
     const kids = root.children;
     this.epoch++;
     let bad = 0;
@@ -94,10 +92,9 @@ export class HorizonAdopter {
       this.entries.pop();
     }
     this.bad = bad;
-    if (bad > 0) { target.active = false; return null; }
+    if (bad > 0) { target.active = false; return; }
     target.setHaze(null, 0, false); // the haze colour tint is dropped (docs/acgl2-dropped-enhanced.md section 14): the ring fogs to the plain fog colour
     target.active = kids.length > 0;
-    return kids.length > 0 ? root : null;
   }
 
   private mirror(e: Entry, geo: THREE.BufferGeometry): boolean {
@@ -108,7 +105,7 @@ export class HorizonAdopter {
     return ok;
   }
 
-  /** Hand every sector back to three: acgl2 stops drawing the ring. Its copies stay (the next adopting frame checks each sector's geometry identity; a sector that left the root meanwhile is removed then). */
+  /** acgl2 stops drawing the ring. Its copies stay (the next adopting frame checks each sector's geometry identity; a sector that left the root meanwhile is removed then). */
   release(): void {
     if (this.target) this.target.active = false;
     this.target = null;

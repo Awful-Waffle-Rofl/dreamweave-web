@@ -1,12 +1,12 @@
 /**
  * Browser half of tools/acgl2-host-world-smoke.ts: the REAL host (dreamweave/acgl2: installAcgl2, the feed hub, FrameInputBuilder,
- * drawAcgl2Frame, createAcgl2Roots) driving the REAL acgl2 world model on landblock 0xA9B4 (Holtburg) through a real three.js
+ * drawAcgl2FrameThreeOff) driving the REAL acgl2 world model on landblock 0xA9B4 (Holtburg) through a real three.js
  * renderer with the CORE.18 mirrored camera, on one WebGL2 context (SwiftShader in headless Chrome). The dat files are embedded
  * (recorded by the Node half): `window.__WORLD_DATA`.
  *
  * Frames compared (all 640x360, one pose):
  *   A  the host frame: three clears and draws the sky (a sun disc and a Veil-named root, depthTest off), acgl2 draws terrain, buildings,
- *      statics and scenery, three then draws a half-buried marker box (shared depth) and must NOT draw its ported decoy.
+ *      statics and scenery, three is never asked to render: the ported decoy stays undrawn (acgl2 draws the world alone).
  *   B  the world model alone, fed the convention it documents (the mirror in the f64 view, a plain proj) from a hand-built look-at.
  *      A must equal B wherever three drew nothing: this proves the host's mirror conversion (proj -> view) is the world model's own.
  *   C  three alone drawing the same terrain from the same mirrored camera (LandblockMesh geometry, flat colour, double sided): the
@@ -23,7 +23,6 @@ import { CellLandblock } from '../../packages/dat-parser/src/file-types/CellLand
 import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
 import { installAcgl2 } from '../../packages/renderer/src/dreamweave/acgl2/install.js';
 import { Acgl2FeedHub, landblockObserverFor } from '../../packages/renderer/src/dreamweave/acgl2/feed.js';
-import { createAcgl2Roots } from '../../packages/renderer/src/dreamweave/acgl2/roots.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
@@ -145,7 +144,6 @@ async function main(): Promise<unknown> {
   // A ported-root decoy (stands for three's terrain pool): visible in three's own frame, hidden when acgl2 draws the world.
   const decoy = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), basic(DECOY, { side: THREE.DoubleSide }));
   decoy.rotation.x = -Math.PI / 2; decoy.position.set(cx, data.centerGround + 2, cz); decoy.name = 'ported-decoy'; scene.add(decoy);
-  const portedDecoys = [decoy];
 
   // The three-only terrain reference scene (C): the same blocks through LandblockMesh, flat colour, double sided, no fog.
   const refScene = new THREE.Scene();
@@ -175,11 +173,7 @@ async function main(): Promise<unknown> {
   for (const id of data.objectBlocks) hub.objectsShown(id, true);
   const installation = installAcgl2({
     host: host as never, search: '', debugBag: () => bag, hub,
-    roots: createAcgl2Roots({
-      skyObject: () => skyRoot, skyObjectsGroup: () => null,
-      veil: () => scene.children.find((c) => c.name === 'dw_veil') ?? null,
-      appendTerrainMeshes: () => {}, buildingMeshes: () => [], portedMeshes: () => portedDecoys,
-    }),
+    roots: { skyPivots: () => [skyRoot] },
     sources: { sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 },
     dats: () => ({ cell: src, portal: src, region } as never),
     outdoors: () => true,

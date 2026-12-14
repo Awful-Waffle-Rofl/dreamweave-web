@@ -42,7 +42,6 @@
  * faces three +z at rotation 0, verification/core17kbbac/yaw-probe.)
  */
 
-
 /** AC-frame camera position (metres, z-up) per HeritageGroup id. */
 export interface PaperdollCameraAC {
   x: number;
@@ -91,9 +90,6 @@ export const PAPERDOLL_NEAR = 0.1;
 export function resolvePaperdollCamera(heritage: number): Readonly<PaperdollCameraAC> {
   return PAPERDOLL_CAMERA_BY_HERITAGE.get(heritage) ?? PAPERDOLL_CAMERA_DEFAULT;
 }
-
-
-
 
 /**
  * Vertical extent (metres, at the figure's plane) the camera shows —

@@ -110,7 +110,7 @@ export const EXIT_REFUSED = 3;
 
 export interface LiveSession {
   page: PerfPage;
-  /** The Playwright page behind `page` (Edge session only), for a tool that needs CDP (tools/acgl2-ab-uncapped.ts --profile). Absent on the Firefox lane. */
+  /** The Playwright page behind `page` (Edge session only), for a tool that needs CDP (a CPU profile). Absent on the Firefox lane. */
   rawPage?: unknown;
   close(): Promise<void>;
   /** Set by a Firefox session only (the Edge session leaves it out, so an Edge run's ablate.json is unchanged): who measured, and the performance.now() step the timer check saw (us). */

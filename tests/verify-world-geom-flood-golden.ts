@@ -1,9 +1,8 @@
 /**
  * @ac/world-geom portal flood carve: the three-free flood maths in @ac/world-geom (portalFlood.ts, doorwayFlood.ts, gatePortalPoly.ts)
- * and the renderer wrappers that kept their old signatures (scene/IndoorView.ts, dreamweave/world/doorwayFlood.ts) give EXACTLY the
- * answers the pre-carve renderer code gave.
+ * give EXACTLY the answers the pre-carve renderer code gave (the renderer-wrapper legs went with the three cutover).
  *
- * The expected values (tests/_harness/worldGeomFloodGoldenValues.ts) were produced by tools/wg-flood-golden-gen.ts running the ORIGINAL
+ * The expected values (tests/_harness/worldGeomFloodGoldenValues.ts) were produced by running the ORIGINAL
  * renderer functions at origin/main 26812db5 over the scenarios of tests/_harness/worldGeomFloodScenarios.ts: 13 hand-placed camera
  * poses (8 real + 5 synthetic) plus sweeps (every cell's centre, four headings; both sides of every outside portal at three distances) on the Holtburg
  * 0xA9B4 interiors, the dungeon 0x5950 and a synthetic chain of rooms. Compared with `toEqual` on strings, so to the last bit.
@@ -12,24 +11,12 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import * as wgFlood from '@ac/world-geom/portalFlood.js';
 import * as wgDoorway from '@ac/world-geom/doorwayFlood.js';
-import * as indoor from '../packages/renderer/src/scene/IndoorView.js';
-import * as rendererDoorway from '../packages/renderer/src/dreamweave/world/doorwayFlood.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { SYNTH_BLOCK, openFloodData, syntheticFloodData, type FloodData } from './_harness/worldGeomFloodData.js';
-import { buildPose, runScenarios, type BlockInput, type FloodImpl, type PoseSpec } from './_harness/worldGeomFloodScenarios.js';
+import { runScenarios, type BlockInput, type FloodImpl, type PoseSpec } from './_harness/worldGeomFloodScenarios.js';
 import { GOLDEN } from './_harness/worldGeomFloodGoldenValues.js';
-
-/** The renderer's own functions, through their old import paths and signatures. */
-const rendererImpl: FloodImpl = {
-  cellPortalGraph: indoor.cellPortalGraph,
-  outsidePortalPolygons: indoor.outsidePortalPolygons,
-  portalClipRect: (verts, pose, parent, out) => indoor.portalClipRect(verts as THREE.Vector3[], pose.viewProj, parent, out),
-  floodIndoorView: (viewerCell, graph, pose, out) => indoor.floodIndoorView(viewerCell, graph as indoor.PortalGraph, pose.camera, out),
-  doorway: rendererDoorway,
-};
 
 /** The carved functions, called directly with plain numbers. */
 const worldGeomImpl: FloodImpl = {
@@ -68,9 +55,6 @@ describe('world-geom portal flood: the synthetic chain (no dats)', () => {
     expect(runScenarios(worldGeomImpl, { hand: handFor([SYNTH_BLOCK]) }, synth)).toEqual(expectedFor([SYNTH_BLOCK]));
   });
 
-  it('the renderer wrappers (old paths, three camera and matrix) give the same answers', () => {
-    expect(runScenarios(rendererImpl, { hand: handFor([SYNTH_BLOCK]) }, synth)).toEqual(expectedFor([SYNTH_BLOCK]));
-  });
 
   it('the golden discriminates: one plane sign flipped in the graph, or one vertex nudged by an ulp, no longer matches', () => {
     const tamper = (f: (p: wgFlood.CellPortalView) => wgFlood.CellPortalView): FloodImpl => ({
@@ -100,20 +84,6 @@ describe('world-geom portal flood: the synthetic chain (no dats)', () => {
     expect(r.outsideSweep[SYNTH_BLOCK.toString(16)].seededTotal).toBeGreaterThan(0);
   });
 
-  it('the renderer wrappers keep their types: outside polygons are three vectors, graph vertices read as x, y, z, floodViewOf reads the camera', () => {
-    const fd = synth[0].fd;
-    const polys = indoor.outsidePortalPolygons(fd.ids, fd.data)!;
-    expect(polys.length).toBeGreaterThan(0);
-    for (const poly of polys) for (const v of poly) expect(v).toBeInstanceOf(THREE.Vector3);
-    const plain = wgFlood.outsidePortalPolygons(fd.ids, fd.data)!;
-    expect(polys.map((p) => p.map((v) => [v.x, v.y, v.z]))).toEqual(plain.map((p) => p.map((v) => [v.x, v.y, v.z])));
-    const pose = buildPose(HAND.find((h) => h.name === 'synth-chain')!);
-    const eye = { x: 0, y: 0, z: 0 };
-    const view = rendererDoorway.floodViewOf(pose.camera, pose.viewProj, eye);
-    expect(view.e).toBe(pose.viewProj.elements);
-    expect(view.eye).toBe(eye);
-    expect(view.eye).toEqual(pose.view.eye);
-  });
 });
 
 const HAVE_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
@@ -139,7 +109,4 @@ describe.skipIf(!HAVE_DATS)('world-geom portal flood: Holtburg 0xA9B4 interiors 
     expect(runScenarios(worldGeomImpl, { hand: HAND }, blocks)).toEqual(expectedFor(BLOCKS));
   }, 240_000);
 
-  it('the renderer wrappers give the same answers on every block', () => {
-    expect(runScenarios(rendererImpl, { hand: HAND }, blocks)).toEqual(expectedFor(BLOCKS));
-  }, 240_000);
 });

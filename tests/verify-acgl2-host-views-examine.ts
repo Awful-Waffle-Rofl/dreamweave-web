@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import {
-  CreatureViewsHost, type Acgl2ViewKnobs, type Acgl2ViewportLike, type CreatureViewHostDeps,
+  CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps,
 } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import type { FeedFrame } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition, headingToModelYaw } from '../packages/renderer/src/ui/CreatureViewCamera.js';
@@ -27,7 +27,9 @@ function frame(x: number): { origin: { x: number; y: number; z: number }; orient
 
 interface Rig {
   host: CreatureViewsHost;
-  knobs: Acgl2ViewKnobs;
+  wanted: boolean;
+  /** The context is lost (`contextLost()` in the gate): every open and draw refuses. */
+  lost: boolean;
   opens: number;
   created: Array<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
   dressed: Array<{ h: number; input: unknown }>;
@@ -43,7 +45,7 @@ interface Rig {
 
 function rig(): Rig {
   const r: Rig = {
-    host: null as unknown as CreatureViewsHost, knobs: { paperdoll: true, examine: true, chargen: true, barber: true }, opens: 0,
+    host: null as unknown as CreatureViewsHost, wanted: true, lost: false, opens: 0,
     created: [], dressed: [], translucency: [], places: [], cameras: [], lights: [], renders: 0, closed: 0, dressOk: true, placeOk: true,
   };
   const target = {};
@@ -68,10 +70,8 @@ function rig(): Rig {
       appearance: { set: (h, input) => { r.dressed.push({ h, input }); return true; }, complete: () => r.dressOk },
       invalidateGlState: () => {},
     }),
-    wanted: () => true,
-    contextLost: () => false,
-    knobs: () => r.knobs,
-    disableViews: () => {},
+    wanted: () => r.wanted,
+    contextLost: () => r.lost,
     resetState: () => {},
     log: () => {},
   };
@@ -183,8 +183,8 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     expect(r.cameras[0].roll).toBe(0);
   });
 
-  it('a null view (the knob is off) leaves the canvas empty and makes no viewport', () => {
-    r.knobs.examine = false;
+  it('a null view (the switch is not wanted) leaves the canvas empty and makes no viewport', () => {
+    r.wanted = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(0);
     expect(r.created).toEqual([]);
@@ -223,13 +223,31 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
   });
 
   it('a null open is asked again on the next draw, and a closed view is reopened (the documented rule)', () => {
-    r.knobs.examine = false;
+    r.wanted = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(0);
-    r.knobs.examine = true;
+    r.wanted = true;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(1);
     expect(clears).toBe(1); // only the first, refused, draw cleared the canvas
+  });
+
+  it('context restore: lost -> the redraw is refused (canvas emptied) -> restored -> redrawRendererViews draws the examine view again', () => {
+    const c = canvas();
+    ui.renderExaminePreview(c, figure());
+    expect(r.renders).toBe(1);
+    // Attached, as the open examine panel's portrait is.
+    domWindow.document.body.appendChild(c);
+    r.lost = true;
+    r.host.closeAll(true); // acgl2's context loss gives the views back
+    ui.redrawRendererViews(); // anything that redraws before acgl2 has restored finds the views refusing
+    expect(clears).toBe(1);
+    expect(r.renders).toBe(1);
+    r.lost = false; // acgl2 has restored: its install now calls UIHost's onRestored -> gameUI.redrawRendererViews()
+    ui.redrawRendererViews();
+    expect(r.renders).toBe(2);
+    expect(clears).toBe(1);
+    c.remove();
   });
 
   it('a view closed under the caller (the switch went off: closeAll) is replaced by a new one on the next draw', () => {

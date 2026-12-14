@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
 import type { AppearanceData } from '../packages/renderer/src/models/AppearanceOverrides.js';
-import { createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
+import { createExamineFigureSource, createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
@@ -93,8 +93,6 @@ function rig(): Rig {
     }),
     wanted: () => state.wanted,
     contextLost: () => false,
-    knobs: () => ({ paperdoll: true, examine: true, chargen: true, barber: true }),
-    disableViews: () => { state.wanted = false; },
     resetState: () => {},
     log: () => {},
   };
@@ -179,6 +177,39 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const canvas = el.querySelector(':scope > canvas[data-paperdoll-portrait]') as HTMLCanvasElement;
     expect(canvas.width).toBe(W * 2);
     expect(canvas.height).toBe(H * 2);
+  });
+
+  it('a draw acgl2 refuses AFTER a good one drops the previous portrait and its cache: a panel rebuild shows nothing', () => {
+    const { r, ui, el, draw, blanks } = setup();
+    draw();
+    expect(el.querySelector('canvas[data-paperdoll-portrait]')).not.toBeNull();
+    expect(ui.paperdollCanvasCache).not.toBeNull();
+    r.state.readOk = false;
+    draw();
+    expect(blanks.n).toBe(1);
+    expect(el.querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
+    expect(ui.paperdollCanvasCache).toBeNull();
+    ui.showPaperdollPortrait(el); // the rebuild: no cached canvas to put back, and the redraw is refused too
+    expect(el.querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
+  });
+
+  it('the same for a refused selection-blink frame (the plain portrait before it goes too)', () => {
+    const { r, ui, el, draw } = setup();
+    draw();
+    r.state.complete = false;
+    draw({ parts: [1], levels: LIGHT_HIGH });
+    expect(el.querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
+    expect(ui.paperdollCanvasCache).toBeNull();
+  });
+
+  it('no player model (a relog tears it down) clears a previous portrait too', () => {
+    const { ui, el, draw } = setup();
+    draw();
+    expect(el.querySelector('canvas[data-paperdoll-portrait]')).not.toBeNull();
+    ui.uiHost.playerModel = null;
+    ui.renderPaperdollToElement(el, W, H);
+    expect(el.querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
+    expect(ui.paperdollCanvasCache).toBeNull();
   });
 
   it.each([[6, '0.12,-3', 0.88], [8, '0.12,-3.4', 1]])('heritage %i frames the figure with UpdateForRace\'s camera', (heritage, xy, z) => {
@@ -453,5 +484,50 @@ describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
     expect(get()).toBeNull();
     state.drawn = lookOf(2).desc as unknown as AppearanceData; state.setupId = 0;
     expect(get()).toBeNull();
+  });
+});
+
+describe('the examine portrait\'s figure source (UIHost.examineFigureOf): the local player is the paperdoll\'s figure', () => {
+  const SELF = 0x50000001;
+  const OTHER = 0x80000002;
+  const REST = [null, null] as never;
+  function make(selfGuid: number | null, paperdoll: PaperdollFigureSource | null) {
+    const calls: string[] = [];
+    const otherSource = { figure: { setupId: 0x02000099, objScale: 2, desc: {} as never, appearance: null }, frames: null };
+    const get = createExamineFigureSource({
+      selfGuid: () => selfGuid,
+      paperdollFigure: () => paperdoll,
+      restFrames: (id) => { calls.push(`rest ${id}`); return REST; },
+      selfMotionTableId: () => 0x09000007,
+      other: (g) => { calls.push(`other ${g}`); return otherSource; },
+    });
+    return { get, calls, otherSource };
+  }
+
+  it('guid === self: the paperdoll figure (setup, scale, drawn look, appearance) posed with the player\'s motion table rest frames', () => {
+    const fig = lookOf(1);
+    const { get, calls } = make(SELF, fig);
+    const src = get(SELF)!;
+    expect(src.figure).toEqual({ setupId: fig.setupId, objScale: fig.objScale, desc: fig.desc, appearance: fig.appearance });
+    expect(src.figure.desc).toBe(fig.desc);
+    expect(src.frames).toBe(REST);
+    expect(calls).toEqual([`rest ${0x09000007}`]);
+  });
+
+  it('guid === self before the model is built: no figure (the portrait is empty), and nobody else is asked', () => {
+    const { get, calls } = make(SELF, null);
+    expect(get(SELF)).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('another guid: the ServerObject path answers, and the paperdoll is not read', () => {
+    const { get, calls, otherSource } = make(SELF, lookOf(1));
+    expect(get(OTHER)).toBe(otherSource);
+    expect(calls).toEqual([`other ${OTHER}`]);
+  });
+
+  it('before login (no self guid) every guid is another object\'s', () => {
+    const { get, otherSource } = make(null, lookOf(1));
+    expect(get(SELF)).toBe(otherSource);
   });
 });

@@ -11,8 +11,6 @@ import {
 import { CLOUD_EROSION, CLOUD_EROSION_BIAS, CLOUD_NOISE_FREQ, CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER } from '../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
 import { cloudUniformsOf } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { SkyCloudAdopter, type SkyCloudTarget } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.js';
-import { skyDrawnByAcgl2 } from '../packages/renderer/src/dreamweave/acgl2/skySource.js';
-import { acgl2SkyCloudsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -254,24 +252,7 @@ describe('SkyCloudAdopter mirrors three\'s cloud state', () => {
   });
 });
 
-describe('the takeover rule and the knob', () => {
-  const E = (sky: boolean, clouds: boolean, skydetail: boolean) => ({ sky, clouds, skydetail });
-  it('a layer that is on keeps the sky on three unless acgl2 draws that layer; layers that are off never matter', () => {
-    expect(skyDrawnByAcgl2(null)).toBe(true);
-    expect(skyDrawnByAcgl2(E(false, false, false))).toBe(true);             // Classic
-    expect(skyDrawnByAcgl2(E(true, true, true))).toBe(false);               // High, nothing ported
-    expect(skyDrawnByAcgl2(E(true, true, true), { sky: false, clouds: true, skydetail: false })).toBe(false); // clouds alone is not enough at High
-    expect(skyDrawnByAcgl2(E(false, true, false), { sky: false, clouds: true, skydetail: false })).toBe(true); // only the clouds layer on, and ported
-    expect(skyDrawnByAcgl2(E(false, true, false), { sky: false, clouds: false, skydetail: false })).toBe(false);
-    expect(skyDrawnByAcgl2(E(true, true, true), { sky: true, clouds: true, skydetail: true })).toBe(true);
-  });
-
-  it('?acgl2skyclouds=0 (also off, false, no) turns the port off; the default is on', () => {
-    expect(acgl2SkyCloudsFromSearch('')).toBe(true);
-    for (const v of ['1', 'on', 'TRUE', 'yes', '']) expect(acgl2SkyCloudsFromSearch(`?acgl2skyclouds=${v}`)).toBe(true);
-    for (const v of ['0', 'off', 'False', 'no']) expect(acgl2SkyCloudsFromSearch(`?acgl2skyclouds=${v}`)).toBe(false);
-  });
-
+describe('package exports', () => {
   it('SkyCloudDetail and the core are exported from the package root', () => {
     expect(typeof SkyCloudDetail).toBe('function');
     expect(typeof Acgl2).toBe('function');

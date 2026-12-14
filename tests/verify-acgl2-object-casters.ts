@@ -15,7 +15,7 @@ import { Acgl2ObjectFeed, type FeedObject } from '../packages/renderer/src/dream
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { addChain, addMesh, blockId, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
-const KNOBS = (): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true });
+const KNOBS = (): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true });
 
 const TINY_SETUP = 0x02000900;
 const IDENT = { x: 0, y: 0, z: 0, w: 1 };

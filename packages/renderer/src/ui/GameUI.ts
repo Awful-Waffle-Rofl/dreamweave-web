@@ -1879,34 +1879,12 @@ export class GameUI {
   setUIHost(host: UIHost | null): void {
     this.uiHost = host;
     this.chargenPrefetcher = null;
-    this.watchRendererContext(host?.renderer?.domElement ?? null);
   }
-
-  /** The canvas whose `webglcontextrestored` redraws the offscreen views, and its listener's remover. */
-  private rendererContextCanvas: HTMLCanvasElement | null = null;
-  private unwatchRendererContext: (() => void) | null = null;
 
   /**
-   * BUG.chargen-preview-blank — the chargen / summary / barber / paperdoll /
-   * examine views are one-shot renders through the shared renderer into 2D
-   * canvases, redrawn only when their page changes. While the context is
-   * lost (a GPU reset) a render draws nothing; when THREE restores it the
-   * world loop redraws itself but those views stayed blank until the next
-   * click. Redraw them on `webglcontextrestored`.
+   * Redraw every open offscreen view. The views are one-shot draws into 2D canvases and refuse while the context is lost, so main.ts calls this once acgl2 has finished its own
+   * `webglcontextrestored` handling (`installAcgl2`'s `onRestored`); a listener of GameUI's own on the canvas would run before acgl2's and blank every view.
    */
-  private watchRendererContext(canvas: HTMLCanvasElement | null): void {
-    if (canvas === this.rendererContextCanvas) return;
-    this.unwatchRendererContext?.();
-    this.unwatchRendererContext = null;
-    this.rendererContextCanvas = canvas;
-    if (!canvas?.addEventListener) return;
-    const self = new WeakRef(this);
-    const restored = (): void => { self.deref()?.redrawRendererViews(); };
-    canvas.addEventListener('webglcontextrestored', restored);
-    this.unwatchRendererContext = () => canvas.removeEventListener('webglcontextrestored', restored);
-  }
-
-  /** Redraw every open offscreen view (the renderer's context came back). */
   redrawRendererViews(): void {
     const step = (label: string, fn: () => void): void => {
       try { fn(); } catch (e) { console.warn(`[GameUI] ${label} redraw after context restore failed`, e); }
@@ -16159,13 +16137,17 @@ export class GameUI {
     partLighting?: { parts: number[] | null; levels: LightingLevels },
   ): void {
     const playerModel = this.uiHost?.playerModel;
-    if (!playerModel) return;
+    if (!playerModel) { this.dropPaperdollPortrait(container); return; }
     const viewCanvas = this.drawPaperdollWithAcgl2(width, height, partLighting);
     if (viewCanvas) {
       this.placePaperdollCanvas(container, viewCanvas, width, height, playerModel, !!partLighting);
       return;
     }
-    // Nothing drawn: no stale portrait, and nothing for a panel rebuild to show again.
+    this.dropPaperdollPortrait(container);
+  }
+
+  /** Nothing drawn: no stale portrait in the panel, and nothing for a panel rebuild to show again. */
+  private dropPaperdollPortrait(container: HTMLElement): void {
     container.querySelector(':scope > canvas[data-paperdoll-portrait]')?.remove();
     this.paperdollCanvasCache = null;
   }

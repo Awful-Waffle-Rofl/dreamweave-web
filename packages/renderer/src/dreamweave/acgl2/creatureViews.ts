@@ -8,10 +8,10 @@
  * other draw. A view that the switch, a failure or a fault closed stays closed (`view.closed`): the caller reopens it with
  * `if (view === null || view.closed) view = views.open(kind)`. There is no other fallback and no keep-in-sync path.
  *
- * The gate (`open`, and again on every `draw`): the switch is wanted, the instance is built, it has `viewports`, its context is not lost and the `views` knob
- * allows the kind. It does NOT need `handle.enabled` (acgl2 drawing the world frame): chargen has no world frame. A refusal (a full band, a create that fails), a
+ * The gate (`open`, and again on every `draw`): the switch is wanted, the instance is built, it has `viewports`, its context is not lost and no view has faulted.
+ * It does NOT need `handle.enabled` (acgl2 drawing the world frame): chargen has no world frame. A refusal (a full band, a create that fails), a
  * figure that dressed only in part (`complete(h)` false: the refused parts would show the model's own surfaces) and any throw all end as `false`; a throw
- * also logs once and turns the `views` knob off for the session.
+ * also logs once and closes the views for the session.
  *
  * GL state: the context is shared with three.js, so every draw runs `renderer.resetState()` and `invalidateGlState()` first and `renderer.resetState()` after
  * (packages/acgl2/README.md "Host contract").
@@ -21,24 +21,6 @@ import type { FeedAppearance, FeedDesc, FeedFrame } from './objectFeed.js';
 /** The four host views. */
 export type CreatureViewKind = 'paperdoll' | 'examine' | 'chargen' | 'barber';
 export const CREATURE_VIEW_KINDS: readonly CreatureViewKind[] = ['paperdoll', 'examine', 'chargen', 'barber'];
-
-/**
- * `?acgl2views=0` (also `off`, `false`, `no`) turns every view off (an empty panel area); `?acgl2views=paperdoll,examine` turns on only the named kinds; no parameter, or `1`,
- * turns them all on (the views only exist while acgl2 is switched on, so the default changes nothing without `?acgl2=1`). Also `__ac.acgl2.knobs.views`, read
- * at every `open` and `draw`.
- */
-export type Acgl2ViewKnobs = Record<CreatureViewKind, boolean>;
-
-export function viewKnobsFromSearch(search: string): Acgl2ViewKnobs {
-  const raw = new URLSearchParams(search).get('acgl2views');
-  const all = (on: boolean): Acgl2ViewKnobs => ({ paperdoll: on, examine: on, chargen: on, barber: on });
-  if (raw === null) return all(true);
-  const v = raw.trim().toLowerCase();
-  if (v === '' || /^(1|true|on|yes)$/.test(v)) return all(true);
-  if (/^(0|false|off|no)$/.test(v)) return all(false);
-  const named = new Set(v.split(',').map((x) => x.trim()));
-  return { paperdoll: named.has('paperdoll'), examine: named.has('examine'), chargen: named.has('chargen'), barber: named.has('barber') };
-}
 
 /** What the views call on a viewport (`Viewport` satisfies it; tests give a recording fake). */
 export interface Acgl2ViewportLike {
@@ -79,9 +61,6 @@ export interface CreatureViewHostDeps {
   /** The switch is wanted (`setEnabled(true)` was called and nothing failed). */
   wanted(): boolean;
   contextLost(): boolean;
-  knobs(): Acgl2ViewKnobs;
-  /** Turn every view off for the session (a throw): sets the knobs to all false. */
-  disableViews(): void;
   /** `THREE.WebGLRenderer.resetState`. */
   resetState(): void;
   log(msg: string, err?: unknown): void;
@@ -140,6 +119,8 @@ const ORIGIN_RECT = { x: 0, y: 0, width: 1, height: 1 };
 
 export class CreatureViewsHost implements Acgl2CreatureViews {
   private readonly live = new Set<ViewImpl>();
+  /** A throw in a view turns every view off for the session (the callers keep their own draw for it). */
+  private faulted = false;
   constructor(private readonly deps: CreatureViewHostDeps) {}
 
   open(kind: CreatureViewKind): CreatureView | null {
@@ -165,14 +146,14 @@ export class CreatureViewsHost implements Acgl2CreatureViews {
 
   /** @internal */ gate(kind: CreatureViewKind): boolean {
     const d = this.deps;
-    if (!d.wanted() || d.contextLost() || !d.knobs()[kind]) return false;
+    if (!d.wanted() || d.contextLost() || this.faulted) return false;
     const a = d.instance();
     return a !== null && !!a.viewports;
   }
 
   /** @internal */ fault(what: string, err: unknown): void {
-    this.deps.log(`[acgl2] creature views: ${what} threw; the views stay off for this session`, err);
-    this.deps.disableViews();
+    this.deps.log(`[acgl2] creature views: ${what} threw; the views stay empty for this session`, err);
+    this.faulted = true;
     // The other open views are gated off for the session now, but each figure holds band rows the world feed shares: give them all back (the faulting view's own `shut` after this is a no-op).
     this.closeAll(true);
   }
