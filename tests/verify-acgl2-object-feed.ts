@@ -207,7 +207,7 @@ interface Rig {
   parts(): THREE.Object3D[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -216,7 +216,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(), dresser: new FakeDresser(),
     feed: null as unknown as Acgl2ObjectFeed,
     run(n = 1, knobs = KNOBS()) { for (let i = 0; i < n; i++) r.feed.update(++frameNo, knobs); },
-    parts() { return drawnParts<THREE.Object3D>(r.feed, world.values(), [], opts.player?.()?.obj ?? null); },
+    parts() { const p = opts.player?.(); return drawnParts<THREE.Object3D>(r.feed, world.values(), [], p ? { guid: p.guid, mesh: opts.playerModel?.() ?? null } : null); },
   };
   let frameNo = 0;
   const sources: ObjectFeedSources = {
@@ -1206,7 +1206,7 @@ describe('what stays on three on purpose', () => {
     expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
     expect(r.layer.creates).toBe(2);
   });
-  it('a changed appearance, placement or root rebuilds the acgl2 object once (remove, then create)', () => {
+  it('a changed appearance, placement or record rebuilds the acgl2 object once (remove, then create)', () => {
     const a = plain(0x80000060, 0x02000001, ItemType.Creature);
     const r = rig([a]);
     r.run(2);
@@ -1223,6 +1223,7 @@ describe('what stays on three on purpose', () => {
     expect(r.layer.live.get(r.feed.handleOf(a.guid))!.placement).toBe(7);
     const rebuilt = rootOf('rebuilt', 1, 2, 3);
     (a as { mesh: THREE.Group }).mesh = rebuilt;
+    (a as { record: ObjectRecord }).record = recordFromRoot(rebuilt); // the host's rebuilt object: a new record
     r.run(2);
     expect(r.layer.removes.length).toBe(3);
     expect(new Set(r.parts())).toEqual(new Set(rebuilt.children));
@@ -1381,7 +1382,7 @@ describe('acgl2 install with the object feed', () => {
   it('a feed that throws on one object keeps the rest drawing; a throw outside the per-object guard (the source itself) releases everything', async () => {
     const r = installRig();
     expect(await r.enable()).toBe(true);
-    (r.world as Map<number, FeedObject>).set(0x80000009, new Proxy(r.a, { get(t, k) { if (k === 'mesh') throw new Error('feed fault'); return (t as never)[k]; } }) as unknown as FeedObject);
+    (r.world as Map<number, FeedObject>).set(0x80000009, new Proxy(r.a, { get(t, k) { if (k === 'record') throw new Error('feed fault'); return (t as never)[k]; } }) as unknown as FeedObject);
     r.frame();
     expect(r.errors).toEqual(['object: feed fault']);
     expect(r.install.info().objects).toMatchObject({ drawn: 2 });
@@ -1658,7 +1659,7 @@ describe('the local player (A4.7b)', () => {
       guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
     });
-    const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress });
+    const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress, playerModel: () => w.model });
     return { r, w, src };
   }
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
@@ -1729,7 +1730,7 @@ describe('the local player (A4.7b)', () => {
     }
   });
 
-  it('is rebuilt when its appearance changes (a new part-change array, a new model after a re-sent CreateObject, a new Setup), and not when nothing did', () => {
+  it('is rebuilt when its appearance changes (a new part-change array), and not when nothing did (a new three model with the same appearance leaves the acgl2 object alone)', () => {
     const { r, w } = selfRig();
     r.run(5);
     expect(r.layer.creates).toBe(1);
@@ -1739,9 +1740,10 @@ describe('the local player (A4.7b)', () => {
     expect(h1).not.toBe(h0);
     expect(r.layer.removes).toEqual([h0]);
     expect(r.layer.creates).toBe(2);
-    w.model = rootOf('player_model_3', 5, 1, 5); r.run(2); // a new CPhysicsObj
-    expect(r.layer.removes).toEqual([h0, h1]);
-    expect(r.layer.creates).toBe(3);
+    w.model = rootOf('player_model_3', 5, 1, 5); r.run(2); // a new three model, the same appearance: the feed does not read the model
+    expect(r.layer.removes).toEqual([h0]);
+    expect(r.layer.creates).toBe(2);
+    expect(r.feed.handleOf(GUID)).toBe(h1);
     expect(r.feed.isDrawn(GUID)).toBe(true);
   });
 
@@ -2157,6 +2159,7 @@ describe('acgl2 object feed: the drawn stamp and the record gate (read by tools/
     const [a, b] = withMesh.filter((o) => !recoloured(o));
     const noMesh = { ...a, mesh: null } as unknown as FeedObject;
     const noRecord = { ...b, record: undefined } as unknown as FeedObject;
+    a.record.drawnFrame = -1; b.record.drawnFrame = -1; // the fixtures are shared with the tests above
     const r = rig([noMesh, noRecord]);
     r.run(2);
     expect(r.feed.handleOf(a.guid)).toBeGreaterThan(0);
@@ -2165,7 +2168,8 @@ describe('acgl2 object feed: the drawn stamp and the record gate (read by tools/
     expect(b.record.drawnFrame).toBe(-1);
   });
   it('the rebuild identity is the record and its epoch: a new record or a handed-back one rebuilds the acgl2 object, a swapped three root alone does not', () => {
-    const [a] = withMesh.filter((o) => !recoloured(o));
+    const a = { ...withMesh.filter((o) => !recoloured(o))[0] } as Fed; // a copy: this test swaps its mesh and record
+    a.record = withRecord(a.mesh).record;
     const r = rig([a]);
     r.run(2);
     const h0 = r.feed.handleOf(a.guid);
