@@ -27,7 +27,7 @@ class Target implements MarkerTarget {
   }
 }
 
-const none = { quest: () => null, pins: () => null, nav: () => null, patrol: () => null };
+const none = {};
 const TRI = [0, 0, 0, 1, 0, 0, 0, 1, 0];
 
 function setup() {
