@@ -466,7 +466,7 @@ describe('calibration', () => {
 describe('effect evidence', () => {
   it('names a listed effect that left no evidence, and nothing for one that drew', () => {
     const info = {
-      water: { mirror: { rendered: false, reason: 'too-little' } }, sky: { pending: true, state: 'baking', lastReason: 'building', inScene: false },
+      water: { mirror: { rendered: false, reason: 'too-little' } }, sky: { pending: true, state: 'baking', lastReason: 'building', built: false },
       skydetail: { pending: true }, shadows: { near: { calls: 47 } },
     };
     expect(effectGaps('high@ldd15', ['shadows', 'sky', 'skydetail', 'watermirror'], info)).toEqual([
@@ -474,7 +474,7 @@ describe('effect evidence', () => {
       'high@ldd15: star veil not drawn (sky state baking, gate building)',
       'high@ldd15: sky detail bakes pending (async bakes never settle in Node): dome and disc detail not applied',
     ]);
-    expect(effectGaps('low@ldd8', ['sky'], { sky: { pending: false, inScene: true } })).toEqual([]);
+    expect(effectGaps('low@ldd8', ['sky'], { sky: { pending: false, built: true } })).toEqual([]);
     expect(effectGaps('classic@ldd8', [], info)).toEqual([]);
   });
 });

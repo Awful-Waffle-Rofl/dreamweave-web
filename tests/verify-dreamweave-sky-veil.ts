@@ -2,6 +2,7 @@
  * The Veil night sky: the `sky` feature's lifecycle and frame hook writing the three-free `skyVeil` record (C4-vl), the record and its data, the JS mirrors of the draw, and its gfx-ab rows.
  * Every assertion calls the shipped functions (no source text is read).
  */
+import { effectGaps } from '../tools/lib/draw-census-lib.js';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
@@ -208,6 +209,7 @@ describe('Veil: lifecycle', () => {
       expect(frame(r)).toEqual({ pivot: true, on: true });
       expect(r.host.scene.children).toHaveLength(0); // nothing is added to the three scene
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(false);
+      expect(effectGaps('low', ['sky'], r.debug.info())).toEqual([]); // the draw census reads the REAL report: a ready Veil is `built`
 
       r.ctrl.setPreset('classic');
       expect(r.host.frameHook).toBeNull();
@@ -270,6 +272,7 @@ describe('Veil: lifecycle', () => {
       frame(r);
       expect(r.feature().state).toBe('baking');
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(true); // gfx-ab waits on this
+      expect(effectGaps('low', ['sky'], r.debug.info())).toEqual(['low: star veil not drawn (sky state baking, gate building)']); // not built yet: the census names it
       const pending = r.feature().building;
       r.ctrl.setPreset('classic');
       release({ faces: tinyFaces(), stars: tinyStars() });
@@ -481,6 +484,14 @@ describe('Veil: the record and its data', () => {
     expect(Array.from(sp.indices.slice(0, 6))).toEqual([0, 97, 98, 1, 98, 99]);
     expect(Array.from(sp.indices.slice(-6))).toEqual([4654, 4653, 4751, 4655, 4654, 4752]);
     expect(buildVeilSphere(4, 2).indices.length).toBe(4 * 2 * 3 * 2 - 4 * 3 * 2); // the poles drop one triangle per segment
+  });
+
+  it('the sphere positions equal three\'s bit for bit (byte-wise FNV-1a over the Float32 positions, golden from three r186)', () => {
+    const sp = veilSphere();
+    // A sum or a `v + 0` read cannot see a pole row that is -0 for +0 or 1e-16 off; the bytes can. Byte-wise on purpose: a 32-bit-word FNV leaves a sign-bit flip standing, so an even number of -0 to +0 flips cancels (measured: 98 flips, same hash).
+    const bytes = new Uint8Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.byteLength);
+    let fnv = 0x811c9dc5; for (let i = 0; i < bytes.length; i++) fnv = Math.imul(fnv ^ bytes[i], 0x01000193) >>> 0;
+    expect(fnv.toString(16)).toBe('2c5de169');
   });
 
   it('veilMatrix is celestialMatrix then refToThree: it maps a REF direction where rotateRef + refToThree put it', () => {
