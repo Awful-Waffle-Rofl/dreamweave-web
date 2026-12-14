@@ -1,0 +1,110 @@
+/**
+ * acgl2-views-live - the live check for the creature views (C10): the paperdoll, an examined creature, self-examine and the barber, each drawn by acgl2's creature
+ * views and nothing else. Screenshots go to <out>/ (default verification/acgl2-views); each view's canvas is also read back for a non-blank check, so a blank
+ * view is a failure, not a pretty picture.
+ *
+ * Run it through the sim queue (it serves its own Vite page): see tools/acgl2-live-twin.sh, which sets AC_BASE:
+ *   sim submit --class batch --no-page --account simb01 --mem 5 --budget 25m --source worktree:<path> --pull verification/acgl2-views --label c10-views-live \
+ *     -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-views-live.ts
+ * Needs an account with @-command access (@create, @barbershop). Usage: npx tsx tools/acgl2-views-live.ts [--out dir]
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import type { Page } from 'playwright';
+import { adminCommand, enterWorld, gameUrl, sessionArgs, shot, withParams } from './lib/game-session.ts';
+
+const outIdx = process.argv.indexOf('--out');
+const OUT = outIdx >= 0 ? process.argv[outIdx + 1] : 'verification/acgl2-views';
+const results: Record<string, unknown> = {};
+
+/** Non-transparent pixel count of every canvas matching `selector` (the view canvases are read back into 2D canvases). */
+const inkOf = (page: Page, selector: string): Promise<number[]> => page.evaluate(`(() => {
+  const out = [];
+  for (const c of document.querySelectorAll(${JSON.stringify(selector)})) {
+    const ctx = c.getContext('2d'); if (!ctx || !c.width || !c.height) { out.push(0); continue; }
+    const d = ctx.getImageData(0, 0, c.width, c.height).data; let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+    out.push(n);
+  }
+  return out;
+})()`) as Promise<number[]>;
+
+const views = (page: Page): Promise<unknown> => page.evaluate(`(() => { const v = window.__ac && window.__ac.acgl2CreatureViews; return v ? 'present' : 'absent'; })()`);
+
+async function world(): Promise<void> {
+  const s = await enterWorld({ url: withParams(gameUrl({ cb: 'c10-views' }), [['acgl2', '1']]), settleMs: 6000, ...sessionArgs(), gpu: true });
+  const page = s.page;
+  results.views = await views(page);
+  await page.waitForTimeout(3000);
+
+  // Paperdoll probe: what the seam is asked and what it answers (wraps are installed before the panel opens).
+  await page.evaluate(`(() => { const ui = window.__ac.gameUI; const h = ui.uiHost; const log = (window.__pdProbe = { opens: [], figure: [], views: !!h.creatureViews });
+    const v = h.creatureViews; if (v && !v.__w) { const o = v.open.bind(v); v.open = (k) => { const r = o(k); log.opens.push(k + ':' + (r === null ? 'null' : 'view')); return r; }; v.__w = 1; }
+    const f = h.paperdollFigure; if (f && !f.__w) { const w = () => { const r = f(); log.figure.push(r === null ? 'null' : 'ok'); return r; }; w.__w = 1; h.paperdollFigure = w; } })()`);
+  // Paperdoll: the inventory panel's figure.
+  await page.evaluate(`(() => { const ui = window.__ac.gameUI; if (!ui.inventoryVisible) ui.toggleInventory(); ui.inventorySlotsView = false; ui.renderInventoryPanel(); })()`);
+  await page.waitForTimeout(4000);
+  results.paperdollProbe = await page.evaluate(`(() => { const ui = window.__ac.gameUI; const p = window.__pdProbe; let fr = 'no-poser';
+    try { const fs = ui.paperdollPoser ? ui.paperdollPoser.framesFor(ui.paperdollHeritage) : null; fr = fs ? 'frames:' + fs.length : (ui.paperdollPoser ? 'null' : 'no-poser'); } catch (e) { fr = 'throw ' + e; }
+    let shown = null; try { const sh = ui.inventoryShownEquipSlots(); shown = { bodySlots: sh.bodySlots, body: sh.body.length, flank: sh.flank.length }; } catch (e) { shown = 'throw ' + e; }
+    const pe = ui.paperdollPortraitEl || (() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:300px;top:200px;width:224px;height:214px;background:#223;z-index:99999'; document.body.appendChild(d); return d; })(); const el = document.querySelector('[data-element-id="0x100001d5"]');
+    let direct = 'skipped'; try { if (pe) { ui.renderPaperdollToElement(pe, 224, 214); direct = 'called'; } } catch (e) { direct = 'throw ' + e; }
+    return { ...p, shown, portraitEl: !!pe, vpEl: !!el, direct, afterDirect: { opens: p.opens.slice(), figure: p.figure.slice(), canvases: document.querySelectorAll('canvas[data-paperdoll-portrait]').length, ink: (() => { const c = pe.querySelector('canvas'); if (!c) return -1; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; })() }, framesFor: fr, heritage: ui.paperdollHeritage, hasModel: !!ui.uiHost.playerModel, setupId: window.__ac.playerSetupId ?? null }; })()`);
+
+  // Examine: a spawned creature, right-clicked.
+  await adminCommand(page, '@create 19257');
+  await page.waitForTimeout(4000);
+  const target = await page.evaluate(`(() => { const cs = window.acDebug.collisionState(); const out = [];
+    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !o.mesh || o.guid === window.__ac.charGuid) continue;
+      const at = window.acDebug.screenPosOf(o.guid); if (!at || at.x < 20 || at.x > 1200 || at.y < 60 || at.y > 640) continue;
+      out.push({ guid: o.guid, name: o.name, d: Math.hypot(o.worldX - cs.x, o.worldZ - cs.z), at }); }
+    out.sort((a, b) => a.d - b.d); return out[0] || null; })()`) as { guid: number; name: string; at: { x: number; y: number } } | null;
+  results.examineTarget = target ? target.name : null;
+  if (target) {
+    await page.mouse.move(target.at.x, target.at.y);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.up({ button: 'right' });
+    await page.waitForTimeout(3500);
+    results.examineInk = await inkOf(page, 'canvas.ac-examine-preview');
+    await shot(page, `${OUT}/2-examine.png`);
+  }
+
+  results.paperdollInk = [(results.paperdollProbe as { afterDirect: { ink: number } }).afterDirect.ink];
+  await shot(page, `${OUT}/1-paperdoll.png`);
+
+  // Self-examine: close the creature's window first, then select the character and press E.
+  await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
+  await page.waitForTimeout(500);
+  await page.evaluate(`window.acDebug.select(window.__ac.charGuid)`);
+  await page.mouse.click(700, 150);
+  await page.evaluate(`window.acDebug.select(window.__ac.charGuid)`);
+  await page.keyboard.press('e');
+  await page.waitForTimeout(3500);
+  results.selfExamineInk = await inkOf(page, 'canvas.ac-examine-preview');
+  results.selfExamineGuid = await page.evaluate(`(() => { const u = window.__ac.gameUI; return { cur: u.examineCurrentGuid, self: window.__ac.charGuid }; })()`);
+  await shot(page, `${OUT}/2b-self-examine.png`);
+
+  // Barber.
+  await adminCommand(page, '@barbershop');
+  await page.waitForTimeout(5000);
+  results.barberOpen = await page.evaluate(`!!document.querySelector('[data-element-id="0x10000599"]')`);
+  results.barberInk = await inkOf(page, 'canvas[data-barber-view]');
+  await shot(page, `${OUT}/3-barber.png`);
+  await adminCommand(page, '@smite all');
+  await s.browser.close();
+}
+
+async function main(): Promise<void> {
+  mkdirSync(OUT, { recursive: true });
+  await world();
+  writeFileSync(`${OUT}/result.json`, JSON.stringify(results, null, 2));
+  console.log(JSON.stringify(results));
+  const blank = ['paperdollInk', 'examineInk', 'selfExamineInk'].filter((k) => !Array.isArray(results[k]) || !(results[k] as number[]).some((n) => n > 0));
+  const g = results.selfExamineGuid as { cur: number; self: number } | undefined;
+  const selfOk = !!g && g.self !== undefined && g.cur === g.self; // the self-examine really examined the local player
+  const barberInk = Array.isArray(results.barberInk) && (results.barberInk as number[]).some((n) => n > 0);
+  if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk) {
+    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target');
+    process.exit(4);
+  }
+}
+main().catch((e) => { console.error(e); process.exit(1); });

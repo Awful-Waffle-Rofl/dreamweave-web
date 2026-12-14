@@ -20,6 +20,8 @@ import { pinWorld } from '../../packages/renderer/src/dreamweave/pins/pinPlaceme
 import { NavWaypointOverlay } from '../../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.js';
 import { NavStepKind, type NavStep } from '../../packages/renderer/src/dreamweave/nav/navWire.js';
 import { PatrolMarkerOverlay } from '../../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.js';
+import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
+import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
 const W = 240;
@@ -89,7 +91,9 @@ try {
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
-  const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol });
+  const record = new MarkerRecord();
+  const navLines = new NavLinesOverlay(record);
+  const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
   const target = { framebuffer: null, width: W, height: H };
 
   // The viewer: a landblock-local spot (cell 0xa9b4001c), so the world coordinates are large like a real one.
@@ -109,6 +113,7 @@ try {
   const clearAll = (): void => {
     camera.fov = 60; camera.updateProjectionMatrix();
     quest.clear(); pins.clear(); nav.clear(); patrol.clear();
+    navLines.update(null, () => null);
     for (const o of occluders) o.visible = false;
   };
   const occluder = new THREE.Mesh(new THREE.BoxGeometry(3, 8, 0.5), new THREE.MeshBasicMaterial({ color: 0x336699 }));
@@ -173,6 +178,7 @@ try {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
+    record.begin(); navLines.emit(); // the record-native overlay writes its item before the adopter's copy loop
     const taken = adopter.frame(core.markers);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -224,6 +230,24 @@ try {
   const without = acglFrame();
   const ctl = compare(withM.px, without.px);
   results.push({ name: 'positive control: a frame with the markers hidden differs from the twin frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
+
+  // Nav Lines (record-native: three no longer draws them, so this is acgl2-only): a closed route of five points on the ground ahead of the viewer, drawn as ribbons.
+  // Frame A has the route, frame B none: the lines cover pixels, in the route's magenta, and the frame is repeatable.
+  clearAll(); look(-25);
+  const route = { points: [at(-4, 0, 6), at(4, 0, 6), at(5, 0, 14), at(0, 0, 20), at(-5, 0, 14)].map((p) => ({ x: p.x, z: p.z, y: p.y })), circular: true, current: 2, radius: 1.5, outdoor: false };
+  navLines.update(route, () => null);
+  const lines1 = acglFrame(), lines2 = acglFrame();
+  images['navLines-acgl2'] = png(lines1.px);
+  navLines.update(null, () => null);
+  const noLines = acglFrame();
+  const nl = compare(lines1.px, noLines.px);
+  let magenta = 0, green = 0;
+  for (let i = 0; i < lines1.px.length; i += 4) {
+    const r = lines1.px[i], g = lines1.px[i + 1], b = lines1.px[i + 2];
+    if (r > 200 && b > 200 && g < 150) magenta++;
+    if (g > 200 && r < 200 && b < 150) green++;
+  }
+  results.push({ name: 'nav lines: a route draws ribbons (magenta, the current point green), repeatably; none draws nothing', ok: nl.differing > 150 && magenta > 100 && green > 20 && same(lines1.px, lines2.px) && noLines.taken === 0 && lines1.taken === 1, metrics: { differing: nl.differing, magenta, green, taken: lines1.taken } });
 
   // A plain three frame after an acgl2 frame is byte-identical to the one before: the acgl2 frame leaves three's state (and the overlays' own objects) as it found them.
   clearAll(); setups.mixed();

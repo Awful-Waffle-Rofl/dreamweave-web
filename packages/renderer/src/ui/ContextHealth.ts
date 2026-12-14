@@ -6,8 +6,8 @@
  * - WebGL `webglcontextlost` / `webglcontextrestored` and 2D-canvas
  *   `contextlost` / `contextrestored` events are caught in the capture phase
  *   on the window (they don't bubble), whatever canvas they hit.
- * - A canvas marked `data-ac-intentional-loss` is skipped: PortalSpaceRenderer
- *   releases its own context on teardown (forceContextLoss) on purpose.
+ * - A canvas marked `data-ac-intentional-loss` is skipped: a canvas that
+ *   releases its own context on teardown (forceContextLoss) on purpose marks itself so.
  * - `window.__acHealth` holds the counters for tooling (tools/lib/game-session.ts
  *   `healthSignals` / `assertHealthy`), and each loss is logged once.
  *
@@ -59,7 +59,7 @@ export function describeCanvas(el: unknown): string {
   return `canvas${id}${cls} ${c.width ?? 0}x${c.height ?? 0}`;
 }
 
-/** A canvas whose context loss is deliberate (`data-ac-intentional-loss`: PortalSpaceRenderer's teardown). */
+/** A canvas whose context loss is deliberate (`data-ac-intentional-loss`: a canvas that releases its own context on teardown). */
 export function isIntentionalLoss(target: unknown): boolean {
   const ds = (target as { dataset?: Record<string, string | undefined> } | null)?.dataset;
   return !!ds && ds.acIntentionalLoss !== undefined;

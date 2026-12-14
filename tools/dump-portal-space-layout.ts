@@ -1,6 +1,6 @@
 // Dump the portal-space landblocks' (0x526A-0x526C) cell layout: origins,
 // rotations, portal connectivity, and static objects. Used to design the
-// PortalSpaceRenderer camera path through the real EnvCell tunnel (VISUAL.2).
+// portal-space camera path through the real EnvCell tunnel (VISUAL.2).
 import * as fs from 'fs';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';

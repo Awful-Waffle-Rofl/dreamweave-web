@@ -13,11 +13,13 @@
  * space. MOSS rebuilds the lines only when something they depend on changes;
  * so does this.
  *
- * Cheap by design: one THREE.LineSegments with a vertex-coloured buffer,
+ * Cheap by design: one vertex-coloured ribbon mesh in the marker record,
  * rebuilt only when the route, its current point, the radius or the frame
- * (outdoor / dungeon) change. Its own module; main.ts only feeds it.
+ * (outdoor / dungeon) change. acgl2 draws it (MarkerPass has triangles only,
+ * so each segment is a thin ribbon, not a one-pixel line). Its own module;
+ * main.ts only feeds it.
  */
-import * as THREE from 'three';
+import { BLEND_OPAQUE, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 
 /** A route point in the render world's frame (x, z on the ground plane; y up; null: height unknown). */
 export interface NavLinePoint {
@@ -102,48 +104,114 @@ export function navLinesKey(route: NavLinesRoute | null): string {
   return `${route.circular ? 'c' : 'l'}|${route.current}|${route.radius}|${route.outdoor ? 'o' : 'd'}|${route.points.map((p) => `${r(p.x)},${r(p.z)},${r(p.y)}${p.noLegOut ? '!' : ''}`).join(';')}`;
 }
 
-/** The one line object in the scene. `update(null)` hides it. */
-export class NavLinesOverlay {
-  readonly object: THREE.LineSegments;
-  private key = '';
+/** Half the ribbon's width, metres. three's lines were one device pixel wide; acgl2's marker pass draws triangles only, so a segment is a thin world-space ribbon (see `navLineRibbon`). */
+export const NAV_LINE_HALF_WIDTH = 0.04;
+/** three's `renderOrder` of the old line object (opaque items draw in the host's order; kept for parity of intent). */
+export const NAV_LINE_ORDER = 10;
 
-  constructor(private readonly scene: THREE.Object3D) {
-    const geom = new THREE.BufferGeometry();
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true, transparent: false });
-    this.object = new THREE.LineSegments(geom, mat);
-    this.object.name = 'vtank-nav-lines';
-    this.object.frustumCulled = false;
-    this.object.visible = false;
-    this.object.renderOrder = 10;
+export interface NavLineRibbon {
+  /** The mesh's origin in world coordinates (f64): the item's position. Vertices are relative to it. */
+  origin: [number, number, number];
+  positions: Float32Array;
+  colors: Float32Array;
+  indices: Uint32Array;
+}
+
+/**
+ * The segments as triangles: each segment becomes a cross of two thin quads (one flat in the horizontal plane, one standing vertically through the segment), so a line is
+ * visible from above and from the side, with a hair's width of `NAV_LINE_HALF_WIDTH` either side. Vertices carry the segment's colour. Pure.
+ */
+export function navLineRibbon(positions: ArrayLike<number>, colors: ArrayLike<number>): NavLineRibbon | null {
+  const segs = (positions.length / 6) | 0;
+  if (segs === 0) return null;
+  const ox = positions[0], oy = positions[1], oz = positions[2];
+  const pos = new Float32Array(segs * 8 * 3), col = new Float32Array(segs * 8 * 3), idx = new Uint32Array(segs * 12);
+  let v = 0, ii = 0, kept = 0;
+  const W = NAV_LINE_HALF_WIDTH;
+  for (let i = 0; i < segs; i++) {
+    const p = i * 6;
+    const ax = positions[p] - ox, ay = positions[p + 1] - oy, az = positions[p + 2] - oz;
+    const bx = positions[p + 3] - ox, by = positions[p + 4] - oy, bz = positions[p + 5] - oz;
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    if (dx * dx + dy * dy + dz * dz < 1e-12) continue;
+    // side = d x up, normalised (a vertical segment takes +x), then up2 = side x d, normalised.
+    let sx = -dz, sy = 0, sz = dx;
+    let sl = Math.hypot(sx, sz);
+    if (sl < 1e-9) { sx = 1; sz = 0; sl = 1; }
+    sx = (sx / sl) * W; sz = (sz / sl) * W;
+    let ux = sy * dz - sz * dy, uy = sz * dx - sx * dz, uz = sx * dy - sy * dx;
+    const ul = Math.hypot(ux, uy, uz) || 1;
+    ux = (ux / ul) * W; uy = (uy / ul) * W; uz = (uz / ul) * W;
+    const base = v;
+    const put = (x: number, y: number, z: number): void => {
+      pos[v * 3] = x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = z;
+      col[v * 3] = colors[p]; col[v * 3 + 1] = colors[p + 1]; col[v * 3 + 2] = colors[p + 2];
+      v++;
+    };
+    put(ax - sx, ay - sy, az - sz); put(ax + sx, ay + sy, az + sz); put(bx + sx, by + sy, bz + sz); put(bx - sx, by - sy, bz - sz);
+    put(ax - ux, ay - uy, az - uz); put(ax + ux, ay + uy, az + uz); put(bx + ux, by + uy, bz + uz); put(bx - ux, by - uy, bz - uz);
+    for (const q of [base, base + 4]) { idx[ii++] = q; idx[ii++] = q + 1; idx[ii++] = q + 2; idx[ii++] = q; idx[ii++] = q + 2; idx[ii++] = q + 3; }
+    kept++;
+  }
+  if (kept === 0) return null;
+  return { origin: [ox, oy, oz], positions: pos.subarray(0, v * 3), colors: col.subarray(0, v * 3), indices: idx.subarray(0, ii) };
+}
+
+/**
+ * The route lines, written to the marker record (packages/world-geom/src/records/markers.ts): one mesh, rebuilt when the route changes, and one opaque item per frame while
+ * a route is shown. `update` (a few times a second) builds the mesh; `emit` (every frame the world draws) writes the item. `update(null)` removes the mesh.
+ */
+export class NavLinesOverlay {
+  private readonly meshId: number;
+  private key = '';
+  private origin: [number, number, number] = [0, 0, 0];
+  private shown = false;
+  /** Whether the last update rebuilt the mesh (for tests: an unchanged route costs nothing). */
+  rebuilt = false;
+
+  constructor(private readonly rec: MarkerRecord) {
+    this.meshId = rec.allocMeshId();
   }
 
-  /** Whether the last update rebuilt the buffer (for tests: an unchanged route costs nothing). */
-  rebuilt = false;
+  /** Whether an item is written each frame. */
+  get visible(): boolean { return this.shown; }
 
   update(route: NavLinesRoute | null, ground: NavGround): void {
     this.rebuilt = false;
     const key = navLinesKey(route && route.points.length ? route : null);
     if (!key) {
-      if (this.object.visible) { this.object.visible = false; this.object.removeFromParent(); }
+      if (this.shown) this.rec.removeMesh(this.meshId);
+      this.shown = false;
       this.key = '';
       return;
     }
-    if (!this.object.parent) this.scene.add(this.object);
-    this.object.visible = true;
     if (key === this.key) return;
     this.key = key;
     const { positions, colors } = navLineSegments(route!, ground);
-    const geom = this.object.geometry;
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geom.computeBoundingSphere();
+    const ribbon = navLineRibbon(positions, colors);
+    if (!ribbon || !this.rec.defineMesh(this.meshId, ribbon.positions, ribbon.indices, null, ribbon.colors)) {
+      this.rec.removeMesh(this.meshId);
+      this.shown = false;
+      return;
+    }
+    this.origin = ribbon.origin;
+    this.shown = true;
     this.rebuilt = true;
   }
 
+  /** Once per frame the world draws, after `begin()`: this frame's item. No allocation. */
+  emit(): void {
+    if (!this.shown) return;
+    const it = this.rec.next();
+    it.mesh = this.meshId;
+    it.x = this.origin[0]; it.y = this.origin[1]; it.z = this.origin[2];
+    it.blend = BLEND_OPAQUE; it.shade = SHADE_COLOR; it.cull = CULL_NONE; it.order = NAV_LINE_ORDER;
+  }
+
   dispose(): void {
-    this.object.removeFromParent();
-    this.object.geometry.dispose();
-    (this.object.material as THREE.Material).dispose();
+    this.rec.removeMesh(this.meshId);
+    this.shown = false;
+    this.key = '';
   }
 }
 

@@ -217,7 +217,7 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
     objectPhysics: d.objectPhysics,
     buildScenery: (bx, by) => { const r = build(bx, by); scenery.set((bx << 8) | by, r); return r; },
     warn,
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: 1,
     budgetMs: 1e9,
   };

@@ -192,6 +192,57 @@ function identicalPair(z: () => number, reps: number): ChunkRecord[] {
   return out;
 }
 
+/**
+ * Identical builds over `rounds` logins: the same per-rep spreads as `identicalPair`, a page offset of 0.4 ms on cpu and total that changes sign each round (the builds swap pages), plus a per-LOGIN offset
+ * change of sd `loginSd` (the page offset is not the same in two logins). gpu = total - cpu carries none of it. Reps per round = ceil(reps / rounds).
+ */
+function identicalRounds(z: () => number, reps: number, rounds: number, loginSd: number): { records: ChunkRecord[]; perRound: number } {
+  const SD = { cpu: 0.326, total: 0.733, gpu: 0.458 }, RHO = (SD.total ** 2 - SD.cpu ** 2 - SD.gpu ** 2) / (2 * SD.cpu * SD.gpu), OFFSET = 0.4;
+  const perRound = Math.ceil(reps / rounds), offsets: number[] = [];
+  for (let r = 0; r < rounds; r++) offsets.push((r % 2 === 0 ? 1 : -1) * (OFFSET + loginSd * z()));
+  const records: ChunkRecord[] = [];
+  for (let rep = 0; rep < perRound * rounds; rep++) {
+    const o = offsets[Math.floor(rep / perRound)], z1 = z(), z2 = z();
+    const dCpu = SD.cpu * z1 + o, dGpu = SD.gpu * (RHO * z1 + Math.sqrt(1 - RHO * RHO) * z2);
+    records.push({ rep, arm: 'parent', cpu: [5], total: [8] }, { rep, arm: 'candidate', cpu: [5 + dCpu], total: [8 + dCpu + dGpu] });
+  }
+  return { records, perRound };
+}
+const identicalFailRate = (rounds: number, loginSd: number, trials = 2000): number => {
+  const z = gauss(20261214);
+  let fails = 0;
+  for (let i = 0; i < trials; i++) { const { records, perRound } = identicalRounds(z, DEFAULT_REPS, rounds, loginSd); if (!perfVerdict(records, { perRound }).pass) fails++; }
+  return fails / trials;
+};
+
+describe('the false-FAIL rate of identical builds at --rounds 2, 4, 6, 8 (seeded, 2000 trials each, 96 reps, 0.3 ms)', () => {
+  // Measured with this seed (tsx probe, 2000 trials of identicalRounds): the numbers in docs/acgl2-verify.md come from here. The bands are +-3 points around them.
+  it('page offset the same in every login (loginSd 0): 2 rounds 1.2%, 4 rounds 42.8%, 6 rounds 11.9%, 8 rounds 4.9%', () => {
+    expect(Math.abs(identicalFailRate(2, 0) - 0.012)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(4, 0) - 0.428)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(6, 0) - 0.119)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(8, 0) - 0.049)).toBeLessThan(0.03);
+  });
+  it('page offset moving 0.2 ms (sd) between logins: 2 rounds 13.8%, 4 rounds 88.7%, 6 rounds 41.0%, 8 rounds 24.0%', () => {
+    expect(Math.abs(identicalFailRate(2, 0.2) - 0.138)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(4, 0.2) - 0.887)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(6, 0.2) - 0.41)).toBeLessThan(0.03);
+    expect(Math.abs(identicalFailRate(8, 0.2) - 0.24)).toBeLessThan(0.03);
+  });
+  it('control: a real +0.5 ms regression on every column still FAILs every one of 100 trials at 6 and at 8 rounds, with the login spread', () => {
+    for (const rounds of [6, 8]) {
+      const z = gauss(99 + rounds);
+      let caught = 0;
+      for (let i = 0; i < 100; i++) {
+        const { records, perRound } = identicalRounds(z, DEFAULT_REPS, rounds, 0.2);
+        const slow = records.map((r) => (r.arm === 'candidate' ? { ...r, cpu: r.cpu.map((v) => v + 0.5), total: r.total.map((v) => v + 0.5) } : r));
+        if (!perfVerdict(slow, { perRound }).pass) caught++;
+      }
+      expect(caught).toBe(100);
+    }
+  });
+});
+
 describe('the false-FAIL rate of two identical builds', () => {
   it('at the default reps and tolerance, identical builds with the demo spreads FAIL in at most 5% of 2000 seeded trials', () => {
     const z = gauss(20261214), perRound = DEFAULT_REPS / 2;
@@ -271,12 +322,13 @@ function perfRig(o: FakeOpts): { open: (host: 'A' | 'B', build: Build) => Promis
       opened.push(`${build}@${host}`);
       return {
         async evaluate(js: string) {
+          if (js.includes('acgl2Info')) return null; // the after-chunk acgl2 state read: these pages have none
           expect(js).toContain("kn.stopAfter = 'none'");
           expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
           log.push(`${build}@${host}`);
           const base = 5 + o.bias[host] + (o.slow[build] ?? 0);
           const n = 20;
-          return { ok: true, cpu: Array.from({ length: n }, () => base + noise(r, 0.03)), total: Array.from({ length: n }, () => base + 3 + noise(r, 0.03)), enabledSeen: true };
+          return { ok: true, cpu: Array.from({ length: n }, () => base + noise(r, 0.03)), total: Array.from({ length: n }, () => base + 3 + noise(r, 0.03)) };
         },
         async waitForTimeout() { /* no time passes */ },
         async close() { closed.push(`${build}@${host}`); },
@@ -322,19 +374,19 @@ describe('runPerf: two pages, interleaved, builds swapped between pages', () => 
     expect(perfExitCode(res.verdict)).toBe(EXIT_UNTRUSTED);
     expect(rig.closed.length).toBeGreaterThanOrEqual(2);
   });
-  it('a chunk where acgl2 switched itself off is refused, and a page that throws still closes', async () => {
+  it('a page whose chunk fails is reported by build, and both pages still close', async () => {
     const closed: string[] = [];
     const open = async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => ({
-      async evaluate() { return { ok: true, cpu: Array(20).fill(5), total: Array(20).fill(8), enabledSeen: build === 'parent' }; },
+      async evaluate(js: string) { if (js.includes('acgl2Info')) return null; return build === 'parent' ? { ok: true, cpu: Array(20).fill(5), total: Array(20).fill(8) } : { ok: false, why: 'no game loop hook' }; },
       async waitForTimeout() { /* */ }, async close() { closed.push(build); },
     });
-    await expect(runPerf(open, { ...PERF, rounds: 1 })).rejects.toThrow(/candidate: acgl2 was not enabled/);
+    await expect(runPerf(open, { ...PERF, rounds: 1 })).rejects.toThrow(/candidate: no game loop hook/);
     expect(closed.sort()).toEqual(['candidate', 'parent']);
   });
   it('measureChunk refuses a short chunk and a failed one', async () => {
     const mk = (r: unknown): BuildPage => ({ evaluate: async () => r, waitForTimeout: async () => undefined, close: async () => undefined });
     await expect(measureChunk(mk({ ok: false, why: 'no game loop hook' }), 'parent', { chunk: 3, warm: 0, liveTime: false })).rejects.toThrow('no game loop hook');
-    await expect(measureChunk(mk({ ok: true, cpu: [1], total: [1], enabledSeen: true }), 'parent', { chunk: 3, warm: 0, liveTime: false })).rejects.toThrow('expected 3');
+    await expect(measureChunk(mk({ ok: true, cpu: [1], total: [1] }), 'parent', { chunk: 3, warm: 0, liveTime: false })).rejects.toThrow('expected 3');
   });
 });
 
@@ -406,7 +458,7 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean) {
         expect(js).toContain("kn.stopAfter = 'none'");
         expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
         const c = frame(Math.round((yaw + 1) * 1000) + scene.length, (b) => { if (changed(build, yaw)) b[7] ^= 0x10; });
-        return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: c };
+        return { ok: true, cpu: [1], total: [1], capture: c };
       },
       async waitForTimeout() { /* */ }, async close() { /* */ },
     };
@@ -498,11 +550,11 @@ describe('page tasks and the wrapper', () => {
   });
   it('parseVerifyArgs: the defaults, and the refusals', () => {
     const a = parseVerifyArgs([]);
-    expect(a).toMatchObject({ mode: 'perf', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 96, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, maxDiffPx: 0, toleranceMs: { cpu: 0.3, total: 0.3, gpu: 0.3 } });
+    expect(a).toMatchObject({ mode: 'perf', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 96, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, toleranceMs: { cpu: 0.3, total: 0.3, gpu: 0.3 } });
     expect(parseVerifyArgs(['--mode', 'pixels']).mode).toBe('pixels');
     expect(parseVerifyArgs(['--tolerance-ms', '0.5', '--tolerance-gpu-ms', '0.1']).toleranceMs).toEqual({ cpu: 0.5, total: 0.5, gpu: 0.1 });
-    expect(parseVerifyArgs(['--rounds', '4']).rounds).toBe(4); expect(parseVerifyArgs(['--rounds', '1']).rounds).toBe(1); expect(parseVerifyArgs([]).rounds).toBe(2);
-    for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--rounds', '5'], ['--rounds', '14'], ['--rounds', '2.5'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
+    expect(parseVerifyArgs(['--rounds', '8']).rounds).toBe(8); expect(parseVerifyArgs(['--rounds', '2']).rounds).toBe(2); expect(parseVerifyArgs(['--rounds', '1']).rounds).toBe(1); expect(parseVerifyArgs([]).rounds).toBe(2);
+    for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--rounds', '4'], ['--rounds', '6'], ['--rounds', '5'], ['--rounds', '9'], ['--rounds', '14'], ['--rounds', '2.5'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
   });
   const SH = resolve(__dirname, '..', 'tools', 'acgl2-verify-ab.sh');
   it('the wrapper scripts are valid bash and refuse a run with no parent tree, and an unknown wrapper argument, with exit 2 before starting anything', () => {

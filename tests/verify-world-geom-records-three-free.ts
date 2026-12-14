@@ -7,10 +7,14 @@ import { repoRoot, threeImporters } from '../tools/three-import-count.ts';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom/records must not import three'); });
 
+import { COLLISION_BUILDING, collisionGroupKey, CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import { skyClouds, createSkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
 
 describe('world-geom records: three-free', () => {
   it('a record resolves by deep path without three', () => {
+    const rec = new CollisionPartRecord();
+    expect(rec.count).toBe(0);
+    expect(collisionGroupKey(COLLISION_BUILDING, 0xa9b4)).toBeGreaterThan(0);
     expect(createSkyCloudsRecord().noise).toBeNull();
     expect(skyClouds.on).toBe(false);
   });
