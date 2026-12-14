@@ -30,6 +30,10 @@ const POSES: Pose[] = [
   { x: 0, y: 0, z: 0, yaw: Math.PI, pitch: 0 },
   { x: -0.7, y: 0.1, z: 2, yaw: -0.25, pitch: 0.2 },
   { x: 0, y: 0, z: -3.5, yaw: 0, pitch: -0.1 },
+  // The portal-plane branches: behind the plane (the viewer is on the closed side, only the viewer's cell), inside the plane band (the portal stays open with the whole rectangle), near a portal edge.
+  { x: 0, y: 0, z: -4.5, yaw: 0, pitch: 0 },
+  { x: 0, y: 0, z: -4 + 0.0001, yaw: 0, pitch: 0 },
+  { x: 0.999, y: 0, z: -3, yaw: 0, pitch: 0 },
 ];
 
 type M4 = number[];
@@ -69,7 +73,7 @@ function flood(p: Pose): Record<string, number[]> | null {
 }
 
 // Captured from the old path (see the header).
-const GOLDEN: Array<Record<string, number[]>> = [{"1":[-1,-1,1,1],"2":[-0.2886751345948129,-0.43301270189221935,0.2886751345948129,0.43301270189221935],"4":[-0.14433756729740646,-0.21650635094610968,0.14433756729740646,0.21650635094610968]},{"1":[-1,-1,1,1],"2":[-0.48774862071066594,-0.44901616734643707,-0.009865084022585858,0.29934411156429136],"4":[-0.42870826424316627,-0.2459639026346492,-0.15666368478437162,0.16397593508976613]},{"1":[-1,-1,1,1],"3":[-0.28867513459481275,-0.43301270189221935,0.2886751345948131,0.43301270189221935]},{"1":[-1,-1,1,1],"2":[-0.0318949442666123,-0.710684850462762,0.3791318767507032,-0.07704377618544626],"4":[0.09465741106796877,-0.5623010479621086,0.34682421920801965,-0.1854570301826226]},{"1":[-1,-1,1,1],"2":[-1,-1,1,1],"4":[-0.26376965270435565,-0.206510939122778,0.26376965270435565,0.5714257777234142]}];
+const GOLDEN: Array<Record<string, number[]>> = [{"1":[-1,-1,1,1],"2":[-0.2886751345948129,-0.43301270189221935,0.2886751345948129,0.43301270189221935],"4":[-0.14433756729740646,-0.21650635094610968,0.14433756729740646,0.21650635094610968]},{"1":[-1,-1,1,1],"2":[-0.48774862071066594,-0.44901616734643707,-0.009865084022585858,0.29934411156429136],"4":[-0.42870826424316627,-0.2459639026346492,-0.15666368478437162,0.16397593508976613]},{"1":[-1,-1,1,1],"3":[-0.28867513459481275,-0.43301270189221935,0.2886751345948131,0.43301270189221935]},{"1":[-1,-1,1,1],"2":[-0.0318949442666123,-0.710684850462762,0.3791318767507032,-0.07704377618544626],"4":[0.09465741106796877,-0.5623010479621086,0.34682421920801965,-0.1854570301826226]},{"1":[-1,-1,1,1],"2":[-1,-1,1,1],"4":[-0.26376965270435565,-0.206510939122778,0.26376965270435565,0.5714257777234142]},{"1":[-1,-1,1,1]},{"1":[-1,-1,1,1],"2":[-1,-1,1,1],"4":[-0.2886679178968655,-0.43300187684529823,0.2886679178968655,0.43300187684529823]},{"1":[-1,-1,1,1],"2":[-0.001154700538379183,-1,1,1],"4":[-0.00023094010767583663,-0.34641016151377546,0.46164927524402477,0.34641016151377546]}];
 
 describe('indoor-view record: the flood on the camera arrays equals the old three-camera flood', () => {
   POSES.forEach((p, i) => {
@@ -77,12 +81,13 @@ describe('indoor-view record: the flood on the camera arrays equals the old thre
       const got = flood(p)!;
       const want = GOLDEN[i];
       expect(Object.keys(got)).toEqual(Object.keys(want));
-      for (const k of Object.keys(want)) for (let j = 0; j < 4; j++) expect(got[k][j]).toBeCloseTo(want[k][j], 5);
+      for (const k of Object.keys(want)) for (let j = 0; j < 4; j++) expect(got[k][j]).toBeCloseTo(want[k][j], i === 7 ? 4 : 5); // the near-edge pose (7) measured up to 2.2e-5 NDC from the f32 proj: 4 digits for it alone
     });
   });
   it('the poses differ from one another (the arrays are read, not a constant)', () => {
     const seen = new Set(POSES.map((p) => JSON.stringify(flood(p))));
     expect(seen.size).toBeGreaterThanOrEqual(4);
+    expect(Object.keys(flood(POSES[5])!)).toEqual(['1']); // behind the plane: only the viewer's cell
   });
   it('a record with no graph, or whose viewer cell is not in it, answers null; clear() empties it', () => {
     const cam = arrays(POSES[0]);

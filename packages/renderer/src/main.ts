@@ -3382,6 +3382,7 @@ async function main() {
       backdropClip: backdropClipHook(backdropClip),
     } : null;
     // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
+    // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
     if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
     else acgl2IndoorViewRecord.clear();
   }
