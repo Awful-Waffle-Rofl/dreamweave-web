@@ -1084,7 +1084,7 @@ function main(): unknown {
       const sunN = Math.hypot(-30, 80, 20), nl = 80 / sunN; // the toward-sun direction in the renderer frame is (-30, 80, 20) / |.|; the floor normal is +y
       const enc = (lin: number): number => Math.round((lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055) * 255);
       const floorWant = [0.1878 * (1.6 + 1.2 * nl) / Math.PI, 0.2789 * (1.4206 + 1.2 * nl) / Math.PI, 0.3916 * (1.1568 + 1.2 * nl) / Math.PI].map(enc);
-      const sG = [samp('the lit floor at the orbit scale (formula: tint x (sky + sun n.L) / pi over black, alpha 0.96; the ghost floor below is behind it)', 32, 32, [...floorWant.map((v) => Math.round(v * 0.96)), 255])];
+      const sG = [samp('the lit floor at the orbit scale (formula: tint x (sky + sun n.L) / pi, alpha 0.96 over the clear colour; the ghost floor below is behind it)', 32, 32, [...floorWant.map((v, i) => Math.round(v * 0.96 + CLEAR_PX[i] * 0.04)), 255])];
       results.push({ name: 'scene viewport: a dungeon-scale lit floor (the view\'s hemisphere, sun, alpha and depth write) reads as the formula says, not black', samples: sG, ok: sG.every((q) => q.ok), note: `want ${floorWant}` });
       sv.dispose();
     }
