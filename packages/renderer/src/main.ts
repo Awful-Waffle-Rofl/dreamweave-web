@@ -210,7 +210,7 @@ import {
   BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
 } from './dreamweave/perf/particleCull.js';
 import { CellCameraArrays } from './dreamweave/acgl2/frameInput.js';
-import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
+import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, cullObjectsByFlood, dungeonCellFloodOn, dungeonCellFloodOverride, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
 import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unreachedCells.js';
 import { setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
@@ -23723,10 +23723,9 @@ async function main() {
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     // C2-ob: this frame's camera is final. The flood and the drawn-cell answer (feed, objects, emitters) are computed once per frame, first asked by the objects' cull below.
-    cellFloodFrame.beginFrame();
     dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
     // A dungeon object in a cell the camera's flood does not reach is not drawn (its record's `drawn`), as in the three era; the player's own cell is never judged.
-    serverObjectManager?.applyFloodCull(cellFloodFrame.consumerCells(dungeonCamArrays), playerCellForFlood(playerInDungeon, dungeonLandblockId));
+    cullObjectsByFlood(cellFloodFrame, dungeonCamArrays, serverObjectManager, playerInDungeon, dungeonLandblockId);
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);

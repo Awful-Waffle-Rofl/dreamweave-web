@@ -13,7 +13,8 @@ import { ItemType } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject, type ObjectFeedSources } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { OBJECT_LIGHT_CARRIER } from '../packages/renderer/src/effects/ObjectLights.ts';
-import { objectFloodCell, playerCellForFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.ts';
+import { CellFloodFrame, cullObjectsByFlood, objectFloodCell, playerCellForFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.ts';
+import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { addObject, makeSom, newFrame } from './_harness/floodCullFixture.ts';
 
 const LB = 0x00070000;
@@ -148,5 +149,63 @@ describe('the object feed files exactly the objects the cull leaves drawn', () =
     som.applyFloodCull(new Set([A, B]), 0);
     feed.update(++frame, KNOBS);
     expect(filed()).toEqual([11, 12, 13]); // drawn again once its cell is reached
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- the per-frame step main.ts runs
+
+describe('cullObjectsByFlood: the frame step over two frames (a real CellFloodFrame, the real updateInteriorVisibility)', () => {
+  const camera = {} as CellCamera;
+  function rig() {
+    const { som, scene } = makeSom();
+    const inA = addObject(som, scene, 21, cellId(A));
+    const inB = addObject(som, scene, 22, cellId(B));
+    const inC = addObject(som, scene, 23, cellId(C));
+    // The flood answer for the frame being run (what unreachedFlood.reachedCells returns for this frame's camera); a new set per frame.
+    const answer: { cells: ReadonlySet<number> | null; asked: number } = { cells: null, asked: 0 };
+    const frame = new CellFloodFrame(() => { answer.asked++; return answer.cells; });
+    /** One game frame in main.ts order: the PVS pass (updateInteriorVisibility, every cell drawn), then the flood cull. */
+    const run = (cells: ReadonlySet<number> | null, inDungeon: boolean, playerCell: number): boolean[] => {
+      answer.cells = cells;
+      som.updateInteriorVisibility(() => true);
+      cullObjectsByFlood(frame, camera, som, inDungeon, playerCell);
+      return [inA, inB, inC].map((o) => o.record!.drawn);
+    };
+    return { som, inA, inB, inC, answer, frame, run };
+  }
+
+  it('each frame is judged by THAT frame\'s flood (a stale answer from the last frame fails) and last frame\'s cull does not stick', () => {
+    const r = rig();
+    expect(r.run(new Set([A]), false, 0)).toEqual([true, false, false]);
+    expect(r.run(new Set([A, C]), false, 0)).toEqual([true, false, true]);
+    expect(r.run(new Set([A, B, C]), false, 0)).toEqual([true, true, true]);
+    expect(r.answer.asked).toBe(3); // the flood is taken once per frame
+    expect(r.inC._culledByCell).toBe(false);
+  });
+
+  it('the player\'s cell goes in as the exemption while in a dungeon, and as nothing when not', () => {
+    const r = rig();
+    expect(r.run(new Set([A]), true, cellId(B))).toEqual([true, true, false]);
+    expect(r.run(new Set([A]), false, cellId(B))).toEqual([true, false, false]); // a stale dungeon cell id exempts nothing outside one
+  });
+
+  it('a frame with no flood answer judges nothing, and a missing object manager still starts the frame', () => {
+    const r = rig();
+    expect(r.run(null, false, 0)).toEqual([true, true, true]);
+    r.answer.cells = new Set([A]);
+    cullObjectsByFlood(r.frame, camera, undefined, false, 0);
+    expect(r.answer.asked).toBe(1); // nothing asked for it: the cull has no target
+    r.som.updateInteriorVisibility(() => true);
+    cullObjectsByFlood(r.frame, camera, r.som, false, 0);
+    expect(r.inB.record!.drawn).toBe(false); // the frame the missing-manager call started is a new frame, so this one is answered fresh
+  });
+
+  it('the cull has to run AFTER updateInteriorVisibility: run before it, the reset erases it', () => {
+    const r = rig();
+    r.answer.cells = new Set([A]);
+    cullObjectsByFlood(r.frame, camera, r.som, false, 0);
+    expect(r.inB.record!.drawn).toBe(false);
+    r.som.updateInteriorVisibility(() => true);
+    expect(r.inB.record!.drawn).toBe(true);
   });
 });

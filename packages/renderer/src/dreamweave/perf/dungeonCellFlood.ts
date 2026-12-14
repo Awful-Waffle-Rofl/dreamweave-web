@@ -104,6 +104,20 @@ export class CellFloodFrame {
   beginFrame(): void { this.once.tick(); this.rule?.beginFrame(); }
 }
 
+/** What `cullObjectsByFlood` calls: the server-object manager's cull (ServerObjectManager.applyFloodCull). */
+export interface FloodCullTarget { applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void }
+
+/**
+ * The per-frame step main.ts runs for the server objects' unreached-cell rule (C2-ob), as one function so its order and arguments are pinned by a test that runs it (a call written
+ * inline in main.ts is not): start the frame (`beginFrame`: the flood and the rule's drawn-cell answer are taken fresh for THIS frame's camera), then judge every object by the
+ * cells the consumers draw, with the player's own cell (`playerCellForFlood`) exempt. Call it once per frame after the camera is final and AFTER `updateInteriorVisibility`
+ * (which resets each object's culled flag and record, so a cull written before it is erased). `objects` is undefined before the object manager exists; the frame still starts.
+ */
+export function cullObjectsByFlood(frame: CellFloodFrame, camera: CellCamera, objects: FloodCullTarget | undefined, inDungeon: boolean, dungeonCellId: number): void {
+  frame.beginFrame();
+  objects?.applyFloodCull(frame.consumerCells(camera), playerCellForFlood(inDungeon, dungeonCellId));
+}
+
 export class DungeonCellFlood {
   /** Counters since the page loaded (acDebug.setDungeonCellFlood). `hiddenLast` / `shownLast`: the last settled frame's PVS-visible cells the rule leaves out, and PVS-hidden cells it adds. */
   applied = 0;

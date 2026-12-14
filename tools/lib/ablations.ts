@@ -1050,9 +1050,8 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
 // (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
 // set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
 // stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
-// NOTE: once the default-on `unreachedobjects` fix (perf/indoor-unreached-hide) is in the base, the game already hides the OBJECTS for the draw, so
-// `objects.unreached.hidden` reads about 0 on it: it measures a base WITHOUT the fix. To price the fix itself, run the base with
-// `?unreachedobjects=0` (or use that PR's `unreachedobjects` row, which turns it off). The EMITTERS were not covered by it (their draw nodes are scene children, outside the
+// NOTE: the game already culls the OBJECTS the flood does not reach (ServerObjectManager.applyFloodCull, C2-ob; it has no switch of its own since the `?unreachedobjects`
+// switch and its ablation row were deleted), so `objects.unreached.hidden` reads about 0 in a dungeon. The EMITTERS were not covered by it (their draw nodes are scene children, outside the
 // object's root); `particles.unreached.hidden` read the whole draw saving until perf/cull-unreached-emitters (`?unreachedemitters=`, default on) took it: on a base with that
 // switch on the row reads about 0, so price it with `?unreachedemitters=0`. The anim and update rows are not covered by either fix and stay meaningful.
 
