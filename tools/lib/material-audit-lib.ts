@@ -160,7 +160,6 @@ export const SUBSYSTEM_SRC = String.raw`function subsystemOf(o) {
     if (nm === 'blendmerge' || nm === 'roadmerge') return 'terrain-overlay';
     if (nm.indexOf('envcell_') === 0 || nm.indexOf('physcoll_') === 0) return 'env-cell';
     if (nm.indexOf('dungeon') === 0) return 'dungeon';
-    if (nm === 'dw-horizon-sector') return 'horizon';
     if (nm.indexOf('sky_') === 0 || nm.indexOf('dw_veil') === 0 || nm.indexOf('dw-sky') === 0) return 'sky';
     if (nm.indexOf('particle') === 0) return 'particles';
     if (nm === 'portal_punch') return 'portal-punch';
@@ -185,7 +184,6 @@ export const SUBSYSTEMS: Record<string, string> = {
   'player': 'the local player model (LocalPlayerObject.ts:62, CharacterModelBuilder.ts:224); per-part override materials as for server objects (MaterialFactory.ts:466-469)',
   'env-cell': 'building / dungeon cell geometry; EnvCellRenderer.ts:406 clones a material per cell surface',
   'dungeon': 'dungeon streaming groups (DungeonRenderer.ts:123)',
-  'horizon': 'far-horizon ring sectors (dreamweave/gfx/horizon/index.ts:129, :392)',
   'sky': 'retail sky meshes and the Veil (SkyboxRenderer.ts:490, :817; dreamweave/gfx/sky/veil.ts:250, :268)',
   'particles': 'particle systems (ParticleSystem.ts:206, :418)',
   'portal-punch': 'portal punch mark and erase meshes (PortalPunch.ts:127, :209)',
