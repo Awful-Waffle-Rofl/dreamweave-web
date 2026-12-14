@@ -60,9 +60,9 @@ import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from '
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, refreshRecord, refreshHeld, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
-import { dropHeldRecordsOf } from '../models/HeldRecords.js';
+import { dropHeldRecord, dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
@@ -2294,7 +2294,6 @@ export class ServerObjectManager {
           const orphans = restoreHeldAttachments(obj.mesh, held);
           held.length = 0;
           held.push(...orphans);
-          refreshHeld(obj.mesh); // the copies back on the new parts get their records again (the rebuild's refresh ran while they were off the tree)
           // BUG.server-object-setup-lights — the physics object keeps its
           // LIGHTLIST across an ObjDesc change; the new parts carry it.
           this.syncLights(obj);
@@ -2332,6 +2331,7 @@ export class ServerObjectManager {
       }
       // A failed rebuild has no part to hold them: they go with the old parts.
       for (const h of held) {
+        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
         releaseObjectLightsIn(h.child);
         if (this.onHeldCopyReleased) {
           try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }
