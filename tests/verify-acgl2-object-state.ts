@@ -862,7 +862,7 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     return g;
   };
   const makeSom = (parts: { n: number }): ServerObjectManager =>
-    new ServerObjectManager({ createSetupMeshWithOverrides: () => group(parts.n), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    new ServerObjectManager({ createSetupMeshWithOverrides: () => (parts.n < 0 ? null : group(parts.n)), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
   const partNodes = (root: THREE.Object3D): THREE.Object3D[] => root.children.filter((c) => /^part_\d+$/.test(c.name));
   const qOfNode = (n: THREE.Object3D): number => (typeof n.userData[PART_TRANSLUCENCY_Q_KEY] === 'number' ? n.userData[PART_TRANSLUCENCY_Q_KEY] : 0);
 
@@ -1082,6 +1082,22 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     expect(heldRecordPoolSize()).toBeGreaterThanOrEqual(before + 1);
     setPartTranslucency(copy.getObjectByName('part_0')!, 1);
     expect(crec.partHidden[0] ?? 0).toBe(0);
+  });
+
+  it('an appearance change whose rebuild gives no mesh (the Setup would not load) and does not throw: the copies\' records go back and the holder keeps none', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const obj = som.createObject(data(0x5000002a))!;
+    const copy = wield(obj, 0x8000003d, 3, 'part_1');
+    const before = heldRecordPoolSize();
+    const crec = obj.record!.held[0];
+    parts.n = -1; // buildMesh answers null
+    som.updateAppearance(desc(0x5000002a, 1));
+    expect(obj.mesh).toBeNull();
+    expect(obj.record!.held).toHaveLength(0);
+    expect(heldRecordPoolSize()).toBeGreaterThanOrEqual(before + 1);
+    setPartTranslucency(copy.getObjectByName('part_1')!, 1);
+    expect(crec.partHidden[1] ?? 0).toBe(0);
   });
 
   it('a wield after the holder was faded: the holder\'s slots keep its fade, the copy starts at its own, and unwielding leaves the holder\'s fade alone', () => {

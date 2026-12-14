@@ -2342,6 +2342,8 @@ export class ServerObjectManager {
             // activity gate keeps the object from stepping (dreamweave/perf/activityGate.ts).
             animated.poseCurrent();
           }
+        } else if (obj.record !== undefined) {
+          dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
