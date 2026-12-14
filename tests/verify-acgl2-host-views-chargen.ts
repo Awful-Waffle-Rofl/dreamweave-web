@@ -67,7 +67,6 @@ function rig(quiet = false): Rig {
     instance: () => instance as never,
     wanted: () => state.wanted,
     contextLost: () => false,
-    resetState: () => {},
     log: () => {},
   };
   const ctx = { createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => { if (!quiet) log.push('put'); }, clearRect: () => { if (!quiet) log.push('clear'); } };

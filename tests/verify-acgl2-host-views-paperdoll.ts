@@ -93,7 +93,6 @@ function rig(): Rig {
     }),
     wanted: () => state.wanted,
     contextLost: () => false,
-    resetState: () => {},
     log: () => {},
   };
   r.host = new CreatureViewsHost(deps);

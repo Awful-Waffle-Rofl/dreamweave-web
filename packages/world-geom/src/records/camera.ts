@@ -7,13 +7,13 @@ import type { CellCamera } from './cellVisibility.js';
  *
  * WRITERS (the only two): the pose (`setPose`) is published once per frame by the main camera update (scene/SceneManager.ts `publishCameraPose`, called from main.ts after the
  * rig's viewer is clipped and committed), and the lens (`setLens`) by SceneManager (`applyGameFov`: the Config field of view, the viewport aspect, the portal zoom's near plane)
- * and, for the far plane alone, by the haze effect through the bridge (scene/WorldCameraBridge.ts), the one lens writer that still goes through three's `updateProjectionMatrix`.
+ * and, for the far plane alone, by the haze effect (dreamweave/gfx/haze/index.ts `setPlane`: `setLens` with the new far, then `update`).
  * Both call `update()`, which derives everything below from them with world-geom's cameraMatrices (three r186's arithmetic operation for operation, so the matrices are the
  * three.js camera's own bit for bit).
  *
  * READERS: every one reads this record, never a three camera: acgl2's frame input and cell camera (dreamweave/acgl2/frameInput.ts), the sun-shadow fit (shadowHost.ts), the outdoor
  * gates and floods (main.ts `updateSurfaceCellVisibility`, the indoor view record), the particle in-view frustum, the target indicator, the quest and combat overlays' projection and the
- * viewer's position. A three camera still exists for what three still draws (the world draw hook, the indoor view's three passes and the gfx pipeline's hooks): it is FED from this record
+ * viewer's position. A three camera still exists for what reads one (the raycasters, the camera tracker, the indoor view's three helpers and the gfx pipeline's hooks): it is FED from this record
  * (scene/WorldCameraBridge.ts `feedThreeCamera`: pose, lens fields and the two matrices), never the other way round.
  *
  * The matrices come in two conventions, both kept current by `update()`:
@@ -35,8 +35,8 @@ export class CameraRecord {
   aspect = 1;
   near = 0.1;
   far = 4000;
-  /** The projection carries the CORE.18 mirror: true for the world camera, always (nothing in the shipped game clears it). The host's winding gate (`FrameInputBuilder.mirrored`) still reads it, and its tests clear it. */
-  mirrored = true;
+  /** The projection carries the CORE.18 mirror: always true for the world camera (mirroring was never a live toggle; acgl2's winding assumes it). */
+  readonly mirrored = true;
 
   /** three's matrixWorld. */
   readonly world = new Float64Array(16);

@@ -1,21 +1,20 @@
 /**
  * Browser half of tools/acgl2-host-world-smoke.ts: the REAL host (dreamweave/acgl2: installAcgl2, the feed hub, FrameInputBuilder,
- * drawAcgl2FrameThreeOff) driving the REAL acgl2 world model on landblock 0xA9B4 (Holtburg) through a real three.js
- * renderer with the CORE.18 mirrored camera, on one WebGL2 context (SwiftShader in headless Chrome). The dat files are embedded
+ * drawAcgl2Frame) driving the REAL acgl2 world model on landblock 0xA9B4 (Holtburg) on the world canvas (WorldCanvas: a plain
+ * webgl2 context, no three renderer) with the CORE.18 mirrored camera, in headless Chrome (SwiftShader). The dat files are embedded
  * (recorded by the Node half): `window.__WORLD_DATA`.
  *
  * Frames compared (all 640x360, one pose):
- *   A  the host frame: three clears and draws the sky (a sun disc and a Veil-named root, depthTest off), acgl2 draws terrain, buildings,
- *      statics and scenery, three is never asked to render: the ported decoy stays undrawn (acgl2 draws the world alone).
+ *   A  the host frame: acgl2 draws terrain, buildings, statics and scenery (the sky roots are empty: three draws nothing any more).
  *   B  the world model alone, fed the convention it documents (the mirror in the f64 view, a plain proj) from a hand-built look-at.
- *      A must equal B wherever three drew nothing: this proves the host's mirror conversion (proj -> view) is the world model's own.
- *   C  three alone drawing the same terrain from the same mirrored camera (LandblockMesh geometry, flat colour, double sided): the
- *      placement and handedness reference. Terrain pixels in C must be non-sky in A (east is on the right, same silhouette).
- *   D  the off frame (three only, decoy visible) and the same host frame into an RGBA8 multisampled target and a HalfFloat target
- *      (the Enhanced pipeline's scene target), compared with A.
+ *      A must equal B: this proves the host's mirror conversion (proj -> view) is the world model's own.
+ *   C  the terrain placement and handedness reference: the same terrain geometry (LandblockMesh), flat red and double sided, drawn by a raw-GL
+ *      program from the mirrored three camera's own matrices. Terrain pixels in C must be non-sky in A (east is on the right, same silhouette).
+ * (C13b: the three-drawn sun disc, veil, marker box and ported decoy, the off frame and the Enhanced render-target frames went with three's draw path.)
  * It writes A, B, C and the diff of A vs C as PNG data URLs.
  */
 import * as THREE from 'three';
+import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
 import { Acgl2, type FrameInput } from '../../packages/acgl2/src/index.js';
 import { LandblockMesh } from '../../packages/world-geom/src/index.js';
 import { RegionDesc } from '../../packages/dat-parser/src/file-types/RegionDesc.js';
@@ -26,7 +25,7 @@ import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub } from '../../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
-import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 
@@ -39,7 +38,7 @@ const W = 640;
 const H = 360;
 const SKY = [0.53, 0.8, 0.92];
 type Rgb = [number, number, number];
-const SUN: Rgb = [255, 255, 0], MARKER: Rgb = [0, 255, 255], VEIL: Rgb = [255, 0, 255], DECOY: Rgb = [0, 255, 0], TERRAIN_REF: Rgb = [255, 0, 0];
+const TERRAIN_REF: Rgb = [255, 0, 0];
 
 function decode(d: WorldData): Map<number, ArrayBuffer> {
   const bin = atob(d.b64);
@@ -71,14 +70,6 @@ function viewMatrix(eyeW: number[], targetW: number[]): Float64Array {
 }
 
 const near = (a: ArrayLike<number>, i: number, c: Rgb, tol = 6): boolean => Math.abs(a[i] - c[0]) <= tol && Math.abs(a[i + 1] - c[1]) <= tol && Math.abs(a[i + 2] - c[2]) <= tol;
-const halfToFloat = (h: number): number => {
-  const e = (h >> 10) & 0x1f, m = h & 0x3ff, sgn = h & 0x8000 ? -1 : 1;
-  if (e === 0) return sgn * m * 2 ** -24;
-  if (e === 31) return m ? NaN : sgn * Infinity;
-  return sgn * (1 + m / 1024) * 2 ** (e - 15);
-};
-const srgbEnc = (v: number): number => { const c = Math.min(1, Math.max(0, v)); return 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055); };
-
 /** Readback rows are bottom-up; the PNG wants top-down. */
 function toPng(rgba: Uint8Array | Uint8ClampedArray): string {
   const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -99,12 +90,10 @@ async function main(): Promise<unknown> {
 
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, depth: true, preserveDrawingBuffer: true });
+  const renderer = new WorldCanvas(canvas, false);
   renderer.setPixelRatio(1);
   renderer.setSize(W, H, false);
-  renderer.setClearColor(new THREE.Color().setRGB(SKY[0], SKY[1], SKY[2], THREE.SRGBColorSpace), 1);
-  installMirrorAwareCulling(renderer as never);
-  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const gl = renderer.getContext();
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
   out.renderer = (() => { const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? String(gl.getParameter(e.UNMASKED_RENDERER_WEBGL)) : 'unknown'; })();
 
@@ -124,33 +113,11 @@ async function main(): Promise<unknown> {
   // The live Enhanced scene has a Colour background (the fog grey): three clears colour AND depth for it even with autoClear off, which erased the sky and acgl2's pass in the first live run.
   scene.background = new THREE.Color().setRGB(SKY[0], SKY[1], SKY[2], THREE.SRGBColorSpace);
   const lights = createSkyLightsRecord(); setSunDir(lights, 35, 82, 45); lights.sunColor.set([1, 0.97, 0.9]); lights.sunIntensity = 1; lights.ambientColor.set([0.35, 0.35, 0.4]); lights.ambientIntensity = 1;
-  const dir = new THREE.Vector3(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]).normalize();
-  const basic = (rgb: Rgb, extra: THREE.MeshBasicMaterialParameters = {}): THREE.MeshBasicMaterial =>
-    new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255), fog: false, toneMapped: false, ...extra });
-  // Sky: a sun disc and a Veil-named root with a stripe, both depthTest off (they must draw in the sky-only pre-pass and then be overwritten by the world).
+  // Nothing here is drawn by three any more: the sky roots are empty (the old sun disc, veil stripe, marker box and ported decoy were three draws, gone with the three draw path).
   const skyRoot = new THREE.Group();
-  // Placed by angle off the view axis (up = +y; right = the unmirrored camera's right), so they land in the sky whatever the terrain does.
-  const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
-  const place = (m: THREE.Object3D, up: number, side: number): void => {
-    const v = dir.clone().multiplyScalar(Math.cos(up)).add(new THREE.Vector3(0, Math.sin(up), 0)).add(right.clone().multiplyScalar(side)).normalize().multiplyScalar(1200);
-    m.position.set(eye[0] + v.x, eye[1] + v.y, eye[2] + v.z);
-    m.lookAt(eye[0], eye[1], eye[2]);
-  };
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(40, 24), basic(SUN, { depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
-  place(disc, 0.42, -0.25); disc.renderOrder = -10; skyRoot.add(disc); scene.add(skyRoot);
-  const veil = new THREE.Object3D(); veil.name = 'dw_veil';
-  const stripe = new THREE.Mesh(new THREE.PlaneGeometry(900, 50), basic(VEIL, { depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
-  place(stripe, 0.47, 0.1); stripe.renderOrder = -5; veil.add(stripe); scene.add(veil);
-  // A three-drawn world object, half buried at ground level (shared depth: acgl2's ground must hide its lower half).
-  const marker = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4), basic(MARKER));
-  marker.position.set(cx - 8, data.markerGround, cz - 45); scene.add(marker);
-  // A ported-root decoy (stands for three's terrain pool): visible in three's own frame, hidden when acgl2 draws the world.
-  const decoy = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), basic(DECOY, { side: THREE.DoubleSide }));
-  decoy.rotation.x = -Math.PI / 2; decoy.position.set(cx, data.centerGround + 2, cz); decoy.name = 'ported-decoy'; scene.add(decoy);
 
-  // The three-only terrain reference scene (C): the same blocks through LandblockMesh, flat colour, double sided, no fog.
-  const refScene = new THREE.Scene();
-  const refMat = basic(TERRAIN_REF, { side: THREE.DoubleSide });
+  // The terrain placement reference (C): the same blocks through LandblockMesh, drawn flat red and double sided by a raw-GL program below, from the mirrored three camera's own matrices (independent of acgl2's pipeline).
+  const refMeshes: Array<{ geom: THREE.BufferGeometry; ox: number; oz: number }> = [];
   for (const id of data.blocks) {
     const bytes = files.get(id);
     if (!bytes) continue;
@@ -159,15 +126,12 @@ async function main(): Promise<unknown> {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(g.positions, 3));
     geom.setIndex(new THREE.BufferAttribute(g.indices, 1));
-    const mesh = new THREE.Mesh(geom, refMat);
-    mesh.position.set((id >>> 24) * 192, 0, ((id >>> 16) & 0xff) * 192);
-    mesh.frustumCulled = false;
-    refScene.add(mesh);
+    refMeshes.push({ geom, ox: (id >>> 24) * 192, oz: ((id >>> 16) & 0xff) * 192 });
   }
 
   // ---- the real host install ----------------------------------------------------------------------------------------------
   let core: Acgl2 | null = null;
-  const host = { scene, camera, cameraRecord: camRec, renderer, worldDrawHook: null as null | ((r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) => void) };
+  const host = { scene, camera, cameraRecord: camRec, renderer, worldDrawHook: null as null | ((r: WorldCanvas, s: THREE.Scene) => void) };
   const bag: Record<string, unknown> = {};
   const landblocks = new LandblockEvents();
   const hub = new Acgl2FeedHub((where, e) => errors.push(`feed ${where}: ${e instanceof Error ? e.message : String(e)}`), landblocks);
@@ -185,23 +149,13 @@ async function main(): Promise<unknown> {
     load: () => Promise.resolve((init) => { core = new Acgl2(init); return core as never; }),
     log: (m, e) => { logs.push(`${m}${e ? ` ${String(e)}` : ''}`); },
   });
-  const plain = (): void => { renderer.render(scene, camera); };
-  const draw = (): void => { if (host.worldDrawHook) host.worldDrawHook(renderer, scene, camera); else plain(); };
-  const read = (rt: THREE.WebGLRenderTarget | null): Uint8Array => {
+  const draw = (): void => { host.worldDrawHook?.(renderer, scene); };
+  const read = (): Uint8Array => {
     const buf = new Uint8Array(W * H * 4);
-    if (rt) renderer.readRenderTargetPixels(rt, 0, 0, W, H, buf);
-    else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf); }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     return buf;
   };
   const settle = async (): Promise<void> => { for (let i = 0; i < 50 && !installation.info().moduleLoaded; i++) await Promise.resolve(); };
-
-  // D0: the off frame (three alone; the decoy is visible, the world model has not been built).
-  draw();
-  const off = read(null);
-  err('off frame');
-  let decoyOff = 0;
-  for (let i = 0; i < W * H; i++) if (near(off, i * 4, DECOY, 2)) decoyOff++;
-  out.offDecoyPixels = decoyOff;
 
   // Switch on: the module loads, the world model is built, the hub replays the blocks, and the frame draws.
   const t0 = performance.now();
@@ -225,20 +179,16 @@ async function main(): Promise<unknown> {
 
   // ---- A: the host frame on the canvas -----------------------------------------------------------------------------------
   for (let f = 0; f < 3; f++) draw();
-  const A = read(null);
+  const A = read();
   err('host frame');
   out.stats = { ...installation.handle.stats, frameMs: installation.handle.frameMs };
-  let decoyOn = 0, sunA = 0, veilA = 0, markerA = 0, nonSky = 0, lowerNonSky = 0;
+  let nonSky = 0, lowerNonSky = 0;
   const skyBytes = SKY.map((v) => Math.round(v * 255)) as Rgb;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = (y * W + x) * 4;
-    if (near(A, i, DECOY, 2)) decoyOn++;
-    if (near(A, i, SUN, 2)) sunA++;
-    if (near(A, i, VEIL, 2)) veilA++;
-    if (near(A, i, MARKER, 2)) markerA++;
-    if (!near(A, i, skyBytes, 3) && !near(A, i, SUN, 2) && !near(A, i, VEIL, 2) && !near(A, i, MARKER, 2)) { nonSky++; if (y < H / 2) lowerNonSky++; }
+    if (!near(A, i, skyBytes, 3)) { nonSky++; if (y < H / 2) lowerNonSky++; }
   }
-  out.hostFrame = { decoyPixels: decoyOn, sunPixels: sunA, veilPixels: veilA, markerPixels: markerA, worldCoverage: +(nonSky / (W * H)).toFixed(3), lowerHalfCoverage: +(lowerNonSky / (W * H / 2)).toFixed(3) };
+  out.hostFrame = { worldCoverage: +(nonSky / (W * H)).toFixed(3), lowerHalfCoverage: +(lowerNonSky / (W * H / 2)).toFixed(3) };
 
   // ---- B: the world model alone, its own convention ------------------------------------------------------------------------
   const env = probe.env;
@@ -247,20 +197,17 @@ async function main(): Promise<unknown> {
     env: { sunDir: env.sunDir, sunColor: env.sunColor, ambient: env.ambient, objectAmbientScale: 1, fog: env.fog },
     degMul: 0, degradeDistance: 50, outputSrgb: true, frameNo: 99,
   };
-  renderer.resetState();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
   gl.clearColor(SKY[0], SKY[1], SKY[2], 1); gl.depthMask(true); gl.colorMask(true, true, true, true); gl.disable(gl.SCISSOR_TEST);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
   a.invalidateGlState();
   a.beginFrame(frameB); a.drawOpaque({ framebuffer: null, width: W, height: H }); a.drawAlpha({ framebuffer: null, width: W, height: H });
-  renderer.resetState();
-  const B = read(null);
+  const B = read();
   err('world-model-only frame');
-  // A vs B wherever three drew nothing (sun, veil, marker pixels in A are three's; B has none of them).
+  // A vs B over the whole frame.
   let cmp = 0, differ = 0, maxd = 0;
   for (let i = 0; i < W * H; i++) {
     const o = i * 4;
-    if (near(A, o, SUN, 2) || near(A, o, VEIL, 2) || near(A, o, MARKER, 2)) continue;
     cmp++;
     const d = Math.max(Math.abs(A[o] - B[o]), Math.abs(A[o + 1] - B[o + 1]), Math.abs(A[o + 2] - B[o + 2]));
     if (d > maxd) maxd = d;
@@ -268,19 +215,45 @@ async function main(): Promise<unknown> {
   }
   out.hostVsWorldModelAlone = { comparedPixels: cmp, differingPixels: differ, maxChannelDiff: maxd };
 
-  // ---- C: three alone, terrain only, the same mirrored camera ---------------------------------------------------------------
-  renderer.setRenderTarget(null);
-  renderer.render(refScene, camera);
-  const C = read(null);
-  err('three terrain reference');
+  // ---- C: the terrain placement reference: flat red, raw GL, the same mirrored camera ----------------------------------------------
+  {
+    const mk = (type: number, src: string): WebGLShader => { const sh = gl.createShader(type)!; gl.shaderSource(sh, src); gl.compileShader(sh); if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(`ref shader: ${gl.getShaderInfoLog(sh)}`); return sh; };
+    const pr = gl.createProgram()!;
+    gl.attachShader(pr, mk(gl.VERTEX_SHADER, '#version 300 es\nin vec3 a_pos; uniform mat4 u_mvp; void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); }'));
+    gl.attachShader(pr, mk(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }'));
+    gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(`ref link: ${gl.getProgramInfoLog(pr)}`);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
+    gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.STENCIL_TEST);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true); gl.colorMask(true, true, true, true);
+    gl.clearColor(SKY[0], SKY[1], SKY[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.useProgram(pr);
+    const viewInv = new THREE.Matrix4().copy(camera.matrixWorld).invert();
+    const aPos = gl.getAttribLocation(pr, 'a_pos');
+    for (const m of refMeshes) {
+      const mvp = new THREE.Matrix4().copy(camera.projectionMatrix).multiply(viewInv).multiply(new THREE.Matrix4().makeTranslation(m.ox, 0, m.oz));
+      gl.uniformMatrix4fv(gl.getUniformLocation(pr, 'u_mvp'), false, mvp.elements);
+      const vao = gl.createVertexArray()!; gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer()!; gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, m.geom.getAttribute('position').array as Float32Array, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      const ibo = gl.createBuffer()!; gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      const idx = m.geom.getIndex()!.array as ArrayLike<number>;
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idx as ArrayLike<number> as never), gl.STATIC_DRAW);
+      gl.drawElements(gl.TRIANGLES, m.geom.getIndex()!.count, gl.UNSIGNED_INT, 0);
+      gl.bindVertexArray(null); gl.deleteVertexArray(vao); gl.deleteBuffer(vbo); gl.deleteBuffer(ibo);
+    }
+    gl.useProgram(null);
+    a.invalidateGlState();
+  }
+  const C = read();
+  err('terrain reference');
   let cPix = 0, cNotInA = 0, aOnlyGround = 0;
   const diff = new Uint8Array(W * H * 4);
   for (let i = 0; i < W * H; i++) {
     const o = i * 4;
     const inC = near(C, o, TERRAIN_REF, 2);
-    const threeDrew = near(A, o, SUN, 2) || near(A, o, VEIL, 2) || near(A, o, MARKER, 2);
-    const inA = !near(A, o, skyBytes, 3) && !threeDrew;
-    if (inC) { cPix++; if (!inA && !threeDrew) cNotInA++; }
+    const inA = !near(A, o, skyBytes, 3);
+    if (inC) { cPix++; if (!inA) cNotInA++; }
     else if (inA) aOnlyGround++;
     // both: green; three terrain only (an acgl2 terrain pixel missing): red; acgl2 only (objects, or terrain beyond the reference): blue.
     const [r, g, b] = inC && inA ? [0, 140, 0] : inC ? [255, 0, 0] : inA ? [0, 0, 255] : [0, 0, 0];
@@ -288,87 +261,18 @@ async function main(): Promise<unknown> {
   }
   out.terrainVsThree = { threeTerrainPixels: cPix, threeTerrainButAcgl2Sky: cNotInA, missingFraction: +(cNotInA / Math.max(1, cPix)).toFixed(4), acgl2OnlyPixels: aOnlyGround };
 
-  // ---- D: the Enhanced scene targets ----------------------------------------------------------------------------------------
-  // `xr` = the Enhanced pipeline's scene target (GfxPipeline.ensureTargets): sRGB-tagged and XR-flagged, so three itself writes DISPLAY-encoded
-  // values into it, in 8-bit or HalfFloat form; an ordinary target stores linear values and acgl2 is told so (outputSrgb false).
-  const targets: Array<{ name: string; samples: number; type: THREE.TextureDataType; xr: boolean }> = [
-    { name: 'RGBA8 x4, XR sRGB (Enhanced SDR)', samples: 4, type: THREE.UnsignedByteType, xr: true },
-    { name: 'RGBA8 x0, XR sRGB', samples: 0, type: THREE.UnsignedByteType, xr: true },
-    { name: 'HalfFloat x0, XR sRGB (Enhanced HDR)', samples: 0, type: THREE.HalfFloatType, xr: true },
-    { name: 'HalfFloat x4, XR sRGB (Enhanced HDR + MSAA)', samples: 4, type: THREE.HalfFloatType, xr: true },
-    { name: 'HalfFloat x0, ordinary linear target', samples: 0, type: THREE.HalfFloatType, xr: false },
-  ];
-  const rtResults: unknown[] = [];
-  for (const t of targets) {
-    let stage = 'create';
-    try {
-      const depth = new THREE.DepthTexture(W, H, THREE.UnsignedInt248Type);
-      depth.format = THREE.DepthStencilFormat;
-      const rt = new THREE.WebGLRenderTarget(W, H, { samples: t.samples, type: t.type, depthBuffer: true, stencilBuffer: true, depthTexture: depth });
-      if (t.xr) {
-        rt.texture.colorSpace = THREE.SRGBColorSpace;
-        if (t.type !== THREE.HalfFloatType) rt.texture.internalFormat = 'RGBA8';
-        (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
-      }
-      renderer.setRenderTarget(rt);
-      renderer.clear(true, true, true);
-      stage = 'draw';
-      for (let f = 0; f < 2; f++) draw();
-      err(`target ${t.name} draw`);
-      stage = 'read';
-      const half = t.type === THREE.HalfFloatType;
-      let enc: Uint8Array;
-      if (half) {
-        const hb = new Uint16Array(W * H * 4); // a HALF_FLOAT read takes a Uint16Array
-        renderer.readRenderTargetPixels(rt, 0, 0, W, H, hb as never);
-        enc = new Uint8Array(W * H * 4);
-        for (let i = 0; i < W * H * 4; i++) { const v = halfToFloat(hb[i]); enc[i] = (i & 3) === 3 ? 255 : Math.round(t.xr ? Math.min(1, Math.max(0, v)) * 255 : srgbEnc(v)); }
-      } else enc = read(rt);
-      renderer.setRenderTarget(null);
-      err(`target ${t.name} read`);
-      let n = 0, sum = 0, big = 0, decoy = 0;
-      for (let i = 0; i < W * H; i++) {
-        const o = i * 4;
-        if (near(enc, o, DECOY, 3)) decoy++;
-        if (near(A, o, SUN, 2) || near(A, o, VEIL, 2) || near(A, o, MARKER, 2)) continue;
-        n++;
-        const d = (Math.abs(enc[o] - A[o]) + Math.abs(enc[o + 1] - A[o + 1]) + Math.abs(enc[o + 2] - A[o + 2])) / 3;
-        sum += d; if (d > 12) big++;
-      }
-      rtResults.push({ target: t.name, meanAbsDiffVsCanvas: +(sum / n).toFixed(3), pixelsOver12: big, decoyPixels: decoy });
-      rt.dispose();
-    } catch (e) {
-      renderer.setRenderTarget(null);
-      rtResults.push({ target: t.name, stage, error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-  out.targets = rtResults;
-
-  // ---- switch off again: three's frame is the plain one ---------------------------------------------------------------------
-  installation.setEnabled(false);
-  draw();
-  const off2 = read(null);
-  err('off again');
-  out.offAgainIdentical = off.length === off2.length && off.every((v, i) => v === off2[i]);
-
-  out.png = toPng(A); out.pngWorldModelAlone = toPng(B); out.pngThreeTerrain = toPng(C); out.pngDiff = toPng(diff); out.pngOff = toPng(off);
+  out.png = toPng(A); out.pngWorldModelAlone = toPng(B); out.pngThreeTerrain = toPng(C); out.pngDiff = toPng(diff);
   out.errors = errors;
   out.glError = errors.length;
-  const hf = out.hostFrame as { decoyPixels: number; sunPixels: number; veilPixels: number; markerPixels: number; lowerHalfCoverage: number };
+  const hf = out.hostFrame as { lowerHalfCoverage: number };
   const vb = out.hostVsWorldModelAlone as { differingPixels: number };
   const tv = out.terrainVsThree as { missingFraction: number; threeTerrainPixels: number };
   out.checks = {
     glClean: errors.length === 0,
-    offDrawsDecoy: decoyOff > 1000,
-    hostHidesDecoy: hf.decoyPixels === 0,
-    prePassDrawsSkyRoots: hf.sunPixels > 0 && hf.veilPixels > 0,
-    threeMarkerDrawnWithSharedDepth: hf.markerPixels > 0,
     worldCoversGround: hf.lowerHalfCoverage > 0.5,
     hostEqualsWorldModelConvention: vb.differingPixels === 0 && dv < 1e-4 && dp < 1e-5,
     terrainPlacementMatchesThree: tv.threeTerrainPixels > 10000 && tv.missingFraction < 0.02,
-    offAgainIdentical: out.offAgainIdentical === true,
     blockCountersReachStats: (() => { const st = out.stats as { blocksLoaded: number; blocksCapacity: number; blocksRefused: number; blocksEvicted: number }; return st.blocksLoaded === data.blocks.length && st.blocksCapacity === 2688 && st.blocksRefused === 0 && st.blocksEvicted === 0; })(),
-    targetsAgree: (rtResults as Array<{ meanAbsDiffVsCanvas?: number; decoyPixels?: number; error?: string }>).every((r) => r.error !== undefined || (r.meanAbsDiffVsCanvas! < 4 && r.decoyPixels === 0)),
   };
   out.allOk = Object.values(out.checks as Record<string, boolean>).every(Boolean);
   return out;

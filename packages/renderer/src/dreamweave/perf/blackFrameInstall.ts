@@ -28,15 +28,17 @@ import { PboRowSampler, type SamplerGL } from './blackFrameSampler.js';
 import { acgl2FrameCount } from '../acgl2/frameCount.js';
 import { OverlayWatcher, describeElement, type OverlayEnv } from './blackFrameOverlays.js';
 
-/** The renderer parts the wiring reads (structural: three's WebGLRenderer satisfies it). */
+/** The world canvas parts the wiring reads (structural: scene/WorldCanvas.ts satisfies it). */
 export interface BlackFrameRenderer {
   readonly domElement: { width: number; height: number; style?: { visibility?: string }; addEventListener(t: string, fn: () => void): void; removeEventListener(t: string, fn: () => void): void };
   getPixelRatio(): number;
   /** Observed (wrapped) while the watcher is on; always called straight through. */
   setPixelRatio(value: number): void;
-  getRenderTarget(): unknown;
+  /** Absent on the world canvas (it is always the canvas, never a render target). */
+  getRenderTarget?(): unknown;
   getContext(): SamplerGL;
-  readonly info: { readonly render: { readonly calls: number; readonly triangles: number; readonly frame: number }; readonly memory: { readonly textures: number } };
+  /** Absent on the world canvas: three draws nothing there, so there are no counters; the facts read zeros. */
+  readonly info?: { readonly render: { readonly calls: number; readonly triangles: number; readonly frame: number }; readonly memory: { readonly textures: number } };
 }
 
 /** The SceneManager parts the wiring shadows and reads. */
@@ -155,11 +157,13 @@ export function createBlackFrameControl(host: BlackFrameSceneHost, page: BlackFr
   return control;
 }
 
+const NO_INFO = { render: { calls: 0, triangles: 0, frame: 0 }, memory: { textures: 0 } } as const;
+
 function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: BlackFramePage, env: BlackFrameEnv, watcher: BlackFrameWatcher, selfDisable: () => void): Session {
   const undo: Array<() => void> = [];
   const canvas = renderer.domElement;
   const gl = renderer.getContext();
-  const info = renderer.info;
+  const info = renderer.info ?? NO_INFO;
   const facts: FrameFacts = newFrameFacts();
 
   const warn = env.warn ?? ((line: string) => { console.warn(line); });
@@ -323,7 +327,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     const renderFrame = info.render.frame;
     if (!drew && renderFrame !== lastRenderFrame) flags |= FF.nonWorldRender;
     lastRenderFrame = renderFrame;
-    const bound = drew && renderer.getRenderTarget() !== null;
+    const bound = drew && (renderer.getRenderTarget?.() ?? null) !== null;
     if (bound) flags |= FF.targetLeftBound;
     // On screen for the player: not hidden, and not under the opaque portal tunnel (the reveal-pending tunnel is not yet up).
     const covered = (pb & 1) !== 0 && (pb & 4) === 0;

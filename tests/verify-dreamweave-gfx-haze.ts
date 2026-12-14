@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
 import { makeFog, fogHex } from './_harness/skyFogRecord.js';
@@ -273,10 +274,9 @@ describe('installHaze', () => {
     const { createHazeInstaller } = await import('../packages/renderer/src/dreamweave/gfx/haze/index.js');
     const { NO_EFFECTS } = await import('../packages/renderer/src/dreamweave/gfx/contract.js');
     const { NULL_ENV } = await import('../packages/renderer/src/dreamweave/gfx/env.js');
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, opts.cameraFar ?? 4000);
+    const camera = new CameraRecord(); // the world camera record: haze writes its far plane (C13b)
+    camera.setLens(60, 1, 0.1, opts.cameraFar ?? 4000); camera.update();
     let ext: Ext = null;
-    let projUpdates = 0;
-    camera.updateProjectionMatrix = (() => { projUpdates++; }) as typeof camera.updateProjectionMatrix;
     const flags = { map: false, fog: true, sealed: false, tier: opts.tier ?? 'high', loaded: Infinity };
     // SkyboxRenderer's contract: restoreRetailFog puts back what the last EXTENDED tick replaced (cad.last is what the fog shows).
     let lastTickExtended = false;
@@ -286,7 +286,7 @@ describe('installHaze', () => {
       restoreRetailFog: () => { restores++; if (lastTickExtended) { cad.last = retail.far; lastTickExtended = false; } },
     };
     const env = {
-      ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => opts.dd ?? 15, loadedDrawDistance: () => flags.loaded,
+      ...NULL_ENV, cameraRecord: () => camera, effectiveDrawDistance: () => opts.dd ?? 15, loadedDrawDistance: () => flags.loaded,
       fogHost: () => host,
       distanceFogEnabled: () => flags.fog, mapView: () => flags.map, sealedInterior: () => flags.sealed,
     };
@@ -316,7 +316,7 @@ describe('installHaze', () => {
       }
     };
     return {
-      camera, flags, infos, frames, retail, cad, ext: () => ext, proj: () => projUpdates, restores: () => restores,
+      camera, flags, infos, frames, retail, cad, ext: () => ext, proj: () => camera.serial, restores: () => restores,
       enable: () => listener!(on, env), disable: () => listener!({ ...on, haze: false }, env), classic: () => listener!(NO_EFFECTS, env),
       prime: () => { t += 0.1; hook!.before!({}); },
     };
@@ -596,10 +596,11 @@ describe('installHaze', () => {
     farState.ringOuterM = 6384;
     const { sky, fog } = hzMakeSky();
     sky.noteLandscapeLoaded();
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const camera = new CameraRecord();
+    camera.setLens(60, 1, 0.1, 4000); camera.update();
     const flags = { fog: true };
     const env = {
-      ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => 15, distanceFogEnabled: () => flags.fog,
+      ...NULL_ENV, cameraRecord: () => camera, effectiveDrawDistance: () => 15, distanceFogEnabled: () => flags.fog,
       fogHost: () => ({ setFogExtension: (e: never) => sky.setFogExtension(e), restoreRetailFog: () => sky.restoreRetailFog() }),
     };
     let hook: { before?: (c: unknown) => void } | null = null;

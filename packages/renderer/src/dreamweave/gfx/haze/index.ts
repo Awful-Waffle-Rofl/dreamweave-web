@@ -14,7 +14,7 @@
  * inside the listener: frame hooks only run on Enhanced frames, so Classic never waits for one.
  * The colour tint (fog toward the sky behind it) and its sky probe are dropped under acgl2: docs/acgl2-dropped-enhanced.md section 14.
  */
-import * as THREE from 'three';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
@@ -68,24 +68,24 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
     };
 
     /**
-     * The camera's own far plane, captured the first time haze sees the camera (at install when it exists, else on the first
+     * The world camera record's own far plane, captured the first time haze sees the record (at install when it exists, else on the first
      * plane write), before haze has ever moved it: the retail plane every release returns to, so Classic's never changes.
      */
     let retailPlane: number | null = null;
-    const camera = (): THREE.PerspectiveCamera | null => {
-      const cam = rt.env().camera();
-      if (cam && retailPlane === null) retailPlane = cam.far;
-      return cam;
+    const camera = (): CameraRecord | null => {
+      const rec = rt.env().cameraRecord?.() ?? null;
+      if (rec && retailPlane === null) retailPlane = rec.far;
+      return rec;
     };
     camera();
-    /** Far plane for a fog end, or the retail plane (null). */
+    /** Far plane for a fog end, or the retail plane (null): written to the camera record (lens kept, matrices re-derived). */
     const setPlane = (fogEnd: number | null): void => {
-      const cam = camera();
-      if (!cam || retailPlane === null) return;
+      const rec = camera();
+      if (!rec || retailPlane === null) return;
       const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane);
-      if (cam.far === far) return;
-      cam.far = far;
-      cam.updateProjectionMatrix();
+      if (rec.far === far) return;
+      rec.setLens(rec.fovDeg, rec.aspect, rec.near, far);
+      rec.update();
     };
 
     /**
@@ -177,7 +177,7 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       const tier = rt.state().active;
       return {
         on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar) : null,
-        fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().camera()?.far ?? null, retailNear,
+        fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().cameraRecord?.()?.far ?? null, retailNear,
       };
     });
   };

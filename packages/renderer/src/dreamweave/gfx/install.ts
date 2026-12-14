@@ -24,6 +24,7 @@
  * `runtime.shader.retailOnly` runs an extra render with the scaffold at its retail defaults.
  */
 import type * as THREE from 'three';
+import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import { setRetailShaderExtension, type RetailShaderExtension } from '../../models/RetailLighting.js';
 import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
@@ -42,7 +43,7 @@ import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderR
 export interface GfxSceneHost {
   scene: THREE.Scene;
   camera: THREE.Camera;
-  frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null;
+  frameHook: ((renderer: WorldCanvas, draw: () => void) => void) | null;
   frameShed: { shed(): boolean; restore(): boolean } | null;
 }
 
@@ -123,7 +124,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
     scene: () => host.scene, camera: () => host.camera, state: () => controller.get(), env,
   });
   const registry = deps.registry ?? createRetailShaderRegistry();
-  const hook = (renderer: THREE.WebGLRenderer, draw: () => void): void => pipeline.renderFrame(renderer, draw);
+  const hook = (renderer: WorldCanvas, draw: () => void): void => pipeline.renderFrame(renderer, draw);
   const fanout = new GfxEffectsFanout(env);
   const debug = new GfxDebugRegistry();
   let attached = false;

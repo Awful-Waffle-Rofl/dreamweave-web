@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
-  mirrorCameraX, isMirroredCamera, installMirrorAwareCulling, type MirrorCullingRenderer,
+  mirrorCameraX, installMirrorAwareCulling, type MirrorCullingRenderer,
 } from '../packages/renderer/src/scene/WorldMirror.js';
 import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 
@@ -51,7 +51,7 @@ function acForward(cc: CameraController): { east: number; north: number } {
 describe('CORE.18 — world camera projection is true-handed', () => {
   it('facing north, an object to the EAST draws right of centre and WEST draws left (retail Holtburg frame)', () => {
     const { sm } = northFacingWorldCamera();
-    expect(isMirroredCamera(sm.camera)).toBe(true);
+    expect(sm.cameraRecord.mirrored).toBe(true);
     // The Bind Stone (dEast +60.7) / Portal to Town Network (dEast −69.9)
     // arrangement from the A/B probe, scaled into view.
     const east = acToThree(+20, 30, 1.6);

@@ -637,7 +637,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, programKindLabel } from './telemetry/MainThreadCost.js';
+import { PHASE, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -2433,7 +2433,7 @@ async function main() {
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
-    textureSamplerPrefs.setMaxAnisotropy(sceneManager.renderer.capabilities.getMaxAnisotropy());
+    textureSamplerPrefs.setMaxAnisotropy(sceneManager.renderer.getMaxAnisotropy());
   }
 
   const cameraController = new CameraController(sceneManager.camera);
@@ -2444,12 +2444,7 @@ async function main() {
   // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
   const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
   if (diagOn && compileTrace) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
-  // DreamWeave fork: with no trace, `?diag=1`'s first-minute report still gets each program's kind (with no draw to name its object).
-  const programCreations = new ProgramCreationCounter((p, existing) => {
-    if (compileTrace) compileTrace.noteProgram(p, existing);
-    else if (diagOn) programKinds.note(programKindLabel(p), null);
-  });
-  if (sceneManager.renderer) compileTrace?.wrapRenderer(sceneManager.renderer);
+  // C13b: three draws nothing on the world canvas, so there is no draw to wrap (CompileTrace.wrapRenderer) and no program list to count (ProgramCreationCounter.sample).
   // PERF.p1-warm-timeline - debug pages only: textures / geometries the world's own draw uploaded first (__ac.firstDrawUploads).
   const firstDrawUploads = debugGlobalsEnabled() ? new FirstDrawUploads() : null;
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
@@ -2465,24 +2460,21 @@ async function main() {
     msaaOff: () => !contextAntialias(),
     drawDistanceSteps: () => sceneManager.dynamicResolution?.distanceSteps ?? 0,
     // One reused object (dreamweave/buildLightWorldReporter.ts): the light reporter reads this every drawn frame, so it must not allocate.
-    drawStats: reusableDrawStats(() => sceneManager.renderer?.info?.render),
-    // PERF.slow-first-minute-diagnostics — programs created (hooked now, before the world's
-    // materials compile), the renderer's live resources and the scene's size at the event.
-    programsCreated: () => programCreations.sample(sceneManager.renderer?.info),
+    // C13b: acgl2's own draw and triangle counts of the last frame it drew (the numbers three.js's `renderer.info.render` held while three drew the world; three draws nothing now).
+    drawStats: reusableDrawStats(() => {
+      const st = acgl2Handle?.stats;
+      return st ? { calls: st.draws, triangles: st.triangles } : null;
+    }),
     // TELEM.first-minute-cover-split — whether compileAsync links off the main thread here.
     // TELEM.first-minute-after-cover-programs — the programs created since the last measured frame, by kind.
     programKinds: (coverLift) => programKinds.drain(coverLift),
-    rendererState: () => {
-      const info = sceneManager.renderer?.info;
-      return info ? { programs: info.programs?.length ?? 0, geometries: info.memory.geometries, textures: info.memory.textures } : null;
-    },
+    // C13b: no `programsCreated` / `rendererState`: they were three's program list and resource counters, and three holds none on the world canvas (the reports carry null).
     sceneObjects: () => {
       let n = 0;
       sceneManager.scene.traverse(() => { n++; });
       return n;
     },
   });
-  if (compileTrace || diagOn) programCreations.sample(sceneManager.renderer?.info); // DreamWeave fork: hooked only when something reads it
 
   // ── Rebindable keyboard system (VISUAL.127) ────────────────────────────
   // One registry drives BOTH movement (via CameraController.keyTranslator) and
@@ -2746,6 +2738,8 @@ async function main() {
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
   // acgl2 drew the last frame to the end: read at every pick (the find answers from acgl2's data only while it is true).
   let acgl2DrewFrame: () => boolean = () => true;
+  /** The acgl2 handle (its last frame's stats feed the reporter's drawStats); null until the install ran. */
+  let acgl2Handle: Acgl2Installation['handle'] | null = null;
   const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const acgl2IndoorViewRecord = new IndoorViewRecord();
@@ -23647,13 +23641,7 @@ async function main() {
         const cp = sceneManager.cameraRecord.pos;
         detailTexturing.setLandscapeOrigin(cp[0], cp[2]);
       }
-      const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
-      const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
       renderWorldGated();
-      if (mem && firstDrawUploads) {
-        firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },
-          { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
-      }
     }
     // C9: before the world is entered the page canvas is visibility:hidden (the splash and char-select hide it), so a login tunnel is drawn into nothing:
     // show the canvas while the tunnel is open, and hide it again when the tunnel closes before the world starts.
@@ -23747,7 +23735,6 @@ async function main() {
     appearanceOf: (desc) => serverObjectManager?.appearanceOf(desc) ?? null,
   });
   gameUI.setUIHost({
-    get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
     get portalTunnel() { return acgl2PortalTunnel; },
     paperdollFigure,
@@ -23825,7 +23812,6 @@ async function main() {
     get contentSize() {
       let sceneObjects = 0;
       sceneManager.scene.traverse(() => { sceneObjects++; });
-      const info = sceneManager.renderer?.info;
       const lbCensus = landblockObjects.census();
       return {
         shownBlocks: lbCensus.shownBlocks, shownModels: lbCensus.shownModels,
@@ -23834,7 +23820,7 @@ async function main() {
         collisionKeys: lbCensus.collisionKeys, terrainBlocks: terrainStreamer.loadedBlockCount,
         // Collision keys of the last arrival's ring blocks only (the exact check: prefetch blocks outside the ring load in timing order); null with no active ring.
         ...ringContentReadings(arrivalRing.debugRingKeys, landblockObjects),
-        textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
+        textures: null, geometries: null, programs: null, // three's resource counters: three holds none on the world canvas (C13b)
       };
     },
     compileTrace,
@@ -24094,6 +24080,7 @@ async function main() {
     acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2DrewFrame = () => acgl2Install.drewFrame();
+    acgl2Handle = acgl2Install.handle;
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg && acgl2DiagTools) {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */

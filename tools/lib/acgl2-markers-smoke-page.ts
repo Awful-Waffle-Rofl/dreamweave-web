@@ -1,13 +1,14 @@
 /**
  * Browser half of tools/acgl2-markers-gl-smoke.ts (M6): the DreamWeave world markers (quest glyphs, pin and Nav beams with their pools and labels, Patrol's rings and ribbon) drawn by acgl2
- * against the same markers drawn by THREE, on one real WebGL2 context (SwiftShader in headless Chrome). three's side is the REAL overlay classes (QuestMarkerOverlay, PinBeamOverlay,
- * NavWaypointOverlay, PatrolMarkerOverlay) driven the way main.ts drives them and rendered by three. acgl2's side is the same overlay objects read by the REAL `MarkerAdopter` into the REAL
- * `Acgl2.markers` and drawn at the end of `drawAlpha` in an acgl2-only frame (clear, beginFrame, drawAlpha: three is never asked to render it). Same camera (CORE.18 mirror), same clear colour.
+ * on one real WebGL2 context (SwiftShader in headless Chrome). the REAL overlay classes (QuestMarkerOverlay, PinBeamOverlay,
+ * NavWaypointOverlay, PatrolMarkerOverlay) driven the way main.ts drives them, on the world canvas (WorldCanvas, no three renderer). The same overlay objects are read by the REAL `MarkerAdopter` into the REAL
+ * `Acgl2.markers` and drawn at the end of `drawAlpha` in an acgl2-only frame (clear, beginFrame, drawAlpha: there is no three draw). Same camera (CORE.18 mirror), same clear colour.
  * Cases: every marker kind on its own (quest ask and bang with a hint, a near pin with pool and label, a far pin at the far plane, a Nav beam and ring, Patrol rings and ribbon), a mixed
- * frame, an opaque box in front of a beam and a glyph (the depth test), a three frame after an acgl2 frame being unchanged, and a positive control.
+ * frame, an opaque box in front of a beam and a glyph (the depth test), and a positive control.
  * Writes JSON into <pre id="glsl-check-result">.
  */
 import * as THREE from 'three';
+import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import * as Markers from '../../packages/acgl2/src/world/Markers.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
@@ -24,7 +25,7 @@ import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
 import { NametagOverlay, nametagTextRaster } from '../../packages/renderer/src/scene/Nametags.js';
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { createSkyLightsRecord, setSunDir } from '../../packages/world-geom/src/records/skyLight.js';
-import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 
@@ -70,11 +71,9 @@ try {
   result.renderer = gl0 ? String((gl0.getExtension('WEBGL_debug_renderer_info') ? gl0.getParameter(0x9246) : gl0.getParameter(gl0.RENDERER))) : 'no webgl2';
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, preserveDrawingBuffer: true });
+  const renderer = new WorldCanvas(canvas, false);
   renderer.setPixelRatio(1); renderer.setSize(W, H, false);
-  renderer.setClearColor(new THREE.Color().setRGB(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, THREE.SRGBColorSpace), 1);
-  installMirrorAwareCulling(renderer as unknown as Parameters<typeof installMirrorAwareCulling>[0]);
-  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const gl = renderer.getContext();
   const errors: string[] = [];
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
 
@@ -91,7 +90,6 @@ try {
   const patrol = new PatrolMarkerOverlay(record);
 
   const core = new Acgl2({ gl });
-  renderer.resetState();
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
@@ -162,8 +160,33 @@ try {
   const tagPos = (guid: number, out: { x: number; y: number; z: number }): boolean => { const p = tagSpots.get(guid); if (!p) return false; out.x = p.x; out.y = p.y; out.z = p.z; return true; };
   const tagEntry = (guid: number, tag: string, ticker: string | null) => ({ guid, type: 'Monster' as const, tag, ticker, lift: 2, dist: 8, display: { enabled: true, tagColor: -65536, tagSize: 0.6, tickerColor: -16711936, tickerSize: 0.4 } });
 
-  const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
-  /** One acgl2-only frame as the host runs it: the clear, then drawAlpha (which ends with the markers). Three draws nothing but the depth-test occluder box (below). */
+  // Test rig only: acgl2's own opaque world is not under test here, so the occluder box stands in for it in the depth buffer. A raw-GL box (no three renderer): one program, depth test and write on, no culling (the camera is mirrored).
+  const boxProg = (() => {
+    const mk = (type: number, src: string): WebGLShader => { const sh = gl.createShader(type)!; gl.shaderSource(sh, src); gl.compileShader(sh); if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(`occluder shader: ${gl.getShaderInfoLog(sh)}`); return sh; };
+    const pr = gl.createProgram()!;
+    gl.attachShader(pr, mk(gl.VERTEX_SHADER, '#version 300 es\nin vec3 a_pos; uniform mat4 u_mvp; void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); }'));
+    gl.attachShader(pr, mk(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(0.2, 0.4, 0.6, 1.0); }'));
+    gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(`occluder link: ${gl.getProgramInfoLog(pr)}`);
+    return pr;
+  })();
+  const boxGeo = new THREE.BoxGeometry(3, 8, 0.5);
+  const boxVbo = gl.createBuffer()!; gl.bindBuffer(gl.ARRAY_BUFFER, boxVbo); gl.bufferData(gl.ARRAY_BUFFER, boxGeo.getAttribute('position').array as Float32Array, gl.STATIC_DRAW);
+  const boxIbo = gl.createBuffer()!; gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, boxIbo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(boxGeo.getIndex()!.array as ArrayLike<number>), gl.STATIC_DRAW);
+  const boxVao = gl.createVertexArray()!; gl.bindVertexArray(boxVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, boxVbo); const aPos = gl.getAttribLocation(boxProg, 'a_pos'); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, boxIbo); gl.bindVertexArray(null);
+  const drawOccluder = (): void => {
+    occluder.updateMatrixWorld(true);
+    const mvp = new THREE.Matrix4().copy(camera.projectionMatrix).multiply(new THREE.Matrix4().copy(camera.matrixWorld).invert()).multiply(occluder.matrixWorld);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
+    gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.STENCIL_TEST);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true); gl.colorMask(true, true, true, true);
+    gl.useProgram(boxProg); gl.uniformMatrix4fv(gl.getUniformLocation(boxProg, 'u_mvp'), false, mvp.elements);
+    gl.bindVertexArray(boxVao); gl.drawElements(gl.TRIANGLES, boxGeo.getIndex()!.count, gl.UNSIGNED_SHORT, 0); gl.bindVertexArray(null);
+    gl.useProgram(null);
+  };
+  /** One acgl2-only frame as the host runs it: the clear, then drawAlpha (which ends with the markers). The depth-test occluder box (a raw-GL stand-in for the opaque world) is the only other draw. */
   const acglFrame = (): { px: Uint8Array; taken: number } => {
     err('before acglFrame');
     syncCam();
@@ -171,22 +194,13 @@ try {
     err('beginFrame');
     record.begin(); navLines.emit(); quest.emit(); pins.emit(); nav.emit(); patrol.emit(); tags.emit(tagPos); // the record-native overlays write their items before the adopter's copy loop
     const taken = adopter.frame(core.markers);
-    renderer.resetState(); core.invalidateGlState();
+    core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (occluder.visible) {
-      // Test rig only: acgl2's own opaque world is not under test here, so the occluder box stands in for it in the depth buffer (three draws the box and nothing else, into the cleared canvas).
-      const held = scene.children.filter((o) => o !== occluder && o.visible && !(o as THREE.Light).isLight);
-      for (const o of held) o.visible = false;
-      renderer.resetState(); renderer.autoClear = false;
-      renderer.render(scene, camera);
-      renderer.autoClear = true;
-      for (const o of held) o.visible = true;
-    }
-    renderer.resetState(); core.invalidateGlState();
+    if (occluder.visible) drawOccluder();
+    core.invalidateGlState();
     err('before drawAlpha');
     core.drawAlpha(target);
     err(`drawAlpha taken=${taken}`);
-    renderer.resetState();
     return { px: readCanvas(gl), taken };
   };
 
@@ -322,13 +336,6 @@ try {
   const openNone = acglFrame();
   const hid = compare(behind.px, wallOnly.px), shown = compare(open.px, openNone.px);
   results.push({ name: 'nametags: a wall in front hides the tag (depth test); the same tag without the wall is drawn', ok: behind.taken === 1 && hid.differing === 0 && shown.differing > 60, metrics: { takenBehind: behind.taken, hiddenDiffering: hid.differing, openDiffering: shown.differing } });
-
-  // A plain three frame after an acgl2 frame is byte-identical to the one before: the acgl2 frame leaves three's state (and the overlays' own objects) as it found them.
-  clearAll(); setups.mixed();
-  const plainBefore = threeFrame();
-  acglFrame();
-  const plainAfter = threeFrame();
-  results.push({ name: 'a plain three frame after acgl2 drew the markers is byte-identical to the one before', ok: same(plainBefore, plainAfter) });
 
   result.images = images;
   result.results = results;
