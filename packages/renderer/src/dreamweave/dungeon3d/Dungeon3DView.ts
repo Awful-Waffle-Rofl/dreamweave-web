@@ -63,7 +63,7 @@ export class Dungeon3DView {
   /** Holds the pin, player and compass labels; the window puts it over the canvas. */
   readonly labels: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
-  private readonly view: SceneView | null;
+  private view: SceneView | null;
   private readonly look = newLookCamera();
   private readonly kindRgb: Record<Kind, Rgb> = { floor: linearOf(KIND_COLOR.floor), stairs: linearOf(KIND_COLOR.stairs), walls: linearOf(KIND_COLOR.walls) };
   private readonly playerRgb = linearOf(PLAYER_COLOR);
@@ -91,7 +91,14 @@ export class Dungeon3DView {
   constructor(canvas: HTMLCanvasElement, deps: Dungeon3DViewDeps) {
     this.canvas = canvas;
     this.view = deps.openScene();
-    if (this.view) this.defineShapes(this.view);
+    if (this.view) {
+      try { this.defineShapes(this.view); } catch (err) {
+        // A viewport that cannot take the shapes is no view: the window opens blank with its notice (nothing else draws).
+        console.warn('Dungeon 3D view: could not set up the acgl2 scene view', err);
+        try { this.view.close(); } catch { /* already gone */ }
+        this.view = null;
+      }
+    }
 
     this.labels = document.createElement('div');
     this.labels.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden;pointer-events:none;';
@@ -133,7 +140,8 @@ export class Dungeon3DView {
   }
 
   setMeshes(set: DungeonMeshSet | null): void {
-    const m = this.view?.markers;
+    const v = this.view;
+    const m = v && !v.closed ? v.markers : null; // a view closed by a fault or the switch holds no meshes any more
     if (m) for (const l of this.layers) for (const id of l.ids) m.removeMesh(id);
     this.layers = [];
     if (!set || !m) return;

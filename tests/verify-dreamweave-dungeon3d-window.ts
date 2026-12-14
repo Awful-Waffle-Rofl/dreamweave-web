@@ -483,7 +483,7 @@ describe('Dungeon 3D view draw order', () => {
     view.render(orbit);
     // MESH's floor triangle at layer -6 is (0, -6, 0), (4, -6, 0), (0, -6, -4) in the scene frame; the mesh defined for acgl2 has z flipped.
     const ids = [...fake.meshes.keys()].filter((id) => id >= 100);
-    const flipped = ids.map((id) => [...fake.meshes.get(id)!.positions]).some((p) => p.length === 9 && p[2] === -0 && p[8] === 4);
+    const flipped = ids.map((id) => [...fake.meshes.get(id)!.positions]).some((p) => p.length === 9 && Object.is(p[2], -0) && p[8] === 4);
     expect(flipped).toBe(true);
     const arrow = fake.last.find((i) => i.mesh === 1)!;
     expect(arrow.x).toBe(2);
@@ -534,6 +534,36 @@ describe('Dungeon 3D window failures and bounds', () => {
     expect(blank.style.display).toBe('flex');
     expect(r.made[0]!.draws).toBe(1); // nothing more was drawn
     r.win.close();
+  });
+
+  it('a mesh fed after the view closed mid-build (a fault or the switch while the builder runs) does not throw out of frame()', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    r.win.frame(IN());
+    r.made[0]!.closed = true; // acgl2 closed it; the fake's markers now throw when read, as a disposed viewport's pass would
+    expect(() => r.made[0]!.markers).toThrow();
+    r.clock.t += 50;
+    expect(() => r.win.frame(IN({ mesh: meshSet() }))).not.toThrow(); // the builder finished: a new mesh arrives
+    expect(() => { r.clock.t += 50; r.win.frame(IN({ mesh: null, px: 3 })); }).not.toThrow(); // and is dropped again
+    expect(q(r.parent, '[data-d3-blank]').style.display).toBe('flex');
+    r.win.close();
+  });
+
+  it('a viewport that cannot take the shapes (defineMesh throws) is no view: the window opens blank with the notice, the view is closed once, nothing throws', () => {
+    const r = rig();
+    const open = r.scenes.open;
+    r.scenes.open = () => { const v = open() as FakeSceneView; v.failDefine = true; return v; };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(() => r.win.open(0, { x: 1, y: 1, z: 0 })).not.toThrow();
+      expect(r.win.isOpen).toBe(true);
+      expect(r.made[0]!.closes).toBe(1);
+      expect(q(r.parent, '[data-d3-blank]').style.display).toBe('flex');
+      expect(() => { r.clock.t += 50; r.win.frame(IN({ mesh: MESH })); }).not.toThrow();
+      expect(r.renders()).toBe(0);
+      r.win.close();
+      expect(r.made[0]!.closes).toBe(1);
+    } finally { warn.mockRestore(); }
   });
 
   it('a draw that answers false (a lost context) leaves the window as it is', () => {
