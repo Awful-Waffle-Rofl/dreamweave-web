@@ -6,7 +6,7 @@ import { disposeObjectTree } from './MaterialOwnership.js';
 import { refreshRecord, setServerTranslucency } from './ObjectTranslucency.js';
 import { dropHeldRecord, holdCopyRecord } from './HeldRecords.js';
 import { linkedRecord } from './PartRecordLink.js';
-import { WIELDED_PLACEMENT_KEY } from './HeldKeys.js';
+import { WIELDED_PLACEMENT_KEY, WIELDED_SCALE_KEY, WIELDED_SETUP_KEY } from './HeldKeys.js';
 import { PLACEMENT_RESTING, resolvedPlacementFrameId } from './SetupModelGroup.js';
 
 /**
@@ -153,7 +153,7 @@ export interface WieldedMeshBuilder {
  */
 /** userData flag: this wielded mesh was built while a streamed DAT file was missing. */
 export const WIELDED_BUILT_WITH_MISS_KEY = 'acWieldedBuiltWithMiss';
-export { WIELDED_PLACEMENT_KEY } from './HeldKeys.js';
+export { WIELDED_PLACEMENT_KEY, WIELDED_SETUP_KEY, WIELDED_SCALE_KEY } from './HeldKeys.js';
 /**
  * userData: the placement frame id the Setup actually used for that Placement
  * after SetPlacementFrame's fallback (resolvedPlacementFrameId; null = identity):
@@ -196,6 +196,8 @@ export function buildWieldedItemMesh(
   if (mesh && translucency > 0) setServerTranslucency(mesh, translucency);
   if (mesh) {
     mesh.userData[WIELDED_PLACEMENT_KEY] = placement;
+    mesh.userData[WIELDED_SETUP_KEY] = visual.setupId;
+    mesh.userData[WIELDED_SCALE_KEY] = visual.objScale;
     const setup = builder.loadSetupModel?.(visual.setupId);
     mesh.userData[WIELDED_FRAME_KEY] = setup ? resolvedPlacementFrameId(setup, placement) : null;
   }
@@ -248,8 +250,9 @@ export function fileHeldCopy(part: THREE.Object3D, copy: THREE.Object3D, wielded
   const parent = part.parent;
   const holder = parent === null ? undefined : linkedRecord(parent);
   if (holder === undefined) return;
-  const placement = copy.userData[WIELDED_PLACEMENT_KEY];
-  holdCopyRecord(holder, copy, wieldedGuid, parentLocation, typeof placement === 'number' ? placement : NaN);
+  const placement = copy.userData[WIELDED_PLACEMENT_KEY], setupId = copy.userData[WIELDED_SETUP_KEY], objScale = copy.userData[WIELDED_SCALE_KEY];
+  holdCopyRecord(holder, copy, wieldedGuid, parentLocation, typeof placement === 'number' ? placement : NaN,
+    typeof setupId === 'number' ? { setupId, objScale: typeof objScale === 'number' ? objScale : 1 } : undefined);
   refreshRecord(copy);
 }
 
