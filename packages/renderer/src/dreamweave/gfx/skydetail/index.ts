@@ -87,7 +87,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
      */
     const bakesByContent = new Map<string, BakeEntry>();
     const byImage = new WeakMap<object, BakeEntry>();
-    /** The one report per disc whose record entry has no image (keyed by its bake spec, which is per disc). */
+    /** The one report per disc whose record entry has no image (keyed by the record's disc object: the sun's bake spec is one shared constant, a disc is per sky build). */
     const noImage = new WeakMap<object, BakeEntry>();
     const liveBakes = new Set<BakeEntry>();
     const pending = new Set<Promise<void>>();
@@ -119,15 +119,16 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     };
 
     /** A disc's bake (moon or sun), starting it on first sight; the finished entry's record disc, or null until it is ready (the retail map draws meanwhile). */
-    const discFor = (gfxId: number, kind: 'moon' | 'sun', what: 'moon disc' | 'sun', spec: SkyBakeSpec, img: { width?: number; height?: number; data?: unknown } | null | undefined): SkyDetailDisc | null => {
+    const discFor = (disc: SkyDisc, kind: 'moon' | 'sun', what: 'moon disc' | 'sun', spec: SkyBakeSpec, img: { width?: number; height?: number; data?: unknown } | null | undefined): SkyDetailDisc | null => {
+      const gfxId = disc.gfxId;
       if (!img) { // the disc's surface has no texture, or it did not decode: reported once per sky build, drawn retail
-        const none = noImage.get(spec);
+        const none = noImage.get(disc);
         if (!none) {
           const e: BakeEntry = {
             gfxId, kind, state: 'failed', width: 0, height: 0, bytes: null, disc: null, ms: 0, fnv: 0,
             error: `skydetail: ${what} 0x${gfxId.toString(16).padStart(8, '0')} has no decoded image; drawn retail`,
           };
-          noImage.set(spec, e);
+          noImage.set(disc, e);
           liveBakes.add(e);
           lastError = e.error;
         }
@@ -177,12 +178,12 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
         pushSkyDetailMoon(record, moon.gfxId);
         let spec = moonSpecs.get(moon);
         if (!spec) { spec = { kind: 'moon', params }; moonSpecs.set(moon, spec); }
-        const d = discFor(moon.gfxId, 'moon', 'moon disc', spec, moon.image);
+        const d = discFor(moon, 'moon', 'moon disc', spec, moon.image);
         if (d) pushSkyDetailDisc(record, d);
       }
       const sun = findSkyDisc(ctx.env.skyDiscs(), 'sun');
       if (sun) {
-        const d = discFor(sun.gfxId, 'sun', 'sun', SUN_SPEC, sun.image);
+        const d = discFor(sun, 'sun', 'sun', SUN_SPEC, sun.image);
         if (d) pushSkyDetailDisc(record, d);
       }
       lastReason = sealed ? 'sealed' : 'drawn';

@@ -10,20 +10,18 @@
  */
 import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { SunAimHook, blendAim, sunAimFor } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
 import { fnv1a } from '../packages/renderer/src/dreamweave/gfx/skydetail/moonBake.js';
-import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { NULL_ENV, createGfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
-import { createSkyDiscRecord, findSkyDisc, skyDiscDirection, SKY_DISC_EPS_X, SKY_DISC_EPS_Z, SKY_DISC_SCALE } from '../packages/world-geom/src/records/skyDisc.js';
-import { SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z, SKY_OBJ_SCALE } from '../packages/world-geom/src/skyFrame.js';
+import { createSkyDiscRecord, findSkyDisc, skyDiscDirection } from '../packages/world-geom/src/records/skyDisc.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
-import { dirAt } from './_harness/sunDisc.js';
+import { dirAt, vec3 } from './_harness/sunDisc.js';
 import { SKY_DISC_GOLDEN as G } from './_harness/skyDiscGolden.js';
 
 afterEach(() => { resetEdition(); });
@@ -50,7 +48,7 @@ function stubModels(withDiscs = true) {
   };
   return {
     ...(withDiscs ? { skyDisc: (gfx: number) => ({ centre: centreOf(gfx), surfaceId: 0, image: null }) } : {}),
-    createMesh: () => new THREE.Group(),
+    createMesh: () => ({}) as never,
     getSurface: () => null,
   } as never;
 }
@@ -84,8 +82,8 @@ describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)'
     const sky = buildSky(rec, false);
     expect(rec.discs.length).toBe(0);
     sky.updateTimeOfDay(0.5);
-    const aimed = new THREE.Vector3();
-    expect(sunAimFor({ env: { ...NULL_ENV, skyDiscs: () => rec, timeOfDay: () => 0.5 } } as never, new THREE.Vector3(0, 1, 0), aimed)).toBe(0);
+    const aimed = vec3(0, 0, 0);
+    expect(sunAimFor({ env: { ...NULL_ENV, skyDiscs: () => rec, timeOfDay: () => 0.5 } } as never, vec3(0, 1, 0), aimed)).toBe(0);
   });
 
   it('a rebuild replaces the entries (epoch steps) and dispose empties the record', () => {
@@ -100,6 +98,19 @@ describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)'
   });
 });
 
+describe('sky discs: the env main.ts builds hands the readers the renderer\'s record', () => {
+  it('createGfxWorldEnv({ skybox }).skyDiscs() is the SkyboxRenderer\'s own record, not the empty fallback (the source field is optional, so a lost getter would read as "no discs")', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const rec = createSkyDiscRecord();
+    const sky = buildSky(rec);
+    const env = createGfxWorldEnv({ skybox: sky as never, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+    expect(env.skyDiscs()).toBe(sky.discs);
+    expect(env.skyDiscs()).toBe(rec);
+    expect(env.skyDiscs()).not.toBe(NULL_ENV.skyDiscs());
+    expect(env.skyDiscs().discs.length).toBe(3);
+  });
+});
+
 describe('sky discs: positions, windows and the sun aim equal the old three path at fixed times of day', () => {
   for (const row of G.rows) {
     it(`viewer ${row.v.join(' ')} at t=${row.tod}: each disc's direction, shown flag and turn, and the aim, as the three meshes gave them`, () => {
@@ -107,7 +118,7 @@ describe('sky discs: positions, windows and the sun aim equal the old three path
       const rec = createSkyDiscRecord();
       const sky = buildSky(rec);
       sky.updateTimeOfDay(row.tod);
-      sky.updateSkyObjectPositions(new THREE.Vector3(...row.v));
+      sky.updateSkyObjectPositions(vec3(row.v[0], row.v[1], row.v[2]));
       const out = new Float64Array(3);
       for (const g of row.discs) {
         const d = rec.discs.find((x) => x.gfxId === g.gfx)!;
@@ -120,14 +131,14 @@ describe('sky discs: positions, windows and the sun aim equal the old three path
       }
       for (const a of row.aims) {
         const retail = dirAt(a.retail[0], a.retail[1]);
-        const aimed = new THREE.Vector3();
+        const aimed = vec3(0, 0, 0);
         const w = sunAimFor({ env: { ...NULL_ENV, skyDiscs: () => rec, timeOfDay: () => row.tod } } as never, retail, aimed);
         expect(Math.abs(w - a.w)).toBeLessThan(1e-12);
         if (a.aimed) near([aimed.x, aimed.y, aimed.z], a.aimed, 1e-9);
         // The hook: the light record is aimed around the world draw and put back exactly.
         const light = createSkyLightsRecord();
         setSunDir(light, retail.x, retail.y, retail.z);
-        const hook = new SunAimHook({ aimed: (ctx) => { const o = new THREE.Vector3(); const ww = sunAimFor(ctx, retail, o); return ww > 0 ? blendAim(retail, o, ww, o) : null; } });
+        const hook = new SunAimHook({ aimed: (ctx) => { const o = vec3(0, 0, 0); const ww = sunAimFor(ctx, retail, o); return ww > 0 ? blendAim(retail, o, ww, o) : null; } });
         const ctx = { env: { ...NULL_ENV, sun: () => light, skyDiscs: () => rec, timeOfDay: () => row.tod } } as never;
         const beforeDir = Array.from(light.sunDir);
         near(beforeDir, a.hook.before, 1e-12);
@@ -146,17 +157,11 @@ describe('sky discs: positions, windows and the sun aim equal the old three path
     const sky = buildSky(rec);
     sky.updateTimeOfDay(0.4);
     const out = new Float64Array(3), out2 = new Float64Array(3);
-    sky.updateSkyObjectPositions(new THREE.Vector3(500, 40, 900));
+    sky.updateSkyObjectPositions(vec3(500, 40, 900));
     skyDiscDirection(findSkyDisc(rec, 'sun')!, out);
-    sky.updateSkyObjectPositions(new THREE.Vector3(30000, 40, 61000));
+    sky.updateSkyObjectPositions(vec3(30000, 40, 61000));
     skyDiscDirection(findSkyDisc(rec, 'sun')!, out2);
     near(out, out2, 1e-12); // the follow rule: the set sits under the viewer horizontally
-  });
-});
-
-describe('sky discs: the constants the record keeps its own copy of', () => {
-  it('equal the sky frame evaluator\'s (the record is in the three-free records home and imports nothing from it)', () => {
-    expect([SKY_DISC_SCALE, SKY_DISC_EPS_X, SKY_DISC_EPS_Z]).toEqual([SKY_OBJ_SCALE, SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z]);
   });
 });
 

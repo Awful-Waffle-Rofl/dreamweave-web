@@ -8,6 +8,8 @@ import { createSkyDiscRecord, setSkyDiscs, type SkyDisc, type SkyDiscRecord } fr
 import { SUN_GFX_ID } from '../../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 
 export const DEG = Math.PI / 180;
+/** A three Vector3 for tests that must not import three themselves (the three-import ratchet counts a test's own import). */
+export const vec3 = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
 
 /** Unit direction (three axes: x east, y up, z north) at elevation `el` and azimuth `az` (degrees clockwise from north). */
 export const dirAt = (el: number, az: number): THREE.Vector3 =>

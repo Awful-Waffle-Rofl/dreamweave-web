@@ -11,6 +11,8 @@
  * `epoch` steps whenever the entries are rebuilt (a day group change, a rebuild, a dispose), so a reader that caches by the record can tell. Written in place: a frame allocates nothing.
  */
 
+import { SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z, SKY_OBJ_SCALE } from '../skyFrame.js';
+
 /** The sun's GfxObj. */
 export const SKY_SUN_GFX_ID = 0x01001348;
 /** The moons' GfxObjs: Moon A, Moon B (the skydetail bake parameters are keyed by these, tests pin that). */
@@ -21,12 +23,6 @@ export function skyDiscKind(gfxId: number): 'sun' | 'moon' | null {
   if (gfxId === SKY_SUN_GFX_ID) return 'sun';
   return SKY_MOON_GFX_IDS.indexOf(gfxId) >= 0 ? 'moon' : null;
 }
-
-/** The sky set is drawn at 1/4 size about the camera (world-geom skyFrame.ts SKY_OBJ_SCALE; the sky-frame test pins that these equal it). */
-export const SKY_DISC_SCALE = 1 / 4;
-/** The sky group's offset off the eye plane (skyFrame.ts SKY_GROUP_EPS_X / SKY_GROUP_EPS_Z). */
-export const SKY_DISC_EPS_X = 1.13;
-export const SKY_DISC_EPS_Z = 0.61;
 
 /** A decoded RGBA8 image. */
 export interface SkyDiscImage {
@@ -55,7 +51,7 @@ export interface SkyDisc {
   /** The object's rotation this frame, radians about Y then Z (an arc object turns about Z alone). */
   rotY: number;
   rotZ: number;
-  /** The object's position relative to the viewer this frame, already scaled by SKY_DISC_SCALE. */
+  /** The object's position relative to the viewer this frame, already scaled by SKY_OBJ_SCALE. */
   posX: number;
   posY: number;
   posZ: number;
@@ -93,14 +89,14 @@ export function findSkyDisc(r: SkyDiscRecord, kind: 'sun' | 'moon'): SkyDisc | n
  * object's origin sits at ground level). False when the disc sits on the viewer.
  */
 export function skyDiscDirection(d: SkyDisc, out: { [i: number]: number }): boolean {
-  const k = SKY_DISC_SCALE;
+  const k = SKY_OBJ_SCALE;
   const lx = d.cx * k, ly = d.cy * k, lz = d.cz * k;
   const cz = Math.cos(d.rotZ), sz = Math.sin(d.rotZ), cy = Math.cos(d.rotY), sy = Math.sin(d.rotY);
   // Rz first, then Ry.
   const rx = cz * lx - sz * ly, ry = sz * lx + cz * ly, rz = lz;
-  const x = cy * rx + sy * rz + d.posX + SKY_DISC_EPS_X;
+  const x = cy * rx + sy * rz + d.posX + SKY_GROUP_EPS_X;
   const y = ry + d.posY;
-  const z = -sy * rx + cy * rz + d.posZ + SKY_DISC_EPS_Z;
+  const z = -sy * rx + cy * rz + d.posZ + SKY_GROUP_EPS_Z;
   const len = Math.sqrt(x * x + y * y + z * z);
   if (!(len > 0)) return false;
   out[0] = x / len; out[1] = y / len; out[2] = z / len;
