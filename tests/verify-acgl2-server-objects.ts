@@ -620,7 +620,7 @@ describe('server objects: no allocation per pose', () => {
       w.r.fake.setQuiet(true);
       for (let i = 0; i < 6000; i++) once();
       const growth = w.r.w.growEvents;
-      // allocPerFrame warms until three clean windows agree (V8 11.3 on Node 20 needs far more than 6000 calls before the compile lands: youngGrowth read 1946136 B here, every run, on Node 20 alone), discards windows that scavenged and subtracts the probe's own cost.
+      // allocPerFrame warms until three clean windows agree, discards windows that scavenged and subtracts the probe's own cost (the old youngGrowth probe read 1946136 B here on Node 20 after a fixed 6000-call warm-up).
       const got = allocPerFrame(once, {});
       console.log(`posing 20 holders: ${describeAlloc(got)}`);
       expect(got.dirty, describeAlloc(got)).toBeLessThan(30);
@@ -632,7 +632,7 @@ describe('server objects: no allocation per pose', () => {
       let keep: Float64Array | null = null;
       const control = allocPerFrame(() => { once(); keep = new Float64Array(32); }, {});
       void keep;
-      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(48); // one Float64Array per frame on top of the pose loop
+      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME); // one Float64Array per frame on top of the pose loop
       // every item really was posed in that loop (an idle loop's zero is not evidence)
       expect(w.dyn.stats.posed).toBe(20 * (4 + 2)); // every holder part and item part moved in that loop
     } finally {

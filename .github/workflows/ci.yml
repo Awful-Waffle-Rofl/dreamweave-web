@@ -177,9 +177,8 @@ jobs:
           git -C reference/ACE checkout -q FETCH_HEAD
 
       # node_modules from the Actions cache (key: node version + package-lock.json); npm ci only on a miss.
-      # Node 22 (V8 12.4), the version the sim queue and a developer machine run. The allocation probes (tests/_harness/allocProbe.ts) read V8's own
-      # boxing, which differs by version: tests/verify-acgl2-server-objects.ts reads 320 B per frame on Node 20 (V8 11.3, one 16 B box per held item posed)
-      # and 0 on Node 22, so a gate on Node 20 judged the code by an engine the sim gate and the owner do not run.
+      # Node 22, the runtime the sim queue and a developer machine run, so a shard here judges the code on the engine the other gates use (the allocation
+      # probes read V8's own boxing, which differs between engine versions).
       - uses: ./.github/actions/setup-deps
         with:
           node-version: '22'

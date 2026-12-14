@@ -12,33 +12,32 @@ import * as v8 from 'node:v8';
 
 /** Calls per measurement window, and the most extra warm-up calls the adaptive warm-up may spend. */
 const WINDOW = 2000;
-const WARMUP_CAP = 4_000_000;
-/** Windows that must agree, and how closely (bytes): the probe's own two heap reads cost about 2.5 KB. */
+const WARMUP_CAP = 1_000_000;
+/** Windows that must agree, and how small their growth must be (bytes): the probe's own two heap reads cost about 2.5 KB. */
 const AGREE_WINDOWS = 3;
 const AGREE_BYTES = 8192;
 
 /**
  * Bytes the heap GREW by across `frames` calls of `step`, summed over 2000-call windows (a window with a scavenge reads as a drop and is skipped: a lower bound).
  *
- * The warm-up is 300000 calls and then ADAPTIVE: windows run until three consecutive ones that did not scavenge agree within 8 KB, so the measurement starts only once
- * the step's allocation has settled. A fixed call count assumed the optimising compile had landed by then, and on a loaded CI runner it had not (the compile runs on a
- * background thread): unoptimised code boxes every double intermediate, and a pick probe read 406 MB against a 1 MB limit there while it read about 0 alone. A step that
- * really allocates per call settles at its own (high) level and is measured as before; the cap stops a step that never settles.
+ * The warm-up is 300000 calls and then ADAPTIVE: windows run until three consecutive ones that did not scavenge ALL read under 8 KB, i.e. the step has gone quiet,
+ * or until 1M more calls have run. A fixed call count assumed the optimising compile had landed by then, and on a loaded CI runner it may not have (the compile
+ * runs on a background thread): unoptimised code boxes every double intermediate. The exit is deliberately "quiet", not "steady": a step that boxes 16 B a call
+ * until its compile lands is steady (about 32 KB a window) well before it goes quiet, and must keep warming. A step that really allocates per call never goes
+ * quiet, so it spends the cap and is then measured as before (it reads high); the cap bounds the time a never-quiet step costs.
  */
 export function heapGrowthBytes(step: () => void, frames: number): number {
   // Warm up first: before V8 optimises a function, its float intermediates are boxed (a HeapNumber each), which reads as an allocation.
   for (let i = 0; i < 300000; i++) step();
-  let recent: number[] = [];
+  let quiet = 0;
   let lastW = v8.getHeapStatistics().used_heap_size;
-  for (let spent = 0; spent < WARMUP_CAP; spent += WINDOW) {
+  for (let spent = 0; spent < WARMUP_CAP && quiet < AGREE_WINDOWS; spent += WINDOW) {
     for (let i = 0; i < WINDOW; i++) step();
     const nowW = v8.getHeapStatistics().used_heap_size;
     const d = nowW - lastW;
     lastW = nowW;
-    if (d < 0) { recent = []; continue; } // a scavenge inside the window: no reading
-    recent.push(d);
-    if (recent.length > AGREE_WINDOWS) recent.shift();
-    if (recent.length === AGREE_WINDOWS && Math.max(...recent) - Math.min(...recent) <= AGREE_BYTES) break;
+    if (d < 0) { quiet = 0; continue; } // a scavenge inside the window: no reading
+    quiet = d <= AGREE_BYTES ? quiet + 1 : 0;
   }
   let growth = 0;
   let last = v8.getHeapStatistics().used_heap_size;
