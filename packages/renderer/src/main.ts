@@ -18400,6 +18400,13 @@ async function main() {
         animAirborne: animController?.airborne ?? false,
       }),
       /** CORE.14.b — live surface interior-cell visibility state. */
+      /** Whether the dungeon's drawn set holds this env cell (full id): the record's flood answer when it has one, else the player's-PVS slot; undefined outside a dungeon or for a cell not streamed. The object census reads it (surfaceCellDrawn answers undefined for a dungeon cell). */
+      dungeonCellDrawn: (cellId: number): boolean | undefined => {
+        if (!(playerInDungeon && activeDungeonGroup)) return undefined;
+        const rec = dungeonRenderer.record;
+        if (!rec.cells.has(cellId >>> 0)) return undefined;
+        return rec.valid ? rec.drawn.has(cellId & 0xffff) : rec.cells.get(cellId >>> 0)!.visible;
+      },
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
         let gateCount = 0, alwaysOpenGates = 0;
