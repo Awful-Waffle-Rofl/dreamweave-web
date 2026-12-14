@@ -38,12 +38,22 @@ export async function main(argv: string[]): Promise<number> {
         built = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return !!(i && i.built && i.healthOk); })()`) as boolean;
         if (!built) await page.waitForTimeout(1000);
       }
+      // --gfx-switch name=0|1: a gfx debug switch set before the capture (e.g. clearNights=0 for the retail-cover night A/B of C4-vl); reported in boot-check.json.
+      const switches = argv.flatMap((x, i) => (x === '--gfx-switch' && argv[i + 1] ? [argv[i + 1]!] : []));
+      const switchResults: Record<string, boolean> = {};
+      for (const sw of switches) {
+        const m = /^([A-Za-z0-9_]+)=([01])$/.exec(sw);
+        if (!m) { log(`[boot-check] --gfx-switch wants name=0|1, got ${sw}`); return 2; }
+        switchResults[sw] = await page.evaluate(`!!(window.__ac.gfxDebug && window.__ac.gfxDebug.set(${JSON.stringify(m[1])}, ${m[2] === '1'}))`) as boolean;
+      }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
       const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; info: { objects?: { drawn?: number } } | null; stats: { draws?: number } | null };
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
+      // The sky layer state of this frame (C4-vl): the Veil acgl2 draws at the dome's place, clear nights' cloud factor, and what the gfx `sky` and `clearnights` features reported.
+      const sky = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const v = i && i.sky && i.sky.veil; const g = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info() : null; return v ? { veilActive: v.active === true, veilStars: v.hasStars === true, cloudScale: v.cloudScale, gfxSky: g && g.sky ? { state: g.sky.state, lastReason: g.sky.lastReason } : null, clearNights: g && g.clearNights ? g.clearNights : null } : null; })()`) as { veilActive: boolean; cloudScale: number } | null;
       const drawn = reading.info?.objects?.drawn ?? null;
       const draws = reading.stats?.draws ?? 0;
       const ok = built && reading.enabled === true && draws > 0 && hasPng;

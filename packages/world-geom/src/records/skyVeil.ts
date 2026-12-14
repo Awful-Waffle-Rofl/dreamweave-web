@@ -88,12 +88,13 @@ export function buildVeilSphere(widthSegments = VEIL_SPHERE_WIDTH_SEGMENTS, heig
     const row: number[] = [];
     const v = iy / h;
     const theta = v * Math.PI;
+    const sinTheta = iy === 0 || iy === h ? 0 : Math.sin(theta); // the poles are exact (three's own: sin(pi) is not 0 in floating point)
     for (let ix = 0; ix <= w; ix++) {
       const u = ix / w;
       const phi = u * Math.PI * 2;
-      positions[n * 3] = -Math.cos(phi) * Math.sin(theta);
+      positions[n * 3] = -Math.cos(phi) * sinTheta;
       positions[n * 3 + 1] = Math.cos(theta);
-      positions[n * 3 + 2] = Math.sin(phi) * Math.sin(theta);
+      positions[n * 3 + 2] = Math.sin(phi) * sinTheta;
       row.push(n++);
     }
     grid.push(row);
