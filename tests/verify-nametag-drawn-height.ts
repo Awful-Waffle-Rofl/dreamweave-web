@@ -11,6 +11,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
+import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { GfxObjDegradeInfo } from '../packages/dat-parser/src/file-types/GfxObjDegradeInfo.js';
@@ -24,7 +25,7 @@ import { ObjectRecord } from '../packages/world-geom/src/records/objectRecord.js
 import { holdCopyRecord, dropHeldRecordsOf } from '../packages/renderer/src/models/HeldRecords.js';
 import { createFigureBoundsSource, type FigureBoundsSource } from '../packages/renderer/src/ui/ExamineFigureBounds.js';
 import { ExamineFigurePoser } from '../packages/renderer/src/ui/ExamineFigurePose.js';
-import { NametagHeights, NAMETAG_MIN_DRAWN_HEIGHT, heldFiguresOf } from '../packages/renderer/src/scene/NametagHeight.js';
+import { NametagHeights, NAMETAG_MIN_DRAWN_HEIGHT, heldFiguresOf, nametagDegrade } from '../packages/renderer/src/scene/NametagHeight.js';
 import { nametagObjectHeight } from '../packages/renderer/src/scene/Nametags.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -109,11 +110,11 @@ describe('NametagHeights (synthetic)', () => {
     const staff = (loc: number, objScale = 1): FigureHeld => ({ setup: item, objScale, placement: PLACEMENT_RESTING, loc });
     const h = heights(holder);
     expect(h.measure(1, 1, null, null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9);
-    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [staff(1)])).toBeCloseTo(2, 9); // the staff stands on the body part's origin: 2.0
-    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [staff(1, 2)])).toBeCloseTo(4, 9); // the item's own scale
-    expect(h.measure(1, 2, null, null, PLACEMENT_RESTING, [staff(1)])).toBeCloseTo(3.8, 9); // the holder's scale carries the hold; the item is not scaled by it (its offset and scale are divided back)
-    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [staff(7)])).toBeCloseTo(1.9, 9); // a location the holder does not have
-    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [])).toBeCloseTo(1.9, 9);
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, () => [staff(1)])).toBeCloseTo(2, 9); // the staff stands on the body part's origin: 2.0
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, () => [staff(1, 2)])).toBeCloseTo(4, 9); // the item's own scale
+    expect(h.measure(1, 2, null, null, PLACEMENT_RESTING, () => [staff(1)])).toBeCloseTo(3.8, 9); // the holder's scale carries the hold; the item is not scaled by it (its offset and scale are divided back)
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, () => [staff(7)])).toBeCloseTo(1.9, 9); // a location the holder does not have
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, () => [])).toBeCloseTo(1.9, 9);
   });
   it('heldFiguresOf reads the copies on a record: their Setup, ObjScale, placement (Resting when none) and location; a copy with no readable Setup or no info is left out', () => {
     const item = setupOf([BODY], { [PLACEMENT_RESTING]: [frame(0, 0, 0)] });
@@ -127,6 +128,31 @@ describe('NametagHeights (synthetic)', () => {
     expect(heldFiguresOf(holder, () => null)).toBeUndefined();
     expect(heldFiguresOf(null, () => item)).toBeUndefined();
     dropHeldRecordsOf(holder);
+  });
+  it('drawnOnly follows the elision switch: with part elision off the world mesh builds the placeholder, so it counts (nametagDegrade)', () => {
+    expect(heights(setup, nametagDegrade(degrade, () => true)).measure(1, 1, null, null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9);
+    expect(heights(setup, nametagDegrade(degrade, () => false)).measure(1, 1, null, null, PLACEMENT_RESTING)).toBeCloseTo(3, 9);
+    let on = false;
+    const live = heights(setup, nametagDegrade(degrade, () => on)); // read at each measure, not once
+    expect(live.measure(1, 1, null, null, PLACEMENT_RESTING)).toBeCloseTo(3, 9);
+    on = true;
+    expect(live.measure(1, 1, null, null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9);
+  });
+  it('a streamed file that misses while the box is read leaves the height unfinished: 0, not kept, measured again (a degrade chain, a held item\'s Setup)', () => {
+    let miss = true;
+    const chainMiss: FigureDegrade = { chainFor: () => { if (miss) noteDatMiss(); return null; }, neverDrawn: degrade.neverDrawn };
+    const h = heights(setup, chainMiss);
+    expect(h.heightOf(1, 1, 1, null, () => null, PLACEMENT_RESTING)).toBe(0);
+    miss = false;
+    expect(h.heightOf(1, 1, 1, null, () => null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9); // measured again, then kept
+    miss = true;
+    expect(h.heightOf(1, 1, 1, null, () => null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9); // kept: no measure, no miss
+    // a miss while the held list is built (heldFiguresOf asks for the item's Setup)
+    const h2 = heights();
+    const held = () => { noteDatMiss(); return undefined; };
+    expect(h2.measure(1, 1, null, null, PLACEMENT_RESTING, held)).toBe(0);
+    expect(h2.heightOf(2, 1, 1, null, () => null, PLACEMENT_RESTING, held)).toBe(0);
+    expect(h2.heightOf(2, 1, 1, null, () => null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9); // nothing was kept for guid 2
   });
   it('feeds the nametag rule: the taller of the drawn height and the physics height', () => {
     expect(nametagObjectHeight(1.0, heights().measure(1, 1, null, null, PLACEMENT_RESTING))).toBeCloseTo(1.9, 9);
@@ -142,7 +168,17 @@ describe('NametagHeights (synthetic)', () => {
 });
 
 interface GoldenCase { label: string; setupId: number; objScale: number; partChanges: Array<[number, number]>; motionTableId: number | null; frames: boolean; placement?: number; held?: unknown; empty: boolean; height: number }
-const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures/nametag-height-golden.json'), 'utf8')) as { cases: GoldenCase[] };
+const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures/nametag-height-golden.json'), 'utf8')) as { cases: GoldenCase[]; generationSha: string; source: string };
+
+describe('the P1c nametag goldens are frozen data (their generator is gone)', () => {
+  it('records the sha they were generated at, where the deleted generator can be run to regenerate them', () => {
+    // C1b-3f-2 deleted tools/wg-nametag-golden-gen.ts and the Box3 half of tests/_harness/p1ThreeGoldenSources.ts: the old three path lives only in git history. To regenerate or audit the
+    // goldens, check out `generationSha` and run `npx tsx tools/wg-nametag-golden-gen.ts --sha=<it> --check` there; this branch cannot.
+    expect(golden.generationSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(golden.source).toContain(golden.generationSha);
+    expect(golden.source).toContain('tools/wg-nametag-golden-gen.ts');
+  });
+});
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('the drawn height against the P1c goldens (the old Box3 path, real portal dat)', () => {
   let portal: DatDatabase;
@@ -219,7 +255,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('the drawn height against the P1c
     const frames = c.frames && c.motionTableId ? poser.restFrames(c.motionTableId) : null;
     expect(!!frames, `${c.label}: the rest frames exist exactly when the golden had them`).toBe(c.frames);
     const desc = { animPartChanges: c.partChanges.map(([partIndex, partId]) => ({ partIndex, partId })) };
-    return new NametagHeights(drawnOnlySource).measure(c.setupId, c.objScale, desc, frames, c.placement ?? PLACEMENT_RESTING, withHeld ? heldOf(c) : undefined);
+    return new NametagHeights(drawnOnlySource).measure(c.setupId, c.objScale, desc, frames, c.placement ?? PLACEMENT_RESTING, withHeld ? () => heldOf(c) : undefined);
   };
   const isHeld = (c: GoldenCase) => c.held !== undefined;
 

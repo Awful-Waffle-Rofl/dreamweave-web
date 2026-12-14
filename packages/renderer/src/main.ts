@@ -90,7 +90,7 @@ import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, re
 import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
-import { NametagHeights, heldFiguresOf } from './scene/NametagHeight.js';
+import { NametagHeights, heldFiguresOf, nametagDegrade } from './scene/NametagHeight.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -180,7 +180,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, elidePartsOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -22049,7 +22049,7 @@ async function main() {
   const nametagHeights = new NametagHeights(createFigureBoundsSource({
     loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
     geometryOf: (id) => modelRenderer.getGeometry(id),
-    degrade: degradeLod,
+    degrade: nametagDegrade(degradeLod, elidePartsOn), // C1b-3f-2 review: drawnOnly follows the elision switch, as the world mesh does
   }));
   const nametagMeshHeight = (guid: number, o: RadarServerObject): number => nametagHeights.heightOf(
     guid, o.setupId, o.record?.objScale ?? o.physics?.scale ?? 1, o, () => serverObjectManager?.partFramesOf(guid) ?? null, o.placement ?? PLACEMENT_RESTING,
@@ -22163,7 +22163,7 @@ async function main() {
           if (combatSelfModel !== playerModel || combatSelfRebuilds !== playerModelRebuilds || combatSelfHeight <= 0) {
             combatSelfModel = playerModel;
             combatSelfRebuilds = playerModelRebuilds;
-            combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
+            combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
           }
           const sp = objectRecords.self.pos;
           combatTmp.set(sp[0], sp[1], sp[2]); // the record's pose: where the body is drawn
@@ -24157,7 +24157,7 @@ async function main() {
       dbg.nametagHeights = () => ({
         on: nametagsOn,
         sources: nametagSourcesDiag,
-        self: nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(aceCharGuid ?? myPlayerGuid ?? 0) ?? null, playerPlacement, heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id))),
+        self: nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(aceCharGuid ?? myPlayerGuid ?? 0) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id))),
       });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**

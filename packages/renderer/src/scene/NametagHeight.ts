@@ -14,7 +14,8 @@
  * (the one the copy is drawn at and `HeldCopyPoses` composes), with the same first-sight keeping. A held item of a held item (a dart on an atlatl) is not followed, and an item's
  * own ObjDesc part changes are not known to the copy record (its `HeldCopyInfo` is the Setup and the ObjScale).
  */
-import type { FigureFrame, FigureHeld } from '@ac/world-geom/figureBounds.js';
+import type { FigureDegrade, FigureFrame, FigureHeld } from '@ac/world-geom/figureBounds.js';
+import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import { PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
@@ -26,6 +27,14 @@ import type { CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 export const NAMETAG_MIN_DRAWN_HEIGHT = 0.3;
 
 type Frames = ArrayLike<FigureFrame | null | undefined> | null | undefined;
+
+/**
+ * The degrade system as the nametag height reads it: `neverDrawn` answers false when part elision is off (`elidePartsOn`: the world mesh then builds the placeholder parts, so they
+ * count, as `drawnOnly` follows what the mesh built). `chainFor` is the system's own.
+ */
+export function nametagDegrade(base: FigureDegrade, elideOn: () => boolean): FigureDegrade {
+  return { chainFor: (id) => base.chainFor(id), neverDrawn: (id) => elideOn() && base.neverDrawn?.(id) === true };
+}
 
 /**
  * The items held on `holder`'s parts, from its record's `held` list: each copy's Setup and ObjScale (`heldCopyInfo`), the placement it was built with and the location it hangs at.
@@ -54,14 +63,18 @@ export class NametagHeights {
 
   /**
    * The drawn height of the figure now (no keeping): `max(0.3, top of its drawn parts above its origin)`, or 0 when no part is drawn or a GfxObj the box needs is not
-   * readable yet (the caller measures again next time). `frames` are the parts' live frames (null: the parts stand at `placement`).
+   * readable yet (the caller measures again next time). `frames` are the parts' live frames (null: the parts stand at `placement`); `held` is read inside the measure (see `heldFiguresOf`).
    */
-  measure(setupId: number, objScale: number, desc: Desc | null, frames: Frames, placement: number, held?: ReadonlyArray<FigureHeld>): number {
+  measure(setupId: number, objScale: number, desc: Desc | null, frames: Frames, placement: number, held?: () => ReadonlyArray<FigureHeld> | undefined): number {
+    const missEpoch = datMissEpoch(); // before `held()`: a held item's Setup that missed leaves it out of the list
     const f = this.figure;
     f.setupId = setupId; f.objScale = objScale; f.desc = desc;
     this.opts.placement = placement;
-    this.opts.held = held;
-    if (!this.bounds(f, frames, 0, this.out, this.opts)) return 0;
+    this.opts.held = held?.();
+    // A streamed file that missed while the box was read (a degrade chain, a GfxObj, a held item's Setup): `DegradeLod.chainFor` answers null for it, so the part's level 0 and its
+    // never-drawn test were judged on nothing. The box is not final: 0, and the caller measures again (the same idiom as buildWieldedItemMesh).
+    const any = this.bounds(f, frames, 0, this.out, this.opts);
+    if (!any || !noDatMissSince(missEpoch)) return 0;
     return Math.max(NAMETAG_MIN_DRAWN_HEIGHT, this.out[5]);
   }
 
@@ -69,7 +82,7 @@ export class NametagHeights {
   heightOf(guid: number, setupId: number, objScale: number, desc: Desc | null, frames: () => Frames, placement: number, held?: () => ReadonlyArray<FigureHeld> | undefined): number {
     let h = this.kept.get(guid);
     if (h === undefined) {
-      h = this.measure(setupId, objScale, desc, frames(), placement, held?.());
+      h = this.measure(setupId, objScale, desc, frames(), placement, held);
       if (h > 0) this.kept.set(guid, h); // nothing drawn yet (parts still loading): no height to keep
     }
     return h;
