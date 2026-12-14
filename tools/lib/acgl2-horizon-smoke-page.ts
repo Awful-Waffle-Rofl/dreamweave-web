@@ -1,22 +1,21 @@
 /**
- * Browser half of tools/acgl2-horizon-gl-smoke.ts (M6): the horizon ring drawn by acgl2 against the same ring drawn by THREE, on one real WebGL2 context
- * (SwiftShader in headless Chrome). The twin: real sectors from `buildRingSector` over synthetic hills, three's real `createRingMaterial()` (Lambert, vertex colours,
- * retail lighting, retail range fog, the colour clamp) on one side, `HorizonAdopter` -> `Acgl2.horizon` on the other, same camera (CORE.18 mirror), same sun, ambient and fog,
- * rendered into the same canvas size. Cases:
- *   - lit: fog far away (factor ~0), so the lit vertex-colour result is compared;
- *   - fogged: a fog band across the ring, so three's per-fragment RANGE fog is compared with acgl2's;
- *   - noise control: three rendered twice (must be identical) and acgl2 rendered twice (likewise);
- *   - the ring is drawn by acgl2 alone: three is never asked to render the frame (drawAcgl2FrameThreeOff);
+ * Browser half of tools/acgl2-horizon-gl-smoke.ts (M6, C4-hz): the horizon ring drawn by acgl2 from the three-free horizon record, on one real WebGL2 context (SwiftShader in headless
+ * Chrome). Real sectors from `buildRingSector` over synthetic hills go into the record (`setHorizonSector`), `HorizonAdopter` mirrors it into `Acgl2.horizon`, and the host frame
+ * (`drawAcgl2FrameThreeOff`: three draws nothing) draws it with the CORE.18 mirror camera, a sun, ambient and fog. Cases:
+ *   - lit: fog far away (factor ~0), so the lit vertex-colour result is on screen, and a real share of the frame is ring;
+ *   - fogged: a fog band across the ring (RANGE fog, per fragment);
+ *   - noise control: every frame rendered twice (must be identical);
+ *   - positive control: the record not shown leaves the ring out (the frame differs by a large margin);
+ *   - lifecycle: the record cleared and refilled (the effect off and on) draws the same frame byte for byte; a new adopter on the same ring (a restored host) too;
  *   - haze: a solid-colour probe cube bound by the host turns a fully fogged ring pixel into the haze colour (analytic: `hazeFogColour` below).
- * Not compared: three's Enhanced look steps (hemisphere tint, HDR ceiling, light set), which the page does not install and acgl2's terrain does not take either.
- * Writes JSON into <pre id="glsl-check-result">.
+ * There is no three ring to compare with any more: three draws no ring. Writes JSON into <pre id="glsl-check-result">.
  */
 import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2FrameThreeOff } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import { clearHorizonRing, createHorizonRingRecord, setHorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
-import { createRingMaterial, HORIZON_ROOT_NAME } from '../../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
 import { installRetailFog } from '../../packages/renderer/src/effects/RetailFog.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
@@ -71,6 +70,27 @@ function blockOf(bx: number, by: number): RingBlockData {
 }
 const COLOURS: Array<[number, number, number]> = [[0.05, 0.3, 0.05], [0.4, 0.3, 0.15], [0.55, 0.55, 0.5], [0.02, 0.1, 0.4], [0.3, 0.45, 0.1], [0.6, 0.5, 0.3]];
 
+/**
+ * Placement goldens: eight fixed pixels (buffer index (y * W + x) * 4) per case, read from the OLD three ring (`createRingMaterial` on the same sectors, camera, sun, ambient and fog) with the
+ * smoke of origin/acgl2 6935fb6d, the last build that drew a three ring. A ring that is missing, mirrored or misplaced (the sign of `u_ringRel`) moves these by tens of levels; a correct one
+ * stays within GOLDEN_TOL. The last two points of each case sit in the fog colour (140,158,184): the ring must not cover them either.
+ */
+const GOLDEN_PTS: Array<[number, number]> = [[30, 20], [80, 20], [130, 20], [30, 50], [80, 50], [130, 50], [30, 80], [110, 95]];
+const GOLDEN_TOL = 3;
+const GOLDEN: Record<string, number[][]> = {
+  lit: [[174, 167, 146], [81, 96, 50], [58, 77, 123], [85, 83, 69], [106, 129, 118], [191, 182, 166], [140, 158, 184], [140, 158, 184]],
+  fogged: [[168, 165, 153], [88, 104, 66], [69, 89, 131], [108, 113, 115], [118, 139, 142], [167, 171, 174], [140, 158, 184], [140, 158, 184]],
+  mostly: [[154, 162, 168], [107, 123, 108], [97, 115, 151], [140, 158, 184], [138, 156, 179], [140, 158, 184], [140, 158, 184], [140, 158, 184]],
+};
+function goldenMiss(buf: Uint8Array, key: string): number[] {
+  const miss: number[] = [];
+  GOLDEN_PTS.forEach(([x, y], k) => {
+    const i = (y * W + x) * 4;
+    if ([0, 1, 2].some((c) => Math.abs(buf[i + c] - GOLDEN[key][k][c]) > GOLDEN_TOL)) miss.push(k);
+  });
+  return miss;
+}
+
 const result: { error?: string; renderer?: string; health?: { ok: boolean; reason?: string }; glError?: number; errors?: string[]; results?: Case[]; allOk?: boolean } = {};
 try {
   const gl0 = document.createElement('canvas').getContext('webgl2');
@@ -98,22 +118,20 @@ try {
   camera.lookAt(127 * 192 + 96 + 2000, 150, 127 * 192 + 96 + 700);
   camera.updateMatrixWorld();
 
-  const root = new THREE.Object3D(); root.name = HORIZON_ROOT_NAME; root.matrixAutoUpdate = false; root.visible = true; scene.add(root);
-  const mat = createRingMaterial();
+  const rec = createHorizonRingRecord();
+  rec.shown = true;
   let tris = 0;
-  for (const [sx, sy] of [[124, 124], [132, 124], [124, 132], [132, 132]] as Array<[number, number]>) {
+  /** The four sectors the ring is made of, written to the record (the feature's own write). */
+  const fillRecord = (): void => { for (const [sx, sy] of [[124, 124], [132, 124], [124, 132], [132, 132]] as Array<[number, number]>) {
     const g = buildRingSector({
       centerBlock: { x: 127, y: 127 }, innerRadiusBlocks: 2, outerRadiusM: 192 * 9, sector: { x0: sx, y0: sy, x1: sx + 8, y1: sy + 8 },
       heightsAt: (bx, by) => blockOf(bx, by), colorOf: (t) => COLOURS[t % COLOURS.length],
     });
     if (g.indices.length === 0) continue;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(g.positions, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(g.normals, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(g.colors, 3)); geo.setIndex(new THREE.BufferAttribute(g.indices, 1));
-    geo.computeBoundingSphere();
-    const m = new THREE.Mesh(geo, mat); m.matrixAutoUpdate = false; m.frustumCulled = false; root.add(m);
+    setHorizonSector(rec, sx * 256 + sy, g.positions, g.normals, g.colors, g.indices);
     tris += g.indices.length / 3;
-  }
+  } };
+  fillRecord();
   scene.updateMatrixWorld(true);
 
   const core = new Acgl2({ gl });
@@ -122,7 +140,7 @@ try {
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
-  const adopter = new HorizonAdopter({ root: () => root });
+  let adopter = new HorizonAdopter(rec);
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   /** One acgl2 frame: the adopter, then the three-off host frame (three draws nothing). */
   const acglFrame = (adopt: boolean): void => {
@@ -132,46 +150,52 @@ try {
       input: (srgb) => builder.build(srgb), readFramebuffer: readFb, now: () => performance.now(),
     });
   };
-  const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
 
   const results: Case[] = [];
   for (const c of [
-    { name: 'lit (fog far away)', near: 1e6, far: 2e6 },
-    { name: 'fogged (range fog across the ring)', near: 300, far: 2600 },
-    { name: 'mostly fogged (a short fog)', near: 100, far: 1200 },
+    { key: 'lit', name: 'lit (fog far away)', near: 1e6, far: 2e6 },
+    { key: 'fogged', name: 'fogged (range fog across the ring)', near: 300, far: 2600 },
+    { key: 'mostly', name: 'mostly fogged (a short fog)', near: 100, far: 1200 },
   ]) {
     fog.near = c.near; fog.far = c.far;
-    const t1 = threeFrame(), t2 = threeFrame();
     acglFrame(true);
     const a1 = readCanvas(gl);
     acglFrame(true);
     const a2 = readCanvas(gl);
     err(c.name);
-    const d = compare(t1, a1);
-    const covered = d.covered / (W * H);
-    // The match: nearly every pixel within 3 levels (Lambert / encode precision, edge rasterisation), and a real share of the frame is ring.
-    const ok = same(t1, t2) && same(a1, a2) && covered > 0.2 && d.over3 / (W * H) < 0.01 && d.max <= 12;
-    results.push({ name: `twin ${c.name}: acgl2 ring vs three ring`, ok, metrics: { triangles: tris, covered: Math.round(covered * 1000) / 1000, differing: d.differing, over3: d.over3, max: d.max, meanAbs: Math.round(d.meanAbs * 1000) / 1000, threeRepeatIdentical: same(t1, t2) ? 1 : 0, acgl2RepeatIdentical: same(a1, a2) ? 1 : 0 } });
+    rec.shown = false; acglFrame(true);
+    const bare = readCanvas(gl); // the same fog and camera without the ring
+    rec.shown = true;
+    const covered = compare(a1, bare).over3 / (W * H);
+    // A real share of the frame is ring (it differs from the ring-less frame; the mostly fogged case is nearly fog colour, so only the other two must show a share), and a repeat frame is identical.
+    const miss = goldenMiss(a1, c.key);
+    const ok = same(a1, a2) && (covered > 0.05 || c.far < 2000) && miss.length === 0;
+    results.push({ name: `acgl2 ring ${c.name}`, ok, metrics: { triangles: tris, covered: Math.round(covered * 1000) / 1000, acgl2RepeatIdentical: same(a1, a2) ? 1 : 0, goldenMisses: miss.length } });
   }
 
-  // Positive control: the same frame with no ring at all differs from the twin by a large margin (the comparison above can see a missing or misplaced ring).
+  // Positive control: the same frame with the ring not shown differs by a large margin (the checks above can see a missing or misplaced ring).
   fog.near = 300; fog.far = 2600;
   acglFrame(true);
   const withRing = readCanvas(gl);
-  root.visible = false; acglFrame(true); // the root is hidden: the adopter takes nothing, three draws nothing
+  rec.shown = false; acglFrame(true); // the feature hides the ring (map view, a sealed interior): the adopter takes nothing
   const noRing = readCanvas(gl);
-  root.visible = true;
+  rec.shown = true;
   const ctl = compare(withRing, noRing);
-  results.push({ name: 'positive control: a frame with the ring removed differs from the twin frame', ok: ctl.over3 > W * H * 0.2, metrics: { over3: ctl.over3 } });
+  results.push({ name: 'positive control: a frame with the ring not shown differs from the ring frame', ok: ctl.over3 > W * H * 0.2, metrics: { over3: ctl.over3 } });
 
-  // The ring is drawn by acgl2 alone (three is never asked to render the frame), and a plain three frame after acgl2 ran is unchanged.
-  fog.near = 300; fog.far = 2600;
-  const plainBefore = threeFrame();
+  // Lifecycle: the effect off (the record cleared: the ring is absent) and on again (rebuilt: the same frame); a new adopter on the same ring (a restored host) too.
+  clearHorizonRing(rec); rec.shown = true;
   acglFrame(true);
-  const withAcgl = readCanvas(gl);
-  const plainAfter = threeFrame();
-  results.push({ name: 'a plain three frame after acgl2 drew the ring is byte-identical to the one before', ok: same(plainBefore, plainAfter) });
-  results.push({ name: 'the ring is drawn once: the acgl2 frame is not brighter than three\'s (no double draw)', ok: compare(plainBefore, withAcgl).meanAbs < 1.5, metrics: { meanAbs: compare(plainBefore, withAcgl).meanAbs } });
+  const cleared = readCanvas(gl);
+  results.push({ name: 'lifecycle: a cleared record draws no ring', ok: compare(withRing, cleared).over3 > W * H * 0.2 && compare(noRing, cleared).over3 === 0 });
+  tris = 0; fillRecord();
+  acglFrame(true);
+  const refilled = readCanvas(gl);
+  results.push({ name: 'lifecycle: the record refilled (the effect back on) draws the same frame byte for byte', ok: same(withRing, refilled) });
+  adopter = new HorizonAdopter(rec);
+  acglFrame(true);
+  results.push({ name: 'lifecycle: a new adopter on the same ring draws the same frame', ok: same(withRing, readCanvas(gl)) });
+  err('lifecycle');
 
   // Haze: a solid probe cube (the host's sky probe), a fog short enough that the far ring is fully fogged.
   const cube = gl.createTexture()!;
@@ -183,7 +207,7 @@ try {
   fog.near = 50; fog.far = 400;
   acglFrame(true);
   core.horizon!.setHaze(cube, 0.6, false);
-  // `adopter.frame` runs inside acglFrame and sets the haze from three's (inactive) uniforms; set it after, then draw again through the core directly.
+  // `adopter.frame` runs inside acglFrame and hands the ring the plain fog colour; set the probe haze after, then draw again through the core directly.
   renderer.resetState(); core.invalidateGlState();
   core.beginFrame(builder.build(true, false));
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(10 / 255, 20 / 255, 30 / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
