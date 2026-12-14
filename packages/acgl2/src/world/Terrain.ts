@@ -165,6 +165,14 @@ export class CellLayerTexture {
 
   get texture(): WebGLTexture | null { return this.tex; }
 
+  /** Upload work the next `flush()` would do: dirty rows, or 1 when the GL texture is missing (first flush, or after a context loss). 0 = what the GPU holds is current. */
+  get pendingRows(): number {
+    if (this.lost || !this.tex) return 1;
+    let n = 0;
+    for (let r = 0; r < CELL_ROWS; r++) if (this.dirty[r]) n++;
+    return n;
+  }
+
   /** Write a block slot's packed cells (the rest of the slot's span is cleared). */
   setRow(slot: number, words: Uint32Array): void {
     const o = slot * WORDS_PER_BLOCK;

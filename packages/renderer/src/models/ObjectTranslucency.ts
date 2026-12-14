@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
-import { AUTHORED_KEY, cellDelayedVariantForWarmup, inheritRetailLighting } from './RetailLighting.js';
+import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts } from './ElidedParts.js';
 import { notePartState } from './PartStateWatch.js';
 
@@ -66,44 +66,6 @@ export function isServerObjectNode(node: THREE.Object3D): boolean {
   return false;
 }
 
-/**
- * RendererWarmupOptions.cellVariantFor as main.ts wires it: the in-cell material a server object's transparent or clip-map part draws once it walks into a building (the sun-shadow receiver
- * is left out of its program at the High preset), so the cover warm compiles it and the first in-cell frame links nothing. Null for static content (built with its in-cell material already
- * in the scene, so the scene compile covers it) and wherever the in-cell program is the one already warmed.
- */
-export function warmCellVariantFor(object: THREE.Object3D, material: THREE.Material): THREE.Material | null {
-  return isServerObjectNode(object) ? cellDelayedVariantForWarmup(material) : null;
-}
-
-/**
- * The three variant hooks the cover warm takes (RendererWarmupOptions.variantFor, cellVariantFor and cellFadedVariantFor), built in one place so main.ts hands the warm exactly what the tests
- * drive: a server object's faded copy of each lit surface (PERF.firefox-cover-compile-stall; one per base material, kept in `faded`), its in-cell variant (warmCellVariantFor) and the faded
- * copy of that in-cell variant, the program a part draws when it fades while inside a building (a clip-map surface loses its alpha test there, a program shape of its own). The last two are
- * null unless a compiled step skips cell-delayed materials (the High preset), so Medium, Low, Classic and the upstream edition compile nothing extra.
- */
-export function warmVariantHooks(faded: WeakMap<THREE.Material, THREE.Material> = new WeakMap(), cellFaded: WeakMap<THREE.Material, THREE.Material> = new WeakMap()): {
-  variantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
-  cellVariantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
-  cellFadedVariantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
-} {
-  return {
-    variantFor: (object, material) => {
-      if (!(material instanceof THREE.MeshLambertMaterial || material instanceof THREE.MeshBasicMaterial)) return null;
-      if (!isServerObjectNode(object)) return null;
-      let v = faded.get(material);
-      if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); faded.set(material, v); }
-      return v;
-    },
-    cellVariantFor: warmCellVariantFor,
-    cellFadedVariantFor: (object, material) => {
-      const inCell = warmCellVariantFor(object, material); // null outside a server object, off High, and for a surface with no in-cell variant
-      if (!inCell) return null;
-      let v = cellFaded.get(inCell);
-      if (!v) { v = fadedMaterialVariant(inCell, (object as THREE.Mesh).geometry); cellFaded.set(inCell, v); }
-      return v;
-    },
-  };
-}
 /** PhysicsState.Cloaked. */
 const STATE_CLOAKED = 0x100000;
 

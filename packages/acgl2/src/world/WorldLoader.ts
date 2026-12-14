@@ -109,6 +109,13 @@ export class WorldLoader {
 
   get blocks(): ReadonlyMap<number, LoadedBlockInfo> { return this.loaded; }
 
+  /**
+   * Blocks the loader still owes the world: a terrain file or a model it asked for and does not have yet. Part of `Acgl2.readiness()`.
+   * Today a null read is final (a whole-file dat answers every read at once), so nothing is ever owed and this is 0; the streaming-retry
+   * work (#587: `pendingBlocks` + `incompleteBlocks`) makes it the size of those two books.
+   */
+  get waitingBlocks(): number { return 0; }
+
   /** Block slots the world holds (MAX_BLOCKS). */
   readonly capacity = MAX_BLOCKS;
   /** Block requests refused because every slot was taken and the block was no nearer the focus than every loaded one (cumulative). */
