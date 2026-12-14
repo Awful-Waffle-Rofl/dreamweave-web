@@ -1,0 +1,39 @@
+/**
+ * tools/acgl2-live-particles.ts verdict (C5a): the live check passes only when acgl2 is healthy, drew the world emitters (and, for a weather scenario, the sky's), and three holds
+ * no particle mesh at all. Each failing reading below fails for exactly its own reason, so a green live run cannot hide a three mesh behind a healthy acgl2.
+ */
+import { describe, expect, it } from 'vitest';
+import { PARTICLES_JS, verdict } from '../tools/acgl2-live-particles.ts';
+
+const good = {
+  enabled: true, healthOk: true,
+  world: { emitters: 12, particles: 80, instances: 80, refused: 0, dropped: 0, degradedOut: 1 },
+  sky: [{ emitters: 0, instances: 0 }, { emitters: 2, instances: 40 }],
+  threeSimulated: 14, threeMeshes: 0, threeInstanced: 0,
+};
+
+describe('acgl2-live-particles verdict', () => {
+  it('a healthy page with world instances and no three particle mesh is ok', () => {
+    expect(verdict(good, 1, 1, 0)).toEqual({ ok: true, why: [] });
+    expect(verdict(good, 1, 1, 1).ok).toBe(true); // a rain scenario also wants sky instances
+  });
+  it('a three particle node fails, whichever kind it is', () => {
+    expect(verdict({ ...good, threeMeshes: 1 }, 1, 1, 0).why).toEqual(['three particle_gfx nodes: 1 (want 0)']);
+    expect(verdict({ ...good, threeInstanced: 2 }, 1, 1, 0).why).toEqual(['three instanced meshes under particles_ nodes: 2 (want 0)']);
+  });
+  it('a page that could not count three meshes fails (null is not zero)', () => {
+    expect(verdict({ ...good, threeMeshes: null, threeInstanced: null }, 1, 1, 0).ok).toBe(false);
+  });
+  it('no world emitters, no instances, no sky instances and an unhealthy instance each fail on their own', () => {
+    expect(verdict({ ...good, world: { ...good.world, emitters: 0 } }, 1, 1, 0).why).toEqual(['world emitters 0 < 1']);
+    expect(verdict({ ...good, world: { ...good.world, instances: 0 } }, 1, 1, 0).why).toEqual(['world instances 0 < 1']);
+    expect(verdict({ ...good, sky: [{ emitters: 0, instances: 0 }, { emitters: 0, instances: 0 }] }, 1, 1, 1).why).toEqual(['sky instances 0 < 1']);
+    expect(verdict({ ...good, healthOk: false }, 1, 1, 0).why).toEqual(['acgl2 instance not healthy']);
+    expect(verdict({ ...good, enabled: false }, 1, 1, 0).why).toEqual(['acgl2 not enabled']);
+  });
+  it('the page task reads books only: it names the three counters and never the page address', () => {
+    expect(PARTICLES_JS).toContain('particle_gfx');
+    expect(PARTICLES_JS).toContain('isInstancedMesh');
+    expect(PARTICLES_JS).not.toContain('location');
+  });
+});
