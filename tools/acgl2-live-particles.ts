@@ -8,6 +8,7 @@
  * Output: `<runs-dir>/<label>/particles.json` and `particles.png`. The verdict `ok`: acgl2 healthy, `--min-emitters` world emitters adopted (default 1), their instances laid out
  * (`--min-instances`, default 1), `--min-sky-instances` sky instances (default 0; a rain scenario passes 1), and zero three particle meshes. Exit 0 when ok, 4 when not, 3 when
  * the page did not load or has no acgl2 contract. Never reads `location.search`.
+ * `--day-group <index|name>` and `--sky-emitters hidden|shown` replace those two pins of the scenario (a rain check on an outdoor spot: `--scenario eastham-square-classic --day-group Rainy`).
  *
  * The three-mesh checks (`threeMeshes`, `threeInstanced`) are regression guards only: three no longer builds particle meshes, so they read 0 on any healthy build. The live evidence
  * that particles are drawn is acgl2's own books (`world`, `sky`).
@@ -64,6 +65,13 @@ export async function main(argv: string[]): Promise<number> {
   const minEmitters = Number(flag('min-emitters', '1')), minInstances = Number(flag('min-instances', '1')), minSky = Number(flag('min-sky-instances', '0'));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
+  const dayGroup = flag('day-group', ''), skyEmitters = flag('sky-emitters', '');
+  if (dayGroup !== '' || skyEmitters !== '') { // a weather check on an outdoor spot: the scenario's own pins, with these two replaced
+    const pins = { ...scenario.pins } as { dayGroup: number | string; skyEmitters: 'hidden' | 'shown' };
+    if (dayGroup !== '') pins.dayGroup = /^\d+$/.test(dayGroup) ? Number(dayGroup) : dayGroup;
+    if (skyEmitters === 'hidden' || skyEmitters === 'shown') pins.skyEmitters = skyEmitters;
+    (scenario as { pins: unknown }).pins = { ...scenario.pins, ...pins };
+  }
   const dir = join(resolve(runsDir), label);
   mkdirSync(dir, { recursive: true });
   return deps.runLive(async () => {
