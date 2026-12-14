@@ -528,3 +528,13 @@ export class CompileTrace {
     return [...this.frames].sort((a, b) => b.workMs - a.workMs).slice(0, n);
   }
 }
+
+/**
+ * C13b: feed a CompileTrace (and through it the first_minute program-kind log) from the world canvas's program link hook (scene/WorldCanvas.ts `stats.observePrograms`).
+ * Three created every program the trace used to see; now acgl2 links them on the world canvas's context, so each link is noted here with its source-hash name as the kind.
+ * main.ts calls this once; tests/verify-world-canvas.ts pins that a link reaches the trace and the log.
+ */
+export function feedCompileTraceFromWorld(world: { observePrograms(fn: (program: { type: string; name: string; cacheKey: string }) => void): unknown } | null | undefined, trace: CompileTrace | null): void {
+  if (!world || !trace) return;
+  world.observePrograms((p) => { trace.noteProgram(p); });
+}

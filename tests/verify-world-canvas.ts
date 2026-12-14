@@ -6,6 +6,7 @@
  * `preventDefault` of `webglcontextlost` (without it the browser never restores the context), so that is pinned too.
  */
 import { describe, it, expect } from 'vitest';
+import { CompileTrace, ProgramKindLog, feedCompileTraceFromWorld } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { WorldCanvas, worldContextAttributes, WORLD_CONTEXT_EXTENSIONS, type WorldCanvasElement } from '../packages/renderer/src/scene/WorldCanvas.js';
 
 type Listener = (e: { preventDefault(): void }) => void;
@@ -210,6 +211,46 @@ describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of t
     expect(f.wc.stats.programList()).toEqual([]);
     f.g.deleteTexture(tex); f.g.deleteBuffer(buf); f.g.deleteProgram(p); // handles from before the loss: already gone, counted as nothing
     expect([f.wc.stats.programs, f.wc.stats.textures, f.wc.stats.buffers]).toEqual([0, 0, 0]);
+  });
+
+  it('observePrograms: replays the programs already linked, then every new link; an unsubscribed or a throwing observer does not break the others', () => {
+    const { wc, g, program } = glCanvas();
+    const p1 = program('v1', 'f1'); g.linkProgram(p1);
+    const seen: string[] = [], late: string[] = [];
+    const off = wc.stats.observePrograms((p) => { seen.push(`${p.type}|${p.name}|${p.cacheKey}`); });
+    expect(seen).toHaveLength(1); // the replay
+    expect(seen[0]).toMatch(/^\|glsl-[0-9a-f]{8}\|shaders:2\/2$/);
+    wc.stats.observePrograms(() => { throw new Error('observer exploded'); });
+    wc.stats.observePrograms((p) => { late.push(p.name); });
+    g.linkProgram(g.createProgram()); // never attached shaders: still a link (empty sources)
+    g.linkProgram(program('v2', 'f2'));
+    expect(seen).toHaveLength(3);
+    expect(late).toHaveLength(3); // the late observer got the replay of p1 plus the two new links
+    off();
+    g.linkProgram(program('v3', 'f3'));
+    expect(seen).toHaveLength(3);
+    expect(late).toHaveLength(4);
+  });
+
+  it('a program linked through the world canvas reaches the compile trace and the first_minute program-kind log (main.ts wiring: feedCompileTraceFromWorld)', () => {
+    const { wc, g, program } = glCanvas();
+    const trace = new CompileTrace(250, 5);
+    const kinds = new ProgramKindLog(() => {});
+    trace.kinds = kinds;
+    feedCompileTraceFromWorld(wc.stats, trace);
+    trace.frameBegin();
+    g.linkProgram(program('vertex A', 'fragment A'));
+    g.linkProgram(program('vertex B', 'fragment B'));
+    trace.frameEnd({ at: 0, workMs: 5, warmupMs: 0, renderMs: 5, covered: false, worldHidden: false, tunnelState: 0, warm: 'idle' });
+    expect(trace.frames).toHaveLength(1); // a frame that created programs is kept even when short
+    expect(trace.frames[0].programs).toHaveLength(2);
+    for (const label of trace.frames[0].programs) expect(label).toMatch(/^glsl-[0-9a-f]{8}:[0-9a-f]{8}$/);
+    const notes = kinds.drain(false);
+    expect(notes).toHaveLength(2);
+    for (const n of notes) expect(n.label).toMatch(/^glsl-[0-9a-f]{8}:$/);
+    expect(notes[0].label).not.toBe(notes[1].label); // different sources, different kinds
+    feedCompileTraceFromWorld(null, trace); // no world canvas / no trace: nothing to wire, no throw
+    feedCompileTraceFromWorld(wc.stats, null);
   });
 
   it('a context object without the create / delete calls (a smoke fake) still constructs and simply counts nothing', () => {

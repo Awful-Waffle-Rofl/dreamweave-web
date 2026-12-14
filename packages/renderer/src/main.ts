@@ -635,7 +635,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { PHASE, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick } from './telemetry/MainThreadCost.js';
+import { PHASE, ProgramKindLog, CompileTrace, feedCompileTraceFromWorld, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -2445,7 +2445,9 @@ async function main() {
   // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
   const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
   if (diagOn && compileTrace) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
-  // C13b: three draws nothing on the world canvas, so there is no draw to wrap (CompileTrace.wrapRenderer) and no program list to count (ProgramCreationCounter.sample).
+  // C13b: three draws nothing on the world canvas, so there is no draw to wrap (CompileTrace.wrapRenderer). Programs now come from the world canvas's GL link hook: every program acgl2
+  // links reaches the compile trace (and, through it, the first_minute program-kind log) with the source-hash name as its kind.
+  feedCompileTraceFromWorld(sceneManager.renderer?.stats, compileTrace);
   // C13b: `__ac.firstDrawUploads` is gone (it counted three's renderer.info.memory around the world render; three draws nothing there now). The tools read it as null, so the `firstDraw.*` measures
   // are null (not 0) in a candidate JSON and perf-compare skips them against a pre-C13b one.
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
@@ -2469,7 +2471,8 @@ async function main() {
     // TELEM.first-minute-cover-split — whether compileAsync links off the main thread here.
     // TELEM.first-minute-after-cover-programs — the programs created since the last measured frame, by kind.
     programKinds: (coverLift) => programKinds.drain(coverLift),
-    // C13b: no `programsCreated` / `rendererState`: they were three's program list and resource counters, and three holds none on the world canvas (the reports carry null).
+    // C13b: `programsCreated` is the world canvas's own link count (acgl2's programs; three created none). No `rendererState`: its geometries have no GL-level equivalent (the report carries null).
+    programsCreated: () => sceneManager.renderer?.stats.programsCreated ?? null,
     sceneObjects: () => {
       let n = 0;
       sceneManager.scene.traverse(() => { n++; });

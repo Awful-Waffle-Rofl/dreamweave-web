@@ -61,6 +61,9 @@ export interface WorldCanvasElement {
 /** One entry of the program log: a program that finished linking (`+`) or was deleted (`-`). `name` and `key` are hints made from the program's shader sources (a program has no name in GL; see `programHint`). */
 export interface WorldGlProgramEvent { readonly op: '+' | '-'; readonly id: number; readonly name: string; readonly key: string; readonly t: number }
 
+/** A linked program as the telemetry reads it (the field names of a three WebGLProgram): see `WorldGlStats.observePrograms`. */
+export interface WorldGlProgram { readonly type: string; readonly name: string; readonly cacheKey: string }
+
 /** The most program events kept (programs are a few hundred at most; this only bounds a runaway). */
 const MAX_PROGRAM_EVENTS = 4000;
 
@@ -95,7 +98,21 @@ export class WorldGlStats {
     if (!v || v.key !== '') return;
     v.name = name; v.key = key;
     this.log({ op: '+', id, name, key, t: nowMs() });
+    this.notify({ type: '', name, cacheKey: key });
   }
+  private readonly observers: Array<(program: WorldGlProgram) => void> = [];
+  /**
+   * Call `fn` for every program that finishes linking from now on, after replaying the ones already live (so an observer attached after the install still sees them). The argument has
+   * the fields CompileTrace.noteProgram / programKindLabel read off a three program (`type`, `name`, `cacheKey`): here `type` is '' and `name` / `cacheKey` are the source-hash hint
+   * (see `programHint`). An observer that throws is ignored (diagnostics never break a link). Returns the unsubscribe function.
+   */
+  observePrograms(fn: (program: WorldGlProgram) => void): () => void {
+    this.observers.push(fn);
+    for (const v of this.live.values()) if (v.key !== '') this.call(fn, { type: '', name: v.name, cacheKey: v.key });
+    return () => { const i = this.observers.indexOf(fn); if (i >= 0) this.observers.splice(i, 1); };
+  }
+  private notify(p: WorldGlProgram): void { for (const fn of this.observers.slice()) this.call(fn, p); }
+  private call(fn: (program: WorldGlProgram) => void, p: WorldGlProgram): void { try { fn(p); } catch { /* diagnostics never break a link */ } }
   /** @internal */ removeProgram(id: number): void {
     const v = this.live.get(id);
     if (!v) return;
