@@ -103,7 +103,9 @@ export async function main(argv: string[]): Promise<number> {
       ];
       faces.sort((f, g) => Math.hypot(f.c[0]! - pl.x, f.c[1]! - pl.z) - Math.hypot(g.c[0]! - pl.x, g.c[1]! - pl.z));
       const f = faces[0]!, n = f.n as [number, number];
-      const P = { x: f.c[0]! + n[0] * 1.2, z: f.c[1]! + n[1] * 1.2 };
+      // A quarter of the way along the face, not its middle: the front door is usually in the middle.
+      const tx = -n[1], tz = n[0], halfLen = n[0] === 0 ? (sh.max[0]! - sh.min[0]!) / 2 : (sh.max[2]! - sh.min[2]!) / 2;
+      const P = { x: f.c[0]! + n[0] * 1.2 + tx * halfLen * 0.5, z: f.c[1]! + n[1] * 1.2 + tz * halfLen * 0.5 };
       const tele = outdoorTeleloc(P.x, P.z, pl.feetY);
       out.wall = { face: f, start: P, tele: tele.text };
       log(`wall face ${JSON.stringify(f)}; standing at ${P.x.toFixed(2)},${P.z.toFixed(2)}`);
@@ -119,13 +121,18 @@ export async function main(argv: string[]): Promise<number> {
       log(`PULL-IN: requested ${open.requested}, camera behind the wall stands ${behindWall.boom} m out, in the open ${open.boom} m`);
 
       // (a) slide: at the wall at 45 degrees, then head on, from the same spot.
-      const free = speed * 1.5;
+      const free = speed * 1.5; // the free-field walk of 1.5 s
       const trial = async (name: string, heading: number): Promise<void> => {
         await teleport(page, tele.text, 7000);
         await faceYaw(page, yawFor(heading), 800);
         const s = await player(page);
-        await holdKey(page, 'KeyW', 1500);
+        const trace: string[] = [];
+        await page.evaluate(`window.__ac.cameraController.handleKeyDown('KeyW', false, false, true)`);
+        for (let i = 0; i < 5; i++) { await page.waitForTimeout(300); const q = await player(page); trace.push(`${(q.x - s.x).toFixed(2)},${(q.z - s.z).toFixed(2)}`); }
+        await page.evaluate(`window.__ac.cameraController.handleKeyUp('KeyW', true)`);
+        await page.waitForTimeout(500);
         const e = await player(page);
+        log(`trace ${name} (dx,dz from the start every 300 ms): ${trace.join(' | ')}`);
         const dx = e.x - s.x, dz = e.z - s.z;
         const into = -(dx * n[0] + dz * n[1]);              // progress toward the wall
         const along = dx * -n[1] + dz * n[0];               // progress along it
