@@ -772,8 +772,6 @@ export function applyPublicUpdatePropertyIntToHudTarget(
   }
 }
 
-}
-
 export class ServerObjectManager {
   private objects = new Map<number, ServerObject>();
   private setupModelRenderer: SetupModelRenderer;
