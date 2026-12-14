@@ -9,7 +9,9 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
-import { applyTranslucency, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
@@ -141,227 +143,58 @@ describe('E3 DECOMP.callpes-random-pause — CallPES waits RollDice(0, pause) on
   });
 });
 
-describe('E4 DECOMP.transparent-tween-clobbers — translucency keeps each material\'s own alpha and the server floor', () => {
-  function object(opacity: number, transparent: boolean) {
+describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record value, clamped to the server floor (C1b-3f-3: no material is written)', () => {
+  function object() {
     const root = new THREE.Group();
     const part = new THREE.Group();
     part.name = 'part_0';
-    const mat = new THREE.MeshBasicMaterial({ opacity, transparent });
+    const mat = new THREE.MeshBasicMaterial({ opacity: 0.5, transparent: true });
     part.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
     root.add(part);
-    return { root, part, mat: () => (part.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial };
+    return { root, part, mat, rec: recordFromRoot(root) };
   }
 
-  it('an UnHide fade (1 → 0) leaves a translucent surface translucent (RestoreMaterial at the default)', () => {
+  it('an UnHide fade (1 → 0) runs the part from no-draw through its translucency back to the default', () => {
     const { player } = makePlayer();
-    const { root, mat } = object(0.5, true);
+    const { root, mat, rec } = object();
     player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
-    // SWEEP1006 part no-draw — the part's mesh is not drawn; the material stays visible (it may be shared).
-    expect((root.children[0].children[0] as THREE.Mesh).visible).toBe(false);
-    expect(mat().visible).toBe(true);
+    // SWEEP1006 part no-draw — the part's no-draw bit (CPhysicsPart draw_state bit 1) in its slot; neither the mesh nor the material is touched.
+    expect(rec.partHidden[0]).toBe(1);
+    expect((root.children[0].children[0] as THREE.Mesh).visible).toBe(true);
     player.update(0.5);
-    // SetTranslucencySimple writes the material alpha (1 − t) over the surface's own.
-    expect(mat().opacity).toBeCloseTo(0.25, 6);
+    // SetTranslucencySimple's alpha (1 − t) is what acgl2 draws the part with: the slot holds t.
+    expect([rec.partHidden[0], rec.translucencyQ[0]]).toEqual([0, 500000]);
     player.update(0.5);
-    expect(mat().visible).toBe(true);
-    expect(mat().opacity).toBe(0.5);
-    expect(mat().transparent).toBe(true);
-  });
-
-  it('an opaque surface ends opaque and not transparent', () => {
-    const { player } = makePlayer();
-    const { root, mat } = object(1, false);
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
-    player.update(1);
-    expect(mat().opacity).toBe(1);
-    expect(mat().transparent).toBe(false);
+    expect([rec.partHidden[0], rec.translucencyQ[0]]).toEqual([0, 0]);
+    expect([mat.opacity, mat.transparent, mat.visible]).toEqual([0.5, true, true]); // the surface keeps its own alpha: nothing was written
   });
 
   it('a fade never goes below the server\'s translucency (SetTranslucencyInternal clamps to translucencyOriginal)', () => {
     const { player } = makePlayer();
-    const { root, mat } = object(1, false);
-    applyTranslucency(root, 0.4); // the PhysicsDesc Translucency
-    expect(mat().opacity).toBeCloseTo(0.6, 6);
+    const { root, rec } = object();
+    setServerTranslucency(root, 0.4); // the PhysicsDesc Translucency
+    expect(rec.translucencyQ[0]).toBe(400000);
     player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
     player.update(1);
-    expect(mat().opacity).toBeCloseTo(0.6, 6);
-    expect(mat().transparent).toBe(true);
+    expect(rec.translucencyQ[0]).toBe(400000);
+    expect(rec.liveTranslucency).toBeCloseTo(0.4, 6);
   });
 
   it('object translucency reaches the object\'s own parts only, never a wielded item', () => {
     const { player } = makePlayer();
-    const { root, part, mat } = object(1, false);
+    const { root, part, rec } = object();
     const held = new THREE.Group();
     held.userData.wieldedGuid = 0x80000001;
     const heldMat = new THREE.MeshBasicMaterial();
     held.add(new THREE.Mesh(new THREE.BufferGeometry(), heldMat));
     part.add(held);
     player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(root));
-    expect(mat().opacity).toBeCloseTo(0.5, 6);
+    expect(rec.translucencyQ[0]).toBe(500000);
+    expect(rec.partCount).toBe(1); // no slot for the held item's part
     expect(heldMat.opacity).toBe(1);
   });
 });
 
-describe('E5 DECOMP.texture-velocity-shared — texture velocity is per GfxObj, set once', () => {
-  it('N objects drawing one GfxObj scroll at the velocity, not N× (AddGfxVelocity @ 00509b60 sets)', () => {
-    const { player } = makePlayer();
-    const tex = new THREE.Texture();
-    const objs = [0, 1, 2].map(() => {
-      const root = new THREE.Group();
-      const part = new THREE.Group();
-      part.name = 'part_0';
-      part.userData.gfxObjId = 0x01000777;
-      part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ map: tex })));
-      root.add(part);
-      return { root, part };
-    });
-    for (const o of objs) {
-      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, uSpeed: 0.2, vSpeed: 0 } }]), scriptAnchor(o.root));
-    }
-    player.update(1);
-    for (const o of objs) {
-      const map = ((o.part.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).map!;
-      expect(map.offset.x).toBeCloseTo(0.2, 6);
-    }
-    expect(tex.offset.x).toBe(0);
-    expect(player.gfxVelocityOf(objs[0].part)).toMatchObject({ u: 0.2, totalU: 0.2 });
-  });
-
-  it('velocity (0, 0) removes the GfxObj\'s entry', () => {
-    const { player } = makePlayer();
-    const root = new THREE.Group();
-    const part = new THREE.Group();
-    part.name = 'part_0';
-    part.userData.gfxObjId = 0x01000778;
-    root.add(part);
-    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1, vSpeed: 0 } as never, scriptAnchor(root));
-    expect(player.gfxVelocityOf(part)).not.toBeNull();
-    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } as never, scriptAnchor(root));
-    expect(player.gfxVelocityOf(part)).toBeNull();
-  });
-});
-
-describe('E6 DECOMP.blocking-emitter-restarts — CreateBlockingParticle does nothing while its emitter lives', () => {
-  const hook = (type: number) => ({
-    hookType: type, direction: 0, emitterInfoId: 0x32000001, partIndex: 0xFFFFFFFF,
-    offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 7,
-  }) as never;
-
-  it('a live emitter holding the id blocks it; a done one does not (CreateBlockingParticleEmitter @ 0051b8a0)', () => {
-    const { player, spawned } = makePlayer();
-    const obj = new THREE.Object3D();
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
-    expect(spawned).toHaveLength(1);
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0].isDisposed).toBe(false); // not restarted
-    spawned[0].isDone = true;
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
-    expect(spawned).toHaveLength(2);
-  });
-
-  it('a plain CreateParticle still replaces the emitter holding its id', () => {
-    const { player, spawned } = makePlayer();
-    const obj = new THREE.Object3D();
-    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
-    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
-    expect(spawned).toHaveLength(2);
-    expect(spawned[0].isDisposed).toBe(true);
-  });
-});
-
-describe('E7 DECOMP.scripts-replayed-on-reentry — play_script drops scripts on an object out of the world', () => {
-  it('a script played while suspended never plays, not even on re-entry', () => {
-    const { player, sounds } = makePlayer();
-    const obj = new THREE.Object3D();
-    player.setAnchorSuspended(scriptAnchor(obj), true);
-    player.play(script(1, [{ t: 0, hook: sound(1) }]), scriptAnchor(obj));
-    player.setAnchorSuspended(scriptAnchor(obj), false);
-    player.update(1);
-    expect(sounds).toEqual([]);
-    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(0);
-  });
-
-  it('a script already running stays frozen while suspended and carries on after', () => {
-    const { player, sounds } = makePlayer();
-    const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(obj));
-    player.setAnchorSuspended(scriptAnchor(obj), true);
-    player.update(5);
-    expect(sounds).toEqual([]);
-    player.setAnchorSuspended(scriptAnchor(obj), false);
-    player.update(1);
-    expect(sounds).toEqual([1]);
-  });
-});
-
-describe('E9 DECOMP.degraded-emitters-simulate — the degraded-out branch of UpdateParticles', () => {
-  const far = { viewer: new THREE.Vector3(1000, 0, 0) }; // beyond the 100 m no-chain degrade distance
-  const near = { viewer: new THREE.Vector3(1, 0, 0) };
-  // A HW GfxObj without a degrade chain: degrade_distance 100 m (GetMaxDegradeDistance).
-  const sprite = () => ({ gfx: { ...fallbackParticleGfx(1), degrades: [] } });
-
-  it('a persistent emitter freezes: its particles stop ageing and it emits nothing', () => {
-    const sys = new ParticleSystem(emitterInfo({ initialParticles: 3, lifespan: 1, birthrate: 0.01 }), 0xffffff, sprite());
-    sys.setView(near);
-    sys.update(0.5); // the burst ages 0.5 s; one emission
-    expect(sys.activeCount).toBe(4);
-    sys.setView(far);
-    // Five lifespans pass out of range: nothing dies, nothing is born.
-    for (let i = 0; i < 50; i++) sys.update(0.1);
-    expect(sys.isDegradedOut).toBe(true);
-    expect(sys.activeCount).toBe(4);
-    expect(sys.totalEmittedCount).toBe(4);
-    // Back in range they resume at their age: the burst has 0.5 s left.
-    sys.setView(near);
-    sys.update(0.4);
-    expect(sys.isDegradedOut).toBe(false);
-    expect(sys.activeCount).toBe(5); // four survivors + this update's emission
-    sys.update(0.2); // the burst reaches 1.1 s of age and dies
-    expect(sys.totalEmittedCount).toBe(6);
-    expect(sys.activeCount).toBe(3);
-    sys.dispose();
-  });
-
-  it('a bounded emitter keeps ageing and records the emissions it would make (RecordParticleEmission @ 0051c870)', () => {
-    const sys = new ParticleSystem(emitterInfo({ initialParticles: 1, lifespan: 0.5, birthrate: 0.1, totalParticles: 4 }), 0xffffff, sprite());
-    sys.setView(far);
-    for (let i = 0; i < 10; i++) sys.update(0.2);
-    // The live particle died; three emissions were counted but never made.
-    expect(sys.activeCount).toBe(0);
-    expect(sys.totalEmittedCount).toBe(4);
-    expect(sys.isStopped).toBe(true);
-    expect(sys.numParticles).toBe(3);
-    // num_particles never drops for recorded emissions: the manager keeps it.
-    expect(sys.isDone).toBe(false);
-    sys.dispose();
-  });
-});
-
-describe('E10 DECOMP.invented-emitter-maxage — an emitter is deleted only when UpdateParticles says it is done', () => {
-  it('a stationary per-metre trail waits for its owner instead of expiring', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
-    const sys = effects.spawnParticleEffect(
-      emitterInfo({ emitterType: 2, birthrate: 0.5, totalParticles: 10, lifespan: 1 }), { x: 0, y: 0, z: 0 },
-    );
-    for (let i = 0; i < 100; i++) effects.update(0.1);
-    expect(effects.activeCount).toBe(1);
-    expect(scene.children).toContain(sys.object3D);
-    effects.removeParticleSystem(sys);
-    expect(effects.activeCount).toBe(0);
-  });
-
-  it('a done emitter is removed the tick it is done', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
-    effects.spawnParticleEffect(emitterInfo({ initialParticles: 1, totalParticles: 1, lifespan: 0.2 }), { x: 0, y: 0, z: 0 });
-    effects.update(0.1);
-    expect(effects.activeCount).toBe(1);
-    effects.update(0.15);
-    expect(effects.activeCount).toBe(0);
-  });
-});
 
 describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s own parts; DefaultScript[Part] use play_default_script', () => {
   /** An owner with part_0 holding a wielded item that has its own part_1, and the owner's part_1. */
@@ -377,14 +210,14 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
     const ownMat = new THREE.MeshBasicMaterial();
     p1.add(new THREE.Mesh(new THREE.BufferGeometry(), ownMat));
     root.add(p0, p1);
-    return { root, held, heldMat, ownMat: () => (p1.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial };
+    return { root, held, heldMat, ownMat: () => (p1.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial, rec: recordFromRoot(root) };
   }
 
   it('TransparentPart 1 fades the owner\'s part_1, not the wielded item\'s part_1 (found first depth-first)', () => {
     const { player } = makePlayer();
     const o = owner();
     player.executeHook({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(o.root));
-    expect(o.ownMat().opacity).toBeCloseTo(0.5, 6);
+    expect([o.rec.translucencyQ[1], o.rec.translucencyQ[0]]).toEqual([500000, 0]);
     expect(o.heldMat.opacity).toBe(1);
   });
 

@@ -136,13 +136,6 @@ const NO_PART = 0xFFFFFFFF;
 const PART_NAME_RE = /^part_\d+$/;
 
 /**
- * Part-node userData key: the luminosity / diffusion a script last set on
- * the part (CPhysicsPart's material copy — SetLuminosity @ 0050e5f0,
- * SetDiffusion), so a rebuilt part node draws them too.
- */
-export { PART_SCRIPT_MATERIAL_KEY };
-
-/**
  * The node an emitter rides: the object, or its part `partIndex` — the
  * setup group's DIRECT `part_N` child (a wielded item's own `part_N` must
  * not shadow the owner's; see PartNodePose.collectPartObjects). A dormant (elided) part has no node: the emitter rides the object. Only the node path

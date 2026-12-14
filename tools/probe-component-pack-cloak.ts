@@ -27,14 +27,14 @@ const FADE_IN = 0x33000719;
 /** A's object on B: [found, parts not drawn, Cloaked bit on its root]. */
 const remoteParts = (p: Page, guid: number) => p.evaluate(`(() => {
   const o = window.__ac.serverObjectManager.getObject(${guid}); if (!o || !o.mesh) return { found: false, undrawn: 0, meshes: 0, cloaked: false };
-  let undrawn = 0, meshes = 0; o.mesh.traverse((m) => { if (m.isMesh) { meshes++; if (m.userData.acPartUndrawn) undrawn++; } });
+  let undrawn = 0, meshes = 0; o.mesh.traverse((m) => { if (m.isMesh) meshes++; }); const rc = o.record; for (let i = 0; rc && i < rc.partCount; i++) if (rc.partLive[i] && rc.partHidden[i]) undrawn++; // C1b-3f-3: the no-draw bit is the record's
   return { found: true, undrawn, meshes, cloaked: ((o.mesh.userData.acPhysicsState ?? 0) & 0x100000) !== 0, state: o.physicsState };
 })()`) as Promise<{ found: boolean; undrawn: number; meshes: number; cloaked: boolean; state?: number }>;
 
 /** A's own player model (the scene object the PhysicsScript player anchors on): parts not drawn, Cloaked bit. */
 const ownParts = (p: Page) => p.evaluate(`(() => {
   const root = window.acDebug.playerModelRoot(); if (!root) return { found: false, undrawn: 0, meshes: 0, cloaked: false };
-  let undrawn = 0, meshes = 0; root.traverse((m) => { if (m.isMesh && !m.parent?.userData?.wieldedGuid) { meshes++; if (m.userData.acPartUndrawn) undrawn++; } });
+  let undrawn = 0, meshes = 0; root.traverse((m) => { if (m.isMesh && !m.parent?.userData?.wieldedGuid) meshes++; }); const rc = window.__ac.serverObjectManager.records.self; for (let i = 0; i < rc.partCount; i++) if (rc.partLive[i] && rc.partHidden[i]) undrawn++;
   return { found: true, undrawn, meshes, cloaked: ((root.userData.acPhysicsState ?? 0) & 0x100000) !== 0 };
 })()`) as Promise<{ found: boolean; undrawn: number; meshes: number; cloaked: boolean }>;
 

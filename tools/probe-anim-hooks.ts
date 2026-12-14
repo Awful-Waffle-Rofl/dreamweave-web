@@ -55,9 +55,10 @@ const HOOK = `(async () => {
       const r = rec.partsSeen[k] = rec.partsSeen[k] || { frames: 0, hiddenFrames: 0, minOpacity: 1, maxTranslucency: 0 };
       r.frames++;
       let hidden = false;
-      part.traverse((n) => { if (!n.isMesh) return; for (const m of [].concat(n.material)) { if (!m.visible) hidden = true; else r.minOpacity = Math.min(r.minOpacity, +m.opacity.toFixed(3)); } });
+      // C1b-3f-3: the part's state is its slot in the object's record (no material or node carries it)
+      const slot = /^part_(\d+)$/.exec(part.name); let rc = null; for (const [, o] of window.__ac.serverObjectManager.getAllObjects()) if (o.mesh === a) rc = o.record;
+      if (rc && slot && +slot[1] < rc.partCount) { hidden = rc.partHidden[+slot[1]] !== 0; r.minOpacity = Math.min(r.minOpacity, +(1 - rc.translucencyQ[+slot[1]] / 1e6).toFixed(3)); r.maxTranslucency = Math.max(r.maxTranslucency, rc.translucencyQ[+slot[1]] / 1e6); }
       if (hidden) r.hiddenFrames++;
-      r.maxTranslucency = Math.max(r.maxTranslucency, part.userData.acPartTranslucency || 0);
     }
   };
   setInterval(sample, 16);

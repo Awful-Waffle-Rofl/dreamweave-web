@@ -72,7 +72,7 @@ export function disposeObjectTree(root: THREE.Object3D): void {
 /**
  * `CPhysicsPart::CopyMaterial` — the private copy a part writes to. A clone
  * drops `onBeforeCompile`, so the retail shading is re-applied in the same
- * pass the original draws in .
+ * pass the original draws in.
  */
 function copyForMutation(m: THREE.Material, geometry?: THREE.BufferGeometry): THREE.Material {
   // FX.cell-swap-loses-script-material — a shared `cellobject` variant (an

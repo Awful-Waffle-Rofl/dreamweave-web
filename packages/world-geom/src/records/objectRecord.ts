@@ -32,8 +32,8 @@
  *     store: the host takes it from its own pool (`models/HeldRecords.ts`) and hands it back when the copy goes.
  *
  * Writers of the part values (all in the renderer, through `models/ObjectTranslucency.ts` and `models/PartMaterialState.ts`, which find the record by the object's root):
- * a part's translucency (server value, a fade / cloak, a PhysicsScript PartTranslucency or Transparent hook), a part's draw state, a script's luminosity / diffusion, a streamed or
- * degrade-level mesh built after the part state was set, and a rebuilt part node that carries the old one's state. Readers: the acgl2 object feed.
+ * a part's translucency (server value, a fade / cloak, a PhysicsScript PartTranslucency or Transparent hook), a part's draw state and a script's luminosity / diffusion. The record
+ * is the only place that state lives (C1b-3f-3): a slot outlives its part node, so a streamed or rebuilt node needs no carry. Readers: the acgl2 object feed.
  */
 
 /** The marker for "no value" in the float fields (`liveTranslucency`, `luminous`, `diffuse`). */
