@@ -202,6 +202,22 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     }
   });
 
+  it.each([
+    ['a throw outside any frame phase (invalidateGlState)', { acgl2: fakeAcgl2({ throwIn: 'invalidateGlState' }) }],
+    ['a throw in the host before the frame (the sky root list)', { skyPivotsFn: () => { throw new Error('sky roots broke'); } }],
+  ])('%s: one notice, a blank world, no three frame and no throw on any later frame', async (_name, extra) => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices, ...extra });
+    await r.settle();
+    expect(r.inst.handle.enabled).toBe(true);
+    expect(() => r.frame()).not.toThrow(); // the frame that threw is absorbed, not rethrown into the render loop
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    expect(r.logs.join('\n')).toMatch(/\[acgl2\] failed.*hook threw/);
+    r.renders.length = 0;
+    for (let i = 0; i < 3; i++) expect(() => r.frame()).not.toThrow();
+    expectBlank(r, notices); // still one notice, hook kept, no plain render, no three scene draw
+  });
+
   it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
     for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
@@ -295,7 +311,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -306,7 +322,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     stats: STATS,
     profile: false,
     dispose: () => { calls.push('dispose'); },
-    invalidateGlState: () => { calls.push('invalidate'); },
+    invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
     beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },

@@ -46,7 +46,7 @@ import {
   PATCH_CANCEL_FONT, PATCH_CANCEL_PRESS_SOUND, PATCH_COPYRIGHT, PATCH_CONNECT_TEXT, PATCH_TITLE_IMAGE,
   PATCH_METER_BG_FRAMES, PATCH_METER_OV_FRAMES, loadPatchSplashFiles,
   PatchStatus, PatchEventGate, StreamedPatchFeed, connectTextForLevel, patchProgressText, type PatchEvent,
-  PatchStatusLatch, patchFailureText, showPatchFailureNotice, showLocalFilesFailure, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
+  PatchStatusLatch, patchFailureText, showPatchFailureNotice, showRendererFailureNotice, showLocalFilesFailure, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
 import { loadDatWithCache, interrogateDat, fetchHeadMeta, OpfsDatBlobStore } from './dat/DatCache.js';
 import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, OptimisticEquipmentTracker, CHARACTER_OPTION_BIT_MAP, resolveAutoWield, autoWieldRetryDue, autoWieldMovingLine, UISlotSide } from '@ac/shared';
 import type { EquippedItem, InventoryItem, MtChatSpeech } from '@ac/shared';
@@ -24466,7 +24466,7 @@ async function main() {
     });
   }
 
-  // DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame (acgl2 alone, three renders nothing) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
+  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame (acgl2 alone, three renders nothing; a failure is a blank world and a notice) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
   if (acgl2Hub && acgl2CellHub) {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
     const selfSource = new SelfFeedSource(createSelfSourceDeps({
@@ -24487,7 +24487,7 @@ async function main() {
     const acgl2Install: Acgl2Installation = installAcgl2({
       host: sceneManager, search: acgl2Search,
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
-      notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showPatchFailureNotice(document, text); },
+      notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),

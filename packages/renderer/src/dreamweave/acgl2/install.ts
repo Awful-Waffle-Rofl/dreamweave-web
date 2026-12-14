@@ -253,12 +253,13 @@ export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
 
 
 /**
- * Wire acgl2 into the page: acgl2 draws the world frame alone (three.js renders nothing in it). `setEnabled(true)` is called at install from the page's renderer choice, and nothing
- * is built until then (the module is imported on the first enable).
+ * Wire acgl2 into the page: the only drawer of the world frame (three.js renders nothing in it). Main.ts installs it in every build and the install turns it on at once; the module
+ * is imported on that first enable. The knobs and `acDebug` stay diagnostics-only.
  *
- * Failure policy: there is no three.js fallback. An unhealthy Acgl2 (self-check, device limits, link failure), a module that does not load, missing dats, an acgl2 call that throws
- * mid-frame and a context that does not restore are logged once, the player is told (`notice`), and every frame after is a clear (the hook stays). What acgl2 cannot draw on a
- * frame is absent from it. The handle never lies: `enabled` is true only while acgl2 is actually drawing.
+ * Failure policy: there is no three.js fallback. An unhealthy Acgl2 (self-check, device limits, link failure), a module that does not load, missing dats, a throw while drawing
+ * (a phase of the frame or anything else in the hook) and a context that does not restore are each logged once, the install fails (sticky), the world draw hook stays so every frame
+ * after is a clear, and the player gets the notice (`notice`). The failed frame is not redrawn by three. What acgl2 cannot draw on a frame is absent from it. The handle never lies:
+ * `enabled` is true only while acgl2 is actually drawing.
  */
 export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const { host, hub } = deps;
@@ -464,7 +465,19 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const threeOffActive = (): boolean => host.worldDrawHook === hook;
   threeOffGate.active = threeOffActive;
 
+  /**
+   * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
+   * is not an `Acgl2FrameError` (a throw from a cell hub update, the viewer light, a root list, `invalidateGlState`, a clear) fails the install like one, once: blank world and the notice.
+   */
   function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+    try {
+      hookBody(renderer, scene, camera);
+    } catch (err) {
+      fail(`hook threw: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
+  }
+
+  function hookBody(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
@@ -474,10 +487,15 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       releaseAdopters(); // acgl2 draws nothing this frame: its copies go, and the next drawn frame adopts again
+      // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): the matrix walk and a clear, no three draw.
       try {
         drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now });
         noteThreeOffFrame();
-      } catch (err) { log('[acgl2] clear frame threw', err); }
+      } catch (err) {
+        // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
+        if (contextLost) log('[acgl2] clear frame threw', err);
+        else fail(`clear threw: ${err instanceof Error ? err.message : String(err)}`, err);
+      }
       return;
     }
     // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).

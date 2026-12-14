@@ -11,7 +11,6 @@ const PLAYER: RendererChoice = { renderer: 'acgl2' };
 
 describe('rendererChoice: one answer, whatever the page says', () => {
   it('is acgl2 with three off', () => { expect(rendererChoice()).toEqual(PLAYER); });
-  it('takes no input: a diagnostics page cannot ask for three back', () => { expect(rendererChoice.length).toBe(0); });
   // The page-level proof that no URL spelling reaches the choice: pageRenderer (below) and createAcgl2Handle (the last block) run every spelling through the real call sites.
 });
 
