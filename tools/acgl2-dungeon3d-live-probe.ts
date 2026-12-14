@@ -4,7 +4,7 @@
  *   sim submit --class batch --no-page --account simb01 --mem 5 --budget 25m --source commit:<sha> --repo dreamweave-web --pull runs-acgl2 --label d3d-live \
  *     -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-dungeon3d-live-probe.ts [--scenario dungeon-1] [--label d3d] [--runs-dir runs-acgl2]
  *
- * Sequence: goto the scenario (a dungeon), settle, switch acgl2 on and wait for it to build, wait for the dungeon map, press the radar's Dungeon 3D button, let the view
+ * Sequence: goto the scenario (a dungeon), settle, wait for acgl2 (the only renderer) to build, wait for the dungeon map, press the radar's Dungeon 3D button, let the view
  * draw for a few seconds, then read the window: the canvas is a 2D canvas (the scene view reads its offscreen image back into it), so it is saved straight as a PNG
  * (`<label>/dungeon3d.png`), with the label count, the blank notice, the canvas size and the page console. Then it presses the button again (the view closes and gives its
  * viewport back) and reads that the window is gone. Output: `<runs-dir>/<label>/dungeon3d.json`. Exit 0 when the window drew (not blank, a non-empty image), 3 when the page
@@ -14,7 +14,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { FINISH_INSTALL_JS, INSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 
 const CAPTURE_CONSOLE_JS = `(() => {
   const m = window.__d3dProbeMsgs = [];
@@ -61,18 +60,12 @@ export async function main(argv: string[]): Promise<number> {
       if (!went.arrived) { log(`[d3d] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
       await page.evaluate(CAPTURE_CONSOLE_JS);
-      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.setAcgl2 === 'function' && window.__ac)`);
-      if (!has) { log('[d3d] the page has no acDebug.setAcgl2 (a player build)'); return 3; }
-      const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
-      if (!inst.ok) { log(`[d3d] ${inst.why}`); return 3; }
-      await page.waitForTimeout(1500);
-      const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
-      if (!fin.found) { log('[d3d] the game loop callback was not found'); return 3; }
-      await page.evaluate(`window.acDebug.setAcgl2(true)`);
+      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.acgl2)`);
+      if (!has) { log('[d3d] the page has no acgl2 contract (a player build, or acgl2 did not install)'); return 3; }
       let built = false;
       for (let i = 0; i < 40 && !built; i++) {
-        await page.waitForTimeout(1000);
         built = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return !!(i && i.built && i.healthOk); })()`) as boolean;
+        if (!built) await page.waitForTimeout(1000);
       }
       out.built = built;
       // The dungeon map is built from the cells the radar has seen: give it time, then press the button (it may be hidden until the map exists).
