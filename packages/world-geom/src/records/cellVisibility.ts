@@ -1,3 +1,5 @@
+import { surfaceCellDrawn, type SurfaceCellBlock } from '../buildingGates.js';
+import type { Vec3Like } from '../gatePortalPoly.js';
 import { floodIndoorView, type ClipRect, type FloodView, type PortalGraph } from '../portalFlood.js';
 
 /**
@@ -86,6 +88,7 @@ export class CellRects {
 }
 
 const NO_CELLS: ReadonlySet<number> = new Set<number>();
+const NO_CELL_AT = (): number => 0;
 
 /**
  * The indoor view as the cell feed reads it: set every frame the camera stands in a surface cell that sees outside, cleared otherwise. `cells` is the viewer's cell and its PVS
@@ -98,13 +101,22 @@ export class IndoorViewRecord {
   viewerCell = 0;
   cells: ReadonlySet<number> = NO_CELLS;
   portalGraph: PortalGraph | null = null;
+  /** The outside portals (OtherCellId 0xFFFF) of the viewer's cells as polygons in three world coordinates; null while a cell's data is still loading (the landscape then always draws). */
+  outsidePortals: readonly (readonly Vec3Like[])[] | null = null;
+  /** The interior cell (full id) holding an AC world point (x, y, z), 0 for none. */
+  cellAt: (acX: number, acY: number, acZ: number) => number = NO_CELL_AT;
 
-  set(blockKey: number, cells: ReadonlySet<number>, viewerCell: number, portalGraph: PortalGraph | null): void {
+  set(
+    blockKey: number, cells: ReadonlySet<number>, viewerCell: number, portalGraph: PortalGraph | null,
+    outsidePortals: readonly (readonly Vec3Like[])[] | null, cellAt: (acX: number, acY: number, acZ: number) => number,
+  ): void {
     this.active = true;
     this.blockKey = blockKey;
     this.cells = cells;
     this.viewerCell = viewerCell;
     this.portalGraph = portalGraph;
+    this.outsidePortals = outsidePortals;
+    this.cellAt = cellAt;
   }
   clear(): void {
     this.active = false;
@@ -112,6 +124,17 @@ export class IndoorViewRecord {
     this.viewerCell = 0;
     this.cells = NO_CELLS;
     this.portalGraph = null;
+    this.outsidePortals = null;
+    this.cellAt = NO_CELL_AT;
+  }
+}
+
+/** `proj * view` (column-major, f64) of the camera arrays: the clip transform three draws with (the AC mirror is in `view`, so the product equals three's mirrored proj times its view for a symmetric frustum). */
+function writeViewProj(cam: CellCamera, o: Float64Array): void {
+  const p = cam.proj, v = cam.view;
+  for (let c = 0; c < 4; c++) {
+    const v0 = v[c * 4], v1 = v[c * 4 + 1], v2 = v[c * 4 + 2], v3 = v[c * 4 + 3];
+    for (let r = 0; r < 4; r++) o[c * 4 + r] = p[r] * v0 + p[4 + r] * v1 + p[8 + r] * v2 + p[12 + r] * v3;
   }
 }
 
@@ -127,11 +150,102 @@ const floodView: FloodView = { e: floodViewProj, eye: floodEye };
  */
 export function floodIndoorClips(rec: Pick<IndoorViewRecord, 'viewerCell' | 'portalGraph'> | null, cam: CellCamera, out: Map<number, ClipRect>): Map<number, ClipRect> | null {
   if (!rec || !rec.portalGraph || !rec.portalGraph.has(rec.viewerCell)) return null;
-  const p = cam.proj, v = cam.view, o = floodViewProj;
-  for (let c = 0; c < 4; c++) {
-    const v0 = v[c * 4], v1 = v[c * 4 + 1], v2 = v[c * 4 + 2], v3 = v[c * 4 + 3];
-    for (let r = 0; r < 4; r++) o[c * 4 + r] = p[r] * v0 + p[4 + r] * v1 + p[8 + r] * v2 + p[12 + r] * v3;
-  }
+  writeViewProj(cam, floodViewProj);
   floodEye.x = cam.cameraPos[0]; floodEye.y = cam.cameraPos[2]; floodEye.z = cam.cameraPos[1];
   return floodIndoorView(rec.viewerCell, rec.portalGraph, floodView, out);
+}
+
+/** One surface interior cell's drawn flag: written by the surface rule (applySurfaceCellVisibility) and the streamer, read by the feed and by the objects' cell test. */
+export interface SurfaceCellSlot { visible: boolean }
+
+/** One loaded block's cells as records: the slots of the cells built so far, the building-portal stab set and the doorway gates (the rule reads all three). */
+export type SurfaceBlockRecord = SurfaceCellBlock<SurfaceCellSlot>;
+
+/**
+ * The surface interior cells of the SHOWN landblocks (blockKey = (bx << 8) | by): the data the surface visibility rule writes and the cell feed reads. A block is
+ * present while the streamer shows it; a cell has a slot while its mesh exists. WRITERS: LandblockObjectStreamer (blocks and slots come and go, `applyVisibility` hides slots with
+ * the sealed-interior toggle), applySurfaceCellVisibility (`visible`, main.ts updateSurfaceCellVisibility), main.ts updateIndoorView (the indoor view's PVS slots).
+ * READERS: the feed (`SurfaceBlockLike`), `surfaceCellDrawn` / `objectCellDrawn` (server objects' cell test), the debug probes.
+ */
+export class SurfaceCellRecord {
+  readonly blocks = new Map<number, SurfaceBlockRecord>();
+  /** Whether the cell (full id) draws: undefined when its block is not shown, false when it has no slot. */
+  drawn(cellId: number): boolean | undefined { return surfaceCellDrawn(this.blocks, cellId); }
+}
+
+// ---- the landscape backdrop of the indoor view (retail PView::DrawCells' `outside_view.view_count != 0`) --------------------------------------------------------------
+
+const vp = new Float64Array(16);
+/** Five frustum planes (right, left, bottom, top, far; the near plane is left out) as nx, ny, nz, constant, normalised: three's Frustum.setFromProjectionMatrix. */
+const planes = new Float64Array(20);
+
+const rawPlanes = new Float64Array(20);
+
+function writeFrustum(m: Float64Array): void {
+  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+  const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11], m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
+  const raw = rawPlanes;
+  raw[0] = m3 - m0; raw[1] = m7 - m4; raw[2] = m11 - m8; raw[3] = m15 - m12;
+  raw[4] = m3 + m0; raw[5] = m7 + m4; raw[6] = m11 + m8; raw[7] = m15 + m12;
+  raw[8] = m3 + m1; raw[9] = m7 + m5; raw[10] = m11 + m9; raw[11] = m15 + m13;
+  raw[12] = m3 - m1; raw[13] = m7 - m5; raw[14] = m11 - m9; raw[15] = m15 - m13;
+  raw[16] = m3 - m2; raw[17] = m7 - m6; raw[18] = m11 - m10; raw[19] = m15 - m14;
+  for (let i = 0; i < 5; i++) {
+    const x = raw[i * 4], y = raw[i * 4 + 1], z = raw[i * 4 + 2], d = raw[i * 4 + 3];
+    const inv = 1 / Math.sqrt(x * x + y * y + z * z); // three.js Plane.normalize; Math.hypot boxes its arguments (a heap allocation per call)
+    planes[i * 4] = x * inv; planes[i * 4 + 1] = y * inv; planes[i * 4 + 2] = z * inv; planes[i * 4 + 3] = d * inv;
+  }
+}
+
+/** Whether a portal polygon can be on screen: false only when every vertex lies outside one of the side or far planes (the near plane is left out, as retail's GetClip bound is). */
+function polygonInFrustum(poly: readonly Vec3Like[]): boolean {
+  for (let i = 0; i < 5; i++) {
+    const nx = planes[i * 4], ny = planes[i * 4 + 1], nz = planes[i * 4 + 2], d = planes[i * 4 + 3];
+    let outside = true;
+    for (const v of poly) if (nx * v.x + ny * v.y + nz * v.z + d >= 0) { outside = false; break; }
+    if (outside) return false;
+  }
+  return true;
+}
+
+/** An outside portal of the viewer's cells is in the camera's view. */
+export function outsideViewVisible(portals: readonly (readonly Vec3Like[])[], cam: CellCamera): boolean {
+  writeViewProj(cam, vp);
+  writeFrustum(vp);
+  for (const poly of portals) if (polygonInFrustum(poly)) return true;
+  return false;
+}
+
+/** How far past the near plane's rectangle (as a factor of its distance from the eye) a sample point is taken. */
+export const NEAR_PLANE_MARGIN = 1.5;
+
+/**
+ * Whether the near plane stays inside the camera's own cell: nine points of the near rectangle (corners, edge midpoints, centre), pushed out by NEAR_PLANE_MARGIN, must
+ * lie in the cell holding the eye. The sample directions come from the arrays: a point of the near rectangle is `(i n / p0, j n / p5, -n)` in view space (`n` from the
+ * perspective's depth terms), turned to the world by the transpose of the view's rotation part (the mirror in `view` only flips the symmetric `i` set).
+ */
+export function nearPlaneInsideCell(cam: CellCamera, cellAt: (acX: number, acY: number, acZ: number) => number): boolean {
+  const ex = cam.cameraPos[0], ey = cam.cameraPos[1], ez = cam.cameraPos[2];
+  // three world (X, Y, Z) = AC (x, z, y).
+  const cell = cellAt(ex, ez, ey);
+  if (cell === 0) return false;
+  const p = cam.proj, v = cam.view;
+  const n = p[14] / (p[10] - 1);
+  const sx = n / p[0], sy = n / p[5];
+  for (let i = -1; i <= 1; i++) {
+    for (let j = -1; j <= 1; j++) {
+      const ux = i * sx, uy = j * sy, uz = -n;
+      const wx = ex + NEAR_PLANE_MARGIN * (v[0] * ux + v[1] * uy + v[2] * uz);
+      const wy = ey + NEAR_PLANE_MARGIN * (v[4] * ux + v[5] * uy + v[6] * uz);
+      const wz = ez + NEAR_PLANE_MARGIN * (v[8] * ux + v[9] * uy + v[10] * uz);
+      if (cellAt(wx, wz, wy) !== cell) return false;
+    }
+  }
+  return true;
+}
+
+/** Whether the landscape backdrop draws this frame in the indoor view: an outside portal in view, or, in doubt, whenever the near plane leaves the eye's cell. No portal data: always. */
+export function backdropVisible(rec: Pick<IndoorViewRecord, 'outsidePortals' | 'cellAt'>, cam: CellCamera): boolean {
+  if (!rec.outsidePortals) return true;
+  return outsideViewVisible(rec.outsidePortals, cam) || !nearPlaneInsideCell(cam, rec.cellAt);
 }
