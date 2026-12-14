@@ -455,6 +455,7 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean, hide: (build:
         if (m) { yaw = Number(m[1]); (yaws[`${build}:${scene}`] ??= []).push(yaw); return true; }
         if (js.includes('freezeTimeOfDay')) { log.push(`${build}:pin`); return true; }
         if (js === HIDE_SKY_PARTICLES_JS) { log.push(`${build}:hide`); return hide(build); }
+        if (/Object\.defineProperty\(/.test(js)) return true; // a sky probe script (SKY_PROBES): it hides a layer and answers true
         log.push(`${build}:capture`);
         expect(js).toContain("kn.stopAfter = 'none'");
         expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
