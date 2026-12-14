@@ -39,7 +39,8 @@ import {
 } from '../packages/dat-parser/src/era1999/Geometry1999.js';
 import { ac1999CellOverlay, ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { DatWriter } from '../packages/dat-parser/src/era1999/DatWriter.js';
-import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { INVALID_DID } from '@ac/world-geom/degrade.js';
 import { AC1999_WORLD_RULES, CLASSIC_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { openDat, dataPath, DAT_PATHS } from './_harness/dat.js';

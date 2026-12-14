@@ -8,7 +8,6 @@
  * Pure math tests — no DAT files required.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -145,7 +144,7 @@ describe('Step-up collision (stair climbing)', () => {
     // Player at floor Y=0 (1.5, 0, 0), moving +X toward the step — the two
     // DAT body spheres (LOWER_SPHERE_HEIGHT/UPPER_SPHERE_HEIGHT) are tested
     // stacked above this floor reference, not a single guessed point.
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX, adjZ] = dc.getAdjustedMovement(pos, 0.5, 0);
 
     // Step-up should allow the movement (0.3m step < 0.6m step-up height)
@@ -159,7 +158,7 @@ describe('Step-up collision (stair climbing)', () => {
     const gfx = makeMockGfxObj([makeWallFacingNegX(2, -1, 1, 0, 2.0)]);
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.5, 0);
 
     // Tall wall blocks even with step-up attempt (2.0m >> 0.6m step-up)
@@ -175,7 +174,7 @@ describe('Step-up collision (stair climbing)', () => {
     const gfx = makeMockGfxObj([riser, ramp]);
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.5, 0);
 
     // Should allow movement (step-up clears the riser, ramp is walkable)
@@ -193,7 +192,7 @@ describe('Step-up collision (stair climbing)', () => {
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
     // Moving diagonally into the step
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX, adjZ] = dc.getAdjustedMovement(pos, 0.5, 0.5);
 
     // Should get some movement (either direct step-up or slide+step-up)
@@ -212,7 +211,7 @@ describe('Step-up collision (stair climbing)', () => {
     const gfx = makeMockGfxObj([riser, ceilingWall]);
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.5, 0);
 
     // Should NOT step up — the elevated sphere hits the ceiling wall
@@ -229,7 +228,7 @@ describe('Step-up collision (stair climbing)', () => {
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
     // Step 1: Movement — player at X=1.5, moving +X past the step
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 1.0, 0);
 
     // Step-up should allow movement
@@ -246,7 +245,7 @@ describe('Step-up collision (stair climbing)', () => {
     const gfx = makeMockGfxObj([makeWallFacingNegX(2, -1, 1, 0, 0.3), tread]);
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     // No-hit movement — lastStepUp should remain 0
     dc.getAdjustedMovement(pos, 0, 0);
     expect(dc.lastStepUp).toBe(0);
@@ -274,7 +273,7 @@ describe('Step-up collision (stair climbing)', () => {
     // Player sphere at X=1.5 moving 0.5m in +X toward the step riser at X=2.
     // Delta chosen so the destination sphere (center X=2.0, radius 0.4) actually
     // overlaps the short 0.3m riser — larger deltas would skip past it entirely.
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.5, 0);
     expect(adjX).toBeCloseTo(0.5, 1);
     expect(dc.lastStepUp).toBeGreaterThan(0);
@@ -319,7 +318,7 @@ describe('Outdoor static object collision', () => {
     dc.addGfxObjCollision(100, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
     // Player near the wall: dest at X=2.9+0.3=3.2, sphere radius 0.4 → overlaps wall at X=3
-    const pos = new THREE.Vector3(2.9, 1.0, 0);
+    const pos = { x: 2.9, y: 1.0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.3, 0);
 
     // Should be blocked (wall-slide along Y only, no X movement)
@@ -335,7 +334,7 @@ describe('Outdoor static object collision', () => {
     // Remove the entry
     dc.removeCell(100);
 
-    const pos = new THREE.Vector3(2.9, 1.0, 0);
+    const pos = { x: 2.9, y: 1.0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.3, 0);
 
     // Should pass through — no collision
@@ -358,12 +357,12 @@ describe('Outdoor static object collision', () => {
     dc.removeCell(100);
 
     // Wall A should be gone
-    const posA = new THREE.Vector3(2.9, 1.0, 0);
+    const posA = { x: 2.9, y: 1.0, z: 0 };
     const [adjXA] = dc.getAdjustedMovement(posA, 0.3, 0);
     expect(adjXA).toBeCloseTo(0.3, 4);
 
     // Wall B should still block
-    const posB = new THREE.Vector3(9.9, 1.0, 0);
+    const posB = { x: 9.9, y: 1.0, z: 0 };
     const [adjXB] = dc.getAdjustedMovement(posB, 0.3, 0);
     expect(Math.abs(adjXB)).toBeLessThan(0.1);
   });
@@ -523,7 +522,7 @@ describe('Dual body-sphere wall collision', () => {
     const gfx = makeMockGfxObj([overhang]);
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.5, 0);
 
     // Step-up (elevated by 0.6) doesn't clear it either: elevated upper
@@ -541,7 +540,7 @@ describe('Dual body-sphere wall collision', () => {
     const gfx = makeMockGfxObj([lowBlock]);
     dc.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
 
-    const pos = new THREE.Vector3(1.5, 0, 0);
+    const pos = { x: 1.5, y: 0, z: 0 };
     const [adjX] = dc.getAdjustedMovement(pos, 0.5, 0);
 
     // The lower sphere alone (not the upper) detects it, and with no
@@ -668,13 +667,13 @@ describe('BUG.collision-radius-step-up-hardcoded-human — setPlayerDimensions',
 
     const dcHuman = new DungeonCollision();
     dcHuman.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
-    const [adjXHuman] = dcHuman.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.5, 0);
+    const [adjXHuman] = dcHuman.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.5, 0);
     expect(Math.abs(adjXHuman)).toBeLessThan(0.1);
 
     const dcTall = new DungeonCollision();
     dcTall.setPlayerDimensions({ radius: DungeonCollision.PLAYER_RADIUS, height: DungeonCollision.PLAYER_HEIGHT, stepUpHeight: 1.5, spheres: [] }, 1);
     dcTall.addGfxObjCollision(1, gfx, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
-    const [adjXTall] = dcTall.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.5, 0);
+    const [adjXTall] = dcTall.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.5, 0);
     expect(adjXTall).toBeCloseTo(0.5, 1);
     expect(dcTall.lastStepUp).toBeCloseTo(0.925, 2);
   });
@@ -687,7 +686,7 @@ describe('BUG.collision-radius-step-up-hardcoded-human — setPlayerDimensions',
     // Cylinder placed so its edge sits just inside the Human body-sphere
     // reach (0.3 + 0.48 = 0.78 > 0.75) but outside a much smaller resolved one.
     dcHuman.addCylinderObstacle(1, 0.8, 0, 0.3);
-    const [adjXHuman] = dcHuman.getAdjustedMovement(new THREE.Vector3(0, 0, 0), 0.05, 0);
+    const [adjXHuman] = dcHuman.getAdjustedMovement({ x: 0, y: 0, z: 0 }, 0.05, 0);
     expect(Math.abs(adjXHuman)).toBeLessThan(0.01);
 
     const dcSmall = new DungeonCollision();
@@ -696,7 +695,7 @@ describe('BUG.collision-radius-step-up-hardcoded-human — setPlayerDimensions',
       spheres: [{ origin: { z: 0.2 }, radius: 0.1 }, { origin: { z: 0.5 }, radius: 0.1 }],
     }, 1);
     dcSmall.addCylinderObstacle(1, 0.8, 0, 0.3);
-    const [adjXSmall] = dcSmall.getAdjustedMovement(new THREE.Vector3(0, 0, 0), 0.05, 0);
+    const [adjXSmall] = dcSmall.getAdjustedMovement({ x: 0, y: 0, z: 0 }, 0.05, 0);
     expect(adjXSmall).toBeCloseTo(0.05, 4);
   });
 
@@ -708,7 +707,7 @@ describe('BUG.collision-radius-step-up-hardcoded-human — setPlayerDimensions',
 
     const dcUnscaled = new DungeonCollision();
     dcUnscaled.addGfxObjCollision(1, wall, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
-    const [adjXUnscaled] = dcUnscaled.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.5, 0);
+    const [adjXUnscaled] = dcUnscaled.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.5, 0);
     expect(adjXUnscaled).toBeCloseTo(0.5, 1);
 
     const dcScaled = new DungeonCollision();
@@ -720,7 +719,7 @@ describe('BUG.collision-radius-step-up-hardcoded-human — setPlayerDimensions',
       1.5,
     );
     dcScaled.addGfxObjCollision(1, wall, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
-    const [adjXScaled] = dcScaled.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.5, 0);
+    const [adjXScaled] = dcScaled.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.5, 0);
     expect(Math.abs(adjXScaled)).toBeLessThan(0.1);
   });
 });

@@ -575,7 +575,8 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { enableRetailExtensionTracking, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { lightColourRule } from '@ac/world-geom/lightingMath.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -698,7 +699,7 @@ let dungeon3d: Dungeon3DController | null = null;
 let acgl2SceneViews: Acgl2SceneViews | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { type DatStore, FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
-import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
+import { PlayerLookGate, createOwnLookApplier } from './world/PlayerLookGate.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { CellGate, GatedEventQueue, PrefetchStatus, settleBurst } from './dat/streaming/PortalSpaceGate.js';
 import { GameplayUiShow } from './session/GameplayUiShow.js';
@@ -3684,55 +3685,51 @@ async function main() {
    * transplant that preserves the live Group (animation bindings via
    * refreshParts, wielded attachments, scene membership, transform).
    */
-  /** The own figure's pending new look (applyPlayerAppearance). */
-  const playerAppearanceHold = new PreviewBuildHold<THREE.Group>();
-  function applyPlayerAppearance(data: ObjDescEventData): void {
-    if (!playerModel || !playerSetupId) return;
-
-    if (playerLastVisualDescSeq !== -1 && !isSequenceNewer(data.visualDescSequence, playerLastVisualDescSeq)) {
-      return;
-    }
-    playerLastVisualDescSeq = data.visualDescSequence;
-    playerAppearance = data;
-
-    // UX.chargen-preview-no-placeholder (sweep) — streamed DATs: the new look
-    // (a piece of armour put on, a barber change) is built off-screen and
-    // transplanted only once its parts, textures and palettes are resident (or
-    // the hold's cap released a stall), so the figure — and the paperdoll that
-    // clones it — never wears white placeholder parts in between; the old look
-    // stays meanwhile. Whole DATs: built and transplanted at once, as before.
-    const setupId = playerSetupId;
-    playerAppearanceHold.request(
-      () => {
-        const ov = buildAppearanceOverrides(data, (id) => appearanceManager.loadPaletteColors(id));
-        const rebuilt = setupModelRenderer.createSetupMeshWithOverrides(setupId, playerPlacement, ov.partChanges, ov.perPartTextureOverrides, ov.paletteColors);
-        if (!rebuilt) console.warn(`[AC] Own ObjDescEvent: rebuild of setup 0x${setupId.toString(16)} failed — appearance unchanged`);
-        return rebuilt;
-      },
-      (rebuilt) => {
-        if (!playerModel || playerSetupId !== setupId) return;
-        // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
-        // its part emitters, UV scroll and script values follow the new nodes.
-        physicsScriptPlayer.transferParts(scriptAnchor(playerModel), transplantPartChildren(playerModel, rebuilt));
-        refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
-        playerAppearanceDrawn = data;
-        playerModelRebuilds++;
-        playerAnimated?.refreshParts();
-        // gmPaperDollUI::RecvNotice_PlayerObjDescChanged @ 004a4350 →
-        // RedressCreature: the portrait wears the new look at once.
-        // PERF.inventory-equip-rebuild - with the look and the worn items, so a weapon / jewelry / cloak
-        // wield (each brings an ObjDescEvent) does not redraw it (ui/PaperdollRedrawGate.ts).
-        gameUI.onPlayerObjDescChanged({ lookKey: appearanceLookKey(data), equipped: playerState.equipment.getAll() });
-        console.log(`[AC] Own appearance updated: ${data.animPartChanges.length} part changes, ` +
-          `${data.textureChanges.length} tex changes, ${data.subPalettes.length} palette overrides (seq=${data.visualDescSequence})`);
-      },
-      {
-        onMiss: () => {
-          void worldStreamingDats?.closure.ensure(appearanceRoots({ setupId, ...data }), FetchPriority.Critical).catch(() => { /* the cap releases it */ });
-        },
-      },
-    );
+  /**
+   * C1b-3e-1 - the own look's residency gate (world/PlayerLookGate.ts, three-free): a new look is built and transplanted only once its files are resident (or the gate's
+   * cap released a stall), so the figure - and the paperdoll that draws it - never wears white placeholder parts in between; the old look stays meanwhile. Whole DATs: the
+   * look is handed over at once, as before.
+   */
+  const playerLookGate = new PlayerLookGate({
+    resident: (roots) => { const sd = worldStreamingDats; return !sd || roots.every((k) => sd.closure.isClosed(k)); },
+    ensure: (roots) => worldStreamingDats?.closure.ensure(roots, FetchPriority.Critical) ?? Promise.resolve(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  });
+  /** The own figure takes `rebuilt`'s parts: the part emitters, UV scroll and script values follow the new nodes, and the record's part slots are refilled (C1a-2). */
+  function transplantOwnLook(rebuilt: THREE.Group, app: AppearanceData): void {
+    if (!playerModel) return;
+    // FX.player-transplant-kills-part-emitters - same CPhysicsObj, same parts.
+    physicsScriptPlayer.transferParts(scriptAnchor(playerModel), transplantPartChildren(playerModel, rebuilt));
+    refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
+    playerAppearanceDrawn = app;
+    playerModelRebuilds++;
+    playerAnimated?.refreshParts();
   }
+  const applyPlayerAppearance = createOwnLookApplier<ObjDescEventData>({
+    setupId: () => (playerModel && playerSetupId ? playerSetupId : null),
+    lastSequence: () => playerLastVisualDescSeq,
+    setLastSequence: (seq) => { playerLastVisualDescSeq = seq; },
+    isNewer: isSequenceNewer,
+    setWanted: (look) => { playerAppearance = look; },
+    rootsOf: (setupId, look) => appearanceRoots({ setupId, ...look }),
+    show: (data, setupId) => {
+      const rebuilt = streamedPlayerBuild(() => {
+        const ov = buildAppearanceOverrides(data, (id) => appearanceManager.loadPaletteColors(id));
+        const built = setupModelRenderer.createSetupMeshWithOverrides(setupId, playerPlacement, ov.partChanges, ov.perPartTextureOverrides, ov.paletteColors);
+        if (!built) console.warn(`[AC] Own ObjDescEvent: rebuild of setup 0x${setupId.toString(16)} failed - appearance unchanged`);
+        return built;
+      });
+      if (!rebuilt) return;
+      transplantOwnLook(rebuilt, data);
+      // gmPaperDollUI::RecvNotice_PlayerObjDescChanged @ 004a4350 -> RedressCreature: the portrait wears the new look at once.
+      // PERF.inventory-equip-rebuild - with the look and the worn items, so a weapon / jewelry / cloak
+      // wield (each brings an ObjDescEvent) does not redraw it (ui/PaperdollRedrawGate.ts).
+      gameUI.onPlayerObjDescChanged({ lookKey: appearanceLookKey(data), equipped: playerState.equipment.getAll() });
+      console.log(`[AC] Own appearance updated: ${data.animPartChanges.length} part changes, ` +
+        `${data.textureChanges.length} tex changes, ${data.subPalettes.length} palette overrides (seq=${data.visualDescSequence})`);
+    },
+  }, playerLookGate);
   /**
    * RELEASE.streaming-regression-gate — the player's latest ObjDesc (login
    * CreateObject, then each own ObjDescEvent), so a model built while a
@@ -3740,7 +3737,7 @@ async function main() {
    * from the current appearance once the files land.
    */
   let playerAppearance: AppearanceData | null = null;
-  /** The look the player MODEL shows now: `playerAppearance` once the model wears it (the hold in applyPlayerAppearance releases a new look only when its files are resident). acgl2's copy follows this, so it never shows a look three would not. */
+  /** The look the player MODEL shows now: `playerAppearance` once the model wears it (the gate in applyPlayerAppearance releases a new look only when its files are resident). acgl2's copy follows this, so it never shows a look three would not. */
   let playerAppearanceDrawn: AppearanceData | null = null;
   /** Streamed DATs: run a player-model build; when it missed files, rebuild in place once they (and the appearance closure) land. */
   function streamedPlayerBuild<T>(build: () => T): T {
@@ -3761,11 +3758,7 @@ async function main() {
       return setupModelRenderer.createSetupMeshWithOverrides(setupId, playerPlacement, ov.partChanges, ov.perPartTextureOverrides, ov.paletteColors);
     })();
     if (!rebuilt || !playerModel) return;
-    physicsScriptPlayer.transferParts(scriptAnchor(playerModel), transplantPartChildren(playerModel, rebuilt));
-    refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
-    playerAppearanceDrawn = app;
-    playerModelRebuilds++;
-    playerAnimated?.refreshParts();
+    transplantOwnLook(rebuilt, app);
     gameUI.onPlayerObjDescChanged();
     refreshSelfExamineFigure?.();
     console.log('[AC:DatStream] player model rebuilt with its streamed files');
@@ -7112,6 +7105,7 @@ async function main() {
       playerModel = null;
       localPlayerDefaults.reset();
     }
+    playerLookGate.cancel(); // a look still held for its files belongs to the session that ended
     playerAnimated = null;
     animController = null;
     // Player-bound containers so a different character doesn't inherit the
@@ -21034,6 +21028,7 @@ async function main() {
                   // ObjectVisualDesc sequence baseline (ACE re-registers
                   // sequences per session).
                   playerLastVisualDescSeq = -1;
+                  playerLookGate.cancel(); // a look held for the OLD model's sequence must not land over this fresh model, even when the Setup is the same
                   playerObjectDescFlags = obj.objectDescFlags ?? 0;
                   playerPeTableId = obj.peTableId ?? 0; // GAP.13 — own PScript table from the wire
                   // A fresh physics object starts at the ctor default: a

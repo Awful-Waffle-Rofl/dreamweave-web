@@ -2,13 +2,11 @@ import * as THREE from 'three';
 import type { SkyDesc, SkyTimeOfDay, DayGroup, GameTime, SkyObject } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { ModelRenderer } from '../models/ModelRenderer.js';
-import {
-  DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, setRetailLightLevels,
-  applyRetailLighting, setSkyDiffuse, lightColourRule,
-} from '../models/RetailLighting.js';
+import { applyRetailLighting, setSkyDiffuse } from '../models/RetailLighting.js';
+import { DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, setRetailLightLevels, lightColourRule,
+  retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, resetSkyLightsToStart, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
-import { retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';

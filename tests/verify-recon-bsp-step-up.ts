@@ -9,7 +9,6 @@
  * Otherwise SPHEREPATH::step_up_slide slides.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { makePlane, findWalkable, FLOOR_WALKABLE_Z } from '@ac/shared';
 import type { PhysicsPolygon, CollisionBSPNode, CollisionSphere } from '@ac/shared';
 import { DungeonCollision, terrainStepUpLift } from '@ac/renderer/world/DungeonCollision.js';
@@ -104,7 +103,7 @@ describe('findWalkable (BSPLEAF::find_walkable + CPolygon::adjust_sphere_to_plan
 describe('DungeonCollision BSP step up = CTransition::step_up', () => {
   it('lifts the body by the tread height it lands on, not the full StepUpHeight', () => {
     const dc = collider([floor(-1, 2, 0), riser(2, 0, 0.3), floor(2, 5, 0.3)]);
-    const [dx] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dx).toBeCloseTo(0.6, 6);
     // Retail feet sphere sits 5 mm into the floor (0.475 centre, 0.48 radius).
     expect(dc.lastStepUp).toBeCloseTo(0.3 + R - FEET, 4);
@@ -113,7 +112,7 @@ describe('DungeonCollision BSP step up = CTransition::step_up', () => {
 
   it('steps onto a ledge up to 1.5 × StepUpHeight that the old raise-and-retest refused', () => {
     const dc = collider([floor(-1, 2, 0), riser(2, 0, 0.85), floor(2, 5, 0.85)]);
-    const [dx] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dx).toBeCloseTo(0.6, 6);
     expect(dc.lastStepUp).toBeCloseTo(0.85 + R - FEET, 4);
     // The floor search biased by the lift lands on the ledge (main.ts floorSearchFromY).
@@ -122,27 +121,27 @@ describe('DungeonCollision BSP step up = CTransition::step_up', () => {
 
   it('refuses a ledge above 1.5 × StepUpHeight: the body stays on its floor', () => {
     const dc = collider([floor(-1, 2, 0), riser(2, 0, 0.95), floor(2, 5, 0.95)]);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
     expect(dc.lastStepUp).toBe(0);
   });
 
   it('fails the step when the body does not fit where it lands (Placement: a ceiling over the tread)', () => {
     const open = collider([floor(-1, 2, 0), riser(2, 0, 0.3), floor(2, 5, 0.3)]);
-    open.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    open.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(open.lastStepUp).toBeGreaterThan(0);
 
     // Head sphere at the landing: 0.305 + 1.35 = 1.655, top 2.135 — a 1.9 m ceiling cuts it.
     // The raise-and-retest never saw it (pos_hits_sphere skips downward faces).
     const low = collider([floor(-1, 2, 0), riser(2, 0, 0.3), floor(2, 5, 0.3), ceiling(2, 5, 1.9)]);
-    const [dx, dz] = low.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx, dz] = low.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(low.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6); // step_up_slide along a wall met head-on: no motion
   });
 
   it('step_up_slide: a failed step slides along the riser', () => {
     const dc = collider([floor(-1, 2, 0), riser(2, 0, 0.95), floor(2, 5, 0.95)]);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.4, 0.4);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.4, 0.4);
     expect(dc.lastStepUp).toBe(0);
     expect(dx).toBeCloseTo(0, 6);
     expect(dz).toBeCloseTo(0.4, 6);
@@ -203,14 +202,14 @@ describe('outdoor step up lands on the terrain (no BSP walkable under the feet)'
 
   it('a bare fence on flat terrain is not stepped over (the old raised retest cleared it)', () => {
     const dc = outdoor([riser(2, 0, 0.3)], () => 0);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
   });
 
   it('step_up_slide: a diagonal step into the bare fence slides along it', () => {
     const dc = outdoor([riser(2, 0, 0.3)], () => 0);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.4, 0.4);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.4, 0.4);
     expect(dc.lastStepUp).toBe(0);
     expect(dx).toBeCloseTo(0, 6);
     expect(dz).toBeCloseTo(0.4, 6);
@@ -218,35 +217,35 @@ describe('outdoor step up lands on the terrain (no BSP walkable under the feet)'
 
   it('lifts onto terrain rising past a low riser (a rock buried in a slope), by the terrain lift', () => {
     const dc = outdoor([riser(2, 0, 0.3)], (x) => (x >= 2 ? 0.35 : 0));
-    const [dx] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dx).toBeCloseTo(0.6, 6);
     expect(dc.lastStepUp).toBeCloseTo(0.35 + R - FEET, 4);
   });
 
   it('refuses terrain more than 1.1 × StepUpHeight above the feet sphere', () => {
     const dc = outdoor([riser(2, 0, 0.3)], (x) => (x >= 2 ? 0.7 : 0));
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
   });
 
   it('refuses an unwalkable terrain face at the landing', () => {
     const dc = outdoor([riser(2, 0, 0.3)], (x) => (x >= 2 ? 0.35 : 0), 0.6);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
   });
 
   it('with no terrain source (a dungeon collider outside its cells) the step fails', () => {
     const dc = collider([riser(2, 0, 0.3)]);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
   });
 
   it('a BSP tread still wins over the terrain beneath it', () => {
     const dc = outdoor([floor(-1, 2, 0), riser(2, 0, 0.3), floor(2, 5, 0.3)], () => 0);
-    const [dx] = dc.getAdjustedMovement(new THREE.Vector3(1.5, 0, 0), 0.6, 0);
+    const [dx] = dc.getAdjustedMovement({ x: 1.5, y: 0, z: 0 }, 0.6, 0);
     expect(dx).toBeCloseTo(0.6, 6);
     expect(dc.lastStepUp).toBeCloseTo(0.3 + R - FEET, 4);
   });
@@ -266,7 +265,7 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
   it('lands on a knee-high cylinder top: the lift is Height + r − disp.Z, not StepUpHeight', () => {
     const dc = new DungeonCollision();
     dc.addCylinderObstacle('stump', 10, 10, 0.5, 0, 0.3);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(10, 0, 8.5), 0, 0.6);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 10, y: 0, z: 8.5 }, 0, 0.6);
     expect(dx).toBe(0);
     expect(dz).toBeCloseTo(0.6, 6);
     expect(dc.lastStepUp).toBeCloseTo(0.3 + R - FEET, 5);
@@ -276,7 +275,7 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
   it('a cylinder raised off the ground lifts by its top above the feet sphere', () => {
     const dc = new DungeonCollision();
     dc.addCylinderObstacle('ledge', 10, 10, 0.5, 0.2, 0.5);
-    dc.getAdjustedMovement(new THREE.Vector3(10, 0, 8.5), 0, 0.6);
+    dc.getAdjustedMovement({ x: 10, y: 0, z: 8.5 }, 0, 0.6);
     expect(dc.lastStepUp).toBeCloseTo(0.5 + R - FEET, 5);
   });
 
@@ -284,7 +283,7 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
     // Head sphere on the top: 0.305 + 1.35 = 1.655, top 2.135 — a 1.9 m ceiling cuts it.
     const dc = collider([ceiling(5, 15, 1.9)]);
     dc.addCylinderObstacle('stump', 10, 0, 0.5, 0, 0.3);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(8.5, 0, 0), 0.6, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 8.5, y: 0, z: 0 }, 0.6, 0);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6); // head-on: step_up_slide has no tangent
   });
@@ -295,11 +294,11 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
     // ~0.64 < FloorZ: no contact plane, the step fails (the raised retest cleared it).
     const dc = new DungeonCollision();
     dc.addSphereObstacle('boulder', 10, 0, 10, 0.3);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(10, 0, 9.35), 0, 0.05);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 10, y: 0, z: 9.35 }, 0, 0.05);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
     // Met off-centre, the body slides along the tangent instead.
-    const [sx, sz] = dc.getAdjustedMovement(new THREE.Vector3(10.3, 0, 9.35), 0, 0.12); // to 0.61 m off: normal Z 0.62
+    const [sx, sz] = dc.getAdjustedMovement({ x: 10.3, y: 0, z: 9.35 }, 0, 0.12); // to 0.61 m off: normal Z 0.62
     expect(dc.lastStepUp).toBe(0);
     expect(Math.abs(sx)).toBeGreaterThan(0);
     expect(Math.hypot(sx, sz)).toBeLessThan(0.12);
@@ -309,7 +308,7 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
     const dc = new DungeonCollision();
     dc.addSphereObstacle('boulder', 10, 0, 10, 0.3);
     // 0.65 m off the axis (clear) to 0.4 m: normal Z 0.86 > FloorZ.
-    const [, dz] = dc.getAdjustedMovement(new THREE.Vector3(10, 0, 9.35), 0, 0.25);
+    const [, dz] = dc.getAdjustedMovement({ x: 10, y: 0, z: 9.35 }, 0, 0.25);
     expect(dz).toBeCloseTo(0.25, 6);
     const reach = 0.3 + R;
     expect(dc.lastStepUp).toBeCloseTo(Math.sqrt(reach * reach - 0.4 * 0.4) - FEET, 4);
@@ -318,7 +317,7 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
   it('a creature-sized sphere (rise past StepUpHeight) is never stepped onto', () => {
     const dc = new DungeonCollision();
     dc.addSphereObstacle('body', 10, 1.0, 10, 1.0);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(10, 0, 8.4), 0, 0.2);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 10, y: 0, z: 8.4 }, 0, 0.2);
     expect(dc.lastStepUp).toBe(0);
     expect(Math.hypot(dx, dz)).toBeLessThan(1e-6);
   });
@@ -351,14 +350,14 @@ describe('obstacle tops are step-down contacts (CylSphere / Sphere step_sphere_d
   it('the step up then the floor follow leave the body on the top, and walking across it is not a collision', () => {
     const dc = new DungeonCollision();
     dc.addCylinderObstacle('stump', 10, 10, 0.5, 0, 0.3);
-    dc.getAdjustedMovement(new THREE.Vector3(10, 0, 8.5), 0, 0.6);
+    dc.getAdjustedMovement({ x: 10, y: 0, z: 8.5 }, 0, 0.6);
     const lift = dc.lastStepUp;
     expect(lift).toBeGreaterThan(0);
     const y = dc.getBodyFloorHeight(10, 9.1, lift, DOWN);
     expect(y).toBeCloseTo(lift, 6);
     // Resting r off the top, the feet sphere no longer overlaps the cylinder:
     // the next step across it moves freely, with no step up.
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(10, y!, 9.1), 0, 0.3);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 10, y: y!, z: 9.1 }, 0, 0.3);
     expect(dx).toBe(0);
     expect(dz).toBeCloseTo(0.3, 6);
     expect(dc.lastStepUp).toBe(0);

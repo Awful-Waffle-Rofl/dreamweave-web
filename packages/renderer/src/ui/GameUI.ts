@@ -23,7 +23,7 @@ import { PortalAnimClock, loadPortalAnimation, portalSpaceHookSound } from '../e
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
-import { RETAIL_DEGRADE_PREFS } from '../models/DegradeLod.js';
+import { RETAIL_DEGRADE_PREFS } from '@ac/world-geom/degrade.js';
 import { horizontalListCellCount } from '../world/OpenContainerTracker.js';
 import { getFellowshipXpShareDisplayPercent, deltaTimeToString } from '@ac/shared';
 import { ChatMessageType } from '@ac/shared';

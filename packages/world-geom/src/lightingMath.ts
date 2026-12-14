@@ -2,7 +2,7 @@
  * Retail's lighting equations and constants, three-free: the LScape / dungeon ambient floors, the point-light range
  * and static-light factors, the per-vertex mirrors of `calc_point_light` @ 0059c8b0, the D3D hardware light and the
  * AC1999 software light, the sRGB helpers and the light-reach test. The three.js renderer (renderer
- * models/RetailLighting.ts keeps the GLSL patch and the material plumbing, and re-exports this module) and the
+ * models/RetailLighting.ts keeps the GLSL patch and the material plumbing and imports this module directly) and the
  * acgl2 renderer share this copy. The decomp anchors are in RetailLighting.ts's header and each doc below.
  */
 
@@ -133,6 +133,80 @@ export const AC1999_POINT_WRAP_SCALE = 0.6666667;
 export function retailObjectAmbientScale(dirBright: number, ambLevel: number): number {
   if (!(ambLevel > 0)) return 1.0;
   return (ambLevel + RETAIL_OBJECT_AMBIENT_SUN_FRACTION * dirBright) / ambLevel;
+}
+
+// ── Rules moved out of the three material stack (acgl2 P3) ────────────────
+
+/**
+ * What a light's colour does in the era's client (EraWorldRules.lightColour).
+ *
+ * - `'rgb'` (end of retail and the classic eras): every light is colour x level, per channel
+ *   (CLandBlockStruct::calc_lighting @ 00531700, config_hardware_light @ 0059ad30).
+ * - `'intensityOnly'` (AC1999, BUG.ac1999-grey-lighting): the 1999 client lights a vertex with ONE float; no light
+ *   colour is read, so every light is white at its own level (the full decomp trail is on `PointLightRule` /
+ *   RetailLighting.ts's history and docs/ac1999-support.md).
+ */
+export type LightColourRule = 'rgb' | 'intensityOnly';
+
+/** The era's light-colour rule, set once at boot (main.ts from EraWorldRules.lightColour). */
+export const lightColourRule: { value: LightColourRule } = { value: 'rgb' };
+
+/**
+ * A DAT _RGB light colour as the era's client used it: the raw bytes / 255 (`Render::insert_light` @ 0054d1b0 stores
+ * `byte * 1/255`) as plain 0..1 channels, or white under 'intensityOnly'. The bytes go in as the WORKING values, not
+ * through an sRGB decode.
+ */
+export function eraLightColor(argb: number, rule: LightColourRule = lightColourRule.value): Rgb {
+  if (rule === 'intensityOnly') return [1, 1, 1];
+  return [((argb >> 16) & 0xff) / 255, ((argb >> 8) & 0xff) / 255, (argb & 0xff) / 255];
+}
+
+/**
+ * The four lighting sets retail drew with, keyed by WHAT is drawn (CORE.17.q.b): `landscape` (sun + ambient per vertex,
+ * no point lights), `object` (the sun is the only hardware light), `envcell` (cell geometry: no sun, static DAT lights
+ * through calc_point_light) and `cellobject` (the objects inside env cells: no sun, the pool lights through the hardware
+ * path); `sky` is the sky dome's own set. The decomp anchors are in RetailLighting.ts's header.
+ */
+export type RetailLightingKind = 'landscape' | 'object' | 'envcell' | 'cellobject' | 'sky';
+
+/** The kinds drawn inside `PView::DrawCells`'s `useSunlightSet(0)` span. */
+export function isCellLightingKind(kind: RetailLightingKind): boolean {
+  return kind === 'envcell' || kind === 'cellobject';
+}
+
+/** Program cache key prefix; the kind is appended (landscape GLSL differs). */
+export const RETAIL_LIGHTING_CACHE_KEY = 'acRetailLighting';
+
+export function retailLightingCacheKey(kind: RetailLightingKind): string {
+  return `${RETAIL_LIGHTING_CACHE_KEY}:${kind}`;
+}
+
+/**
+ * The object-ambient scale `(ambient_level + 0.2 * dir_bright) / ambient_level`, one shared holder mutated in place so a
+ * single per-light-tick update reaches every reader (the three material uniform holds this same object).
+ */
+export const objectAmbientScaleState: { value: number } = { value: 1.0 };
+
+/** Per light tick: publish the DAT-derived levels to the object-ambient scale. */
+export function setRetailLightLevels(dirBright: number, ambLevel: number): void {
+  objectAmbientScaleState.value = retailObjectAmbientScale(dirBright, ambLevel);
+}
+
+/** Set the object ambient scale directly: a worker's copy of this module, which receives the value, not the light levels. */
+export function setObjectAmbientScale(scale: number): void {
+  objectAmbientScaleState.value = scale;
+}
+
+export function currentObjectAmbientScale(): number {
+  return objectAmbientScaleState.value;
+}
+
+/** The lighting kind each retail-lit object (a material, in the three stack) was registered with; weak, so it never pins one. */
+export const retailLightingKinds = new WeakMap<object, RetailLightingKind>();
+
+/** The kind a retail-lit object was registered with (undefined = not retail-lit). */
+export function retailLightingKindOf(target: object): RetailLightingKind | undefined {
+  return retailLightingKinds.get(target);
 }
 
 // ── Pure-JS mirror of the retail equation (tests, diagnostics) ────────────

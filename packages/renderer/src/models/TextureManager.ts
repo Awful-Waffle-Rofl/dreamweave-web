@@ -3,9 +3,9 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import { LruMap } from '../utils/LruMap.js';
-import { textureSamplerPrefs, isPalettedImage, type TextureKind, type HiResSource, type RgbaImage } from './TextureSamplerPrefs.js';
+import { textureSamplerPrefs, type TextureKind } from './TextureSamplerPrefs.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
-import { TextureDecoder, hashPaletteColors, type SurfaceTextureLevel } from '@ac/world-geom/TextureDecoder.js';
+import { TextureDecoder, hashPaletteColors, isPalettedImage, type HiResSource, type RgbaImage, type SurfaceTextureLevel } from '@ac/world-geom/TextureDecoder.js';
 
 // The dat -> RGBA decode moved to @ac/world-geom (TextureDecoder, shared with the acgl2 renderer);
 // these two stay importable from here.

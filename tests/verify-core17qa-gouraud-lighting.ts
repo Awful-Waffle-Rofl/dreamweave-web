@@ -22,28 +22,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import {
-  RETAIL_STATIC_LIGHT_FACTOR,
-  RETAIL_LIGHT_POINT_RANGE,
-  RETAIL_LIGHT_RANGE_ADJUST,
-  RETAIL_STATIC_RANGE_SCALE,
-  retailStaticLightDecay,
-  isRetailStaticLightDecay,
-  retailHardwarePointLight,
-  retailStaticPointLight,
-  retailLightRange,
-  patchLambertVertex,
-  patchLambertFragment,
-  applyRetailLighting,
-  retailLightingCacheKey,
-  RETAIL_LIGHT_LINE,
-  LIGHT_VARYING,
-  ENVCELL_DEFINE,
-  LANDSCAPE_DEFINE,
-  setRetailLightLevels,
-  GLSL_POINT_GUARD,
-  GLSL_SUN_GUARD,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { patchLambertVertex, patchLambertFragment, applyRetailLighting, RETAIL_LIGHT_LINE, LIGHT_VARYING, ENVCELL_DEFINE, LANDSCAPE_DEFINE, GLSL_POINT_GUARD, GLSL_SUN_GUARD } from '../packages/renderer/src/models/RetailLighting.js';
+import { RETAIL_STATIC_LIGHT_FACTOR, RETAIL_LIGHT_POINT_RANGE, RETAIL_LIGHT_RANGE_ADJUST, RETAIL_STATIC_RANGE_SCALE, retailStaticLightDecay, isRetailStaticLightDecay, retailHardwarePointLight, retailStaticPointLight, retailLightRange, retailLightingCacheKey, setRetailLightLevels } from '@ac/world-geom/lightingMath.js';
 import { RETAIL_OUTGOING_LINE, detailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 
