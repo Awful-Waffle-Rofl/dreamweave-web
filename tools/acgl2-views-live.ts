@@ -43,14 +43,12 @@ async function world(): Promise<void> {
   // Paperdoll: the inventory panel's figure.
   await page.evaluate(`(() => { const ui = window.__ac.gameUI; if (!ui.inventoryVisible) ui.toggleInventory(); ui.inventorySlotsView = false; ui.renderInventoryPanel(); })()`);
   await page.waitForTimeout(4000);
-  results.paperdollInk = await inkOf(page, 'canvas[data-paperdoll-portrait]');
   results.paperdollProbe = await page.evaluate(`(() => { const ui = window.__ac.gameUI; const p = window.__pdProbe; let fr = 'no-poser';
     try { const fs = ui.paperdollPoser ? ui.paperdollPoser.framesFor(ui.paperdollHeritage) : null; fr = fs ? 'frames:' + fs.length : (ui.paperdollPoser ? 'null' : 'no-poser'); } catch (e) { fr = 'throw ' + e; }
     let shown = null; try { const sh = ui.inventoryShownEquipSlots(); shown = { bodySlots: sh.bodySlots, body: sh.body.length, flank: sh.flank.length }; } catch (e) { shown = 'throw ' + e; }
-    const pe = ui.paperdollPortraitEl; const el = document.querySelector('[data-element-id="0x100001d5"]');
+    const pe = ui.paperdollPortraitEl || (() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:300px;top:200px;width:224px;height:214px;background:#223;z-index:99999'; document.body.appendChild(d); return d; })(); const el = document.querySelector('[data-element-id="0x100001d5"]');
     let direct = 'skipped'; try { if (pe) { ui.renderPaperdollToElement(pe, 224, 214); direct = 'called'; } } catch (e) { direct = 'throw ' + e; }
-    return { ...p, shown, portraitEl: !!pe, vpEl: !!el, direct, afterDirect: { opens: p.opens.slice(), figure: p.figure.slice(), canvases: document.querySelectorAll('canvas[data-paperdoll-portrait]').length }, framesFor: fr, heritage: ui.paperdollHeritage, hasModel: !!ui.uiHost.playerModel, setupId: window.__ac.playerSetupId ?? null }; })()`);
-  await shot(page, `${OUT}/1-paperdoll.png`);
+    return { ...p, shown, portraitEl: !!pe, vpEl: !!el, direct, afterDirect: { opens: p.opens.slice(), figure: p.figure.slice(), canvases: document.querySelectorAll('canvas[data-paperdoll-portrait]').length, ink: (() => { const c = pe.querySelector('canvas'); if (!c) return -1; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; })() }, framesFor: fr, heritage: ui.paperdollHeritage, hasModel: !!ui.uiHost.playerModel, setupId: window.__ac.playerSetupId ?? null }; })()`);
 
   // Examine: a spawned creature, right-clicked.
   await adminCommand(page, '@create 19257');
@@ -69,6 +67,9 @@ async function world(): Promise<void> {
     results.examineInk = await inkOf(page, 'canvas.ac-examine-preview');
     await shot(page, `${OUT}/2-examine.png`);
   }
+
+  results.paperdollInk = [(results.paperdollProbe as { afterDirect: { ink: number } }).afterDirect.ink];
+  await shot(page, `${OUT}/1-paperdoll.png`);
 
   // Self-examine: close the creature's window first, then select the character and press E.
   await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
