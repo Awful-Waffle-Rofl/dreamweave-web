@@ -2,15 +2,15 @@ import type { In, Out } from './types.js';
 
 export type EulerOrder = 'XYZ' | 'YXZ' | 'ZXY' | 'ZYX' | 'YZX' | 'XZY';
 
-export function identity(out: Out): Out { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1; return out; }
+export function identity<T extends Out>(out: T): T { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1; return out; }
 /** Quaternion.setFromAxisAngle (axis assumed normalized). */
-export function setFromAxisAngle(out: Out, axis: In, angle: number): Out {
+export function setFromAxisAngle<T extends Out>(out: T, axis: In, angle: number): T {
   const half = angle / 2, s = Math.sin(half);
   out[0] = axis[0] * s; out[1] = axis[1] * s; out[2] = axis[2] * s; out[3] = Math.cos(half);
   return out;
 }
 /** Quaternion.multiplyQuaternions: out = a * b. */
-export function multiply(out: Out, a: In, b: In): Out {
+export function multiply<T extends Out>(out: T, a: In, b: In): T {
   const qax = a[0], qay = a[1], qaz = a[2], qaw = a[3];
   const qbx = b[0], qby = b[1], qbz = b[2], qbw = b[3];
   out[0] = qax * qbw + qaw * qbx + qay * qbz - qaz * qby;
@@ -20,7 +20,7 @@ export function multiply(out: Out, a: In, b: In): Out {
   return out;
 }
 /** Quaternion.slerp as in three r186 (acos form, lerp + normalize below dot 0.9995): out = slerp(a, b, t). */
-export function slerp(out: Out, a: In, b: In, t: number): Out {
+export function slerp<T extends Out>(out: T, a: In, b: In, t: number): T {
   const ax = a[0], ay = a[1], az = a[2], aw = a[3];
   let x = b[0], y = b[1], z = b[2], w = b[3];
   let d = ax * x + ay * y + az * z + aw * w;
@@ -40,7 +40,7 @@ export function slerp(out: Out, a: In, b: In, t: number): Out {
   return out;
 }
 /** Quaternion.setFromEuler (radians); `order` defaults to three's 'XYZ'. */
-export function setFromEuler(out: Out, x: number, y: number, z: number, order: EulerOrder = 'XYZ'): Out {
+export function setFromEuler<T extends Out>(out: T, x: number, y: number, z: number, order: EulerOrder = 'XYZ'): T {
   const c1 = Math.cos(x / 2), c2 = Math.cos(y / 2), c3 = Math.cos(z / 2);
   const s1 = Math.sin(x / 2), s2 = Math.sin(y / 2), s3 = Math.sin(z / 2);
   switch (order) {
@@ -60,4 +60,4 @@ export function setFromEuler(out: Out, x: number, y: number, z: number, order: E
   return out;
 }
 /** Quaternion.invert: the conjugate (exact inverse for a unit quaternion). */
-export function invert(out: Out, a: In): Out { out[0] = -a[0]; out[1] = -a[1]; out[2] = -a[2]; out[3] = a[3]; return out; }
+export function invert<T extends Out>(out: T, a: In): T { out[0] = -a[0]; out[1] = -a[1]; out[2] = -a[2]; out[3] = a[3]; return out; }

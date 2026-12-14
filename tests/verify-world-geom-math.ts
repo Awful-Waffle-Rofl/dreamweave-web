@@ -29,8 +29,7 @@ const randQuat = (): number[] => {
 const tq = (a: ArrayLike<number>) => new THREE.Quaternion(a[0], a[1], a[2], a[3]);
 const randMat = (): number[] => new THREE.Matrix4().compose(tv(v3()), tq(randQuat()), new THREE.Vector3(rnd(0.3, 3), rnd(0.3, 3), rnd(0.3, 3))).elements.slice();
 const tm = (a: ArrayLike<number>) => new THREE.Matrix4().fromArray(Array.from(a));
-const near = (got: ArrayLike<number>, want: ArrayLike<number>) => {
-  expect(got.length).toBeGreaterThanOrEqual(want.length);
+const near = (got: { [i: number]: number }, want: ArrayLike<number>) => {
   for (let i = 0; i < want.length; i++) expect(Math.abs(got[i] - want[i])).toBeLessThan(TOL);
 };
 const each = (fn: () => void) => { for (let i = 0; i < N; i++) fn(); };

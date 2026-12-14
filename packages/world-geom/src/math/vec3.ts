@@ -1,10 +1,10 @@
 import type { In, Out } from './types.js';
 
-export function add(out: Out, a: In, b: In): Out { out[0] = a[0] + b[0]; out[1] = a[1] + b[1]; out[2] = a[2] + b[2]; return out; }
-export function sub(out: Out, a: In, b: In): Out { out[0] = a[0] - b[0]; out[1] = a[1] - b[1]; out[2] = a[2] - b[2]; return out; }
-export function scale(out: Out, a: In, s: number): Out { out[0] = a[0] * s; out[1] = a[1] * s; out[2] = a[2] * s; return out; }
+export function add<T extends Out>(out: T, a: In, b: In): T { out[0] = a[0] + b[0]; out[1] = a[1] + b[1]; out[2] = a[2] + b[2]; return out; }
+export function sub<T extends Out>(out: T, a: In, b: In): T { out[0] = a[0] - b[0]; out[1] = a[1] - b[1]; out[2] = a[2] - b[2]; return out; }
+export function scale<T extends Out>(out: T, a: In, s: number): T { out[0] = a[0] * s; out[1] = a[1] * s; out[2] = a[2] * s; return out; }
 export function dot(a: In, b: In): number { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-export function cross(out: Out, a: In, b: In): Out {
+export function cross<T extends Out>(out: T, a: In, b: In): T {
   const ax = a[0], ay = a[1], az = a[2], bx = b[0], by = b[1], bz = b[2];
   out[0] = ay * bz - az * by;
   out[1] = az * bx - ax * bz;
@@ -14,7 +14,7 @@ export function cross(out: Out, a: In, b: In): Out {
 export function lengthSq(a: In): number { return a[0] * a[0] + a[1] * a[1] + a[2] * a[2]; }
 export function length(a: In): number { return Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
 /** Vector3.normalize: a zero vector stays zero (divides by `length || 1`). */
-export function normalize(out: Out, a: In): Out {
+export function normalize<T extends Out>(out: T, a: In): T {
   const l = Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) || 1;
   out[0] = a[0] / l; out[1] = a[1] / l; out[2] = a[2] / l;
   return out;
@@ -25,7 +25,7 @@ export function distanceSq(a: In, b: In): number {
 }
 export function distance(a: In, b: In): number { return Math.sqrt(distanceSq(a, b)); }
 /** Vector3.applyMatrix4: a column-major affine/projective transform of a point, with the perspective divide. */
-export function applyMatrix4(out: Out, a: In, m: In): Out {
+export function applyMatrix4<T extends Out>(out: T, a: In, m: In): T {
   const x = a[0], y = a[1], z = a[2];
   const w = 1 / (m[3] * x + m[7] * y + m[11] * z + m[15]);
   out[0] = (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
@@ -34,7 +34,7 @@ export function applyMatrix4(out: Out, a: In, m: In): Out {
   return out;
 }
 /** Vector3.applyQuaternion (q assumed unit length). */
-export function applyQuaternion(out: Out, a: In, q: In): Out {
+export function applyQuaternion<T extends Out>(out: T, a: In, q: In): T {
   const vx = a[0], vy = a[1], vz = a[2];
   const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
   const tx = 2 * (qy * vz - qz * vy);

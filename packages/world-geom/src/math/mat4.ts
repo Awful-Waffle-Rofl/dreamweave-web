@@ -1,13 +1,13 @@
 import { invert4Into } from '../cameraMatrices.js';
 import type { In, Out } from './types.js';
 
-export function identity(out: Out): Out {
+export function identity<T extends Out>(out: T): T {
   for (let i = 0; i < 16; i++) out[i] = 0;
   out[0] = 1; out[5] = 1; out[10] = 1; out[15] = 1;
   return out;
 }
 /** Matrix4.compose: position, quaternion (x, y, z, w), scale. */
-export function compose(out: Out, position: In, q: In, scl: In): Out {
+export function compose<T extends Out>(out: T, position: In, q: In, scl: In): T {
   const x = q[0], y = q[1], z = q[2], w = q[3];
   const x2 = x + x, y2 = y + y, z2 = z + z;
   const xx = x * x2, xy = x * y2, xz = x * z2;
@@ -51,7 +51,7 @@ export function decompose(m: In, outPosition: Out | null, outQuat: Out | null, o
   }
 }
 /** out = a * b (column-major, Matrix4.multiplyMatrices). `out` may alias a or b. */
-export function multiply(out: Out, a: In, b: In): Out {
+export function multiply<T extends Out>(out: T, a: In, b: In): T {
   const a11 = a[0], a12 = a[4], a13 = a[8], a14 = a[12];
   const a21 = a[1], a22 = a[5], a23 = a[9], a24 = a[13];
   const a31 = a[2], a32 = a[6], a33 = a[10], a34 = a[14];
@@ -79,9 +79,9 @@ export function multiply(out: Out, a: In, b: In): Out {
   return out;
 }
 /** Matrix4.invert (reuses cameraMatrices' invert4Into): all zeros for a singular matrix. `out` may alias `m`. */
-export function invert(out: Out, m: In): Out { return invert4Into(out, m); }
+export function invert<T extends Out>(out: T, m: In): T { return invert4Into(out, m); }
 /** Matrix4.makePerspective, WebGL depth range, no reversed depth. */
-export function makePerspective(out: Out, left: number, right: number, top: number, bottom: number, near: number, far: number): Out {
+export function makePerspective<T extends Out>(out: T, left: number, right: number, top: number, bottom: number, near: number, far: number): T {
   const x = 2 * near / (right - left);
   const y = 2 * near / (top - bottom);
   const a = (right + left) / (right - left);
@@ -98,7 +98,7 @@ export function makePerspective(out: Out, left: number, right: number, top: numb
  * Matrix4.lookAt: the ROTATION block of `out` (elements 0-2, 4-6, 8-10) is the basis looking from `eye` toward `target`
  * with `up`. Like three it leaves the other elements alone (translation, bottom row): start from identity() or a prior matrix.
  */
-export function lookAt(out: Out, eye: In, target: In, up: In): Out {
+export function lookAt<T extends Out>(out: T, eye: In, target: In, up: In): T {
   let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
   if (zx * zx + zy * zy + zz * zz === 0) zz = 1;
   let l = Math.sqrt(zx * zx + zy * zy + zz * zz) || 1;

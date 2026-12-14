@@ -1,7 +1,7 @@
 import type { In, Out } from './types.js';
 
 /** Sphere.applyMatrix4: the center transformed as a point, the radius scaled by the matrix's largest axis scale. `out` may alias `s`. */
-export function applyMatrix4(out: Out, s: In, m: In): Out {
+export function applyMatrix4<T extends Out>(out: T, s: In, m: In): T {
   const x = s[0], y = s[1], z = s[2], r = s[3];
   const w = 1 / (m[3] * x + m[7] * y + m[11] * z + m[15]);
   out[0] = (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
