@@ -35,9 +35,15 @@ export const MARKER_BLEND_OPAQUE = 2;
 export const MARKER_SHADE_COLOR = 0;
 export const MARKER_SHADE_MATCAP = 1;
 export const MARKER_SHADE_SPRITE = 2;
+/** Lambert (a viewport scene, `Viewport.markers`): vertex colour * tint * (hemisphere + the Frame block's sun) / PI, on a flat face normal taken from screen derivatives (so a mesh needs no normals and no winding). */
+export const MARKER_SHADE_LIT = 3;
 export const MARKER_CULL_NONE = 0;
 export const MARKER_CULL_BACK = 1;
 export const MARKER_CULL_FRONT = 2;
+/** `MarkerItem.depth`: the depth test and write the item's blend gives (opaque writes, the others only test), the same plus a depth write for a blended item, or neither test nor write. */
+export const MARKER_DEPTH_DEFAULT = 0;
+export const MARKER_DEPTH_WRITE = 1;
+export const MARKER_DEPTH_OFF = 2;
 /** A texture left unused this many frames is freed on the GPU (its CPU source stays, so drawing it again re-uploads). */
 export const MARKER_TEXTURE_IDLE_FRAMES = 600;
 
@@ -53,7 +59,7 @@ export interface MarkerItem {
   r: number; g: number; b: number; a: number;
   /** MARKER_BLEND_*. */
   blend: number;
-  /** MARKER_SHADE_*: colour (vertex colour * tint), matcap (`tex`), sprite (`tex`; needs MARKER_QUAD). */
+  /** MARKER_SHADE_*: colour (vertex colour * tint), matcap (`tex`), sprite (`tex`; needs MARKER_QUAD), lit (a flat Lambert face; see `setHemisphere`). */
   shade: number;
   /** A `defineTexture` id for the matcap and sprite shades. An unknown id draws nothing. */
   tex: number;
@@ -61,6 +67,8 @@ export interface MarkerItem {
   cull: number;
   /** Draw at the far plane (a far beam). */
   far: boolean;
+  /** MARKER_DEPTH_*: default = test always, write only when opaque (the markers' own rule); WRITE = a blended item that also writes depth; OFF = drawn over everything. */
+  depth: number;
   /** The three material's polygon offset (factor, units), 0 and 0 for none. */
   offsetFactor: number; offsetUnits: number;
   /** three's `renderOrder`: blended items sort by it first. */
@@ -72,7 +80,7 @@ export interface MarkerItem {
 function resetItem(it: MarkerItem): MarkerItem {
   it.mesh = MARKER_QUAD; it.x = it.y = it.z = it.yaw = 0; it.sx = it.sy = it.sz = 1;
   it.r = it.g = it.b = it.a = 1; it.blend = MARKER_BLEND_NORMAL; it.shade = MARKER_SHADE_COLOR; it.tex = -1; it.cull = MARKER_CULL_NONE;
-  it.far = false; it.offsetFactor = it.offsetUnits = 0; it.order = 0; it.count = 0;
+  it.far = false; it.depth = MARKER_DEPTH_DEFAULT; it.offsetFactor = it.offsetUnits = 0; it.order = 0; it.count = 0;
   return it;
 }
 
@@ -138,7 +146,10 @@ export class MarkerPass {
   private readonly tint = new Float32Array(4);
   private readonly mode = new Float32Array(4);
   private locProgram: WebGLProgram | null = null;
-  private loc: Record<'pos' | 'scale' | 'tint' | 'mode' | 'vx' | 'vy' | 'vz', WebGLUniformLocation | null> = { pos: null, scale: null, tint: null, mode: null, vx: null, vy: null, vz: null };
+  private loc: Record<'pos' | 'scale' | 'tint' | 'mode' | 'vx' | 'vy' | 'vz' | 'litSky' | 'litGround', WebGLUniformLocation | null> = { pos: null, scale: null, tint: null, mode: null, vx: null, vy: null, vz: null, litSky: null, litGround: null };
+  /** The lit shade's hemisphere light (linear radiance: colour * intensity), set by `setHemisphere`. Default: none. */
+  private readonly litSky = new Float32Array(4);
+  private readonly litGround = new Float32Array(4);
   private pipelines = new Map<number, ExecPipeline>();
   private viewKnown = false;
   private frameNo = 0;
@@ -215,6 +226,12 @@ export class MarkerPass {
     this.textures.delete(id);
     if (t.gl) this.garbageTextures.push(t.gl);
     return true;
+  }
+
+  /** The lit shade's hemisphere light: `sky` for a face looking up, `ground` for one looking down (renderer +Y is up), each a linear colour already multiplied by its intensity. */
+  setHemisphere(sky: readonly [number, number, number], ground: readonly [number, number, number]): void {
+    this.litSky[0] = sky[0]; this.litSky[1] = sky[1]; this.litSky[2] = sky[2];
+    this.litGround[0] = ground[0]; this.litGround[1] = ground[1]; this.litGround[2] = ground[2];
   }
 
   /** Start this frame's list (the host calls it once per frame it adopts, before the `next()` calls). */
@@ -296,11 +313,11 @@ export class MarkerPass {
   private pipelineFor(it: MarkerItem, prog: LinkedProgram): ExecPipeline {
     const gl = this.d.gl;
     const wantOffset = it.offsetFactor !== 0 || it.offsetUnits !== 0;
-    const key = it.blend | (it.cull << 2) | (this.offsetSlot(wantOffset, it.offsetFactor, it.offsetUnits) << 4);
+    const key = it.blend | (it.cull << 2) | (it.depth << 4) | (this.offsetSlot(wantOffset, it.offsetFactor, it.offsetUnits) << 6);
     let p = this.pipelines.get(key);
     if (!p) {
       p = {
-        program: prog, depthTest: true, depthWrite: it.blend === MARKER_BLEND_OPAQUE, depthFunc: gl.LESS, cullBack: it.cull !== MARKER_CULL_NONE, colorWrite: true, pass: 0,
+        program: prog, depthTest: it.depth !== MARKER_DEPTH_OFF, depthWrite: it.depth === MARKER_DEPTH_WRITE || (it.depth === MARKER_DEPTH_DEFAULT && it.blend === MARKER_BLEND_OPAQUE), depthFunc: gl.LESS, cullBack: it.cull !== MARKER_CULL_NONE, colorWrite: true, pass: 0,
         blend: it.blend === MARKER_BLEND_OPAQUE ? null
           : it.blend === MARKER_BLEND_ADDITIVE ? { src: gl.SRC_ALPHA, dst: gl.ONE, srcA: gl.ONE, dstA: gl.ONE }
             : { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA },
@@ -339,7 +356,7 @@ export class MarkerPass {
     if (this.locProgram !== prog.handle) {
       this.locProgram = prog.handle;
       const L = this.loc;
-      for (const k of ['pos', 'scale', 'tint', 'mode', 'vx', 'vy', 'vz'] as const) L[k] = gl.getUniformLocation(prog.handle, `u_${k}`);
+      for (const k of ['pos', 'scale', 'tint', 'mode', 'vx', 'vy', 'vz', 'litSky', 'litGround'] as const) L[k] = gl.getUniformLocation(prog.handle, `u_${k}`);
       this.pipelines.clear();
     }
     // The draw order: opaque first (any order), then blended by renderOrder and far to near (three's transparent list).
@@ -362,6 +379,7 @@ export class MarkerPass {
     const L = this.loc;
     cache.useProgram(prog.handle); // the per-frame uniforms below belong to this program
     cache.uniform3fv(L.vx, this.vx); cache.uniform3fv(L.vy, this.vy); cache.uniform3fv(L.vz, this.vz);
+    cache.uniform4fv(L.litSky, this.litSky); cache.uniform4fv(L.litGround, this.litGround);
     let boundTex: WebGLTexture | null = null;
     let lastPipe: ExecPipeline | null = null;
     for (let k = 0; k < n; k++) {

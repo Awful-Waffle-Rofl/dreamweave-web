@@ -822,6 +822,7 @@ function main(): unknown {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
       get vao() { return ga.arena!.vertexArray; }, standardPipelines: () => ga.standardPipelines(),
+      markerProgram: () => ga.programs?.programs.get('marker') ?? null,
       shadowOff: () => ga.shadowOff(), shadowLeave: () => ga.shadowLeave(),
     };
     const MAIN: number[] = [10, 20, 30];
@@ -1000,6 +1001,70 @@ function main(): unknown {
       const sc = [s4('cutout figure: alpha is the texel alpha (160), colour straight (the lit colour, not brightened by 255 / 160)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 160])];
       results.push({ name: 'viewport offscreen: an alpha-tested (clip) surface keeps its straight colour at its fractional alpha', samples: sc, ok: okC && sc.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
       vpC.dispose();
+    }
+
+    // 5. a scene viewport (C11): a free look-at camera and the viewport's own marker pass, drawn into an offscreen image like the Dungeon 3D View does. The camera is in the
+    //    renderer's frame at -Z looking toward +Z (the frame a scene built for a right-handed camera maps to by negating z), so +x lands on the screen's right and +y on its top.
+    {
+      const SW = 64, SH = 64;
+      const CLEAR_PX = [40, 60, 80];
+      const sv = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true, clearColor: [CLEAR_PX[0] / 255, CLEAR_PX[1] / 255, CLEAR_PX[2] / 255, 1] });
+      const mk = sv.markers;
+      mk.defineMesh(1, [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3]);
+      const off = sv.offscreen(SW, SH);
+      const into = new Uint8Array(SW * SH * 4);
+      const at = (x: number, y: number): number[] => { const i = (y * SW + x) * 4; return [into[i], into[i + 1], into[i + 2], into[i + 3]]; };
+      const samp = (name: string, x: number, y: number, want: number[]): Sample => ({ name, x, y, got: at(x, y), want, ok: at(x, y).every((v, i) => Math.abs(v - want[i]) <= TOL) });
+      type Q = { x?: number; y?: number; z?: number; s?: number; r?: number; g?: number; b?: number; a?: number; shade?: number; blend?: number; depth?: number; order?: number };
+      const draw = (eyeZ: number, quads: Q[]): void => {
+        sv.setLookAt([0, 0, eyeZ], [0, 0, 0], 45, 0.5, 100);
+        mk.begin();
+        for (const q of quads) {
+          const it = mk.next();
+          it.mesh = 1; it.x = q.x ?? 0; it.y = q.y ?? 0; it.z = q.z ?? 0; it.sx = it.sy = it.sz = q.s ?? 2;
+          it.r = q.r ?? 1; it.g = q.g ?? 1; it.b = q.b ?? 1; it.a = q.a ?? 1;
+          it.shade = q.shade ?? 0; it.blend = q.blend ?? 0; it.depth = q.depth ?? 0; it.order = q.order ?? 0;
+        }
+        ga.invalidateGlState(); ga.cache.resetFrame();
+        sv.render(off.target, 0);
+        g.err('scene viewport render');
+        off.read(into);
+      };
+      const LITSHADE = 3;
+      // the light toward the camera (renderer -Z): it travels along +y AC. A face turned to the camera is lit fully: tint 1 x 1 / pi = 0.3183 linear = 153 encoded.
+      sv.setLight([0, 1, 0], 1); sv.setAmbient(0);
+      mk.setHemisphere([0, 0, 0], [0, 0, 0]);
+      draw(-10, [{ shade: LITSHADE }]);
+      const sA = [samp('lit quad, sun only, facing the camera: 1 / pi encoded', 32, 32, [153, 153, 153, 255]), samp('clear colour outside the quad', 4, 4, [...CLEAR_PX, 255])];
+      results.push({ name: 'scene viewport: a lit face toward the sun is tint x sun / pi (encoded), the rect is cleared to the clear colour', samples: sA, ok: sA.every((q) => q.ok) });
+      // seen from behind, the flat normal turns to the viewer, which now faces away from the sun: black (control: not the clear colour)
+      draw(10, [{ shade: LITSHADE }]);
+      const sB = [samp('the same quad from behind: unlit by the sun, not the clear colour', 32, 32, [0, 0, 0, 255])];
+      results.push({ name: 'scene viewport: the lit face turns to the viewer (both sides lit by what they face)', samples: sB, ok: sB.every((q) => q.ok) });
+      // hemisphere only: a vertical face takes half sky and half ground (n.y = 0): sky (pi, 0, 0), ground (0, pi, 0) -> (0.5, 0.5, 0) linear
+      sv.setLight([0, 1, 0], 0);
+      mk.setHemisphere([Math.PI, 0, 0], [0, Math.PI, 0]);
+      draw(-10, [{ shade: LITSHADE }]);
+      const sC = [samp('vertical face: the mean of sky and ground (0.5, 0.5, 0) linear = 188, 188, 0', 32, 32, [188, 188, 0, 255])];
+      results.push({ name: 'scene viewport: the hemisphere light weights sky and ground by the normal\'s y', samples: sC, ok: sC.every((q) => q.ok) });
+      // orientation: +x on the right, +y on the top (no mirror image of the scene)
+      draw(-10, [{ x: 3, s: 1, r: 1, g: 0, b: 0 }, { y: 3, s: 1, r: 0, g: 0, b: 1 }]);
+      const sD = [samp('+x quad (red) on the right', 55, 32, [255, 0, 0, 255]), samp('nothing on the left', 9, 32, [...CLEAR_PX, 255]), samp('+y quad (blue) on the top', 32, 9, [0, 0, 255, 255]), samp('nothing at the bottom', 32, 55, [...CLEAR_PX, 255])];
+      results.push({ name: 'scene viewport: the camera is not a mirror image (+x right, +y up, as the AC camera sees them)', samples: sD, ok: sD.every((q) => q.ok) });
+      // depth: a blended green quad BEHIND an opaque red one is hidden by it; with the depth test off it draws over
+      const front = { z: -3, s: 3, r: 1, g: 0, b: 0, blend: 2 };
+      draw(-10, [front, { z: 0, s: 3, r: 0, g: 1, b: 0, order: 1 }]);
+      const hidden = at(32, 32);
+      draw(-10, [front, { z: 0, s: 3, r: 0, g: 1, b: 0, order: 1, depth: 2 }]);
+      const over = at(32, 32);
+      const sE = [{ name: 'behind the opaque quad: hidden (red)', x: 32, y: 32, got: hidden, want: [255, 0, 0, 255], ok: near(hidden.slice(0, 3), [255, 0, 0]) },
+        { name: 'depth test off: over it (green)', x: 32, y: 32, got: over, want: [0, 255, 0, 255], ok: near(over.slice(0, 3), [0, 255, 0]) }];
+      results.push({ name: 'scene viewport: a marker with the depth test off draws over a nearer opaque one (control: with it on it is hidden)', samples: sE, ok: sE.every((q) => q.ok) });
+      // a blended item over the clear colour: 50% white over (40, 60, 80) in encoded space
+      draw(-10, [{ s: 3, a: 0.5 }]);
+      const sF = [samp('half-transparent white over the clear colour (encoded blend)', 32, 32, [Math.round((255 + 40) / 2), Math.round((255 + 60) / 2), Math.round((255 + 80) / 2), 255])];
+      results.push({ name: 'scene viewport: a blended item mixes with what is behind it and the image stays opaque', samples: sF, ok: sF.every((q) => q.ok) });
+      sv.dispose();
     }
     ga.dispose();
   }

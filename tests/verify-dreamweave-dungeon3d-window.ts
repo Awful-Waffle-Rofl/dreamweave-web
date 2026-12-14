@@ -1,12 +1,13 @@
 /**
- * Dungeon 3D View window (dreamweave/dungeon3d/Dungeon3DWindow.ts + Dungeon3DView.ts) on a real happy-dom document and a real
- * three.js renderer over the stub GL: one renderer per open and a released context per close, render-on-change at most
- * every 33 ms, persistence under dw.dungeon3d.window:<scope>, and input isolation from a real CameraController on body.
+ * Dungeon 3D View window (dreamweave/dungeon3d/Dungeon3DWindow.ts + Dungeon3DView.ts) on a real happy-dom document and a recording
+ * stand-in for acgl2's scene view: one scene view per open and one given back per close, draw-on-change at most every 33 ms,
+ * a blank window with a notice when acgl2 has no view, persistence under dw.dungeon3d.window:<scope>, and input isolation from
+ * a real CameraController on body. (The CameraController is built over a THREE camera: that is its own subject, not this view's.)
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
-import { createStubRenderer } from './_harness/stubGl.js';
+import { FakeSceneView, fakeSceneViews } from './_harness/fakeSceneView.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { Dungeon3DView } from '../packages/renderer/src/dreamweave/dungeon3d/Dungeon3DView.ts';
 import { Dungeon3DWindow, dungeon3dStorageKey, type Dungeon3DWindowDeps } from '../packages/renderer/src/dreamweave/dungeon3d/Dungeon3DWindow.ts';
@@ -36,27 +37,19 @@ const IN = (over: Partial<Parameters<Dungeon3DWindow['frame']>[0]> = {}): Parame
 });
 const MESH = meshSet();
 
-interface Rig { win: Dungeon3DWindow; parent: HTMLElement; storage: MemStorage; clock: { t: number }; made: THREE.WebGLRenderer[]; renders: () => number; log: string[] }
+interface Rig { win: Dungeon3DWindow; parent: HTMLElement; storage: MemStorage; clock: { t: number }; scenes: ReturnType<typeof fakeSceneViews>; made: FakeSceneView[]; renders: () => number }
 function rig(storage = new MemStorage()): Rig {
   const parent = domWindow.document.createElement('div') as HTMLElement;
   Object.defineProperty(parent, 'clientWidth', { value: 800 });
   Object.defineProperty(parent, 'clientHeight', { value: 600 });
   domWindow.document.body.appendChild(parent);
-  const made: THREE.WebGLRenderer[] = [];
-  const log: string[] = [];
+  const scenes = fakeSceneViews();
   const clock = { t: 1000 };
   const deps: Dungeon3DWindowDeps = {
     parent, scope: () => 'chatA', storage: storage as unknown as Storage, now: () => clock.t,
-    makeRenderer: () => {
-      const { renderer } = createStubRenderer(64, 64);
-      vi.spyOn(renderer, 'render');
-      vi.spyOn(renderer, 'dispose').mockImplementation(() => { log.push('dispose'); });
-      vi.spyOn(renderer, 'forceContextLoss').mockImplementation(() => { log.push(`loss:${canvasOf(parent)?.dataset.acIntentionalLoss ?? 'unset'}`); });
-      made.push(renderer);
-      return renderer;
-    },
+    openScene: () => scenes.open(),
   };
-  return { win: new Dungeon3DWindow(deps), parent, storage, clock, made, log, renders: () => made.reduce((n, r) => n + (r.render as unknown as { mock: { calls: unknown[] } }).mock.calls.length, 0) };
+  return { win: new Dungeon3DWindow(deps), parent, storage, clock, scenes, made: scenes.views, renders: () => scenes.views.reduce((n, v) => n + v.draws, 0) };
 }
 const canvasOf = (parent: HTMLElement): HTMLCanvasElement | null => parent.querySelector('canvas');
 const q = (parent: HTMLElement, sel: string): HTMLElement => parent.querySelector(sel) as HTMLElement;
@@ -68,7 +61,7 @@ const ptr = (type: string, init: Record<string, unknown>) => { const e = new dom
 beforeEach(() => { domWindow.document.body.innerHTML = ''; });
 
 describe('Dungeon 3D window lifecycle', () => {
-  it('open creates exactly one renderer; frames render nothing while closed', () => {
+  it('open creates exactly one scene view; frames draw nothing while closed', () => {
     const r = rig();
     r.win.frame(IN());
     expect(r.made.length).toBe(0);
@@ -82,12 +75,11 @@ describe('Dungeon 3D window lifecycle', () => {
     expect(r.renders()).toBe(0);
   });
 
-  it('close disposes, flags the intentional loss, then forces the context loss; 20 cycles release 20', () => {
+  it('close gives the scene view back (once); 20 cycles give back 20', () => {
     const r = rig();
     for (let i = 0; i < 20; i++) { r.win.open(0, { x: 1, y: 1, z: 0 }); r.win.close(); }
     expect(r.made.length).toBe(20);
-    expect(r.made.every((m) => (m.forceContextLoss as unknown as { mock: { calls: unknown[] } }).mock.calls.length === 1)).toBe(true);
-    expect(r.log).toEqual(Array.from({ length: 20 }, () => ['dispose', 'loss:1']).flat());
+    expect(r.made.every((m) => m.closes === 1 && m.closed)).toBe(true);
     expect(r.parent.children.length).toBe(0);
   });
 
@@ -433,51 +425,131 @@ describe('Dungeon 3D window drags', () => {
 });
 
 describe('Dungeon 3D view draw order', () => {
-  it('every overlay material is transparent and sorts after every floor material', () => {
-    const { renderer } = createStubRenderer(64, 64);
-    const view = new Dungeon3DView(domWindow.document.createElement('canvas'), { makeRenderer: () => renderer });
+  const make = (): { view: Dungeon3DView; fake: FakeSceneView } => {
+    const scenes = fakeSceneViews();
+    const view = new Dungeon3DView(domWindow.document.createElement('canvas'), { openScene: () => scenes.open() });
+    return { view, fake: scenes.views[0]! };
+  };
+  const orbit = { tx: 0, ty: 0, tz: 0, yaw: 0, pitch: 0.8, dist: 48, follow: true };
+
+  it('every overlay item skips the depth test and sorts after every floor item; floors are lit', () => {
+    const { view, fake } = make();
+    view.resize(200, 100, 1);
     view.setMeshes(MESH);
     view.setFloorMode('ghost', 0);
+    view.setPlayer({ x: 1, y: 1, z: 0 }, 0.5);
     view.setPins([{ x: 1, y: 1, z: 0, color: '#ff0000', name: 'P', kind: 'pin' }], 1);
-    const floors: THREE.Mesh[] = []; const overlays: THREE.Mesh[] = [];
-    view.scene.traverse((o) => {
-      if (!(o instanceof THREE.Mesh)) return;
-      (o.material instanceof THREE.MeshLambertMaterial ? floors : overlays).push(o);
-    });
-    expect(floors.length).toBeGreaterThan(0);
-    expect(overlays.length).toBeGreaterThanOrEqual(5); // arrow, ring, beam, gem, base
-    const top = Math.max(...floors.map((m) => m.renderOrder));
-    for (const m of overlays) {
-      expect((m.material as THREE.Material).transparent).toBe(true);
-      expect(m.renderOrder).toBeGreaterThan(top);
+    view.render(orbit);
+    const items = fake.last;
+    const floors = items.filter((i) => i.shade === 3);
+    const overlays = items.filter((i) => i.shade === 0);
+    expect(floors.length).toBe(6); // three layers x (floor, walls): stairs are empty
+    expect(overlays.length).toBe(5); // arrow, ring, beam, gem, base
+    const top = Math.max(...floors.map((i) => i.order));
+    for (const i of overlays) {
+      expect(i.depth).toBe(2); // MARKER_DEPTH_OFF: drawn over everything
+      expect(i.order).toBeGreaterThan(top);
+      expect(i.a).toBeLessThanOrEqual(1);
     }
+    for (const i of floors) expect(i.blend).toBe(0); // normal alpha blend: every floor is translucent
     view.dispose();
+  });
+
+  it('the current floor writes depth and draws first; the ghosts only test it and draw after; My floor only drops them', () => {
+    const { view, fake } = make();
+    view.resize(200, 100, 1);
+    view.setMeshes(MESH);
+    view.setFloorMode('ghost', 0);
+    view.render(orbit);
+    const cur = fake.last.filter((i) => i.depth === 1);
+    const ghost = fake.last.filter((i) => i.shade === 3 && i.depth === 0);
+    expect(cur.length).toBe(2); // layer 0: floor and walls
+    expect(ghost.length).toBe(4);
+    expect(Math.max(...cur.map((i) => i.order))).toBeLessThan(Math.min(...ghost.map((i) => i.order)));
+    expect(cur[0]!.a).toBeCloseTo(0.96, 6);
+    expect(ghost[0]!.a).toBeCloseTo(0.16, 6);
+    view.setFloorMode('mine', 0);
+    view.render(orbit);
+    expect(fake.last.filter((i) => i.shade === 3).length).toBe(2);
+    view.dispose();
+  });
+
+  it('a scene is mirrored into acgl2 frame once: positions get z negated, the camera and a pin likewise, the arrow keeps its heading', () => {
+    const { view, fake } = make();
+    view.resize(200, 100, 1);
+    view.setMeshes(MESH);
+    view.setPlayer({ x: 2, y: 3, z: 0 }, 0.5);
+    view.setPins([{ x: 1, y: 4, z: -6, color: '#ff0000', name: 'P', kind: 'pin' }], 1);
+    view.render(orbit);
+    // MESH's floor triangle at layer -6 is (0, -6, 0), (4, -6, 0), (0, -6, -4) in the scene frame; the mesh defined for acgl2 has z flipped.
+    const ids = [...fake.meshes.keys()].filter((id) => id >= 100);
+    const flipped = ids.map((id) => [...fake.meshes.get(id)!.positions]).some((p) => p.length === 9 && p[2] === -0 && p[8] === 4);
+    expect(flipped).toBe(true);
+    const arrow = fake.last.find((i) => i.mesh === 1)!;
+    expect(arrow.x).toBe(2);
+    expect(arrow.y).toBeCloseTo(0.4 + 0, 6); // scene y = map z + 0.4
+    expect(arrow.z).toBe(-(-3)); // scene z = -map y, then flipped
+    expect(arrow.yaw).toBe(0.5);
+    const gem = fake.last.find((i) => i.mesh === 4)!;
+    expect(gem.y).toBeCloseTo(-6 + 9, 6); // the gem sits BEAM_H above the pin
+    // the eye is flipped like the target
+    expect(fake.lookAt!.target[2]).toBe(-0);
+    expect(fake.lookAt!.fovDeg).toBe(45);
+    view.dispose();
+  });
+
+  it('the hemisphere and the sun are handed over once, as the three view lit its Lambert faces (linear colour x intensity)', () => {
+    const { fake } = make();
+    const near = (a: number[], b: number[]): void => { expect(a.length).toBe(3); a.forEach((v, k) => expect(v).toBeCloseTo(b[k]!, 3)); };
+    near(fake.hemisphere!.sky, [1.6, 1.4206, 1.1568]);
+    near(fake.hemisphere!.ground, [0.0256, 0.0165, 0.0097]);
+    expect(fake.light).toEqual({ direction: [30, -20, -80], intensity: 1.2 });
   });
 });
 
 describe('Dungeon 3D window failures and bounds', () => {
-  it('a throwing makeRenderer leaves nothing behind and rethrows', () => {
+  it('no scene view from acgl2: the window opens blank with a notice, draws nothing, and never throws', () => {
     const r = rig();
-    const boom = new Dungeon3DWindow({
-      parent: r.parent, scope: () => 'x', now: () => 0, makeRenderer: () => { throw new Error('no webgl'); },
-    });
-    expect(() => boom.open(0, { x: 1, y: 1, z: 0 })).toThrow('no webgl');
-    expect(boom.isOpen).toBe(false);
-    expect(r.parent.children.length).toBe(0);
+    r.scenes.refuse = true;
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    expect(r.win.isOpen).toBe(true);
+    const blank = q(r.parent, '[data-d3-blank]');
+    expect(blank.style.display).toBe('flex');
+    expect(blank.textContent).toContain('unavailable');
+    for (let k = 0; k < 5; k++) { r.clock.t += 50; r.win.frame(IN({ px: k })); }
+    expect(r.renders()).toBe(0);
+    r.win.close();
+    expect(r.win.isOpen).toBe(false);
   });
 
-  it('a failed open never writes storage: the saved record is untouched', () => {
+  it('a scene view that closes mid-session (a fault, the switch going off) turns the notice on and the labels off', () => {
     const r = rig();
-    const rec = JSON.stringify({ left: 12, top: 34, width: 600, height: 500, dist: 70, pitch: 0.9, floorMode: 'mine' });
-    const storage = new MemStorage();
-    storage.setItem(dungeon3dStorageKey('x'), rec);
-    const setItem = vi.spyOn(storage, 'setItem');
-    const boom = new Dungeon3DWindow({
-      parent: r.parent, scope: () => 'x', now: () => 0, storage: storage as unknown as Storage, makeRenderer: () => { throw new Error('no webgl'); },
-    });
-    expect(() => boom.open(0, { x: 1, y: 1, z: 0 })).toThrow('no webgl');
-    expect(setItem).not.toHaveBeenCalled();
-    expect(storage.getItem(dungeon3dStorageKey('x'))).toBe(rec);
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    r.win.frame(IN());
+    const blank = q(r.parent, '[data-d3-blank]');
+    expect(blank.style.display).toBe('none');
+    r.made[0]!.closed = true; // acgl2 closed it
+    r.clock.t += 50;
+    r.win.frame(IN({ px: 7 }));
+    expect(blank.style.display).toBe('flex');
+    expect(r.made[0]!.draws).toBe(1); // nothing more was drawn
+    r.win.close();
+  });
+
+  it('a draw that answers false (a lost context) leaves the window as it is', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    r.made[0]!.drawResult = false;
+    r.win.frame(IN());
+    expect(q(r.parent, '[data-d3-blank]').style.display).toBe('none');
+  });
+
+  it('the canvas follows the window area at device pixels', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    const c = canvasOf(r.parent)!;
+    expect(c.width).toBeGreaterThan(0);
+    expect(c.height).toBeGreaterThan(0);
   });
 
   it('the root is capped at the parent size', () => {

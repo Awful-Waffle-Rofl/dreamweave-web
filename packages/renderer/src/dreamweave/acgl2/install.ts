@@ -17,6 +17,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
+import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type RendererChoice } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -252,6 +253,8 @@ export interface Acgl2Installation {
   readonly handle: Acgl2Handle;
   /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
   readonly creatureViews: Acgl2CreatureViews;
+  /** The scene views acgl2 draws (the Dungeon 3D View): `open()` answers null whenever acgl2 cannot draw one (blank view and a notice, never another draw). */
+  readonly sceneViews: Acgl2SceneViews;
   /**
    * `?acgl2detach=1` / `?acgl2batchskip=1`: whether the object batch leaves the root out of its walk because acgl2 drew it last frame (asked before the frame's feed update).
    * False with both knobs off, acgl2 not drawing, or for a root holding a light.
@@ -369,6 +372,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     resetState: () => { host.renderer?.resetState(); },
     log,
   });
+  const sceneViews = new SceneViewsHost({
+    instance: () => instance as unknown as { readonly viewports?: SceneViewportSetLike | null; invalidateGlState(): void } | null, // the real `Acgl2` satisfies both views' slices of its viewport set
+    wanted: () => wanted,
+    contextLost: () => contextLost,
+    resetState: () => { host.renderer?.resetState(); },
+    log,
+  });
 
   // The cell feed goes away: the instance forgets its last cell frame and viewer light (it would draw them again if it were ever asked to), and the hub stops feeding.
   const detachCells = (): void => {
@@ -421,6 +431,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     detachCells();
     detachObjects();
     views.closeAll(false); // their viewports die with the instance
+    sceneViews.closeAll(false);
     const dead = instance;
     instance = null;
     feedState = 'none';
@@ -836,6 +847,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.skyDetail?.release(); // and the sky detail
       deps.skyVeil?.release(); // and the Veil
       releaseExclusion();
+      sceneViews.closeAll(true);
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
       try { deps.objects?.feed.release(); } catch (err) { log('[acgl2] object feed release threw', err); } // frames stop: its objects are taken back out (the next enable builds them again)
@@ -891,6 +903,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   return {
     handle,
     creatureViews: views,
+    sceneViews,
     skipsBatch,
     skipsBatchOpen,
     hidesEmptyBatches,
