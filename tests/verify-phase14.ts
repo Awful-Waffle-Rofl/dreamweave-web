@@ -303,14 +303,14 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
       expect(dungeons.length).toBeGreaterThanOrEqual(3);
     });
 
-    it('should assemble dungeon cells into a group', () => {
+    it('should assemble dungeon cells into anchor groups', () => {
       const dungeons = findDungeonLandblocks(20);
       let assembled = 0;
 
       for (const lbId of dungeons) {
         try {
-          const group = dungeonRenderer.createDungeon(lbId);
-          if (group && group.children.length > 0) {
+          const ids = dungeonRenderer.findInteriorCells(lbId);
+          if (ids.length > 0 && ids.every(id => envCellRenderer.createCellAnchors(id) !== null)) {
             assembled++;
             if (assembled >= 3) break;
           }

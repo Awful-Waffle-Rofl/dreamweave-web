@@ -121,7 +121,6 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     setupModelRenderer.setDegradeLod(degradeLod);
     const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
     const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-    envCellRenderer.setDegradeLod(degradeLod);
     return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryInstancer };
   }
 

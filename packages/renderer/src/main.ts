@@ -172,7 +172,6 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { createWorldPoolLodUpdate } from './dreamweave/perf/poolLod.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';

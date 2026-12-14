@@ -366,7 +366,6 @@ async function main(): Promise<void> {
   const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
   const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
   const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-  envCellRenderer.setDegradeLod(degradeLod);
   const noop = () => {};
   const collision = new DungeonCollision();
   const warn = { warn: noop };
