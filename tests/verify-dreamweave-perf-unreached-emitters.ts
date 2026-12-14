@@ -67,7 +67,7 @@ function world(viewer: THREE.Vector3) {
     owner.updateMatrixWorld(true);
     let parent: THREE.Object3D = owner;
     if (part) { parent = new THREE.Object3D(); parent.name = 'part_0'; owner.add(parent); parent.updateMatrixWorld(true); }
-    const system = effects.spawnParticleEffect(emitterInfo(), at, 0xffffff, sprite(), undefined, { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
+    const system = effects.spawnParticleEffect(emitterInfo(), at, 0xffffff, sprite(), { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
     owners.push(owner);
     return { owner, system };
   };
@@ -207,7 +207,7 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     const w = threeRooms();
     const gate = gateFor(w);
     censusDuring(gate, w.effects, camera());
-    expect(w.c.system.object3D.visible).toBe(true);
+    expect(w.c.system.handle.visible).toBe(true);
     expect(drawCensus(w.effects)).toMatchObject({ nodes: 3 });
   });
 
@@ -215,7 +215,7 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     const w = threeRooms();
     const gate = gateFor(w);
     expect(() => gate.draw(recordOfCamera(camera()), false, () => { throw new Error('draw failed'); })).toThrow('draw failed');
-    expect(w.c.system.object3D.visible).toBe(true);
+    expect(w.c.system.handle.visible).toBe(true);
   });
 
   it('the same emitter is hidden facing away from its room\'s doorway and drawn again the frame the camera turns to it (one flood, the view changes)', () => {
@@ -254,12 +254,12 @@ describe('the draw census with a camera inside a cell (case a)', () => {
 
   it('an emitter node somebody else already hid stays hidden after the draw', () => {
     const w = threeRooms();
-    w.c.system.object3D.visible = false;
-    w.a.system.object3D.visible = false;
+    w.c.system.handle.visible = false;
+    w.a.system.handle.visible = false;
     const gate = gateFor(w);
     expect(censusDuring(gate, w.effects, camera()).nodes).toBe(1); // only B
-    expect(w.c.system.object3D.visible).toBe(false);
-    expect(w.a.system.object3D.visible).toBe(false);
+    expect(w.c.system.handle.visible).toBe(false);
+    expect(w.a.system.handle.visible).toBe(false);
     expect(gate.stats.hiddenLast).toBe(0);
   });
 });
@@ -276,7 +276,7 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
     mesh.updateMatrixWorld(true);
     (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, mesh, objCellId: C, physicsState: 0, cellId: C });
     if (missile) (som as unknown as { projectiles: Map<number, unknown> }).projectiles.set(GUID, {});
-    w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), undefined, { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
+    w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
     som.updateInteriorVisibility(() => undefined);
     return { ...w, som, mesh };
   }
@@ -366,7 +366,7 @@ describe('the emitter keeps simulating while its draw is left out', () => {
     }
     expect(inside).toBe(2);
     expect(live()).toBeGreaterThan(0);
-    expect(w.c.system.object3D.visible).toBe(true);
+    expect(w.c.system.handle.visible).toBe(true);
   });
 });
 

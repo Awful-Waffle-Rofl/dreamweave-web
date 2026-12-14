@@ -261,8 +261,6 @@ export function isViewerCell(cellId: number, ctx: IndoorViewContext): boolean {
 }
 
 const ENV_CELL = /^envcell_([0-9a-f]{8})$/i;
-/** Scratch for a world-space effect's anchor. */
-const anchorPos = new THREE.Vector3();
 /**
  * An object's origin often rests exactly on its floor (the bunker portal at z 73.6 on the 73.6
  * floor), where the containment test can fall just outside the cell; test half a metre up.
@@ -301,10 +299,7 @@ export function indoorCellOf(obj: THREE.Object3D, ctx: IndoorViewContext): numbe
   if (name.startsWith('player_')) return ctx.playerCellId >>> 0;
   const objCellId = obj.userData?.objCellId as number | undefined;
   if (objCellId !== undefined) return objCellId >>> 0;
-  // A world-space particle system's node stays at the scene origin; it draws with its parent
-  // (the portal vortex of a bunker's town portal is one).
-  const anchor = obj.userData?.indoorAnchor as ((out: THREE.Vector3) => THREE.Vector3 | null) | undefined;
-  const p = anchor ? anchor(anchorPos) : BY_POSITION.test(name) ? obj.position : null;
+  const p = BY_POSITION.test(name) ? obj.position : null;
   // three world (X, Y, Z) = AC (x, z, y); the point is raised off the floor it may rest on.
   if (p) return ctx.cellAt(p.x, p.z, p.y + ANCHOR_LIFT) >>> 0;
   return 0;

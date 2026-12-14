@@ -315,9 +315,9 @@ function makeScript(id: number, steps: Array<{ t: number; hook: object }>): Phys
 }
 
 function makePlayer() {
-  const systems: Array<{ object3D: THREE.Object3D; pos: { x: number; y: number; z: number } }> = [];
+  const systems: Array<{ handle: THREE.Object3D; pos: { x: number; y: number; z: number } }> = [];
   const spawnParticleEffect = vi.fn((_info: unknown, pos: { x: number; y: number; z: number }) => {
-    const s = { object3D: new THREE.Object3D(), pos };
+    const s = { handle: new THREE.Object3D(), pos };
     systems.push(s);
     return s;
   });
@@ -433,12 +433,12 @@ describe('PhysicsScriptPlayer — hidden anchors draw no particles', () => {
     player.play(makeScript(0x3300000b, [flame(0, 0, 0, 0.4), flame(1, 0, 0, 0.45)]), scriptAnchor(anchor));
     expect(systems).toHaveLength(1);
     player.setAnchorParticlesVisible(scriptAnchor(anchor), false);
-    expect(systems[0].object3D.visible).toBe(false);
+    expect(systems[0].handle.visible).toBe(false);
     player.update(1.1); // the glow emitter (t=1) is born while hidden
     expect(systems).toHaveLength(2);
-    expect(systems[1].object3D.visible).toBe(false);
+    expect(systems[1].handle.visible).toBe(false);
     player.setAnchorParticlesVisible(scriptAnchor(anchor), true);
-    expect(systems.every(s => s.object3D.visible)).toBe(true);
+    expect(systems.every(s => s.handle.visible)).toBe(true);
   });
 
   it('countActive filters the running scripts by anchor', () => {

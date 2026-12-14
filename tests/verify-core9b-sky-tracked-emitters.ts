@@ -129,8 +129,7 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
 
     expect(spawnParticleEffect).toHaveBeenCalledTimes(1);
     const call = spawnParticleEffect.mock.calls[0] as unknown[];
-    expect(call[4]).toBeUndefined(); // not parented: world-frame
-    const src = (call[5] as { frameSource: import('../packages/renderer/src/effects/ParticleSystem.js').ParticleFrameSource }).frameSource;
+    const src = (call[4] as { frameSource: import('../packages/renderer/src/effects/ParticleSystem.js').ParticleFrameSource }).frameSource;
     expect(src.offset).toEqual({ x: 0, y: 0, z: 250 }); // AC axes, the hook offset
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), cell = new THREE.Vector3();
     expect(src.getFrame(pos, quat)).toBe(true);
@@ -151,7 +150,6 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
 
     const call = spawnParticleEffect.mock.calls[0] as unknown[];
     expect(call[1]).toEqual({ x: 100, y: 50.15, z: 200 });
-    expect(call[4]).toBeUndefined();
   });
 });
 

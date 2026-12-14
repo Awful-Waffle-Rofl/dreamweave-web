@@ -43,7 +43,7 @@ const destroyHook = { hookType: AnimationHookType.DestroyParticle, direction: 0,
 const HIDDEN = makeScript(0x33000331, [{ t: 0, hook: create() }]);
 const UNHIDE = makeScript(0x3300032F, [{ t: 0, hook: stopHook }]);
 
-interface FakeSystem { stopped: boolean; disposed: boolean; stop(): void; readonly isStopped: boolean; readonly isDone: boolean; readonly isDisposed: boolean; object3D: { visible: boolean }; rebindParent(): void }
+interface FakeSystem { stopped: boolean; disposed: boolean; stop(): void; readonly isStopped: boolean; readonly isDone: boolean; readonly isDisposed: boolean; handle: { visible: boolean }; rebindParent(): void }
 
 function rig(pending: () => Promise<void> | null = () => null) {
   const systems: FakeSystem[] = [];
@@ -56,7 +56,7 @@ function rig(pending: () => Promise<void> | null = () => null) {
           get isStopped() { return this.stopped; },
           get isDone() { return false; },
           get isDisposed() { return this.disposed; },
-          object3D: { visible: true },
+          handle: { visible: true },
           rebindParent() {},
         };
         systems.push(s);

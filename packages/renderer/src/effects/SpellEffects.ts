@@ -50,19 +50,17 @@ export class SpellEffects {
    * totalParticles both 0, e.g. the portal vortex) runs for the owning
    * object's lifetime.
    *
-   * `position` is where a system with no parent frame sits (a test's bare system); a system with a frame source follows it instead. The fifth parameter is retired
-   * (C5c: it used to name a scene node to hang the system under, and nothing hangs in a scene now) and ignored; it keeps its place so every call shape holds.
+   * `position` is where a system with no parent frame sits (a test's bare system); a system with a frame source follows it instead.
    */
   spawnParticleEffect(
     info: ParticleEmitterInfo,
     position: { x: number; y: number; z: number },
     color?: number,
     sprite?: ParticleSpriteOptions,
-    _retiredParent?: unknown,
     opts?: SpawnParticleOptions,
   ): ParticleSystem {
     const system = new ParticleSystem(info, color ?? 0xffffff, sprite, opts?.frameSource);
-    const obj = system.object3D;
+    const obj = system.handle;
     obj.name = `particles_${(info.id >>> 0).toString(16).padStart(8, '0')}`;
     // World-frame emitters (ParticleEmitter::SetParenting) simulate their particles in world coordinates against the live parent frame; a bare system sits at `position`.
     if (!system.isWorldSpace) { obj.position.x = position.x; obj.position.y = position.y; obj.position.z = position.z; }

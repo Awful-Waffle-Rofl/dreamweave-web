@@ -13,7 +13,7 @@
  * adopted and is absent. A system acgl2's instance buffer cannot hold (`Particles.wasDropped`, past `MAX_INSTANCE_CAPACITY`) is partly absent that frame.
  *
  * Two retail-facing rules are therefore still the system's: `ShouldDrawParticles` (including DreamWeave's view freeze) is decided by the system and handed over as `drawn`, and
- * a hidden owner (`system.object3D.visible`) is `drawn = false`. The lighting differs from the pre-acgl2 client's as the other acgl2 draws do (README "Particles": sun and ambient only).
+ * a hidden owner (`system.handle.visible`) is `drawn = false`. The lighting differs from the pre-acgl2 client's as the other acgl2 draws do (README "Particles": sun and ambient only).
  */
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { ParticleEmitterSim } from '@ac/world-geom';

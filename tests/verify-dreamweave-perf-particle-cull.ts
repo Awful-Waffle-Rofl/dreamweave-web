@@ -180,21 +180,21 @@ describe('retail in-view freeze', () => {
     const r = rig(AHEAD);
     r.sys.update(0.1);
     expect(r.drawRoot.visible).toBe(true);
-    expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
+    expect(r.sys.handle.userData.frozenBy).toBeUndefined();
     const before = r.sys.activeCount;
     expect(before).toBeGreaterThan(0);
 
     r.move(BEHIND);
     for (let i = 0; i < 20; i++) r.sys.update(0.1); // 2 s, twice the particles' 1 s lifespan: they would all have aged out
     expect(r.drawRoot.visible).toBe(false);
-    expect(r.sys.object3D.userData.frozenBy).toBe('view');
+    expect(r.sys.handle.userData.frozenBy).toBe('view');
     expect(r.sys.activeCount).toBe(before);
     expect(r.sys.isDone).toBe(false);
 
     r.move(AHEAD);
     r.sys.update(0.1);
     expect(r.drawRoot.visible).toBe(true);
-    expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
+    expect(r.sys.handle.userData.frozenBy).toBeUndefined();
     expect(r.sys.activeCount).toBeGreaterThan(0); // the smoke is still there: it resumes where it stopped, as retail's does
     expect(particleCullStats.frozenView).toBe(20);
     expect(particleCullStats.frozenDistance).toBe(0);
@@ -203,7 +203,7 @@ describe('retail in-view freeze', () => {
     const r = rig(BEHIND, { outdoor: false });
     for (let i = 0; i < 5; i++) r.sys.update(0.1);
     expect(r.drawRoot.visible).toBe(true);
-    expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
+    expect(r.sys.handle.userData.frozenBy).toBeUndefined();
     expect(particleCullStats.frozenView).toBe(0);
   });
   it('without a frustum on the view (the owner has none) every emitter counts as in view', () => {
@@ -223,7 +223,7 @@ describe('retail in-view freeze', () => {
     const r = rig(new THREE.Vector3(0, 0, -300));
     r.sys.update(0.1);
     expect(r.drawRoot.visible).toBe(false);
-    expect(r.sys.object3D.userData.frozenBy).toBe('distance');
+    expect(r.sys.handle.userData.frozenBy).toBe('distance');
     expect(particleCullStats.frozenDistance).toBe(1);
     expect(particleCullStats.frozenView).toBe(0);
   });
@@ -234,9 +234,9 @@ describe('retail in-view freeze', () => {
     for (const r of [timed, counted, persistent]) { r.sys.update(0.1); r.move(BEHIND); }
     // The player looks away for 0.8 s (within the 5 s / 50-particle effects) and turns back.
     for (let i = 0; i < 8; i++) for (const r of [timed, counted, persistent]) r.sys.update(0.1);
-    expect(persistent.sys.object3D.userData.frozenBy).toBe('view');
+    expect(persistent.sys.handle.userData.frozenBy).toBe('view');
     for (const r of [timed, counted]) {
-      expect(r.sys.object3D.userData.frozenBy, 'a bounded emitter is not frozen for the view').toBeUndefined();
+      expect(r.sys.handle.userData.frozenBy, 'a bounded emitter is not frozen for the view').toBeUndefined();
       expect(r.sys.activeCount, 'its particles keep being created while out of view').toBeGreaterThan(3);
     }
     expect(particleCullStats.frozenView).toBe(8); // only the persistent emitter's eight frozen updates
@@ -246,19 +246,19 @@ describe('retail in-view freeze', () => {
   it('a bounded emitter still freezes for DISTANCE (retail\'s distance half is unchanged)', () => {
     const r = rig(new THREE.Vector3(0, 0, -300), { info: { totalSeconds: 5 } });
     r.sys.update(0.1);
-    expect(r.sys.object3D.userData.frozenBy).toBe('distance');
+    expect(r.sys.handle.userData.frozenBy).toBe('distance');
     expect(particleCullStats.frozenDistance).toBe(1);
   });
   it('a hook offset does not move the emitter\'s cell: it is the PARENT\'s (set_parent: change_cell(this, parent->cell)), whichever side of the camera the hook point is on', () => {
     // AC axes: the hook's y is three.js z. The parent is 40 m ahead and the hook point 40 m behind the camera, 80 m from the parent: in view.
     const parentAhead = rig(AHEAD, { hook: { x: 0, y: 80, z: 0 } });
     parentAhead.sys.update(0.1);
-    expect(parentAhead.sys.object3D.userData.frozenBy).toBeUndefined();
+    expect(parentAhead.sys.handle.userData.frozenBy).toBeUndefined();
     expect(parentAhead.drawRoot.visible).toBe(true);
     // The parent is 40 m behind and the hook point 40 m ahead: the cell is out of view, the hook point being in view does not save it.
     const parentBehind = rig(BEHIND, { hook: { x: 0, y: -100, z: 0 } });
     parentBehind.sys.update(0.1);
-    expect(parentBehind.sys.object3D.userData.frozenBy).toBe('view');
+    expect(parentBehind.sys.handle.userData.frozenBy).toBe('view');
     expect(parentBehind.drawRoot.visible).toBe(false);
   });
   it('a tall block does not freeze the emitter: a parent at the foot of a 350 m hill, seen only by a camera level with the top, is in view', () => {
@@ -266,7 +266,7 @@ describe('retail in-view freeze', () => {
     // itself is not visible, but its block (a hill rising 350 m) is. A 40 / 60 m box (the old constants) put the cell wholly outside.
     const r = rig(new THREE.Vector3(0, -90, -30));
     r.sys.update(0.1);
-    expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
+    expect(r.sys.handle.userData.frozenBy).toBeUndefined();
     expect(r.drawRoot.visible).toBe(true);
   });
   it('the freeze uses the parent\'s own block z range: a loaded SHORT block freezes the emitter the loose box would have kept, a block still loading does not, a loaded tall one keeps it', () => {
@@ -275,14 +275,14 @@ describe('retail in-view freeze', () => {
     const answers = (range: { min: number; max: number } | null) => (x: number, y: number) => (x === bx && y === by ? range : null);
     const short = rig(parent, { blockZ: answers({ min: -95, max: -80 }) });
     short.sys.update(0.1);
-    expect(short.sys.object3D.userData.frozenBy).toBe('view');
+    expect(short.sys.handle.userData.frozenBy).toBe('view');
     expect(short.drawRoot.visible).toBe(false);
     const loading = rig(parent, { blockZ: answers(null) });
     loading.sys.update(0.1);
-    expect(loading.sys.object3D.userData.frozenBy, 'a block that has not loaded gets the loose fallback box').toBeUndefined();
+    expect(loading.sys.handle.userData.frozenBy, 'a block that has not loaded gets the loose fallback box').toBeUndefined();
     const tall = rig(parent, { blockZ: answers({ min: -300, max: 300 }) });
     tall.sys.update(0.1);
-    expect(tall.sys.object3D.userData.frozenBy, 'a loaded tall block keeps its hillside in view').toBeUndefined();
+    expect(tall.sys.handle.userData.frozenBy, 'a loaded tall block keeps its hillside in view').toBeUndefined();
     expect(particleCullStats.frozenView).toBe(1);
   });
   it('no burst and no time jump after a long freeze: 100 s out of view, then one update brings at most one new particle and the old ones are where they were', () => {
@@ -294,11 +294,11 @@ describe('retail in-view freeze', () => {
     const first = r.sys.positionAt(0);
     r.move(BEHIND);
     for (let i = 0; i < 1000; i++) r.sys.update(0.1); // 100 s, twenty lifespans
-    expect(r.sys.object3D.userData.frozenBy).toBe('view');
+    expect(r.sys.handle.userData.frozenBy).toBe('view');
     expect(r.sys.activeCount).toBe(before);
     r.move(AHEAD);
     r.sys.update(0.1);
-    expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
+    expect(r.sys.handle.userData.frozenBy).toBeUndefined();
     expect(r.sys.activeCount, 'no burst: at most one particle is emitted per update').toBeLessThanOrEqual(before + 1);
     expect(r.sys.activeCount, 'no time jump: the old particles did not age out').toBeGreaterThanOrEqual(before);
     // The first particle moved on by this update's 0.1 s (1 m/s), not by 100 s: its position changed by well under a metre.

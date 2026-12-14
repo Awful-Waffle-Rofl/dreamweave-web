@@ -223,8 +223,8 @@ export class ParticleSystem {
     this.sim.updateOutputs();
   }
 
-  /** The system's handle (the owner's visibility flag and the census tags; historical name, it is no three object). */
-  get object3D(): ParticleNode {
+  /** The system's handle (the owner's visibility flag and the census tags; it is no scene node). */
+  get handle(): ParticleNode {
     return this.root;
   }
 

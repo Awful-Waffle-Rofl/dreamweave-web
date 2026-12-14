@@ -124,9 +124,9 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     player.play(makeScript(0x33000001, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(anchor));
 
     expect(spawned).toHaveLength(1);
-    // spawnParticleEffect(info, pos, color, sprite, parent, opts) — no maxAge slot.
+    // spawnParticleEffect(info, pos, color, sprite, opts) — no maxAge slot.
     const call = (deps.spellEffects as unknown as { spawnParticleEffect: { mock: { calls: unknown[][] } } }).spawnParticleEffect.mock.calls[0];
-    expect(call).toHaveLength(6);
+    expect(call).toHaveLength(5);
     // ~CPhysicsObj deletes its ParticleManager: every emitter goes with the object.
     player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toEqual([spawned[0].token]);

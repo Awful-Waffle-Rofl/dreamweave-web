@@ -152,7 +152,7 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
         system.update(0.1);
 
         // The system's handle (no scene node since C5c) carries the simulation's draw gate; acgl2 lays the particles out
-        const obj = system.object3D;
+        const obj = system.handle;
         expect(obj.visible).toBe(true);
 
         system.dispose();
@@ -200,7 +200,7 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       const info = new ParticleEmitterInfo(new DatReader(data));
       const system = new ParticleSystem(info);
 
-      expect(system.object3D).toBeInstanceOf(THREE.Object3D);
+      expect(system.handle).toBeInstanceOf(THREE.Object3D);
       expect(system.adoptionSource).toBeNull(); // a bare emitter (no parent frame): acgl2 takes only parented systems
 
       system.dispose();

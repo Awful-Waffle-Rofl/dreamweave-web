@@ -359,7 +359,7 @@ describe('FX.relog-leak 4 — a persistent emitter whose parent left the scene f
     scene.add(parent);
     effects.setParticleView(near);
     effects.spawnParticleEffect(emitterInfo({ initialParticles: 3, lifespan: 1, birthrate: 0.01 }), { x: 0, y: 0, z: 0 },
-      undefined, sprite(), undefined, { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
+      undefined, sprite(), { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
     effects.update(0.2);
     effects.setParticleView(far);
     parent.removeFromParent();

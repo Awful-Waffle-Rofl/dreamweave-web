@@ -977,10 +977,10 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
 
 {
   // SceneDef.skyEmitters: the capture task hides the live sky emitters and shows exactly those again afterwards.
-  const emitters = [{ object3D: { visible: true } }, { object3D: { visible: false } }, { object3D: { visible: true } }];
+  const emitters = [{ handle: { visible: true } }, { handle: { visible: false } }, { handle: { visible: true } }];
   const window = { __ac: { physicsScriptPlayer: { skyEmitters: new Set(emitters) } } };
   const hide = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window }) as (h: boolean) => () => void;
-  const vis = () => emitters.map((e) => e.object3D.visible);
+  const vis = () => emitters.map((e) => e.handle.visible);
   const noop = hide(false);
   eq('skyEmitters: hide off changes nothing', vis(), [true, false, true]);
   noop();

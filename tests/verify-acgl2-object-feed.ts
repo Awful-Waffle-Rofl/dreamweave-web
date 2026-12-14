@@ -698,6 +698,29 @@ describe('C5c: a PhysicsScript on a held copy reaches acgl2 through the copy\'s 
     expect(effective(r.layer, 'l', ch, -1)).toEqual([-1, -1, Math.fround(0.75), -1, -1, -1]);
     expect(effective(r.layer, 'd', ch, 1)).toEqual(Array(PARTS).fill(Math.fround(0.3)));
   });
+
+  it('a part faded to 1 (TransparentPart end 1) is handed to acgl2 as fully transparent while the other parts keep their value; fading it back restores it', () => {
+    const holder = plain(0x80000052, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000053, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const ch = [...r.layer.attached.keys()][0];
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      heldPartCount: () => PARTS,
+    });
+    const step = (startTime: number, end: number) => ({ startTime, hook: { hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: end, end, time: 0 } });
+    player.play({ id: 0x33000002, steps: [step(0, 0.25), step(0.1, 1), step(0.2, 0.4)] } as never, copyRecord(copy)!);
+    player.update(0.05); r.run(2);
+    expect(effective(r.layer, 't', ch, 0)[1]).toBeCloseTo(0.25, 5);
+    player.update(0.1); r.run(2);
+    expect(effective(r.layer, 't', ch, 0)).toEqual([0, 1, 0, 0, 0, 0]); // the part is undrawn; the rest of the item is as it was
+    player.update(0.1); r.run(2);
+    expect(effective(r.layer, 't', ch, 0)[1]).toBeCloseTo(0.4, 5); // back from the no-draw bit
+  });
 });
 
 describe('held copies are re-evaluated every frame', () => {

@@ -23,11 +23,11 @@ const sound = (soundId: number) => ({ hookType: AnimationHookType.Sound, soundId
 
 function makePlayer(over: Record<string, unknown> = {}) {
   const sounds: number[] = [];
-  const spawned: Array<{ object3D: THREE.Object3D; isDone: boolean; isDisposed: boolean; stop(): void }> = [];
+  const spawned: Array<{ handle: THREE.Object3D; isDone: boolean; isDisposed: boolean; stop(): void }> = [];
   const player = new PhysicsScriptPlayer({
     spellEffects: {
       spawnParticleEffect: () => {
-        const s = { object3D: new THREE.Object3D(), isDone: false, isDisposed: false, stop() { /* */ } };
+        const s = { handle: new THREE.Object3D(), isDone: false, isDisposed: false, stop() { /* */ } };
         spawned.push(s);
         return s;
       },

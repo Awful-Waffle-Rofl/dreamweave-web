@@ -42,7 +42,7 @@ describe('WorldParticleAdopter.frame and the layout of adopted emitters allocate
       getFrame(pos, quat) { pos.x = 40; pos.y = 2; pos.z = 55; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
       inLandCell: () => true,
     };
-    for (let i = 0; i < 4; i++) fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: src });
+    for (let i = 0; i < 4; i++) fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, { frameSource: src });
     fx.update(1 / 60);
     const cam = new Float64Array([38, 3, 50]);
     const fr = view === 'in view' ? frame([38, 3, 30]) : view === 'all culled' ? frame([38, 3, 90]) : null;

@@ -98,7 +98,7 @@ export interface PhysicsScriptDeps {
   emitterPending?: (emitterInfoId: number) => Promise<void> | null;
   /**
    * The sky cell's emitters (a SETUP sky object's CreateParticle hook, anchors tagged `skyTracked`): an owner that draws the sky itself (acgl2, A4.5b) builds the
-   * emitter and returns a handle shaped like a ParticleSystem (`stop`, `isDone`, `isDisposed`, `object3D`, `rebindParent`, and `releaseAcgl2` which the player
+   * emitter and returns a handle shaped like a ParticleSystem (`stop`, `isDone`, `isDisposed`, `handle`, `rebindParent`, and `releaseAcgl2` which the player
    * calls instead of SpellEffects.removeParticleSystem); null = not taken (the owner builds none), and the player builds its own simulation-only emitter, which nothing draws. Asked once per emitter, at creation: an owner that cannot start it yet keeps it waiting itself.
    */
   skyEmitterSink?: (anchor: SkyAnchorNode, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
@@ -874,9 +874,9 @@ export class PhysicsScriptPlayer {
   private applyEmitterVisibility(anchor: ObjectRecord): void {
     const visible = !this.hiddenAnchors.has(anchor) && !this.suspendedAnchors.has(anchor);
     const systems = this.objectSystems.get(anchor);
-    if (systems) for (const system of systems) system.object3D.visible = visible;
+    if (systems) for (const system of systems) system.handle.visible = visible;
     const byId = this.emittersById.get(anchor);
-    if (byId) for (const system of byId.values()) system.object3D.visible = visible;
+    if (byId) for (const system of byId.values()) system.handle.visible = visible;
   }
 
   /** Queued scripts on anchors that pass `filter` (the server-object cap skips DAT statics). */
@@ -1226,7 +1226,7 @@ export class PhysicsScriptPlayer {
       } else {
         const frameSource = makeSkyEmitterFrameSource(node, frame, rawOff);
         system = this.deps.spellEffects.spawnParticleEffect(
-          info, { x: 0, y: 0, z: 0 }, undefined, sprite, undefined, { frameSource },
+          info, { x: 0, y: 0, z: 0 }, undefined, sprite, { frameSource },
         );
         if (system && skyPass) system.setSkyPass?.(skyPass);
         if (system) {
@@ -1256,14 +1256,14 @@ export class PhysicsScriptPlayer {
         start.copy(parent === node ? worldPos : parent.getWorldPosition(new THREE.Vector3()));
       }
       system = this.deps.spellEffects.spawnParticleEffect(
-        info, { x: start.x + v.x, y: start.y + v.y, z: start.z + v.z }, undefined, sprite, undefined,
+        info, { x: start.x + v.x, y: start.y + v.y, z: start.z + v.z }, undefined, sprite,
         { frameSource, partIndex: data.partIndex },
       );
     }
     if (!system) return;
     // VISUAL.dat-static-default-scripts — an emitter born while its
     // static is not drawn stays hidden until it is.
-    if (this.hiddenAnchors.has(anchor) || this.suspendedAnchors.has(anchor)) system.object3D.visible = false;
+    if (this.hiddenAnchors.has(anchor) || this.suspendedAnchors.has(anchor)) system.handle.visible = false;
     this.fresh(anchor);
     let systems = this.objectSystems.get(anchor);
     if (!systems) {

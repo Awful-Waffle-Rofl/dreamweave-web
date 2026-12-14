@@ -58,21 +58,6 @@ describe('indoorPassOf — the pass each top-level scene child draws in', () => 
     expect(indoorPassOf(mosswart, ctx())).toBe('outside');
   });
 
-  it('a world-space particle system (its node at the origin) goes by its parent\'s position', () => {
-    // The bunker's Portal to Rithwic vortex (particles_320002cd): node at (0,0,0), parent on the room floor.
-    const vortex = named('particles_320002cd');
-    vortex.userData.indoorAnchor = (out: THREE.Vector3) => out.set(32556, 73.6, 34624.4);
-    const asked: number[][] = [];
-    const room = (x: number, y: number, z: number) => { asked.push([x, y, z]); return z > 73.7 ? ROOM : 0; };
-    expect(indoorPassOf(vortex, ctx({ cellAt: room }))).toBe('inside');
-    expect(asked[0][0]).toBe(32556);
-    expect(asked[0][1]).toBeCloseTo(34624.4, 6);
-    expect(asked[0][2]).toBeCloseTo(74.1, 6); // lifted off the floor it rests on
-    const unborn = named('particles_320002cd');
-    unborn.userData.indoorAnchor = () => null;
-    expect(indoorPassOf(unborn, ctx({ cellAt: () => ROOM }))).toBe('outside');
-  });
-
   it('effects go by the cell their position lies in (three (x, y, z) = AC (x, z, y))', () => {
     const asked: number[][] = [];
     const fx = named('particles_32000001');
@@ -144,8 +129,8 @@ describe('a world-space particle system spawned by SpellEffects carries its pare
       getFrame: (pos: { x: number; y: number; z: number }, quat: { x: number; y: number; z: number; w: number }) => { pos.x = 32556; pos.y = 73.6; pos.z = 34624.4; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
       offset: { x: 0, y: 0, z: 0 },
     };
-    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: frameSource as never });
-    const node = system.object3D;
+    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, { frameSource: frameSource as never });
+    const node = system.handle;
     expect([node.position.x, node.position.y, node.position.z]).toEqual([0, 0, 0]);
     // C5c: an emitter is no scene node (nothing for indoorPassOf to class); the parent frame is read from the system.
     const at = system.anchorWorldPosition({ x: 0, y: 0, z: 0 });
