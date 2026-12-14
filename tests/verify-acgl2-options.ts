@@ -18,13 +18,14 @@ import {
 import { FRAME_BYTES, FRAME_OFFSET } from '../packages/acgl2/src/gl/Ubo.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { acgl2FrameSources } from '../packages/renderer/src/dreamweave/acgl2/optionSources.js';
-import { Acgl2FeedHub, landblockObserverFor, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
+import { Acgl2FeedHub, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { ac1999LightCaps } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { DetailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { TextureSamplerPrefs, SHARP_MIP_LOD_BIAS } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
+import { TerrainStreamer } from '../packages/renderer/src/terrain/TerrainStreamer.js';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { LANDSCAPE_DRAW_DISTANCE_VALUES, normalizeLandscapeDrawDistance } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -539,22 +540,22 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
 
 describe('Landscape Draw Distance row reaches acgl2: the set of blocks it is given', () => {
   function drawRig() {
-    // The REAL TerrainManager and TerrainRenderer on flat synthetic landblocks (no dats), the real feed hub, a recording feed standing in for the world.
+    // The REAL TerrainManager and TerrainStreamer on flat synthetic landblocks (no dats), the real feed hub following the landblock events record, a recording feed standing in for the world.
     const loaded = new Set<number>();
     const feed: Acgl2WorldFeed = {
       loadBlock: (id) => { loaded.add(id); return true; },
       setObjectsLoaded: () => {},
       unloadBlock: (id) => { loaded.delete(id); },
     };
-    const hub = new Acgl2FeedHub();
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
     hub.attach(feed);
     const manager = new TerrainManager({ loadRadius: 3 });
     manager.init({ hasFile: () => true, getReader: () => ({}) }, { read: () => ({ heights: new Array(81).fill(0), terrain: new Array(81).fill(0) }) as never });
-    const renderer = new TerrainRenderer(new THREE.Scene(), manager);
-    renderer.setLandblockObserver(landblockObserverFor(hub));
+    const streamer = new TerrainStreamer(manager, events);
     const x = 0x80 * 192 + 96, z = 0x80 * 192 + 96;
     // main.ts's applyLandscapeDrawDistance: the menu value, normalised, becomes the manager's radius, and the grid is re-run around the player.
-    const choose = (menuValue: number): void => { manager.setLoadRadius(normalizeLandscapeDrawDistance(menuValue)); renderer.update(x, z, { deferVisuals: true }); };
+    const choose = (menuValue: number): void => { manager.setLoadRadius(normalizeLandscapeDrawDistance(menuValue)); streamer.update(x, z); hub.sync(); };
     return { loaded, choose, hub };
   }
 

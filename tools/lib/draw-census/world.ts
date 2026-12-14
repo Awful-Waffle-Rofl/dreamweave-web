@@ -28,9 +28,8 @@ import { DegradeLod } from '../../../packages/renderer/src/models/DegradeLod.js'
 import { detailTexturing } from '../../../packages/renderer/src/models/DetailTexturing.js';
 import { AppearanceManager } from '../../../packages/renderer/src/models/AppearanceManager.js';
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
-import { TERRAIN_CULL_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/terrainCull.js';
-import { OVERLAY_ARRAY_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/overlayArray.js';
-import { TerrainRenderer } from '../../../packages/renderer/src/terrain/TerrainRenderer.js';
+import { TerrainStreamer } from '../../../packages/renderer/src/terrain/TerrainStreamer.js';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { EnvCellRenderer } from '../../../packages/renderer/src/world/EnvCellRenderer.js';
@@ -43,7 +42,7 @@ import { SkyboxRenderer } from '../../../packages/renderer/src/effects/SkyboxRen
 import { createViewerLight } from '../../../packages/renderer/src/effects/ViewerLight.js';
 import { gfxStreamerDeps } from '../../../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxInstallation } from '../../../packages/renderer/src/dreamweave/gfx/install.js';
-import { createGfxWorldEnv, createReflectablesSource } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
+import { createGfxWorldEnv } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
 import { createGfxSettings, presetEffects } from '../../../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { createLandHeights } from '../../../packages/renderer/src/dreamweave/gfx/horizon/landHeights.js';
 import type { GfxController, GfxPreset } from '../../../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -84,10 +83,6 @@ export interface CensusWorldOptions {
    * the physics models). Never set for a census. Kept as a cross-check aid: nothing in the census reads it.
    */
   nullPhysics?: boolean;
-  /** The pooled terrain meshes cull against the frustum (dreamweave/perf/terrainCull.ts). Default: the DreamWeave edition's default, on. */
-  terrainCull?: boolean;
-  /** The overlay pool folds its buckets into texture-array draws (dreamweave/perf/overlayArray.ts). Default: the DreamWeave edition's default, on (dreamweave/perf/overlayArray.ts). */
-  overlayArray?: boolean;
 }
 
 export interface Dats { portalDb: DatDatabase; cellDb: DatDatabase; regionDesc: RegionDesc }
@@ -117,7 +112,9 @@ export interface CensusWorld {
   stub: StubGl;
   dats: Dats;
   terrainManager: TerrainManager;
-  terrainRenderer: TerrainRenderer;
+  terrainStreamer: TerrainStreamer;
+  /** C3-tr: the landblock events record (the far-terrain scheme in force lives on it). */
+  landblockEvents: LandblockEvents;
   landblockObjects: LandblockObjectStreamer;
   envCellRenderer: EnvCellRenderer;
   setupModelRenderer: SetupModelRenderer;
@@ -182,19 +179,13 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const ldd = normalizeLandscapeDrawDistance(options.ldd);
   const terrainManager = new TerrainManager({ loadRadius: ldd, landHeightTable: regionDesc.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
-  const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
-  // main.ts applyTerrainCull: the DreamWeave edition culls the pooled terrain meshes against the frustum by default (dreamweave/perf/terrainCull.ts).
-  terrainRenderer.setTerrainFrustumCull(options.terrainCull ?? TERRAIN_CULL_DREAMWEAVE_DEFAULT);
-  // main.ts applyOverlayArray: the DreamWeave edition folds the overlay buckets into texture-array draws by default.
-  terrainRenderer.setOverlayArrayMerge(options.overlayArray ?? OVERLAY_ARRAY_DREAMWEAVE_DEFAULT);
+  const landblockEvents = new LandblockEvents();
+  const terrainStreamer = new TerrainStreamer(terrainManager, landblockEvents);
 
   // main.ts:2490-2510 - terrain materials, blend and road overlays, detail surfaces (worldInline: whole DATs).
   const texMerge = regionDesc.terrainInfo.landSurfaces.texMerge;
   if (texMerge) {
     detailTexturing.loadSurfaces(texMerge, textureManager);
-    terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-    terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-    terrainRenderer.buildRoadOverlays(texMerge, textureManager);
   }
 
   // main.ts:2515-2528 - the shared instancer and the root-level pools (frozen once attached).
@@ -253,7 +244,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     cellDb,
     addToScene: (o) => { sceneManager.add(o); },
     removeFromScene: (o) => { sceneManager.scene.remove(o); },
-    setTerrainVisible: (v) => terrainRenderer.setLandscapeVisible(v),
     instancer: sceneryInstancer,
     buildingInstancer,
     sceneryPool: counted(sceneryPool, entryCounts.scenery),
@@ -301,7 +291,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
 
   const world: CensusWorld = {
-    sceneManager, renderer, stub, dats, terrainManager, terrainRenderer, landblockObjects, envCellRenderer,
+    sceneManager, renderer, stub, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
     setupModelRenderer, modelRenderer, materialFactory, textureManager, appearanceManager, degradeLod,
     sceneryPool, staticsPool, buildingsPool, pooledBuildingMeshes,
     get pooledBuildingVersion() { return pooledBuildingVersion; },
@@ -357,7 +347,7 @@ export interface CensusGfx {
  */
 export function installCensusGfx(world: CensusWorld, preset: GfxPreset, serverObjects: (() => { getAllObjects(): Map<number, unknown> } | null) = () => null): CensusGfx {
   const controller = createGfxSettings({ storage: null, isSoftware: () => false });
-  const { terrainManager, terrainRenderer, textureManager, dats } = world;
+  const { terrainManager, terrainStreamer, textureManager, dats } = world;
   const horizonLand = createLandHeights({
     readBlock: (id) => terrainManager.readBlock(id),
     landHeightTable: () => terrainManager.getLandHeightTable(),
@@ -369,12 +359,8 @@ export function installCensusGfx(world: CensusWorld, preset: GfxPreset, serverOb
     serverObjects: serverObjects as never,
     playerRoot: () => null, equipment: () => null,
     indoorView: () => world.sceneManager.indoorView, terrain: () => terrainManager,
-    reflectables: createReflectablesSource(terrainRenderer, {
-      meshes: world.pooledBuildingMeshes, get version() { return world.pooledBuildingVersion; },
-    }),
     sceneManager: world.sceneManager, effectiveDrawDistance: () => world.options.ldd,
-    loadedDrawDistance: () => (terrainRenderer.pendingVisualCount > 0 ? 0 : terrainManager.getLoadedRadius()),
-    terrainHost: () => terrainRenderer,
+    loadedDrawDistance: () => terrainManager.getLoadedRadius(),
     landHeights: () => horizonLand,
   });
   const debugBag: Record<string, unknown> = {};

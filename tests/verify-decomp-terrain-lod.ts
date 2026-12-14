@@ -7,17 +7,13 @@
  *  - CLandBlockStruct::generate @ 00532bb0 → ConstructVertices (stride
  *    sampling), TransAdjust @ 005323d0 (seams), ConstructPolygons (split
  *    keyed on the coarse index).
- *  - The renderer re-LODs when the viewer's block changes, skipping blocks
- *    whose LOD is unchanged.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { computeCellSplitDir } from '../packages/shared/src/index.js';
 import {
   LandblockMesh, BlockDirection, buildLandblockLod, retailBlockLod,
   type LandblockData,
 } from '../packages/renderer/src/terrain/LandblockMesh.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 
 const D = BlockDirection;
@@ -110,50 +106,3 @@ describe('S1 — CLandBlockStruct::generate at a reduced LOD', () => {
   });
 });
 
-describe('S1 — TerrainRenderer re-LODs on a viewer block change', () => {
-  function grid(center: number, r: number): Map<number, LandblockMesh> {
-    const m = new Map<number, LandblockMesh>();
-    for (let x = center - r; x <= center + r; x++) for (let y = center - r; y <= center + r; y++) {
-      const id = TerrainManager.blockToFileId(x, y);
-      m.set(id, new LandblockMesh(bumpy(id)));
-    }
-    return m;
-  }
-  function renderer(blocks: Map<number, LandblockMesh>) {
-    let first = true;
-    const manager = {
-      clear: () => {},
-      getLoadedMeshes: () => blocks,
-      getMesh: (id: number) => blocks.get(id),
-      update: () => {
-        const loaded = first ? [...blocks.keys()] : [];
-        first = false;
-        return { loaded, unloaded: [] as number[] };
-      },
-    } as unknown as TerrainManager;
-    return new TerrainRenderer(new THREE.Scene(), manager);
-  }
-  const tris = (m: THREE.Mesh | undefined): number => (m!.geometry.getIndex()!.count / 3);
-
-  it('full detail on the 3×3, 32 / 8 / 2 triangles by ring; walking one block east re-LODs the rings', () => {
-    const blocks = grid(0x40, 6);
-    const tr = renderer(blocks);
-    const at = (bx: number): number => bx * 192 + 96;
-    tr.update(at(0x40), at(0x40));
-    const id = (x: number, y: number): number => TerrainManager.blockToFileId(x, y);
-    expect(tris(tr.getMesh(id(0x40, 0x40)))).toBe(128);
-    expect(tris(tr.getMesh(id(0x41, 0x41)))).toBe(128);
-    expect(tris(tr.getMesh(id(0x42, 0x40)))).toBe(32);
-    expect(tris(tr.getMesh(id(0x44, 0x40)))).toBe(8);
-    expect(tris(tr.getMesh(id(0x45, 0x40)))).toBe(2);
-    expect(tr.getBlockLod(id(0x42, 0x40))).toEqual({ sideCells: 4, dir: D.EAST_OF_VIEWER });
-
-    const unchanged = tr.getMesh(id(0x46, 0x40)); // d 6 → 5: still 1 cell
-    const stale = tr.getMesh(id(0x42, 0x40));
-    tr.update(at(0x41), at(0x40));
-    expect(tris(tr.getMesh(id(0x42, 0x40)))).toBe(128);
-    expect(tr.getMesh(id(0x42, 0x40))).not.toBe(stale);
-    expect(tris(tr.getMesh(id(0x3f, 0x40)))).toBe(32);
-    expect(tr.getMesh(id(0x46, 0x40))).toBe(unchanged); // generate's early-out
-  });
-});

@@ -33,8 +33,6 @@
  "framesOverride": null,
  "poses": "rig",
  "doorwayFlood": "off",
- "terrainCull": "on",
- "overlayArray": "on",
  "doorwayPlanes": "on",
  "farInterior": "on",
  "serverObjects": {
@@ -88,38 +86,35 @@
      "heading": 0,
      "yaw": 0,
      "sector": 0,
-     "draws": 147,
+     "draws": 126,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 8,
       "gfxobj_#": 6,
       "lod_0": 2,
       "lod_2": 30,
       "lod_3": 7,
       "lod_4": 2,
       "part": 15,
-      "roadmerge": 3,
       "sceneryinst_#": 13,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 25,
-      "staticinst_#": 7,
-      "terrainpool": 10
+      "staticinst_#": 7
      },
      "blend": {
-      "opaque": 100,
-      "transparent": 47
+      "opaque": 90,
+      "transparent": 36
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 147
+       "draws": 126
       }
      ],
-     "distinctMaterials": 106,
-     "distinctGeometries": 147,
+     "distinctMaterials": 86,
+     "distinctGeometries": 126,
      "matrixWalk": {
-      "visits": 2380,
+      "visits": 2330,
       "recomposes": 1770
      }
     },
@@ -127,11 +122,10 @@
      "heading": 1,
      "yaw": 0.523599,
      "sector": 1,
-     "draws": 177,
+     "draws": 156,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 8,
       "gfxobj_#": 6,
       "lod_0": 2,
       "lod_1": 2,
@@ -139,27 +133,25 @@
       "lod_3": 9,
       "lod_4": 2,
       "part": 36,
-      "roadmerge": 3,
       "sceneryinst_#": 12,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 17,
-      "staticinst_#": 9,
-      "terrainpool": 10
+      "staticinst_#": 9
      },
      "blend": {
-      "opaque": 136,
-      "transparent": 41
+      "opaque": 126,
+      "transparent": 30
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 177
+       "draws": 156
       }
      ],
-     "distinctMaterials": 141,
-     "distinctGeometries": 177,
+     "distinctMaterials": 121,
+     "distinctGeometries": 156,
      "matrixWalk": {
-      "visits": 2380,
+      "visits": 2330,
       "recomposes": 1770
      }
     },
@@ -167,11 +159,10 @@
      "heading": 2,
      "yaw": 1.047198,
      "sector": 2,
-     "draws": 173,
+     "draws": 151,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 8,
       "gfxobj_#": 6,
       "lod_0": 2,
       "lod_1": 2,
@@ -179,27 +170,25 @@
       "lod_3": 9,
       "lod_4": 2,
       "part": 31,
-      "roadmerge": 3,
       "sceneryinst_#": 12,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 17,
-      "staticinst_#": 9,
-      "terrainpool": 11
+      "staticinst_#": 9
      },
      "blend": {
-      "opaque": 134,
-      "transparent": 39
+      "opaque": 123,
+      "transparent": 28
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 173
+       "draws": 151
       }
      ],
-     "distinctMaterials": 141,
-     "distinctGeometries": 173,
+     "distinctMaterials": 120,
+     "distinctGeometries": 151,
      "matrixWalk": {
-      "visits": 2398,
+      "visits": 2348,
       "recomposes": 1788
      }
     },
@@ -207,37 +196,34 @@
      "heading": 3,
      "yaw": 1.570796,
      "sector": 3,
-     "draws": 130,
+     "draws": 98,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 15,
       "gfxobj_#": 6,
       "lod_1": 2,
       "lod_2": 12,
       "lod_3": 2,
       "part": 21,
-      "roadmerge": 3,
       "sceneryinst_#": 11,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 17,
-      "staticinst_#": 10,
-      "terrainpool": 14
+      "staticinst_#": 10
      },
      "blend": {
-      "opaque": 79,
-      "transparent": 51
+      "opaque": 65,
+      "transparent": 33
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 130
+       "draws": 98
       }
      ],
-     "distinctMaterials": 98,
-     "distinctGeometries": 130,
+     "distinctMaterials": 68,
+     "distinctGeometries": 98,
      "matrixWalk": {
-      "visits": 2402,
+      "visits": 2352,
       "recomposes": 1792
      }
     },
@@ -245,12 +231,11 @@
      "heading": 4,
      "yaw": 2.094395,
      "sector": 4,
-     "draws": 183,
+     "draws": 141,
      "buckets": {
       "?": 1,
       "bldginst_#": 5,
       "bldginst_#_lod2": 14,
-      "blendmerge": 23,
       "envcell_#": 6,
       "envfurninst_#": 3,
       "envfurninst_#_lod1": 3,
@@ -258,28 +243,26 @@
       "lod_0": 20,
       "part": 27,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 21,
       "staticinst_#": 8,
-      "staticinst_#_lod1": 4,
-      "terrainpool": 16
+      "staticinst_#_lod1": 4
      },
      "blend": {
-      "opaque": 111,
-      "transparent": 72
+      "opaque": 95,
+      "transparent": 46
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 183
+       "draws": 141
       }
      ],
-     "distinctMaterials": 133,
-     "distinctGeometries": 179,
+     "distinctMaterials": 96,
+     "distinctGeometries": 137,
      "matrixWalk": {
-      "visits": 2637,
+      "visits": 2587,
       "recomposes": 2022
      }
     },
@@ -287,13 +270,12 @@
      "heading": 5,
      "yaw": 2.617994,
      "sector": 5,
-     "draws": 260,
+     "draws": 212,
      "buckets": {
       "?": 1,
       "bldginst_#": 5,
       "bldginst_#_lod1": 2,
       "bldginst_#_lod2": 32,
-      "blendmerge": 29,
       "envcell_#": 8,
       "envfurninst_#": 20,
       "envfurninst_#_lod1": 4,
@@ -303,29 +285,27 @@
       "lod_2": 2,
       "part": 46,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 11,
       "staticinst_#_lod1": 4,
-      "staticinst_#_lod2": 6,
-      "terrainpool": 16
+      "staticinst_#_lod2": 6
      },
      "blend": {
-      "opaque": 176,
-      "transparent": 84
+      "opaque": 160,
+      "transparent": 52
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 260
+       "draws": 212
       }
      ],
-     "distinctMaterials": 192,
-     "distinctGeometries": 254,
+     "distinctMaterials": 149,
+     "distinctGeometries": 206,
      "matrixWalk": {
-      "visits": 2659,
+      "visits": 2609,
       "recomposes": 2044
      }
     },
@@ -333,13 +313,12 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 426,
+     "draws": 378,
      "buckets": {
       "?": 1,
       "bldginst_#": 19,
       "bldginst_#_lod1": 2,
       "bldginst_#_lod2": 41,
-      "blendmerge": 29,
       "envcell_#": 26,
       "envfurninst_#": 35,
       "envfurninst_#_lod1": 4,
@@ -351,29 +330,27 @@
       "lod_4": 2,
       "part": 69,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 11,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 33,
       "staticinst_#_lod1": 6,
-      "staticinst_#_lod2": 6,
-      "terrainpool": 16
+      "staticinst_#_lod2": 6
      },
      "blend": {
-      "opaque": 347,
-      "transparent": 79
+      "opaque": 331,
+      "transparent": 47
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 426
+       "draws": 378
       }
      ],
-     "distinctMaterials": 329,
-     "distinctGeometries": 395,
+     "distinctMaterials": 286,
+     "distinctGeometries": 347,
      "matrixWalk": {
-      "visits": 3506,
+      "visits": 3456,
       "recomposes": 2865
      }
     },
@@ -381,13 +358,12 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 507,
+     "draws": 469,
      "buckets": {
       "?": 1,
       "bldginst_#": 24,
       "bldginst_#_lod1": 6,
       "bldginst_#_lod2": 36,
-      "blendmerge": 20,
       "envcell_#": 25,
       "envfurninst_#": 33,
       "envfurninst_#_lod1": 3,
@@ -399,29 +375,27 @@
       "lod_4": 2,
       "part": 116,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 20,
       "staticinst_#": 33,
       "staticinst_#_lod1": 5,
-      "staticinst_#_lod2": 9,
-      "terrainpool": 15
+      "staticinst_#_lod2": 9
      },
      "blend": {
-      "opaque": 433,
-      "transparent": 74
+      "opaque": 418,
+      "transparent": 51
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 507
+       "draws": 469
       }
      ],
-     "distinctMaterials": 410,
-     "distinctGeometries": 476,
+     "distinctMaterials": 374,
+     "distinctGeometries": 438,
      "matrixWalk": {
-      "visits": 3514,
+      "visits": 3464,
       "recomposes": 2873
      }
     },
@@ -429,13 +403,12 @@
      "heading": 8,
      "yaw": 4.18879,
      "sector": 8,
-     "draws": 507,
+     "draws": 479,
      "buckets": {
       "?": 1,
       "bldginst_#": 19,
       "bldginst_#_lod1": 11,
       "bldginst_#_lod2": 18,
-      "blendmerge": 12,
       "envcell_#": 31,
       "envfurninst_#": 30,
       "envfurninst_#_lod1": 5,
@@ -448,29 +421,27 @@
       "lod_4": 2,
       "part": 137,
       "portal_punch": 6,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 32,
       "staticinst_#_lod1": 9,
-      "staticinst_#_lod2": 9,
-      "terrainpool": 13
+      "staticinst_#_lod2": 9
      },
      "blend": {
-      "opaque": 447,
-      "transparent": 60
+      "opaque": 434,
+      "transparent": 45
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 507
+       "draws": 479
       }
      ],
-     "distinctMaterials": 430,
-     "distinctGeometries": 467,
+     "distinctMaterials": 403,
+     "distinctGeometries": 439,
      "matrixWalk": {
-      "visits": 3870,
+      "visits": 3820,
       "recomposes": 3216
      }
     },
@@ -478,14 +449,13 @@
      "heading": 9,
      "yaw": 4.712389,
      "sector": 9,
-     "draws": 332,
+     "draws": 305,
      "buckets": {
       "?": 1,
       "bldginst_#": 13,
       "bldginst_#_lod1": 11,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 11,
       "envcell_#": 13,
       "envfurninst_#": 14,
       "envfurninst_#_lod1": 3,
@@ -497,29 +467,27 @@
       "lod_3": 12,
       "part": 96,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 9,
       "staticinst_#_lod1": 8,
-      "staticinst_#_lod2": 9,
-      "terrainpool": 13
+      "staticinst_#_lod2": 9
      },
      "blend": {
-      "opaque": 277,
-      "transparent": 55
+      "opaque": 264,
+      "transparent": 41
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 332
+       "draws": 305
       }
      ],
-     "distinctMaterials": 280,
-     "distinctGeometries": 317,
+     "distinctMaterials": 254,
+     "distinctGeometries": 290,
      "matrixWalk": {
-      "visits": 3028,
+      "visits": 2978,
       "recomposes": 2400
      }
     },
@@ -527,14 +495,13 @@
      "heading": 10,
      "yaw": 5.235988,
      "sector": 10,
-     "draws": 223,
+     "draws": 198,
      "buckets": {
       "?": 1,
       "bldginst_#": 5,
       "bldginst_#_lod1": 7,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 10,
       "envcell_#": 14,
       "envfurninst_#": 16,
       "envfurninst_#_lod1": 3,
@@ -545,29 +512,27 @@
       "lod_3": 12,
       "part": 43,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 9,
       "staticinst_#_lod1": 4,
-      "staticinst_#_lod2": 5,
-      "terrainpool": 12
+      "staticinst_#_lod2": 5
      },
      "blend": {
-      "opaque": 179,
-      "transparent": 44
+      "opaque": 167,
+      "transparent": 31
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 223
+       "draws": 198
       }
      ],
-     "distinctMaterials": 184,
-     "distinctGeometries": 208,
+     "distinctMaterials": 160,
+     "distinctGeometries": 183,
      "matrixWalk": {
-      "visits": 3028,
+      "visits": 2978,
       "recomposes": 2400
      }
     },
@@ -575,48 +540,45 @@
      "heading": 11,
      "yaw": 5.759587,
      "sector": 11,
-     "draws": 95,
+     "draws": 73,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 8,
       "gfxobj_#": 6,
       "part": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 13,
       "sceneryinst_#_lod1": 8,
       "sceneryinst_#_lod2": 19,
-      "staticinst_#": 7,
-      "terrainpool": 11
+      "staticinst_#": 7
      },
      "blend": {
-      "opaque": 57,
-      "transparent": 38
+      "opaque": 46,
+      "transparent": 27
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 95
+       "draws": 73
       }
      ],
-     "distinctMaterials": 66,
-     "distinctGeometries": 95,
+     "distinctMaterials": 45,
+     "distinctGeometries": 73,
      "matrixWalk": {
-      "visits": 2474,
+      "visits": 2424,
       "recomposes": 1864
      }
     }
    ],
    "totals": {
-    "meanDraws": 263.3,
-    "maxDraws": 507,
-    "minDraws": 95,
+    "meanDraws": 232.2,
+    "maxDraws": 479,
+    "minDraws": 73,
     "meanPasses": 1
    },
    "estimate": {
-    "frameMs": 2.2,
-    "fps": 446.8,
+    "frameMs": 2,
+    "fps": 506.7,
     "calibration": "uncalibrated"
    }
   },
@@ -649,39 +611,36 @@
      "heading": 0,
      "yaw": 0,
      "sector": 0,
-     "draws": 158,
+     "draws": 134,
      "buckets": {
       "?": 2,
       "bldginst_#_lod2": 9,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "lod_0": 18,
       "part": 43,
-      "roadmerge": 3,
       "sceneryinst_#": 16,
       "sceneryinst_#_lod1": 8,
       "sceneryinst_#_lod2": 25,
-      "staticinst_#": 7,
-      "terrainpool": 11
+      "staticinst_#": 7
      },
      "blend": {
-      "opaque": 107,
-      "transparent": 51
+      "opaque": 96,
+      "transparent": 38
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 157
+       "draws": 133
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 115,
-     "distinctGeometries": 158,
+     "distinctMaterials": 92,
+     "distinctGeometries": 134,
      "matrixWalk": {
-      "visits": 2131,
+      "visits": 2079,
       "recomposes": 1541
      }
     },
@@ -689,39 +648,36 @@
      "heading": 1,
      "yaw": 0.523599,
      "sector": 1,
-     "draws": 193,
+     "draws": 169,
      "buckets": {
       "?": 2,
       "bldginst_#_lod2": 9,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 76,
-      "roadmerge": 3,
       "sceneryinst_#": 15,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 23,
-      "staticinst_#": 9,
-      "terrainpool": 11
+      "staticinst_#": 9
      },
      "blend": {
-      "opaque": 141,
-      "transparent": 52
+      "opaque": 130,
+      "transparent": 39
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 192
+       "draws": 168
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 149,
-     "distinctGeometries": 193,
+     "distinctMaterials": 126,
+     "distinctGeometries": 169,
      "matrixWalk": {
-      "visits": 2131,
+      "visits": 2079,
       "recomposes": 1541
      }
     },
@@ -729,39 +685,36 @@
      "heading": 2,
      "yaw": 1.047198,
      "sector": 2,
-     "draws": 187,
+     "draws": 163,
      "buckets": {
       "?": 2,
       "bldginst_#_lod2": 9,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 71,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 23,
-      "staticinst_#": 9,
-      "terrainpool": 11
+      "staticinst_#": 9
      },
      "blend": {
-      "opaque": 138,
-      "transparent": 49
+      "opaque": 127,
+      "transparent": 36
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 186
+       "draws": 162
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 148,
-     "distinctGeometries": 187,
+     "distinctMaterials": 125,
+     "distinctGeometries": 163,
      "matrixWalk": {
-      "visits": 2134,
+      "visits": 2082,
       "recomposes": 1544
      }
     },
@@ -769,40 +722,37 @@
      "heading": 3,
      "yaw": 1.570796,
      "sector": 3,
-     "draws": 146,
+     "draws": 112,
      "buckets": {
       "?": 2,
       "bldginst_#_lod2": 9,
-      "blendmerge": 17,
       "gfxobj_#": 6,
       "lod_0": 2,
       "part": 33,
-      "roadmerge": 3,
       "sceneryinst_#": 18,
       "sceneryinst_#_lod0": 1,
       "sceneryinst_#_lod1": 8,
       "sceneryinst_#_lod2": 23,
-      "staticinst_#": 10,
-      "terrainpool": 14
+      "staticinst_#": 10
      },
      "blend": {
-      "opaque": 80,
-      "transparent": 66
+      "opaque": 66,
+      "transparent": 46
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 145
+       "draws": 111
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 103,
-     "distinctGeometries": 146,
+     "distinctMaterials": 71,
+     "distinctGeometries": 112,
      "matrixWalk": {
-      "visits": 2134,
+      "visits": 2082,
       "recomposes": 1544
      }
     },
@@ -810,44 +760,41 @@
      "heading": 4,
      "yaw": 2.094395,
      "sector": 4,
-     "draws": 193,
+     "draws": 148,
      "buckets": {
       "?": 2,
       "bldginst_#": 5,
       "bldginst_#_lod2": 14,
-      "blendmerge": 26,
       "envcell_#": 6,
       "envfurninst_#": 7,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 27,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 17,
       "sceneryinst_#_lod0": 2,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 21,
-      "staticinst_#": 12,
-      "terrainpool": 16
+      "staticinst_#": 12
      },
      "blend": {
-      "opaque": 114,
-      "transparent": 79
+      "opaque": 98,
+      "transparent": 50
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 192
+       "draws": 147
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 139,
-     "distinctGeometries": 189,
+     "distinctMaterials": 100,
+     "distinctGeometries": 144,
      "matrixWalk": {
-      "visits": 2274,
+      "visits": 2222,
       "recomposes": 1679
      }
     },
@@ -855,46 +802,43 @@
      "heading": 5,
      "yaw": 2.617994,
      "sector": 5,
-     "draws": 268,
+     "draws": 218,
      "buckets": {
       "?": 2,
       "bldginst_#": 7,
       "bldginst_#_lod2": 32,
-      "blendmerge": 31,
       "envcell_#": 8,
       "envfurninst_#": 25,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 52,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod0": 2,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 15,
       "staticinst_#_lod1": 5,
-      "staticinst_#_lod2": 1,
-      "terrainpool": 16
+      "staticinst_#_lod2": 1
      },
      "blend": {
-      "opaque": 180,
-      "transparent": 88
+      "opaque": 164,
+      "transparent": 54
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 267
+       "draws": 217
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 196,
-     "distinctGeometries": 259,
+     "distinctMaterials": 152,
+     "distinctGeometries": 209,
      "matrixWalk": {
-      "visits": 2308,
+      "visits": 2256,
       "recomposes": 1713
      }
     },
@@ -902,46 +846,43 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 439,
+     "draws": 389,
      "buckets": {
       "?": 2,
       "bldginst_#": 21,
       "bldginst_#_lod2": 41,
-      "blendmerge": 31,
       "envcell_#": 26,
       "envfurninst_#": 40,
       "gfxobj_#": 6,
       "lod_0": 58,
       "part": 101,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 13,
       "sceneryinst_#_lod0": 1,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 39,
       "staticinst_#_lod1": 5,
-      "staticinst_#_lod2": 3,
-      "terrainpool": 16
+      "staticinst_#_lod2": 3
      },
      "blend": {
-      "opaque": 355,
-      "transparent": 84
+      "opaque": 339,
+      "transparent": 50
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 438
+       "draws": 388
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 337,
-     "distinctGeometries": 405,
+     "distinctMaterials": 293,
+     "distinctGeometries": 355,
      "matrixWalk": {
-      "visits": 2917,
+      "visits": 2865,
       "recomposes": 2296
      }
     },
@@ -949,12 +890,11 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 537,
+     "draws": 498,
      "buckets": {
       "?": 2,
       "bldginst_#": 30,
       "bldginst_#_lod2": 36,
-      "blendmerge": 21,
       "envcell_#": 30,
       "envfurninst_#": 39,
       "envfurninst_#_lod1": 5,
@@ -964,33 +904,31 @@
       "lod_2": 8,
       "part": 157,
       "portal_punch": 10,
-      "roadmerge": 3,
       "sceneryinst_#": 13,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 44,
       "staticinst_#_lod1": 5,
-      "staticinst_#_lod2": 2,
-      "terrainpool": 15
+      "staticinst_#_lod2": 2
      },
      "blend": {
-      "opaque": 459,
-      "transparent": 78
+      "opaque": 444,
+      "transparent": 54
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 536
+       "draws": 497
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 437,
-     "distinctGeometries": 497,
+     "distinctMaterials": 400,
+     "distinctGeometries": 458,
      "matrixWalk": {
-      "visits": 2955,
+      "visits": 2903,
       "recomposes": 2332
      }
     },
@@ -998,12 +936,11 @@
      "heading": 8,
      "yaw": 4.18879,
      "sector": 8,
-     "draws": 548,
+     "draws": 517,
      "buckets": {
       "?": 2,
       "bldginst_#": 29,
       "bldginst_#_lod2": 18,
-      "blendmerge": 14,
       "envcell_#": 36,
       "envfurninst_#": 40,
       "envfurninst_#_lod1": 5,
@@ -1013,33 +950,31 @@
       "lod_2": 10,
       "part": 177,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 12,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 50,
       "staticinst_#_lod1": 3,
-      "staticinst_#_lod2": 12,
-      "terrainpool": 14
+      "staticinst_#_lod2": 12
      },
      "blend": {
-      "opaque": 477,
-      "transparent": 71
+      "opaque": 463,
+      "transparent": 54
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 547
+       "draws": 516
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 457,
-     "distinctGeometries": 505,
+     "distinctMaterials": 428,
+     "distinctGeometries": 474,
      "matrixWalk": {
-      "visits": 3285,
+      "visits": 3233,
       "recomposes": 2644
      }
     },
@@ -1047,13 +982,12 @@
      "heading": 9,
      "yaw": 4.712389,
      "sector": 9,
-     "draws": 372,
+     "draws": 342,
      "buckets": {
       "?": 2,
       "bldginst_#": 23,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 13,
       "envcell_#": 18,
       "envfurninst_#": 24,
       "envfurninst_#_lod1": 5,
@@ -1063,33 +997,31 @@
       "lod_2": 10,
       "part": 110,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 12,
       "sceneryinst_#_lod1": 6,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 26,
       "staticinst_#_lod1": 3,
-      "staticinst_#_lod2": 10,
-      "terrainpool": 14
+      "staticinst_#_lod2": 10
      },
      "blend": {
-      "opaque": 308,
-      "transparent": 64
+      "opaque": 294,
+      "transparent": 48
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 371
+       "draws": 341
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 308,
-     "distinctGeometries": 354,
+     "distinctMaterials": 280,
+     "distinctGeometries": 324,
      "matrixWalk": {
-      "visits": 2677,
+      "visits": 2625,
       "recomposes": 2062
      }
     },
@@ -1097,13 +1029,12 @@
      "heading": 10,
      "yaw": 5.235988,
      "sector": 10,
-     "draws": 244,
+     "draws": 216,
      "buckets": {
       "?": 2,
       "bldginst_#": 11,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 12,
       "envcell_#": 14,
       "envfurninst_#": 21,
       "gfxobj_#": 6,
@@ -1111,32 +1042,30 @@
       "lod_2": 2,
       "part": 48,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod1": 6,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 23,
-      "staticinst_#_lod2": 10,
-      "terrainpool": 13
+      "staticinst_#_lod2": 10
      },
      "blend": {
-      "opaque": 190,
-      "transparent": 54
+      "opaque": 177,
+      "transparent": 39
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 243
+       "draws": 215
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 193,
-     "distinctGeometries": 230,
+     "distinctMaterials": 167,
+     "distinctGeometries": 202,
      "matrixWalk": {
-      "visits": 2646,
+      "visits": 2594,
       "recomposes": 2033
      }
     },
@@ -1144,52 +1073,49 @@
      "heading": 11,
      "yaw": 5.759587,
      "sector": 11,
-     "draws": 107,
+     "draws": 82,
      "buckets": {
       "?": 2,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "part": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 16,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 25,
-      "staticinst_#": 7,
-      "terrainpool": 12
+      "staticinst_#": 7
      },
      "blend": {
-      "opaque": 59,
-      "transparent": 48
+      "opaque": 47,
+      "transparent": 35
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 106
+       "draws": 81
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 71,
-     "distinctGeometries": 107,
+     "distinctMaterials": 47,
+     "distinctGeometries": 82,
      "matrixWalk": {
-      "visits": 2178,
+      "visits": 2126,
       "recomposes": 1583
      }
     }
    ],
    "totals": {
-    "meanDraws": 282.7,
-    "maxDraws": 548,
-    "minDraws": 107,
+    "meanDraws": 249,
+    "maxDraws": 517,
+    "minDraws": 82,
     "meanPasses": 2
    },
    "estimate": {
-    "frameMs": 2.4,
-    "fps": 416.2,
+    "frameMs": 2.1,
+    "fps": 472.5,
     "calibration": "uncalibrated"
    }
   },
@@ -1227,68 +1153,36 @@
      "heading": 0,
      "yaw": 0,
      "sector": 0,
-     "draws": 185,
+     "draws": 143,
      "buckets": {
-      "?": 19,
-      "blendmerge": 11,
+      "?": 2,
       "dw-horizon-sector": 15,
       "gfxobj_#": 6,
       "lod_0": 18,
       "part": 43,
-      "roadmerge": 3,
       "sceneryinst_#": 18,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 25,
-      "staticinst_#": 7,
-      "terrainpool": 11
+      "staticinst_#": 7
      },
      "blend": {
-      "additive": 1,
-      "opaque": 129,
-      "transparent": 55
+      "opaque": 102,
+      "transparent": 41
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 167
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 142
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 119,
-     "distinctGeometries": 169,
+     "distinctMaterials": 84,
+     "distinctGeometries": 143,
      "matrixWalk": {
-      "visits": 2109,
+      "visits": 2050,
       "recomposes": 1522
      }
     },
@@ -1296,68 +1190,36 @@
      "heading": 1,
      "yaw": 0.523599,
      "sector": 1,
-     "draws": 218,
+     "draws": 175,
      "buckets": {
-      "?": 19,
-      "blendmerge": 11,
+      "?": 2,
       "dw-horizon-sector": 13,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 76,
-      "roadmerge": 3,
       "sceneryinst_#": 17,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 23,
-      "staticinst_#": 9,
-      "terrainpool": 12
+      "staticinst_#": 9
      },
      "blend": {
-      "additive": 1,
-      "opaque": 162,
-      "transparent": 55
+      "opaque": 134,
+      "transparent": 41
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 200
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 174
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 154,
-     "distinctGeometries": 202,
+     "distinctMaterials": 118,
+     "distinctGeometries": 175,
      "matrixWalk": {
-      "visits": 2109,
+      "visits": 2050,
       "recomposes": 1522
      }
     },
@@ -1365,68 +1227,36 @@
      "heading": 2,
      "yaw": 1.047198,
      "sector": 2,
-     "draws": 219,
+     "draws": 172,
      "buckets": {
-      "?": 19,
-      "blendmerge": 15,
+      "?": 2,
       "dw-horizon-sector": 15,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 71,
-      "roadmerge": 3,
       "sceneryinst_#": 17,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 23,
-      "staticinst_#": 9,
-      "terrainpool": 12
+      "staticinst_#": 9
      },
      "blend": {
-      "additive": 1,
-      "opaque": 161,
-      "transparent": 57
+      "opaque": 133,
+      "transparent": 39
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 201
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 171
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 156,
-     "distinctGeometries": 203,
+     "distinctMaterials": 117,
+     "distinctGeometries": 172,
      "matrixWalk": {
-      "visits": 2110,
+      "visits": 2051,
       "recomposes": 1522
      }
     },
@@ -1434,69 +1264,37 @@
      "heading": 3,
      "yaw": 1.570796,
      "sector": 3,
-     "draws": 176,
+     "draws": 117,
      "buckets": {
-      "?": 19,
-      "blendmerge": 25,
+      "?": 2,
       "dw-horizon-sector": 13,
       "gfxobj_#": 6,
       "lod_0": 2,
       "part": 33,
-      "roadmerge": 3,
       "sceneryinst_#": 20,
       "sceneryinst_#_lod0": 1,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 23,
-      "staticinst_#": 10,
-      "terrainpool": 14
+      "staticinst_#": 10
      },
      "blend": {
-      "additive": 1,
-      "opaque": 100,
-      "transparent": 75
+      "opaque": 70,
+      "transparent": 47
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 158
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 116
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 112,
-     "distinctGeometries": 160,
+     "distinctMaterials": 63,
+     "distinctGeometries": 117,
      "matrixWalk": {
-      "visits": 2120,
+      "visits": 2061,
       "recomposes": 1522
      }
     },
@@ -1504,12 +1302,11 @@
      "heading": 4,
      "yaw": 2.094395,
      "sector": 4,
-     "draws": 225,
+     "draws": 156,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 5,
       "bldginst_#_lod2": 5,
-      "blendmerge": 32,
       "dw-horizon-sector": 15,
       "envcell_#": 6,
       "envfurninst_#": 7,
@@ -1517,61 +1314,30 @@
       "lod_0": 20,
       "part": 27,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 20,
       "sceneryinst_#_lod0": 2,
       "sceneryinst_#_lod1": 6,
       "sceneryinst_#_lod2": 21,
-      "staticinst_#": 12,
-      "terrainpool": 17
+      "staticinst_#": 12
      },
      "blend": {
-      "additive": 1,
-      "opaque": 137,
-      "transparent": 87
+      "opaque": 104,
+      "transparent": 52
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 207
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 155
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 148,
-     "distinctGeometries": 205,
+     "distinctMaterials": 92,
+     "distinctGeometries": 152,
      "matrixWalk": {
-      "visits": 2260,
+      "visits": 2201,
       "recomposes": 1657
      }
     },
@@ -1579,13 +1345,12 @@
      "heading": 5,
      "yaw": 2.617994,
      "sector": 5,
-     "draws": 319,
+     "draws": 245,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 7,
       "bldginst_#_lod1": 32,
       "bldginst_#_lod2": 5,
-      "blendmerge": 37,
       "dw-horizon-sector": 11,
       "envcell_#": 8,
       "envfurninst_#": 25,
@@ -1593,63 +1358,32 @@
       "lod_0": 20,
       "part": 52,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 20,
       "sceneryinst_#_lod0": 2,
       "sceneryinst_#_lod1": 5,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 16,
       "staticinst_#_lod1": 8,
-      "staticinst_#_lod2": 4,
-      "terrainpool": 17
+      "staticinst_#_lod2": 4
      },
      "blend": {
-      "additive": 1,
-      "opaque": 221,
-      "transparent": 97
+      "opaque": 188,
+      "transparent": 57
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 301
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 244
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 221,
-     "distinctGeometries": 294,
+     "distinctMaterials": 160,
+     "distinctGeometries": 236,
      "matrixWalk": {
-      "visits": 2262,
+      "visits": 2203,
       "recomposes": 1659
      }
     },
@@ -1657,13 +1391,12 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 487,
+     "draws": 417,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 21,
       "bldginst_#_lod1": 32,
       "bldginst_#_lod2": 14,
-      "blendmerge": 33,
       "dw-horizon-sector": 11,
       "envcell_#": 26,
       "envfurninst_#": 40,
@@ -1671,63 +1404,32 @@
       "lod_0": 58,
       "part": 101,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 20,
       "sceneryinst_#_lod0": 1,
       "sceneryinst_#_lod1": 5,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 40,
       "staticinst_#_lod1": 8,
-      "staticinst_#_lod2": 6,
-      "terrainpool": 17
+      "staticinst_#_lod2": 6
      },
      "blend": {
-      "additive": 1,
-      "opaque": 396,
-      "transparent": 90
+      "opaque": 363,
+      "transparent": 54
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 469
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 416
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 359,
-     "distinctGeometries": 437,
+     "distinctMaterials": 302,
+     "distinctGeometries": 383,
      "matrixWalk": {
-      "visits": 2871,
+      "visits": 2812,
       "recomposes": 2242
      }
     },
@@ -1735,13 +1437,12 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 586,
+     "draws": 524,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 30,
       "bldginst_#_lod1": 32,
       "bldginst_#_lod2": 9,
-      "blendmerge": 25,
       "dw-horizon-sector": 12,
       "envcell_#": 30,
       "envfurninst_#": 44,
@@ -1749,62 +1450,31 @@
       "lod_0": 66,
       "part": 185,
       "portal_punch": 10,
-      "roadmerge": 3,
       "sceneryinst_#": 17,
       "sceneryinst_#_lod1": 5,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 45,
       "staticinst_#_lod1": 8,
-      "staticinst_#_lod2": 5,
-      "terrainpool": 17
+      "staticinst_#_lod2": 5
      },
      "blend": {
-      "additive": 1,
-      "opaque": 501,
-      "transparent": 84
+      "opaque": 468,
+      "transparent": 56
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 568
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 523
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 461,
-     "distinctGeometries": 530,
+     "distinctMaterials": 408,
+     "distinctGeometries": 484,
      "matrixWalk": {
-      "visits": 2892,
+      "visits": 2833,
       "recomposes": 2261
      }
     },
@@ -1812,12 +1482,11 @@
      "heading": 8,
      "yaw": 4.18879,
      "sector": 8,
-     "draws": 575,
+     "draws": 525,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 29,
       "bldginst_#_lod2": 9,
-      "blendmerge": 14,
       "dw-horizon-sector": 14,
       "envcell_#": 36,
       "envfurninst_#": 45,
@@ -1825,61 +1494,30 @@
       "lod_0": 64,
       "part": 207,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 16,
       "sceneryinst_#_lod1": 5,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 54,
-      "staticinst_#_lod2": 12,
-      "terrainpool": 16
+      "staticinst_#_lod2": 12
      },
      "blend": {
-      "additive": 1,
-      "opaque": 501,
-      "transparent": 73
+      "opaque": 469,
+      "transparent": 56
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 557
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 524
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 467,
-     "distinctGeometries": 516,
+     "distinctMaterials": 424,
+     "distinctGeometries": 482,
      "matrixWalk": {
-      "visits": 3123,
+      "visits": 3064,
       "recomposes": 2479
      }
     },
@@ -1887,13 +1525,12 @@
      "heading": 9,
      "yaw": 4.712389,
      "sector": 9,
-     "draws": 405,
+     "draws": 356,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 23,
       "bldginst_#_lod1": 7,
       "bldginst_#_lod2": 4,
-      "blendmerge": 14,
       "dw-horizon-sector": 15,
       "envcell_#": 18,
       "envfurninst_#": 29,
@@ -1901,61 +1538,30 @@
       "lod_0": 24,
       "part": 140,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 16,
       "sceneryinst_#_lod1": 6,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 30,
-      "staticinst_#_lod2": 10,
-      "terrainpool": 15
+      "staticinst_#_lod2": 10
      },
      "blend": {
-      "additive": 1,
-      "opaque": 335,
-      "transparent": 69
+      "opaque": 304,
+      "transparent": 52
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 387
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 355
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 319,
-     "distinctGeometries": 371,
+     "distinctMaterials": 277,
+     "distinctGeometries": 338,
      "matrixWalk": {
-      "visits": 2514,
+      "visits": 2455,
       "recomposes": 1896
      }
     },
@@ -1963,13 +1569,12 @@
      "heading": 10,
      "yaw": 5.235988,
      "sector": 10,
-     "draws": 282,
+     "draws": 236,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 11,
       "bldginst_#_lod1": 7,
       "bldginst_#_lod2": 13,
-      "blendmerge": 13,
       "dw-horizon-sector": 15,
       "envcell_#": 14,
       "envfurninst_#": 21,
@@ -1977,61 +1582,30 @@
       "lod_0": 18,
       "part": 50,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 16,
       "sceneryinst_#_lod1": 6,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 23,
-      "staticinst_#_lod2": 10,
-      "terrainpool": 13
+      "staticinst_#_lod2": 10
      },
      "blend": {
-      "additive": 1,
-      "opaque": 224,
-      "transparent": 57
+      "opaque": 195,
+      "transparent": 41
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 264
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 235
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 209,
-     "distinctGeometries": 252,
+     "distinctMaterials": 170,
+     "distinctGeometries": 222,
      "matrixWalk": {
-      "visits": 2493,
+      "visits": 2434,
       "recomposes": 1877
      }
     },
@@ -2039,82 +1613,50 @@
      "heading": 11,
      "yaw": 5.759587,
      "sector": 11,
-     "draws": 142,
+     "draws": 98,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#_lod1": 7,
       "bldginst_#_lod2": 13,
-      "blendmerge": 12,
       "dw-horizon-sector": 14,
       "gfxobj_#": 6,
       "part": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 18,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 22,
-      "staticinst_#": 7,
-      "terrainpool": 12
+      "staticinst_#": 7
      },
      "blend": {
-      "additive": 1,
-      "opaque": 91,
-      "transparent": 50
+      "opaque": 63,
+      "transparent": 35
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 124
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 97
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 87,
-     "distinctGeometries": 126,
+     "distinctMaterials": 50,
+     "distinctGeometries": 98,
      "matrixWalk": {
-      "visits": 2120,
+      "visits": 2061,
       "recomposes": 1522
      }
     }
    ],
    "totals": {
-    "meanDraws": 318.3,
-    "maxDraws": 586,
-    "minDraws": 142,
-    "meanPasses": 9
+    "meanDraws": 263.7,
+    "maxDraws": 525,
+    "minDraws": 98,
+    "meanPasses": 2
    },
    "estimate": {
-    "frameMs": 2.7,
-    "fps": 369.6,
+    "frameMs": 2.2,
+    "fps": 446.1,
     "calibration": "uncalibrated"
    }
   },
@@ -2155,28 +1697,24 @@
      "heading": 0,
      "yaw": 0,
      "sector": 0,
-     "draws": 265.5,
+     "draws": 220.5,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 4.25,
       "bldginst_#_lod1": 3.25,
-      "blendmerge": 12,
       "dw-horizon-sector": 18,
       "gfxobj_#": 6,
       "lod_0": 18,
       "part": 47.25,
-      "roadmerge": 3,
       "sceneryinst_#": 41.75,
       "sceneryinst_#_lod1": 16.75,
       "sceneryinst_#_lod2": 44.75,
-      "staticinst_#": 18.5,
-      "terrainpool": 13
+      "staticinst_#": 18.5
      },
      "blend": {
-      "additive": 1,
       "alphatest": 38,
-      "opaque": 169.5,
-      "transparent": 57
+      "opaque": 140.5,
+      "transparent": 42
      },
      "passes": [
       {
@@ -2185,45 +1723,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 175
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 147
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 131.5,
-     "distinctGeometries": 188.5,
+     "distinctMaterials": 93.5,
+     "distinctGeometries": 159.5,
      "matrixWalk": {
-      "visits": 2044,
+      "visits": 1979,
       "recomposes": 1454
      }
     },
@@ -2231,27 +1741,23 @@
      "heading": 1,
      "yaw": 0.523599,
      "sector": 1,
-     "draws": 300,
+     "draws": 253,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 4.75,
-      "blendmerge": 13,
       "dw-horizon-sector": 18,
       "gfxobj_#": 6,
       "lod_0": 20,
       "part": 83,
-      "roadmerge": 3,
       "sceneryinst_#": 39.75,
       "sceneryinst_#_lod1": 16.75,
       "sceneryinst_#_lod2": 42.25,
-      "staticinst_#": 20.5,
-      "terrainpool": 14
+      "staticinst_#": 20.5
      },
      "blend": {
-      "additive": 1,
       "alphatest": 38,
-      "opaque": 204,
-      "transparent": 57
+      "opaque": 174,
+      "transparent": 41
      },
      "passes": [
       {
@@ -2260,45 +1766,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 210
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 180
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 168.5,
-     "distinctGeometries": 222,
+     "distinctMaterials": 128.5,
+     "distinctGeometries": 191,
      "matrixWalk": {
-      "visits": 2044,
+      "visits": 1979,
       "recomposes": 1454
      }
     },
@@ -2306,27 +1784,23 @@
      "heading": 2,
      "yaw": 1.047198,
      "sector": 2,
-     "draws": 331,
+     "draws": 276,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 3.25,
-      "blendmerge": 20,
       "dw-horizon-sector": 21,
       "gfxobj_#": 6,
       "lod_0": 40,
       "part": 85.25,
-      "roadmerge": 3,
       "sceneryinst_#": 39.5,
       "sceneryinst_#_lod1": 15.75,
       "sceneryinst_#_lod2": 42.25,
-      "staticinst_#": 21,
-      "terrainpool": 15
+      "staticinst_#": 21
      },
      "blend": {
-      "additive": 1,
       "alphatest": 37,
-      "opaque": 231,
-      "transparent": 62
+      "opaque": 200,
+      "transparent": 39
      },
      "passes": [
       {
@@ -2335,45 +1809,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 216
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 178
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 172.3,
-     "distinctGeometries": 253,
+     "distinctMaterials": 127.3,
+     "distinctGeometries": 214,
      "matrixWalk": {
-      "visits": 2044,
+      "visits": 1979,
       "recomposes": 1454
      }
     },
@@ -2381,28 +1827,24 @@
      "heading": 3,
      "yaw": 1.570796,
      "sector": 3,
-     "draws": 297.25,
+     "draws": 232.25,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 8.75,
-      "blendmerge": 28,
       "dw-horizon-sector": 22,
       "gfxobj_#": 6,
       "lod_0": 22,
       "part": 47,
-      "roadmerge": 3,
       "sceneryinst_#": 42.5,
       "sceneryinst_#_lod0": 1,
       "sceneryinst_#_lod1": 15.75,
       "sceneryinst_#_lod2": 43.25,
-      "staticinst_#": 22,
-      "terrainpool": 17
+      "staticinst_#": 22
      },
      "blend": {
-      "additive": 1,
       "alphatest": 39,
-      "opaque": 178.3,
-      "transparent": 79
+      "opaque": 145.3,
+      "transparent": 48
      },
      "passes": [
       {
@@ -2411,45 +1853,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 174
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 126
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 126.3,
-     "distinctGeometries": 213.8,
+     "distinctMaterials": 73.3,
+     "distinctGeometries": 164.8,
      "matrixWalk": {
-      "visits": 2044,
+      "visits": 1979,
       "recomposes": 1454
      }
     },
@@ -2457,12 +1871,11 @@
      "heading": 4,
      "yaw": 2.094395,
      "sector": 4,
-     "draws": 364.5,
+     "draws": 288.5,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 20.25,
       "bldginst_#_lod2": 6.25,
-      "blendmerge": 37,
       "dw-horizon-sector": 21,
       "envcell_#": 6,
       "envfurninst_#": 16.25,
@@ -2470,20 +1883,17 @@
       "lod_0": 40,
       "part": 41.25,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 42.75,
       "sceneryinst_#_lod0": 2,
       "sceneryinst_#_lod1": 12.75,
       "sceneryinst_#_lod2": 44.25,
       "staticinst_#": 25.5,
-      "staticinst_#_lod1": 0.25,
-      "terrainpool": 19
+      "staticinst_#_lod1": 0.25
      },
      "blend": {
-      "additive": 1,
       "alphatest": 38.3,
-      "opaque": 232.3,
-      "transparent": 93
+      "opaque": 197.3,
+      "transparent": 53
      },
      "passes": [
       {
@@ -2492,45 +1902,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 223
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 164
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 161.5,
-     "distinctGeometries": 242.8,
+     "distinctMaterials": 103.5,
+     "distinctGeometries": 182.8,
      "matrixWalk": {
-      "visits": 2184,
+      "visits": 2119,
       "recomposes": 1589
      }
     },
@@ -2538,13 +1920,12 @@
      "heading": 5,
      "yaw": 2.617994,
      "sector": 5,
-     "draws": 555.25,
+     "draws": 475.25,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 61.5,
       "bldginst_#_lod1": 0.75,
       "bldginst_#_lod2": 6.25,
-      "blendmerge": 42,
       "dw-horizon-sector": 18,
       "envcell_#": 31,
       "envfurninst_#": 47.5,
@@ -2554,21 +1935,18 @@
       "lod_0": 40,
       "part": 77.25,
       "portal_punch": 12,
-      "roadmerge": 3,
       "sceneryinst_#": 42.25,
       "sceneryinst_#_lod0": 2,
       "sceneryinst_#_lod1": 10.25,
       "sceneryinst_#_lod2": 43.75,
       "staticinst_#": 37,
       "staticinst_#_lod1": 4.25,
-      "staticinst_#_lod2": 7,
-      "terrainpool": 18
+      "staticinst_#_lod2": 7
      },
      "blend": {
-      "additive": 1,
       "alphatest": 37.3,
-      "opaque": 412,
-      "transparent": 105
+      "opaque": 378,
+      "transparent": 60
      },
      "passes": [
       {
@@ -2577,45 +1955,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 378
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 315
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 284.3,
-     "distinctGeometries": 374.8,
+     "distinctMaterials": 222.3,
+     "distinctGeometries": 310.8,
      "matrixWalk": {
-      "visits": 2446,
+      "visits": 2381,
       "recomposes": 1834
      }
     },
@@ -2623,13 +1973,12 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 910.5,
+     "draws": 834.5,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 83,
       "bldginst_#_lod1": 3.75,
       "bldginst_#_lod2": 6.25,
-      "blendmerge": 37,
       "dw-horizon-sector": 18,
       "envcell_#": 61,
       "envfurninst_#": 114.25,
@@ -2639,21 +1988,18 @@
       "lod_0": 122,
       "part": 176,
       "portal_punch": 22,
-      "roadmerge": 3,
       "sceneryinst_#": 40.25,
       "sceneryinst_#_lod0": 1.25,
       "sceneryinst_#_lod1": 10,
       "sceneryinst_#_lod2": 44,
       "staticinst_#": 62,
       "staticinst_#_lod1": 4.25,
-      "staticinst_#_lod2": 9.5,
-      "terrainpool": 19
+      "staticinst_#_lod2": 9.5
      },
      "blend": {
-      "additive": 1,
       "alphatest": 37.8,
-      "opaque": 775.8,
-      "transparent": 96
+      "opaque": 740.8,
+      "transparent": 56
      },
      "passes": [
       {
@@ -2662,45 +2008,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 611
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 552
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 457.8,
-     "distinctGeometries": 598.8,
+     "distinctMaterials": 396.8,
+     "distinctGeometries": 538.8,
      "matrixWalk": {
-      "visits": 3204,
+      "visits": 3139,
       "recomposes": 2557
      }
     },
@@ -2708,13 +2026,12 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 1049.75,
+     "draws": 983.75,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 92,
       "bldginst_#_lod1": 3.75,
       "bldginst_#_lod2": 1.25,
-      "blendmerge": 28,
       "dw-horizon-sector": 18,
       "envcell_#": 64,
       "envfurninst_#": 135.5,
@@ -2724,20 +2041,17 @@
       "lod_0": 147,
       "part": 272,
       "portal_punch": 24,
-      "roadmerge": 3,
       "sceneryinst_#": 39.5,
       "sceneryinst_#_lod1": 12.25,
       "sceneryinst_#_lod2": 36,
       "staticinst_#": 66.75,
       "staticinst_#_lod1": 4.25,
-      "staticinst_#_lod2": 8.5,
-      "terrainpool": 18
+      "staticinst_#_lod2": 8.5
      },
      "blend": {
-      "additive": 1,
       "alphatest": 36.8,
-      "opaque": 922,
-      "transparent": 90
+      "opaque": 888,
+      "transparent": 59
      },
      "passes": [
       {
@@ -2746,45 +2060,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 708
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 659
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 555,
-     "distinctGeometries": 697.8,
+     "distinctMaterials": 500,
+     "distinctGeometries": 647.8,
      "matrixWalk": {
-      "visits": 3225,
+      "visits": 3160,
       "recomposes": 2576
      }
     },
@@ -2792,12 +2078,11 @@
      "heading": 8,
      "yaw": 4.18879,
      "sector": 8,
-     "draws": 882.5,
+     "draws": 829.5,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 63.5,
       "bldginst_#_lod1": 3.75,
-      "blendmerge": 16,
       "dw-horizon-sector": 19,
       "envcell_#": 52,
       "envfurninst_#": 100.5,
@@ -2807,20 +2092,17 @@
       "lod_0": 110,
       "part": 271,
       "portal_punch": 14,
-      "roadmerge": 3,
       "sceneryinst_#": 38.75,
       "sceneryinst_#_lod1": 12.5,
       "sceneryinst_#_lod2": 37,
       "staticinst_#": 67.75,
       "staticinst_#_lod1": 0.25,
-      "staticinst_#_lod2": 12,
-      "terrainpool": 17
+      "staticinst_#_lod2": 12
      },
      "blend": {
-      "additive": 1,
       "alphatest": 35.8,
-      "opaque": 768.8,
-      "transparent": 77
+      "opaque": 735.8,
+      "transparent": 58
      },
      "passes": [
       {
@@ -2829,45 +2111,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 625
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 589
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 513,
-     "distinctGeometries": 612.8,
+     "distinctMaterials": 467,
+     "distinctGeometries": 575.8,
      "matrixWalk": {
-      "visits": 3196,
+      "visits": 3131,
       "recomposes": 2551
      }
     },
@@ -2875,13 +2129,12 @@
      "heading": 9,
      "yaw": 4.712389,
      "sector": 9,
-     "draws": 589.75,
+     "draws": 539.75,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 49.5,
       "bldginst_#_lod1": 3.25,
       "bldginst_#_lod2": 4,
-      "blendmerge": 14,
       "dw-horizon-sector": 17,
       "envcell_#": 18,
       "envfurninst_#": 40.75,
@@ -2889,19 +2142,16 @@
       "lod_0": 50,
       "part": 205,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 35.75,
       "sceneryinst_#_lod1": 13.5,
       "sceneryinst_#_lod2": 39,
       "staticinst_#": 42,
-      "staticinst_#_lod2": 10,
-      "terrainpool": 16
+      "staticinst_#_lod2": 10
      },
      "blend": {
-      "additive": 1,
       "alphatest": 35.5,
-      "opaque": 485.3,
-      "transparent": 68
+      "opaque": 453.3,
+      "transparent": 51
      },
      "passes": [
       {
@@ -2910,45 +2160,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 386
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 353
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 327.8,
-     "distinctGeometries": 418.5,
+     "distinctMaterials": 284.8,
+     "distinctGeometries": 384.5,
      "matrixWalk": {
-      "visits": 2438,
+      "visits": 2373,
       "recomposes": 1828
      }
     },
@@ -2956,13 +2178,12 @@
      "heading": 10,
      "yaw": 5.235988,
      "sector": 10,
-     "draws": 470.25,
+     "draws": 422.25,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 25.5,
       "bldginst_#_lod1": 16.25,
       "bldginst_#_lod2": 5,
-      "blendmerge": 14,
       "dw-horizon-sector": 19,
       "envcell_#": 27,
       "envfurninst_#": 62.5,
@@ -2970,19 +2191,16 @@
       "lod_0": 38,
       "part": 77,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 40.75,
       "sceneryinst_#_lod1": 13.5,
       "sceneryinst_#_lod2": 41,
       "staticinst_#": 34.75,
-      "staticinst_#_lod2": 10,
-      "terrainpool": 14
+      "staticinst_#_lod2": 10
      },
      "blend": {
-      "additive": 1,
       "alphatest": 35.3,
-      "opaque": 373,
-      "transparent": 61
+      "opaque": 343,
+      "transparent": 44
      },
      "passes": [
       {
@@ -2991,45 +2209,17 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 312
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 281
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 245.5,
-     "distinctGeometries": 330.5,
+     "distinctMaterials": 204.5,
+     "distinctGeometries": 298.5,
      "matrixWalk": {
-      "visits": 2493,
+      "visits": 2428,
       "recomposes": 1878
      }
     },
@@ -3037,31 +2227,27 @@
      "heading": 11,
      "yaw": 5.759587,
      "sector": 11,
-     "draws": 267.75,
+     "draws": 221.75,
      "buckets": {
-      "?": 19,
+      "?": 2,
       "bldginst_#": 12.25,
       "bldginst_#_lod1": 16.25,
       "bldginst_#_lod2": 4,
-      "blendmerge": 13,
       "dw-horizon-sector": 18,
       "envcell_#": 13,
       "envfurninst_#": 22,
       "gfxobj_#": 6,
       "part": 9,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 41.75,
       "sceneryinst_#_lod1": 15.75,
       "sceneryinst_#_lod2": 41,
-      "staticinst_#": 18.75,
-      "terrainpool": 13
+      "staticinst_#": 18.75
      },
      "blend": {
-      "additive": 1,
       "alphatest": 36.8,
-      "opaque": 177,
-      "transparent": 53
+      "opaque": 148,
+      "transparent": 37
      },
      "passes": [
       {
@@ -3070,58 +2256,30 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 163
-      },
-      {
-       "key": "render:Mesh>rt784x387",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt1568x775",
-       "draws": 3
-      },
-      {
-       "key": "render:Mesh>rt784x388",
-       "draws": 4
-      },
-      {
-       "key": "render:Mesh>rt392x194",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt196x97",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt98x49",
-       "draws": 2
-      },
-      {
-       "key": "render:Mesh>rt49x25",
-       "draws": 2
+       "draws": 134
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 122.8,
-     "distinctGeometries": 168.8,
+     "distinctMaterials": 83.8,
+     "distinctGeometries": 138.8,
      "matrixWalk": {
-      "visits": 2120,
+      "visits": 2055,
       "recomposes": 1523
      }
     }
    ],
    "totals": {
-    "meanDraws": 523.7,
-    "maxDraws": 1049.75,
-    "minDraws": 265.5,
-    "meanPasses": 10
+    "meanDraws": 464.8,
+    "maxDraws": 983.75,
+    "minDraws": 220.5,
+    "meanPasses": 3
    },
    "estimate": {
-    "frameMs": 4.5,
-    "fps": 224.6,
+    "frameMs": 4,
+    "fps": 253.1,
     "calibration": "uncalibrated"
    }
   },
@@ -3143,38 +2301,35 @@
      "heading": 0,
      "yaw": 0,
      "sector": 0,
-     "draws": 150,
+     "draws": 126,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "lod_0": 2,
       "lod_2": 30,
       "lod_3": 7,
       "lod_4": 2,
       "part": 15,
-      "roadmerge": 3,
       "sceneryinst_#": 13,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 25,
-      "staticinst_#": 7,
-      "terrainpool": 11
+      "staticinst_#": 7
      },
      "blend": {
-      "opaque": 101,
-      "transparent": 49
+      "opaque": 90,
+      "transparent": 36
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 150
+       "draws": 126
       }
      ],
-     "distinctMaterials": 109,
-     "distinctGeometries": 150,
+     "distinctMaterials": 86,
+     "distinctGeometries": 126,
      "matrixWalk": {
-      "visits": 2382,
+      "visits": 2330,
       "recomposes": 1770
      }
     },
@@ -3182,11 +2337,10 @@
      "heading": 1,
      "yaw": 0.523599,
      "sector": 1,
-     "draws": 180,
+     "draws": 156,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "lod_0": 2,
       "lod_1": 2,
@@ -3194,27 +2348,25 @@
       "lod_3": 9,
       "lod_4": 2,
       "part": 36,
-      "roadmerge": 3,
       "sceneryinst_#": 12,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 17,
-      "staticinst_#": 9,
-      "terrainpool": 11
+      "staticinst_#": 9
      },
      "blend": {
-      "opaque": 137,
-      "transparent": 43
+      "opaque": 126,
+      "transparent": 30
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 180
+       "draws": 156
       }
      ],
-     "distinctMaterials": 144,
-     "distinctGeometries": 180,
+     "distinctMaterials": 121,
+     "distinctGeometries": 156,
      "matrixWalk": {
-      "visits": 2382,
+      "visits": 2330,
       "recomposes": 1770
      }
     },
@@ -3222,11 +2374,10 @@
      "heading": 2,
      "yaw": 1.047198,
      "sector": 2,
-     "draws": 175,
+     "draws": 151,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "lod_0": 2,
       "lod_1": 2,
@@ -3234,27 +2385,25 @@
       "lod_3": 9,
       "lod_4": 2,
       "part": 31,
-      "roadmerge": 3,
       "sceneryinst_#": 12,
       "sceneryinst_#_lod1": 9,
       "sceneryinst_#_lod2": 17,
-      "staticinst_#": 9,
-      "terrainpool": 11
+      "staticinst_#": 9
      },
      "blend": {
-      "opaque": 134,
-      "transparent": 41
+      "opaque": 123,
+      "transparent": 28
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 175
+       "draws": 151
       }
      ],
-     "distinctMaterials": 143,
-     "distinctGeometries": 175,
+     "distinctMaterials": 120,
+     "distinctGeometries": 151,
      "matrixWalk": {
-      "visits": 2400,
+      "visits": 2348,
       "recomposes": 1788
      }
     },
@@ -3262,37 +2411,34 @@
      "heading": 3,
      "yaw": 1.570796,
      "sector": 3,
-     "draws": 132,
+     "draws": 98,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 9,
-      "blendmerge": 17,
       "gfxobj_#": 6,
       "lod_1": 2,
       "lod_2": 12,
       "lod_3": 2,
       "part": 21,
-      "roadmerge": 3,
       "sceneryinst_#": 11,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 17,
-      "staticinst_#": 10,
-      "terrainpool": 14
+      "staticinst_#": 10
      },
      "blend": {
-      "opaque": 79,
-      "transparent": 53
+      "opaque": 65,
+      "transparent": 33
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 132
+       "draws": 98
       }
      ],
-     "distinctMaterials": 100,
-     "distinctGeometries": 132,
+     "distinctMaterials": 68,
+     "distinctGeometries": 98,
      "matrixWalk": {
-      "visits": 2404,
+      "visits": 2352,
       "recomposes": 1792
      }
     },
@@ -3300,12 +2446,11 @@
      "heading": 4,
      "yaw": 2.094395,
      "sector": 4,
-     "draws": 186,
+     "draws": 141,
      "buckets": {
       "?": 1,
       "bldginst_#": 5,
       "bldginst_#_lod2": 14,
-      "blendmerge": 26,
       "envcell_#": 6,
       "envfurninst_#": 3,
       "envfurninst_#_lod1": 3,
@@ -3313,28 +2458,26 @@
       "lod_0": 20,
       "part": 27,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 21,
       "staticinst_#": 8,
-      "staticinst_#_lod1": 4,
-      "terrainpool": 16
+      "staticinst_#_lod1": 4
      },
      "blend": {
-      "opaque": 111,
-      "transparent": 75
+      "opaque": 95,
+      "transparent": 46
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 186
+       "draws": 141
       }
      ],
-     "distinctMaterials": 135,
-     "distinctGeometries": 182,
+     "distinctMaterials": 96,
+     "distinctGeometries": 137,
      "matrixWalk": {
-      "visits": 2639,
+      "visits": 2587,
       "recomposes": 2022
      }
     },
@@ -3342,13 +2485,12 @@
      "heading": 5,
      "yaw": 2.617994,
      "sector": 5,
-     "draws": 262,
+     "draws": 212,
      "buckets": {
       "?": 1,
       "bldginst_#": 5,
       "bldginst_#_lod1": 2,
       "bldginst_#_lod2": 32,
-      "blendmerge": 31,
       "envcell_#": 8,
       "envfurninst_#": 20,
       "envfurninst_#_lod1": 4,
@@ -3358,29 +2500,27 @@
       "lod_2": 2,
       "part": 46,
       "portal_punch": 4,
-      "roadmerge": 3,
       "sceneryinst_#": 14,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 11,
       "staticinst_#_lod1": 4,
-      "staticinst_#_lod2": 6,
-      "terrainpool": 16
+      "staticinst_#_lod2": 6
      },
      "blend": {
-      "opaque": 176,
-      "transparent": 86
+      "opaque": 160,
+      "transparent": 52
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 262
+       "draws": 212
       }
      ],
-     "distinctMaterials": 193,
-     "distinctGeometries": 256,
+     "distinctMaterials": 149,
+     "distinctGeometries": 206,
      "matrixWalk": {
-      "visits": 2661,
+      "visits": 2609,
       "recomposes": 2044
      }
     },
@@ -3388,13 +2528,12 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 428,
+     "draws": 378,
      "buckets": {
       "?": 1,
       "bldginst_#": 19,
       "bldginst_#_lod1": 2,
       "bldginst_#_lod2": 41,
-      "blendmerge": 31,
       "envcell_#": 26,
       "envfurninst_#": 35,
       "envfurninst_#_lod1": 4,
@@ -3406,29 +2545,27 @@
       "lod_4": 2,
       "part": 69,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 11,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 33,
       "staticinst_#_lod1": 6,
-      "staticinst_#_lod2": 6,
-      "terrainpool": 16
+      "staticinst_#_lod2": 6
      },
      "blend": {
-      "opaque": 347,
-      "transparent": 81
+      "opaque": 331,
+      "transparent": 47
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 428
+       "draws": 378
       }
      ],
-     "distinctMaterials": 330,
-     "distinctGeometries": 397,
+     "distinctMaterials": 286,
+     "distinctGeometries": 347,
      "matrixWalk": {
-      "visits": 3508,
+      "visits": 3456,
       "recomposes": 2865
      }
     },
@@ -3436,13 +2573,12 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 508,
+     "draws": 469,
      "buckets": {
       "?": 1,
       "bldginst_#": 24,
       "bldginst_#_lod1": 6,
       "bldginst_#_lod2": 36,
-      "blendmerge": 21,
       "envcell_#": 25,
       "envfurninst_#": 33,
       "envfurninst_#_lod1": 3,
@@ -3454,29 +2590,27 @@
       "lod_4": 2,
       "part": 116,
       "portal_punch": 8,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 20,
       "staticinst_#": 33,
       "staticinst_#_lod1": 5,
-      "staticinst_#_lod2": 9,
-      "terrainpool": 15
+      "staticinst_#_lod2": 9
      },
      "blend": {
-      "opaque": 433,
-      "transparent": 75
+      "opaque": 418,
+      "transparent": 51
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 508
+       "draws": 469
       }
      ],
-     "distinctMaterials": 411,
-     "distinctGeometries": 477,
+     "distinctMaterials": 374,
+     "distinctGeometries": 438,
      "matrixWalk": {
-      "visits": 3516,
+      "visits": 3464,
       "recomposes": 2873
      }
     },
@@ -3484,13 +2618,12 @@
      "heading": 8,
      "yaw": 4.18879,
      "sector": 8,
-     "draws": 510,
+     "draws": 479,
      "buckets": {
       "?": 1,
       "bldginst_#": 19,
       "bldginst_#_lod1": 11,
       "bldginst_#_lod2": 18,
-      "blendmerge": 14,
       "envcell_#": 31,
       "envfurninst_#": 30,
       "envfurninst_#_lod1": 5,
@@ -3503,29 +2636,27 @@
       "lod_4": 2,
       "part": 137,
       "portal_punch": 6,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 18,
       "staticinst_#": 32,
       "staticinst_#_lod1": 9,
-      "staticinst_#_lod2": 9,
-      "terrainpool": 14
+      "staticinst_#_lod2": 9
      },
      "blend": {
-      "opaque": 448,
-      "transparent": 62
+      "opaque": 434,
+      "transparent": 45
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 510
+       "draws": 479
       }
      ],
-     "distinctMaterials": 432,
-     "distinctGeometries": 470,
+     "distinctMaterials": 403,
+     "distinctGeometries": 439,
      "matrixWalk": {
-      "visits": 3872,
+      "visits": 3820,
       "recomposes": 3216
      }
     },
@@ -3533,14 +2664,13 @@
      "heading": 9,
      "yaw": 4.712389,
      "sector": 9,
-     "draws": 335,
+     "draws": 305,
      "buckets": {
       "?": 1,
       "bldginst_#": 13,
       "bldginst_#_lod1": 11,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 13,
       "envcell_#": 13,
       "envfurninst_#": 14,
       "envfurninst_#_lod1": 3,
@@ -3552,29 +2682,27 @@
       "lod_3": 12,
       "part": 96,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 9,
       "staticinst_#_lod1": 8,
-      "staticinst_#_lod2": 9,
-      "terrainpool": 14
+      "staticinst_#_lod2": 9
      },
      "blend": {
-      "opaque": 278,
-      "transparent": 57
+      "opaque": 264,
+      "transparent": 41
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 335
+       "draws": 305
       }
      ],
-     "distinctMaterials": 282,
-     "distinctGeometries": 320,
+     "distinctMaterials": 254,
+     "distinctGeometries": 290,
      "matrixWalk": {
-      "visits": 3030,
+      "visits": 2978,
       "recomposes": 2400
      }
     },
@@ -3582,14 +2710,13 @@
      "heading": 10,
      "yaw": 5.235988,
      "sector": 10,
-     "draws": 226,
+     "draws": 198,
      "buckets": {
       "?": 1,
       "bldginst_#": 5,
       "bldginst_#_lod1": 7,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 12,
       "envcell_#": 14,
       "envfurninst_#": 16,
       "envfurninst_#_lod1": 3,
@@ -3600,29 +2727,27 @@
       "lod_3": 12,
       "part": 43,
       "portal_punch": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 10,
       "sceneryinst_#_lod1": 7,
       "sceneryinst_#_lod2": 22,
       "staticinst_#": 9,
       "staticinst_#_lod1": 4,
-      "staticinst_#_lod2": 5,
-      "terrainpool": 13
+      "staticinst_#_lod2": 5
      },
      "blend": {
-      "opaque": 180,
-      "transparent": 46
+      "opaque": 167,
+      "transparent": 31
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 226
+       "draws": 198
       }
      ],
-     "distinctMaterials": 186,
-     "distinctGeometries": 211,
+     "distinctMaterials": 160,
+     "distinctGeometries": 183,
      "matrixWalk": {
-      "visits": 3030,
+      "visits": 2978,
       "recomposes": 2400
      }
     },
@@ -3630,48 +2755,45 @@
      "heading": 11,
      "yaw": 5.759587,
      "sector": 11,
-     "draws": 98,
+     "draws": 73,
      "buckets": {
       "?": 1,
       "bldginst_#_lod2": 15,
       "bldginst_#_lod3": 2,
-      "blendmerge": 10,
       "gfxobj_#": 6,
       "part": 2,
-      "roadmerge": 3,
       "sceneryinst_#": 13,
       "sceneryinst_#_lod1": 8,
       "sceneryinst_#_lod2": 19,
-      "staticinst_#": 7,
-      "terrainpool": 12
+      "staticinst_#": 7
      },
      "blend": {
-      "opaque": 58,
-      "transparent": 40
+      "opaque": 46,
+      "transparent": 27
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 98
+       "draws": 73
       }
      ],
-     "distinctMaterials": 69,
-     "distinctGeometries": 98,
+     "distinctMaterials": 45,
+     "distinctGeometries": 73,
      "matrixWalk": {
-      "visits": 2476,
+      "visits": 2424,
       "recomposes": 1864
      }
     }
    ],
    "totals": {
-    "meanDraws": 265.8,
-    "maxDraws": 510,
-    "minDraws": 98,
+    "meanDraws": 232.2,
+    "maxDraws": 479,
+    "minDraws": 73,
     "meanPasses": 1
    },
    "estimate": {
-    "frameMs": 2.3,
-    "fps": 442.6,
+    "frameMs": 2,
+    "fps": 506.7,
     "calibration": "uncalibrated"
    }
   }

@@ -912,7 +912,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 /** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
 function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
   const out: RunMeasures = {};
-  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes', 'collisionKeys', 'ringCollisionKeys', 'ringBlocksLoaded']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainBlocks', 'collisionKeys', 'ringCollisionKeys', 'ringBlocksLoaded']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
   return out;
 }
@@ -922,10 +922,10 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
  * ArrivalReadings, window.__ac.arrival). Booleans become 1 / 0; null on a build, and on a result file, that has none.
  * holdMs counts from the arrival call; continueDelayMs is the arrival to CONTINUE's start (state 4), so the hold's
  * share of CONTINUE is holdMs - continueDelayMs.
- * collisionFirst, visualJobs (collision-first), terrainDeferred, terrainSlices, terrainFlushFired (deferred terrain) and firstPumpSkipped
+ * collisionFirst, visualJobs (collision-first) and firstPumpSkipped
  * (no budgeted pump in the arrival frame) are published by later release-frame PRs; a build without them gives null, never 0.
  */
-export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs', 'collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'] as const;
+export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs', 'collisionFirst', 'visualJobs', 'firstPumpSkipped'] as const;
 
 /**
  * state3Ms, tunnelTotalMs, warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*.
@@ -1243,9 +1243,9 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|firstPumpSkipped))$/;
 /**
- * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
+ * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainBlocks@state5`. Both are read at state 5's first frame: the ring hold keeps
  * the tunnel until every ring block is shown, so the ring is complete there. ringCollisionKeys counts the collision keys of the 3x3 ARRIVAL RING's blocks only
  * (window.__ac.contentSize.ringCollisionKeys; null with no active ring, and absent on an older build: either way the row is skipped on that side).
  * collisionKeys@state5 (every loaded block) and collisionKeys@state4 are plain outcome rows (NOT_GATED_ROW), never checked: prefetch blocks outside the ring
@@ -1259,7 +1259,7 @@ const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present
  * (CompareResult.exactMismatch; perf-compare exits EXACT_MISMATCH_EXIT). collisionKeys is a COUNT, so equal counts do not prove identical
  * key sets: the P4 golden test (key list equal to origin/main's loadNow) is the real proof, this row only catches a count that moved.
  */
-export const EXACT_ROW = /^content\.(?:.+\.)?(?:ringCollisionKeys|terrainMeshes)@state5$/;
+export const EXACT_ROW = /^content\.(?:.+\.)?(?:ringCollisionKeys|terrainBlocks)@state5$/;
 /** content.collisionKeys@state4 and @state5, content.ringBlocksLoaded@state5: reported, never gated and never exact-checked (see EXACT_ROW). */
 const NOT_GATED_ROW = /^content\.(?:.+\.)?(?:collisionKeys@state[45]|ringBlocksLoaded@state5)$/;
 /** perf-compare's exit code when the files are comparable but an exact row differs (3 is "not comparable"; if both, 3 wins and the exact block is still printed). */
