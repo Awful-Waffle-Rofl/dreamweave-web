@@ -141,7 +141,7 @@ describe('Acgl2.readiness / settleUploads on a stub world', () => {
   });
 
   it('WorldLoader.waitingBlocks is pendingBlocks + incompleteBlocks (0 with neither)', () => {
-    const loader = Object.create(WorldLoader.prototype) as WorldLoader & { pendingBlocks: Map<number, unknown>; incompleteBlocks: Map<number, unknown> };
+    const loader = Object.create(WorldLoader.prototype) as { waitingBlocks: number; pendingBlocks: Map<number, unknown>; incompleteBlocks: Map<number, unknown> };
     loader.pendingBlocks = new Map(); loader.incompleteBlocks = new Map();
     expect(loader.waitingBlocks).toBe(0);
     loader.pendingBlocks.set(1, {}); loader.pendingBlocks.set(2, {}); loader.incompleteBlocks.set(3, {});
