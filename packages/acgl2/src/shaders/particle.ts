@@ -40,9 +40,9 @@ void main() {
   vec3 rel = qrot(i_quat, a_pos * i_posScale.w) + i_posScale.xyz;
   vec3 n = normalize(qrot(i_quat, a_normal));
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  if (u_partFog.x < 0.5) v_fog = vertexFog(gl_Position.w);
+  if (u_partFog.x < 0.5) v_fog = vertexFog(length(rel), gl_Position.w);
   else if (u_partFog.x < 1.5) v_fog = vec2(0.0, gl_Position.w);
-  else { vec2 vf = vertexFog(gl_Position.w * 4.0); v_fog = vec2(vf.x * 0.25, gl_Position.w); }
+  else v_fog = vertexFog(length(rel) * 4.0, gl_Position.w);
   v_light = vertexLight(n);
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;

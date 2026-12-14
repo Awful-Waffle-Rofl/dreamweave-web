@@ -42,6 +42,7 @@ import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js'
 import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
+import { makeFog } from './_harness/skyFogRecord.js';
 
 afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
@@ -635,13 +636,13 @@ describe('Wave B seam: the world env', () => {
   it('createGfxWorldEnv reads the camera, draw distance, fog host, fog and map-view state live', () => {
     const cam = new THREE.PerspectiveCamera();
     const host = { setFogExtension: (_e: unknown) => {} };
-    const scene = { fog: new THREE.Fog(0, 1, 2) as THREE.Fog | null };
-    const sm = { camera: cam, scene, isFogSystemDisabled: false };
+    const fog = makeFog(0, 1, 2);
+    const sm = { camera: cam, isFogSystemDisabled: false };
     let dd = 5;
     const env = createGfxWorldEnv({
       skybox: { directionalLight: null, isSealedInterior: false, ...host }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, playerRoot: () => null, equipment: () => null,
-      sceneManager: sm, effectiveDrawDistance: () => dd,
+      sceneManager: sm, fog, effectiveDrawDistance: () => dd,
     });
     expect(env.camera()).toBe(cam);
     expect(env.effectiveDrawDistance()).toBe(5);
@@ -650,7 +651,7 @@ describe('Wave B seam: the world env', () => {
     expect(env.fogHost()).not.toBeNull();
     expect(env.fogHost()).toBe(env.fogHost()); // one cached wrapper: no allocation per call
     expect(env.distanceFogEnabled()).toBe(true);
-    scene.fog = null;
+    fog.on = false;
     expect(env.distanceFogEnabled()).toBe(false);
     expect(env.mapView()).toBe(false);
     sm.isFogSystemDisabled = true;

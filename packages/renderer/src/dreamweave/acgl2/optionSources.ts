@@ -74,7 +74,7 @@ export interface Acgl2SourceDeps extends Omit<OptionSourceDeps, 'textures'> {
  * Distance, Landscape Texture Detail, the anisotropy of Texture Filtering) and the option rows above, in ONE place so a row cannot be left out of main.ts
  * without a type error, and so a test can build the same sources from the real classes.
  */
-export function acgl2FrameSources(d: Acgl2SourceDeps): Omit<FrameInputSources, 'scene' | 'camera'> {
+export function acgl2FrameSources(d: Acgl2SourceDeps): Omit<FrameInputSources, 'camera'> {
   return {
     sun: d.sun, ambient: d.ambient, objectAmbientScale: d.objectAmbientScale,
     degMul: () => d.degrade.bias,

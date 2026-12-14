@@ -173,6 +173,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -396,7 +397,6 @@ import { LayoutRenderer } from './ui/LayoutRenderer.js';
 import { UITextureLoader } from './ui/UITextureLoader.js';
 import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/CursorManager.js';
 import { setGlobalCursor } from './ui/GlobalCursor.js';
-import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
 import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
@@ -2424,8 +2424,6 @@ async function main() {
   preworldReporter?.bootStage('renderer_init');
   await new Promise(r => setTimeout(r, 50));
 
-  // VISUAL.fog-sky-tint-towns — D3D linear range fog (RetailFog.ts), before any program compiles.
-  installRetailFog();
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -2936,7 +2934,6 @@ async function main() {
   // added to the dynamic light list every frame indoors and out.
   const viewerLight = createViewerLight();
   sceneManager.scene.add(viewerLight);
-  if (sceneManager.scene.fog) skybox.setFog(sceneManager.scene.fog as THREE.Fog);
   if (sceneManager.scene.background instanceof THREE.Color) {
     skybox.setSceneBackground(sceneManager.scene.background);
   }
@@ -18412,6 +18409,11 @@ async function main() {
         cameraController.cameraYawOffset = 0;
         return cameraController.yaw;
       },
+      /** Deterministic camera pitch (radians, + = up) for sky captures (tools/acgl2-live-boot-check.ts --pitch). Returns the pitch the camera renders with. */
+      setCameraPitch: (pitch: number) => {
+        cameraController.pitch = pitch;
+        return cameraController.pitch;
+      },
       /** Inspect a GfxObj's physics geometry (BSP + polygons + spheres) for collision debugging. */
       inspectPhysics: (gfxId: number) => {
         const gfx = modelRenderer.loadGfxObj(gfxId);
@@ -23965,6 +23967,8 @@ async function main() {
     /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
     get combatOverlay() { return combatOverlay; },
     serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
+    /** C4-fg: the sky fog record (colour, range, on) the frame reads; live probes read the fog here. */
+    skyFog,
     get playerModel() { return playerModel; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */
@@ -24134,7 +24138,7 @@ async function main() {
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
       skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
-      skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyDetail: new SkyDetailAdopter(),
       skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },

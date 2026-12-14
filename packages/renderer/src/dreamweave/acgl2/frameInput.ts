@@ -4,11 +4,13 @@ import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
 import { readCameraFrame } from './cameraFrame.js';
+import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 
-/** What the frame input reads from the world (SkyboxRenderer owns the lights; the scene owns the fog). */
+/** What the frame input reads from the world (SkyboxRenderer owns the lights; the fog is the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
-  scene: THREE.Scene;
   camera: THREE.Camera;
+  /** The sky fog record (`records/skyLight`). Absent: the shared one SkyboxRenderer and SceneManager write. */
+  fog?: SkyFogRecord;
   sun: THREE.DirectionalLight;
   ambient: THREE.AmbientLight;
   /** RetailLighting.currentObjectAmbientScale: objects multiply the landscape ambient by it. */
@@ -40,7 +42,6 @@ export interface FrameInputSources extends Partial<OptionSources> {
 }
 
 const SUN_DIR = new THREE.Vector3();
-const RAW = { r: 0, g: 0, b: 0 };
 
 /** The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. One instance, reused; valid until the next `write`. */
 export class CellCameraArrays {
@@ -56,8 +57,7 @@ export class CellCameraArrays {
  * (beginFrame copies what it keeps). Every colour is RETAIL's raw gamma-space value, as acgl2's Frame block wants:
  *   - sun colour = the sun light's colour * intensity (SkyboxRenderer stores dir_color there verbatim and the level as intensity);
  *   - ambient = the ambient light's colour * intensity (the LANDSCAPE value; `objectAmbientScale` is the object factor);
- *   - fog = scene.fog read back through sRGB (SkyboxRenderer stores the raw bytes as an sRGB colour, setSrgbFromRaw), or null when
- *     the scene has none (the SceneManager stashes it for sealed interiors and with distance fog off).
+ *   - fog = the sky fog record's raw display bytes, near and far, or null when the record says the fog is off (the DisableDistanceFog option, Map View).
  * `view` and `cameraPos` come from the camera's world matrix in f64 (a Float32 camera position loses metres far from the origin).
  *
  * THE MIRROR. The renderer draws through the CORE.18 world mirror: `camera.projectionMatrix` carries a clip-x reflection
@@ -76,11 +76,13 @@ export class FrameInputBuilder {
   private readonly sunColor = new Float32Array(3);
   private readonly ambient = new Float32Array(3);
   private readonly fogColor = new Float32Array(3);
+  private readonly fogRec: SkyFogRecord;
   private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.cameraPos };
   private readonly out: FrameInput;
   private frameNo = 0;
 
   constructor(private readonly src: FrameInputSources) {
+    this.fogRec = src.fog ?? sharedFog;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -104,7 +106,7 @@ export class FrameInputBuilder {
 
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
-    const { scene, sun, ambient } = this.src;
+    const { sun, ambient } = this.src;
     this.writeCamera();
 
     SUN_DIR.copy(sun.position).sub(sun.target.position);
@@ -115,10 +117,9 @@ export class FrameInputBuilder {
 
     const env = this.out.env;
     env.objectAmbientScale = this.src.objectAmbientScale();
-    const fog = scene.fog as THREE.Fog | null;
-    if (fog && (fog as THREE.Fog).isFog) {
-      fog.color.getRGB(RAW, THREE.SRGBColorSpace);
-      this.fogColor[0] = RAW.r; this.fogColor[1] = RAW.g; this.fogColor[2] = RAW.b;
+    const fog = this.fogRec;
+    if (fog.on) {
+      this.fogColor[0] = fog.color[0]; this.fogColor[1] = fog.color[1]; this.fogColor[2] = fog.color[2];
       env.fog = { color: this.fogColor, near: fog.near, far: fog.far };
     } else env.fog = null;
 

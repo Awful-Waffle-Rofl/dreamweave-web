@@ -27,6 +27,7 @@ import {
 } from '../packages/renderer/src/scene/RetailCamera.js';
 import { ACT, DEFAULT_KEYBINDS, HELD_CAMERA_ACTIONS } from '../packages/renderer/src/input/KeybindDefaults.js';
 import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.js';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 
 const DEG = Math.PI / 180;
 
@@ -346,41 +347,38 @@ describe('CORE.18.b.a.a.a.a.a — Map View (SetMapMode)', () => {
 });
 
 describe('CORE.18.b.a.a.a.a.a — SceneManager fog system (SmartBox::DisableFogging)', () => {
-  const fogOf = (sm: SceneManager) => sm.scene.fog as THREE.Fog | null;
+  const make = (cfg: { fogColor: number; fogNear?: number; fogFar?: number }) => { const fog = createSkyFogRecord(); const sm = new SceneManager({ ...cfg, fogRecord: fog }); return { sm, fog }; };
 
-  it('hides every fog while disabled and brings the same fog back', () => {
-    const sm = new SceneManager({ fogColor: 0x808080, fogNear: 100, fogFar: 500 });
-    const fog = fogOf(sm);
-    expect(fog).not.toBeNull();
+  it('hides every fog while disabled and brings the fog back', () => {
+    const { sm, fog } = make({ fogColor: 0x808080, fogNear: 100, fogFar: 500 });
+    expect(fog.on).toBe(true);
     sm.setFogSystemDisabled(true);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     expect(sm.isFogSystemDisabled).toBe(true);
     sm.setFogSystemDisabled(false);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
   });
 
   it('the Disable Distance Fog preference toggled meanwhile wins on the way out', () => {
-    const sm = new SceneManager({ fogColor: 0x808080 });
-    const fog = fogOf(sm);
+    const { sm, fog } = make({ fogColor: 0x808080 });
     sm.setFogSystemDisabled(true);
     sm.setFogEnabled(false);
     sm.setFogSystemDisabled(false);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     sm.setFogEnabled(true);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
     // Enabling it while the system is off keeps it hidden until the system is back.
     sm.setFogEnabled(false);
     sm.setFogSystemDisabled(true);
     sm.setFogEnabled(true);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     sm.setFogSystemDisabled(false);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
   });
 
   it('an EnvironChange override written while the fog system is off stays hidden, then shows on the one fog object', () => {
-    const sm = new SceneManager({ fogColor: 0x808080 });
-    const fog = fogOf(sm)!;
-    // DECOMP.environs-* — the override is blended into THE fog object by the
+    const { sm, fog } = make({ fogColor: 0x808080 });
+    // DECOMP.environs-* — the override is blended into THE fog record by the
     // sky ticks (SkyboxRenderer.setEnvironOverride), never swapped in.
     const frame = { begin: 0, dirBright: 0.5, dirHeading: 90, dirPitch: 45, dirColor: 0xffffffff,
       ambBright: 0.3, ambColor: 0xffffffff, minWorldFog: 100, maxWorldFog: 1000,
@@ -392,16 +390,16 @@ describe('CORE.18.b.a.a.a.a.a — SceneManager fog system (SmartBox::DisableFogg
     sm.setFogSystemDisabled(true);
     sky.setEnvironOverride({ fogColor: 0xff0000, fogMin: 1, fogMax: 50, ambientColor: 0xff0000, ambientLevel: 0.4 });
     for (let i = 0; i < 40; i++) sky.update(0.8);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     sm.setFogSystemDisabled(false);
-    expect(fogOf(sm)).toBe(fog);
+    expect(fog.on).toBe(true);
     expect(fog.far).toBe(50);
     sm.setFogSystemDisabled(true);
     sky.setEnvironOverride(null);
     sky.update(0.8);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     sm.setFogSystemDisabled(false);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
     expect(fog.far).toBe(1000);
   });
 });

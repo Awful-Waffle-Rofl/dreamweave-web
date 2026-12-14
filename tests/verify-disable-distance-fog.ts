@@ -8,13 +8,10 @@
  *  client-side.
  *
  *  Implementation:
- *  - SceneManager keeps a `savedFog: THREE.Fog | null` field
- *    (assigned in the constructor when fog is set up).
- *  - `setFogEnabled(enabled)`: when `false`, saves `scene.fog` and
- *    nulls it; when `true`, restores `scene.fog` from `savedFog`.
- *  - Live fog-color/range updates in main.ts (dungeon enter at
- *    line ~2659, surface enter at ~4040, etc.) all null-check
- *    `scene.fog`, so they harmlessly skip while disabled.
+ *  - The fog is the sky fog record (records/skyLight.ts); SceneManager
+ *    switches its `on` (set in the constructor when fog is set up).
+ *  - `setFogEnabled(enabled)`: `false` switches the record off, `true`
+ *    back on; the fog values keep ticking meanwhile.
  *  - GameUI optionsSettings + OPTIONS_TO_CHARACTER_OPTION + Options
  *    panel row wired the same way as FAITHFUL.440/484.
  *  - main.ts's onCharacterOptionToggle calls setFogEnabled(!value)
@@ -28,7 +25,8 @@ import { applyLocalOptionEffects, applyToggledOptionEffect, type LocalOptionSink
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
+import { fogHex } from './_harness/skyFogRecord.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
@@ -50,41 +48,37 @@ function appliedFor(eraId: string, stored: Record<string, boolean>): Record<stri
 }
 
 // CORE.18.b.a.a.a.a.a converted this block from source-text pins to
-// behavior: it drives the real SceneManager.
+// behavior: it drives the real SceneManager. C4-fg: the fog is the sky fog record, and SceneManager switches its `on`.
 describe('FAITHFUL.490 — SceneManager.setFogEnabled', () => {
-  const make = () => new SceneManager({ fogColor: 0x8899aa, fogNear: 100, fogFar: 1500 });
+  const make = () => { const fog = createSkyFogRecord(); const sm = new SceneManager({ fogColor: 0x8899aa, fogNear: 100, fogFar: 1500, fogRecord: fog }); return { sm, fog }; };
 
-  it('the constructor installs the distance fog', () => {
-    const sm = make();
-    const fog = sm.scene.fog as THREE.Fog;
-    expect(fog).toBeInstanceOf(THREE.Fog);
-    expect([fog.color.getHex(), fog.near, fog.far]).toEqual([0x8899aa, 100, 1500]);
+  it('the constructor switches the distance fog on, at the config colour and range', () => {
+    const { fog } = make();
+    expect([fog.on, fogHex(fog), fog.near, fog.far]).toEqual([true, '8899aa', 100, 1500]);
   });
 
-  it('setFogEnabled(false) nulls scene.fog; setFogEnabled(true) restores the same instance', () => {
-    const sm = make();
-    const fog = sm.scene.fog;
+  it('setFogEnabled(false) switches the fog off; setFogEnabled(true) switches it back on', () => {
+    const { sm, fog } = make();
     sm.setFogEnabled(false);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     sm.setFogEnabled(false);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     sm.setFogEnabled(true);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
     sm.setFogEnabled(true);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
   });
 
   it('a live fog update made while enabled is what comes back after a disable / enable', () => {
-    const sm = make();
-    (sm.scene.fog as THREE.Fog).far = 400; // e.g. main.ts's dungeon-enter range update
+    const { sm, fog } = make();
+    fog.far = 400; // e.g. a sky fog tick
     sm.setFogEnabled(false);
     sm.setFogEnabled(true);
-    expect((sm.scene.fog as THREE.Fog).far).toBe(400);
+    expect(fog.far).toBe(400);
   });
 
   it('an EnvironChange override draws no fog while distance fog is disabled (LScape::UseTime skips its fog branch)', () => {
-    const sm = make();
-    const fog = sm.scene.fog as THREE.Fog;
+    const { sm, fog } = make();
     const frame = { begin: 0, dirBright: 0.5, dirHeading: 90, dirPitch: 45, dirColor: 0xffffffff,
       ambBright: 0.3, ambColor: 0xffffffff, minWorldFog: 100, maxWorldFog: 1500,
       worldFogColor: 0xff8899aa, worldFog: 1, skyObjReplace: [] };
@@ -96,11 +90,11 @@ describe('FAITHFUL.490 — SceneManager.setFogEnabled', () => {
     sky.setFogEnabled(false);
     sky.setEnvironOverride({ fogColor: 0xff0000, fogMin: 1, fogMax: 50, ambientColor: 0xff0000, ambientLevel: 0.4 });
     for (let i = 0; i < 40; i++) sky.update(0.8);
-    expect(sm.scene.fog).toBeNull();
+    expect(fog.on).toBe(false);
     expect(fog.far).toBe(1500); // the fog branch never ran
     sm.setFogEnabled(true);
     sky.setFogEnabled(true);
-    expect(sm.scene.fog).toBe(fog);
+    expect(fog.on).toBe(true);
   });
 });
 

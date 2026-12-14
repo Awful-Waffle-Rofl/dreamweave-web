@@ -19,9 +19,9 @@ import { DUNGEON } from './capture-scenes.js';
 const OUT = join(REPO, 'verification', 'sylsfear-canopy-bright-cards');
 mkdirSync(OUT, { recursive: true });
 
-const FOG_JS = `(() => { const a = window.__ac; const f = a.sceneManager.scene.fog; const s = a.skybox;
+const FOG_JS = `(() => { const a = window.__ac; const f = a.skyFog.on ? a.skyFog : null; const s = a.skybox;
   return { sealed: s.isSealedInterior, tod: Math.round(s.currentTimeOfDay * 1000) / 1000,
-    fog: f ? { c: f.color.getHexString('srgb'), near: Math.round(f.near * 10) / 10, far: Math.round(f.far * 10) / 10 } : null }; })()`;
+    fog: f ? { c: [0, 1, 2].map((i) => Math.round(f.color[i] * 255).toString(16).padStart(2, '0')).join(''), near: Math.round(f.near * 10) / 10, far: Math.round(f.far * 10) / 10 } : null }; })()`;
 
 async function main(): Promise<void> {
   const { browser, page, url } = await enterWorld({ ...sessionArgs(), settleMs: 8000 });
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
     await shot(page, join(OUT, 'direct-login-fog-after2.png'));
     // Reach check: the cells and their objects must read this fog at all.
     // The same white fog pulled to 0..10 m whitens everything past the player.
-    await page.evaluate('window.__ac.sceneManager.scene.fog.far = 10');
+    await page.evaluate('window.__ac.skyFog.far = 10');
     await page.waitForTimeout(500);
     await shot(page, join(OUT, 'direct-login-fog-reach-10m.png'));
     await page.evaluate('window.__ac.skybox.applyDefaultDeviceFog()');

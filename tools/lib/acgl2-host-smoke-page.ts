@@ -18,6 +18,7 @@ import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import { skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 
 const W = 64;
 const H = 64;
@@ -137,7 +138,7 @@ try {
     drawOpaque: (t) => stampRect(gl, t, [0, 16, 32, 48], RED),
     drawAlpha: (t) => stampRect(gl, t, [0, 0, 64, 16], GREEN),
   };
-  const builder = new FrameInputBuilder({ scene, camera, sun: w.sun, ambient: w.ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const builder = new FrameInputBuilder({ camera, sun: w.sun, ambient: w.ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const emptyScene = new THREE.Scene();
   const frame = (): void => {
     drawAcgl2FrameThreeOff({
@@ -165,7 +166,7 @@ try {
   // 2b. threeOff: acgl2 draws the frame alone on this real context. Dirty GL state from the frames above must not shrink or mask the clear.
   {
     const fogRgb: Rgb = [51, 102, 153];
-    scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.2, 0.4, 0.6, THREE.SRGBColorSpace), 10, 100);
+    skyFog.on = true; skyFog.color[0] = 0.2; skyFog.color[1] = 0.4; skyFog.color[2] = 0.6; skyFog.near = 10; skyFog.far = 100;
     let renderCalls = 0;
     const realRender = renderer.render.bind(renderer);
     renderer.render = ((...a: Parameters<typeof renderer.render>) => { renderCalls++; return realRender(...a); }) as typeof renderer.render;
@@ -198,7 +199,7 @@ try {
       for (let i = 0; i < W * H; i++) if (!near([o3[i * 4], o3[i * 4 + 1], o3[i * 4 + 2]], fogRgb)) { fogOnly = false; break; }
       results.push({ name: 'threeOff with no acgl2 to draw: the whole frame is the fog clear', ok: fogOnly, samples: [] });
       results.push({ name: 'threeOff: renderer.render was never called, and nothing was hidden', ok: renderCalls === 0 && w.ported.visible && w.sky.visible && w.player.visible, samples: [], note: `render calls ${renderCalls}` });
-    } finally { renderer.render = realRender; scene.fog = null; }
+    } finally { renderer.render = realRender; skyFog.on = false; }
     renderer.render(scene, camera);
     err('plain after threeoff');
     results.push({ name: 'the plain three frame after threeOff frames is byte-identical to the one before acgl2 existed', ok: same(plainBefore, readCanvas(gl)), samples: [] });

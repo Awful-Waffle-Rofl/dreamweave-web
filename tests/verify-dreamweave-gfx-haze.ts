@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { makeFog, fogHex } from './_harness/skyFogRecord.js';
 
 describe('fog reach math', () => {
   it('pins the tier targets and margin', () => {
@@ -122,7 +123,7 @@ function hzMakeSky() {
     dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [HZ_NIGHT, HZ_NOON, HZ_NIGHT_END] }],
   } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
-  const fog = new THREE.Fog(0x000000, 1, 2);
+  const fog = makeFog(0x000000, 1, 2);
   sky.setFog(fog);
   sky.setSceneBackground(new THREE.Color(0, 0, 0));
   return { sky, fog };
@@ -210,7 +211,7 @@ describe('SkyboxRenderer.restoreRetailFog', () => {
     sky.setFogExtension(null);
     sky.restoreRetailFog();
     for (let i = 0; i < 50; i++) sky.update(0.1);
-    return { near: fog.near, far: fog.far, colour: fog.color.getHex(), shownOutdoors };
+    return { near: fog.near, far: fog.far, colour: fogHex(fog), shownOutdoors };
   };
 
   it('sealed after an extended tick: the fog is what a sky that never had an extension shows, for the whole stay', () => {
@@ -240,7 +241,7 @@ describe('SkyboxRenderer.restoreRetailFog', () => {
       dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [{ ...HZ_NIGHT, worldFog: 0 }, { ...HZ_NOON, worldFog: 0 }, { ...HZ_NIGHT_END, worldFog: 0 }] }],
     } as never;
     const noFog = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
-    noFog.setFog(new THREE.Fog(0x000000, 1, 2));
+    noFog.setFog(makeFog(0x000000, 1, 2));
     noFog.update(0.016);
     expect(noFog.worldFogActive).toBe(false);
   });
@@ -618,7 +619,7 @@ describe('installHaze', () => {
     for (let i = 0; i < 40; i++) frame();
     const peak = fog.far;
     expect(peak).toBeGreaterThan(retailFar + 100); // haze is out
-    // DisableDistanceFog: SceneManager nulls scene.fog (env.distanceFogEnabled false) and the sky skips its fog branch.
+    // DisableDistanceFog: SceneManager switches the fog record off (env.distanceFogEnabled false) and the sky skips its fog branch.
     sky.setFogEnabled(false); flags.fog = false;
     for (let i = 0; i < 40; i++) frame();
     expect(fog.far).toBeCloseTo(retailFar, 3); // restored while hidden: no stale extended value waits on the fog object

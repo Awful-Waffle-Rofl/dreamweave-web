@@ -236,11 +236,11 @@ describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape:
     };
     expect([frame(false), frame(true), frame(false)]).toEqual([[1, 1], [2, 2], [1, 1]]);
   });
-  it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the depth by 4 and the fog back by 1/4 (the sky objects\' rule), mode 0 is the world\'s', () => {
+  it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the range by 4 (the factor is the world\'s at 4x the distance) (the sky objects\' rule), mode 0 is the world\'s', () => {
     const vs = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'particle')!.vertex;
-    expect(vs).toContain('if (u_partFog.x < 0.5) v_fog = vertexFog(gl_Position.w);');
+    expect(vs).toContain('if (u_partFog.x < 0.5) v_fog = vertexFog(length(rel), gl_Position.w);');
     expect(vs).toContain('else if (u_partFog.x < 1.5) v_fog = vec2(0.0, gl_Position.w);');
-    expect(vs).toContain('vertexFog(gl_Position.w * 4.0); v_fog = vec2(vf.x * 0.25, gl_Position.w);');
+    expect(vs).toContain('else v_fog = vertexFog(length(rel) * 4.0, gl_Position.w);');
   });
 });
 

@@ -8,8 +8,8 @@
  *    does not take them either.
  *  - Albedo: the vertex colour is a LINEAR mean texture colour, clamped to 0..1 per fragment (the old three ring's colour clamp: sliver triangles overshoot), then
  *    sRGB-encoded, which is what RetailLighting's fragment patch does with `diffuseColor` (`sRGBTransferOETF`), and multiplied by the light in gamma space.
- *  - Fog: three's RetailFog on this material: LINEAR in the eye-to-fragment RANGE (`length(mvPosition.xyz)`, `RANGE_LINE`), per fragment, from the Frame's
- *    fog near and far, mixed in gamma space toward the HAZE colour (`dreamweave/gfx/haze/shader.ts`): `mix(fog, probe cube along the view ray flattened to
+ *  - Fog: retail's linear RANGE fog (the pre-acgl2 three material's RetailFog, deleted in C4-fg: `length(mvPosition.xyz)`), per fragment, from the Frame's
+ *    fog near and far, mixed in gamma space toward the HAZE colour (the pre-acgl2 `dreamweave/gfx/haze/shader.ts`, deleted; the host passes no cube, docs/acgl2-dropped-enhanced.md section 14): `mix(fog, probe cube along the view ray flattened to
  *    the horizon band, k * on)`, capped at 1.15 x the fog colour's luma, or flat magenta under the haze probe switch. The cube is the host's sky probe (a texture
  *    the host owns); with none, or `k * on` 0, the fog colour is the Frame's. A degenerate fog (far <= near) is a step at near, as three's.
  *  - Depth: drawn LESS with a polygon offset (1, 4) like the three material, so where the ring meets or overlaps real terrain the terrain wins.
@@ -18,7 +18,7 @@
  */
 import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION, vertexLight } from './common.js';
 
-/** Rec. 709 luma weights and the cap: the same constants as `dreamweave/gfx/haze/shader.ts` (HAZE_LUMA_W, HAZE_LUMA_CAP), which this mirrors. */
+/** Rec. 709 luma weights and the cap: the same constants as the deleted `dreamweave/gfx/haze/shader.ts` (HAZE_LUMA_W, HAZE_LUMA_CAP). */
 export const HORIZON_HAZE_DIR_Y = 0.05;
 export const HORIZON_HAZE_LUMA_CAP = 1.15;
 
