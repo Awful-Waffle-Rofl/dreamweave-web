@@ -5,5 +5,6 @@ export * from './feed.js';
 export * from './install.js';
 export * from './creatureViews.js';
 export * from './sceneViews.js';
+export * from './portalTunnelHost.js';
 export * from './cellFeed.js';
 export * from './optionSources.js';

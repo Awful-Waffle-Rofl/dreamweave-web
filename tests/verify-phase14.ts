@@ -22,6 +22,7 @@ import { EnvCellRenderer } from '@ac/renderer/world/EnvCellRenderer.js';
 import { DungeonRenderer } from '@ac/renderer/world/DungeonRenderer.js';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
 import { openDat } from './_harness/dat.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 const hasRequiredDat = fs.existsSync('dat/client_portal.dat') && fs.existsSync('dat/client_cell_1.dat');
 
@@ -642,7 +643,7 @@ describe('DungeonCollision Raycaster Fallback', () => {
     wall.position.set(100, 1.5, 100);
     wall.updateMatrixWorld(true);
 
-    collision.setMeshes([wall]);
+    loadCollisionMeshes(collision, [wall]);
 
     // Player near the wall
     const pos = new THREE.Vector3(100, 1.5, 100.5);
@@ -660,7 +661,7 @@ describe('DungeonCollision Raycaster Fallback', () => {
     floor.position.set(100, 42, 100);
     floor.updateMatrixWorld(true);
 
-    collision.setMeshes([floor]);
+    loadCollisionMeshes(collision, [floor]);
 
     const height = collision.getFloorHeight(100, 100, 42);
     expect(height).not.toBeNull();
@@ -683,7 +684,7 @@ describe('DungeonCollision Floor Height', () => {
     floor.position.set(100, 42, 100);
     floor.updateMatrixWorld(true);
 
-    collision.setMeshes([floor]);
+    loadCollisionMeshes(collision, [floor]);
 
     // Player at y=42, should find the floor
     const height = collision.getFloorHeight(100, 100, 42);
@@ -709,7 +710,7 @@ describe('DungeonCollision Floor Height', () => {
     floor.position.set(100, 42, 100);
     floor.updateMatrixWorld(true);
 
-    collision.setMeshes([ceiling, floor]);
+    loadCollisionMeshes(collision, [ceiling, floor]);
 
     // Player at y=42 — should find floor at 42, not ceiling at 45
     const height = collision.getFloorHeight(100, 100, 42);
@@ -728,7 +729,7 @@ describe('DungeonCollision Floor Height', () => {
     floor.position.set(200, 42, 200); // 100m away
     floor.updateMatrixWorld(true);
 
-    collision.setMeshes([floor]);
+    loadCollisionMeshes(collision, [floor]);
 
     const height = collision.getFloorHeight(100, 100, 42);
     expect(height).toBeNull();

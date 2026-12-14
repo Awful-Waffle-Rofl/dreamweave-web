@@ -7,6 +7,7 @@
 import type { FeedAppearance } from '../dreamweave/acgl2/objectFeed.js';
 import type { AppearanceData } from '../models/AppearanceOverrides.js';
 import type { PaperdollFigureSource } from './UIHost.js';
+import type { ExamineFigureSource } from './ExamineCreatureView.js';
 
 export interface PaperdollFigureDeps {
   setupId(): number;
@@ -38,5 +39,34 @@ export function createPaperdollFigureSource(d: PaperdollFigureDeps): () => Paper
       now.appearance = d.appearanceOf(app);
     }
     return now;
+  };
+}
+
+export interface ExamineFigureDeps {
+  /** The local player's guid, or null before login. */
+  selfGuid(): number | null;
+  /** The paperdoll's figure source (`createPaperdollFigureSource`). */
+  paperdollFigure(): PaperdollFigureSource | null;
+  /** The motion table's default-state part frames (`ExamineFigurePoser.restFrames`). */
+  restFrames(motionTableId: number): ExamineFigureSource['frames'];
+  /** The local player's motion table. */
+  selfMotionTableId(): number;
+  /** Every other guid: the ServerObject's own figure, or null for an object that is gone. */
+  other(guid: number): ExamineFigureSource | null;
+}
+
+/**
+ * The examine portrait's figure for `guid` (`UIHost.examineFigureOf`). The local player has no ServerObject, so its figure is the paperdoll's (the model's setup, scale and
+ * drawn look) posed in its motion table's default state; null before the model is built. Any other guid is `other`'s.
+ */
+export function createExamineFigureSource(d: ExamineFigureDeps): (guid: number) => ExamineFigureSource | null {
+  return (guid) => {
+    const self = d.selfGuid();
+    if (self !== null && guid === self) {
+      const f = d.paperdollFigure();
+      if (!f) return null;
+      return { figure: { setupId: f.setupId, objScale: f.objScale, desc: f.desc, appearance: f.appearance }, frames: d.restFrames(d.selfMotionTableId()) };
+    }
+    return d.other(guid);
   };
 }

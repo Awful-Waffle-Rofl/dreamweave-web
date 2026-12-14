@@ -485,7 +485,7 @@ const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: num
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
 // window.__ac.portalTunnel.frames: the worker tunnel's frames (on by default in the DreamWeave edition); null when it is off.
-// To measure the main-thread tunnel, put portalworker=0 in AC_URL; an AC_URL without it measures the worker.
+// The tunnel is acgl2's, drawn on the main thread's canvas (C9): the page exposes no worker frames, so this is null.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 const sessionEvents = await session.finish(page);
