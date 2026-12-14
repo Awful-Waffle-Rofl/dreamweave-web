@@ -59,7 +59,7 @@ describe('the chunk task is the own frame of the page, the same for the referenc
   it('negative control: the task string never names the retired switch, and the old three arm is refused by name', () => {
     expect(chunkTaskJs(ACGL2_ARM, 1, 1)).not.toContain(RETIRED_SWITCH);
     expect(chunkTaskJs(ACGL2_ARM, 1, 1)).not.toContain('enabledSeen');
-    expect(() => chunkTaskJs(ACGL2_ARM, 1, 1)).toThrow(/unknown arm 'three'/);
+    expect(() => chunkTaskJs('three', 1, 1)).toThrow(/unknown arm 'three'/);
   });
 });
 
