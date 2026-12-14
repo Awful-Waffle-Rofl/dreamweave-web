@@ -10,6 +10,7 @@
  * watch shows up as a divergence. A last test counts reads of `part.userData` to show the steady frame does not walk at all.
  */
 import * as THREE from 'three';
+import { drawnParts } from './_harness/drawnParts.ts';
 import { describe, expect, it } from 'vitest';
 import { ItemType } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
@@ -104,10 +105,9 @@ class Twin {
     this.fc.update(this.frame, ON);
     expect(this.la.calls, `${label}: layer calls`).toEqual(this.lb.calls);
     expect(this.lc.calls, `${label}: layer calls of the second reader of the same nodes`).toEqual(this.lb.calls);
-    const da: THREE.Object3D[] = [], db: THREE.Object3D[] = [];
-    this.fa.drawables(da); this.fb.drawables(db);
+    const da = drawnParts<THREE.Object3D>(this.fa, this.a.map.values()), db = drawnParts<THREE.Object3D>(this.fb, this.b.map.values());
     const names = (l: THREE.Object3D[]): string[] => l.map((o) => `${o.parent?.name}/${o.name}`);
-    expect(names(da), `${label}: drawables`).toEqual(names(db));
+    expect(names(da), `${label}: drawn parts`).toEqual(names(db));
     for (const g of CREATURES) expect(this.fa.isDrawn(g), `${label}: isDrawn ${g.toString(16)}`).toBe(this.fb.isDrawn(g));
     expect(this.fa.counts, `${label}: counts`).toEqual(this.fb.counts);
   }

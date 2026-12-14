@@ -432,6 +432,32 @@ describe('pixelFold: a blind positive control sets the exit code whatever the sh
     expect(pixelFold(pixelDecision([view], { share: 0.7 }, 0.005), 0.005)).toEqual({ code: 4, source: 'pixel-gate' });
     expect(pixelFold(pixelDecision([{ trusted: true, diff: { share: 0 } }], { share: 0.001 }, 0.005), 0.005)).toEqual({ code: 3, source: 'pixel-gate' });
   });
+  it('no hide problem: the same values as without the argument', () => {
+    expect(pixelFold(seen, null, null)).toEqual({ code: 0, source: 'pixels' });
+    expect(pixelFold(blind, null, null)).toEqual({ code: 3, source: 'pixel-gate' });
+    expect(pixelFold(pixelDecision([view], { share: 0.7 }, 0.005), 0.005, null)).toEqual({ code: 4, source: 'pixel-gate' });
+  });
+});
+
+describe('pixelFold: a sky particle hide problem is untrusted (exit 3), never silent', () => {
+  const PROBLEM = 'the sky particles were not hidden on the candidate page';
+  const clean = { trusted: true, diff: { share: 0.001 } }, over = { trusted: true, diff: { share: 0.2 } };
+  it('report-only (no allowed share), control observed: 0 becomes 3, and the chained exit is 3', () => {
+    const f = pixelFold(pixelDecision([clean], { share: 0.7 }, null), null, PROBLEM);
+    expect(f).toEqual({ code: 3, source: 'pixel-gate' });
+    expect(foldExit(0, f.code, f.source)).toBe(3);
+  });
+  it('with an allowed share, the untrusted views (the tool marks them) give 3', () => {
+    const f = pixelFold(pixelDecision([{ ...clean, trusted: false }], { share: 0.7 }, 0.005), 0.005, PROBLEM);
+    expect(f).toEqual({ code: 3, source: 'pixel-gate' });
+    expect(foldExit(0, f.code, f.source)).toBe(3);
+  });
+  it('a trusted view over the allowed share stays 4, and a worse perf exit is not lowered', () => {
+    const f = pixelFold(pixelDecision([over], { share: 0.7 }, 0.005), 0.005, PROBLEM);
+    expect(f).toEqual({ code: 4, source: 'pixel-gate' });
+    expect(foldExit(0, f.code, f.source)).toBe(4);
+    expect(foldExit(4, 3, 'pixel-gate')).toBe(4);
+  });
 });
 
 describe('pixelDecision: a real finding is not hidden behind an untrusted view', () => {

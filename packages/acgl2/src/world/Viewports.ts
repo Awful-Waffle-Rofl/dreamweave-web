@@ -63,6 +63,8 @@ import type { World } from './World.js';
 import type { Particles } from '../particles/Particles.js';
 import { mul4 } from './Math4.js';
 import { ViewportOffscreen, imageBlend, type OffscreenView, type ViewportTarget } from './ViewportOffscreen.js';
+import { MarkerPass } from './Markers.js';
+import type { LinkedProgram } from '../gl/ProgramSet.js';
 
 export type { OffscreenView, ViewportTarget } from './ViewportOffscreen.js';
 
@@ -133,6 +135,46 @@ export function creatureCameraPoseInto(out: { position: { x: number; y: number; 
   const h = (rollDeg * Math.PI) / 360, s = Math.sin(h), c = Math.cos(h);
   // (0, 1, 0, 0) * (0, 0, s, c)
   out.quaternion.x = s; out.quaternion.y = c; out.quaternion.z = 0; out.quaternion.w = 0;
+  return out as CameraPose;
+}
+
+/** A vector in the renderer's own frame (Y up; AC (x, y, z) is (x, z, y) here), as `Viewport.setLookAt` takes it. */
+export type RenderVec3 = readonly [number, number, number];
+
+/**
+ * The camera pose of a free look-at camera (`Viewport.setLookAt`): at `eye`, looking at `target` with +Y up, in the renderer's frame, as three's `Camera.lookAt` builds it
+ * (the camera looks down its local -Z). A target on the eye gives the identity rotation; a view straight up or down is nudged as three's `Matrix4.lookAt` does.
+ */
+export function lookAtPoseInto(out: { position: { x: number; y: number; z: number }; quaternion: { x: number; y: number; z: number; w: number } },
+  eye: RenderVec3, target: RenderVec3): CameraPose {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+  if (zx * zx + zy * zy + zz * zz === 0) zz = 1;
+  let l = Math.sqrt(zx * zx + zy * zy + zz * zz);
+  zx /= l; zy /= l; zz /= l;
+  // x = up (0, 1, 0) cross z
+  let xx = zz, xy = 0, xz = -zx;
+  if (xx * xx + xz * xz === 0) { zz += 0.0001; l = Math.sqrt(zx * zx + zy * zy + zz * zz); zx /= l; zy /= l; zz /= l; xx = zz; xz = -zx; }
+  l = Math.sqrt(xx * xx + xz * xz);
+  xx /= l; xz /= l;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  // Quaternion.setFromRotationMatrix of the basis (columns x, y, z).
+  const m11 = xx, m21 = xy, m31 = xz, m12 = yx, m22 = yy, m32 = yz, m13 = zx, m23 = zy, m33 = zz;
+  const q = out.quaternion;
+  const trace = m11 + m22 + m33;
+  if (trace > 0) {
+    const s = 0.5 / Math.sqrt(trace + 1.0);
+    q.w = 0.25 / s; q.x = (m32 - m23) * s; q.y = (m13 - m31) * s; q.z = (m21 - m12) * s;
+  } else if (m11 > m22 && m11 > m33) {
+    const s = 2.0 * Math.sqrt(1.0 + m11 - m22 - m33);
+    q.w = (m32 - m23) / s; q.x = 0.25 * s; q.y = (m12 + m21) / s; q.z = (m13 + m31) / s;
+  } else if (m22 > m33) {
+    const s = 2.0 * Math.sqrt(1.0 + m22 - m11 - m33);
+    q.w = (m13 - m31) / s; q.x = (m12 + m21) / s; q.y = 0.25 * s; q.z = (m23 + m32) / s;
+  } else {
+    const s = 2.0 * Math.sqrt(1.0 + m33 - m11 - m22);
+    q.w = (m21 - m12) / s; q.x = (m13 + m31) / s; q.y = (m23 + m32) / s; q.z = 0.25 * s;
+  }
+  out.position.x = eye[0]; out.position.y = eye[1]; out.position.z = eye[2];
   return out as CameraPose;
 }
 
@@ -329,6 +371,8 @@ export interface ViewportHost {
   readonly detail: DetailTextures | null;
   readonly lights: LightUbo | null;
   readonly vao: WebGLVertexArrayObject | null;
+  /** The linked `marker` program (replaced when the context is restored), or null while the programs are not linked: a viewport's own `MarkerPass` draws with it. */
+  markerProgram(): LinkedProgram | null;
   /** The core's particle manager (A4.4), when it has one: a viewport's emitters live in a layer of it (`Viewport.particleLayer`). Optional: a host without particles leaves it out. */
   readonly particles?: Particles | null;
   /** The standard pipeline table (finishes the programs first); null when the core is unusable. */
@@ -369,6 +413,9 @@ export class Viewport {
   outputSrgb: boolean;
   far: number;
   lens: ViewportLens = { kind: 'fixed' };
+  /** A free look-at camera (`setLookAt`) in place of the AC camera of `setCamera`; null = the AC camera. */
+  private look: { eye: [number, number, number]; target: [number, number, number]; fovDeg: number; near: number; far: number } | null = null;
+  private markerPass: MarkerPass | null = null;
   /** CreatureMode::m_clrAmbientLight (grey). */
   ambient = CREATURE_MODE_AMBIENT;
   /** The light: AC direction it TRAVELS along, and its intensity (colour white). UIElement_Viewport::SetLight. */
@@ -449,8 +496,36 @@ export class Viewport {
 
   /** CreatureMode::SetCameraPosition + SetCameraDirection((0, roll, 0)): the camera at AC `position`, rolled about the view axis. */
   setCamera(position: AcVec3, rollDeg = 0): void {
+    this.look = null;
     this.cameraPos[0] = position[0]; this.cameraPos[1] = position[1]; this.cameraPos[2] = position[2];
     this.rollDeg = rollDeg;
+  }
+
+  /**
+   * A free camera: at `eye`, looking at `target`, +Y up, in the renderer's frame (a scene view's own, unlike the AC camera of `setCamera`), with the vertical `fovDeg` and the near and
+   * far planes. It takes the place of `setCamera` and `setLens` until `setCamera` is called again. The projection carries the world's mirror (`cameraProjectionInto`), as every acgl2 view does: a
+   * scene built for a right-handed, unmirrored view maps into this frame by negating z (`Dungeon3DView` does).
+   */
+  setLookAt(eye: RenderVec3, target: RenderVec3, fovDeg: number, near: number, far: number): void {
+    const l = this.look ??= { eye: [0, 0, 0], target: [0, 0, 0], fovDeg: 45, near: 0.5, far: 600 };
+    l.eye[0] = eye[0]; l.eye[1] = eye[1]; l.eye[2] = eye[2];
+    l.target[0] = target[0]; l.target[1] = target[1]; l.target[2] = target[2];
+    l.fovDeg = fovDeg; l.near = near; l.far = far;
+  }
+
+  /**
+   * The viewport's own marker pass (created on first use): meshes and items the host defines as data, drawn into this viewport's target after its objects (`render`). The same
+   * pass the world's markers use (`Acgl2.markers`), with its own meshes and textures; the lit shade (`MARKER_SHADE_LIT`) takes this viewport's light (`setLight`) and the pass's hemisphere.
+   * A host calls `markers.begin()` and `markers.next()` per item each frame before `render`.
+   */
+  get markers(): MarkerPass {
+    if (this.disposed) throw new Error('acgl2: viewport disposed');
+    if (this.markerPass === null) {
+      const h = this.host;
+      this.markerPass = new MarkerPass({ gl: h.gl, cache: h.cache, executor: h.executor, program: () => h.markerProgram(), bindFrame: () => { this.ubos?.bind(); } });
+      this.markerPass.active = true;
+    }
+    return this.markerPass;
   }
 
   /** UIElement_Viewport::SetLight: ONE distant light travelling along the AC `direction`, white, of `intensity`. */
@@ -523,7 +598,7 @@ export class Viewport {
   }
 
   /** The context was lost and restored: the uniform objects are gone. */
-  contextLost(): void { this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.off?.contextLost(); }
+  contextLost(): void { this.markerPass?.contextLost(); this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.off?.contextLost(); }
 
   /** Remove every object (and the items they hold) and free the uniform objects. */
   dispose(): void {
@@ -531,6 +606,7 @@ export class Viewport {
     this.dropLayer();
     for (let x = 0; x < this.band.top; x++) { const h = this.band.handleOf(x); if (h >= 0) this.objects.remove(h); }
     this.disposed = true;
+    this.markerPass?.dispose(); this.markerPass = null;
     this.off?.dispose(); this.off = null;
     this.ubos?.dispose(); this.ubos = null;
   }
@@ -540,11 +616,13 @@ export class Viewport {
   private prepareFrame(timeSec: number, image: boolean): void {
     const f = this.lastFrame;
     const aspect = this.renderW / this.renderH;
-    const lens = resolveLensInto(this.resolved, this.lens, aspect);
+    const look = this.look;
+    const lens = look === null ? resolveLensInto(this.resolved, this.lens, aspect) : this.resolved;
+    if (look !== null) { lens.fovDeg = look.fovDeg; lens.near = look.near; }
     f.fovDeg = lens.fovDeg; f.near = lens.near; f.aspect = aspect;
-    const pose = creatureCameraPoseInto(this.pose, this.cameraPos, this.rollDeg);
+    const pose = look === null ? creatureCameraPoseInto(this.pose, this.cameraPos, this.rollDeg) : lookAtPoseInto(this.pose, look.eye, look.target);
     cameraViewMatrixInto(f.view, pose);
-    cameraProjectionInto(f.proj, lens.fovDeg, aspect, lens.near, this.far, true);
+    cameraProjectionInto(f.proj, lens.fovDeg, aspect, lens.near, look === null ? this.far : look.far, true);
     f.cameraPos[0] = this.pose.position.x; f.cameraPos[1] = this.pose.position.y; f.cameraPos[2] = this.pose.position.z;
     const li = this.lightOn ? this.lightIntensity : 0;
     if (this.lightOn) toLightInto(f.sunDir, this.lightDirection); else { f.sunDir[0] = 0; f.sunDir[1] = 1; f.sunDir[2] = 0; }
@@ -629,6 +707,8 @@ export class Viewport {
     if (layer !== null) layer.draw(0); // the particles' opaque and clip batches after the objects' own (all of one cell list in retail, depth-tested)
     if (layer !== null && layer.recordCount(1) > 0 && layer.prepareDraw(1)) this.drawAlphaWithParticles(layer, ctx);
     else if (this.alN > 0) h.executor.execute(this.alphaList, this.alN, ctx);
+    const mk = this.markerPass;
+    if (mk !== null) { mk.beginFrame(f.view); mk.draw(f.cameraPos); } // the viewport's own markers (a scene view's meshes), over its objects
     h.shadowLeave();
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;

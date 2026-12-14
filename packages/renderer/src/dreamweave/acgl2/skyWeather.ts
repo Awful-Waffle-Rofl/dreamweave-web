@@ -13,7 +13,9 @@
  * `PhysicsScriptDeps.skyEmitterSink`, and three builds nothing for it. This class keeps each carrier's world matrix current for acgl2 and steps the two SKY layers.
  * STEP OWNER: this class steps only `target.skyParticles` (each layer once per frame, only while a carrier exists); it never calls the main manager's `update`, so the
  * world's particle feed stays the single owner of the world emitters' step and a later feed cannot double-step them.
- * When acgl2 is not drawing the sky at the moment an emitter is created (acgl2 off) the sink declines and three's own emitter is built.
+ * When acgl2 cannot start the emitter at the moment it is created (before its first frame, while it is not drawing the sky, after `release`) the sink still takes it: the
+ * emitter waits, with its anchor, info and offset, and `frame` starts it the first frame acgl2 draws the sky (a carrier starts its scripts once per window, so a declined
+ * emitter would never come back, and three draws no particles). A `release` puts the emitters acgl2 held back to waiting the same way.
  */
 import type * as THREE from 'three';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
@@ -30,6 +32,18 @@ export interface SkyWeatherTarget {
 
 interface Carrier { anchor: THREE.Object3D; matrix: Float64Array; props: number; handles: number[] }
 
+/** What the script player holds for a sky emitter: acgl2's handle `h` (0 while the emitter waits for acgl2), and what restarts it. */
+interface SkyHandle {
+  h: number;
+  readonly anchor: THREE.Object3D;
+  readonly info: ParticleEmitterInfo;
+  readonly offset: { x: number; y: number; z: number };
+  carrier: Carrier | null;
+  /** Stopped, destroyed, or acgl2 built nothing for it: it is never (re)started. */
+  ended: boolean;
+  disposed: boolean;
+}
+
 const SCRATCH: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
 
 export class SkyWeatherEmitters {
@@ -40,18 +54,41 @@ export class SkyWeatherEmitters {
   private readonly byAnchor = new Map<THREE.Object3D, Carrier>();
   private readonly list: Carrier[] = [];
 
-  /** The script player's `skyEmitterSink`: the emitter goes to acgl2 while acgl2 is drawing the sky, else null (three builds its own). */
+  /** The emitters waiting for acgl2 (see the header): started by `frame` when acgl2 draws the sky. */
+  private readonly pending: SkyHandle[] = [];
+  /** The started emitters by acgl2 handle (what `release` puts back to waiting). */
+  private readonly byHandle = new Map<number, SkyHandle>();
+
+  /** The script player's `skyEmitterSink`: the emitter goes to acgl2 now, or waits for it; null only when acgl2 builds nothing for it (three's emitter is no better off). */
   readonly sink = (anchor: THREE.Object3D, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }): ParticleSystem | null => {
-    const t = this.target;
-    if (!t || !this.active || !t.startSkyParticle || !t.particles) return null;
-    const props = Number(anchor.userData.skyProps ?? 0) >>> 0;
-    let c = this.byAnchor.get(anchor);
-    if (!c) { c = { anchor, matrix: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), props, handles: [] }; this.byAnchor.set(anchor, c); this.list.push(c); }
-    const h = t.startSkyParticle((props & 1) !== 0, info, c.matrix, offset);
-    if (h === 0) return null; // acgl2 builds none (no hardware GfxObj): three's emitter is no better off, but it stays the one answer
-    c.handles.push(h);
-    return this.handleFor(h, c);
+    const sh: SkyHandle = { h: 0, anchor, info, offset: { x: offset.x, y: offset.y, z: offset.z }, carrier: null, ended: false, disposed: false };
+    if (this.canStart()) {
+      if (!this.start(sh)) return null;
+    } else {
+      this.pending.push(sh);
+    }
+    return this.handleFor(sh);
   };
+
+  private canStart(): boolean {
+    const t = this.target;
+    return !!t && this.active && !!t.startSkyParticle && !!t.particles;
+  }
+
+  /** Start `sh` in acgl2 on its carrier; false when acgl2 built none (no hardware GfxObj). Needs `canStart()`. */
+  private start(sh: SkyHandle): boolean {
+    const t = this.target!;
+    const props = Number(sh.anchor.userData.skyProps ?? 0) >>> 0;
+    let c = this.byAnchor.get(sh.anchor);
+    if (!c) { c = { anchor: sh.anchor, matrix: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), props, handles: [] }; this.byAnchor.set(sh.anchor, c); this.list.push(c); }
+    const h = t.startSkyParticle!((props & 1) !== 0, sh.info, c.matrix, sh.offset);
+    if (h === 0) { sh.ended = true; return false; }
+    sh.h = h;
+    sh.carrier = c;
+    c.handles.push(h);
+    this.byHandle.set(h, sh);
+    return true;
+  }
 
   /** Once per acgl2 frame, before `beginFrame`: the carriers' retail frames from the camera, then acgl2's particle step. `skyDrawn` = acgl2 draws the sky objects this frame. */
   frame(target: SkyWeatherTarget, camera: ArrayLike<number>, nowMs: number, skyDrawn: boolean): void {
@@ -59,6 +96,7 @@ export class SkyWeatherEmitters {
     this.active = skyDrawn;
     const dt = this.lastNowMs < 0 ? 0 : Math.max(0, (nowMs - this.lastNowMs) * 0.001);
     this.lastNowMs = nowMs;
+    if (this.pending.length > 0 && this.canStart()) this.startPending();
     const live = target.particles;
     const list = this.list;
     // Backwards, so a swap-remove puts an already-visited carrier into the freed slot.
@@ -68,7 +106,7 @@ export class SkyWeatherEmitters {
       const f = skyObjectFrameRaw(c.props, camera[0], camera[1], camera[2], SCRATCH);
       c.matrix[12] = f.cellX + f.localX; c.matrix[13] = f.cellY + f.localY; c.matrix[14] = f.cellZ + f.localZ;
       const hs = c.handles;
-      if (live) for (let j = hs.length - 1; j >= 0; j--) if (live.emitterOf(hs[j]) === undefined) removeAt(hs, j);
+      if (live) for (let j = hs.length - 1; j >= 0; j--) if (live.emitterOf(hs[j]) === undefined) { this.byHandle.delete(hs[j]); removeAt(hs, j); }
     }
     const layers = target.skyParticles;
     if (layers && list.length > 0 && dt > 0) for (let i = 0; i < layers.length; i++) layers[i].update(dt);
@@ -80,8 +118,24 @@ export class SkyWeatherEmitters {
     removeAt(list, i);
   }
 
-  /** acgl2 is off or failed: the emitters it held are gone with it, and the sink declines until the next frame. */
+  /** The waiting emitters start (oldest first); one acgl2 builds nothing for ends. */
+  private startPending(): void {
+    const q = this.pending.splice(0, this.pending.length);
+    for (const sh of q) if (!sh.ended && !sh.disposed) this.start(sh);
+  }
+
+  /** acgl2 is off or failed: the emitters it held are gone with it. The ones still running wait for the next frames, started again (a carrier starts its scripts once per window). */
   release(): void {
+    const t = this.target;
+    for (const c of this.list) {
+      const hs = c.handles;
+      for (let j = 0; j < hs.length; j++) {
+        const sh = this.byHandle.get(hs[j]);
+        if (!sh || sh.ended || sh.disposed || !t?.particles || t.particles.emitterOf(hs[j]) === undefined) continue;
+        sh.h = 0; sh.carrier = null; this.pending.push(sh);
+      }
+    }
+    this.byHandle.clear();
     this.target = null;
     this.active = false;
     this.lastNowMs = -1;
@@ -92,20 +146,32 @@ export class SkyWeatherEmitters {
   /** The carriers the host keeps a matrix for (tests). */
   get carrierCount(): number { return this.list.length; }
 
-  private handleFor(h: number, c: Carrier): ParticleSystem {
+  private handleFor(sh: SkyHandle): ParticleSystem {
     const owner = this;
-    let disposed = false;
     const object3D = { visible: true, parent: null as unknown };
     const handle = {
-      acgl2Handle: h,
-      stop(): void { owner.target?.particles?.stop(h); },
-      get isDone(): boolean { return disposed || !owner.target?.particles || owner.target.particles.emitterOf(h) === undefined; },
-      get isDisposed(): boolean { return disposed; },
+      get acgl2Handle(): number { return sh.h; },
+      stop(): void {
+        if (sh.h !== 0) owner.target?.particles?.stop(sh.h);
+        else owner.endPending(sh); // it never started: no particle was ever born, so a stop is an end
+        sh.ended = true;
+      },
+      get isDone(): boolean { return sh.disposed || sh.ended && sh.h === 0 || (sh.h !== 0 && (!owner.target?.particles || owner.target.particles.emitterOf(sh.h) === undefined)); },
+      get isDisposed(): boolean { return sh.disposed; },
       object3D,
       rebindParent(): void { /* a sky carrier is never rebuilt */ },
-      releaseAcgl2(): void { if (disposed) return; disposed = true; removeValue(c.handles, h); owner.target?.particles?.destroy(h); },
+      releaseAcgl2(): void {
+        if (sh.disposed) return;
+        sh.disposed = true;
+        if (sh.h !== 0) { owner.byHandle.delete(sh.h); if (sh.carrier) removeValue(sh.carrier.handles, sh.h); owner.target?.particles?.destroy(sh.h); } else owner.endPending(sh);
+      },
     };
     return handle as unknown as ParticleSystem;
+  }
+
+  private endPending(sh: SkyHandle): void {
+    const i = this.pending.indexOf(sh);
+    if (i >= 0) removeAt(this.pending, i);
   }
 }
 

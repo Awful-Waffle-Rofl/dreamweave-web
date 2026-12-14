@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
-import { acgl2ShadowRecord, noteThreeOffFrame, threeOffGate } from '../gfx/shadows/live.js';
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { noteThreeOffFrame, threeOffGate } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
@@ -16,6 +17,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
+import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
@@ -24,6 +26,9 @@ export const ACGL2_HANDLE_KEY = 'acgl2';
 
 /** What the player reads when acgl2 cannot draw the world (it cannot install, the device was lost, the context did not come back). The world is blank behind it: there is no three.js fallback. */
 export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the page to restore it.';
+
+/** Frames the shadow may stay off before acgl2's near map is freed (about 5 s at 60 fps; the three pass it replaces freed its map after 5 s). */
+export const SHADOW_IDLE_FRAMES = 300;
 
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
 export interface Acgl2Instance extends Acgl2FrameApi {
@@ -64,9 +69,11 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setListFix?(on: boolean): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
-  /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into the host's map, and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
-  drawShadowCasters?(framebuffer: WebGLFramebuffer, size: number, map: ArrayLike<number>): number;
-  setShadowReceiver?(r: { texture: WebGLTexture; map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
+  /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
+  drawShadowCasters?(size: number, map: ArrayLike<number>): number;
+  /** Free the near map after shadows have been idle (`SHADOW_IDLE_FRAMES`); the next `drawShadowCasters` allocates it again. */
+  releaseShadowMap?(): void;
+  setShadowReceiver?(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -203,6 +210,8 @@ export interface Acgl2Installation {
   readonly handle: Acgl2Handle;
   /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
   readonly creatureViews: Acgl2CreatureViews;
+  /** The scene views acgl2 draws (the Dungeon 3D View): `open()` answers null whenever acgl2 cannot draw one (blank view and a notice, never another draw). */
+  readonly sceneViews: Acgl2SceneViews;
   /** The portal tunnel, drawn on acgl2's canvas (C9): GameUI opens it and feeds its view, main.ts draws it once per frame. */
   readonly portalTunnel: Acgl2PortalTunnel;
   /** three draws nothing in the world frame (acgl2's hook is the scene host's world draw). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off. */
@@ -242,6 +251,10 @@ export interface Acgl2Info {
   models: (Acgl2ModelStats & { degraded: Array<{ surfaceId: number; textureId: number; clamp: boolean }> }) | null;
   /** The texture arrays' buckets and byte budget, null while not built or without the report. */
   textureArrays: Acgl2TextureSummary | null;
+  /** The scene views' (Dungeon 3D) marker-pass books of their last draw, one entry per open view. */
+  sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
+  /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
+  markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
 }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
@@ -289,6 +302,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
+  /** The marker pass's own books (its `stats`, when the core has it) and what the adopter queued last frame (diagnostics: `acDebug.acgl2Info().markers`). */
+  const markerReading = (): Acgl2Info['markers'] => {
+    const st = (instance?.markers as unknown as { stats?: { meshes: number; textures: number; items: number; draws: number; skipped: number } } | null | undefined)?.stats;
+    return st ? { ...st, queued: deps.markers?.items ?? 0 } : null;
+  };
   let wanted = false;
   let failure: string | null = null;
   let feedState: Acgl2Info['worldFeed'] = 'none';
@@ -302,6 +320,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let lastFocus = -1;
   const views = new CreatureViewsHost({
     instance: () => instance,
+    wanted: () => wanted,
+    contextLost: () => contextLost,
+    resetState: () => { host.renderer?.resetState(); },
+    log,
+  });
+  const sceneViews = new SceneViewsHost({
+    instance: () => instance as unknown as { readonly viewports?: SceneViewportSetLike | null; invalidateGlState(): void } | null, // the real `Acgl2` satisfies both views' slices of its viewport set
     wanted: () => wanted,
     contextLost: () => contextLost,
     resetState: () => { host.renderer?.resetState(); },
@@ -377,6 +402,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     detachCells();
     detachObjects();
     views.closeAll(false); // their viewports die with the instance
+    sceneViews.closeAll(false);
     tunnel.forget(); // ... and so does the tunnel's
     const dead = instance;
     instance = null;
@@ -451,40 +477,28 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const drawsFrame = (): boolean =>
     handle.enabled && instance !== null && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
-  // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass fits the near cascade only (live.ts acgl2ShadowRecord.takeover).
+  // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host fits the near cascade into the shadow record (shadowHost.ts; the record's `takeover` is
+  // this predicate). acgl2 owns the map and the casters (`Acgl2.drawShadowCasters`): there is no three map, target or pass.
   const takeoverNow = (): boolean => shadowWanted(handle.knobs) && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
-  const claimShadowTakeover = (): void => { acgl2ShadowRecord.takeover = takeoverNow; };
+  const claimShadowTakeover = (): void => { shadowRecord.takeover = takeoverNow; };
   const releaseShadowTakeover = (): void => {
-    if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
+    if (shadowRecord.takeover === takeoverNow) shadowRecord.takeover = null;
   };
 
-  // M6 sun shadow (`knobs.shadow`): the near cascade map is three's; its framebuffer and depth texture come from public GL queries after binding its render target, kept while the
-  // target is the same object (three reallocates a map only on a size change or after it was freed).
-  let shTarget: unknown = null;
-  let shFb: WebGLFramebuffer | null = null;
-  let shTex: WebGLTexture | null = null;
+  // M6 sun shadow (`knobs.shadow`): the fit of this frame (the shadow record, valid only when the host fitted) is drawn and set as the receiver, in the frame's shadow step after `beginFrame`.
   const shSun = [0, 1, 0];
-  const shRecv = { texture: null as unknown as WebGLTexture, map: acgl2ShadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
+  const shRecv = { map: shadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
+  let shIdle = 0; // frames since the shadow last drew: the map is held for a while after the shadows turn off (a flip back is free), then freed
   const shadowStep = (a: Acgl2Instance): void => {
-    const rec = acgl2ShadowRecord;
-    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
-    const r = host.renderer!;
-    if (rec.target !== shTarget) {
-      shTarget = rec.target; shFb = null; shTex = null;
-      const gl = r.getContext() as WebGL2RenderingContext;
-      const prev = r.getRenderTarget();
-      try {
-        r.setRenderTarget(rec.target as THREE.WebGLRenderTarget);
-        shFb = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-        // A depth TEXTURE attachment (the map is sampled), not a renderbuffer: the type says which the name is.
-        const isTex = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.TEXTURE;
-        shTex = isTex ? gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) as WebGLTexture | null : null;
-      } finally { r.setRenderTarget(prev); }
+    const rec = shadowRecord;
+    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || !drawsFrame()) {
+      if (++shIdle === SHADOW_IDLE_FRAMES) a.releaseShadowMap?.();
+      return;
     }
-    if (!shFb || !shTex) return;
-    if (a.drawShadowCasters(shFb, rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
+    shIdle = 0;
+    if (a.drawShadowCasters(rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
-    shRecv.texture = shTex; shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
+    shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);
     rec.drawn = true;
   };
@@ -514,7 +528,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   function hookBody(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
-    acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
+    hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
+    shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
     // A frame acgl2 cannot draw is the matrix walk and a clear: acgl2 is off or not built, the context is lost, the view has no feed (indoors without the cell feed), or the camera
     // lacks the world mirror (acgl2's winding assumes it; every real camera has it, CORE.18). Nothing is handed to three.
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
@@ -577,7 +592,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try { deps.horizon.release(); } catch { /* the adopter forgets its books regardless */ }
       }
     }
-    // The world markers: the overlays moved their three meshes already (the frame loop); acgl2 draws them after its alpha pass.
+    // The world markers: the overlays wrote their items into the marker record already (the frame loop); the adopter copies the record into acgl2, which draws it after its alpha pass.
     if (deps.markers) {
       try { deps.markers.frame(a.markers ?? null); } catch (err) {
         log('[acgl2] world markers threw', err);
@@ -649,9 +664,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       host.worldDrawHook = hook; // no three.js path: a switched-off acgl2 is a blank world (the hook clears every frame)
-      deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
+      deps.skyWeather?.release(); // its emitters live in the instance: the running ones wait and start again when acgl2 next draws the sky (the sink takes new ones the same way)
       releaseAdopters();
       releaseShadowTakeover();
+      sceneViews.closeAll(true);
       tunnel.release(); // the instance goes with the switch: so does its tunnel viewport (the next draw builds a new one)
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
@@ -684,8 +700,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const onLost = (): void => { contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); }; // the feed's last-frame pick data is gone with the context
   const redrawViews = (): void => { try { deps.onRestored?.(); } catch (err) { log('[acgl2] views redraw after context restore threw', err); } };
   const onRestored = (): void => {
-    // The shadow map's framebuffer and depth texture were looked up in the old context: forget them, the next shadow step looks them up again.
-    shTarget = null; shFb = null; shTex = null;
     const a = instance;
     if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); return; }
     try {
@@ -710,6 +724,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   return {
     handle,
     creatureViews: views,
+    sceneViews,
     portalTunnel: tunnel,
     threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
@@ -728,6 +743,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
       models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
       textureArrays: instance?.textures ? instance.textures.summary() : null,
+      sceneViews: sceneViews.report(),
+      markers: markerReading(),
     }),
     dispose() {
       setEnabled(false);

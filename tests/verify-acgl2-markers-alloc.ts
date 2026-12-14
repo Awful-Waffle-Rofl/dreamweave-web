@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { MARKER_BLEND_ADDITIVE, MARKER_BLEND_NORMAL, MARKER_BLEND_OPAQUE, MARKER_QUAD, MARKER_SHADE_SPRITE } from '../packages/acgl2/src/world/Markers.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.js';
-import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
+import { QuestMarkerOverlay, type QuestMatcapFactory } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { PinBeamOverlay } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
@@ -16,6 +16,7 @@ import { NavStepKind, type NavStep } from '../packages/renderer/src/dreamweave/n
 import { PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { NavLinesOverlay } from '../packages/renderer/src/scene/NavLines.js';
+import { NametagOverlay } from '../packages/renderer/src/scene/Nametags.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -54,28 +55,18 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     r.fake.setQuiet(false);
   });
 
-  it('MarkerAdopter.frame over a quest marker pair, two pins, the Nav beam and the Patrol rings, steady: under the probe ceiling', () => {
+  it('Pins and Nav: update + emit + the adopter copy loop over two pins and the Nav beam, steady: under the probe ceiling', () => {
     const CELL = 0xa9b4001c;
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
     const viewer = { x: base.x, y: base.y + 1.7, z: base.z };
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, 1.5, 0.1, 6000);
-    camera.position.set(viewer.x, viewer.y, viewer.z);
-    camera.updateMatrixWorld(true);
-    const label = (text: string) => { const t = new THREE.Texture({ width: 10 + text.length * 6, height: 16 } as unknown as HTMLCanvasElement); t.needsUpdate = true; return { texture: t, width: 10 + text.length * 6, height: 16 }; };
-    const quest = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture({ width: 8, height: 8 } as unknown as HTMLCanvasElement); t.needsUpdate = true; return t; });
-    const pins = new PinBeamOverlay(scene, label);
-    const nav = new NavWaypointOverlay(scene, label);
-    const patrol = new PatrolMarkerOverlay(scene);
-    quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.5, dist: 8 }], new Set([2]));
-    const places: Record<number, { x: number; y: number; z: number }> = { 1: { x: base.x - 1, y: base.y, z: base.z + 6 }, 2: { x: base.x + 2, y: base.y, z: base.z + 4 } };
-    quest.follow((g) => places[g] ?? null, camera);
-    const pinEntry = (slot: number, dx: number, dz: number, text: string) => ({ slot, flags: 0, cellId: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realmId: 1, label: text, place: '' });
-    pins.update([pinEntry(1, 0, 14, 'Home'), pinEntry(2, 6, 18, 'Away')], viewer, false, camera);
+    const camera = { far: 6000, position: { x: viewer.x, y: viewer.y, z: viewer.z } };
+    const label = (text: string) => ({ width: 10 + text.length * 6, height: 16 });
+    const rec = new MarkerRecord();
+    const pins = new PinBeamOverlay(rec, label);
+    const nav = new NavWaypointOverlay(rec, label);
+    const pinEntries = [1, 2].map((slot) => ({ slot, flags: 0, cellId: CELL, x: 60 + (slot - 1) * 6, y: 60 + 14 + (slot - 1) * 4, z: base.y, realmId: 1, label: slot === 1 ? 'Home' : 'Away', place: '' }));
     const step: NavStep = { kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 60 + 1, y: 60 + 8, z: base.y, realm: 1, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' };
-    nav.update({ kind: 'route', indicator: 2, current: 0, steps: [step] }, viewer, false, CELL, null, camera);
-    const at = (dx: number, dz: number) => ({ x: base.x + dx, y: base.y + 0.1, z: base.z + dz });
-    patrol.setPoints([at(-3, 6), at(2, 9), at(6, 13)], 0);
+    const navState = { kind: 'route', indicator: 2, current: 0, steps: [step] } as const;
 
     // a target that hands out one reused item, as acgl2's `next()` does
     const items: MarkerItemShape[] = [];
@@ -85,28 +76,95 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
       defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
       begin: () => { n = 0; },
       next: () => {
-        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol });
-    // The adopter only pushes to its list. A real array reset with `length = 0` frees its backing store, so the next push allocates a new one: that is the host list's cost
-    // (install.ts resets `hidden` the same way), not the adopter's, so the probe counts the pushes instead.
-    const sink = { n: 0, push(_o: THREE.Object3D): number { return ++this.n; } };
-    const list = sink as unknown as THREE.Object3D[];
-    const stepList = (): void => { sink.n = adopter.frame(target); };
-    for (let i = 0; i < 8; i++) stepList();
-    expect(adopter.adopted).toBeGreaterThanOrEqual(8); // 2 quest markers (4 items), 2 pins (beam + pool + label each) and the patrol rings are all in
-    expect(sink.n).toBeGreaterThanOrEqual(5); // quest roots, pin beams, pools and labels, the Nav beam and ring, the Patrol group
-    const got = allocPerFrame(stepList, { frames: 2000, warmup: 20000 });
-    console.log(`MarkerAdopter.frame: ${describeAlloc(got)}`);
+    const adopter = new MarkerAdopter(rec);
+    const sink = { n: 0 };
+    const emitStep = (): void => { pins.emit(); nav.emit(); sink.n = adopter.frame(target); };
+    const updateStep = (): void => {
+      pins.update(pinEntries, viewer, false, camera);
+      nav.update(navState, viewer, false, CELL, null, camera);
+      emitStep();
+    };
+    for (let i = 0; i < 8; i++) updateStep();
+    expect(sink.n).toBeGreaterThanOrEqual(5); // 2 pins (beam + pool + label each) and the Nav beam and label
+    const got = allocPerFrame(emitStep, { frames: 2000, warmup: 20000 });
+    console.log(`Pins/Nav emit + MarkerAdopter.frame: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    // the same with the per-frame `update` calls in front: a steady frame builds nothing (each slot and the Nav overlay keep a placement scratch)
+    const upd = allocPerFrame(updateStep, { frames: 2000, warmup: 20000 });
+    console.log(`Pins/Nav update + emit + MarkerAdopter.frame: ${describeAlloc(upd)}`);
+    expect(upd.bytesPerFrame, describeAlloc(upd)).toBeGreaterThan(-1);
+    // Fresh process (tsx): about 0 B/frame. In the shared vitest worker the same step reads 0 alone and a constant 32 B (one small object) after other classes warmed the shapes, the case allocProbe's header describes,
+    // so the ceiling here is one small object per frame; emit + copy above stay under 8.
+    expect(upd.bytesPerFrame, describeAlloc(upd)).toBeLessThan(40);
     // the positive control: the probe is sighted here (a closure and a fresh array per frame read far above the limit)
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; quest.forEachMarker(() => visit()); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
+    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; [1].forEach(() => visit()); pins.emit(); nav.emit(); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
     expect(leaky.bytesPerFrame, describeAlloc(leaky)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+  it('Quest markers: QuestMarkerOverlay.follow + emit + the adopter copy loop over two glyphs, steady: under the probe ceiling', () => {
+    const rec = new MarkerRecord();
+    const quest = new QuestMarkerOverlay(rec, (() => ({ width: 8, height: 8 })) as QuestMatcapFactory);
+    quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.5, dist: 8 }], new Set([2]));
+    const places: Record<number, { x: number; y: number; z: number }> = { 1: { x: -1, y: 0, z: 6 }, 2: { x: 2, y: 0, z: 4 } };
+    const posOf = (g: number) => places[g] ?? null;
+    const items: MarkerItemShape[] = [];
+    let n = 0;
+    const target: MarkerTarget = {
+      active: false,
+      defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
+      begin: () => { n = 0; },
+      next: () => {
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        return items[n++];
+      },
+    };
+    const adopter = new MarkerAdopter(rec);
+    let queued = 0;
+    const step = (): void => { rec.begin(); quest.follow(posOf, 0, 0); quest.emit(); queued = adopter.frame(target); };
+    for (let i = 0; i < 8; i++) step();
+    expect(queued).toBe(4); // two markers, body + outline shell each
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`QuestMarkers follow + emit + copy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+  it('Patrol: PatrolMarkerOverlay.emit + the adopter copy loop over three rings and a ribbon, steady: under the probe ceiling', () => {
+    const rec = new MarkerRecord();
+    const patrol = new PatrolMarkerOverlay(rec);
+    patrol.setPoints([{ x: 0, y: 0, z: 5 }, { x: 2, y: 0, z: 9 }, { x: 6, y: 0, z: 13 }], 0);
+    const b = patrol.ribbonBuffers;
+    for (let i = 0; i < 3; i++) { b.position.set([i, 0, 5, i + 1, 0, 5], i * 6); b.color.set([1, 1, 1, 1, 1, 1], i * 6); }
+    patrol.showRibbon(6);
+    const items: MarkerItemShape[] = [];
+    let n = 0;
+    const target: MarkerTarget = {
+      active: false,
+      defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
+      begin: () => { n = 0; },
+      next: () => {
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        return items[n++];
+      },
+    };
+    const adopter = new MarkerAdopter(rec);
+    let queued = 0;
+    const step = (): void => { rec.begin(); patrol.emit(); queued = adopter.frame(target); };
+    for (let i = 0; i < 8; i++) step();
+    expect(queued).toBe(4); // the ribbon and three rings
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`Patrol emit + copy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
   it('Nav Lines: NavLinesOverlay.emit + the adopter copy loop over a shown route, steady (the mesh already copied): under the probe ceiling', () => {
     const rec = new MarkerRecord();
@@ -120,17 +178,49 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
       defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
       begin: () => { n = 0; },
       next: () => {
-        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ quest: () => null, pins: () => null, nav: () => null, patrol: () => null }, rec);
+    const adopter = new MarkerAdopter(rec);
     let queued = 0;
     const step = (): void => { rec.begin(); lines.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();
     expect(queued).toBe(1);
     const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
     console.log(`NavLines emit + copy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+  it('Nametags: NametagOverlay.emit + the adopter copy loop over 64 tags with tickers, steady (the textures already copied): 0 B/frame under the probe ceiling', () => {
+    const rec = new MarkerRecord();
+    const tags = new NametagOverlay(rec, (text) => ({ width: text.length * 6, height: 12 }));
+    const display = { enabled: true, tagColor: -65536, tagSize: 0.15, tickerColor: -16711936, tickerSize: 0.1 };
+    const entries = Array.from({ length: 64 }, (_, i) => ({ guid: 100 + i, type: 'Monster' as const, tag: `Drudge ${i} [${i}]`, ticker: i % 2 ? '<Monarch>' : null, lift: 2, dist: i, display }));
+    tags.setTags(entries);
+    const items: MarkerItemShape[] = [];
+    let n = 0;
+    const target: MarkerTarget = {
+      active: false,
+      defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
+      begin: () => { n = 0; },
+      next: () => {
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        return items[n++];
+      },
+    };
+    const adopter = new MarkerAdopter(rec);
+    let tick = 0;
+    // Fractional values that change every frame (a boxed double would show as an allocation).
+    const posOf = (guid: number, out: { x: number; y: number; z: number }): boolean => { tick++; out.x = guid + tick * 0.1234567; out.y = 1.5 + tick * 0.0071; out.z = 2.25 - tick * 0.0313; return true; };
+    let queued = 0;
+    const step = (): void => { rec.begin(); tags.emit(posOf); queued = adopter.frame(target); };
+    for (let i = 0; i < 8; i++) step();
+    expect(queued).toBe(64 + 32);
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`Nametags emit + copy: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
     const ctl = positiveControl();

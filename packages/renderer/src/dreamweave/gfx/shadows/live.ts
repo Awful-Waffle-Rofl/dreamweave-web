@@ -1,9 +1,16 @@
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+
 /**
- * Whether the sun shadow pass can draw (the effects in force carry `shadows`), set by the shadows phase's effects
- * listener (index.ts) as the effects change, before the next frame. Read by code that must not hide a caster while
- * the caster pass would read its `visible` (dreamweave/world/doorwayRectCull.ts). `castShadow` alone is not that
- * signal: casters keep it after shadows leave the effects (index.ts disable clears no flag), so a page that was
- * once on High carries castShadow on every caster at Classic too. No imports: a leaf module.
+ * What is left of the host's sun-shadow state after the sun-shadow cutover (C7). The shadow state itself (the map, the near volume, `drawn`, the takeover predicate, the fit listener) is
+ * the three-free record `@ac/world-geom/records/shadow.js`, written by dreamweave/acgl2/shadowHost.ts; three's shadow pass, its gate, its caster exclusion and its near-cascade record
+ * are deleted. This module keeps only what other files still read: the cell-visibility code (doorwayRectCull, backdropClip: their casters are three meshes nothing draws into a map any
+ * more, so the unit that deletes those files deletes these two lists with them) and the three-off gate (the dead-three sweep deletes it).
+ */
+
+/**
+ * Whether the effects in force carry `shadows` (the High tier), set by the shadow host's effects listener (dreamweave/acgl2/shadowHost.ts) as the effects change, before the next frame.
+ * Read by code that must not hide a caster while a caster pass would read its `visible` (dreamweave/world/doorwayRectCull.ts): that rule is dead under the three-off frame, see
+ * `casterShadowsLive`.
  */
 export const sunShadowsLive = { on: false };
 
@@ -104,6 +111,6 @@ export function threeOffOn(): boolean { return threeOffGate.active !== null && t
 
 /**
  * Whether shadow casters are live for the frame about to be drawn, by whoever draws them: three's caster pass (the effects in force carry `shadows`, `sunShadowsLive`) or, while acgl2 draws the
- * frame alone, acgl2's own near-cascade draw of the last frame (`acgl2ShadowRecord.drawn`). Three's gates say nothing under threeOff: its pass does not run there.
+ * frame alone, acgl2's own near-cascade draw of the last frame (`shadowRecord.drawn`). Three's gates say nothing under threeOff: its pass does not run there.
  */
-export function casterShadowsLive(): boolean { return threeOffOn() ? acgl2ShadowRecord.drawn : sunShadowsLive.on; }
+export function casterShadowsLive(): boolean { return threeOffOn() ? shadowRecord.drawn : sunShadowsLive.on; }

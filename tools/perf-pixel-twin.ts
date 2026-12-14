@@ -35,7 +35,8 @@ import {
   ARMS, COMPARISONS, EXIT_UNTRUSTED, INJ_MIN_PIXELS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, SWITCH_COMPARISONS, UNINSTALL_TWIN_JS,
   armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask, type Arm, type SampleResult,
 } from './lib/pixel-twin-lib.ts';
-import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+/** The far shadow cascade's redraw cadence (renders). The cascade is gone (acgl2 draws the near one only); the warm-frame count the arms were built around is kept. */
+const SH_FAR_EVERY = 4;
 
 export const EXIT_USAGE = 64;
 export const DEFAULT_SCENARIO = 'ml-fight-replay';
