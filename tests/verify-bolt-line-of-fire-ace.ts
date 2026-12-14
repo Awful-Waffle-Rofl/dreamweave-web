@@ -24,6 +24,7 @@ import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
 import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 // Human (Setup 0x02000001) and Skeleton Warrior (0x02000059), portal.dat: Setup radius / height, first sphere radius.
 const HUMAN = { radius: 0.6788225173950195, height: 1.8350000381469727, physicsRadius: 0.47999998927116394 };
@@ -87,7 +88,7 @@ describe('ServerObjectManager.lineOfFire: the bolt\'s own path, door and all', (
   };
   const put = (som: ServerObjectManager, guid: number, y: number, over: Partial<ServerObject> = {}): void => {
     const o = {
-      guid, name: 'Skeleton Warrior', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), setupId: 0x02000059,
+      guid, name: 'Skeleton Warrior', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), record: Object.assign(new ObjectRecord(), { geometry: true }), setupId: 0x02000059,
       worldX: 100, worldZ: y, worldY: 0, collisionRadius: SKELETON.radius, collisionHeight: SKELETON.height, ...over,
     } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(guid, o);

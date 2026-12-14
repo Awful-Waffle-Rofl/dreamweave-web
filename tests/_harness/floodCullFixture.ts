@@ -15,6 +15,7 @@ export function addObject(som: ServerObjectManager, scene: object, guid: number,
   const root: RootLike = mesh ?? { visible: true, userData: { objCellId: cell }, parent: scene };
   const record = new ObjectRecord();
   record.drawn = true;
+  record.geometry = true; // a built root: its build produced parts
   record.cellId = cell | 0;
   const o = {
     guid, name: '', weenieClassId: 0, setupId: 0, iconId: 0, itemType: 0, physicsState: 0, position: null, worldX: 0, worldY: 0, worldZ: 0,

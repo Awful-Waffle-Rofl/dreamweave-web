@@ -523,8 +523,8 @@ export class Acgl2ObjectFeed {
   private readonly visit = (obj: FeedObject, guid: number): void => {
     try {
       const rc = obj.record;
-      // A record with no mesh (a failed appearance rebuild, `ServerObjectManager.markMeshless`) passes this gate and is declined by `rc.drawn` (NotLive), not here.
-      // A carried or wielded item is drawn as its holder's copy; an object with no parts has no record (the host files one exactly when it builds the parts), so nothing to draw.
+      // A record with no mesh (a build that gave none, a failed appearance rebuild: `ServerObjectManager.markMeshless`) passes this gate and is declined by `rc.drawn` (NotLive), not here.
+      // A carried or wielded item is drawn as its holder's copy; an object with no model (no Setup id) has no record (the host files one when the Setup id is known, whether or not it built a mesh), so nothing to draw.
       // Neither is stamped: a feed record it had goes.
       if (rc === undefined || obj.wielderId) return;
       const rec = this.recs.get(guid);

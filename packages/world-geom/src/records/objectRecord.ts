@@ -54,6 +54,12 @@ export class ObjectRecord {
   readonly quat = new Float64Array(4);
   objScale = 1;
   cellId = 0;
+  /**
+   * The host's build of this object produced drawable parts (a Setup that resolved with at least one part): what "the object has a mesh" meant to every reader before the record
+   * existed without one. False for an object that has a Setup id but whose build gave nothing (zero parts, a dat miss, a throw) - the record exists, the object is not in the
+   * world's collision, missile flight or body sync, as it was not when the mesh was the test.
+   */
+  geometry = false;
   drawn = false;
   hidden = false;
   noDegrade = false;
@@ -212,7 +218,7 @@ export class ObjectRecord {
     this.pos.fill(0);
     this.quat.fill(0); this.quat[3] = 1;
     this.objScale = 1; this.cellId = 0;
-    this.drawn = false; this.hidden = false; this.noDegrade = false;
+    this.geometry = false; this.drawn = false; this.hidden = false; this.noDegrade = false;
     this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.drawnFrame = -1;
     this.heldGuid = 0; this.heldLoc = -1; this.heldPlacement = NaN; this.held.length = 0;
     this.resetParts(0, this.partCount);
