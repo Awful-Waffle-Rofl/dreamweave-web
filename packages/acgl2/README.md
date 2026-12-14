@@ -424,7 +424,7 @@ Retail (decomp 11.4186; cite by name and address, the decomp is private):
 
 Host contract: call `drawSky(t, 0)` after `beginFrame` and before `drawOpaque`; `drawSky(t, 1)` after the host's own opaque draws and before `drawAlpha`. The host hides the sky objects'
 three.js pivots from its pre-pass (the clear, the gradient and the script anchors stay with three) and sets `FrameInput.sky` only while acgl2 draws the sky
-(`skyDrawnByAcgl2`: every Enhanced `sky`, `clouds` or `skydetail` layer that is on is one acgl2 draws itself, see "Sky layers" below, and `knobs.threeSky` off). `FrameInput.sky.follow` is the host's DreamWeave-edition switch.
+(`skyDrawnByAcgl2`: every Enhanced `sky`, `clouds` or `skydetail` layer that is on is one acgl2 draws itself, see "Sky layers" below). `FrameInput.sky.follow` is the host's DreamWeave-edition switch.
 
 DreamWeave sky (owner ruling 2026-12-02, a deliberate difference from retail, `FrameInput.sky.follow`, set by the host in the DreamWeave edition): what retail does is
 `GameSky::UpdatePosition @ 00506dd0`: every non-weather sky object keeps its own origin, (0, 0, 0) of the viewer's landblock (`Frame::interpolate_origin(..., 0.0)`; only the cell id is
