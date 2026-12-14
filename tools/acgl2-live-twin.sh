@@ -1,5 +1,5 @@
 #!/bin/bash
-# acgl2-live-twin.sh - the live acgl2 check: serve THIS worktree with Vite (the dev server is the diagnostics build, so the acgl2 knobs and debug hooks are present; `?acgl2=1` alone installs acgl2 in any build) and
+# acgl2-live-twin.sh - the live acgl2 check: serve THIS worktree with Vite (the dev server is the debug build, so acgl2 is installed) and
 # run the pixel-twin tool against it. perf-pixel-twin has an ACGL2 arm (acDebug.setAcgl2 flipped live against the three.js frame inside one
 # page task), so one run shows acgl2 drawing in the real client, the toggle both ways, and the OFF-vs-ACGL2 pixel difference. The sim
 # manager's own page is a PLAYER build (no acgl2), so the job must be submitted with --no-page and serve its own page, which is what this does.

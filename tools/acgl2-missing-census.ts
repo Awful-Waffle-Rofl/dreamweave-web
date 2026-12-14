@@ -1,7 +1,7 @@
 /**
  * M6 step 10, the missing-content census: what the three.js frame shows that the three-off frame (`?acgl2threeoff=1`) does not, by category, each marked
  * drawn by acgl2 / absent by ruling (docs/acgl2-dropped-enhanced.md) / absent, unexpected. The join and the page tasks live in tools/lib/acgl2-missing-census-lib.ts.
- * Needs a debug build (`?acgl2=1` installs acgl2 in any build, but the diagnostic knobs and debug hooks this tool reads exist only in the diagnostics build with its debug tools on: `main.ts` `acgl2DiagTools`), so run it through the live wrapper, which serves this worktree with Vite. One run is one scene at one tier;
+ * Needs a debug build (acgl2 is installed only there), so run it through the live wrapper, which serves this worktree with Vite. One run is one scene at one tier;
  * the six arms (three, acgl2, threeoff, acgl2-knobs, threeoff-knobs, threeoff-last) run in ONE page on one frozen game state, so the object set cannot differ between them:
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-missing-census.ts --scenario eastham-square --preset classic --label missing-eastham-classic [--runs-dir runs-acgl2] [--frames 2] [--warm 30]

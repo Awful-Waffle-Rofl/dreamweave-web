@@ -1,6 +1,6 @@
 /**
  * The vsync-free acgl2 A/B: three.js against acgl2 on the same scenario, with the acgl2 frame split into stages. Method and arms are
- * in tools/lib/acgl2-ab-lib.ts (pure, pinned by tests/verify-acgl2-ab-uncapped.ts). Needs a debug build (`?acgl2=1` installs acgl2 in any build, but the diagnostic knobs and debug hooks this tool reads exist only in the diagnostics build with its debug tools on: `main.ts` `acgl2DiagTools`),
+ * in tools/lib/acgl2-ab-lib.ts (pure, pinned by tests/verify-acgl2-ab-uncapped.ts). Needs a debug build (acgl2 is installed only there),
  * so run it through the live wrapper, which serves this worktree with Vite:
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts --scenario eastham-square --label ab-eastham \
