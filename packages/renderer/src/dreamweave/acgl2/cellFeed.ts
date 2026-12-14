@@ -81,8 +81,8 @@ export interface CellFrameSources {
   indoorView(): IndoorViewLike | null;
   /**
    * The CURRENT frame's portal-flood rectangles of the indoor view, keyed by cell index (low 16 bits), or null (no view, no portal data). three computes
-   * them inside `renderIndoorView`, after the feed would run, so the host's source runs the same flood now: `floodIndoorClips(sceneManager.indoorView,
-   * camera, ownMap)` (scene/IndoorView.ts), which is the very call `renderIndoorView` makes. The host's closure reads the three camera it holds (the arrays say where the camera is, they do not replace it until the flood moves off three); that camera's matrices must be final (`updateMatrixWorld`).
+   * them inside `renderIndoorView`, after the feed would run, so the host's source runs the same flood now, on the camera arrays and the indoor-view record:
+   * `floodIndoorClips(record, camera, ownMap)` (records/cellVisibility.ts, the same portal flood `renderIndoorView` makes).
    */
   indoorClip(camera: CellCamera): ReadonlyMap<number, CellViewRect> | null;
   dungeon: DungeonFeedSource;
