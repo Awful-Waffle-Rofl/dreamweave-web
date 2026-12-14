@@ -240,8 +240,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // The acgl2 contract: the stats are what the LAST frame did, so they stay 0 until a frame ran.
   const acgl2State = { enabled: true, frameMs: 0, stats: { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 } };
   const acgl2Draws = 12;
-  // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
-  let creatureWalkOverride: boolean | null = null;
   let unreachedEmittersOverride: boolean | null = null;
   // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
   let dungeonCellFloodOverride: boolean | null = null;
@@ -265,8 +263,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let particleFreezeOverride: boolean | null = null;
   let particleFrozenView = 0;
   const particleFreezeLive = (): boolean => particleFreezeOverride ?? true;
-  let creatureWalks = 0;
-  const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
   // `?doorwayflood=` off); with it on the second half is unseen by the walk and hidden for the draw (DoorwayRectCull.update), shown again after it (afterRender).
   const floodRoomMeshes: THREE.Mesh[] = [];
@@ -589,11 +585,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { override: animLodOverride, lever: animLodLever(), frozen: animLodFrozen, animated: 0, frozenCreatures: animLodFrozen, frozenStatics: 0, animatedCreatures: 0, animatedStatics: 0, freezes: 0, thaws: 0 };
       },
       animLodCensus: () => ({ creatures: [], statics: [] }),
-      setCreatureWalk: (on?: boolean | null) => {
-        if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
-        const walks = creatureWalks; creatureWalks = 0;
-        return { on: creatureWalkLive(), override: creatureWalkOverride, walks };
-      },
       // main.ts acDebug.setDoorwayFlood: no argument reports only; null follows the page switch (off); the stats are the cull's.
       setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
         if (on !== undefined) floodOverride = on === null ? null : !!on;
@@ -695,8 +686,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
     sceneManager.render();
     if (spec.acgl2) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
-    // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
-    if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
     animLodFrozen = 0;
     if (animLodLever() > 0) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) animLodFrozen++;
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;

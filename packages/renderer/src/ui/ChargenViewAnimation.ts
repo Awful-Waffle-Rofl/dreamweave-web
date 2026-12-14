@@ -58,7 +58,7 @@ import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { readDidMapper, type DidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
-import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
+import { collectPartObjects, applyPartTransforms } from '../animation/PartNodePose.js';
 
 /** The chargen DidMapper (`DBObj::GetDIDByEnum`'s table for the 0x1000000x enums below). */
 export const CHARGEN_DID_MAPPER = 0x25000010;

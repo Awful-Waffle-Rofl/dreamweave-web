@@ -12,7 +12,8 @@
  *     death, Creature_Death.cs; a refreshed copy) was removed without freeing its geometry.
  *  3. A DAT static that only animated (a DefaultAnimation, no DefaultScript) was never stopped
  *     when its block unloaded: its SetOmega spin / UV scroll / ramps stayed in the script
- *     player, walked every frame, one more per reload.
+ *     player, walked every frame, one more per reload. (C3-z: such a static now runs on a
+ *     node-less record the driver releases with it; the test follows that shape.)
  *  4. A persistent emitter whose parent left the scene while it was degraded out (far from the
  *     viewer) froze its particles forever (birth reset every tick), so it never finished and was
  *     updated every frame for the rest of the page.
@@ -31,7 +32,8 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { destroyDrawnTree } from '../packages/renderer/src/models/DrawnTree.js';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, findHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
+import { StaticAnimationDriver } from '../packages/renderer/src/world/StaticAnimationDriver.js';
+import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { StaticScriptDriver, tagStaticScriptAnchor } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { WorldReporter, type FirstMinuteEvent, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
@@ -244,9 +246,9 @@ describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts a
   });
 });
 
-describe('FX.relog-leak 3 — an animated-only DAT static is stopped when its tree unloads', () => {
+describe('FX.relog-leak 3 - an animated-only DAT static is stopped when its block unloads', () => {
   const ID = { w: 1, x: 0, y: 0, z: 0 };
-  /** A 1-part loop whose frame 0 carries the hooks (a spinning sign: SetOmega; a scrolling part: TextureVelocity). */
+  /** A 1-part loop whose frame 0 carries the hooks (a sound, a spin: SetOmega is acgl2's, the driver does not forward it). */
   function hookedAnim(hooks: object[]): Animation {
     const partFrames = Array.from({ length: 4 }, (_, f) => ({
       frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: ID }],
@@ -262,65 +264,66 @@ describe('FX.relog-leak 3 — an animated-only DAT static is stopped when its tr
     g.add(p);
     return g;
   }
+  const SOUND = { hookType: AnimationHookType.SoundTweaked, direction: 0, soundId: 1, priority: 1, probability: 1, volume: 1 };
   const SPIN = { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } };
-  const SCROLL = { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0 };
+  const POSE = [1, 2, 3, 0, 0, 0, 1, 1];
 
   function drivers(anim: Animation) {
     const r = rig();
-    const anims = new StaticAnimationDriver({ loadAnimation: () => anim, onHook: (h, a) => r.player.executeHook(h, scriptAnchor(a)) });
-    const stop = vi.fn((a: THREE.Object3D) => r.player.stopForAnchor(scriptAnchor(a)));
-    const scripts = new StaticScriptDriver({
-      play: (_id, a) => r.player.play(GLOW, scriptAnchor(a)), stop, setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(scriptAnchor(a), v),
+    const records = new StaticAnchorRecords();
+    const hooks: Array<[number, unknown]> = [];
+    const anims = new StaticAnimationDriver({
+      loadAnimation: () => anim,
+      onHook: (h, rec) => { hooks.push([h.hookType, rec]); r.player.executeHook(h, rec); },
+      acquirePlain: (pose, setup) => records.acquirePlain(pose, setup),
+      releasePlain: (rec) => { records.releasePlain(rec); },
     });
-    scripts.animations = anims;
-    return { ...r, anims, scripts, stop };
+    const stop = vi.fn((a: unknown) => r.player.stopForAnchor(scriptAnchor(a as THREE.Object3D)));
+    const scripts = new StaticScriptDriver({
+      play: (_id, a) => r.player.play(GLOW, scriptAnchor(a as THREE.Object3D)), stop,
+      setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(scriptAnchor(a as THREE.Object3D), v),
+    });
+    return { ...r, anims, scripts, stop, records, hooks };
   }
 
-  it('each unload / reload left one more spinning, scrolling anchor behind; now none', () => {
-    const { scene, player: psp, anims, scripts } = drivers(hookedAnim([SPIN, SCROLL]));
+  it('each unload / reload left one more looping anchor behind; now none (a node-less record is released with its static, SetOmega never reaches the player)', () => {
+    const { player: psp, anims, records, hooks } = drivers(hookedAnim([SOUND, SPIN]));
     for (let reload = 0; reload < 5; reload++) {
-      const obj = staticObj();
-      tagStaticDefaultAnimation(obj, 0x020004b0, 0x030006da);
-      scene.add(obj);
-      scripts.attach(obj);
+      const h = anims.add({ animId: 0x03000001, anchor: null, pose: POSE, setup: null });
+      expect(records.plainSize).toBe(1);
       anims.update(1 / 30);
-      expect(obj.userData.omega).toBeDefined();
-      expect(psp.gfxVelocityOf(obj.children[0])).not.toBeNull();
-      // LandblockObjectStreamer.dropObject: detach, remove, dispose.
-      scripts.detach(obj);
-      scene.remove(obj);
-      const q = obj.quaternion.clone();
-      psp.update(0.5);
-      expect(obj.quaternion.equals(q)).toBe(true); // no longer spun by the frame loop
-      expect(psp.gfxVelocityOf(obj.children[0])).toBeNull();
+      // LandblockObjectStreamer.unloadBlock: the block's animation hosts go.
+      anims.remove(h);
+      expect(records.plainSize).toBe(0);
+      expect(records.store.size).toBe(0);
       expect(psp.detachedAnchorCount()).toBe(0);
     }
+    expect(hooks.map((x) => x[0])).toEqual(Array(5).fill(AnimationHookType.SoundTweaked)); // the sound each time; no spin
   });
 
-  it('a static that both animates and runs a DefaultScript is stopped once; one still in the scene keeps spinning', () => {
-    const { scene, player: psp, effects, anims, scripts, stop } = drivers(hookedAnim([SPIN]));
+  it('a static that both animates and runs a DefaultScript is stopped once; one still loaded keeps looping', () => {
+    const { scene, effects, anims, scripts, stop } = drivers(hookedAnim([SOUND]));
     const both = staticObj();
-    tagStaticDefaultAnimation(both, 0x02000001, 0x03000001);
     tagStaticScriptAnchor(both, 0x02000001, GLOW_ID);
     const live = staticObj();
-    tagStaticDefaultAnimation(live, 0x02000002, 0x03000001);
     scene.add(both, live);
     scripts.attach(both);
-    scripts.attach(live);
+    const hBoth = anims.add({ animId: 0x03000001, anchor: scriptAnchor(both), pose: POSE, setup: null });
+    anims.add({ animId: 0x03000001, anchor: scriptAnchor(live), pose: POSE, setup: null });
     scripts.sync();
     anims.update(1 / 30);
     expect(effects.activeCount).toBe(1);
     scripts.detach(both);
+    anims.remove(hBoth);
     scene.remove(both);
     expect(stop.mock.calls.filter((c) => c[0] === both)).toHaveLength(1);
     expect(stop.mock.calls.filter((c) => c[0] === live)).toHaveLength(0);
     expect(effects.activeCount).toBe(0);
-    const q = live.quaternion.clone();
-    psp.update(0.5);
-    expect(live.quaternion.equals(q)).toBe(false); // the static still loaded is untouched
+    expect(anims.isAnimating(scriptAnchor(both))).toBe(false);
+    expect(anims.isAnimating(scriptAnchor(live))).toBe(true); // the static still loaded is untouched
   });
 
-  it('a tree with no animating or scripted statics stops nothing', () => {
+  it('a tree with no scripted statics stops nothing', () => {
     const { scripts, stop } = drivers(hookedAnim([SPIN]));
     scripts.detach(staticObj());
     expect(stop).not.toHaveBeenCalled();

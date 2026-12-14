@@ -26,9 +26,10 @@ import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import {
-  HOLDER_PARTS, HOLDS, ITEM_PARTS, ROOTS, SYNTH_HOLD_PART, realCases, scaleHolder, syntheticCases, type PartSpec, type RootXform,
+  HOLDER_PARTS, HOLDS, ITEM_PARTS, PART_SCALES, ROOTS, SYNTH_HOLD_PART, realCases, scaleHolder, syntheticCases, type PartSpec, type RootXform,
 } from './_harness/worldGeomHeldCases.js';
 import { HELD_REAL_GOLDEN, HELD_SYNTHETIC_GOLDEN, type HeldGoldenCase } from './_harness/worldGeomHeldGoldenValues.js';
+import { HELD_DART_GOLDEN, HELD_DART_GOLDEN_SHA } from './_harness/heldDartOnAtlatlGoldenValues.js';
 import { HeldCopyPoses, type HeldBase, type HeldPoseHost } from '../packages/renderer/src/world/HeldCopyPose.js';
 import { dropHeldRecordsOf, fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { NO_PART, makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
@@ -242,6 +243,52 @@ describe('an item Setup that is not there yet is asked for again (a failed resol
 });
 
 describe('a dart on its atlatl (the old tree\'s part_N name collision nested it; retail and the record path do not)', () => {
+  it('the dart\'s pose with an atlatl on the same part equals three\'s own matrixWorld of the OLD rig (the atlatl copy hung first, then the dart, both under the holder\'s part)', () => {
+    expect(HELD_DART_GOLDEN_SHA).toBe('998e8f07e94f5cb7f8024b6d5dfc06f28aaaf591'); // generated at the base commit of the copy tree, not by the code under test
+    const roots = ROOTS.filter((x) => x.scale[0] === x.scale[1] && x.scale[1] === x.scale[2]);
+    expect(Object.keys(HELD_DART_GOLDEN).length).toBe(roots.length * 2 * HOLDS.length);
+    const DART = 0x02000300;
+    let n = 0;
+    for (const rx of roots) for (const ps of [PART_SCALES[0], PART_SCALES[1]]) for (const h of HOLDS) {
+      const label = `dart|${rx.name}|${ps.name}|${h.name}`;
+      const g = HELD_DART_GOLDEN[label];
+      expect(g, `golden for ${label}`).toBeTruthy();
+      const holder = holderRecord(rx);
+      const setups = new Map<number, SetupPartsSource>([[HOLDER_SETUP, holderSetupFor(ps.scale, h.frame)], [ITEM_SETUP, itemSetup()], [DART, itemSetup()]]);
+      const base: HeldBase = { setupId: HOLDER_SETUP, placement: PLACEMENT_RESTING, frames: HOLDER_PARTS.map((p) => p.frame) };
+      const poses = new HeldCopyPoses({ baseOf: (x) => (x === holder ? base : null), setupOf: (id) => setups.get(id) ?? null });
+      const atlatl = fileHeldCopy(holder, 0x80000010, LOC, 0, { setupId: ITEM_SETUP, objScale: 1.2 });
+      const dart = fileHeldCopy(holder, 0x80000011, LOC, 0, { setupId: DART, objScale: 0.9 });
+      atlatl.wantPartFrames = 1; dart.wantPartFrames = 1;
+      poses.publish(holder, 3);
+      expect(atlatl.partFrameStamp, `${label}: the atlatl composed too`).toBe(3);
+      const root = pose(g[0]);
+      expectPose({ x: dart.pos[0], y: dart.pos[1], z: dart.pos[2] }, { x: dart.quat[0], y: dart.quat[1], z: dart.quat[2], w: dart.quat[3] }, root, `${label}: dart root`);
+      expect(g[1].length).toBe(ITEM_PARTS.length);
+      for (let i = 0; i < ITEM_PARTS.length; i++) {
+        const p = v3(), q = q4();
+        expect(dart.partWorldFrameInto(i, p, q), `${label}: dart part ${i}`).toBe(true);
+        expectPose(p, q, pose(g[1][i]), `${label}: dart part ${i}`);
+      }
+      // the control: the ATLATL's own pose is not the dart's (the check can fail)
+      expect(Math.hypot(atlatl.pos[0] - dart.pos[0], atlatl.pos[1] - dart.pos[1], atlatl.pos[2] - dart.pos[2]) + Math.abs(atlatl.objScale - dart.objScale)).toBeGreaterThan(0.1);
+      dropHeldRecordsOf(holder);
+      n++;
+    }
+    expect(n).toBe(roots.length * 2 * HOLDS.length);
+  });
+
+  it('review F7: filing a copy over a record that sits on the list without having been filed here (a fixture\'s) ends, and replaces it', () => {
+    const holder = new ObjectRecord();
+    const stray = new ObjectRecord();
+    stray.heldGuid = 0x80000040;
+    holder.held.push(stray); // not through fileHeldCopy: dropHeldCopy does not know it
+    const copy = fileHeldCopy(holder, 0x80000040, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
+    expect(holder.held).toEqual([copy]);
+    expect(copy).not.toBe(stray);
+    dropHeldRecordsOf(holder);
+  });
+
   it('are SIBLINGS on the holder, each composed from the HOLDER\'s part at its own hold and scale; a copy that holds a copy composes nothing', () => {
     const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[2] && s.partScale === null)!;
     const holderSetup = holderSetupFor(null, c.hold);

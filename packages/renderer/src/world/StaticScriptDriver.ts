@@ -1,5 +1,3 @@
-import * as THREE from 'three';
-
 /**
  * VISUAL.dat-static-default-scripts — DAT static objects run their Setup's
  * DefaultScript.
@@ -25,22 +23,38 @@ import * as THREE from 'three';
  * only draws the objects of the cells it draws (CObjCell::draw_visible).
  */
 
+/**
+ * C3-z: what the driver reads of an anchor node (this module imports no three; an `Object3D` satisfies it): its tags, whether it and every ancestor is visible and the chain
+ * reaches a scene, and a walk of a tree for the tagged anchors under it.
+ */
+export interface ScriptNode {
+  visible: boolean;
+  readonly userData: Record<string, unknown>;
+  readonly parent: ScriptNode | null;
+  /** True on a three `Scene` only. */
+  readonly isScene?: boolean;
+  traverse(visit: (node: ScriptNode) => void): void;
+  /** A three `Object3D`'s world matrix, which the nearest-first start order reads (what `getWorldPosition` reads: refresh the chain, then the translation). */
+  updateWorldMatrix?(updateParents: boolean, updateChildren: boolean): void;
+  readonly matrixWorld?: { readonly elements: ArrayLike<number> };
+}
+
 /** userData key: the DefaultScript id (0x33…) to play on this anchor. */
 export const STATIC_SCRIPT_KEY = 'staticDefaultScript';
 
 /** Mark an anchor as a DAT static whose Setup DefaultScript plays while it is in the scene. */
-export function tagStaticScriptAnchor(anchor: THREE.Object3D, setupId: number, scriptId: number): void {
+export function tagStaticScriptAnchor(anchor: Pick<ScriptNode, 'userData'>, setupId: number, scriptId: number): void {
   anchor.userData.setupId = setupId;
   anchor.userData[STATIC_SCRIPT_KEY] = scriptId;
 }
 
 export interface StaticScriptDriverDeps {
   /** Start the script on the anchor (PhysicsScriptPlayer.play). */
-  play(scriptId: number, anchor: THREE.Object3D): void;
+  play(scriptId: number, anchor: ScriptNode): void;
   /** Stop every script / emitter / timer the anchor owns (PhysicsScriptPlayer.stopForAnchor). */
-  stop(anchor: THREE.Object3D): void;
+  stop(anchor: ScriptNode): void;
   /** Show / hide the anchor's emitters (PhysicsScriptPlayer.setAnchorParticlesVisible). */
-  setParticlesVisible(anchor: THREE.Object3D, visible: boolean): void;
+  setParticlesVisible(anchor: ScriptNode, visible: boolean): void;
   /**
    * Streamed DATs: null when the script (and the files it plays) are
    * resident, else a promise for their arrival — the static then starts on
@@ -86,30 +100,37 @@ export function staticScriptStartBudget(covered: boolean, playerX: number, playe
   return { budgetMs: STATIC_SCRIPT_START_BUDGET_MS, minStarts: STATIC_SCRIPT_MIN_STARTS, viewer: { x: playerX, z: playerZ } };
 }
 
-const _pos = new THREE.Vector3();
+const _pos = { x: 0, y: 0, z: 0 };
+
+/** The node's world position (Object3D.getWorldPosition: refresh the chain, read the matrix translation); the origin for a node with no matrix. */
+function worldPositionOf(node: ScriptNode, out: { x: number; y: number; z: number }): void {
+  node.updateWorldMatrix?.(true, false);
+  const e = node.matrixWorld?.elements;
+  if (e) { out.x = e[12]; out.y = e[13]; out.z = e[14]; } else { out.x = 0; out.y = 0; out.z = 0; }
+}
 
 /** Whether a node and every ancestor are visible, and the chain reaches a scene. */
-function effectivelyVisible(node: THREE.Object3D): boolean {
-  let n: THREE.Object3D = node;
+function effectivelyVisible(node: ScriptNode): boolean {
+  let n: ScriptNode = node;
   for (;;) {
     if (!n.visible) return false;
-    if (!n.parent) return (n as THREE.Scene).isScene === true;
+    if (!n.parent) return n.isScene === true;
     n = n.parent;
   }
 }
 
 export class StaticScriptDriver {
   /** Tagged anchors that entered the scene and start on the next sync(). */
-  private readonly pending = new Set<THREE.Object3D>();
+  private readonly pending = new Set<ScriptNode>();
   /** Running anchors → the visibility last applied to their emitters. */
-  private readonly running = new Map<THREE.Object3D, boolean>();
+  private readonly running = new Map<ScriptNode, boolean>();
   /**
    * FX.static-script-never-retried — statics waiting for their streamed
    * script → the arrival they wait on (only the latest counts).
    */
-  private readonly waiting = new Map<THREE.Object3D, Promise<void>>();
+  private readonly waiting = new Map<ScriptNode, Promise<void>>();
   /** Statics whose wait ended: they play on the next sync without asking again (once). */
-  private readonly arrived = new Set<THREE.Object3D>();
+  private readonly arrived = new Set<ScriptNode>();
   /**
    * PERF.static-script-stagger - the nearest-first order of `pending`, kept
    * across frames: bumped on every add / removal other than a start, re-sorted
@@ -117,17 +138,10 @@ export class StaticScriptDriver {
    * consume it from `orderAt`.
    */
   private pendingVersion = 0;
-  private order: THREE.Object3D[] = [];
+  private order: ScriptNode[] = [];
   private orderAt = 0;
   private orderVersion = -1;
   private orderViewer = { x: 0, z: 0 };
-
-  /**
-   * SWEEP1006B — the DefaultAnimation half of the same InitDefaults block
-   * (StaticAnimationDriver): every tree handed to attach() / detach() goes to
-   * it too, so the streamers wire one lifecycle for both.
-   */
-  animations: { attach(root: THREE.Object3D): void; detach(root: THREE.Object3D): readonly THREE.Object3D[] | void } | null = null;
 
   constructor(private readonly deps: StaticScriptDriverDeps) {}
 
@@ -135,14 +149,13 @@ export class StaticScriptDriver {
   get count(): number { return this.running.size; }
 
   /** Whether an anchor is one of this driver's (the server-object script cap ignores them). */
-  owns(anchor: THREE.Object3D): boolean { return this.running.has(anchor) || this.pending.has(anchor) || this.waiting.has(anchor); }
+  owns(anchor: ScriptNode): boolean { return this.running.has(anchor) || this.pending.has(anchor) || this.waiting.has(anchor); }
 
   /**
    * A tree entered the scene: its tagged statics start their DefaultScript
    * on the next sync() (the frame loop, not the time-budgeted load step).
    */
-  attach(root: THREE.Object3D): void {
-    this.animations?.attach(root);
+  attach(root: ScriptNode): void {
     root.traverse(node => {
       if (node.userData[STATIC_SCRIPT_KEY] && !this.running.has(node) && !this.pending.has(node)) {
         this.pending.add(node);
@@ -153,26 +166,17 @@ export class StaticScriptDriver {
 
   /**
    * A tree is leaving the scene: stop its statics' scripts and emitters.
-   * FX.relog-leak — a static that only animated (a DefaultAnimation, no
-   * DefaultScript) is stopped too: its animation hooks ran on it through the
-   * script player (SetOmega spins, texture scroll, ramps, emitters), and
-   * ~CPhysicsObj takes all of that with the object. Left running, every
-   * unload / reload of such a block added another spinning anchor and UV
-   * scroll node the frame loop walked forever.
+   * (FX.relog-leak: a static that only animates has no anchor here any more; the streamer
+   * hands its animation host's record back, which ends whatever its hooks started.)
    */
-  detach(root: THREE.Object3D): void {
-    const animated = this.animations?.detach(root) ?? [];
-    const stopped = new Set<THREE.Object3D>();
+  detach(root: ScriptNode): void {
     if (this.running.size > 0 || this.pending.size > 0 || this.waiting.size > 0) {
       root.traverse(node => {
         if (this.pending.delete(node)) this.pendingVersion++;
         this.waiting.delete(node);
         this.arrived.delete(node);
-        if (this.running.delete(node)) { stopped.add(node); this.deps.stop(node); }
+        if (this.running.delete(node)) this.deps.stop(node);
       });
-    }
-    for (const node of animated) {
-      if (!stopped.has(node)) this.deps.stop(node);
     }
   }
 
@@ -182,12 +186,12 @@ export class StaticScriptDriver {
    * STATIC_SCRIPT_RESORT_DISTANCE since the last sort. Yields from the first
    * not yet consumed.
    */
-  private *nearestFirst(v: { x: number; z: number }, mayResort: boolean): Generator<THREE.Object3D> {
+  private *nearestFirst(v: { x: number; z: number }, mayResort: boolean): Generator<ScriptNode> {
     const moved = (v.x - this.orderViewer.x) ** 2 + (v.z - this.orderViewer.z) ** 2 > STATIC_SCRIPT_RESORT_DISTANCE ** 2;
     if (mayResort && (this.orderVersion !== this.pendingVersion || moved)) {
       const list = [...this.pending];
-      const d = new Map<THREE.Object3D, number>();
-      for (const a of list) { a.getWorldPosition(_pos); d.set(a, (_pos.x - v.x) ** 2 + (_pos.z - v.z) ** 2); }
+      const d = new Map<ScriptNode, number>();
+      for (const a of list) { worldPositionOf(a, _pos); d.set(a, (_pos.x - v.x) ** 2 + (_pos.z - v.z) ** 2); }
       list.sort((a, b) => d.get(a)! - d.get(b)!);
       this.order = list;
       this.orderAt = 0;

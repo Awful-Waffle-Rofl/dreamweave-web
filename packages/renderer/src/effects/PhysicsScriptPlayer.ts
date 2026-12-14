@@ -12,8 +12,7 @@ import {
   type TextureVelocityHookData, type TextureVelocityPartHookData, type SoundTableHookData,
   type DefaultScriptPartHookData,
 } from '@ac/dat-parser/file-types/AnimationHook.js';
-import { HUGE_QUANTUM, MIN_QUANTUM } from '@ac/shared';
-import { STATIC_ANIM_KEY } from '../world/StaticAnimationDriver.js';
+import { HUGE_QUANTUM } from '@ac/shared';
 import type { PhysicsScript } from '@ac/dat-parser';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { SpellEffects } from './SpellEffects.js';
@@ -26,7 +25,6 @@ import { setObjectNoDraw } from './ObjectLights.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
-import { partOrMaterialize } from '../models/ElidedParts.js';
 import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
@@ -154,12 +152,12 @@ export { PART_SCRIPT_MATERIAL_KEY };
 /**
  * The node an emitter rides: the object, or its part `partIndex` — the
  * setup group's DIRECT `part_N` child (a wielded item's own `part_N` must
- * not shadow the owner's; see AnimatedEntity.collectPartObjects).
+ * not shadow the owner's; see PartNodePose.collectPartObjects). A dormant (elided) part has no node: the emitter rides the object. Only the node path
+ * (a held copy, a loose record) comes here; a server object's, the local player's and a static's emitter reads its record's part frames.
  */
 export function emitterParentNode(anchor: THREE.Object3D, partIndex: number): THREE.Object3D {
   if ((partIndex >>> 0) === NO_PART) return anchor;
-  // A dormant (never-drawn, elided) part becomes its node here: an emitter is something drawn that rides it.
-  return partOrMaterialize(anchor, partIndex) ?? anchor;
+  return objectPart(anchor, partIndex) ?? anchor;
 }
 
 /**
@@ -188,7 +186,7 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       node = node === from && PART_NAME_RE.test(from.name) ? to
         : partIndex !== undefined ? emitterParentNode(to, partIndex)
         : node === from ? to
-        : (/^part_\d+$/.test(node.name) ? partOrMaterialize(to, Number(node.name.slice(5))) : null) ?? to;
+        : (/^part_\d+$/.test(node.name) ? objectPart(to, Number(node.name.slice(5))) : null) ?? to;
       wasInScene = inScene();
     },
     getFrame(outPos, outQuat) {
@@ -337,9 +335,6 @@ interface GfxVelocity {
 /** Part-node userData key the SetupModelRenderer tags with the part's GfxObj DID. */
 export const PART_GFXOBJ_KEY = 'gfxObjId';
 
-/** `F_EPSILON` as `Frame::grotate @ 005357a0` compares it: an omega vector shorter than this turns nothing. */
-const STATIC_SPIN_EPSILON = 0.0002;
-
 export class PhysicsScriptPlayer {
   private deps: PhysicsScriptDeps;
   /**
@@ -347,8 +342,6 @@ export class PhysicsScriptPlayer {
    * call removeOmega(anchor) to stop spinning.
    */
   private omegaAnchors: Set<ObjectRecord> = new Set();
-  /** Per looping static with a spin: the time since its last spin step (animate_static_object's own update_time, as a span). */
-  private staticSpinClock = new WeakMap<THREE.Object3D, number>();
   /**
    * DECOMP.texture-velocity-shared — CPhysics::texture_velocity_gids: one
    * entry per GfxObj (keyed by its DID; a part node with no DID tag is its
@@ -663,8 +656,8 @@ export class PhysicsScriptPlayer {
     this.updateTexVelocity(dt);
     // SOUND.hook-stall-burst — a MOVER's omega spin is CPhysicsObj::
     // UpdatePhysicsInternal, inside update_object, which a step over
-    // HUGE_QUANTUM skips; a looping static's is animate_static_object's
-    // grotate (see the loop below), gated by its own clock. The script clock
+    // HUGE_QUANTUM skips (a looping static's spin is acgl2's, StaticAnimations:
+    // animate_static_object's grotate, gated by its own clock). The script clock
     // below is not: ScriptManager::
     // UpdateScripts and FPHook::Execute read absolute time, so overdue
     // script hooks still run on return (UpdateTexVelocity takes the raw delta).
@@ -680,21 +673,6 @@ export class PhysicsScriptPlayer {
         // Axis-angle rotation: angle = |omega| * dt, axis = omega normalized.
         const len = Math.sqrt(omega.x * omega.x + omega.y * omega.y + omega.z * omega.z);
         if (len === 0) { this.omegaAnchors.delete(rec); continue; }
-        if (anchor.userData[STATIC_ANIM_KEY]) { // the StaticAnimationDriver's own test of a looping static (a 0 animation id is not one)
-          // A looping DAT static (StaticAnimationDriver): CPhysics::UseTime @ 00509950 -> animate_static_object @ 00513df0 calls
-          // Frame::grotate @ 005357a0 with m_omegaVector ITSELF (no * dt: the angle is |omega| radians per STEP), at most once per
-          // MIN_QUANTUM (1/30 s) of the object's own clock; a span over HUGE_QUANTUM only resets that clock. grotate ignores a vector
-          // shorter than F_EPSILON. The axis maps AC -> Y-up as every orientation does (acFrame.ts: (x, y, z, w) -> (-x, -z, -y, w)).
-          const clock = (this.staticSpinClock.get(anchor) ?? 0) + dt;
-          if (clock > HUGE_QUANTUM) { this.staticSpinClock.set(anchor, 0); continue; }
-          if (clock < MIN_QUANTUM) { this.staticSpinClock.set(anchor, clock); continue; }
-          this.staticSpinClock.set(anchor, 0);
-          if (!(len * len >= STATIC_SPIN_EPSILON * STATIC_SPIN_EPSILON)) continue;
-          tmpVec.set(-omega.x / len, -omega.z / len, -omega.y / len);
-          tmpQuat.setFromAxisAngle(tmpVec, len);
-          anchor.quaternion.multiplyQuaternions(tmpQuat, anchor.quaternion);
-          continue;
-        }
         // A mover: CPhysicsObj::UpdatePhysicsInternal @ 00510700 grotates by omega * dt, skipped on a step over HUGE_QUANTUM.
         if (dt > HUGE_QUANTUM) continue;
         // AC Z-up → THREE Y-up: swap Y and Z.

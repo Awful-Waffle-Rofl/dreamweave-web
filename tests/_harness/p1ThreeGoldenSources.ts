@@ -101,6 +101,40 @@ export function measureRamp(rx: RootXform, partScale: AcFrameVec3 | null, hold: 
   return measure({ root, holdPart: SYNTH_HOLD_PART, item, itemParts: ITEM_PARTS });
 }
 
+/**
+ * C1b-3d-3 (review F3): the DART's three matrices when an atlatl copy is already hung on the same holder part. The old wield step filed both under the holder's `part_<N>` node (an atlatl
+ * and a dart at one holding location: the depth-first `getObjectByName` finds the holder's own node first), each through attachHeldChild + cancelHolderScale, the atlatl at scale
+ * `atlatlScale`, the dart at `dartScale`, both at the holder's hold frame. Used by tools/c1b3d3-dart-golden-gen.ts (the preview's kept copy kit, whose pose code is the deleted tree's).
+ */
+export function measureDartOnAtlatl(rx: RootXform, partScale: AcFrameVec3 | null, hold: HeldHoldFrame, atlatlScale: number, dartScale: number): HeldMeasure {
+  const root = new THREE.Group();
+  applyRoot(root, rx);
+  HOLDER_PARTS.map((p, i): PartSpec => (i === SYNTH_HOLD_PART ? { ...p, scale: partScale } : p)).forEach((p, i) => {
+    const g = new THREE.Group();
+    g.name = `part_${i}`;
+    poseNode(g, p.frame, p.scale);
+    root.add(g);
+  });
+  const make = (objScale: number): THREE.Group => {
+    const item = new THREE.Group();
+    if (objScale !== 1) item.scale.setScalar(objScale);
+    for (const p of ITEM_PARTS) {
+      const g = new THREE.Group();
+      g.name = `part_${p.partIndex}`;
+      poseNode(g, p.frame, p.scale);
+      item.add(g);
+    }
+    item.position.set(hold.origin.x, hold.origin.z, hold.origin.y);
+    item.quaternion.set(-hold.orientation.x, -hold.orientation.z, -hold.orientation.y, hold.orientation.w);
+    return item;
+  };
+  const holdPart = root.getObjectByName(`part_${SYNTH_HOLD_PART}`)!;
+  attachHeldChild(root, holdPart, make(atlatlScale), 1, 7001);
+  const dart = make(dartScale);
+  attachHeldChild(root, holdPart, dart, 1, 7002);
+  return measure({ root, holdPart: SYNTH_HOLD_PART, item: dart, itemParts: ITEM_PARTS });
+}
+
 /** A real-Setup renderer over a portal dat, as the old test built it (a stub ModelRenderer: parts are empty groups). */
 export function heldRenderer(portal: DatDatabase): SetupModelRenderer {
   return new SetupModelRenderer(portal, { createMesh: () => new THREE.Group() } as unknown as ModelRenderer);

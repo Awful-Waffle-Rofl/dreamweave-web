@@ -362,11 +362,11 @@ async function main(): Promise<void> {
   const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
   const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
   const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
-  const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
+  const { createSceneryModelGate } = await import('../packages/renderer/src/world/sceneryModelGate.js');
   const { LandblockObjectStreamer } = await import('../packages/renderer/src/world/LandblockObjectStreamer.js');
   const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
   const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
-  const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
+  const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id: number) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id: number) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
   const noop = () => {};
   const collision = new DungeonCollision();
   const warn = { warn: noop };
@@ -374,7 +374,7 @@ async function main(): Promise<void> {
     cellDb, addToScene: noop, removeFromScene: noop,
     envCells: envCellRenderer, setupModels: setupModelRenderer, models: modelRenderer, degradeLod,
     collision, objectPhysics: () => null,
-    buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: (id: number) => sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),
+    buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: sceneryHasModel, objectPhysics: () => null, collision, warn }),
     warn,  loadRadius: 8, budgetMs: 1e9,
   } as never);
 

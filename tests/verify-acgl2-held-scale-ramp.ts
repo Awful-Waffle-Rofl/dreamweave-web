@@ -142,6 +142,15 @@ describe('a held item\'s ScaleHook ramp scales its copy record (the old node ram
         for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) old[i] /= chain;
         expect(maxDiff(got.root, old), `${label}: held root = the old one with the chain divided out`).toBeLessThanOrEqual(EPS);
         expect(maxDiff(got.root, g[0]), `${label}: and it differs from the old one`).toBeGreaterThan(1e-3);
+        // The item's parts too: the old part sat at root + (chain x value) x its offset, the record's is root + value x its offset, so the old offset from the root, divided by the chain, is the new one; rotations equal.
+        let moved = 0;
+        g[1].forEach((m, i) => {
+          const o = poseOf(m);
+          const want = { p: Float64Array.from([0, 1, 2].map((k) => g[0][12 + k] + (o.p[k] - g[0][12 + k]) / chain)), q: o.q };
+          expectPoseEqual(got.parts[i], want, `${label}: item part ${i} = the old one with the chain divided out of its offset`);
+          for (let k = 0; k < 3; k++) moved = Math.max(moved, Math.abs(got.parts[i].p[k] - o.p[k]));
+        });
+        if (ITEM_PARTS.some((q) => Math.hypot(q.frame.origin.x, q.frame.origin.y, q.frame.origin.z) > 0.01)) expect(moved, `${label}: the old part positions differ (the check can fail)`).toBeGreaterThan(1e-4);
         chained++;
       }
       dropHeldRecordsOf(r.holder);

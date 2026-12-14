@@ -166,6 +166,26 @@ describe('BUG.observer-unwield-held-copy', () => {
     expect(o.som.getObject(0x80000099)!.objCellId).toBe(CELL_A);
   });
 
+  it('review F5: lighting set on a HELD item (levels only, no node) is cleared by restoreLighting even when the item was unwielded between the two calls', () => {
+    const o = observer();
+    o.create(createData(HOLDER));
+    o.wield(SWORD, 1, 7);
+    const sword = o.som.getObject(SWORD)!;
+    const levels = { luminosity: 0.7, diffuse: 0.4 };
+    expect(o.som.setLighting(SWORD, levels), 'a held item with a copy is lit').toBe(true);
+    expect(sword.lightLevels).toBe(levels);
+    // control: still held, the restore clears it (the case the old code handled)
+    expect(o.som.restoreLighting(SWORD)).toBe(true);
+    expect(sword.lightLevels).toBeUndefined();
+    // the unwield lands between the set and the restore: wielderId is already 0 and nothing hangs the levels on a node
+    expect(o.som.setLighting(SWORD, levels)).toBe(true);
+    sword.wielderId = 0;
+    expect(o.som.restoreLighting(SWORD), 'the stale levels are cleared, not left lit').toBe(true);
+    expect(sword.lightLevels).toBeUndefined();
+    // and with nothing to clear it says so
+    expect(o.som.restoreLighting(SWORD)).toBe(false);
+  });
+
   it('updateObjectMaint keeps a held item while its holder stays loaded, and releases it with the holder', () => {
     const o = observer();
     o.create(createData(HOLDER));

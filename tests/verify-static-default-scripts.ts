@@ -35,6 +35,20 @@ function makeDriver() {
 }
 
 /**
+ * Counts the world-position reads the nearest-first order makes: the driver reads a node's world matrix (`updateWorldMatrix(true, false)`, which three also forwards to each parent,
+ * so the scene is left out of the count): one read per anchor sorted.
+ */
+function watchWorldReads(): { readonly count: number; clear(): void; restore(): void } {
+  const real = THREE.Object3D.prototype.updateWorldMatrix;
+  let n = 0;
+  const spy = vi.spyOn(THREE.Object3D.prototype, 'updateWorldMatrix').mockImplementation(function (this: THREE.Object3D, updateParents?: boolean, updateChildren?: boolean) {
+    if (!(this as THREE.Object3D & { isScene?: boolean }).isScene) n++;
+    real.call(this, updateParents as boolean, updateChildren as boolean);
+  });
+  return { get count() { return n; }, clear() { n = 0; }, restore() { spy.mockRestore(); } };
+}
+
+/**
  * PERF.static-script-stagger (live, 2026-12-03): a block crossing in Patriarch valley attached about 250 snow-pine
  * script anchors at once and the next frame started every DefaultScript together (fx +84-131 ms at a 4x CPU throttle).
  * With a budget the burst starts over several frames, nearest to the player first; nothing is lost or doubled.
@@ -151,26 +165,26 @@ describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
     const { driver } = makeDriver();
     const { scene, anchors } = row(100);
     for (const a of anchors) driver.attach(a);
-    const reads = vi.spyOn(THREE.Object3D.prototype, 'getWorldPosition');
+    const reads = watchWorldReads();
     try {
       driver.sync(budget(10, 0, 1)); // first frame: one sort, one position read per pending anchor
-      expect(reads).toHaveBeenCalledTimes(100);
-      reads.mockClear();
+      expect(reads.count).toBe(100);
+      reads.clear();
       driver.sync(budget(10, 0, 1));
       driver.sync(budget(10, 0, 1, { x: 9, z: 0 })); // moved 9 m: within STATIC_SCRIPT_RESORT_DISTANCE
-      expect(reads).not.toHaveBeenCalled();
+      expect(reads.count).toBe(0);
       driver.sync(budget(10, 0, 1, { x: 40, z: 0 })); // moved 40 m: re-sorted for the 70 still pending
-      expect(reads).toHaveBeenCalledTimes(70);
-      reads.mockClear();
+      expect(reads.count).toBe(70);
+      reads.clear();
       const late = new THREE.Object3D(); tagStaticScriptAnchor(late, 1, 2); scene.add(late);
       driver.attach(late); // the set changed: re-sorted once
       driver.sync(budget(10, 0, 1, { x: 40, z: 0 }));
-      expect(reads).toHaveBeenCalledTimes(61); // 60 left + the new one
-      reads.mockClear();
+      expect(reads.count).toBe(61); // 60 left + the new one
+      reads.clear();
       driver.sync(budget(10, 0, 1, { x: 40, z: 0 }));
-      expect(reads).not.toHaveBeenCalled();
+      expect(reads.count).toBe(0);
     } finally {
-      reads.mockRestore();
+      reads.restore();
     }
   });
 
@@ -178,13 +192,13 @@ describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
     const { driver, play } = makeDriver();
     const { anchors } = row(10);
     for (const a of anchors) driver.attach(a);
-    const reads = vi.spyOn(THREE.Object3D.prototype, 'getWorldPosition');
+    const reads = watchWorldReads();
     try {
       driver.sync(budget(16, 0, 1));
-      expect(reads).not.toHaveBeenCalled();
+      expect(reads.count).toBe(0);
       expect(play).toHaveBeenCalledTimes(10);
     } finally {
-      reads.mockRestore();
+      reads.restore();
     }
   });
 

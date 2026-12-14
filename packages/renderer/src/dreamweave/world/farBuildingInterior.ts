@@ -79,7 +79,7 @@ const sortCentre = new Float64Array(3);
  *
  * Part 0 is `**(building + 0x5c)` in RenderDeviceD3D::DrawBuilding: the one part retail draws (portals and exterior).
  * The sort centre is the level-0 GfxObj's, composed through the building frame and part 0's placement the way the
- * pooled exterior builds its matrix (LandblockObjectStreamer, SceneryInstancer.getPartList).
+ * pooled exterior builds its matrix (LandblockObjectStreamer; world-geom acFrame).
  */
 export function resolveBuildingInteriorLod(
   building: LandblockInfo['buildings'][number],

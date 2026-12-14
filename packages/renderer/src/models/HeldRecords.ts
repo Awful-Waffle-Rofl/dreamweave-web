@@ -48,7 +48,11 @@ export function findHeldCopy(holder: ObjectRecord, guid: number): ObjectRecord |
 export function fileHeldCopy(
   holder: ObjectRecord, guid: number, loc: number, placement: number, info: (Omit<HeldCopyInfo, 'translucency'> & { translucency?: number }) | undefined, release?: (copy: ObjectRecord) => void,
 ): ObjectRecord {
-  for (let prior = findHeldCopy(holder, guid); prior !== undefined; prior = findHeldCopy(holder, guid)) dropHeldCopy(prior, release);
+  for (let prior = findHeldCopy(holder, guid); prior !== undefined; prior = findHeldCopy(holder, guid)) {
+    const n = holder.held.length;
+    dropHeldCopy(prior, release);
+    if (holder.held.length === n) holder.held.splice(holder.held.indexOf(prior), 1); // a record pushed on the list by hand (a test fixture), not filed here: dropHeldCopy leaves it, so take it off or this never ends
+  }
   const r = pool.pop() ?? new ObjectRecord();
   holder.held.push(r);
   holderOf.set(r, holder);

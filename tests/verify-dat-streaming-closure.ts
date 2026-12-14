@@ -112,7 +112,7 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
     const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
     const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
-    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
+    const { createSceneryModelGate } = await import('../packages/renderer/src/world/sceneryModelGate.js');
     const textureManager = new TextureManager(portalDb, 2048, 4096, null);
     const materialFactory = new MaterialFactory(portalDb, textureManager);
     const modelRenderer = new ModelRenderer(portalDb, materialFactory);
@@ -120,8 +120,8 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const degradeLod = new DegradeLod(portalDb);
     setupModelRenderer.setDegradeLod(degradeLod);
     const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
-    const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-    return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryInstancer };
+    const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
+    return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryHasModel };
   }
 
   it('a Holtburg arrival: the gate makes the 3×3 ring resident in a few waves, then the real streamer builds it with no miss', async () => {
@@ -146,7 +146,7 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
       cellDb: r.cellDb, addToScene: noop, removeFromScene: noop,
       envCells: r.envCellRenderer, setupModels: r.setupModelRenderer, models: r.modelRenderer, degradeLod: r.degradeLod,
       collision, objectPhysics: () => null,
-      buildScenery: createLandblockSceneryBuilder({ cellDb: r.cellDb, portalDb: r.portalDb, regionDesc, hasModel: (id) => r.sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),
+      buildScenery: createLandblockSceneryBuilder({ cellDb: r.cellDb, portalDb: r.portalDb, regionDesc, hasModel: r.sceneryHasModel, objectPhysics: () => null, collision, warn }),
       warn,  loadRadius: 8, budgetMs: 1e9,
     } as never);
     const { scope } = store.scoped(() => {

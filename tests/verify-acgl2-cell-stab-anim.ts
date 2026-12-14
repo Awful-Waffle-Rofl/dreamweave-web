@@ -8,7 +8,7 @@
  *     from the stab and animation definitions below (frames, the 1/30 s quantum, the 2 s rule), never from CellLoader's output.
  *   - Real dats (needs DAT files): tests/fixtures/acgl2-cell-stab-anim-golden.json holds, for real animated cell stabs (one in landblock 0x0007, one with a script as well, one
  *     with three or more parts), what the three.js renderer's own `StaticAnimationDriver` left on every part after each step of a fixed clock and the stab's old placement
- *     (tools/record-cell-stab-anim-golden.ts: the driver the pre-acgl2 client, fdf0e334, looped cell stabs with). Nothing acgl2 computed is in it. Here the same cells are
+ *     (recorded at f4c56d02 by tools/record-cell-stab-anim-golden.ts, deleted with the driver it ran: the driver the pre-acgl2 client, fdf0e334, looped cell stabs with). Nothing acgl2 computed is in it. Here the same cells are
  *     loaded through `Acgl2.loadCell` over the real dats and every part's world matrix is compared with the recording, in both step modes.
  *
  * Mutation proofs (each run in a `cp -a` copy, restored by copy, killed by the test named): `DEFAULT_STAB_POLICY.fileAnimated` back to false (the policy test, the held
@@ -19,8 +19,8 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  Acgl2, BLOCK_SIZE, CellLib, CellLoader, DEFAULT_STAB_POLICY, ModelLib, PART_CELL_MESH, PART_NO_DEGRADE, RECOMMENDED_DYNAMIC_PARTS, StaticAnimations, WorldLoader,
-  type Acgl2Dats, type CellData, type ObjectRec,
+  Acgl2, BLOCK_SIZE, CellLib, CellLoader, DEFAULT_STAB_POLICY, ModelLib, PART_CELL_MESH, PART_NO_DEGRADE, RECOMMENDED_DYNAMIC_PARTS, StaticAnimations, WorldLoader, fadeBitsOf,
+  PART_FADED, PART_UNDRAWN, type Acgl2Dats, type CellData, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
 import { readStruct, setMissClock } from '../packages/acgl2/src/world/MissGate.js';
 import { setPoseBlend } from '../packages/world-geom/src/AnimationPlayer.js';
@@ -284,6 +284,28 @@ describe('acgl2 animated cell stabs: what is filed and where', () => {
     expect(r.cl.stats.animatedHeld).toBe(0);
     expect(r.cl.stats.stabs).toBe(4);
     expect(r.w.cellOwnedParts(CELL_A).length).toBe(5); // the mesh and four stabs, all static rows
+  });
+
+  it('a stab whose animation carries a TransparentPart hook (the pulse of Setups 0x020010e3 / e5 / e6, 0x020011b9 / b8 / c3: about 820 stabs in the dats) is HELD, and its part pulses through the band row flags (C3-z)', () => {
+    const pulse = risingAnim(200);
+    pulse.partFrames[0].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 0, start: 0, end: 1, time: 1 } as unknown as AnimationHook];
+    const r = rig({ animation: () => pulse, minQuantum: 0 });
+    r.cl.loadCell(CELL_A);
+    expect(r.statics!.stats.needsHost).toBe(0);
+    expect(r.cl.stats.animatedHeld).toBe(3);
+    expect(r.cl.stats.animatedRest).toBe(0);
+    const { h } = heldPos(r, 0x02000003);
+    const row = rowsOf(r, h)[0];
+    const sa = r.statics!;
+    sa.update(0); sa.update(0.04); // the first step leaves frame 0 and fires its hook: the ramp starts at 0.04
+    expect(r.dyn.partTranslucencyOf(h, 0)).toBe(0);
+    sa.update(0.54);
+    expect(r.dyn.partTranslucencyOf(h, 0)).toBeCloseTo(0.5, 5);
+    expect(r.w.flags[row] & (PART_FADED | PART_UNDRAWN), 'half faded: the cell part draws with alpha').toBe(fadeBitsOf(0.5));
+    expect(r.w.flags[row] & PART_FADED).toBe(PART_FADED);
+    sa.update(1.2);
+    expect(r.dyn.partTranslucencyOf(h, 0)).toBe(1);
+    expect(r.w.flags[row] & PART_UNDRAWN, 'fully translucent: not drawn').toBe(PART_UNDRAWN);
   });
 
   it('a stab the layer refuses (a hook that restyles the object, or an unreadable animation) is filed at its Resting frame, counted apart, never absent', () => {

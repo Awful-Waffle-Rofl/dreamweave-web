@@ -2,7 +2,7 @@
  * perf-pixel-twin's page side and verdicts (tools/perf-pixel-twin.ts is the CLI). Kept apart from the live plumbing so
  * tools/perf-pixel-twin.selftest.ts can run the page tasks against a fake page in node:vm.
  *
- * THE PROOF. The four DreamWeave perf switches (acDebug.setCreatureWalk, setLodFast, setParticleCull, setParticleViewFreeze) claim
+ * THE PROOF. The three DreamWeave perf switches (acDebug.setLodFast, setParticleCull, setParticleViewFreeze) claim
  * to change cost and nothing else, so the frame they produce must be byte-identical with each of them on or off. This checks that IN THE
  * SAME FRAME: one synchronous page task runs the game loop's own frame several times per arm, with every arm seeing the same
  * world (no animation, clock, network or camera advance can happen inside one task), and reads the canvas back after each arm.
@@ -16,7 +16,7 @@
  *   - calls the loop callback with frameTime 0: FrameClock.next keeps its last time for a timestamp older than the last frame,
  *     so the frame's dt is exactly 0 (no animation, physics, particle or camera-smoothing advance) while the WHOLE frame runs:
  *     DegradeLod.updateParts (the lodfast path), the pools' lod, the draw through the emitter gate
- *     (its hide / show) and sceneManager.render (the owned matrix walk, the shadow pass, the post effects);
+ *     (its hide / show) and sceneManager.render (the shadow pass, the post effects);
  *   - swallows the loop's own requestAnimationFrame re-registration during those calls (the real loop's pending one stays: still
  *     exactly one loop);
  *   - per ARM: sets the five switches, runs `warm` frames, then one capture frame whose sceneManager.render is followed at once by
@@ -24,7 +24,7 @@
  *     lod state machine's skip cache, the suppression decision and its measure budget) and make every cadenced pass run at least
  *     once inside the arm: the far shadow cascade renders every SH_FAR_EVERY renders, so warm + 1 >= SH_FAR_EVERY guarantees the
  *     captured far map was drawn in this arm (with warm + 1 == SH_FAR_EVERY it is drawn at the same position in every arm).
- * Arms, in order: ALL (all four on), OFF (all off), WALK, LOD, PCULL, PFREEZE (each alone), INJ (all off, the nearest on-screen
+ * Arms, in order: ALL (all three on), OFF (all off), LOD, PCULL, PFREEZE (each alone), INJ (all off, the nearest on-screen
  * creature hidden: the positive control, it MUST differ from OFF), ALL2 (all on again: the repeat control, it MUST equal ALL, or
  * the frame was not still and no comparison of this sample means anything).
  * The particle freeze only differs in a sample where some emitter's land cell is out of the camera frustum: judgeRun counts those samples (`freezeObserved`)
@@ -38,13 +38,12 @@ export const INJ_COUNT = 3;
 /** Pixels the positive control must change to count as observed: well above the 1-LSB sky flicker seen live (about 160 px). */
 export const INJ_MIN_PIXELS = 400;
 
-/** The switch arms (walk, lod, the particle draw cull, the particle in-view freeze), the positive control and the repeat. */
-export const ARMS = ['ALL', 'OFF', 'WALK', 'LOD', 'PCULL', 'PFREEZE', 'INJ', 'ALL2'] as const;
+/** The switch arms (lod, the particle draw cull, the particle in-view freeze), the positive control and the repeat. */
+export const ARMS = ['ALL', 'OFF', 'LOD', 'PCULL', 'PFREEZE', 'INJ', 'ALL2'] as const;
 export type Arm = typeof ARMS[number];
 /** The comparisons each sample makes: [name, first arm, second arm]. */
 export const COMPARISONS = [
   ['allVsOff', 'ALL', 'OFF'],
-  ['walkVsOff', 'WALK', 'OFF'],
   ['lodVsOff', 'LOD', 'OFF'],
   ['pcullVsOff', 'PCULL', 'OFF'],
   ['pfreezeVsOff', 'PFREEZE', 'OFF'],
@@ -53,7 +52,7 @@ export const COMPARISONS = [
 ] as const;
 export type ComparisonName = typeof COMPARISONS[number][0];
 /** The comparisons that are the claim (a nonzero one is a difference the switches made). */
-export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'walkVsOff', 'lodVsOff', 'pcullVsOff', 'pfreezeVsOff'];
+export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'lodVsOff', 'pcullVsOff', 'pfreezeVsOff'];
 /** Comparisons that are REPORTED and never judged: not in SWITCH_COMPARISONS. None now (the acgl2 report-only comparison went with the three-or-acgl2 switch). */
 export const REPORT_ONLY_COMPARISONS: ComparisonName[] = [];
 
@@ -80,7 +79,7 @@ export const COMPARE_JS = `function twinCompare(a, b, w, h) {
 export const INSTALL_TWIN_JS = `(() => {
   const ac = window.__ac, dbg = window.acDebug;
   if (!ac || !ac.sceneManager || !ac.sceneManager.renderer) return { ok: false, why: 'window.__ac.sceneManager is missing (debug=1 build?)' };
-  for (const f of ['setCreatureWalk', 'setLodFast', 'setParticleCull', 'setParticleViewFreeze']) if (!dbg || typeof dbg[f] !== 'function') return { ok: false, why: 'acDebug.' + f + ' is missing (this build predates the switch)' };
+  for (const f of ['setLodFast', 'setParticleCull', 'setParticleViewFreeze']) if (!dbg || typeof dbg[f] !== 'function') return { ok: false, why: 'acDebug.' + f + ' is missing (this build predates the switch)' };
   if (window.__twin) return { ok: true, again: true };
   const sm = ac.sceneManager;
   const T = { realRaf: window.requestAnimationFrame, loop: null, seen: 0, bufs: {}, w: 0, h: 0 };
@@ -106,13 +105,13 @@ export interface ArmRecord {
   /** sceneManager.render calls in the capture frame (1 expected: the world draw). */
   renders: number;
   /** The switches as the page reported them after the capture frame. */
-  walkOn: boolean; lodOn: boolean;
+  lodOn: boolean;
   /** The particle switches as the page reported them (acDebug.setParticleCull / setParticleViewFreeze). */
   pcullOn: boolean; pfreezeOn: boolean;
   /**
-   * Work the switches did in the capture frame: owned walks and lod parts skipped / evaluated by the fast path.
+   * Work the switches did in the capture frame: lod parts skipped / evaluated by the fast path.
    */
-  walks: number; lodSkipped: number; lodEvaluated: number;
+  lodSkipped: number; lodEvaluated: number;
   /** Particle work in the capture frame: emitter meshes given a draw-time sphere, emitter updates frozen for the view, and the emitters alive. */
   pcullBounded: number; pfreezeFrozen: number; pfreezeEmitters: number;
 }
@@ -165,9 +164,9 @@ export function sampleTwinTask(o: SampleOptions): string {
   const out = { ok: true, w, h, arms: {}, cmp: {}, injected: null, camPinDelta: 0 };
   let hidden = [];
   // The overrides the page had (null: none): put back as they were, not cleared. Reading them is not free: a no-argument call zeroes
-  // the page's per-report counters (walk's walks, lodfast's skipped / evaluated), as every arm's reading does.
+  // the page's per-report counters (lodfast's skipped / evaluated), as every arm's reading does.
   // It sits before anything is installed (clocks, random, rAF, the render wrapper), so a throw here leaves nothing to undo.
-  const prevOv = [dbg.setCreatureWalk().override, dbg.setLodFast().override, dbg.setParticleCull().override, dbg.setParticleViewFreeze().override];
+  const prevOv = [dbg.setLodFast().override, dbg.setParticleCull().override, dbg.setParticleViewFreeze().override];
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -259,12 +258,12 @@ export function sampleTwinTask(o: SampleOptions): string {
     };
     let fpWarm = null, fpAll = null, bufWarm = null;
     const ARMS = [
-      ['ALL', true, true, true, true], ['OFF', false, false, false, false], ['WALK', true, false, false, false],
-      ['LOD', false, true, false, false], ['PCULL', false, false, true, false], ['PFREEZE', false, false, false, true],
-      ['INJ', false, false, false, false], ['ALL2', true, true, true, true],
+      ['ALL', true, true, true], ['OFF', false, false, false],
+      ['LOD', true, false, false], ['PCULL', false, true, false], ['PFREEZE', false, false, true],
+      ['INJ', false, false, false], ['ALL2', true, true, true],
     ];
-    for (const [name, wk, lf, pc, pf] of ARMS) {
-      dbg.setCreatureWalk(wk); dbg.setLodFast(lf); dbg.setParticleCull(pc); dbg.setParticleViewFreeze(pf);
+    for (const [name, lf, pc, pf] of ARMS) {
+      dbg.setLodFast(lf); dbg.setParticleCull(pc); dbg.setParticleViewFreeze(pf);
       if (armHook) armHook(name);
       if (name === 'INJ') {
         const cs = pickCreature();
@@ -280,16 +279,16 @@ export function sampleTwinTask(o: SampleOptions): string {
           frame(last ? bufWarm : null);
           if (last) fpWarm = fingerprint();
         }
-        dbg.setCreatureWalk(); dbg.setLodFast(); dbg.setParticleCull(); dbg.setParticleViewFreeze(); // the counters restart: what follows is the capture frame's own work
+        dbg.setLodFast(); dbg.setParticleCull(); dbg.setParticleViewFreeze(); // the counters restart: what follows is the capture frame's own work
         const buf = new Uint8Array(w * h * 4);
         const n = frame(buf);
-        const cw = dbg.setCreatureWalk(), lf2 = dbg.setLodFast(), pcl = dbg.setParticleCull(), pfz = dbg.setParticleViewFreeze();
+        const lf2 = dbg.setLodFast(), pcl = dbg.setParticleCull(), pfz = dbg.setParticleViewFreeze();
         T.bufs[name] = buf;
         if (name === 'ALL') { fpAll = fingerprint(); if (fpWarm && fpAll) out.drift = { consecutive: drift(fpWarm, fpAll, bufWarm, buf) }; }
         const fp2 = name === 'ALL2' && fpAll ? fingerprint() : null;
         if (fp2) { const d = drift(fpAll, fp2, T.bufs.ALL, buf); if (out.drift) out.drift.repeat = d; else out.drift = { repeat: d }; }
-        out.arms[name] = { renders: n, walkOn: !!cw.on, lodOn: !!lf2.on,
-          walks: cw.walks | 0, lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
+        out.arms[name] = { renders: n, lodOn: !!lf2.on,
+          lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
           pcullOn: !!pcl.on, pfreezeOn: !!pfz.on, pcullBounded: pcl.bounded | 0, pfreezeFrozen: pfz.frozenView | 0, pfreezeEmitters: pfz.emitters | 0 };
       } finally { hidden = []; }
     }
@@ -301,10 +300,9 @@ export function sampleTwinTask(o: SampleOptions): string {
   } finally {
     hidden = [];
     // Each setter on its own: one that throws leaves the others restored.
-    try { dbg.setCreatureWalk(prevOv[0] ?? null); } catch (e) { /* reported by the next sample's install check */ }
-    try { dbg.setLodFast(prevOv[1] ?? null); } catch (e) { /* as above */ }
-    try { dbg.setParticleCull(prevOv[2] ?? null); } catch (e) { /* as above */ }
-    try { dbg.setParticleViewFreeze(prevOv[4] ?? null); } catch (e) { /* as above */ }
+    try { dbg.setLodFast(prevOv[0] ?? null); } catch (e) { /* reported by the next sample's install check */ }
+    try { dbg.setParticleCull(prevOv[1] ?? null); } catch (e) { /* as above */ }
+    try { dbg.setParticleViewFreeze(prevOv[2] ?? null); } catch (e) { /* as above */ }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     window.requestAnimationFrame = realRaf;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
@@ -364,17 +362,17 @@ export interface JudgeOptions {
 export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgement {
   const reasons: string[] = [];
   if (!s.ok) return { verdict: 'untrusted', reasons: [`the sample task failed: ${s.why ?? '?'}`] };
-  const want: Record<Arm, [boolean, boolean, boolean, boolean]> = {
-    ALL: [true, true, true, true], OFF: [false, false, false, false], WALK: [true, false, false, false],
-    LOD: [false, true, false, false], PCULL: [false, false, true, false], PFREEZE: [false, false, false, true],
-    INJ: [false, false, false, false], ALL2: [true, true, true, true],
+  const want: Record<Arm, [boolean, boolean, boolean]> = {
+    ALL: [true, true, true], OFF: [false, false, false],
+    LOD: [true, false, false], PCULL: [false, true, false], PFREEZE: [false, false, true],
+    INJ: [false, false, false], ALL2: [true, true, true],
   };
   for (const arm of ARMS) {
     const r = s.arms[arm];
     if (!r) { reasons.push(`arm ${arm} has no record`); continue; }
     if (r.renders !== 1) reasons.push(`arm ${arm}: the capture frame rendered the world ${r.renders} times (1 expected)`);
-    const [wk, lf, pc, pf] = want[arm];
-    if (r.walkOn !== wk || r.lodOn !== lf || r.pcullOn !== pc || r.pfreezeOn !== pf) reasons.push(`arm ${arm}: the switches read walk ${r.walkOn} lod ${r.lodOn} pcull ${r.pcullOn} pfreeze ${r.pfreezeOn}, the arm asked for ${wk} ${lf} ${pc} ${pf}`);
+    const [lf, pc, pf] = want[arm];
+    if (r.lodOn !== lf || r.pcullOn !== pc || r.pfreezeOn !== pf) reasons.push(`arm ${arm}: the switches read lod ${r.lodOn} pcull ${r.pcullOn} pfreeze ${r.pfreezeOn}, the arm asked for ${lf} ${pc} ${pf}`);
   }
   // A PCULL arm in which no emitter mesh got a draw-time sphere (no emitter drawing, or the page opened with ?particlecull=0) cannot differ.
   if (s.arms.PCULL && s.arms.PCULL.pcullBounded === 0) reasons.push('the PCULL arm bounded no emitter mesh (no emitter drawing in the capture frame, or ?particlecull=0): it cannot differ');
@@ -421,6 +419,6 @@ export function formatSampleRow(i: number, yawDeg: number, s: SampleResult, o: J
   const j = judgeSample(s, o);
   const c = (k: ComparisonName): string => { const d = s.cmp[k]; return d ? (d.n ? `${d.n}px/d${d.maxD}/${d.bbox!.join(',')}` : '0') : '-'; };
   const a = s.arms.ALL;
-  const work = (a ? `walks ${a.walks} lod ${a.lodSkipped}/${a.lodEvaluated} pcull ${a.pcullBounded} pfrz ${a.pfreezeFrozen}/${a.pfreezeEmitters}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
-  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  lod ${c('lodVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
+  const work = (a ? `lod ${a.lodSkipped}/${a.lodEvaluated} pcull ${a.pcullBounded} pfrz ${a.pfreezeFrozen}/${a.pfreezeEmitters}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
+  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  lod ${c('lodVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
 }
