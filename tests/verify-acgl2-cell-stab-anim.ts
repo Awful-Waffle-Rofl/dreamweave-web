@@ -167,6 +167,27 @@ function rowsOf(r: Rig, h: number): number[] {
   return Array.from({ length: rows.count }, (_, k) => rows.first + k);
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------ allocation
+// Kept FIRST in the file on purpose: the update path's V8 feedback is shaped by the tests that call it before (integer clocks of the loop tests), and a probe made after them read
+// 16 B a frame that the same probe read as 0 when it ran first (measured 2026-12-14); README "Allocation rules" says the same of any probe in a shared worker.
+describe('acgl2 animated cell stabs: allocation', () => {
+  it('update over the held cell stabs and a cull allocates nothing once warm (positive control in the same test)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    r.cl.loadCell(CELL_B);
+    const sa = r.statics!;
+    expect(sa.stats.held).toBe(3);
+    const clock = new Float64Array(1);
+    const step = (): void => { clock[0] += 0.0161; sa.update(clock[0]); };
+    for (let i = 0; i < 20000; i++) step(); // tier up first (README "Allocation rules": a path that has not tiered up reads tens of bytes a frame)
+    const res = allocPerFrame(step, { frames: 2000 });
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
+    const control = positiveControl();
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    expect(sa.stats.stepped, 'the loop really stepped').toBeGreaterThan(1000);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------------------------ policy and filing
 describe('acgl2 animated cell stabs: what is filed and where', () => {
   it('the policy default files animated stabs (C3-an): fileAnimated is true, and false skips them (the switch is live)', () => {
@@ -366,25 +387,6 @@ describe('acgl2 animated cell stabs: they live and die with their cell', () => {
   });
 });
 
-// ------------------------------------------------------------------------------------------------------------------------------ allocation
-describe('acgl2 animated cell stabs: allocation', () => {
-  it('update over the held cell stabs and a cull allocates nothing once warm (positive control in the same test)', () => {
-    const r = rig();
-    r.cl.loadCell(CELL_A);
-    r.cl.loadCell(CELL_B);
-    const sa = r.statics!;
-    expect(sa.stats.held).toBe(3);
-    const clock = new Float64Array(1);
-    const step = (): void => { clock[0] += 0.0161; sa.update(clock[0]); };
-    for (let i = 0; i < 20000; i++) step(); // tier up first (README "Allocation rules": a path that has not tiered up reads tens of bytes a frame)
-    const res = allocPerFrame(step, { frames: 2000 });
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
-    const control = positiveControl();
-    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    expect(sa.stats.stepped, 'the loop really stepped').toBeGreaterThan(1000);
-  });
-});
-
 // ------------------------------------------------------------------------------------------------------------------------------ real dats
 interface GoldenStab {
   label: string; cellId: number; index: number; setupId: number; animId: number; animFrames: number; hasScript: boolean;
@@ -418,7 +420,7 @@ describe.skipIf(!HAS_DATS)('acgl2 animated cell stabs vs frames recorded from th
     portal = openDat(DAT_PATHS.portal);
     cell = openDat(DAT_PATHS.cell);
     dats = { cell, portal: portal as never, region: new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) };
-  });
+  }, 300_000); // opening the two dats is slow on a loaded queue machine (60 s default timed out twice)
   const fresh = (staticMinQuantum?: number): Acgl2 => {
     const a = new Acgl2({ gl: createFakeGl().gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS, staticMinQuantum });
     expect(a.finishPrograms()).toBeNull();
