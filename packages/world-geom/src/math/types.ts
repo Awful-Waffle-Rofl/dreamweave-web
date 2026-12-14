@@ -1,5 +1,5 @@
 /** A writable fixed-size tuple: a Float64Array, a number[] or any indexable of numbers. Math functions write into `out` and return it. */
-export type Out = { [i: number]: number };
+export type Out = { [i: number]: number; readonly length: number };
 /** A readable tuple (vec3 and box/sphere data share this shape). */
 export type In = ArrayLike<number>;
 
