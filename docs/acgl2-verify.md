@@ -16,19 +16,19 @@ Both run acgl2 alone: it is the only renderer and three renders nothing, so ther
 
 Two Vite dev servers on two ports, one per tree. The wrapper `tools/acgl2-verify-ab.sh` serves THIS tree (the candidate, the sim job's own source) and a second tree of the parent commit, and exports `AC_BASE_PARENT` / `AC_BASE_CANDIDATE`. The parent tree is unpacked into a fresh `mktemp` directory (never into the repo) and gets its own `npm ci`: `node_modules` is never shared between trees, because the `@ac/*` workspaces would resolve to the wrong tree. Two prebuilt bundles were the other option and are not simpler: a production bundle needs the same `npm ci` plus a `vite build`, and the dev server is the build every other acgl2 tool measures.
 
-The parent tree, first match wins: `--parent-dir <dir>`; a staged `ab-parent.tgz`; `--parent <rev>` through `git archive` of this tree's `.git`. A job on another PC has no `.git` (the sim sync sends only files), so stage the parent first and delete the files after the job:
+The parent tree, first match wins: `--parent-dir <dir>`; a staged `ab-parent.tgz`; `--parent <rev>` through `git archive` of this tree's `.git`. A job on another PC has no `.git` (the sim sync sends only files), so stage the parent first. `ab-parent.tgz` and `ab-parent.sha` are gitignored and a `--source worktree:` sync does not carry them (sim job 20261214065132-10a2d2 exited 2, "need --parent"), so the job's source is a scratch commit that force-adds both files, never pushed:
 
 ```
 bash tools/acgl2-verify-stage.sh origin/acgl2          # writes ab-parent.tgz and ab-parent.sha into the worktree root
+export GIT_INDEX_FILE=$(mktemp -u); git read-tree HEAD; git add -f ab-parent.tgz ab-parent.sha
+SCRATCH=$(git commit-tree "$(git write-tree)" -p HEAD -m "scratch: staged parent (never pushed)"); unset GIT_INDEX_FILE
 sim submit --class batch --no-page --account simb01 --account simb02 --mem 5 --budget 60m \
-  --source worktree:<abs worktree path> --repo dreamweave-web --pull runs-acgl2 --label verify-eastham \
+  --source commit:$SCRATCH --repo dreamweave-web --pull runs-acgl2 --label verify-eastham \
   -- bash tools/acgl2-verify-ab.sh --parent "$(cat ab-parent.sha)" -- --mode perf --scenario eastham-square --label verify-eastham
-rm ab-parent.tgz ab-parent.sha                         # after the job ended (the sync happens when the job is granted)
+rm ab-parent.tgz ab-parent.sha                         # after the job ended
 ```
 
-`ab-parent.tgz` and `ab-parent.sha` are gitignored, and a `--source worktree:` sync did not carry them (sim job 20261214065132-10a2d2 exited 2, "need --parent"). Submit instead with `--source commit:<sha>` of a scratch commit that force-adds both files (`GIT_INDEX_FILE=<tmp> git read-tree HEAD`, `git add -f ab-parent.tgz ab-parent.sha`, `git write-tree`, `git commit-tree <tree> -p HEAD`), never pushed.
-
-`ab-parent.tgz` and `ab-parent.sha` are in `.gitignore`. When both are present and `--parent` is given, the wrapper checks that `--parent` resolves to the sha in `ab-parent.sha` and exits 2 when it does not (with no `.git` on the job's PC, pass `--parent` as the full sha: a name cannot be resolved there). `--mode` defaults to `perf`; `--mode both` or `pixels` adds the gallery.
+When both are present and `--parent` is given, the wrapper checks that `--parent` resolves to the sha in `ab-parent.sha` and exits 2 when it does not (with no `.git` on the job's PC, pass `--parent` as the full sha: a name cannot be resolved there). `--mode` defaults to `perf`; `--mode both` or `pixels` adds the gallery.
 
 `--machine midrange1` is allowed for this perf A/B and for nothing else. The job's `--budget` is the hard ceiling; the tool's own `--budget-min` (default 50) is checked between chunks and the run ends exit 3 when it passes.
 
