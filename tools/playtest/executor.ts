@@ -37,7 +37,7 @@ import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, 
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_POLL_MS, FIGHT_STATUS_MS, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
+import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -847,9 +847,20 @@ class Attempt implements AttemptApi {
     return this.agentCall(async () => { const r = await this.ports.agent.autoplay(o); return { ...r, text: r.message ?? '' }; });
   }
 
-  /** Auto Fight off, whatever happened: never throws (the failure that brought us here is the one to report). */
+  /**
+   * Auto Fight off, whatever happened. A reply with `ok: false` (the page could not stop it) and a throw are both logged and tried once more after FIGHT_OFF_RETRY_MS;
+   * it never throws over the failure that brought us here, and a still-failing off is logged loudly (Auto Fight may be running on).
+   */
   private async autoplayOff(label: string): Promise<void> {
-    try { await this.ports.agent.autoplay({ attack: false, nav: false }); } catch (e) { this.log(`step ${label}: could not turn Auto Fight off: ${e instanceof Error ? e.message : String(e)}`); }
+    for (let i = 1; i <= 2; i++) {
+      try {
+        const r = await this.ports.agent.autoplay({ attack: false, nav: false });
+        if (r.ok) return;
+        this.log(`step ${label}: Auto Fight off was refused (try ${i}): ${(r.message ?? '').slice(0, 200)}`);
+      } catch (e) { this.log(`step ${label}: could not turn Auto Fight off (try ${i}): ${e instanceof Error ? e.message : String(e)}`); }
+      if (i === 1) await this.sleep(FIGHT_OFF_RETRY_MS);
+    }
+    this.log(`step ${label}: AUTO FIGHT MAY STILL BE RUNNING: both attempts to turn it off failed`);
   }
 
   /** A stop reason Auto Fight gave (or a refused start) as the guide failure it is: `died` is content, `no-weapon` setup, anything else the runner's. */
@@ -884,8 +895,12 @@ class Attempt implements AttemptApi {
     if (loot !== null && await this.itemHeld(label, loot.wcid)) { this.note(rec, `${describeAction(a)} => skipped (already held)`); return; }
 
     const tally = new KillTally();
-    const first = await this.scene();
-    tally.ignore((first?.corpses ?? []).filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
+    // Corpses already there are not this fight's kills, so the baseline must be a real read: a page still loading after the setup teleport answers null. Retry for
+    // FIGHT_SCENE_WAIT_MS, then fail rather than start blind (every old corpse would count as a kill).
+    let first = await this.scene();
+    for (const t0 = this.now(); first === null && this.now() - t0 < FIGHT_SCENE_WAIT_MS;) { this.checkDeadline(label); await this.sleep(FIGHT_POLL_MS); first = await this.scene(); }
+    if (first === null) throw new GuideFailure(label, 'runner', `fight-no-scene: the page gave no scene (not in the world?) for ${FIGHT_SCENE_WAIT_MS / 1000} s before the fight`);
+    tally.ignore(first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
     let nav = false;
     let escalated = false;
     const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [a.creature] });
@@ -900,6 +915,7 @@ class Attempt implements AttemptApi {
       if (r.stopReason === 'died') throw this.autoFightFailure(label, r, 'while fighting');
     };
     let looted = false;
+    const lootFailed: number[] = [];
     try {
       await start('at the start of the fight');
       let lastEngaged = this.now();
@@ -920,6 +936,7 @@ class Attempt implements AttemptApi {
             await pause();
             let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
             for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' }))); }
+            if (!r.ok) lootFailed.push(guid);
             const held = await this.itemHeld(label, loot.wcid);
             this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${loot.name} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 120)}`}; item ${loot.wcid} ${held ? 'held' : 'not held'} after kill ${tally.kills}`);
             if (held) { looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
@@ -939,6 +956,8 @@ class Attempt implements AttemptApi {
           // The corpse of the last counted kill (Auto Fight's own count can lead the scene by a poll) gets CORPSE_GRACE_MS to show up and be looted first.
           capAt ??= this.now();
           if (tally.corpses < loot.cap && this.now() - capAt < CORPSE_GRACE_MS) continue;
+          // A corpse that could not be opened may have held the item: that is the run's failure (runner), not the drop table's.
+          if (lootFailed.length > 0) throw new GuideFailure(label, 'runner', `loot-failed: ${lootFailed.length} corpse(s) of ${creature} could not be opened (${lootFailed.map((g) => `#${(g >>> 0).toString(16)}`).join(', ')}); ${tally.kills} kill(s), cap ${loot.cap}, ${loot.name} (${loot.wcid}) not held`);
           throw new GuideFailure(label, 'strict', `notdropped: ${tally.kills} kill(s) of ${creature} (cap ${loot.cap}) and ${loot.name} (${loot.wcid}) was not on a corpse`);
         }
         const window = escalated ? FIGHT_ESCALATED_ENGAGE_MS : FIGHT_ENGAGE_MS;
@@ -1184,7 +1203,9 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     total += out.ms;
     // A gate refusal (`skip:<verb>`) is a plan defect a fresh setup cannot change; the other strict reasons (fallback, notpresent) can be luck, so they retry.
     const gateRefusal = out.classification === 'strict' && (out.failure?.reason.startsWith('skip:') ?? false);
-    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && attempt <= retries;
+    // `no-weapon` is the kit's fault, and a fresh setup gives the same kit: not retried either.
+    const noWeapon = out.classification === 'setup' && (out.failure?.reason.startsWith('no-weapon:') ?? false);
+    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && !noWeapon && attempt <= retries;
     if (retry) { first ??= out.failure ?? undefined; ports.log(`[run] ${plan.guideId} retrying with fresh setup`); continue; }
     const held = out.result === 'pass' || out.result === 'wired';
     const rec: GuideRecord = {

@@ -114,7 +114,7 @@ export function makeAgentPort(profile: string): AgentPort {
     scene: async () => {
       const d = findDaemon(profile);
       if (!d) return null;
-      return sceneOf(await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
+      return sceneOf(await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS, filter: 'corpse' }]));
     },
     equip: (item, slot) => tool('ac_equip', { item, ...(slot !== undefined ? { slot } : {}) }),
     characterSheet: async () => (await TOOL_BY_NAME.get('ac_character')!.run({ profile })).text,
@@ -128,7 +128,8 @@ export interface ObservationSlice {
   nearby?: Array<{ guid: number; name: string; kind: string }>;
 }
 const SCENE_RADIUS_M = 40;
-const SCENE_MAX_OBJECTS = 80;
+/** The list is filtered to corpses (the observe filter matches the object's kind) before the cut, so a crowd of monsters cannot push a corpse past `max`. */
+const SCENE_MAX_OBJECTS = 200;
 
 /** An observe answer as a FightScene; null when the page is not in the world (no `me`: a loading screen, a login). */
 export function sceneOf(o: ObservationSlice | null | undefined): FightScene | null {

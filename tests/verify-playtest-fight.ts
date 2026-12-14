@@ -4,9 +4,9 @@
  * does, how a death and a missing weapon are classified, that Auto Fight is turned off on every way out, and that Auto Fight's kill count is summed across pauses.
  */
 import { describe, expect, it } from 'vitest';
-import { runPlan, defaultGuideTimeoutMs, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
+import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  corpseName, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, itemMatch, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
+  corpseName, decideKit, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_SCENE_WAIT_MS, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
@@ -289,6 +289,59 @@ describe('fightLoot', () => {
   });
 });
 
+describe('fightLoot, more', () => {
+  it('the first scene read is retried while the page answers nothing: an old corpse it then shows is not looted', async () => {
+    const { agent, ports } = rig();
+    agent.oldCorpses = [{ guid: 50, name: corpseName(GOLEM_NAME) }];
+    agent.kills = [{ at: 12_000, guid: 51, drops: true }];
+    const real = agent.scene;
+    let n = 0;
+    agent.scene = async () => (n++ < 2 ? null : real());
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.loots.map((l) => l.container)).toEqual([51]);
+  });
+
+  it('a page that never answers fails runner:fight-no-scene after FIGHT_SCENE_WAIT_MS, before Auto Fight starts', async () => {
+    const { w, agent, ports } = rig();
+    agent.sceneAnswer = 'null';
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^fight-no-scene: /);
+    expect(agent.autoplays.filter((o) => o.attack)).toEqual([]);
+    expect(w.now).toBeGreaterThanOrEqual(FIGHT_SCENE_WAIT_MS);
+  });
+
+  it('a corpse that could not be opened is named, and the cap ends as runner:loot-failed, not strict:notdropped', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 0x10, drops: false }, { at: 12_000, guid: 0x11, drops: true }];
+    const real = agent.loot;
+    agent.loot = async (c, m) => (c === 0x11 ? (agent.loots.push({ container: c, match: m }), { ok: false, message: 'too far' }) : real(c, m));
+    const rec = await runPlan(planOf([fightLoot(2)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^loot-failed: 1 corpse\(s\) of Sparring Golem could not be opened \(#11\)/);
+    expect(agent.loots.filter((l) => l.container === 0x11)).toHaveLength(2); // both attempts
+  });
+
+  it('no-weapon is not retried (a fresh setup gives the same kit); a death is', async () => {
+    const a = rig();
+    a.agent.noWeapon = true;
+    const rec = await runPlan(planOf([fightLoot(3)]), a.ports, { ...OPTS, retries: 1 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'setup', attempt: 1 });
+    expect(a.agent.autoplays.filter((o) => o.attack)).toHaveLength(1);
+    const b = rig();
+    b.agent.deadAt = 6000;
+    const died = await runPlan(planOf([fightLoot(3)]), b.ports, { ...OPTS, retries: 1 });
+    expect(died).toMatchObject({ result: 'fail', classification: 'content', attempt: 2 });
+  });
+
+  it('the guide budget never grows past the cap, however many fights the plan has', () => {
+    const many = planOf(Array.from({ length: 8 }, () => fightLoot(12)));
+    expect(defaultGuideTimeoutMs(many, true)).toBe(TRAVEL_BUDGET_CAP_S * 1000);
+    expect(defaultGuideTimeoutMs(planOf([fightLoot(12)]), true)).toBeLessThan(TRAVEL_BUDGET_CAP_S * 1000);
+  });
+});
+
 describe('fight', () => {
   it('count kills end it with no pause and no loot, Auto Fight ends off', async () => {
     const { agent, ports } = rig();
@@ -312,7 +365,6 @@ describe('fight', () => {
 
 describe('Auto Fight is always off in the finally', () => {
   it.each([
-    ['a loot call that throws', (a: Agent) => { a.kills = [{ at: 4000, guid: 1 }]; a.lootThrows = true; }],
     ['a guide deadline', (a: Agent) => { a.targetFrom = 0; }],
     ['a scene read that loses the daemon mid-fight', (a: Agent) => { let n = 0; a.scene = async () => { if (n++ > 0) throw new Error('ECONNREFUSED'); return { dead: false, targetName: null, corpses: [] }; }; }],
   ] as const)('%s', async (_name, setUp) => {
@@ -324,13 +376,54 @@ describe('Auto Fight is always off in the finally', () => {
     expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
   });
 
-  it('a turn-off that itself throws does not hide the failure that brought us there', async () => {
+  it('a loot call that throws: the pause is off #1, the finally is off #2 and comes after the loot (the pause alone cannot satisfy this)', async () => {
     const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1 }];
+    agent.lootThrows = true;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('fail');
+    expect(agent.calls.filter((c) => c === 'autoplay off')).toHaveLength(2);
+    expect(agent.calls.lastIndexOf('autoplay off')).toBeGreaterThan(agent.calls.findIndex((c) => c.startsWith('loot ')));
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it('a turn-off that throws every time does not hide the failure that brought us there, and is tried twice', async () => {
+    const { w, agent, ports } = rig();
     agent.deadAt = 6000;
     const real = agent.autoplay;
-    agent.autoplay = async (o) => { if (!o.attack && !o.nav && agent.autoplays.length > 1) { agent.autoplays.push(o); throw new Error('off failed'); } return real(o); };
+    let offs = 0;
+    agent.autoplay = async (o) => { if (!o.attack && !o.nav) { offs++; throw new Error('off failed'); } return real(o); };
+    const t0 = w.now;
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec.failure?.reason).toMatch(/^died: /);
+    expect(offs).toBe(2);
+    expect(w.now - t0).toBeGreaterThanOrEqual(FIGHT_OFF_RETRY_MS);
+  });
+
+  it('a turn-off the page refuses (ok:false) is logged and tried once more; the second try can succeed', async () => {
+    const { agent, ports } = rig();
+    const logs: string[] = [];
+    ports.log = (l) => { logs.push(l); };
+    agent.deadAt = 6000;
+    const real = agent.autoplay;
+    let offs = 0;
+    agent.autoplay = async (o) => { if (!o.attack && !o.nav) { offs++; if (offs === 1) { agent.autoplays.push(o); return { ok: false, message: 'Auto Fight off failed: x' }; } } return real(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^died: /);
+    expect(offs).toBe(2);
+    expect(logs.some((l) => /Auto Fight off was refused \(try 1\).*off failed/.test(l))).toBe(true);
+    expect(logs.some((l) => /MAY STILL BE RUNNING/.test(l))).toBe(false);
+  });
+
+  it('an off refused both times says Auto Fight may still be running', async () => {
+    const { agent, ports } = rig();
+    const logs: string[] = [];
+    ports.log = (l) => { logs.push(l); };
+    agent.deadAt = 6000;
+    const real = agent.autoplay;
+    agent.autoplay = async (o) => (!o.attack && !o.nav ? { ok: false, message: 'nope' } : real(o));
+    await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(logs.some((l) => /AUTO FIGHT MAY STILL BE RUNNING/.test(l))).toBe(true);
   });
 });
 
@@ -351,6 +444,17 @@ describe('KillTally', () => {
     t.paused(2);
     t.reading(1);
     expect(t.kills).toBe(4);
+  });
+
+  it('a reading lower than the last one is a silent restart: what it had counted is kept', () => {
+    const t = new KillTally();
+    t.reading(2);
+    t.reading(0); // Auto Fight stopped by itself and the same-options call started it again
+    expect(t.kills).toBe(2);
+    t.reading(1);
+    expect(t.kills).toBe(3);
+    t.paused(1);
+    expect(t.kills).toBe(3);
   });
 
   it('a pause reply with no count keeps what the last reading said', () => {
@@ -459,6 +563,44 @@ describe('the kit', () => {
     await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, names: new Map([['331', 'Heavy Mace']]), ...kitOptions(pickKit(['Heavy Weapons'])!) });
     expect(agent.equips).toEqual([{ item: 'Heavy Mace' }]);
     expect(names.size).toBe(1);
+  });
+});
+
+describe('the kit decision of a strict run', () => {
+  const fights = planOf([fightLoot(3)]);
+  const quiet = planOf([shard('ping')]);
+
+  it('knows which plans fight', () => {
+    expect(planHasFight(fights)).toBe(true);
+    expect(planHasFight(quiet)).toBe(false);
+  });
+
+  it('a sheet with a trained table skill gives the kit and no failure', () => {
+    const d = decideKit({ sheet: SHEET }, true);
+    expect(d).toMatchObject({ fail: null, warn: null });
+    expect(d.kit?.skill).toBe('Light Weapons');
+  });
+
+  it('a sheet read that failed fails a session that fights, naming the read error (not "no trained skill"); a session that never fights goes on', () => {
+    const d = decideKit({ error: 'page gone' }, true);
+    expect(d.fail).toMatch(/could not read the character sheet.*page gone/);
+    expect(d.fail).not.toMatch(/no trained skill/);
+    expect(decideKit({ error: 'page gone' }, false).fail).toBeNull();
+  });
+
+  it('no trained table skill fails a session that fights, naming what was read; one that never fights goes on with a note', () => {
+    const sheet = 'Trained skills: Healing 30, Melee Defense 40';
+    const d = decideKit({ sheet }, true);
+    expect(d.fail).toMatch(/no trained skill the kit table covers.*trained: Healing, Melee Defense/);
+    expect(d.fail).not.toMatch(/could not read/);
+    expect(decideKit({ sheet }, false)).toMatchObject({ fail: null, kit: null });
+    expect(decideKit({ sheet: '' }, true).fail).toMatch(/none read from the sheet/);
+  });
+
+  it('a magic-only character is let through (Auto Fight uses a pack wand), with a note', () => {
+    const d = decideKit({ sheet: 'Trained skills: Life Magic 60, Healing 30' }, true);
+    expect(d).toMatchObject({ kit: null, fail: null });
+    expect(d.warn).toMatch(/magic school is trained/);
   });
 });
 

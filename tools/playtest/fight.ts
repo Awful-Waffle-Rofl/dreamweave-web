@@ -1,4 +1,4 @@
-import type { Action } from './planner.ts';
+import type { Action, Plan } from './planner.ts';
 
 /**
  * Strict playtest, fight-and-loot (docs: the strict playtest design, step 6): the pure pieces the executor's `fight` / `fightLoot` loop and the
@@ -11,6 +11,10 @@ import type { Action } from './planner.ts';
 export const FIGHT_POLL_MS = 2000;
 /** How often a running Auto Fight is re-asked with the same options to read its stop reason and kill count (a start while a run goes keeps the count). */
 export const FIGHT_STATUS_MS = 10_000;
+/** Auto Fight off that failed (refused or threw): tried once more after this. */
+export const FIGHT_OFF_RETRY_MS = 1000;
+/** The first scene read of a fight (the baseline of old corpses) is retried this long while the page answers nothing. */
+export const FIGHT_SCENE_WAIT_MS = 10_000;
 /** Attack-only Auto Fight: nothing engaged for this long escalates to Attack plus Nav. */
 export const FIGHT_ENGAGE_MS = 20_000;
 /** After the escalation: nothing engaged for this long ends the fight with `nodropper`. */
@@ -65,7 +69,12 @@ export class KillTally {
   }
 
   /** A reading from a call made while Auto Fight keeps running (or just started): the count since it was last started from off. */
-  reading(targetDied: number | undefined): void { if (typeof targetDied === 'number') this.diedNow = targetDied; }
+  reading(targetDied: number | undefined): void {
+    if (typeof targetDied !== 'number') return;
+    // A count that went DOWN is a silent restart (Auto Fight stopped by itself and the same-options call started it again from zero): keep what it had counted.
+    if (targetDied < this.diedNow) this.diedBase += this.diedNow;
+    this.diedNow = targetDied;
+  }
 
   /** Auto Fight was paused (both modules off): its final count joins the base and the next run starts again from zero. */
   paused(targetDied: number | undefined): void {
@@ -139,4 +148,36 @@ export const kitGiveVerbs = (kit: Kit): string[] => kit.items.map((i) => (i.coun
 /** What the executor takes of a kit: the shard `give` actions spliced into every attempt's setup (`ExecOptions.extraSetup`) and the items to equip after it (`kitEquip`). */
 export function kitOptions(kit: Kit): { extraSetup: Action[]; kitEquip: KitItem[] } {
   return { extraSetup: kitGiveVerbs(kit).map((verb): Action => ({ kind: 'shard', verb })), kitEquip: kit.items.map((i) => ({ ...i })) };
+}
+
+/** The magic schools (SkillTable names): a character with one trained fights with a wand found in the pack even with no kit weapon (weaponPick.ts pickWand). */
+const MAGIC_SCHOOLS = ['war magic', 'void magic', 'life magic', 'creature enchantment', 'item enchantment'];
+
+/** Whether any step of `plan` fights (a `fight` or `fightLoot` action). */
+export const planHasFight = (plan: Pick<Plan, 'steps'>): boolean => plan.steps.some((s) => s.actions.some((a) => a.kind === 'fight' || a.kind === 'fightLoot'));
+
+export interface KitDecision {
+  kit: Kit | null;
+  /** Set: the session cannot run its fights, and the run fails in setup with this text before any shard call. */
+  fail: string | null;
+  /** A note for the log: no kit, but not fatal. */
+  warn: string | null;
+}
+
+/**
+ * The kit for a session from what reading its character sheet gave (`{ sheet }` or `{ error }`). With no kit, a session whose plans fight fails up front:
+ * a failed read of the sheet and a sheet with no usable trained skill are reported apart. A magic school trained is allowed through (Auto Fight uses a pack wand);
+ * a session whose plans never fight needs no kit.
+ */
+export function decideKit(read: { sheet: string } | { error: string }, hasFights: boolean): KitDecision {
+  if ('error' in read) {
+    return { kit: null, fail: hasFights ? `could not read the character sheet to choose a weapon kit: ${read.error}` : null, warn: `could not read the character sheet: ${read.error}` };
+  }
+  const trained = parseTrainedSkills(read.sheet);
+  const kit = pickKit(trained);
+  if (kit !== null) return { kit, fail: null, warn: null };
+  const magic = trained.some((t) => MAGIC_SCHOOLS.includes(t.toLowerCase()));
+  const why = `no trained skill the kit table covers (${KIT_TABLE.map((k) => k.skill).join(', ')}); trained: ${trained.join(', ') || 'none read from the sheet'}`;
+  if (magic) return { kit: null, fail: null, warn: `${why}; a magic school is trained, so Auto Fight will use a wand from the pack if there is one` };
+  return { kit: null, fail: hasFights ? why : null, warn: why };
 }
