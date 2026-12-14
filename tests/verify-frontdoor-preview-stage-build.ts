@@ -6,7 +6,7 @@
  *  - a context that does not grant it (the request is only a hint) takes the offscreen path and says so once;
  *  - no WebGL2 is a refusal the kit reports.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import { buildStage, createStageCanvas, STAGE_CONTEXT_ATTRIBUTES } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.js';
 
 interface Built {
@@ -15,7 +15,7 @@ interface Built {
   hidden: { width: number; height: number };
   log: string[];
   core: () => Promise<never>;
-  warn: ReturnType<typeof vi.fn>;
+  warn: Mock<(msg: string) => void>;
 }
 
 function fakes(opts: { granted: boolean | undefined; webgl2: boolean }): Built {
@@ -49,7 +49,7 @@ function fakes(opts: { granted: boolean | undefined; webgl2: boolean }): Built {
     invalidateGlState() { return undefined; }
     dispose() { return undefined; }
   }
-  return { doc, requested, hidden: canvas as unknown as { width: number; height: number }, log, core: async () => ({ Acgl2, RECOMMENDED_DYNAMIC_PARTS: {} }) as never, warn: vi.fn() };
+  return { doc, requested, hidden: canvas as unknown as { width: number; height: number }, log, core: async () => ({ Acgl2, RECOMMENDED_DYNAMIC_PARTS: {} }) as never, warn: vi.fn<(msg: string) => void>() };
 }
 
 const hooks = { onLost: () => undefined, onRestored: () => undefined };
