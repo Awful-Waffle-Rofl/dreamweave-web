@@ -14,8 +14,6 @@ import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
-import type { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 
 const GFX_A = 0x01000001;
 const GFX_B = 0x01000002;
@@ -232,37 +230,5 @@ describe('SceneryInstancePool — sealed-interior visibility toggle', () => {
     const byName = new Map([...inScene].map(m => [m.name, m]));
     expect(byName.get('sceneryinst_01000001')!.visible).toBe(true);
     expect(byName.get('sceneryinst_01000002')!.visible).toBe(false); // empty stays hidden
-  });
-});
-
-describe('TerrainRenderer — landblock detacher hook', () => {
-  it('fires the detacher for every unloaded landblock id during update()', () => {
-    const unloadedIds = [0x0102ffff, 0x0203ffff];
-    const fakeManager = {
-      update: () => ({ loaded: [], unloaded: unloadedIds }),
-      getMesh: () => undefined,
-      getLoadedMeshes: () => new Map(),
-      clear: () => undefined,
-    } as unknown as TerrainManager;
-    const renderer = new TerrainRenderer(new THREE.Scene(), fakeManager);
-    const detached: number[] = [];
-    renderer.setLandblockDetacher(id => detached.push(id));
-    renderer.update(0, 0);
-    expect(detached).toEqual(unloadedIds);
-  });
-
-  it('fires the detacher for every still-loaded landblock on clear()', () => {
-    const loaded = new Map([[0x0102ffff, {}], [0x0203ffff, {}]]);
-    const fakeManager = {
-      update: () => ({ loaded: [], unloaded: [] }),
-      getMesh: () => undefined,
-      getLoadedMeshes: () => loaded,
-      clear: () => undefined,
-    } as unknown as TerrainManager;
-    const renderer = new TerrainRenderer(new THREE.Scene(), fakeManager);
-    const detached: number[] = [];
-    renderer.setLandblockDetacher(id => detached.push(id));
-    renderer.clear();
-    expect(detached).toEqual([0x0102ffff, 0x0203ffff]);
   });
 });

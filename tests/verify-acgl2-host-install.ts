@@ -6,7 +6,8 @@ import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
+import { Acgl2FeedHub, fileIdOfBlockKey, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -643,12 +644,27 @@ describe('acgl2 world feed', () => {
     expect(hub.counts.objects).toBe(0);
   });
 
-  it('the terrain observer unloads before it loads, so a reloaded id ends loaded', () => {
-    const hub = new Acgl2FeedHub();
+  it('the landblock events record unloads before it loads (as the streamer appends them), so a reloaded id ends loaded', () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
     const { calls, feed } = collect();
     hub.attach(feed);
-    landblockObserverFor(hub)([0x10, 0x20], [0x20, 0x30]);
+    events.pushUnloaded([0x20, 0x30]);
+    events.pushLoaded([0x10, 0x20]);
+    expect(calls).toEqual([]); // nothing reaches the world until the hub follows the record (install calls sync once per frame)
+    hub.sync();
     expect(calls).toEqual(['unload 20', 'unload 30', 'load 10 false', 'load 20 false']);
+    hub.sync();
+    expect(calls).toHaveLength(4); // drained: a second sync repeats nothing
+  });
+
+  it('attach follows the record first, so blocks loaded before acgl2 existed are replayed into the new target', () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
+    events.pushLoaded([0x10, 0x20]);
+    const { calls, feed } = collect();
+    hub.attach(feed);
+    expect(calls).toEqual(['load 10 false', 'load 20 false']);
   });
 
   it('install attaches the dats once, turns profiling on, and replays the loaded blocks into the instance', async () => {
@@ -669,6 +685,23 @@ describe('acgl2 world feed', () => {
     hub.objectsShown(0xa9b5ffff, true);
     hub.terrainUnloaded(0xa9b4ffff);
     expect(r.a.feedCalls.slice(2)).toEqual(['objects a9b5ffff true', 'unload a9b4ffff']);
+  });
+
+  it('a landblock the terrain streamer logged reaches the attached world on the next worldDrawHook frame (install drains the record once per frame)', async () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
+    const r = rig({ hub });
+    expect(await r.enable()).toBe(true);
+    r.frame(); // attach is done; the record is empty
+    expect(r.a.feedCalls).toEqual([]);
+    events.pushLoaded([0xa9b4ffff, 0xa9b5ffff]);
+    expect(r.a.feedCalls).toEqual([]); // nothing reaches the world until a frame runs
+    r.frame();
+    expect(r.a.feedCalls).toEqual(['load a9b4ffff false', 'load a9b5ffff false']);
+    events.pushUnloaded([0xa9b4ffff]);
+    r.frame();
+    expect(r.a.feedCalls.slice(2)).toEqual(['unload a9b4ffff']);
+    expect(events.pending).toBe(0);
   });
 
   it('no dats yet: logged once, the world is blank (the hook stays)', async () => {

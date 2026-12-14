@@ -190,9 +190,6 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     expect(store.stats.misses).toBe(missesBefore);
 
     // main()'s deferred world init: terrain materials + sky objects (after the sky closure).
-    const THREE = await import('three');
-    const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
-    const { TerrainRenderer } = await import('../packages/renderer/src/terrain/TerrainRenderer.js');
     const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
@@ -200,13 +197,12 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     const rd = regionDesc!;
     await closure.ensure(skyObjectRoots(rd.skyInfo));
     const texMerge = rd.terrainInfo.landSurfaces.texMerge!;
-    const terrainRenderer = new TerrainRenderer(new THREE.Scene(), new TerrainManager({ loadRadius: 2, landHeightTable: rd.landDefs.landHeightTable }));
     const modelRenderer = new ModelRenderer(portalDb, new MaterialFactory(portalDb, textureManager));
     const sky = new SkyboxRenderer(rd.skyInfo, rd.gameTime);
     expect(missesOf(() => {
-      terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-      terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-      terrainRenderer.buildRoadOverlays(texMerge, textureManager);
+      // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
+      for (const d of texMerge.terrainDesc) textureManager.getTexture(d.terrainTex.texGID, undefined, false, 'landscape');
+      for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
       for (let g = 0; g < (rd.skyInfo?.dayGroups.length ?? 0); g++) {
         (sky as unknown as { activeDayGroup: unknown }).activeDayGroup = rd.skyInfo!.dayGroups[g];

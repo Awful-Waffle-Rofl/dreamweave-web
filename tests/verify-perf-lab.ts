@@ -19,7 +19,7 @@ const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'perf-lab-test-')); tmps.push(d); return d; };
 afterAll(() => { for (const d of tmps) rmSync(d, { recursive: true, force: true }); });
 
-const NAMES = { scenarios: ['town-40fps', 'holtburg-away', 'a'], ablations: ['objects.hidden', 'terrain.hidden'] };
+const NAMES = { scenarios: ['town-40fps', 'holtburg-away', 'a'], ablations: ['objects.hidden', 'scenery.hidden'] };
 const good = () => ({
   id: 'x-y', statement: 's', evidence: ['runs/a/ablate.json objects.hidden -1 ms'], fidelity: 'transparent', scenarios: ['town-40fps'], status: 'idea',
 });

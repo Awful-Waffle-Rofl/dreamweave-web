@@ -43,7 +43,7 @@ export const BACKDROP_BACK_PORTALS_DREAMWEAVE_DEFAULT = true;
 export const backdropSkipEmptyOn: () => boolean = pagePerfSwitch('backdropskipempty', BACKDROP_SKIP_EMPTY_DREAMWEAVE_DEFAULT);
 export const backdropBackPortalsOn: () => boolean = pagePerfSwitch('backdropbackportals', BACKDROP_BACK_PORTALS_DREAMWEAVE_DEFAULT);
 /**
- * Whether the backdrop clip is on. Resolution, in order (terrainCull's and the doorway planes' shape):
+ * Whether the backdrop clip is on. Resolution, in order (the doorway planes' shape):
  *   - the master `?doorwaycull=0` / config.json `"doorwayCull": false` stands the whole doorway cull down, this clip with it;
  *   - config.json `"backdropClip": false` (DreamWeave edition only; handed over by setEdition) is this clip's own deployment kill switch: off for everyone, whatever the URL says;
  *   - `?backdropclip=0` turns it off on every build; `?backdropclip=1` turns it on only where URL overrides are honoured (the upstream edition never runs the clip anyway: `backdropClipHook` gives it no hook, so this function is only read there by tests);
