@@ -20,10 +20,8 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:sky-probe-stars` is `fx:sky` with `veilProbeStars` on: every star fragment draws flat magenta (the stars reach the frame).
  * `fx:skydetail-probe` is `fx:skydetail` with `skydetailProbe` on: every fragment of the patched day dome and moon discs draws flat magenta.
  * `fx:high-shed` is High chosen and then shed one step: the ACTIVE preset is Medium while High's programs are compiled (chosen effects stay High's).
- * `fx:horizon-probe` is `fx:horizon` with `horizonProbe` on: the horizon ring draws flat magenta, unfogged.
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:skydetail-probe' | 'fx:high-shed'
-  | 'fx:horizon-probe';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:skydetail-probe' | 'fx:high-shed';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+luminousClassicCeiling=0`; the names are

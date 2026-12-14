@@ -2,9 +2,9 @@
  * acgl2 horizon ring (M6): `HorizonRing` on the fake GL through a real `Acgl2` (the program links, the sector draws are validated by the fake driver), and the
  * host's `HorizonAdopter` mirroring a three.js ring root into it. The pixel proof against three's own ring is tools/lib/acgl2-horizon-smoke-page.ts (real context).
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS } from '../packages/acgl2/src/index.js';
+import { createHorizonRingRecord, removeHorizonSector, setHorizonSector, clearHorizonRing, type HorizonRingRecord } from '@ac/world-geom/records/horizonRing.js';
 import { HorizonAdopter, type HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -123,53 +123,46 @@ describe('HorizonRing per-sector cull and idle release', () => {
 });
 
 /** A recording target. */
-function target(): HorizonRingTarget & { sets: number[]; removed: number[]; haze: unknown[] } {
+function target(): HorizonRingTarget & { sets: number[]; removed: number[]; haze: unknown[]; refuse: Set<number> } {
   const t = {
-    active: false, sets: [] as number[], removed: [] as number[], haze: [] as unknown[],
-    set(key: number) { t.sets.push(key); return true; }, remove(key: number) { t.removed.push(key); return true; },
+    active: false, sets: [] as number[], removed: [] as number[], haze: [] as unknown[], refuse: new Set<number>(),
+    set(key: number) { if (t.refuse.has(key)) return false; t.sets.push(key); return true; }, remove(key: number) { t.removed.push(key); return true; },
     setHaze(...a: unknown[]) { t.haze.push(a); },
   };
   return t;
 }
 
-function mesh(root: THREE.Object3D): THREE.Mesh {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
-  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9).fill(0.5), 3));
-  g.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2]), 1));
-  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial());
-  root.add(m);
-  return m;
+/** One triangle's worth of sector geometry. */
+function put(r: HorizonRingRecord, key: number, x = 0): void {
+  setHorizonSector(r, key, new Float32Array([x, 0, 0, x + 1, 0, 0, x, 0, 1]), new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), new Float32Array(9).fill(0.5), new Uint32Array([0, 1, 2]));
 }
 
-describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
-  const source = (root: THREE.Object3D | null) => ({ root: () => root });
-  const scene = (): { sc: THREE.Scene; root: THREE.Object3D } => { const sc = new THREE.Scene(); const root = new THREE.Object3D(); root.visible = true; sc.add(root); return { sc, root }; };
+describe('HorizonAdopter mirrors the horizon record into acgl2', () => {
+  const shown = (): HorizonRingRecord => { const r = createHorizonRingRecord(); r.shown = true; return r; };
 
-  it('takes the frame, copies a sector once and again only when its geometry object is replaced, and drops a sector that left the root', () => {
-    const { root } = scene();
-    const a = mesh(root), b = mesh(root);
-    const ad = new HorizonAdopter(source(root));
+  it('takes the frame, copies a sector once and again only when it is replaced, and drops a sector that left the record', () => {
+    const r = shown();
+    put(r, 1); put(r, 2);
+    const ad = new HorizonAdopter(r);
     const t = target();
     ad.frame(t);
     expect(t.active).toBe(true);
-    expect(t.sets.length).toBe(2);
+    expect(t.sets).toEqual([1, 2]);
     ad.frame(t);
     expect(t.sets.length).toBe(2);
-    a.geometry = b.geometry.clone();
+    put(r, 1, 5); // a rebuilt sector
     ad.frame(t);
-    expect(t.sets.length).toBe(3);
-    root.remove(b);
+    expect(t.sets).toEqual([1, 2, 1]);
+    expect(removeHorizonSector(r, 2)).toBe(true);
     ad.frame(t);
-    expect(t.removed.length).toBe(1);
+    expect(t.removed).toEqual([2]);
     expect(ad.sectors).toBe(1);
   });
 
-  it('a null target, a hidden root, no root and the probe material all leave acgl2 inactive (the ring is absent that frame)', () => {
-    const { root } = scene();
-    mesh(root);
-    const ad = new HorizonAdopter(source(root));
+  it('a null target, a record that is not shown and an empty record all leave acgl2 inactive (the ring is absent that frame)', () => {
+    const r = shown();
+    put(r, 1);
+    const ad = new HorizonAdopter(r);
     const t = target();
     ad.frame(t);
     expect(t.active).toBe(true);
@@ -177,28 +170,41 @@ describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
     expect(t.active).toBe(false);
     ad.frame(t);
     expect(t.active).toBe(true);
-    root.visible = false; // the installer hides it in map view, sealed interiors, arrivals
+    r.shown = false; // the feature hides it in map view, sealed interiors, arrivals
     ad.frame(t);
     expect(t.active).toBe(false);
-    root.visible = true;
+    r.shown = true;
     ad.frame(t);
     expect(t.active).toBe(true);
-    (root.children[0] as THREE.Mesh).material = new THREE.MeshBasicMaterial(); // the horizonProbe switch
+    clearHorizonRing(r); // the effect went off
+    r.shown = true;
     ad.frame(t);
     expect(t.active).toBe(false);
-    const none = target();
-    new HorizonAdopter(source(null)).frame(none);
-    expect(none.active).toBe(false);
-    const detached = new THREE.Object3D(); detached.visible = true; mesh(detached);
-    const off = target();
-    new HorizonAdopter(source(detached)).frame(off); // not in a scene: nothing draws it
-    expect(off.active).toBe(false);
+    expect(t.removed).toEqual([1]);
+    const fresh = target();
+    new HorizonAdopter(createHorizonRingRecord()).frame(fresh); // never shown
+    expect(fresh.active).toBe(false);
+  });
+
+  it('a sector acgl2 refuses leaves the whole ring absent until the record changes; the fog haze is the plain fog colour', () => {
+    const r = shown();
+    put(r, 1); put(r, 2);
+    const ad = new HorizonAdopter(r);
+    const t = target();
+    t.refuse = new Set([2]);
+    ad.frame(t);
+    expect(t.active).toBe(false);
+    t.refuse.clear();
+    put(r, 2, 3);
+    ad.frame(t);
+    expect(t.active).toBe(true);
+    expect(t.haze.at(-1)).toEqual([null, 0, false]);
   });
 
   it('after a hand-back the same target resuming copies nothing again; a different target gets every sector', () => {
-    const { root } = scene();
-    mesh(root);
-    const ad = new HorizonAdopter(source(root));
+    const r = shown();
+    put(r, 1);
+    const ad = new HorizonAdopter(r);
     const t = target();
     ad.frame(t);
     ad.frame(null);
@@ -210,16 +216,34 @@ describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
     expect(t.active).toBe(false);
   });
 
-  it('a sector that left the root while the ring was handed back is removed when the target resumes', () => {
-    const { root } = scene();
-    const m = mesh(root); mesh(root);
-    const ad = new HorizonAdopter(source(root));
+  it('a sector that left the record while the ring was handed back is removed when the target resumes', () => {
+    const r = shown();
+    put(r, 1); put(r, 2);
+    const ad = new HorizonAdopter(r);
     const t = target();
     ad.frame(t);
     ad.frame(null);
-    root.remove(m);
+    removeHorizonSector(r, 1);
     ad.frame(t);
-    expect(t.removed.length).toBe(1);
+    expect(t.removed).toEqual([1]);
     expect(ad.sectors).toBe(1);
+  });
+
+  it('the lifecycle: the effect off and on again (a new set of sectors) and a context restore (a new acgl2 ring) each end with every current sector drawn', () => {
+    const r = shown();
+    put(r, 1); put(r, 2);
+    const ad = new HorizonAdopter(r);
+    const t = target();
+    ad.frame(t);
+    clearHorizonRing(r); r.shown = true; put(r, 7); // off, then on: the feature rebuilds under new keys
+    ad.frame(t);
+    expect(t.removed.sort()).toEqual([1, 2]);
+    expect(t.sets).toEqual([1, 2, 7]);
+    expect(t.active).toBe(true);
+    const restored = target(); // acgl2 made a new ring after a lost context
+    ad.frame(restored);
+    expect(restored.sets).toEqual([7]);
+    expect(restored.active).toBe(true);
+    expect(t.active).toBe(false);
   });
 });
