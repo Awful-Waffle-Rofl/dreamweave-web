@@ -563,8 +563,7 @@ function meshCoversMarked(mesh: THREE.Mesh, matrixWorld: THREE.Matrix4, vp: THRE
 }
 
 describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census heading 7 (DATs)', () => {
-  let result: { culled: THREE.Mesh[]; keptClipped: THREE.Mesh[]; furnitureCulled: THREE.Mesh[]; furnitureKept: THREE.Mesh[]; vp: THREE.Matrix4; marked: Uint8Array; markedCount: number; punches: number;
-    traceA: StencilTrace; traceB: StencilTrace };
+  let result: { culled: THREE.Mesh[]; keptClipped: THREE.Mesh[]; furnitureCulled: THREE.Mesh[]; furnitureKept: THREE.Mesh[]; vp: THREE.Matrix4; marked: Uint8Array; markedCount: number; punches: number };
 
   beforeAll(async () => {
     const { RegionDesc } = await import('../packages/dat-parser/src/file-types/RegionDesc.js');
@@ -633,15 +632,8 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
         }
       }
     }
-    // The frame's stencil history with the cull released (A) and applied (B), through three on the stub context.
-    const trace = stencilTracer(world.sceneManager.renderer!);
-    cull.release();
-    const traceA = trace(() => world.sceneManager.render());
-    markRegistryDrawn(registry);
-    cull.update(registry, camera);
-    const traceB = trace(() => world.sceneManager.render());
-    cull.afterRender();
-    result = { culled, keptClipped, furnitureCulled, furnitureKept, vp, marked, markedCount, punches, traceA, traceB };
+    // The stencil-history case (three's frame with the cull released and applied) is gone: three no longer draws the world, so there is no three stencil trace to compare.
+    result = { culled, keptClipped, furnitureCulled, furnitureKept, vp, marked, markedCount, punches };
   }, 240000);
 
   it('culls walls there, and no triangle of a culled wall covers a punched pixel centre', () => {
@@ -651,16 +643,6 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
     expect(culled.length).toBeGreaterThan(20);
     const covering = culled.filter((m) => wallCoversMarked(m, vp, marked)).map((m) => m.parent?.name ?? '?');
     expect(covering).toEqual([]);
-  });
-
-  it('the stencil every later draw (the terrain overlays) tests is the same with the cull: no wall writes stencil, the writes match in order, and only culled walls\' draws are gone', () => {
-    const { traceA, traceB, culled, furnitureCulled } = result;
-    expect(traceA.wallWrites).toBe(0);
-    expect(traceB.writes).toEqual(traceA.writes); // the furniture's per-draw clip writes no stencil either
-    expect(traceA.writes.filter((w) => w.startsWith('clear ')).length).toBeGreaterThan(0); // the frame's stencil clear
-    const gone = new Set<THREE.Object3D>([...culled, ...furnitureCulled]);
-    expect(traceA.drawn.filter((o) => !gone.has(o))).toEqual(traceB.drawn);
-    expect(traceA.drawn.length - traceB.drawn.length).toBeGreaterThan(20);
   });
 
   it('culls clipped furniture there, and no triangle of any instance of a culled furniture mesh covers a punched pixel centre', () => {
