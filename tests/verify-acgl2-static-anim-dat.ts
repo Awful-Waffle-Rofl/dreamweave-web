@@ -34,7 +34,7 @@ interface GoldenModel { setupId: number; animId: number; animFrames: number; par
 interface GoldenOmega { setupId: number; animId: number; animFrames: number; omega: { x: number; y: number; z: number } }
 interface Golden { dt: number; steps: number; times: number[]; poseBlend: boolean; models: GoldenModel[]; omegaSteps: number; omegaModels: GoldenOmega[] }
 const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-static-anim-golden.json'), 'utf8')) as Golden;
-/** The ramp of the three.js script player (a TransparentPart hook), recorded at f4c56d02 by tools/record-part-translucency-golden.ts: the value `elapsed` s after the hook fired. */
+/** The ramp of the three.js script player (a TransparentPart hook), recorded at f4c56d02 (see the fixture's `source`): the value `elapsed` s after the hook fired. */
 const RAMP = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-part-translucency-ramp-golden.json'), 'utf8')) as { elapsed: number[]; ramps: Array<{ from: number; to: number; time: number; values: number[] }> };
 function rampAt(from: number, to: number, time: number, elapsed: number): number {
   const r = RAMP.ramps.find((x) => x.from === from && x.to === to && x.time === time);
@@ -199,14 +199,14 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     sa.update(0);
     sa.update(0.5);
     expect(dyn.partTranslucencyOf(h, 0), 'before the first hook').toBe(0);
-    sa.update(0.98); // frame 29 passed: the ramp 0 -> 1 over 2 s starts at 0.98
-    sa.update(0.98 + 1);
+    sa.update(1.02); // frame 29 is left at position 30 (1.0 s): the ramp 0 -> 1 over 2 s starts at 1.02
+    sa.update(1.02 + 1);
     near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 1), 'one second into the fade-in');
-    sa.update(0.98 + 2);
+    sa.update(1.02 + 2);
     near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 2), 'the fade-in ends');
-    sa.update(0.98 + 3);
+    sa.update(1.02 + 3);
     near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 3), 'held at 1 until the next hook');
-    sa.update(4.7); // frame 139 passed: 1 -> 0 over 2 s from 4.7
+    sa.update(4.7); // frame 139 is left at position 140 (4.67 s): 1 -> 0 over 2 s from 4.7
     sa.update(4.7 + 1);
     near(dyn.partTranslucencyOf(h, 0), rampAt(1, 0, 2, 1), 'one second into the fade-out');
     sa.update(4.7 + 2);

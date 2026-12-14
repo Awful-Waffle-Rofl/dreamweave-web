@@ -10,7 +10,7 @@
  * order is in StaticAnimations.ts's header), not from the code under test.
  *
  * TransparentPart (C3-z): the part-translucency pulse of a held static is compared with tests/fixtures/acgl2-part-translucency-ramp-golden.json, the value the three.js
- * `PhysicsScriptPlayer`'s ramp held `elapsed` seconds after the hook fired, recorded at f4c56d02 by tools/record-part-translucency-golden.ts.
+ * `PhysicsScriptPlayer`'s ramp held `elapsed` seconds after the hook fired, recorded at f4c56d02 by a scratch script (its description is the fixture's `source`).
  *
  * Mutation proofs (each run in a `cp -a` copy, restored by copy, and killed by the test named): `.step(dt)` replaced by `.pose()` (the golden steps);
  * the `setObjectPose` call in `update` removed (the pose-write test); a `drawnLastFrameOf` gate added to `update` (the undrawn test); the quantum test
@@ -358,13 +358,13 @@ describe('static animations: allocation', () => {
 });
 
 describe('static animations: the TransparentPart pulse (C3-z, parity with the three.js script player\'s ramp)', () => {
-  /** A long animation (200 frames, 6.7 s: no loop in the test's span) whose frame 1 carries one TransparentPart hook on part `part`. */
+  /** A long animation (200 frames, 6.7 s: no loop in the test's span) whose frame 0 carries one TransparentPart hook on part `part`. A hook fires when the animation LEAVES its frame (AnimationPlayer: every whole frame left, CSequence::execute_hooks), so this one fires in the first step. */
   function pulseAnim(part: number, from: number, to: number, time: number): Animation {
     const a = plainAnim(PARTS, 200);
-    a.partFrames[1].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part, start: from, end: to, time } as unknown as AnimationHook];
+    a.partFrames[0].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part, start: from, end: to, time } as unknown as AnimationHook];
     return a;
   }
-  /** The first step (dt 0.04 s = 1.2 frames) fires the hook: the ramp is created at the clock 0.04. */
+  /** The first step (dt 0.04 s = 1.2 frames) leaves frame 0 and fires the hook: the ramp is created at the clock 0.04. */
   const FIRED_AT = 0.04;
 
   it('a TransparentPart animation is held (it no longer stays on a host), and only the named part moves', () => {
@@ -433,13 +433,13 @@ describe('static animations: the TransparentPart pulse (C3-z, parity with the th
   it('a ramp that ends leaves its end value and is forgotten (a second hook starts a new one from its own start)', () => {
     const r = rig();
     const a = plainAnim(PARTS, 200);
-    a.partFrames[1].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 0.5 } as unknown as AnimationHook];
+    a.partFrames[0].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 0.5 } as unknown as AnimationHook];
     a.partFrames[60].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 1, end: 0, time: 0.5 } as unknown as AnimationHook];
     const { sa, h } = held(r, a, 0);
     sa.update(0); sa.update(FIRED_AT);
     sa.update(FIRED_AT + 0.6);
     expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBe(1);
-    sa.update(1.9); // 57 frames; frame 60 is at 2 s
+    sa.update(1.9); // position 57; frame 60 is left at 61 / 30 = 2.03 s
     expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBe(1);
     sa.update(2.05); // the second hook fires: created at 2.05
     sa.update(2.05 + 0.25);

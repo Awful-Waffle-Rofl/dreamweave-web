@@ -156,11 +156,13 @@ export interface StaticAnimationStats {
   refused: number;
   noAnimation: number;
   needsHost: number;
+  /** Cumulative: TransparentPart hooks that started a translucency ramp (or applied a short one's end value): the live evidence that a pulse ran. */
+  ramped: number;
 }
 
 export class StaticAnimations {
   private readonly clockBuf = new Float64Array(1);
-  readonly stats: StaticAnimationStats = { held: 0, heldCells: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
+  readonly stats: StaticAnimationStats = { held: 0, heldCells: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0, ramped: 0 };
   /** Bumped whenever the held set changes: a host that caches "is this object held" re-asks when it moves. */
   version = 0;
   private n = 0;
@@ -249,6 +251,7 @@ export class StaticAnimations {
       else if (hook.hookType === AnimationHookType.TransparentPart) {
         const d = hook as { part: number; start: number; end: number; time: number };
         // `addRamp` of the script player: a ramp of at least F_EPSILON is an FPHook at the head of the list, a shorter one applies its end value at once.
+        this.stats.ramped++;
         if (d.time >= RAMP_EPSILON) rs.unshift(d.part, d.start, d.end, this.stepNow, d.time);
         else dyn.setPartTranslucency(h, d.part, d.end);
       }

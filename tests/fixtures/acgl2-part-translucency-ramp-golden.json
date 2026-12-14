@@ -1,4 +1,5 @@
 {
+ "source": "Recorded at origin/acgl2 f4c56d02 by a scratch script (not committed: it imports three, which the three-import ratchet forbids adding): a fresh PhysicsScriptPlayer and a part_0 anchor, one script step at t = 0 with a TransparentPart hook (start, end, time), then ONE update(elapsed); the value is the part's translucency (1 when the part is marked hidden, else its recorded value, default 0). The ramp functions it exercises (addRamp, processHooks) are unchanged since.",
  "elapsed": [
   0,
   0.05,

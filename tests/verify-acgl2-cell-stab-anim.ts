@@ -288,7 +288,7 @@ describe('acgl2 animated cell stabs: what is filed and where', () => {
 
   it('a stab whose animation carries a TransparentPart hook (the pulse of Setups 0x020010e3 / e5 / e6, 0x020011b9 / b8 / c3: about 820 stabs in the dats) is HELD, and its part pulses through the band row flags (C3-z)', () => {
     const pulse = risingAnim(200);
-    pulse.partFrames[1].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 0, start: 0, end: 1, time: 1 } as unknown as AnimationHook];
+    pulse.partFrames[0].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 0, start: 0, end: 1, time: 1 } as unknown as AnimationHook];
     const r = rig({ animation: () => pulse, minQuantum: 0 });
     r.cl.loadCell(CELL_A);
     expect(r.statics!.stats.needsHost).toBe(0);
@@ -297,7 +297,7 @@ describe('acgl2 animated cell stabs: what is filed and where', () => {
     const { h } = heldPos(r, 0x02000003);
     const row = rowsOf(r, h)[0];
     const sa = r.statics!;
-    sa.update(0); sa.update(0.04); // the first step fires the hook: the ramp starts at 0.04
+    sa.update(0); sa.update(0.04); // the first step leaves frame 0 and fires its hook: the ramp starts at 0.04
     expect(r.dyn.partTranslucencyOf(h, 0)).toBe(0);
     sa.update(0.54);
     expect(r.dyn.partTranslucencyOf(h, 0)).toBeCloseTo(0.5, 5);
