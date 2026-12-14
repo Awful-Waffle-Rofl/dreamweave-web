@@ -20,6 +20,10 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'eastham-square-classic'), label = flag('label', 'acgl2-boot-check');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '8000'));
+  // --sweep N is checked here, before any browser or session opens: a bad value exits 2 without a run (it is used after the capture, below).
+  const sweepIx = argv.indexOf('--sweep');
+  const sweepN = sweepIx >= 0 ? Math.floor(Number(argv[sweepIx + 1])) : 0;
+  if (sweepIx >= 0 && !(Number.isFinite(sweepN) && sweepN >= 1 && sweepN <= 16)) { log('[boot-check] --sweep wants 1..16'); return 2; }
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dir = join(resolve(runsDir), label);
@@ -131,10 +135,8 @@ export async function main(argv: string[]): Promise<number> {
       log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} veil=${sky ? (sky.veilOn ? 'on' : 'off') + '(' + sky.skyReason + ')' : 'n/a'} clearNights=${sky?.clearNights ? sky.clearNights.reason + ' scale=' + sky.clearNights.scale : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} skydetail=${skyDetail ? (skyDetail.active ? 'taken' : 'off') + `(dome ${skyDetail.dome ? 'on' : 'off'}, ${skyDetail.gfx ? skyDetail.gfx.domes + ' domes ' + skyDetail.gfx.moons + ' moons ' + skyDetail.gfx.suns + ' suns, bakes ' + skyDetail.gfx.bakes.join(',') : 'no gfx report'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
       log(`[boot-check] sealed=${sealed} shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk} skyDetailOk=${skyDetailOk}${shadowsWhy ? ` (${shadowsWhy})` : ''}`);
       // --sweep N: after the main capture, N more captures at yaws 2*pi*k/N (with --pitch, the sky all round), written as sweep-<k>.png next to boot.png. It runs AFTER every state read above, so the report and the verdict are the --yaw view's, not the last sweep yaw's.
-      const sweepIx = argv.indexOf('--sweep');
       if (sweepIx >= 0) {
-        const n = Math.floor(Number(argv[sweepIx + 1]));
-        if (!Number.isFinite(n) || n < 1 || n > 16) { log('[boot-check] --sweep wants 1..16'); return 2; }
+        const n = sweepN;
         for (let k = 0; k < n; k++) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${(2 * Math.PI * k) / n})`);
           await page.waitForTimeout(1500);
