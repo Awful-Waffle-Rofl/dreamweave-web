@@ -14,7 +14,11 @@ import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/rend
 import { threeOffFrameCount, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
-import type { MarkerAdopter, MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
+import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
+import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
+import { NavStepKind } from '../packages/renderer/src/dreamweave/nav/navWire.ts';
 import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
 import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
 import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
@@ -886,6 +890,48 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(reads).toBe(0);
     drawAcgl2FrameThreeOff({ ...deps, renderer: { ...r.renderer, getRenderTarget: () => ({ width: 8, height: 8, samples: 0 }) } as never });
     expect(reads).toBe(1);
+  });
+
+  it('a Nav waypoint is acgl2\'s under threeOff: the real overlay and the real adopter hand the marker pass its beam, ring and label, and three draws nothing for it', async () => {
+    // What acgl2 RECEIVES (the items), not what the adopter keeps. A recording MarkerTarget: fresh default items, kept for the check.
+    class Rec implements MarkerTarget {
+      active = false;
+      items: MarkerItemShape[] = [];
+      defineMesh(): boolean { return true; }
+      removeMesh(): boolean { return true; }
+      defineTexture(): boolean { return true; }
+      removeTexture(): boolean { return true; }
+      begin(): void { this.items = []; }
+      next(): MarkerItemShape {
+        const it: MarkerItemShape = { mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 };
+        this.items.push(it);
+        return it;
+      }
+    }
+    const CELL = 0xa9b4001c;
+    const rec = new Rec();
+    const record = new MarkerRecord();
+    const nav = new NavWaypointOverlay(record, (text) => ({ width: 10 + text.length * 6, height: 16 }));
+    const adopter = new MarkerAdopter({}, record);
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1&acgl2markers=0', skyPivots: true, markers: adopter, acgl2: fakeAcgl2({ markers: rec }) }); // the markers knob does not matter under threeOff
+    const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
+    const cam = { far: 6000, position: { x: base.x, y: base.y + 1.7, z: base.z } };
+    // A route 8 m away: the beam, the ground ring (within the ring range) and the label.
+    nav.update({ kind: 'route', indicator: 1, current: 0, steps: [{ kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 61, y: 68, z: base.y, realm: 1, distance: 8, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' }] }, { x: base.x, y: base.y + 1.7, z: base.z }, false, CELL, null, cam);
+    await r.enable();
+    r.renders.length = 0;
+    nav.emit(); // the overlay writes its items into the record, as main.ts does each frame before the frame
+    r.frame();
+    expect(rec.active).toBe(true);
+    expect(rec.items.length).toBe(3);
+    expect(rec.items.filter((i) => i.shade === 2).length).toBe(1); // the label: a sprite
+    expect(rec.items.filter((i) => i.blend === 1).length).toBe(2); // the beam and the ring: additive
+    // Mutation control: no waypoint, nothing for acgl2.
+    nav.clear();
+    nav.emit();
+    r.frame();
+    expect(rec.items.length).toBe(0);
+    expect(rec.active).toBe(false);
   });
 
   it('stopAfter and gpuProbe reach the threeOff frame: the bisect ends after sky 0 / opaque / sky 1, and the probe wraps the passes', async () => {
