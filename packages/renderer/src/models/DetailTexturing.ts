@@ -61,13 +61,14 @@
  * every compiled program without recompiling.
  */
 import * as THREE from 'three';
-import { MIP_BIAS_UNIFORM, textureSamplerPrefs, type HiResSource } from './TextureSamplerPrefs.js';
+import { MIP_BIAS_UNIFORM, textureSamplerPrefs } from './TextureSamplerPrefs.js';
+import type { HiResSource } from '@ac/world-geom/TextureDecoder.js';
+import {
+  regionDetailSurfaces, type DetailSurface, type RegionDetailSurfaces, type TerrainDescLike,
+} from '@ac/world-geom/detailSurfaces.js';
 // Cycle with RetailLighting (which imports the patch functions above) is
 // call-time only: neither module touches the other at evaluation.
 import { applyRetailLighting } from './RetailLighting.js';
-
-/** `LScape::SetDetailTexturing` terrain_desc list indices. */
-export const RETAIL_DETAIL_TERRAIN_INDEX = { landscape: 0, building: 1, environment: 2, object: 3 } as const;
 
 /** `RenderDeviceD3D::DrawEnvCell` / `DrawBuilding`: SRCBLEND / DESTBLEND (D3DBLEND values). */
 export const RETAIL_DETAIL_SRC_BLEND = 9;  // D3DBLEND_DESTCOLOR
@@ -82,47 +83,6 @@ export const EOL_BUILDING_DETAIL_TEX_GID = 0x5001787;
 export const EOL_BUILDING_DETAIL_TILING = 4;
 
 export type DetailKind = 'building' | 'environment';
-
-export interface DetailSurface {
-  texGID: number;
-  tiling: number;
-}
-
-export interface RegionDetailSurfaces {
-  landscape: DetailSurface | null;
-  building: DetailSurface | null;
-  environment: DetailSurface | null;
-  object: DetailSurface | null;
-}
-
-interface TerrainDescLike {
-  terrainTex: { detailTexGID: number; detailTexTiling: number };
-}
-
-const INVALID_DID = 0xffffffff;
-
-function detailSurfaceAt(list: readonly TerrainDescLike[], index: number): DetailSurface | null {
-  const desc = list[index];
-  if (!desc) return null;
-  const gid = desc.terrainTex.detailTexGID >>> 0;
-  if (gid === 0 || gid === INVALID_DID) return null;
-  return { texGID: gid, tiling: desc.terrainTex.detailTexTiling >>> 0 };
-}
-
-/**
- * `LScape::SetDetailTexturing`'s reads of the region: the detail surface +
- * tiling for each of the four terrain_desc list indices. The DID is
- * INVALID (`GenerateDetailSurface` returns null) when absent.
- */
-export function regionDetailSurfaces(texMerge: { terrainDesc: readonly TerrainDescLike[] }): RegionDetailSurfaces {
-  const list = texMerge.terrainDesc;
-  return {
-    landscape: detailSurfaceAt(list, RETAIL_DETAIL_TERRAIN_INDEX.landscape),
-    building: detailSurfaceAt(list, RETAIL_DETAIL_TERRAIN_INDEX.building),
-    environment: detailSurfaceAt(list, RETAIL_DETAIL_TERRAIN_INDEX.environment),
-    object: detailSurfaceAt(list, RETAIL_DETAIL_TERRAIN_INDEX.object),
-  };
-}
 
 // ── Pure-JS mirror of the second draw (tests, diagnostics) ────────────────
 

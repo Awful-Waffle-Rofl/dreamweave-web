@@ -575,7 +575,8 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { enableRetailExtensionTracking, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { lightColourRule } from '@ac/world-geom/lightingMath.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';

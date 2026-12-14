@@ -23,7 +23,8 @@ import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTra
 import {
   surfaceDelayList, surfaceMaterialState, prepareSurfaceMesh, CLIP_LIST_RENDER_ORDER,
 } from '../packages/renderer/src/models/MaterialFactory.js';
-import { TextureSamplerPrefs, markPalettedImage, VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { TextureSamplerPrefs, VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import { markPalettedImage } from '@ac/world-geom/TextureDecoder.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 

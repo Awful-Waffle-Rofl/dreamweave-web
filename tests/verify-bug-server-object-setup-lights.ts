@@ -29,7 +29,8 @@ import {
   initObjectLights, syncObjectLights, destroyObjectLights, objectLightsOf, releaseObjectLightsIn,
   setObjectLightSink, hasLightingOn,
 } from '../packages/renderer/src/effects/ObjectLights.js';
-import { RETAIL_LIGHT_RANGE_ADJUST, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { RETAIL_LIGHT_RANGE_ADJUST } from '@ac/world-geom/lightingMath.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';

@@ -19,11 +19,8 @@ import * as THREE from 'three';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { sliderBrightness, landscapeMinAmbient } from '../packages/renderer/src/era/EraWorldRules.js';
-import {
-  ac1999PointLight, applyRetailLighting, patchLambertVertex, pointLightCacheKey, pointLightRule,
-  retailStaticPointLight, retailHardwarePointLight, retailLightRange, POINT_1999_DEFINE,
-  AC1999_POINT_WRAP_BIAS, AC1999_POINT_WRAP_SCALE,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, patchLambertVertex, pointLightCacheKey, pointLightRule, POINT_1999_DEFINE } from '../packages/renderer/src/models/RetailLighting.js';
+import { ac1999PointLight, retailStaticPointLight, retailHardwarePointLight, retailLightRange, AC1999_POINT_WRAP_BIAS, AC1999_POINT_WRAP_SCALE } from '@ac/world-geom/lightingMath.js';
 import {
   setViewerLightLevel, viewerLightLevel, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY,
 } from '../packages/renderer/src/effects/ViewerLight.js';
@@ -31,7 +28,7 @@ import { ac1999LightCapsOf as ac1999LightCaps } from '../packages/world-geom/src
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.js';
 const AC1999_STARTUP_LIGHT_CAPS = { maxStaticLights: 20, maxDynamicLights: 7 }; // 1999 .data 0x61c4ec / 0x61c4f0: the caps before the first degrade update (L = 0)
 const AC1999_MAX_LIGHT_CAPS = { maxStaticLights: 30, maxDynamicLights: 10 }; // 1999 0x43ffd0 at L = 1
-import { degradeLevelDerived } from '../packages/renderer/src/models/DegradeLod.js';
+import { degradeLevelDerived } from '@ac/world-geom/degrade.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
 const EOR = eraClientRules(eraProfile('eor'));

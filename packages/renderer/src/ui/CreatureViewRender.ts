@@ -6,7 +6,7 @@
  * a target and copied, sRGB-encoded, into a 2D canvas.
  */
 import * as THREE from 'three';
-import { currentObjectAmbientScale } from '../models/RetailLighting.js';
+import { currentObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { CREATURE_MODE_AMBIENT } from './ChargenAppearanceView.js';
 import { copyRenderTargetToImageData, distantLightPosition, type AcVec3 } from './CreatureViewCamera.js';
 

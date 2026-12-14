@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
-import { landCellViewerDistance, MAX_CELL_2D_DEGRADE_DISTANCE } from '../models/DegradeLod.js';
+import { landCellViewerDistanceInto, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom/degrade.js';
 import { particleMaxDegradeDistance, type ParticleGfx } from './ParticleGfx.js';
 import { BLOCK_M, landCellInView, particleCullStats, particleViewFreezeOn } from '../dreamweave/perf/particleCull.js';
 
@@ -461,7 +461,7 @@ export class ParticleSystem {
     if (!viewer) return null;
     const emitter = this.emitterPosition();
     const landCell = this.frameSource?.inLandCell?.() === true;
-    const cellDist = landCell ? landCellViewerDistance(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
+    const cellDist = landCell ? landCellViewerDistanceInto(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
     const cyPt = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : emitter.distanceTo(viewer);
     if (cyPt > this.maxDegradeDistance) return 'distance';
     // Only a persistent emitter freezes for the view: a bounded one (spell hit, sparkle) keeps being created, so turning around within its

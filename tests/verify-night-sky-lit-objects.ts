@@ -28,10 +28,8 @@ import * as THREE from 'three';
 import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import {
-  applyRetailLighting, retailLightingKindOf, setSkyDiffuse, skyDiffuseOf,
-  patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, setSkyDiffuse, skyDiffuseOf, patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM } from '../packages/renderer/src/models/RetailLighting.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 type Replace = { objectIndex: number; gfxObjId: number; rotate: number; transparent: number; luminosity: number; maxBright: number };
 const rep = (objectIndex: number, transparent: number, luminosity: number, maxBright = luminosity): Replace =>

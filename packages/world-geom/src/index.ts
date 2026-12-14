@@ -10,6 +10,7 @@ export * from './GfxObjMesh.js';
 export * from './surfaceState.js';
 export * from './degrade.js';
 export * from './lightingMath.js';
+export * from './detailSurfaces.js';
 export * from './acFrame.js';
 export * from './cellGeometry.js';
 export * from './TextureDecoder.js';
