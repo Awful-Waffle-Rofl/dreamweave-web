@@ -19076,9 +19076,11 @@ async function main() {
        */
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
-        if (!obj?.mesh || !sceneManager.renderer) return null;
-        const p = new THREE.Vector3().fromArray(obj.record!.pos);
-        p.y += Math.max(obj.collisionHeight, 1) * 0.6;
+        // The local player is no ServerObject: its chest (the point ownBodyPickProbe aims at), so a probe can right-click the own avatar.
+        const own = !obj && guid === myPlayerGuid && !!playerModel && playerModel.visible;
+        if (!(own || obj?.mesh) || !sceneManager.renderer) return null;
+        const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
+        if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
         if (p.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
@@ -23863,7 +23865,7 @@ async function main() {
   // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
   const paperdollFigure = createPaperdollFigureSource({
     setupId: () => playerSetupId,
-    modelScale: () => objectRecords.self.objScale, // the record the own CreateObject's ObjScale lands in (initLocalPlayerObject)
+    modelScale: () => (playerModel ? objectRecords.self.objScale : null), // the record the own CreateObject's ObjScale lands in (initLocalPlayerObject); still null until the model exists (C1b-3e drops the model gate)
     drawn: () => playerAppearanceDrawn,
     rebuilds: () => playerModelRebuilds,
     appearanceOf: (desc) => serverObjectManager?.appearanceOf(desc) ?? null,
@@ -23890,11 +23892,10 @@ async function main() {
         const som = serverObjectManager;
         const obj = som?.getObject(guid);
         if (!som || !obj || !obj.setupId) return null;
-        // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
-        const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
         return {
           figure: { setupId: obj.setupId, objScale: obj.record?.objScale ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
-          frames,
+          motionTableId: obj.motionTableId,
+          liveFrames: som.partFramesOf(guid),
         };
       },
     }),

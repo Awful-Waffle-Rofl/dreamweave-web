@@ -16071,10 +16071,17 @@ export class GameUI {
     const setupId = this.uiHost?.paperdollFigure?.()?.setupId;
     const setup = setupId ? this.uiHost?.loadSetup?.(setupId) : null;
     if (!setup) return [];
-    const have = new Set<number>();
-    for (const p of resolveSetupParts(setup)) have.add(p.partIndex);
+    let have = this.setupPartIndexes.get(setup);
+    if (!have) {
+      have = new Set<number>();
+      for (const p of resolveSetupParts(setup)) have.add(p.partIndex);
+      this.setupPartIndexes.set(setup, have);
+    }
     return parts.filter((i) => have.has(i));
   }
+
+  /** The part indexes `resolveSetupParts` gives, once per Setup object (a blink asks every step). */
+  private readonly setupPartIndexes = new WeakMap<object, Set<number>>();
 
   /** The paperdoll's acgl2 view goes (the portrait canvas is gone, or the session ends): its figure holds band rows the world shares. */
   private closePaperdollView(): void {

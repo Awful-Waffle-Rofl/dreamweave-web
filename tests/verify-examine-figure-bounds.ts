@@ -191,6 +191,36 @@ describe('createFigureBoundsSource (the host seam)', () => {
     have = true;
     expect(src({ setupId: 1 }, null, 0, out)).toBe(true);
   });
+
+  it('a 2-part Setup with one part not readable gives false (no smaller box), then true once it resolves; an empty GfxObj is not "not readable"', () => {
+    const A = 0x01000a01, B = 0x01000a02, EMPTY = 0x01000a03;
+    const resident = new Set<number>([A]);
+    const geom = (id: number) => (id === A ? { positions: Float32Array.from([-1, 0, -1, 1, 2, 1]), indices: [0, 1, 0] }
+      : id === B ? { positions: Float32Array.from([-3, 0, -3, 3, 4, 3]), indices: [0, 1, 0] }
+      : id === EMPTY ? { positions: Float32Array.from([0, 0, 0, 9, 9, 9]), indices: [] } : null);
+    const src = createFigureBoundsSource({
+      loadSetup: () => setupOf([A, B, EMPTY], [frame(0, 0, 0), frame(0, 0, 0), frame(0, 0, 0)]),
+      geometryOf: (id) => (id === EMPTY || resident.has(id) ? geom(id) : null),
+      degrade: null,
+    });
+    expect(src({ setupId: 1 }, null, 0, out)).toBe(false); // B is not resident: the box of A alone would be wrong
+    resident.add(B);
+    expect(src({ setupId: 1 }, null, 0, out)).toBe(true); // EMPTY adds nothing and does not refuse the draw
+    near(Array.from(out), [-3, -3, 0, 3, 3, 4]);
+  });
+
+  it('a degrade level-0 GfxObj that is not readable gives false too', () => {
+    const P = 0x01000b01, L0 = 0x01000b02;
+    let l0 = false;
+    const src = createFigureBoundsSource({
+      loadSetup: () => setupOf([P], [frame(0, 0, 0)]),
+      geometryOf: (id) => (id === P || (id === L0 && l0) ? { positions: Float32Array.from([-1, 0, -1, 1, 2, 1]), indices: [0, 1, 0] } : null),
+      degrade: { chainFor: (id) => (id === P ? { levelIds: [L0] } : null) },
+    });
+    expect(src({ setupId: 1 }, null, 0, out)).toBe(false);
+    l0 = true;
+    expect(src({ setupId: 1 }, null, 0, out)).toBe(true);
+  });
 });
 
 interface GoldenCase { label: string; setupId: number; objScale: number; partChanges: Array<[number, number]>; motionTableId: number; frames: boolean; min: number[]; max: number[] }

@@ -36,17 +36,21 @@ const examineState = (page: Page): Promise<unknown> => page.evaluate(`(() => { c
 
 /**
  * Open the examination window on `guid` and wait for its figure: close any window first (closing keeps the old guid, so "the guid matches" alone proves nothing, the window must be open),
- * then try, in order, select + the E key, a right-click on the object's screen position, and select + E again. Each failed attempt logs the window state to `results.examineAttempts`.
+ * then try, in order, select + the E key, a right-click on the object's screen position, and select + E again (for the own guid the right-click goes first: the local player is no ServerObject, so select cannot reach it). Each failed attempt logs the window state to `results.examineAttempts`.
  */
 async function examineFigure(page: Page, guid: number, label: string): Promise<boolean> {
   const log = ((results.examineAttempts as unknown[] | undefined) ??= []) as unknown[];
   const shown = (): Promise<boolean> => page.evaluate(`window.__ac.gameUI.isExaminingFigure(${guid})`) as Promise<boolean>;
-  const attempts: Array<[string, () => Promise<void>]> = [
-    ['select+E', async () => { await page.evaluate(`window.acDebug.select(${guid})`); await page.keyboard.press('e'); }],
-    ['right-click', async () => {
+  const selfGuid = await page.evaluate(`window.__ac.charGuid`) as number;
+  const selectE: [string, () => Promise<void>] = ['select+E', async () => { await page.evaluate(`window.acDebug.select(${guid})`); await page.keyboard.press('e'); }];
+  const rightClick: [string, () => Promise<void>] = ['right-click', async () => {
       const at = await page.evaluate(`window.acDebug.screenPosOf(${guid})`) as { x: number; y: number } | null;
       if (at) { await page.mouse.move(at.x, at.y); await page.mouse.down({ button: 'right' }); await page.mouse.up({ button: 'right' }); }
-    }],
+  }];
+  const attempts: Array<[string, () => Promise<void>]> = [
+    // acDebug.select only knows ServerObjects, and the local player is none: for the own guid it selects nothing and E would examine whatever was selected before (the cause of
+    // the earlier flake: the window opened on the previous creature). The own avatar is reached by a right-click on its chest (acDebug.screenPosOf).
+    ...(guid === selfGuid ? [rightClick, selectE] : [selectE, rightClick]),
     ['select+E again', async () => { await page.evaluate(`window.acDebug.select(${guid})`); await page.waitForTimeout(500); await page.keyboard.press('e'); }],
   ];
   for (const [name, act] of attempts) {
@@ -66,6 +70,7 @@ async function world(): Promise<void> {
   // `--scenario <name>`: stand where a perf-lab scenario stands (its `teleport`), so the creatures around are the scenario's.
   const scIdx = process.argv.indexOf('--scenario');
   if (scIdx >= 0) {
+    if (!/^[\w-]+$/.test(process.argv[scIdx + 1] ?? '')) throw new Error('--scenario takes a perf-lab scenario name (letters, digits, - and _)');
     const sc = JSON.parse(readFileSync(`perf-lab/scenarios/${process.argv[scIdx + 1]}.json`, 'utf8')) as { teleport?: string };
     if (sc.teleport) { await adminCommand(page, sc.teleport); await page.waitForTimeout(6000); results.scenario = process.argv[scIdx + 1]; }
   }
@@ -111,13 +116,18 @@ async function world(): Promise<void> {
   results.selfExamineGuid = await page.evaluate(`(() => { const u = window.__ac.gameUI; return { cur: u.isExaminingFigure(window.__ac.charGuid) ? window.__ac.charGuid : null, self: window.__ac.charGuid }; })()`);
   await shot(page, `${OUT}/2b-self-examine.png`);
 
-  // Equip while the self-examine window is open (C1b-2b): an ObjDescEvent changes the own look; the portrait must stay drawn (its box is read from the Setup, not from a clone).
-  const selfInkBefore = results.selfExamineInk;
+  // Equip while the self-examine window is open (C1b-2b): the wield is an ObjDescEvent that changes the own look. The portrait is redrawn through GameUI.redrawExaminePreview (the
+  // call the host makes when a figure's mesh is replaced) and must still draw: its box is read from the Setup at that moment, not from a clone made earlier. Gated on the window
+  // still being open on the own guid, so a closed window cannot pass as "drawn".
+  const charGuid = await page.evaluate(`window.__ac.charGuid`) as number;
+  results.selfExamineInkBeforeEquip = results.selfExamineInk;
   await adminCommand(page, '@ci 25638');
   await page.waitForTimeout(3500);
   results.equipWielded = await page.evaluate(`window.acDebug.wieldByName('Leather Vest')`);
   await page.waitForTimeout(5000);
-  results.selfExamineInkBeforeEquip = selfInkBefore;
+  results.equipWindowOpen = await page.evaluate(`window.__ac.gameUI.isExaminingFigure(${charGuid})`);
+  results.equipRedrawn = results.equipWindowOpen ? await page.evaluate(`window.__ac.gameUI.redrawExaminePreview(${charGuid})`) : false;
+  await page.waitForTimeout(1500);
   results.selfExamineInkAfterEquip = await inkOf(page, 'canvas.ac-examine-preview');
   await shot(page, `${OUT}/2c-self-examine-equipped.png`);
 
@@ -141,10 +151,10 @@ async function main(): Promise<void> {
   const eg = results.examineGuid as { cur: number | null; target: number } | undefined;
   const examineOk = !!eg && eg.cur === eg.target; // the creature examine really examined the creature, not the avatar
   const selfOk = !!g && g.self !== undefined && g.cur === g.self; // the self-examine really examined the local player
-  const afterEquip = Array.isArray(results.selfExamineInkAfterEquip) && (results.selfExamineInkAfterEquip as number[]).some((n) => n > 0); // a closed window has no canvas: a blank read is a failure only when the window is still open
+  const afterEquip = results.equipWindowOpen === true && results.equipRedrawn === true && Array.isArray(results.selfExamineInkAfterEquip) && (results.selfExamineInkAfterEquip as number[]).some((n) => n > 0);
   const barberInk = Array.isArray(results.barberInk) && (results.barberInk as number[]).some((n) => n > 0);
   if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk || !afterEquip || !examineOk) {
-    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target', afterEquip ? '' : 'self-examine-blank-after-equip', examineOk ? '' : 'examine-target');
+    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target', afterEquip ? '' : 'self-examine-not-drawn-after-equip', examineOk ? '' : 'examine-target');
     process.exit(4);
   }
 }

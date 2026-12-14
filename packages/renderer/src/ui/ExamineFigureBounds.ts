@@ -2,8 +2,10 @@
  * The examine portrait's framing box from the figure itself (C1b-2b): `figureBoundsAc` (world-geom) over the figure's Setup, its ObjDesc part changes, the part frames the view
  * poses it with and the GfxObj vertex boxes. It replaces the CPU clone of the live mesh the host boxed with `Box3.setFromObject`; no scene graph and no three.js.
  *
- * The GfxObj boxes come from the host's geometry cache (`ModelRenderer.getGeometry`), kept here as six numbers each. A GfxObj that is missing (a streamed file not resident yet) or
- * draws nothing is not kept, so a later draw finds it once it lands.
+ * The GfxObj boxes come from the host's geometry cache (`ModelRenderer.getGeometry`), kept here as six numbers each. A GfxObj that draws nothing (geometry with no triangles) is
+ * not kept and adds nothing, as the old figure had no part for it. A GfxObj that is not readable now (`geometryOf` null: a streamed file not resident yet) is a different
+ * thing: the box cannot be known, so the answer is false (the draw is refused, the canvas left empty) rather than a smaller box, and a later draw finds it once it lands.
+ * The same holds for a part's degrade level-0 GfxObj.
  */
 import { figureBoundsAc, gfxObjLocalBox, type FigureDegrade, type FigureFrame } from '@ac/world-geom/figureBounds.js';
 import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
@@ -26,12 +28,15 @@ export type FigureBoundsSource = (figure: CreatureFigure, frames: ArrayLike<Figu
 export function createFigureBoundsSource(deps: ExamineBoundsDeps): FigureBoundsSource {
   const boxes = new LruMap<number, Float64Array>(1024);
   const scratch = new Float64Array(6);
+  /** Set when a GfxObj the box needs was not readable (as distinct from empty) during the current call. */
+  let incomplete = false;
   const partChanges = new Map<number, number>();
   const gfxBox = (gfxObjId: number, out: Out): boolean => {
     let b = boxes.get(gfxObjId);
     if (!b) {
       const g = deps.geometryOf(gfxObjId);
-      if (!g || !gfxObjLocalBox(g, scratch)) return false;
+      if (!g) { incomplete = true; return false; }
+      if (!gfxObjLocalBox(g, scratch)) return false;
       b = Float64Array.from(scratch);
       boxes.set(gfxObjId, b);
     }
@@ -43,6 +48,8 @@ export function createFigureBoundsSource(deps: ExamineBoundsDeps): FigureBoundsS
     if (!setup) return false;
     partChanges.clear();
     for (const c of figure.desc?.animPartChanges ?? []) partChanges.set(c.partIndex, c.partId);
-    return figureBoundsAc(setup, partChanges, frames, figure.objScale ?? 1, headingDeg, gfxBox, deps.degrade, out);
+    incomplete = false;
+    const any = figureBoundsAc(setup, partChanges, frames, figure.objScale ?? 1, headingDeg, gfxBox, deps.degrade, out);
+    return any && !incomplete;
   };
 }
