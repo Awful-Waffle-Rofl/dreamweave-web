@@ -2,8 +2,8 @@ import type * as THREE from 'three';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import { HUGE_QUANTUM, StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom/staticAnimation.js';
-import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
-import { animLodFrozen, animLodStats, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
+import { collectPartObjects, applyPartTransforms } from '../animation/PartNodePose.js';
+import { animLodFrozen, animLodStats } from '../dreamweave/perf/animLod.js';
 
 /**
  * SWEEP1006B.world-objects.dat-static-objects-dungeon-building — DAT static
@@ -32,7 +32,7 @@ import { animLodFrozen, animLodStats, freezePoseNodes, thawPoseNodes } from '../
  * before it is disposed (the same calls StaticScriptDriver receives).
  *
  * DreamWeave animation LOD (dreamweave/perf/animLod.ts, `?animlod=`): a looping static farther from the player than the lever
- * holds its pose (no player step, no hooks, no part matrix recompose) and resumes from the same frame when the player comes
+ * holds its pose (no player step, no hooks, no part re-pose) and resumes from the same frame when the player comes
  * inside the lever less the hysteresis. Retail has no such gate (animate_static_object runs every quantum, drawn or not), so this
  * is a fidelity trade the owner tunes; the lever is 0 (off) by default outside DreamWeave.
  */
@@ -69,9 +69,8 @@ export interface StaticAnimationDriverDeps {
 interface Running {
   anim: StaticDefaultAnimation;
   parts: (THREE.Object3D | null)[];
-  /** Animation LOD: held at its pose (matrixAutoUpdate off on `frozenNodes`). */
+  /** Animation LOD: held at its pose (not stepped, not re-posed). */
   frozen: boolean;
-  frozenNodes: THREE.Object3D[];
 }
 
 export class StaticAnimationDriver {
@@ -115,8 +114,6 @@ export class StaticAnimationDriver {
     const stopped: THREE.Object3D[] = [];
     if (this.running.size === 0 && this.pending.size === 0 && this.arrived.size === 0) return stopped;
     root.traverse(node => {
-      const r = this.running.get(node);
-      if (r?.frozen) thawPoseNodes(r.frozenNodes, node);
       if (this.running.delete(node)) stopped.push(node);
       this.pending.delete(node);
       this.arrived.delete(node);
@@ -139,8 +136,7 @@ export class StaticAnimationDriver {
       if (me !== null || r.frozen) {
         const f = me !== null && this.frozenByDistance(node, r.frozen, me, lever);
         if (f !== r.frozen) {
-          if (f) { r.frozenNodes = freezePoseNodes(node, { self: true, world: true }); animLodStats.freezes++; }
-          else { thawPoseNodes(r.frozenNodes, node); r.frozenNodes = []; animLodStats.thaws++; }
+          if (f) animLodStats.freezes++; else animLodStats.thaws++;
           r.frozen = f;
         }
       }
@@ -185,6 +181,6 @@ export class StaticAnimationDriver {
     const sda = new StaticDefaultAnimation(anim, onHook ? hook => onHook(hook, node) : undefined);
     const parts = collectPartObjects(node);
     applyPartTransforms(parts, sda.pose());
-    this.running.set(node, { anim: sda, parts, frozen: false, frozenNodes: [] });
+    this.running.set(node, { anim: sda, parts, frozen: false });
   }
 }

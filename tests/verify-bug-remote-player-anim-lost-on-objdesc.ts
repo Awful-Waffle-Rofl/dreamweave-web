@@ -40,7 +40,7 @@ function setup() {
   const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
   const obj = som.createObject(baseData())!;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const animated = new AnimatedEntity(obj.mesh as THREE.Group, {} as any);
+  const animated = new AnimatedEntity({} as any);
   animated.motionManager.update = () => {};
   animated.motionManager.getPartTransforms = () => frames as never;
   som.registerAnimatedEntity(GUID, animated);
@@ -49,15 +49,14 @@ function setup() {
 const desc = (seq: number) => ({ guid: GUID, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq } as never);
 
 describe('BUG.remote-player-anim-lost-on-objdesc', () => {
-  it('after an appearance rebuild the animation poses the NEW mesh\'s parts', () => {
+  it('after an appearance rebuild the animation keeps driving the object: the part frames its record is written from are the sequence\'s', () => {
     const { som, obj, animated } = setup();
     const old = obj.mesh!;
     som.updateAppearance(desc(1));
     expect(obj.mesh).not.toBe(old);
-    expect(animated.group).toBe(obj.mesh);
+    expect(som.getAnimated(GUID)).toBe(animated);
     som.updateAnimations(0.016);
-    const parts = obj.mesh!.children.filter((c) => /^part_\d$/.test(c.name));
-    expect(parts.map((p) => p.position.y)).toEqual([1, 2]);
+    expect(som.partFramesOf(GUID)!.map((f) => f.origin.z)).toEqual([1, 2]);
   });
   it('the same MotionManager carries on (no reset of the motion state)', () => {
     const { som, animated } = setup();
