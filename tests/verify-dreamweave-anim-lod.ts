@@ -132,7 +132,7 @@ function fakeEntity() {
     activeMotionTable: null, currentStyleId: STYLE, motionsPending: false, isHoldingForAnimation: false, isPlayingAction: false,
     motion: 0, animationPlayer: undefined, isDead: false, removeLinkAnimations: () => {}, setForwardMotion: () => true,
   };
-  const ent = { motionManager: mm, update: (dt: number) => { calls.push({ dt }); } };
+  const ent = { motionManager: mm, update: (dt: number) => { calls.push({ dt }); }, poseCurrent: () => {} };
   return { ent, mm, calls };
 }
 
