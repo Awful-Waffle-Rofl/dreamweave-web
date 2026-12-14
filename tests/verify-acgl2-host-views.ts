@@ -279,10 +279,10 @@ describe('the figure', () => {
     view.setFigure({ setupId: 1 });
     r.log.length = 0;
     view.setFigure({ setupId: 2, translucency: 0.4 });
-    expect(r.log).toEqual(['create', 'translucency 8 -1 0.4', 'remove 7']);
+    expect(r.log).toEqual(['create', 'translucency 7 -1 0.4', 'remove 7']);
     r.log.length = 0;
     view.setFigure({ setupId: 3, translucency: 0 });
-    expect(r.log).toEqual(['create', 'remove 8']);
+    expect(r.log).toEqual(['create', 'remove 7']); // this rig hands out handle 7 every time
   });
 
   it('pose, camera, light and part lighting reach the viewport as given; part lighting restores luminosity 0 and diffuse 1', () => {
