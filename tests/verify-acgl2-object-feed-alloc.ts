@@ -158,7 +158,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     const record = recordFromRoot(model);
     record.noDegrade = true;
     const src = new SelfFeedSource(record, {
-      guid: () => 0x50000001, model: () => model, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
+      guid: () => 0x50000001, built: () => true, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
       frames: () => arrays[n & 1], cell: () => (indoor ? 0xa9b40155 | 0 : 0), heldVisual: () => visual,
     });
     src.setLevels(LIGHT_HIGH); src.setHeldLevels(0x80000011, LIGHT_HIGH);

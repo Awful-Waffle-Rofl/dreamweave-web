@@ -20,8 +20,6 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, rescaleHeldCopiesForHolder } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { LIGHT_HIGH, setObjectLighting, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.js';
 import { inheritPartTranslucency, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { selfHitUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
-import { ownBodyParts, pickRayOf } from '../packages/renderer/src/world/OwnBodyPick.js';
 
 const HOLDER = 0x50000001;
 const SWORD = 0x80000010;
@@ -97,28 +95,8 @@ describe('heldCopyGuidAt', () => {
   });
 });
 
-describe("the player's own held copy", () => {
-  /** What the host's own-body find casts: the model's parts, a held copy's hit naming its item (0: the body). */
-  const find = (model: THREE.Group, target: number | undefined) =>
-    selfHitUnderRay(pickRayOf(ray), model.visible ? ownBodyParts(model, (n) => heldCopyGuidAt(n as THREE.Object3D, model)) : null, target);
-
-  it('selfHitUnderRay returns the hit on the held copy, which resolves to the item', () => {
-    const model = holderModel([SWORD]);
-    model.updateMatrixWorld(true);
-    const hit = find(model, undefined);
-    expect(hit).not.toBeNull();
-    expect(hit!.id).toBe(SWORD);
-  });
-
-  it('a nearer object beats the player; the pick distance is the comparison', () => {
-    const model = holderModel([SWORD]);
-    model.updateMatrixWorld(true);
-    expect(find(model, 5)).toBeNull();
-    expect(find(model, 9)).not.toBeNull();
-    model.visible = false;
-    expect(find(model, undefined)).toBeNull();
-  });
-});
+// The player's own held copy (a ray on the sword in our hand finds the sword, a nearer object beats the player, a faded-out player is not found) moved with the own-body find
+// to acgl2's layer pick: tests/verify-own-find-under-ray.ts, and the old path's goldens in tests/verify-world-geom-pick.ts ("alone:.../<sword>").
 
 // ── The same bug class, swept: what reads a held item reads its drawn copy,
 // and what acts on a holder leaves its held items alone. ──

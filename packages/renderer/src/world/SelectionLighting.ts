@@ -270,15 +270,3 @@ export function restoreObjectLighting(copies: LightingCopies): void {
   }
   copies.clear();
 }
-
-/**
- * SWEEP1006B.player-input.player-own-body-can-t — ApplyLighting on the
- * local player's model. The player is no ServerObject (the local model
- * stands in for it), but retail's find lights it like any found object
- * (RecvNotice_SmartBoxObjectFound → CPhysicsObj::SetLighting on the player).
- */
-export function applyPlayerModelLighting(root: THREE.Object3D | null | undefined, mode: LightingMode, copies: LightingCopies): void {
-  const levels = lightingLevelsForMode(mode);
-  if (levels && root) setObjectLighting(root, levels, copies);
-  else restoreObjectLighting(copies);
-}
