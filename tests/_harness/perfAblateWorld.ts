@@ -48,7 +48,6 @@ export interface WorldSpec {
   /** How many of them have a motion table (cost per frame in updateAnimations). */
   animated: number;
   particles: number;
-  veil: boolean;
   /** The game re-shows the scenery pool meshes every frame (an ablation that does not hold). */
   reshowScenery?: boolean;
   /** Per-frame jitter amplitude, ms. */
@@ -150,7 +149,7 @@ export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
@@ -236,7 +235,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
-  if (spec.veil) { add(mesh('dw_veil_sky')); add(mesh('dw_veil_stars')); }
   for (let i = 0; i < spec.particles; i++) { const g = new THREE.Group(); g.name = `particles_${i}`; g.add(mesh(`particle_gfx${i}`)); add(g); }
 
   // Doorway-held casters: nested under one group (not top-level, so HiddenSubtreeMatrixSkip is not involved), outside every server object.

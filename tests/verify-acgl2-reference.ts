@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { ACGL2_ARM, chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, driverReadiness, formatShareRange, pixelDecision, pixelFold, determinismFailure, diffImage, diffThreshold, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, parseWorldLook, driverReadiness, formatShareRange, pixelDecision, pixelFold, determinismFailure, diffImage, diffThreshold, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { acgl2SamplingFailure, captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -526,6 +526,8 @@ describe('the calibrated share applies only inside the conditions it was measure
     expect(calibrationMismatch({ ...base, frame: { w: 800, h: 600 } })[0]).toMatch(/frame 800x600/);
     expect(calibrationMismatch({ ...base, frame: { w: 1568, h: 600 } })[0]).toMatch(/frame 1568x600/); // one side off is enough
     expect(calibrationMismatch({ ...base, frame: { w: 800, h: 775 } })[0]).toMatch(/frame 800x775/);
+    expect(calibrationMismatch({ ...base, lookPinned: false })).toEqual([]);
+    expect(calibrationMismatch({ ...base, lookPinned: true })[0]).toMatch(/world look other than the default noon/);
     expect(calibrationMismatch(base)).toEqual([]);
   });
 });
@@ -600,5 +602,25 @@ describe('referenceReport with a crossover', () => {
     expect(c.hi95 - c.lo95).toBeLessThan(0.2);
     const pooled = referenceReport(rs).columns.find((x) => x.column === 'cpu')!;
     expect(pooled.hi95 - pooled.lo95).toBeGreaterThan(0.4);
+  });
+});
+
+describe('parseWorldLook: the --time-of-day / --day-group pin of the milestone comparison', () => {
+  it('no flag is no pinned look (the default noon Sunny look, calibrated); either flag pins one', () => {
+    expect(parseWorldLook('', '')).toBeNull();
+    expect(parseWorldLook('0.9533', '15')).toEqual({ timeOfDay: 0.9533, dayGroup: 15 });
+    expect(parseWorldLook('0.9533', '')).toEqual({ timeOfDay: 0.9533, dayGroup: 'Sunny' });
+    expect(parseWorldLook('', 'Sunny')).toEqual({ timeOfDay: 0.5, dayGroup: 'Sunny' });
+    expect(parseWorldLook('0', 'Clear Night')).toEqual({ timeOfDay: 0, dayGroup: 'Clear Night' });
+    expect(parseWorldLook('0.9533', '15', '1000')).toEqual({ timeOfDay: 0.9533, dayGroup: 15, absoluteDay: 1000 });
+    expect(parseWorldLook('', '', '1002')).toEqual({ timeOfDay: 0.5, dayGroup: 'Sunny', absoluteDay: 1002 });
+  });
+  it('a time outside 0..1, a non-number, or a day group that is not a plain name refuses', () => {
+    expect(() => parseWorldLook('0.5', '', '-3')).toThrow(/whole number/);
+    expect(() => parseWorldLook('0.5', '', '1.5')).toThrow(/whole number/);
+    expect(() => parseWorldLook('1.2', '')).toThrow(/0 to 1/);
+    expect(() => parseWorldLook('-0.1', '')).toThrow(/0 to 1/);
+    expect(() => parseWorldLook('night', '')).toThrow(/0 to 1/);
+    expect(() => parseWorldLook('0.5', "x'); evil(")).toThrow(/day group/);
   });
 });
