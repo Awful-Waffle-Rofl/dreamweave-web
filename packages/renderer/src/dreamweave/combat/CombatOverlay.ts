@@ -10,7 +10,7 @@
  *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world. A debuff icon's
  *    name shows through a host-fed pointer position (`setPointer`) tested against the icon rects laid out this frame.
  */
-import * as THREE from 'three';
+import type { CameraMatrices, PointOut } from '@ac/world-geom/cameraMatrices.js';
 import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
 import { HIT_INERT_ATTR } from '../../ui/DatTooltip.js';
 import { ZLayer } from '../../ui/ZIndexRegistry.js';
@@ -57,7 +57,8 @@ const NO_URL_BG = '#808080';
 
 export interface CombatOverlayHost {
   document: Document;
-  camera(): THREE.Camera;
+  /** The world camera's matrices, current for this frame (the same two arrays every call is fine). */
+  camera(): CameraMatrices;
   /** CACHED by the host, never measured per frame. */
   viewport(): { left: number; top: number; width: number; height: number };
   selfGuid(): number;
@@ -179,12 +180,12 @@ export class CombatOverlay {
   private vpLeft = 0; private vpTop = 0; private vpW = 0; private vpH = 0;
   /** Screen-height factor for every number pixel value (specified at 1080p), recomputed only when the cached viewport height changes. */
   private ctScale = 1; private ctScaleForH = NaN; private ctScaleWritten = NaN;
-  private cam: THREE.Camera | null = null;
+  private cam: CameraMatrices | null = null;
   private selfG = 0;
   private firstPerson = false;
 
   // Scratch, allocated once.
-  private readonly scratch = new THREE.Vector3();
+  private readonly scratch: PointOut = { x: 0, y: 0, z: 0 };
   private readonly world: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly selfWorld: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly motion: NumberMotion = { risePx: 0, opacity: 1, scale: 1, dxPx: 0, alive: true };

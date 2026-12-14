@@ -235,3 +235,35 @@ export function cameraProjectionInto<T extends { [i: number]: number }>(out: T, 
 export function cameraProjectionInverseInto<T extends { [i: number]: number }>(out: T, projection: ArrayLike<number>): T {
   return invert4Into(out, projection);
 }
+
+/**
+ * The world camera's two matrices as a screen-space overlay needs them: `view` (world to camera, three's `matrixWorldInverse`, from `cameraViewMatrixInto`) and `projection`
+ * (three's `projectionMatrix`, with the mirror, from `cameraProjectionInto`), both column-major and read in place, so a host can hand over the same two arrays every frame.
+ */
+export interface CameraMatrices {
+  readonly view: ArrayLike<number>;
+  readonly projection: ArrayLike<number>;
+}
+
+/** A point, written in place. */
+export interface PointOut { x: number; y: number; z: number }
+
+/** `out` = (x, y, z) through the matrix `m` the way `Vector3.applyMatrix4` does it (affine part, then the perspective divide), operation for operation. Returns `out`. */
+export function applyMatrix4Point<T extends PointOut>(out: T, m: ArrayLike<number>, x: number, y: number, z: number): T {
+  const w = 1 / (m[3] * x + m[7] * y + m[11] * z + m[15]);
+  out.x = (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
+  out.y = (m[1] * x + m[5] * y + m[9] * z + m[13]) * w;
+  out.z = (m[2] * x + m[6] * y + m[10] * z + m[14]) * w;
+  return out;
+}
+
+/** `out` = the world point (x, y, z) in camera space (`Vector3.applyMatrix4(camera.matrixWorldInverse)`). Returns `out`. */
+export function worldToViewInto<T extends PointOut>(out: T, cam: CameraMatrices, x: number, y: number, z: number): T {
+  return applyMatrix4Point(out, cam.view, x, y, z);
+}
+
+/** `out` = the world point (x, y, z) in normalised device coordinates (`Vector3.project(camera)`: the view matrix, then the projection). Returns `out`. */
+export function worldToNdcInto<T extends PointOut>(out: T, cam: CameraMatrices, x: number, y: number, z: number): T {
+  applyMatrix4Point(out, cam.view, x, y, z);
+  return applyMatrix4Point(out, cam.projection, out.x, out.y, out.z);
+}

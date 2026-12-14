@@ -2,7 +2,7 @@
  * The quest direction marker mounts INSIDE GameUI's HUD container (#game-hud), where floating panels stack, so open windows cover it;
  * and the container's own coordinate size (hudViewWidth/Height) follows the HUD scale so placement stays in viewport terms.
  */
-import * as THREE from 'three';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { QuestDirectionMarker } from '../packages/renderer/src/dreamweave/quests/QuestDirectionMarker.js';
@@ -20,8 +20,7 @@ describe('quest direction marker in the HUD container', () => {
     const pin: TrackerPin = {
       mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 0, label: 'x', place: '',
     };
-    const cam = new THREE.PerspectiveCamera(90, 1024 / 768, 0.1, 2000);
-    cam.updateMatrixWorld();
+    const cam = testCamera({ fovDeg: 90, aspect: 1024 / 768, far: 2000 });
     questDirectionTarget(m, true, true, pin, { x: 0, y: 0, z: 0 }, false, 0xa9b40021);
     m.place(cam, H.ui.hudViewWidth, H.ui.hudViewHeight);
     const root = m.element!;
@@ -34,8 +33,7 @@ describe('quest direction marker in the HUD container', () => {
     const pin: TrackerPin = {
       mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 0, label: 'x', place: '',
     };
-    const cam = new THREE.PerspectiveCamera(90, 1024 / 768, 0.1, 2000);
-    cam.updateMatrixWorld();
+    const cam = testCamera({ fovDeg: 90, aspect: 1024 / 768, far: 2000 });
     const run = (): void => {
       questDirectionTarget(m, true, true, pin, { x: 0, y: 0, z: 0 }, false, 0xa9b40021);
       m.place(cam, H.ui.hudViewWidth, H.ui.hudViewHeight);
