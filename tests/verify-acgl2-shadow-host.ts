@@ -62,7 +62,8 @@ describe('the near cascade record', () => {
     host.frame(ctx());
     expect(rec.valid).toBe(true);
     expect(rec.size).toBe(2048);
-    expect(rec.sy).toBeGreaterThan(0.5); // the sun's direction as fitted (sun elevation 0.8)
+    expect(rec.sy).toBeCloseTo(0.8, 2); // the sun's direction as fitted (sun elevation 0.8, azimuth east: x 0.6), not the zenith a failed read would leave
+    expect(rec.sx).toBeCloseTo(0.6, 2);
     expect(Math.hypot(rec.sx, rec.sy, rec.sz)).toBeCloseTo(1, 4);
     expect(rec.strength).toBeGreaterThan(0);
     expect(rec.bias).toBeGreaterThan(0);

@@ -90,6 +90,8 @@ export class ShadowHost implements SunAimSource {
   private readonly view = new Float64Array(16);
   private readonly proj = new Float32Array(16);
   private readonly pos = new Float64Array(3);
+  /** `sunRaw` as the array the world-geom fit reads (a three Vector3 has no indexed elements). */
+  private readonly sunArr = new Float64Array(3);
 
   constructor(opts: ShadowHostOptions = {}) {
     this.record = opts.record ?? shadowRecord;
@@ -159,7 +161,8 @@ export class ShadowHost implements SunAimSource {
     if (!this.gate(ctx)) return;
     ctx.env.playerRoot()?.updateWorldMatrix(true, true);
     readCameraFrame(ctx.camera, this.view, this.proj, this.pos);
-    if (!this.fit.fit(this.view, this.proj, this.pos, this.sunRaw)) return;
+    this.sunArr[0] = this.sunRaw.x; this.sunArr[1] = this.sunRaw.y; this.sunArr[2] = this.sunRaw.z;
+    if (!this.fit.fit(this.view, this.proj, this.pos, this.sunArr)) return;
     this.fit.publishVolume(rec);
     // The offscreen-objects safety net: it wakes a suppressed creature inside the volume just fitted, before the object feed poses anything into acgl2. A throwing listener is logged and dropped.
     const hook = rec.onFit;
