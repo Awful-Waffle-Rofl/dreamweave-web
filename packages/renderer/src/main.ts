@@ -182,7 +182,7 @@ import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSl
 import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
-import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
+import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';

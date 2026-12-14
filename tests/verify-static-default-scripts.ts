@@ -151,7 +151,7 @@ describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
     const { driver } = makeDriver();
     const { scene, anchors } = row(100);
     for (const a of anchors) driver.attach(a);
-    const reads = vi.spyOn(THREE.Object3D.prototype, 'getWorldPosition');
+    const reads = vi.spyOn(THREE.Object3D.prototype, 'updateWorldMatrix');
     try {
       driver.sync(budget(10, 0, 1)); // first frame: one sort, one position read per pending anchor
       expect(reads).toHaveBeenCalledTimes(100);
@@ -178,7 +178,7 @@ describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
     const { driver, play } = makeDriver();
     const { anchors } = row(10);
     for (const a of anchors) driver.attach(a);
-    const reads = vi.spyOn(THREE.Object3D.prototype, 'getWorldPosition');
+    const reads = vi.spyOn(THREE.Object3D.prototype, 'updateWorldMatrix');
     try {
       driver.sync(budget(16, 0, 1));
       expect(reads).not.toHaveBeenCalled();
