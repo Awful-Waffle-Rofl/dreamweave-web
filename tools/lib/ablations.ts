@@ -440,24 +440,26 @@ const renderNull: Ablation = {
 };
 
 /**
- * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in, read from the scene. An emitter's
- * `drawRoot` (the root's first child, effects/ParticleSystem.ts) is hidden while the emitter is on the frozen path (degraded out beyond its degrade distance, or - in a build that has the
- * in-view rule - its cell out of view), so `frozen` counts hidden draw roots, `frozenView` those a build tagged `userData.frozenBy === 'view'`, `idle` visible ones with no instance to draw,
- * and `drawing` visible ones with at least one. `instances` and `draws` are the instances and the draws (meshes with a nonzero count) of the drawing emitters. Counts are context, never cost.
+ * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in. Three builds no particle meshes
+ * any more (C5a), so the per-emitter state is the root's own: `rootHidden` counts hidden roots (hidden or suspended owners), `frozen` the visible roots on the frozen path (degraded out
+ * beyond the degrade distance, or - in a build that has the in-view rule - their cell out of view; `userData.frozenBy`), `frozenView` those tagged 'view', and `drawing` the visible,
+ * unfrozen ones (acgl2 lays these out; an emitter with no live particle yet is counted too). `instances` and `draws` are acgl2's own books for the world emitters (`debugInstance().particles.stats`
+ * `instances` and `records`), 0 when the page has no instance. Counts are context, never cost.
  */
 export const PARTICLE_CENSUS_JS = `(() => {
-  const scene = window.__ac.sceneManager.scene;
-  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, idle: 0, rootHidden: 0, instances: 0, draws: 0 };
+  const ac = window.__ac, scene = ac.sceneManager.scene;
+  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, rootHidden: 0, instances: 0, draws: 0 };
   scene.traverse((o) => {
     if (!/^particles_/.test(o.name)) return;
     c.total++;
-    const dr = o.children[0];
     if (!o.visible) { c.rootHidden++; return; }
-    if (dr && dr.visible === false) { c.frozen++; if (o.userData && o.userData.frozenBy === 'view') c.frozenView++; return; }
-    let inst = 0, draws = 0;
-    if (dr) for (const m of dr.children) if (m.count > 0) { inst += m.count; draws++; }
-    if (inst > 0) { c.drawing++; c.instances += inst; c.draws += draws; } else c.idle++;
+    const by = o.userData && o.userData.frozenBy;
+    if (by) { c.frozen++; if (by === 'view') c.frozenView++; return; }
+    c.drawing++;
   });
+  const g = ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+  const st = g && g.particles ? g.particles.stats : null;
+  if (st) { c.instances = st.instances; c.draws = st.records; }
   return c;
 })()`;
 

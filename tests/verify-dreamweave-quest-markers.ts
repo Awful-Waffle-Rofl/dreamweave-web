@@ -5,20 +5,18 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
-import { indoorCellOf, isViewerCell, type IndoorViewContext } from '../packages/renderer/src/scene/IndoorView.js';
 import { QUEST_STATUS_SUBSCRIBE, QUEST_STATUS_UPDATE, QuestStatus, type QuestStatusUpdate } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { QuestStatusStore } from '../packages/renderer/src/dreamweave/quests/questStatusStore.js';
 import { QuestStatusFeed, buildSubscribeMessage } from '../packages/renderer/src/dreamweave/quests/questStatusFeed.js';
 import {
-  QUEST_MARKER_COLORS, QUEST_MARKER_GAP, QUEST_MARKER_MAX, QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject,
+  QUEST_MARKER_COLORS, QUEST_MARKER_GAP, QUEST_MARKER_HINT_SCALE, QUEST_MARKER_MAX, QUEST_MARKER_RANGE, QUEST_MARKER_SIZE, chooseQuestMarkers, type QuestMarkerObject,
 } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestMarkerOverlay, questMarkerLook } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
 import {
-  ASK_HALF, ASK_PATH, CHAMFER_WIDTH, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, askHookEnd, bangGeometry, grow, matcap,
-  strokeOutline, type P,
+  ASK_HALF, ASK_PATH, CHAMFER_WIDTH, COARSE_DETAIL, FULL_DETAIL, GLYPH_HEIGHT, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, askHookEnd, bangGeometry, grow, linearOfHex, matcap, mirrorX,
+  strokeOutline, type GlyphMesh, type P,
 } from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
-import { installMirrorAwareCulling, mirrorCameraX, type MirrorCullingRenderer } from '../packages/renderer/src/scene/WorldMirror.js';
+import { BLEND_OPAQUE, CULL_BACK, CULL_FRONT, MarkerRecord, SHADE_COLOR, SHADE_MATCAP, type MarkerTextureSourceRec } from '@ac/world-geom/records/markers.js';
 import { GatedEventQueue } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { nametagHeight } from '../packages/renderer/src/scene/Nametags.js';
 
@@ -207,14 +205,9 @@ describe('chooseQuestMarkers', () => {
 
 describe('QuestMarkerOverlay', () => {
   const choice = (guid: number, status: QuestStatus, lift = 3) => ({ guid, status, lift, dist: 1 });
-  const mk = () => new THREE.Texture();
-  const meshesOf = (o: THREE.Object3D) => o.children[0].children as THREE.Mesh[]; // [outline, body]
-  const bodyOf = (o: QuestMarkerOverlay, g: number) => meshesOf(o.markerOf(g)!)[1];
-  const camera = (x = 0, y = 0, z = 5) => {
-    const c = new THREE.Camera();
-    c.position.set(x, y, z);
-    return c;
-  };
+  const canvas = (): MarkerTextureSourceRec => ({ width: 8, height: 8 });
+  /** The item list the overlay wrote this frame. */
+  const emitted = (o: QuestMarkerOverlay, rec: MarkerRecord) => { rec.begin(); o.emit(); return rec.items.slice(0, rec.itemCount); };
 
   it('look: yellow ?, grey ?, green !, none for None', () => {
     expect(questMarkerLook(QuestStatus.Available)).toEqual({ kind: 'ask', css: '#F2C94C' });
@@ -223,133 +216,121 @@ describe('QuestMarkerOverlay', () => {
     expect(questMarkerLook(QuestStatus.None)).toBeNull();
   });
 
-  it('shares one body material per status and one geometry pair per glyph kind', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
+  it('shares one mesh pair per glyph kind and one matcap per status: two items per marker, body then outline shell', () => {
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 2), choice(4, 3)]);
-    const [out1, b1] = meshesOf(o.markerOf(1)!);
-    const [out2, b2] = meshesOf(o.markerOf(2)!);
-    expect(b1.material).toBe(b2.material);
-    expect(b1.geometry).toBe(b2.geometry);
-    expect(out1.geometry).toBe(out2.geometry);
-    expect(out1.material).toBe(out2.material);
-    expect(b1.material).toBeInstanceOf(THREE.MeshMatcapMaterial);
-    expect(bodyOf(o, 3).material).not.toBe(b1.material); // different status, different material
-    expect(bodyOf(o, 3).geometry).toBe(b1.geometry); // both are "?"
-    expect(bodyOf(o, 4).geometry).not.toBe(b1.geometry); // "!" differs
-    expect(out1.material).toBeInstanceOf(THREE.MeshBasicMaterial);
-    expect((out1.material as THREE.MeshBasicMaterial).side).toBe(THREE.BackSide);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
+    const items = emitted(o, rec);
+    expect(items.length).toBe(8);
+    const [b1, o1, b2, o2, b3, , b4, o4] = items;
+    expect(b1.mesh).toBe(b2.mesh); expect(o1.mesh).toBe(o2.mesh);
+    expect(b3.mesh).toBe(b1.mesh); // both are "?"
+    expect(b4.mesh).not.toBe(b1.mesh); expect(o4.mesh).not.toBe(o1.mesh); // "!" differs
+    expect(b1.tex).toBe(b2.tex); // one matcap per status
+    expect(b3.tex).not.toBe(b1.tex);
+    expect(new Set([b1.tex, b3.tex, b4.tex]).size).toBe(3);
     expect(o.matcapDraws).toBe(3);
-    expect(b1.raycast).not.toBe(THREE.Mesh.prototype.raycast);
-    expect(out1.geometry.index!.count).toBeLessThan(b1.geometry.index!.count / 1.5); // coarser outline shell
+    expect(rec.meshDefs.length).toBe(4); expect(rec.textureDefs.length).toBe(3);
+    // the body: opaque matcap, white tint, back faces culled; the outline: opaque flat 0x141414 (linear), front faces culled
+    expect(b1).toMatchObject({ blend: BLEND_OPAQUE, shade: SHADE_MATCAP, cull: CULL_BACK, r: 1, g: 1, b: 1, a: 1 });
+    expect(o1).toMatchObject({ blend: BLEND_OPAQUE, shade: SHADE_COLOR, cull: CULL_FRONT, tex: -1, a: 1 });
+    expect(o1.r).toBeCloseTo(linearOfHex('#141414')[0], 9);
+    expect(rec.meshDefs.find((d) => d.id === o1.mesh)!.indices.length).toBeLessThan(rec.meshDefs.find((d) => d.id === b1.mesh)!.indices.length / 1.5); // coarser outline shell
   });
 
-  it('pools: a removed marker is reused, and clear removes every marker root from the scene', () => {
-    const scene = new THREE.Scene();
-    const o = new QuestMarkerOverlay(scene, mk);
-    expect(scene.children).toEqual([]);
+  it('pools: a removed marker is reused, and clear leaves no items', () => {
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 3)]);
-    expect(scene.children).toEqual([o.markerOf(1), o.markerOf(2), o.markerOf(3)]); // each root top-level
-    const g2 = o.markerOf(2)!;
+    o.follow(() => ({ x: 1, y: 2, z: 3 }), 0, 0);
+    expect(o.count).toBe(3);
     o.setMarkers([choice(1, 2), choice(3, 3)]); // 1 turns grey, 2 gone
     expect(o.count).toBe(2);
     expect(o.matcapDraws).toBe(3);
     o.setMarkers([choice(1, 2), choice(3, 3), choice(4, 3)]);
-    expect(o.markerOf(4)).toBe(g2);
+    expect(o.count).toBe(3);
     o.clear();
     expect(o.count).toBe(0);
-    expect(scene.children).toEqual([]);
+    expect(emitted(o, rec).length).toBe(0);
   });
 
-  it('indoors: a marker draws in its NPC\'s cell pass, not the landscape backdrop the depth clear erases', () => {
-    const scene = new THREE.Scene();
-    const o = new QuestMarkerOverlay(scene, mk);
-    o.setMarkers([choice(1, 1, 2.2), choice(2, 1, 2.2)]);
-    // NPC 1 stands inside cell 0xA9B40151 (x < 10), NPC 2 outdoors.
-    o.follow((g) => (g === 1 ? { x: 5, y: 1, z: 7 } : { x: 50, y: 1, z: 7 }), camera());
-    const asked: number[][] = [];
-    const ctx = {
-      blockKey: 0xA9B4, cells: new Set([0x151]), playerCellId: 0xA9B40151,
-      cellAt: (x: number, y: number, z: number) => { asked.push([x, y, z]); return x < 10 ? 0xA9B40151 : 0; },
-    } as IndoorViewContext;
-    expect(indoorCellOf(o.markerOf(1)!, ctx)).toBe(0xA9B40151);
-    expect(isViewerCell(indoorCellOf(o.markerOf(1)!, ctx) as number, ctx)).toBe(true);
-    expect(indoorCellOf(o.markerOf(2)!, ctx)).toBe(0);
-    // The cell is looked up at the NPC's own position (three (x, y, z) = AC (x, z, y)), not the raised glyph.
-    expect(asked[0][0]).toBe(5);
-    expect(asked[0][1]).toBe(7);
-    expect(asked[0][2]).toBeGreaterThan(1);
-    expect(asked[0][2]).toBeLessThan(1 + 2.2);
-  });
-
-  it('a pooled marker reused for the other glyph kind takes that kind\'s geometry', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
+  it('a marker reused for the other glyph kind takes that kind\'s meshes', () => {
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
     o.setMarkers([choice(1, 1)]);
-    const askGeo = bodyOf(o, 1).geometry;
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
+    const ask = emitted(o, rec)[0].mesh;
     o.setMarkers([choice(2, 3)]);
-    expect(bodyOf(o, 2).geometry).not.toBe(askGeo);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
+    expect(emitted(o, rec)[0].mesh).not.toBe(ask);
   });
 
-  it('follow: the root sits at the object plus lift, a null position hides it', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
+  it('follow: the item sits at the object plus lift with a positive scale, a null position hides it', () => {
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 3)]);
-    o.follow((g) => (g === 3 ? null : { x: 10, y: 1, z: 20 }), camera());
-    expect(o.markerOf(1)!.position.toArray()).toEqual([10, 4, 20]);
-    expect(o.markerOf(1)!.visible).toBe(true);
-    expect(o.markerOf(3)!.visible).toBe(false);
+    o.follow((g) => (g === 3 ? null : { x: 10, y: 1, z: 20 }), 0, 5);
+    const items = emitted(o, rec);
+    expect(items.length).toBe(4);
+    expect([items[0].x, items[0].y, items[0].z]).toEqual([10, 4, 20]);
+    const k = QUEST_MARKER_SIZE / GLYPH_HEIGHT;
+    expect([items[0].sx, items[0].sy, items[0].sz]).toEqual([k, k, k]);
+    expect(o.placeOf(3)).toBeNull();
+    expect(o.placeOf(1)).toMatchObject({ x: 10, y: 4, z: 20 });
+  });
+
+  it('the hint scale applies to the hinted marker only and resets when the hint goes', () => {
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
+    const choices = [1, 2].map((g) => choice(g, 1, 2));
+    o.setMarkers(choices, new Set([1]));
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
+    let items = emitted(o, rec);
+    expect(items[0].sx / items[2].sx).toBeCloseTo(QUEST_MARKER_HINT_SCALE, 9);
+    o.setMarkers(choices);
+    items = emitted(o, rec);
+    expect(items[0].sx).toBeCloseTo(items[2].sx, 9);
   });
 
   it('follow: yaws toward the camera and holds still (no sway, no bob)', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
     o.setMarkers([choice(7, 1)]);
-    const cam = camera(5, 0, 0); // camera due +X: face = atan2(5, 0) = pi/2
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam);
-    const inner = o.markerOf(7)!.children[0];
-    expect(inner.rotation.y).toBeCloseTo(Math.PI / 2, 9);
-    expect(inner.position.y).toBe(0);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam); // a later frame: nothing moves
-    expect(inner.rotation.y).toBeCloseTo(Math.PI / 2, 9);
-    expect(inner.position.y).toBe(0);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 5, 0); // camera due +X: face = atan2(5, 0) = pi/2
+    expect(emitted(o, rec)[0].yaw).toBeCloseTo(Math.PI / 2, 9);
+    const y0 = emitted(o, rec)[0].y;
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 5, 0); // a later frame: nothing moves
+    expect(emitted(o, rec)[0].yaw).toBeCloseTo(Math.PI / 2, 9);
+    expect(emitted(o, rec)[0].y).toBe(y0);
   });
 
-  it('dispose frees all 8 shared resources, empties the scene, and setMarkers afterwards rebuilds fresh ones', () => {
-    const scene = new THREE.Scene();
-    const textures: THREE.Texture[] = [];
-    const o = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture(); textures.push(t); return t; });
+  it('dispose frees every mesh and texture it defined, and setMarkers afterwards rebuilds fresh ones', () => {
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, canvas);
     o.setMarkers([choice(1, 1), choice(2, 3)]);
-    const [out, body] = meshesOf(o.markerOf(1)!);
-    const [outBang, bang] = meshesOf(o.markerOf(2)!);
-    const resources = [
-      body.geometry, out.geometry, bang.geometry, outBang.geometry, // 2 kinds x (body, outline)
-      body.material, bang.material, out.material, // 2 body materials + the shared outline material
-      textures[0], textures[1],
-    ] as (THREE.BufferGeometry | THREE.Material | THREE.Texture)[];
-    expect(new Set(resources).size).toBe(9); // 4 geometries + 3 materials + 2 matcaps (the issue said 8: it is 9)
-    const freed = new Set<unknown>();
-    for (const x of resources) x.addEventListener('dispose', () => freed.add(x));
+    expect(rec.meshDefs.length).toBe(4); expect(rec.textureDefs.length).toBe(2);
     o.dispose();
-    expect(freed.size).toBe(resources.length);
+    expect(rec.meshDefs.length).toBe(0); expect(rec.textureDefs.length).toBe(0);
     expect(o.count).toBe(0);
-    expect(scene.children).toEqual([]);
     o.setMarkers([choice(1, 1)]);
-    expect(scene.children).toEqual([o.markerOf(1)]);
-    const [out2, body2] = meshesOf(o.markerOf(1)!);
-    expect(body2.geometry).not.toBe(body.geometry);
-    expect(body2.material).not.toBe(body.material);
-    expect(out2.material).not.toBe(out.material);
-    expect(freed.has(body2.geometry) || freed.has(body2.material)).toBe(false);
+    expect(rec.meshDefs.length).toBe(2); expect(rec.textureDefs.length).toBe(1);
   });
 
-  it('a matcap that cannot be drawn still shows: a flat material in the status colour', () => {
+  it('a matcap that cannot be drawn still shows: a flat item in the status colour (linear), once per status', () => {
     let calls = 0;
-    const o = new QuestMarkerOverlay(new THREE.Scene(), () => { calls++; return null; });
+    const rec = new MarkerRecord();
+    const o = new QuestMarkerOverlay(rec, () => { calls++; return null; });
     for (let i = 0; i < 5; i++) o.setMarkers([choice(1, 1), choice(2, 3)]);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
     expect(o.count).toBe(2);
     expect(calls).toBe(2); // once per status, not every tick
-    const mat = bodyOf(o, 1).material as THREE.MeshBasicMaterial;
-    expect(mat).toBeInstanceOf(THREE.MeshBasicMaterial);
-    expect(mat.color.getHex()).toBe(new THREE.Color(QUEST_MARKER_COLORS.available).getHex());
-    expect((bodyOf(o, 2).material as THREE.MeshBasicMaterial).color.getHex()).toBe(new THREE.Color(QUEST_MARKER_COLORS.turnIn).getHex());
-    expect(mat.fog).toBe(false);
+    expect(rec.textureDefs.length).toBe(0);
+    const [b1, , b2] = emitted(o, rec);
+    expect(b1).toMatchObject({ shade: SHADE_COLOR, tex: -1 });
+    const want = linearOfHex(QUEST_MARKER_COLORS.available);
+    expect([b1.r, b1.g, b1.b]).toEqual(want);
+    expect([b2.r, b2.g, b2.b]).toEqual(linearOfHex(QUEST_MARKER_COLORS.turnIn));
   });
 
   it('matcap(): flips the canvas on X before any paint call (view-space normals are not mirrored by the camera)', () => {
@@ -362,9 +343,8 @@ describe('QuestMarkerOverlay', () => {
     const prev = g.document;
     g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
     try {
-      const tex = matcap('#F2C94C', 'gloss');
-      expect(tex).not.toBeNull();
-      expect(tex!.colorSpace).toBe(THREE.SRGBColorSpace);
+      const cv = matcap('#F2C94C', 'gloss');
+      expect(cv).not.toBeNull();
       expect(calls.slice(0, 2)).toEqual(['translate(256,0)', 'scale(-1,1)']);
       expect(calls.length).toBeGreaterThan(5); // the painter did run after the flip
       g.document = { createElement: () => ({ getContext: () => null }) };
@@ -372,6 +352,16 @@ describe('QuestMarkerOverlay', () => {
     } finally {
       g.document = prev;
     }
+  });
+
+  it('linearOfHex is the sRGB decode three used (golden: THREE.Color of the same hex at fdf0e334)', () => {
+    const golden: Record<string, number[]> = {
+      '#F2C94C': [0.8879231178794775, 0.5840784178830671, 0.07227185067438519],
+      '#A0A0A0': [0.3515325994898463, 0.3515325994898463, 0.3515325994898463],
+      '#2E9B4E': [0.02732089163382382, 0.3277780980458375, 0.07618538147321911],
+      '#141414': [0.0069954101845983935, 0.0069954101845983935, 0.0069954101845983935],
+    };
+    for (const [hex, want] of Object.entries(golden)) linearOfHex(hex).forEach((v, i) => expect(v).toBeCloseTo(want[i], 6));
   });
 
   it('the shipped style is gloss and the outline shell is a thin pad', () => {
@@ -394,6 +384,11 @@ describe('quest glyph geometry', () => {
     }
     return out;
   }
+  const bounds = (m: GlyphMesh) => {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < m.positions.length; i += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], m.positions[i + a]); hi[a] = Math.max(hi[a], m.positions[i + a]); }
+    return { lo, hi };
+  };
 
   it('the "?" stroke and its outline shell never cross themselves, for either style\'s pad', () => {
     const stroke = strokeOutline(ASK_PATH, ASK_HALF);
@@ -403,125 +398,109 @@ describe('quest glyph geometry', () => {
 
   for (const [name, build] of [['"?"', askGeometry], ['"!"', bangGeometry]] as const) {
     it(`the ${name} body sits on y = 0 and stays under 0.5 m`, () => {
-      const g = build(0);
-      g.computeBoundingBox();
-      expect(g.boundingBox!.min.y).toBeGreaterThanOrEqual(-1e-3);
-      expect(g.boundingBox!.min.y).toBeLessThan(0.01);
-      expect(g.boundingBox!.max.y).toBeLessThanOrEqual(0.5);
+      const b = bounds(build(0));
+      expect(b.lo[1]).toBeGreaterThanOrEqual(-1e-3);
+      expect(b.lo[1]).toBeLessThan(0.01);
+      expect(b.hi[1]).toBeLessThanOrEqual(0.5);
     });
+
+    for (const [label, pad, detail] of [['body', 0, FULL_DETAIL], ['outline shell', OUTLINE_PAD.gloss, COARSE_DETAIL]] as const) {
+      it(`the ${name} ${label} is a closed, outward-wound solid: every edge is shared by two triangles and every face normal points away from the centre`, () => {
+        const m = build(pad, detail);
+        const key = (i: number) => `${Math.round(m.positions[i * 3] * 1e4)},${Math.round(m.positions[i * 3 + 1] * 1e4)},${Math.round(m.positions[i * 3 + 2] * 1e4)}`;
+        const edges = new Map<string, number>();
+        for (let t = 0; t < m.indices.length; t += 3) {
+          for (let e = 0; e < 3; e++) {
+            const a = key(m.indices[t + e]), b = key(m.indices[t + (e + 1) % 3]);
+            edges.set(`${a}>${b}`, (edges.get(`${a}>${b}`) ?? 0) + 1);
+          }
+        }
+        // closed and consistently wound: each directed edge appears once and its reverse appears once
+        for (const [k, c] of edges) {
+          const [a, b] = k.split('>');
+          expect(c).toBe(1);
+          expect(edges.get(`${b}>${a}`)).toBe(1);
+        }
+        // stored normals agree with the winding, and the volume is positive (outward)
+        let vol = 0;
+        for (let t = 0; t < m.indices.length; t += 3) {
+          const [a, b, c] = [0, 1, 2].map((e) => m.indices[t + e] * 3);
+          const p = (o: number) => [m.positions[o], m.positions[o + 1], m.positions[o + 2]];
+          const [pa, pb, pc] = [p(a), p(b), p(c)];
+          const nx = (pb[1] - pa[1]) * (pc[2] - pa[2]) - (pb[2] - pa[2]) * (pc[1] - pa[1]);
+          const ny = (pb[2] - pa[2]) * (pc[0] - pa[0]) - (pb[0] - pa[0]) * (pc[2] - pa[2]);
+          const nz = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+          expect(nx * m.normals[a] + ny * m.normals[a + 1] + nz * m.normals[a + 2]).toBeGreaterThan(0);
+          vol += (pa[0] * (pb[1] * pc[2] - pb[2] * pc[1]) - pa[1] * (pb[0] * pc[2] - pb[2] * pc[0]) + pa[2] * (pb[0] * pc[1] - pb[1] * pc[0])) / 6;
+        }
+        expect(vol).toBeGreaterThan(1e-6);
+      });
+    }
   }
+
+  it('the "?" body volume is its stroke plus dot area times the slab (a chamfered extrusion of the same outline)', () => {
+    const m = askGeometry(0);
+    let vol = 0;
+    for (let t = 0; t < m.indices.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((e) => m.indices[t + e] * 3);
+      const pa = [m.positions[a], m.positions[a + 1], m.positions[a + 2]], pb = [m.positions[b], m.positions[b + 1], m.positions[b + 2]], pc = [m.positions[c], m.positions[c + 1], m.positions[c + 2]];
+      vol += (pa[0] * (pb[1] * pc[2] - pb[2] * pc[1]) - pa[1] * (pb[0] * pc[2] - pb[2] * pc[0]) + pa[2] * (pb[0] * pc[1] - pb[1] * pc[0])) / 6;
+    }
+    const area = (poly: readonly P[]) => Math.abs(poly.reduce((s, p, i) => { const q = poly[(i + 1) % poly.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+    const dot = 0.9 * 0.05 * 0.05 * 2; // the diamond: half-diagonals 0.045 and 0.05
+    const stroke = area(strokeOutline(ASK_PATH, ASK_HALF)) + dot;
+    // between the flat slab of the un-grown outline and the grown outline's full-depth slab (the chamfer lies between them)
+    expect(vol).toBeGreaterThan(stroke * 0.05);
+    expect(vol).toBeLessThan((stroke * 2) * (0.05 + 2 * 0.018));
+  });
+
+  it('GOLDEN: vertex and triangle counts and bounds of the four meshes (values from the three build at fdf0e334: ExtrudeGeometry + mergeVertices)', () => {
+    const golden = [
+      { m: askGeometry(0), v: 268, t: 136, lo: [-0.1536, 0.0002, -0.043], hi: [0.153, 0.493, 0.043] },
+      { m: askGeometry(OUTLINE_PAD.gloss, COARSE_DETAIL), v: 108, t: 64, lo: [-0.16998, -0.01887, -0.055], hi: [0.165, 0.505, 0.055] },
+      { m: bangGeometry(0), v: 158, t: 64, lo: [-0.0749, 0.0002, -0.043], hi: [0.0749, 0.46804, 0.043] },
+      { m: bangGeometry(OUTLINE_PAD.gloss, COARSE_DETAIL), v: 54, t: 28, lo: [-0.0897, -0.01887, -0.055], hi: [0.0897, 0.481, 0.055] },
+    ];
+    for (const g of golden) {
+      expect(g.m.positions.length / 3).toBe(g.v);
+      expect(g.m.indices.length / 3).toBe(g.t);
+      const b = bounds(g.m);
+      for (let a = 0; a < 3; a++) { expect(b.lo[a]).toBeCloseTo(g.lo[a], 4); expect(b.hi[a]).toBeCloseTo(g.hi[a], 4); }
+    }
+  });
 });
 
-// -- the mirror: handedness and face culling -------------------------------
+// -- the mirror: baked into the mesh ----------------------------------------
 
-describe('quest markers through the mirrored world camera', () => {
-  /** A mirrored world camera at (0,0,5) looking down -Z at a marker whose root is at the origin. */
-  function setup() {
-    const cam = mirrorCameraX(new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 100));
-    cam.position.set(0, 0, 5);
-    cam.lookAt(0, 0, 0);
-    cam.updateMatrixWorld(true);
-    const o = new QuestMarkerOverlay(new THREE.Scene(), () => new THREE.Texture());
-    o.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 0, dist: 1 }]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam);
-    o.markerOf(1)!.updateMatrixWorld(true);
-    return { cam, o, inner: o.markerOf(1)!.children[0], body: o.markerOf(1)!.children[0].children[1] as THREE.Mesh };
-  }
-
-  it('the "?" hook end lands on the LEFT of the screen (reads the right way round)', () => {
-    const { cam, body } = setup();
-    const end = askHookEnd();
-    expect(end.x).toBeLessThan(0); // glyph-local: upper left
-    const ndc = end.applyMatrix4(body.matrixWorld).project(cam);
-    expect(ndc.x).toBeLessThan(0);
+describe('quest glyphs through the mirrored world camera (the mirror is baked into the record\'s mesh)', () => {
+  it('the "?" hook end is on the RIGHT of the baked mesh (acgl2\'s mirrored view puts it on the LEFT of the screen, reading the right way round)', () => {
+    const hook = askHookEnd();
+    expect(hook.x).toBeLessThan(0);
+    const baked = mirrorX(askGeometry(0));
+    // the highest vertex at the hook's end: the baked mesh has it at +x
+    let best = -1;
+    for (let i = 0; i < baked.positions.length; i += 3) if (Math.abs(baked.positions[i + 1] - hook.y) < 0.02 && Math.abs(Math.abs(baked.positions[i]) - Math.abs(hook.x)) < 0.05) best = i;
+    expect(best).toBeGreaterThanOrEqual(0);
+    expect(baked.positions[best]).toBeGreaterThan(0);
   });
-
-  it('the mirrored object has a negative determinant, as three and the cull hook expect', () => {
-    const { body } = setup();
-    expect(body.matrixWorld.determinant()).toBeLessThan(0);
-  });
-
-  /**
-   * Runs the real installMirrorAwareCulling over a stand-in renderer that calls state.setMaterial the way three's
-   * renderBufferDirect does (frontFaceCW = determinant < 0), and returns the frontFaceCW that reaches GL.
-   */
-  function frontFaceCWReachingGl(cam: THREE.Camera, object: THREE.Object3D): boolean {
-    let reached: boolean | null = null;
-    const renderer = {
-      state: { setMaterial: (_m: THREE.Material, cw: boolean) => { reached = cw; } },
-      renderBufferDirect(this: { state: { setMaterial: (m: THREE.Material, cw: boolean) => void } }, _c: THREE.Camera, _s: unknown, _g: unknown, m: THREE.Material, obj: THREE.Object3D) {
-        this.state.setMaterial(m, obj.matrixWorld.determinant() < 0);
-      },
-    } as unknown as MirrorCullingRenderer;
-    installMirrorAwareCulling(renderer);
-    renderer.renderBufferDirect(cam, null, new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), object, null);
-    return reached as unknown as boolean;
-  }
-
-  for (const [name, geo] of [['"?"', askGeometry(0)], ['"!"', bangGeometry(0)]] as const) {
-    it(`culling: every triangle of the ${name} body that faces the camera is a GL front face`, () => {
-      const { cam, o } = setup();
-      const mesh = new THREE.Mesh(geo);
-      o.markerOf(1)!.children[0].add(mesh);
-      mesh.updateMatrixWorld(true);
-      const frontCW = frontFaceCWReachingGl(cam, mesh);
-      const pos = geo.attributes.position, idx = geo.index!;
-      const camPos = cam.position.clone();
-      let facing = 0;
-      const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-      for (let i = 0; i < idx.count; i += 3) {
-        a.fromBufferAttribute(pos, idx.getX(i)).applyMatrix4(mesh.matrixWorld);
-        b.fromBufferAttribute(pos, idx.getX(i + 1)).applyMatrix4(mesh.matrixWorld);
-        c.fromBufferAttribute(pos, idx.getX(i + 2)).applyMatrix4(mesh.matrixWorld);
-        // Geometric facing in the WORLD (a mirrored object reverses its own winding, so flip the cross product).
-        const n = b.clone().sub(a).cross(c.clone().sub(a));
-        if (mesh.matrixWorld.determinant() < 0) n.negate();
-        if (n.dot(camPos.clone().sub(a)) <= 1e-9) continue; // back-facing for the camera
-        facing++;
-        const sa = a.clone().project(cam), sb = b.clone().project(cam), sc = c.clone().project(cam);
-        const area = (sb.x - sa.x) * (sc.y - sa.y) - (sb.y - sa.y) * (sc.x - sa.x);
-        const screenCCW = area > 0;
-        expect(screenCCW).toBe(!frontCW); // GL front face = CCW unless frontFace(CW) was set
-      }
-      expect(facing).toBeGreaterThan(20);
-    });
-  }
 
   for (const [name, build] of [['"?"', askGeometry], ['"!"', bangGeometry]] as const) {
-    it(`culling: the BackSide outline of the ${name} never draws the true front faces`, () => {
-      const { cam, o } = setup();
-      const geo = build(OUTLINE_PAD[QUEST_MARKER_STYLE]);
-      const mesh = new THREE.Mesh(geo);
-      o.markerOf(1)!.children[0].add(mesh);
-      mesh.updateMatrixWorld(true);
-      const frontCW = frontFaceCWReachingGl(cam, mesh);
-      const pos = geo.attributes.position, idx = geo.index!;
-      const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-      let facing = 0, away = 0;
-      for (let i = 0; i < idx.count; i += 3) {
-        a.fromBufferAttribute(pos, idx.getX(i)).applyMatrix4(mesh.matrixWorld);
-        b.fromBufferAttribute(pos, idx.getX(i + 1)).applyMatrix4(mesh.matrixWorld);
-        c.fromBufferAttribute(pos, idx.getX(i + 2)).applyMatrix4(mesh.matrixWorld);
-        const n = b.clone().sub(a).cross(c.clone().sub(a));
-        if (mesh.matrixWorld.determinant() < 0) n.negate();
-        if (n.lengthSq() < 1e-12) continue; // degenerate (pole) triangle: no winding to test
-        const towardCamera = n.dot(cam.position.clone().sub(a)) > 0;
-        const sa = a.clone().project(cam), sb = b.clone().project(cam), sc = c.clone().project(cam);
-        const screenCCW = (sb.x - sa.x) * (sc.y - sa.y) - (sb.y - sa.y) * (sc.x - sa.x) > 0;
-        const isGlFront = screenCCW === !frontCW;
-        // BackSide draws only GL back faces: a camera-facing (true front) triangle must be a GL front, so skipped.
-        if (towardCamera) { facing++; expect(isGlFront).toBe(true); } else { away++; expect(isGlFront).toBe(false); }
+    it(`mirrorX of the ${name}: positions and normals negate in x, y and z stay, and the winding reverses (so the stored normals still agree with the faces)`, () => {
+      const m = build(0), b = mirrorX(m);
+      for (let i = 0; i < m.positions.length; i += 3) {
+        expect(b.positions[i]).toBe(-m.positions[i]); expect(b.positions[i + 1]).toBe(m.positions[i + 1]); expect(b.positions[i + 2]).toBe(m.positions[i + 2]);
+        expect(b.normals[i]).toBe(-m.normals[i]);
       }
-      // The shell is an unchamfered prism: these are its exact triangle counts each way (a dropped face fails).
-      expect([facing, away]).toEqual(name === '"?"' ? [28, 36] : [9, 19]);
+      for (let t = 0; t < m.indices.length; t += 3) expect([b.indices[t], b.indices[t + 1], b.indices[t + 2]]).toEqual([m.indices[t], m.indices[t + 2], m.indices[t + 1]]);
+      for (let t = 0; t < b.indices.length; t += 3) {
+        const [a, c, d] = [0, 1, 2].map((e) => b.indices[t + e] * 3);
+        const q = (o: number) => [b.positions[o], b.positions[o + 1], b.positions[o + 2]];
+        const [pa, pc, pd] = [q(a), q(c), q(d)];
+        const nx = (pc[1] - pa[1]) * (pd[2] - pa[2]) - (pc[2] - pa[2]) * (pd[1] - pa[1]);
+        const ny = (pc[2] - pa[2]) * (pd[0] - pa[0]) - (pc[0] - pa[0]) * (pd[2] - pa[2]);
+        const nz = (pc[0] - pa[0]) * (pd[1] - pa[1]) - (pc[1] - pa[1]) * (pd[0] - pa[0]);
+        expect(nx * b.normals[a] + ny * b.normals[a + 1] + nz * b.normals[a + 2]).toBeGreaterThan(0);
+      }
     });
   }
-
-  it('culling: a plain (non-mirrored) object under the mirrored camera gets the inverted test, the marker the straight one', () => {
-    const { cam, body } = setup();
-    expect(frontFaceCWReachingGl(cam, body)).toBe(false); // det < 0: three says CW, the hook flips to CCW
-    const plain = new THREE.Mesh();
-    plain.updateMatrixWorld(true);
-    expect(frontFaceCWReachingGl(cam, plain)).toBe(true); // det > 0: three says CCW, the hook flips to CW
-  });
 });

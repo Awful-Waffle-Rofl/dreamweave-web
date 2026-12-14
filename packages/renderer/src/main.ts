@@ -59,7 +59,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorClips, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -199,6 +199,7 @@ import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
+import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -2764,6 +2765,7 @@ async function main() {
   let acgl2DrewFrame: () => boolean = () => true;
   const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
+  const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
   const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
   const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); };
@@ -3359,6 +3361,10 @@ async function main() {
       // The backdrop clip is a DreamWeave perf stage (Round 1 H): the upstream edition gets no hook at all, so its indoor frame never calls `mode()`.
       backdropClip: backdropClipHook(backdropClip),
     } : null;
+    // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
+    // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
+    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
+    else acgl2IndoorViewRecord.clear();
   }
 
   /**
@@ -14854,8 +14860,6 @@ async function main() {
             // re-shows props&0x2 cloud banks (CORE.9.a, GameSky::Draw).
             skybox.setEnvironOverride(null);
             gameUI.setRadarBlank(false);
-            // BUG.sky-emitters-fog-on-environs — sky emitters unfogged again.
-            physicsScriptPlayer.setSkyFogOverride(false);
             console.log('[AC] AdminEnvirons: fog cleared');
           } else {
             const fog = ENVIRON_FOG[t as EnvironChangeType];
@@ -14870,10 +14874,6 @@ async function main() {
                 ambientColor: fog.ambientColor, ambientLevel: fog.ambientLevel,
               });
               gameUI.setRadarBlank(fog.radarBlank);
-              // BUG.sky-emitters-fog-on-environs — GameSky::Draw @ 00506ff0
-              // draws the sky with SetFFFogEnable(m_override_enabled): sky
-              // emitters take the override fog.
-              physicsScriptPlayer.setSkyFogOverride(true);
               console.log(`[AC] AdminEnvirons: ${EnvironChangeType[t] ?? t} fog 0x${fog.color.toString(16)} far=${fog.far}${fog.radarBlank ? ' (radar blanked)' : ''}`);
             }
           }
@@ -22619,7 +22619,7 @@ async function main() {
 
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
   // times a second like the nametags, then each frame only the chosen markers follow their objects.
-  const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
+  const questMarkers = new QuestMarkerOverlay(markerRecord);
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
@@ -22665,14 +22665,39 @@ async function main() {
   function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
-  const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
+  const patrolMarkers = new PatrolMarkerOverlay(markerRecord);
   const patrolScratch: RoutePoint[] = createPatrolScratch();
   // The route's legs, planned once per route (a dungeon's along the walk's own doorways), and drawn as a ground ribbon.
   const patrolPath = new RoutePathPlanner();
   apSpans.wrapMethod(patrolPath, 'step', 'ap:ribbon-step');
+  /** Diagnostics only (`acDebug.markerProbe('patrol')`): three rings and a ribbon through them on the ground ahead of the player, so a live run can show Patrol without a route. */
+  let patrolProbe = false;
   function updatePatrolMarkers(now: number): void {
-    if (now - patrolMarkersAt < 250) return;
-    patrolMarkersAt = now;
+    if (DW_DIAG_BUILD && patrolProbe) {
+      if (now - patrolMarkersAt >= 250) {
+        patrolMarkersAt = now;
+        const at = (dx: number, dz: number): { x: number; y: number; z: number } => ({ x: playerWorldX + dx, y: playerFeetY + 0.1, z: playerWorldZ + dz });
+        const pts = [at(-2, 4), at(2, 7), at(5, 11)];
+        patrolMarkers.setPoints(pts, 0);
+        const b = patrolMarkers.ribbonBuffers;
+        for (let i = 0; i < 4; i++) {
+          const p = i < 3 ? pts[i] : at(7, 15);
+          b.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6);
+          const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8];
+          b.color.set([...c, ...c], i * 6);
+        }
+        patrolMarkers.showRibbon(8);
+      }
+      patrolMarkers.emit();
+      return;
+    }
+    if (now - patrolMarkersAt >= 250) {
+      patrolMarkersAt = now;
+      updatePatrolMarkersTick(now);
+    }
+    patrolMarkers.emit();
+  }
+  function updatePatrolMarkersTick(now: number): void {
     const n = patrolRoute.length;
     if (!n || !autoPlay?.state.patrol || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { patrolMarkers.clear(); return; }
     const inDungeon = playerInDungeon;
@@ -22691,7 +22716,21 @@ async function main() {
   }
   let questMarkersAt = 0;
   let questMarkersOn = false;
+  /** Diagnostics only (`acDebug.markerProbe('quest')`): six quest glyphs (all three statuses, one hinted) in a ring round the player, so a live run can show them without quest data. */
+  let questProbe = false;
+  const questProbeChoices = Array.from({ length: 6 }, (_, i) => ({ guid: i + 1, status: (i % 3) + 1, lift: 1.4, dist: 3 }));
+  const questProbeHint = new Set([2]);
+  const questProbePos = (guid: number): { x: number; y: number; z: number } => {
+    const a = guid * (Math.PI / 3);
+    return { x: playerWorldX + 3 * Math.sin(a), y: playerFeetY, z: playerWorldZ + 3 * Math.cos(a) };
+  };
   function updateQuestMarkers(now: number): void {
+    if (DW_DIAG_BUILD && questProbe) {
+      if (now - questMarkersAt >= 250) { questMarkersAt = now; questMarkers.setMarkers(questProbeChoices, questProbeHint); }
+      questMarkers.follow(questProbePos, sceneManager.camera.position.x, sceneManager.camera.position.z);
+      questMarkers.emit();
+      return;
+    }
     if (now - questMarkersAt >= 250) {
       questMarkersAt = now;
       const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
@@ -22728,9 +22767,9 @@ async function main() {
         }
       }
       questMarkers.setMarkers(addHintMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()), hinted, me), npcHintGuids(hintWcid, hintable));
-      questMarkers.follow(nametagPos, sceneManager.camera);
+      questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z);
     }
-    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera);
+    if (questMarkersOn) { questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z); questMarkers.emit(); }
   }
 
   /**
@@ -24398,7 +24437,7 @@ async function main() {
         root: () => horizonShared.root,
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
+      markers: new MarkerAdopter({ pins: () => pinBeams, nav: () => navBeam }, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter(),
@@ -24427,8 +24466,8 @@ async function main() {
         hub: acgl2CellHub,
         sources: {
           surface: () => landblockObjects.surfaceCellRegistry,
-          indoorView: () => sceneManager.indoorView,
-          indoorClip: () => floodIndoorClips(sceneManager.indoorView, sceneManager.camera, acgl2IndoorClips),
+          indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
+          indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
             active: () => playerInDungeon && !!activeDungeonGroup,
             cells: () => dungeonRenderer.cellGroups,
@@ -24471,6 +24510,13 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      /** `acDebug.markerProbe('quest' | 'patrol')` draws six quest glyphs, or Patrol's rings and ribbon, round the player (null clears them). */
+      dbg.markerProbe = (kind: string | null) => {
+        const wasQuest = questProbe, wasPatrol = patrolProbe;
+        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol';
+        if (wasQuest && !questProbe) { questMarkers.clear(); questMarkersAt = 0; }
+        if (wasPatrol && !patrolProbe) { patrolMarkers.clear(); patrolMarkersAt = -Infinity; }
+      };
       /** `acDebug.nametagsProbe(true)` turns the Nametags on with UB's default settings (false: back to the player's setting). */
       dbg.nametagsProbe = (on: boolean, opts?: { ahead?: number[] }) => {
         nametagsProbe = !!on; nametagsAt = 0;

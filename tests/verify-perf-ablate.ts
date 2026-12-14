@@ -413,10 +413,10 @@ describe('controls', () => {
       await expect(w.page.evaluate(ablationByName(name).apply)).rejects.toThrow(new RegExp(`acDebug\\.${setter} is missing`));
     });
   }
-  it('particles.hidden: its apply info carries the emitter census of the base state (total, drawing, frozen, frozenView, idle)', async () => {
+  it('particles.hidden: its apply info carries the emitter census of the base state (total, drawing, frozen, frozenView, rootHidden, and the instances and draws of acgl2)', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const applied = (await w.page.evaluate(ablationByName('particles.hidden').apply)) as { census: Record<string, number> };
-    expect(Object.keys(applied.census).sort()).toEqual(['drawing', 'draws', 'frozen', 'frozenView', 'idle', 'instances', 'rootHidden', 'total']);
+    expect(Object.keys(applied.census).sort()).toEqual(['drawing', 'draws', 'frozen', 'frozenView', 'instances', 'rootHidden', 'total']);
     expect(applied.census.total).toBe(FULL_WORLD.particles);
   });
   it('anim.lod.off: adds work, sets the lever to 0 and back to the override it found, records the census, and the control reads 0 off', async () => {

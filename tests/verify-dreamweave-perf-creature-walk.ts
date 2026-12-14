@@ -1,4 +1,5 @@
 /**
+ * (bench-creature-walk deleted in acgl2 T2; see git history)
  * DreamWeave perf (creature walk, `?creaturewalk=`, dreamweave/perf/creatureWalk.ts): a server object's owned matrix walk produces
  * three's own matrices.
  *
