@@ -12,6 +12,12 @@ import { cameraProjectionInto, cameraViewMatrixInto, worldToViewInto } from '@ac
 import { projectToScreen, type ScreenPoint } from '../packages/renderer/src/dreamweave/combat/headAnchor.js';
 import { QUEST_DIRECTION_EDGE_INSET, QUEST_DIRECTION_LIFT, makePlacement, placeDirection } from '../packages/renderer/src/dreamweave/quests/questDirectionMath.js';
 
+/** Field-wise `===`: JSON dropped the sign of zero in the golden, and -0 === +0 is the comparison a screen position needs. */
+function expectSame(actual: object, expected: object): void {
+  const a = actual as Record<string, unknown>, e = expected as Record<string, unknown>;
+  for (const k of Object.keys(e)) expect(a[k] === e[k], `${k}: ${String(a[k])} vs ${String(e[k])}`).toBe(true);
+}
+
 interface Row {
   world: number[]; ok: boolean; ndc: { x: number; y: number; z: number }; screen: { x: number; y: number } | null;
   view: { x: number; y: number; z: number }; place: { kind: string; x: number; y: number; angle: number };
@@ -80,7 +86,7 @@ describe('overlay projection golden (values from the three camera)', () => {
         const ok = projectToScreen({ x: r.world[0], y: r.world[1], z: r.world[2] }, cam, 1000, 800, scratch, out);
         expect(ok).toBe(r.ok);
         expect(out.visible).toBe(r.ok);
-        expect(scratch).toEqual(r.ndc);
+        expectSame(scratch, r.ndc);
         if (r.screen) { expect(out.x).toBe(r.screen.x); expect(out.y).toBe(r.screen.y); }
       }
     });
@@ -89,9 +95,9 @@ describe('overlay projection golden (values from the three camera)', () => {
       const pl = makePlacement();
       for (const r of c.rows) {
         worldToViewInto(v, cam, r.world[0], r.world[1] + QUEST_DIRECTION_LIFT, r.world[2]);
-        expect(v).toEqual(r.view);
+        expectSame(v, r.view);
         placeDirection(v.x, v.y, v.z, projection[0], projection[5], 1024, 768, QUEST_DIRECTION_EDGE_INSET, pl);
-        expect({ kind: pl.kind, x: pl.x, y: pl.y, angle: pl.angle }).toEqual(r.place);
+        expectSame({ kind: pl.kind, x: pl.x, y: pl.y, angle: pl.angle }, r.place);
       }
     });
   }
