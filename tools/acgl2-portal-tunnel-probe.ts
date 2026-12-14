@@ -78,20 +78,31 @@ export interface HopStat {
   meanGapMs: number;
   longTasks: LongTask[];
   drawsInWindow: number;
+  /** Where the longest gap sits: ms after the tunnel mounted, and the teleport state on the frame that ended it (what dominates the hitch). */
+  maxGapAtMs: number;
+  maxGapState: unknown;
+  /** Every gap over 40 ms in the window: [ms after mount, gap ms]. */
+  gapsOver40: Array<[number, number]>;
 }
 
 /** Pure: one hop's numbers from the sampler rows at or after `fromT` (the hop's start). */
 export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks: readonly LongTask[], fromT: number): HopStat {
   const after = rows.filter((r) => r.t >= fromT);
   const up = after.find((r) => r.mounted === true);
-  if (!up) return { hop, to, mountedAt: null, frames: 0, maxGapMs: 0, meanGapMs: 0, longTasks: [], drawsInWindow: 0 };
+  if (!up) return { hop, to, mountedAt: null, frames: 0, maxGapMs: 0, meanGapMs: 0, longTasks: [], drawsInWindow: 0, maxGapAtMs: 0, maxGapState: null, gapsOver40: [] };
   const win = after.filter((r) => r.t >= up.t && r.t <= up.t + TUNNEL_WINDOW_MS);
-  let max = 0, sum = 0;
-  for (let i = 1; i < win.length; i++) { const g = win[i]!.t - win[i - 1]!.t; sum += g; if (g > max) max = g; }
+  let max = 0, sum = 0, maxAt = 0, maxState: unknown = null;
+  const over: Array<[number, number]> = [];
+  for (let i = 1; i < win.length; i++) {
+    const g = win[i]!.t - win[i - 1]!.t; sum += g;
+    if (g > 40) over.push([Math.round(win[i]!.t - up.t), Math.round(g * 10) / 10]);
+    if (g > max) { max = g; maxAt = win[i]!.t - up.t; maxState = win[i]!.state; }
+  }
   const first = win[0]?.draws ?? 0, last = win[win.length - 1]?.draws ?? 0;
   return {
     hop, to, mountedAt: up.t, frames: win.length, maxGapMs: Math.round(max * 10) / 10, meanGapMs: win.length > 1 ? Math.round((sum / (win.length - 1)) * 10) / 10 : 0,
     longTasks: longTasks.filter((l) => l.start >= up.t && l.start <= up.t + TUNNEL_WINDOW_MS), drawsInWindow: last - first,
+    maxGapAtMs: Math.round(maxAt), maxGapState: maxState, gapsOver40: over,
   };
 }
 
@@ -165,7 +176,7 @@ export async function main(argv: string[]): Promise<number> {
       }
       const out = { from, to, hops, loginDraws, windowMs: TUNNEL_WINDOW_MS, hitchMs: HITCH_MS, stats, shots, failures };
       writeFileSync(join(dir, 'acgl2-tunnel.json'), JSON.stringify(out, null, 2) + '\n');
-      for (const s of stats) log(`[acgl2-tunnel] hop ${s.hop} -> ${s.to}: ${s.frames} frames, max gap ${s.maxGapMs} ms, mean ${s.meanGapMs} ms, ${s.longTasks.length} long task(s) ${JSON.stringify(s.longTasks)}, ${s.drawsInWindow} tunnel draws`);
+      for (const s of stats) log(`[acgl2-tunnel] hop ${s.hop} -> ${s.to}: ${s.frames} frames, max gap ${s.maxGapMs} ms, mean ${s.meanGapMs} ms, at +${s.maxGapAtMs} ms (state ${JSON.stringify(s.maxGapState)}), gaps over 40 ms ${JSON.stringify(s.gapsOver40)}, ${s.longTasks.length} long task(s) ${JSON.stringify(s.longTasks)}, ${s.drawsInWindow} tunnel draws`);
       log(failures.length === 0 ? '[acgl2-tunnel] PASS' : `[acgl2-tunnel] FAIL: ${failures.join('; ')}`);
       return failures.length === 0 ? 0 : 1;
     } finally {
