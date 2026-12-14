@@ -273,16 +273,16 @@ describe('the figure', () => {
     expect(view.draw(r.canvas(8, 8))).toBe(false);
   });
 
-  it('a new figure removes the old one first; a translucency is applied to every part only when it is not 0', () => {
+  it('a new figure is built BEFORE the old one is removed (a refused build keeps the old one); a translucency is applied to every part only when it is not 0', () => {
     const r = rig();
     const view = r.host.open('examine')!;
     view.setFigure({ setupId: 1 });
     r.log.length = 0;
     view.setFigure({ setupId: 2, translucency: 0.4 });
-    expect(r.log).toEqual(['remove 7', 'create', 'translucency 7 -1 0.4']);
+    expect(r.log).toEqual(['create', 'translucency 8 -1 0.4', 'remove 7']);
     r.log.length = 0;
     view.setFigure({ setupId: 3, translucency: 0 });
-    expect(r.log).toEqual(['remove 7', 'create']);
+    expect(r.log).toEqual(['create', 'remove 8']);
   });
 
   it('pose, camera, light and part lighting reach the viewport as given; part lighting restores luminosity 0 and diffuse 1', () => {

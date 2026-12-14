@@ -830,7 +830,7 @@ function main(): unknown {
     chains.push({ gfxId: 0x01000004, degrades: null, levelMesh: Int32Array.from([3]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 3, key: 3, refs: 1, dead: false });
     const recG: ObjectRec = { objId: 0x01000004, parts: [{ gfxId: 0x01000004, chain: 3, local: Float64Array.from(ident()), index: 0, scale: null }], key: 4, refs: 0 };
     const objectForBase = lib.objectFor.bind(lib);
-    (lib as unknown as { objectFor: (id: number) => ObjectRec }).objectFor = (id: number): ObjectRec => (id === 0x01000004 ? recG : objectForBase(id));
+    (lib as unknown as { objectFor: (id: number, building: boolean) => ObjectRec | null }).objectFor = (id: number, building: boolean): ObjectRec | null => (id === 0x01000004 ? recG : objectForBase(id, building));
     const host: ViewportHost = {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,

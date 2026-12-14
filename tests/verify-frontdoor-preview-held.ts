@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import { hashBytes, objectPath, packPath, pointerPath, writePack, writePointer, type ChargenPackIndex } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
 import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamweave/frontdoor/preview/fetcher.js';
-import { PreviewController, type ControllerEnv, type PreviewStatus, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
+import { PreviewController, type ControllerEnv, type PreviewStatus, type ShowResult, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 import { PreviewFigures, type BuiltFigure, type CharacterLook, type PreviewFiguresOptions } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 import { heldFigureOf, heldRoots, type HeldItemLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/held.js';
 import type { LocalPortalLike } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
@@ -98,13 +98,13 @@ function fakeLocal(files: ReadonlyMap<number, Uint8Array> = LOCAL_FILES) {
   return { local, asked };
 }
 
-function rig(local: LocalPortalLike | null, figOpts: Omit<PreviewFiguresOptions, 'local'> = {}) {
+function rig(local: LocalPortalLike | null, figOpts: Omit<PreviewFiguresOptions, 'local'> = {}, showFn?: (f: ShownFigure) => ShowResult | void) {
   const set = hostedSet();
   const fetcher = new ChargenSetFetcher({ fetch: set.fetch, sleep: async () => undefined });
   const figures = new StubHeldFigures(fetcher, { local, ...figOpts });
   const env: ControllerEnv = { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), intentAllowed: () => false };
   const shown: ShownFigure[] = [];
-  const c = new PreviewController(figures, (f) => { shown.push(f); }, env);
+  const c = new PreviewController(figures, (f) => { shown.push(f); return showFn?.(f); }, env);
   const statuses: PreviewStatus[] = [];
   c.onStatus((s) => statuses.push(s));
   const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('no request outside chargen/v1/'); });
@@ -273,5 +273,42 @@ describe('heldFigureOf', () => {
     const base: HeldItemLook = { loc: 1, placement: 1, setup: 0, scale: 1, palette: 0, sub_palettes: [], texture_changes: [], anim_parts: [] };
     expect(heldFigureOf(base, () => null)).toBeNull();
     for (const scale of [0, -2, Number.NaN]) expect(heldFigureOf({ ...base, setup: 5, scale }, () => null)!.objScale).toBe(1);
+  });
+});
+
+describe('the controller\'s repair of a coverage hole the view reports', () => {
+  const MISS = 0x01000777;
+  const ASKED = (ensure: { mock: { calls: unknown[][] } }): number[][] => ensure.mock.calls.map((c) => c[2] as number[]);
+
+  it('a miss of a file the set names is fetched and the figure is shown once more; the second show decides', async () => {
+    let n = 0;
+    const r = rig(null, {}, () => (++n === 1 ? { ok: false, misses: [{ id: MISS, known: true }] } : { ok: true, misses: [] }));
+    const ensure = vi.spyOn(r.fetcher, 'ensure');
+    await r.c.setLook(BODY, OWNER, {});
+    expect(n).toBe(2); // shown, repaired, shown again
+    expect(ASKED(ensure as never).some((ids) => ids.includes(MISS))).toBe(true);
+    expect(r.final()).toEqual({ state: 'ready' });
+    expect(r.c.stats.rebuilds).toBe(1);
+    expect(r.c.stats.shown).toBe(1);
+  });
+
+  it('a second miss is the end of it: unavailable, once, no third show', async () => {
+    let n = 0;
+    const r = rig(null, {}, () => { n++; return { ok: false, misses: [{ id: MISS, known: true }] }; });
+    await r.c.setLook(BODY, OWNER, {});
+    expect(n).toBe(2);
+    expect(r.final()).toEqual({ state: 'unavailable', reason: 'missing 1 file(s)' });
+    expect(r.c.stats.shown).toBe(0);
+  });
+
+  it('a read of a file the set does not name is no coverage hole: no fetch, no second show', async () => {
+    let n = 0;
+    const r = rig(null, {}, () => { n++; return { ok: false, misses: [{ id: MISS, known: false }] }; });
+    const ensure = vi.spyOn(r.fetcher, 'ensure');
+    await r.c.setLook(BODY, OWNER, {});
+    const before = ASKED(ensure as never).filter((ids) => ids.includes(MISS));
+    expect(n).toBe(1);
+    expect(before).toEqual([]);
+    expect(r.c.stats.rebuilds).toBe(0);
   });
 });

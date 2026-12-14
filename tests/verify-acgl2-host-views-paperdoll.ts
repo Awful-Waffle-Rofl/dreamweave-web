@@ -227,20 +227,20 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(el.querySelector('canvas')).toBe(first);
   });
 
-  it('a new look (or heritage) replaces the figure: the old one is removed, the new one dressed and posed', () => {
+  it('a new look (or heritage) replaces the figure: the new one is built, then the old one is removed, then it is dressed and posed', () => {
     const { r, ui, draw } = setup();
     draw();
     look = lookOf(2);
     r.log.length = 0;
     draw();
-    expect(r.log.slice(0, 3)).toEqual(['remove 7', 'create', expect.stringMatching(/^camera /)]);
+    expect(r.log.slice(0, 3)).toEqual(['create', 'remove 7', expect.stringMatching(/^camera /)]);
     expect(r.dressed).toHaveLength(2);
     expect(r.dressed[1].input).toBe(look.appearance);
     expect((r.created[1] as Record<string, unknown>).desc).toBe(look.desc);
     ui.paperdollHeritage = 8;
     r.log.length = 0;
     draw();
-    expect(r.log[0]).toBe('remove 8');
+    expect(r.log).toContain('remove 8');
     expect(r.placed).toHaveLength(3);
   });
 

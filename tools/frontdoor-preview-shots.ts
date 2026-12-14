@@ -5,8 +5,14 @@
  *
  *   npx tsx tools/frontdoor-preview-shots.ts --label <name> [--runs-dir <dir>] [--pairs 1:1,5:1,9:1,6:1]
  *
- * Output: <runs-dir>/<label>/<pair>-<zoom>.png and shots.json (status, console errors, canvas size and non-transparent pixel count per shot). Exit 0 when every
- * shot reached the ready state with no page error and a drawn canvas; 3 otherwise; 2 on usage or missing inputs.
+ * Output: <runs-dir>/<label>/<pair>-<zoom>.png and shots.json (status, console errors, the URLs that answered 404, canvas size and non-transparent pixel count per
+ * shot). Exit 0 when every shot reached the ready state with no page error and a drawn canvas; 3 otherwise; 2 on usage or missing inputs. A 404 for /favicon.ico (the
+ * dev page has no icon link) is not an error.
+ *
+ *   --probe    per pair (zoom 0): the emitters the figure's DefaultScript started (info id, part, offset), whether each is live after the settle, the resident-store misses
+ *              taken after the first draw, and the GL renderer string. Needs the candidate's `debug.view()`; the parent has none and records only the misses.
+ *   --timing   per pair (zoom 0): `view.draw` over 300 frames at 480x640 (device pixel ratio 1) and 960x1280 (2): total ms mean/p95/max, and the share spent in
+ *              `readPixels` and `putImageData` (their prototypes are wrapped for the run). The doll canvas is resized for it, so it runs after the screenshots.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -19,6 +25,8 @@ const flag = (n: string, d: string): string => { const i = argv.indexOf(`--${n}`
 const label = flag('label', 'shots');
 const runsDir = resolve(flag('runs-dir', 'runs-frontdoor'));
 const pairs = flag('pairs', '1:1,5:1,9:1,6:1').split(',');
+const probe = argv.includes('--probe');
+const timing = argv.includes('--timing');
 const REMOTE_CHROMIUM = '/opt/pw-browsers/chromium';
 
 function findPortalDir(): string | null {
@@ -36,6 +44,48 @@ async function waitUp(url: string, vite: ChildProcess): Promise<boolean> {
   }
   return false;
 }
+
+/** The probe: what the figure's script started, the live state, the resident misses since the last take, the renderer. Runs in the page. */
+const PROBE_JS = `(() => {
+  const p = window.__dwPreview && window.__dwPreview.preview;
+  const out = { renderer: '', started: null, live: null, misses: null };
+  try { const c = document.createElement('canvas').getContext('webgl2'); const e = c && c.getExtension('WEBGL_debug_renderer_info'); out.renderer = e ? String(c.getParameter(e.UNMASKED_RENDERER_WEBGL)) : 'n/a'; } catch (e) { out.renderer = 'error'; }
+  if (!p) return out;
+  const d = p.debug;
+  try { out.misses = d.fetcher.resident.takeMisses().map((m) => ({ id: '0x' + (m.id >>> 0).toString(16), known: !!m.known })); } catch (e) { out.misses = 'error ' + e; }
+  if (typeof d.effectsStarted === 'function') {
+    const v = typeof d.view === 'function' ? d.view() : null;
+    out.started = d.effectsStarted().map((s) => ({ info: '0x' + (s.emitterInfoId >>> 0).toString(16), part: s.part, offset: s.offset, live: v ? v.emitterLive(s.handle) : null }));
+  }
+  return out;
+})()`;
+
+/** 300 draws of the doll's view at two canvas sizes, with readPixels and putImageData timed through wrapped prototypes. Runs in the page. */
+const TIMING_JS = `(async () => {
+  const p = window.__dwPreview && window.__dwPreview.preview;
+  const v = p && typeof p.debug.view === 'function' ? p.debug.view() : null;
+  if (!v) return { error: 'no view' };
+  const canvas = document.getElementById('doll');
+  let rp = 0, pu = 0;
+  const gp = WebGL2RenderingContext.prototype, cp = CanvasRenderingContext2D.prototype;
+  const rpOrig = gp.readPixels, puOrig = cp.putImageData;
+  gp.readPixels = function (...a) { const t = performance.now(); try { return rpOrig.apply(this, a); } finally { rp += performance.now() - t; } };
+  cp.putImageData = function (...a) { const t = performance.now(); try { return puOrig.apply(this, a); } finally { pu += performance.now() - t; } };
+  const out = {};
+  try {
+    for (const [name, w, h] of [['dpr1', 480, 640], ['dpr2', 960, 1280]]) {
+      canvas.width = w; canvas.height = h;
+      for (let i = 0; i < 20; i++) v.draw(canvas); // warm-up
+      rp = 0; pu = 0;
+      const ms = [];
+      for (let i = 0; i < 300; i++) { const t = performance.now(); v.draw(canvas); ms.push(performance.now() - t); }
+      ms.sort((a, b) => a - b);
+      const sum = ms.reduce((a, b) => a + b, 0);
+      out[name] = { size: w + 'x' + h, frames: ms.length, meanMs: +(sum / ms.length).toFixed(3), p95Ms: +ms[Math.floor(ms.length * 0.95)].toFixed(3), maxMs: +ms[ms.length - 1].toFixed(3), readPixelsMeanMs: +(rp / ms.length).toFixed(3), putImageDataMeanMs: +(pu / ms.length).toFixed(3) };
+    }
+  } finally { gp.readPixels = rpOrig; cp.putImageData = puOrig; }
+  return out;
+})()`;
 
 async function main(): Promise<number> {
   const dats = findPortalDir();
@@ -68,8 +118,10 @@ async function main(): Promise<number> {
         for (const zoom of [0, 4]) {
           const page = context ? await context.newPage() : await browser.newPage({ viewport: { width: 900, height: 900 } });
           const errors: string[] = [];
+          const notFound: string[] = [];
           page.on('pageerror', (e) => errors.push(String(e.message ?? e)));
           page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+          page.on('response', (r) => { if (r.status() === 404) notFound.push(new URL(r.url()).pathname); });
           await page.goto(`${base}/src/dreamweave/frontdoor/preview/dev/index.html?pair=${pair}&zoom=${zoom}`);
           let status = 'none';
           for (let i = 0; i < 60; i++) {
@@ -88,9 +140,15 @@ async function main(): Promise<number> {
             if (ctx) { const d = ctx.getImageData(0, 0, c.width, c.height).data; drawn = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) drawn++; }
             return { width: c.width, height: c.height, drawn };
           })()`) as { width: number; height: number; drawn: number };
-          const good = (status === 'ready' || status === 'partial') && errors.length === 0 && stats.drawn !== 0;
+          // The browser's own favicon request 404s once per profile and logs "Failed to load resource": not the page's error. Any other 404 stays one.
+          let favicons = notFound.filter((u) => u === '/favicon.ico').length;
+          const realErrors = errors.filter((e) => { if (favicons > 0 && /Failed to load resource.*404/.test(e)) { favicons--; return false; } return true; });
+          const extra: Record<string, unknown> = {};
+          if (probe && zoom === 0) extra.probe = await page.evaluate(PROBE_JS);
+          if (timing && zoom === 0) extra.timing = await page.evaluate(TIMING_JS);
+          const good = (status === 'ready' || status === 'partial') && realErrors.length === 0 && stats.drawn !== 0;
           if (!good) ok = false;
-          results.push({ pair, zoom, status, errors, ...stats, good });
+          results.push({ pair, zoom, status, errors: realErrors, notFound, ...stats, good, ...extra });
           await page.close();
         }
       }

@@ -422,7 +422,7 @@ describe('OffscreenView multisampling (the retail client\'s antialiased edges; t
     r.vp.contextLost();
     expect(b.read(new Uint8Array(32 * 32 * 4))).toBe(false);
     b.target.framebuffer; // what `render` reads first: builds the pair again
-    expect(r.made('framebuffer')).toHaveLength(4);
+    expect(r.made('framebuffer')).toHaveLength(6); // two per build: 16, 32, and the 32 again after the loss
     expect(b.read(new Uint8Array(32 * 32 * 4))).toBe(true);
     r.vp.dispose();
     expect(r.freed('framebuffer')).toHaveLength(4);
