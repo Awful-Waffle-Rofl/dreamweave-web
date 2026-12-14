@@ -1,17 +1,18 @@
 /**
- * Quest markers over NPCs (modelled on scene/Nametags.ts NametagOverlay): pooled small 3D glyphs, chosen four
- * times a second (chooseQuestMarkers) and following their objects every frame. Each marker is a root Group at the
- * follow position (a top-level scene child, so the indoor two-pass draw puts it with its NPC's cell) holding an inner Group (yaw toward the camera, and the mirror) with two meshes: a
- * black BackSide outline shell and the matcap-shaded body. Geometry is shared per glyph kind and materials per
- * status, so a marker costs two draws and no allocations. Matcaps do not read world lights, so the look is the
- * same by day and night.
+ * Quest markers over NPCs: pooled small 3D glyphs, chosen four times a second (chooseQuestMarkers) and following their objects every frame. A marker is a "?" or "!" solid -
+ * a black outline shell (drawn with its front faces culled) and the matcap-shaded body - at the follow position, turned toward the camera. THREE-FREE: the glyph meshes and the
+ * matcap canvases are defined once in the marker record (packages/world-geom/src/records/markers.ts), and `emit()` writes two items per visible marker into it every frame
+ * (the item list allocates nothing after warm-up); acgl2's MarkerPass draws them through dreamweave/acgl2/markerAdopter.ts. Meshes are shared per glyph kind and textures per
+ * status, so a marker costs two draws. Matcaps do not read world lights, so the look is the same by day and night. The mirror the world camera applies is baked into the meshes.
  */
-import * as THREE from 'three';
 import { QuestStatus } from './questStatus.js';
 import { QUEST_MARKER_COLORS, QUEST_MARKER_HINT_SCALE, QUEST_MARKER_MAX, QUEST_MARKER_SIZE, type QuestMarkerChoice } from './questMarkers.js';
 import {
-  COARSE_DETAIL, GLYPH_HEIGHT, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, bangGeometry, matcap,
+  COARSE_DETAIL, GLYPH_HEIGHT, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, bangGeometry, linearOfHex, matcap, mirrorX,
 } from './questGlyphMesh.js';
+import {
+  BLEND_OPAQUE, CULL_BACK, CULL_FRONT, SHADE_COLOR, SHADE_MATCAP, type MarkerRecord, type MarkerTextureSourceRec,
+} from '@ac/world-geom/records/markers.js';
 
 export type QuestGlyphKind = 'ask' | 'bang';
 
@@ -25,139 +26,87 @@ export function questMarkerLook(status: QuestStatus): { kind: QuestGlyphKind; cs
   }
 }
 
-/** Makes the matcap texture for a colour, or null when it cannot be drawn (no 2D canvas). */
-export type QuestMatcapFactory = (css: string) => THREE.Texture | null;
+/** Makes the matcap canvas for a colour, or null when it cannot be drawn (no 2D canvas). */
+export type QuestMatcapFactory = (css: string) => MarkerTextureSourceRec | null;
 export const canvasQuestMatcapFactory: QuestMatcapFactory = (css) => matcap(css, QUEST_MARKER_STYLE);
 
+/** The outline shell's flat colour (0x141414), LINEAR as the record's item colours are. */
+const OUTLINE_RGB = linearOfHex('#141414');
+
 interface Marker {
-  root: THREE.Group;
-  inner: THREE.Group;
-  outline: THREE.Mesh;
-  body: THREE.Mesh;
+  x: number; y: number; z: number;
+  /** Yaw about +Y toward the camera. */
+  yaw: number;
+  visible: boolean;
+  kind: QuestGlyphKind;
   status: QuestStatus;
   lift: number;
   hinted: boolean;
+  /** The glyph's uniform scale (the hint scale when emphasised). */
+  scale: number;
 }
 
-/** What `forEachMarker` hands over (one reused record). */
-export interface QuestMarkerView {
-  root: THREE.Object3D;
-  inner: THREE.Object3D;
-  status: QuestStatus;
-  hinted: boolean;
-  bodyGeometry: THREE.BufferGeometry;
-  outlineGeometry: THREE.BufferGeometry;
-  bodyMaterial: THREE.Material;
-  outlineMaterial: THREE.Material;
-}
-
-/** Name of every marker root (a top-level scene child). */
-export const QUEST_MARKER_NAME = 'quest-marker';
+/** A status's body look: its matcap texture id (-1: none, a flat colour instead) and the flat colour (LINEAR) used then. */
+interface BodyLook { tex: number; r: number; g: number; b: number }
 
 export class QuestMarkerOverlay {
   private markers = new Map<number, Marker>();
   private pool: Marker[] = [];
-  private bodyGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
-  private outlineGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
-  private bodyMat = new Map<QuestStatus, THREE.Material>();
-  private outlineMat: THREE.MeshBasicMaterial | null = null;
+  private bodyMesh = new Map<QuestGlyphKind, number>();
+  private outlineMesh = new Map<QuestGlyphKind, number>();
+  private look = new Map<QuestStatus, BodyLook>();
   /** Matcap textures drawn since construction (tests: at most one per status). */
   matcapDraws = 0;
 
   constructor(
-    private readonly scene: THREE.Object3D,
+    private readonly record: MarkerRecord,
     private readonly matcaps: QuestMatcapFactory = canvasQuestMatcapFactory,
   ) {}
 
   get count(): number { return this.markers.size; }
-  markerOf(guid: number): THREE.Object3D | null { return this.markers.get(guid)?.root ?? null; }
-  /**
-   * Each marker that is placed this frame, for a renderer other than three that draws it (acgl2's markers, dreamweave/acgl2/markerAdopter.ts): its root (a top-level scene
-   * child), the inner group (yaw toward the camera and the glyph scale), the status, whether it is emphasised, and the shared geometry and material of the outline and the body.
-   * The record is one reused object, valid during the call. Allocates nothing per marker.
-   */
-  forEachMarker(visit: (m: QuestMarkerView) => void): void {
-    this.visitor = visit;
-    this.markers.forEach(this.walk); // no iterator or entry arrays per frame
-    this.visitor = null;
-  }
-  private visitor: ((m: QuestMarkerView) => void) | null = null;
-  private readonly walk = (m: Marker): void => {
-    if (!m.root.visible) return;
-    const v = this.view;
-    v.root = m.root; v.inner = m.inner; v.status = m.status; v.hinted = m.hinted;
-    v.bodyGeometry = m.body.geometry; v.outlineGeometry = m.outline.geometry;
-    v.bodyMaterial = m.body.material as THREE.Material; v.outlineMaterial = m.outline.material as THREE.Material;
-    this.visitor!(v);
-  };
-  private readonly view: QuestMarkerView = {
-    root: null as unknown as THREE.Object3D, inner: null as unknown as THREE.Object3D, status: QuestStatus.None, hinted: false,
-    bodyGeometry: null as unknown as THREE.BufferGeometry, outlineGeometry: null as unknown as THREE.BufferGeometry,
-    bodyMaterial: null as unknown as THREE.Material, outlineMaterial: null as unknown as THREE.Material,
-  };
   /** Whether a guid's marker is drawn emphasised (the NPC hint). */
   isHinted(guid: number): boolean { return this.markers.get(guid)?.hinted ?? false; }
-
-  private geometry(kind: QuestGlyphKind): { body: THREE.BufferGeometry; outline: THREE.BufferGeometry } {
-    let body = this.bodyGeo.get(kind);
-    let outline = this.outlineGeo.get(kind);
-    if (!body || !outline) {
-      const build = kind === 'ask' ? askGeometry : bangGeometry;
-      body = build(0);
-      outline = build(OUTLINE_PAD[QUEST_MARKER_STYLE], COARSE_DETAIL);
-      this.bodyGeo.set(kind, body);
-      this.outlineGeo.set(kind, outline);
-    }
-    return { body, outline };
+  /** A guid's marker place and scale (null: none, or hidden this frame). Tests and diagnostics. */
+  placeOf(guid: number): { x: number; y: number; z: number; yaw: number; scale: number; kind: QuestGlyphKind; status: QuestStatus } | null {
+    const m = this.markers.get(guid);
+    return m && m.visible ? { x: m.x, y: m.y, z: m.z, yaw: m.yaw, scale: m.scale, kind: m.kind, status: m.status } : null;
   }
 
-  private material(status: QuestStatus, css: string): THREE.Material {
-    let m = this.bodyMat.get(status);
-    if (m) return m;
-    const texture = this.matcaps(css);
-    if (texture) {
+  /** The record's mesh ids of a glyph kind, defining them on first use (the mirror baked in). */
+  private meshes(kind: QuestGlyphKind): void {
+    if (this.bodyMesh.has(kind)) return;
+    const build = kind === 'ask' ? askGeometry : bangGeometry;
+    const body = mirrorX(build(0)), outline = mirrorX(build(OUTLINE_PAD[QUEST_MARKER_STYLE], COARSE_DETAIL));
+    const bodyId = this.record.allocMeshId(), outlineId = this.record.allocMeshId();
+    this.record.defineMesh(bodyId, body.positions, body.indices, body.normals);
+    this.record.defineMesh(outlineId, outline.positions, outline.indices, outline.normals);
+    this.bodyMesh.set(kind, bodyId);
+    this.outlineMesh.set(kind, outlineId);
+  }
+
+  private bodyLook(status: QuestStatus, css: string): BodyLook {
+    let l = this.look.get(status);
+    if (l) return l;
+    const canvas = this.matcaps(css);
+    const id = canvas ? this.record.allocTextureId() : -1;
+    if (canvas && this.record.defineTexture(id, canvas)) {
       this.matcapDraws++;
-      m = new THREE.MeshMatcapMaterial({ matcap: texture, fog: false });
+      l = { tex: id, r: 1, g: 1, b: 1 };
     } else {
       // No canvas: a flat colour still shows (never an invisible marker), and is not retried every tick.
-      m = new THREE.MeshBasicMaterial({ color: css, fog: false });
+      const c = linearOfHex(css);
+      l = { tex: -1, r: c[0], g: c[1], b: c[2] };
     }
-    this.bodyMat.set(status, m);
-    return m;
-  }
-
-  private outlineMaterial(): THREE.MeshBasicMaterial {
-    return this.outlineMat ??= new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.BackSide, fog: false });
+    this.look.set(status, l);
+    return l;
   }
 
   private makeMarker(): Marker {
-    const root = new THREE.Group();
-    const inner = new THREE.Group();
-    const k = QUEST_MARKER_SIZE / GLYPH_HEIGHT;
-    // The world camera mirrors clip-space x (scene/WorldMirror.ts), so the asymmetric "?" would read backwards:
-    // mirror it once more here. installMirrorAwareCulling then makes the net face culling come out right.
-    inner.scale.set(-k, k, k);
-    const outline = new THREE.Mesh();
-    const body = new THREE.Mesh();
-    for (const m of [outline, body]) {
-      // No renderOrder: both meshes are opaque and depth-tested, so draw order does not matter.
-      m.raycast = () => {}; // never under the mouse
-      inner.add(m);
-    }
-    root.add(inner);
-    root.name = QUEST_MARKER_NAME;
-    const marker: Marker = { root, inner, outline, body, status: QuestStatus.None, lift: 0, hinted: false };
-    // Indoors the world draws in two passes (scene/IndoorView.ts): the landscape, a depth clear, then the viewer's
-    // cells. Each root is a top-level scene child so it draws in its NPC's pass; the anchor is the NPC's own
-    // position (the marker minus its lift), so a marker over an NPC in the viewer's room is not cleared away.
-    root.userData.indoorAnchor = (out: THREE.Vector3) =>
-      out.set(root.position.x, root.position.y - marker.lift, root.position.z);
-    return marker;
+    return { x: 0, y: 0, z: 0, yaw: 0, visible: false, kind: 'ask', status: QuestStatus.None, lift: 0, hinted: false, scale: QUEST_MARKER_SIZE / GLYPH_HEIGHT };
   }
 
   private release(m: Marker): void {
-    m.root.visible = false;
-    m.root.removeFromParent();
+    m.visible = false;
     if (this.pool.length < QUEST_MARKER_MAX) this.pool.push(m);
   }
 
@@ -174,20 +123,16 @@ export class QuestMarkerOverlay {
       let m = this.markers.get(c.guid);
       if (!m) {
         m = this.pool.pop() ?? this.makeMarker();
-        this.scene.add(m.root);
         this.markers.set(c.guid, m);
       }
-      const geo = this.geometry(look.kind);
-      m.body.geometry = geo.body;
-      m.outline.geometry = geo.outline;
-      m.body.material = this.material(c.status, look.css);
-      m.outline.material = this.outlineMaterial();
+      this.meshes(look.kind);
+      this.bodyLook(c.status, look.css);
+      m.kind = look.kind;
       m.status = c.status;
       m.lift = c.lift;
       const hinted = hint?.has(c.guid) === true;
       m.hinted = hinted;
-      const k = (QUEST_MARKER_SIZE / GLYPH_HEIGHT) * (hinted ? QUEST_MARKER_HINT_SCALE : 1);
-      m.inner.scale.set(-k, k, k);
+      m.scale = (QUEST_MARKER_SIZE / GLYPH_HEIGHT) * (hinted ? QUEST_MARKER_HINT_SCALE : 1);
     }
     for (const [guid, m] of this.markers) {
       if (keep.has(guid)) continue;
@@ -197,22 +142,53 @@ export class QuestMarkerOverlay {
   }
 
   /**
-   * Each frame: every marker to its object's drawn place (null: hide it this frame), yawed toward `camera`
+   * Each frame: every marker to its object's drawn place (null: hide it this frame), yawed toward the camera at (`camX`, `camZ`)
    * and held still (no sway or bob: owner ruling 2026-12-01).
    */
-  follow(posOf: (guid: number) => { x: number; y: number; z: number } | null, camera: THREE.Camera): void {
-    const cp = camera.position;
-    for (const [guid, m] of this.markers) {
-      const p = posOf(guid);
-      if (!p) { m.root.visible = false; continue; }
-      m.root.position.set(p.x, p.y + m.lift, p.z);
-      m.root.visible = true;
-      const face = Math.atan2(cp.x - p.x, cp.z - p.z);
-      m.inner.rotation.y = face;
-    }
+  follow(posOf: (guid: number) => { x: number; y: number; z: number } | null, camX: number, camZ: number): void {
+    this.posOf = posOf; this.camX = camX; this.camZ = camZ;
+    this.markers.forEach(this.followOne); // no iterator or entry arrays per frame
+    this.posOf = null;
   }
+  private posOf: ((guid: number) => { x: number; y: number; z: number } | null) | null = null;
+  private camX = 0;
+  private camZ = 0;
+  private readonly followOne = (m: Marker, guid: number): void => {
+    const p = this.posOf!(guid);
+    if (!p) { m.visible = false; return; }
+    m.x = p.x; m.y = p.y + m.lift; m.z = p.z;
+    m.visible = true;
+    m.yaw = Math.atan2(this.camX - p.x, this.camZ - p.z);
+  };
 
-  /** Every marker gone (the shared geometry and materials stay). */
+  /**
+   * Writes this frame's items into the record: per visible marker the matcap body, then the black outline shell (cull front faces). Call once per drawn frame, after the record's
+   * `begin()`. Allocates nothing per marker.
+   */
+  emit(): void {
+    this.markers.forEach(this.emitOne);
+  }
+  private readonly emitOne = (m: Marker): void => {
+    if (!m.visible) return;
+    const l = this.look.get(m.status);
+    const body = this.bodyMesh.get(m.kind), outline = this.outlineMesh.get(m.kind);
+    if (!l || body === undefined || outline === undefined) return;
+    const rec = this.record;
+    let it = rec.next();
+    it.mesh = body;
+    it.x = m.x; it.y = m.y; it.z = m.z; it.yaw = m.yaw;
+    it.sx = it.sy = it.sz = m.scale;
+    it.r = l.r; it.g = l.g; it.b = l.b; it.a = 1;
+    it.blend = BLEND_OPAQUE; it.shade = l.tex >= 0 ? SHADE_MATCAP : SHADE_COLOR; it.tex = l.tex; it.cull = CULL_BACK;
+    it = rec.next();
+    it.mesh = outline;
+    it.x = m.x; it.y = m.y; it.z = m.z; it.yaw = m.yaw;
+    it.sx = it.sy = it.sz = m.scale;
+    it.r = OUTLINE_RGB[0]; it.g = OUTLINE_RGB[1]; it.b = OUTLINE_RGB[2]; it.a = 1;
+    it.blend = BLEND_OPAQUE; it.shade = SHADE_COLOR; it.tex = -1; it.cull = CULL_FRONT;
+  };
+
+  /** Every marker gone (the shared meshes and textures stay). */
   clear(): void {
     if (!this.markers.size) return;
     this.setMarkers([]);
@@ -220,17 +196,12 @@ export class QuestMarkerOverlay {
 
   dispose(): void {
     this.clear();
-    for (const g of this.bodyGeo.values()) g.dispose();
-    for (const g of this.outlineGeo.values()) g.dispose();
-    this.bodyGeo.clear();
-    this.outlineGeo.clear();
-    for (const m of this.bodyMat.values()) {
-      (m as THREE.MeshMatcapMaterial).matcap?.dispose();
-      m.dispose();
-    }
-    this.bodyMat.clear();
-    this.outlineMat?.dispose();
-    this.outlineMat = null;
+    for (const id of this.bodyMesh.values()) this.record.removeMesh(id);
+    for (const id of this.outlineMesh.values()) this.record.removeMesh(id);
+    this.bodyMesh.clear();
+    this.outlineMesh.clear();
+    for (const l of this.look.values()) if (l.tex >= 0) this.record.removeTexture(l.tex);
+    this.look.clear();
     this.pool = [];
   }
 }

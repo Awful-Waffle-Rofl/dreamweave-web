@@ -1,10 +1,10 @@
 /**
- * The cloud-detail noise (effect `clouds`): a small tiling value-noise texture, built deterministically from an
- * integer hash (the same hash3 the Veil's cloud bake uses), so every page and every run gets the same bytes.
+ * The cloud-detail noise (effect `clouds`): a small tiling value-noise texture's bytes, built deterministically from an
+ * integer hash (the same hash3 the Veil's cloud bake uses), so every page and every run gets the same bytes. The bytes go into
+ * the `skyClouds` record; acgl2 makes the texture (repeat-wrapped, mipmapped, linear).
  *
  * Tiling: the lattice wraps at the period of each octave, so the texture repeats seamlessly under RepeatWrapping.
  */
-import * as THREE from 'three';
 import { fade, hash3 } from '../sky/clouds.js';
 
 /** Edge of the noise texture, texels. */
@@ -52,18 +52,4 @@ export function buildCloudNoise(size = CLOUD_NOISE_SIZE): Uint8Array {
     }
   }
   return out;
-}
-
-/** The GPU texture: repeat-wrapped, mipmapped, no colour-space conversion (it is data, not a colour). */
-export function createCloudNoiseTexture(size = CLOUD_NOISE_SIZE): THREE.DataTexture {
-  const tex = new THREE.DataTexture(buildCloudNoise(size), size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.name = 'dw-cloud-noise';
-  tex.needsUpdate = true;
-  return tex;
 }

@@ -25,8 +25,6 @@
 import * as THREE from 'three';
 import { PIN_FAR_DEPTH_KEY, PIN_SLOT_COUNT, type PinBeamOverlay } from '../pins/PinBeamOverlay.js';
 import type { NavWaypointOverlay } from '../nav/NavWaypointOverlay.js';
-import type { PatrolMarkerOverlay } from '../autoplay/PatrolMarkerOverlay.js';
-import type { QuestMarkerOverlay, QuestMarkerView } from '../quests/QuestMarkerOverlay.js';
 import {
   MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT,
   SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF,
@@ -37,8 +35,7 @@ import {
 export { MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT, SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF };
 
 /** The item `MarkerTarget.next()` hands out (acgl2's `MarkerItem`, restated structurally: this package never imports the module at load). */
-/** `depth` is optional here: acgl2's `MarkerItem` has it only once PR #605 lands, and the copy loop writes it only when the target item has the field. */
-export type MarkerItemShape = Omit<MarkerItemRec, 'depth'> & { depth?: number };
+export type MarkerItemShape = MarkerItemRec;
 
 /** The slice of acgl2's `MarkerPass` this reads (checked by shape: the instance comes from a dynamic import). */
 export interface MarkerTarget {
@@ -53,10 +50,8 @@ export interface MarkerTarget {
 
 /** The overlays (getters: main.ts builds them after the frame hook is installed). */
 export interface MarkerSources {
-  quest(): QuestMarkerOverlay | null;
   pins(): PinBeamOverlay | null;
   nav(): NavWaypointOverlay | null;
-  patrol(): PatrolMarkerOverlay | null;
 }
 
 /** How a geometry is handed over: as built, mirrored in x with the winding reversed (the quest glyph), or turned -90 degrees about X (a ring built in the XY plane). */
@@ -101,11 +96,9 @@ export class MarkerAdopter {
       this.target = target; this.last = target;
     }
     // The three-based overlays write their items now; the record's list already holds what the record-native overlays (Nav Lines) wrote this frame.
-    const quest = this.src.quest(), pins = this.src.pins(), nav = this.src.nav(), patrol = this.src.patrol();
-    if (quest) this.quest(rec, quest);
+    const pins = this.src.pins(), nav = this.src.nav();
     if (pins) this.pins(rec, pins);
     if (nav) this.nav(rec, nav);
-    if (patrol) this.patrol(rec, patrol);
     const n = this.copy(target);
     target.active = n > 0;
     this.items = n;
@@ -138,7 +131,7 @@ export class MarkerAdopter {
       b.sx = a.sx; b.sy = a.sy; b.sz = a.sz;
       b.r = a.r; b.g = a.g; b.b = a.b; b.a = a.a;
       b.blend = a.blend; b.shade = a.shade; b.tex = a.tex; b.cull = a.cull; b.far = a.far;
-      if (b.depth !== undefined) b.depth = a.depth;
+      b.depth = a.depth;
       b.offsetFactor = a.offsetFactor; b.offsetUnits = a.offsetUnits; b.order = a.order; b.count = a.count;
     }
     rec.begin();
@@ -300,59 +293,4 @@ export class MarkerAdopter {
     return this.beamPoolLabel(t, o.beamMesh, o.ringMesh, o.labelSprite);
   }
 
-  private patrol(t: MarkerWriter, o: PatrolMarkerOverlay): number {
-    const group = o.group;
-    if (!group.visible || group.parent === null) return 0;
-    // Every visible child is checked before any is queued: a child acgl2 cannot take leaves the whole group to three (never half drawn twice, as the quest marker's two halves).
-    const rings = o.ringMeshes;
-    if (o.ribbon.visible && this.meshId(t, o.ribbon.geometry, V_PLAIN, true) < 0) return 0;
-    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.meshId(t, rings[i].geometry, V_FLAT_X) < 0) return 0;
-    let n = 0;
-    if (o.ribbon.visible && this.colorMesh(t, o.ribbon, V_PLAIN, true)) n++;
-    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.colorMesh(t, rings[i], V_FLAT_X)) n++;
-    return n;
-  }
-
-  /** The quest walk's per-frame inputs and result, read by `visitQuest` (one function made once: the walk allocates no closure per frame). */
-  private questT: MarkerWriter | null = null;
-  private questN = 0;
-  private readonly visitQuest = (m: QuestMarkerView): void => {
-    const t = this.questT!;
-    if (m.root.parent === null) return;
-    // Both halves are checked before either is queued: a marker acgl2 cannot take whole stays three's, never half drawn twice.
-    const bodyId = this.meshId(t, m.bodyGeometry, V_MIRROR_X), outlineId = this.meshId(t, m.outlineGeometry, V_MIRROR_X);
-    const bodyTex = this.glyphTexture(t, m.bodyMaterial), outlineTex = this.glyphTexture(t, m.outlineMaterial);
-    if (bodyId < 0 || outlineId < 0 || bodyTex === -2 || outlineTex === -2) return;
-    this.glyph(t, m, bodyId, m.bodyMaterial, bodyTex);
-    this.glyph(t, m, outlineId, m.outlineMaterial, outlineTex);
-    this.questN += 2;
-  };
-
-  private quest(t: MarkerWriter, o: QuestMarkerOverlay): number {
-    this.questT = t; this.questN = 0;
-    o.forEachMarker(this.visitQuest);
-    this.questT = null;
-    return this.questN;
-  }
-
-  /** A quest material's texture id: its matcap (-2 when it has one acgl2 cannot take), or -1 for a flat colour. */
-  private glyphTexture(t: MarkerWriter, mat: THREE.Material): number {
-    if ((mat as THREE.MeshMatcapMaterial).isMeshMatcapMaterial !== true) return -1;
-    const id = this.textureId(t, (mat as THREE.MeshMatcapMaterial).matcap ?? null);
-    return id < 0 ? -2 : id;
-  }
-
-  /** One half of a quest marker (the matcap body or the black BackSide outline shell) at the marker's place. */
-  private glyph(t: MarkerWriter, m: QuestMarkerView, id: number, mat: THREE.Material, tex: number): void {
-    const basic = mat as THREE.MeshBasicMaterial;
-    const it = t.next();
-    it.mesh = id;
-    it.x = m.root.position.x; it.y = m.root.position.y; it.z = m.root.position.z; it.yaw = m.inner.rotation.y;
-    it.sx = Math.abs(m.inner.scale.x); it.sy = Math.abs(m.inner.scale.y); it.sz = Math.abs(m.inner.scale.z);
-    it.r = basic.color.r; it.g = basic.color.g; it.b = basic.color.b; it.a = mat.opacity;
-    it.blend = BLEND_OPAQUE;
-    it.shade = tex >= 0 ? SHADE_MATCAP : SHADE_COLOR; it.tex = tex;
-    it.cull = mat.side === THREE.BackSide ? CULL_FRONT : mat.side === THREE.DoubleSide ? CULL_NONE : CULL_BACK;
-    it.far = false; it.offsetFactor = 0; it.offsetUnits = 0; it.order = 0; it.count = 0;
-  }
 }

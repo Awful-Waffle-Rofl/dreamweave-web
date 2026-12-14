@@ -38,7 +38,7 @@ const REPORT_JS = `(() => {
       ps.push({ x: +p.x.toFixed(1), y: +p.y.toFixed(1), z: +p.z.toFixed(1),
         dist: +p.distanceTo(cam).toFixed(0), alpha: +s.alphaAt(i).toFixed(3), scale: +s.scaleAt(i).toFixed(2) });
     }
-    rows.push({ name: s.object3D.name, drawn: s.drawnCount, pass: s.skyPassState, particles: ps });
+    rows.push({ name: s.object3D.name, pass: s.skyPassState, particles: ps });
   }
   return { camera: { x: +cam.x.toFixed(1), y: +cam.y.toFixed(1), z: +cam.z.toFixed(1),
     landblock: [Math.floor(cam.x / 192), Math.floor(cam.z / 192)] }, emitters: rows };

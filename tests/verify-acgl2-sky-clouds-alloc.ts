@@ -1,12 +1,11 @@
 /**
  * acgl2 cloud detail (M6): a frame that draws the sky with the detail adopted allocates nothing: `SkyPass.draw` with a cloud layer on the detail path (uniforms from scratch arrays, the
- * noise bound from the cache) and the host adopter's per-frame read of three's uniform objects. Its own file, away from the behaviour tests (allocation probes need a quiet fake GL and a
+ * noise bound from the cache) and the host adopter's per-frame read of the skyClouds record. Its own file, away from the behaviour tests (allocation probes need a quiet fake GL and a
  * warm function).
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
-import { cloudUniformsOf } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
+import { createSkyCloudsRecord, setSkyCloudsNoise } from '@ac/world-geom/records/skyClouds.js';
 import { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
@@ -71,15 +70,13 @@ describe('the cloud detail allocates nothing per frame', () => {
     t.r.fake.setQuiet(false);
   });
 
-  it('SkyCloudAdopter.frame over an unchanged material: under the probe ceiling', () => {
-    const mat = new THREE.MeshLambertMaterial({ map: new THREE.Texture() });
-    const pivot = new THREE.Group(); pivot.userData.skyCloud = true; pivot.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
-    const root = new THREE.Group(); root.add(pivot);
-    const u = cloudUniformsOf(mat);
-    u.dwCloudOn.value = 1; u.dwCloudNoise.value = new THREE.DataTexture(new Uint8Array(8 * 8 * 4), 8, 8, THREE.RGBAFormat, THREE.UnsignedByteType); u.dwCloudSun.value = 0.5;
-    const ad = new SkyCloudAdopter({ group: () => root });
+  it('SkyCloudAdopter.frame over an unchanged record: under the probe ceiling', () => {
+    const rec = createSkyCloudsRecord();
+    setSkyCloudsNoise(rec, 8, new Uint8Array(8 * 8 * 4));
+    rec.on = true; rec.strength = 0.5;
+    const ad = new SkyCloudAdopter(rec);
     const target = { active: false, hasNoise: false, setNoise: () => { target.hasNoise = true; return true; }, setState: () => undefined };
-    const step = (): void => { u.dwCloudDrift.value.x += 0.001; ad.frame(target); };
+    const step = (): void => { rec.drift[0] += 0.001; ad.frame(target); };
     for (let i = 0; i < 8; i++) step();
     expect(ad.copies).toBe(1);
     const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
