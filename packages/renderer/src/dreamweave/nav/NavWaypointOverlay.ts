@@ -105,8 +105,8 @@ export class NavWaypointOverlay {
       this.world = pinWorld({ cellId: w.cell, x: w.x, y: w.y, z: w.z });
     }
     const p = beamPlacementInto(this.scratch, viewer, this.world, camera.far);
-    const cp = camera.position;
-    const cdx = p.x - cp.x, cdy = p.y - cp.y, cdz = p.z - cp.z;
+    const cp = camera.pos;
+    const cdx = p.x - cp[0], cdy = p.y - cp[1], cdz = p.z - cp[2];
     const camDist = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
     const beam = this.beam, ring = this.ring;
     beam.x = p.x; beam.y = p.y; beam.z = p.z;

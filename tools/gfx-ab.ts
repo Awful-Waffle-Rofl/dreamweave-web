@@ -76,7 +76,7 @@ const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Arra
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {}; const mirrors = {}; const skies = {};
   try {
-    unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h); // inside the try: the finally puts the view back even if aiming throws
+    unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h, sm); // inside the try: the finally puts the view back even if aiming throws
     unhide = hideSkyEmitters(${hideSky ? 'true' : 'false'}); // SceneDef.skyEmitters: the one part of a frozen sky that differs between runs
     for (const c of caps) { applyVariant(gfx, c.spec, defaults); const r = captureOne(() => sm.render(), grab, () => ${MIRROR_INFO_JS}); got[c.name] = r.px; mirrors[c.name] = r.mirror; skies[c.name] = ${SKY_INFO_JS}; }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));

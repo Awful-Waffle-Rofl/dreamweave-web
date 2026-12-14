@@ -2,6 +2,8 @@
  * The host half of the sun shadow (dreamweave/acgl2/shadowHost.ts): the gate, the High sun aim (gfx/shadows/sunAim.ts), the indoor skip and the fit written into the shadow record.
  * The cascade math itself is pinned in verify-world-geom-shadow-fit.ts; acgl2's own map and caster draw in verify-acgl2-shadow-*.ts. Functions are called; no source text is read.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import { feedThreeCamera } from '../packages/renderer/src/scene/WorldCameraBridge.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -41,13 +43,19 @@ function env(over: Partial<GfxWorldEnv> = {}, sunLight: SkyLightsRecord | null =
   return { ...NULL_ENV, sun: () => sunLight, ...over };
 }
 
+/** The world camera record the fit reads (the env slice the shipped host gives it), taken from a test's three camera: none for a camera that is not a perspective one. */
+function withCameraRecord(e: GfxWorldEnv, camera: THREE.Camera): GfxWorldEnv {
+  const rec = camera instanceof THREE.PerspectiveCamera ? recordOfCamera(camera) : null;
+  return { ...e, cameraRecord: () => rec };
+}
+
 const SHADOWS_ON: GfxEffects = { ...NO_EFFECTS, shadows: true };
 const HIGH_FX = (): GfxEffects => ({ ...presetEffects('high') });
 
 /** The gate and the fit read the frame's effects, env and camera only: three renders nothing, so no renderer or scene content is needed. */
 function ctxFor(frame: number, o: { effects?: GfxEffects; env?: GfxWorldEnv; camera?: THREE.Camera } = {}): GfxFrameContext {
   const camera = o.camera ?? new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
-  return { renderer: {} as never, scene: new THREE.Scene(), camera, effects: o.effects ?? SHADOWS_ON, env: o.env ?? env(), frame };
+  return { renderer: {} as never, scene: new THREE.Scene(), camera, effects: o.effects ?? SHADOWS_ON, env: withCameraRecord(o.env ?? env(), camera), frame };
 }
 
 /** A host on its own record, with acgl2 asking for a shadow (the install's takeover). */
@@ -556,15 +564,18 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       expect(bare.outdoorSurfacesInView()).toBe(true);
     });
 
-    it('turning the camera from the doorway to the wall turns the fit off in the same frame, with the camera matrices brought current by the gate (no stale view)', () => {
+    it('turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record and the production feed (feedThreeCamera): no stale view', () => {
       const c = cam();
       const m = sm(view(), c);
       const e = sourceEnv(m);
       const { host } = rigOf();
+      const rec = recordOfCamera(c);
+      /** A pose change as the shipped frame makes it: into the record, then fed to the three camera (no updateMatrixWorld here: the feed brings the matrices current). */
+      const turn = (yaw: number): void => { rec.setPose(0, 0, 0, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)); rec.update(); feedThreeCamera(c, rec); };
       expect(runFrame(host, ctxFor(1, { env: e, camera: c })).valid).toBe(true); // looking at the doorway
-      c.rotation.y = Math.PI; // the doorway is now behind; NOT updateMatrixWorld-ed here
+      turn(Math.PI); // the doorway is now behind
       expect([runFrame(host, ctxFor(2, { env: e, camera: c })).valid, host.report().indoorSkipped]).toEqual([false, 1]);
-      c.rotation.y = 0;
+      turn(0);
       expect(runFrame(host, ctxFor(3, { env: e, camera: c })).valid).toBe(true); // back to the doorway: fitted at once
     });
   });

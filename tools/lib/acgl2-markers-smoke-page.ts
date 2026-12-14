@@ -25,6 +25,8 @@ import { NametagOverlay, nametagTextRaster } from '../../packages/renderer/src/s
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { createSkyLightsRecord, setSunDir } from '../../packages/world-geom/src/records/skyLight.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
+import { syncCameraRecord } from './cameraRecordSync.js';
 
 const W = 240;
 const H = 160;
@@ -93,7 +95,10 @@ try {
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
-  const builder = new FrameInputBuilder({ camera, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const camRec = new CameraRecord();
+  const syncCam = (): CameraRecord => syncCameraRecord(camRec, camera);
+  syncCam();
+  const builder = new FrameInputBuilder({ camera: camRec, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const navLines = new NavLinesOverlay(record);
   const tags = new NametagOverlay(record, nametagTextRaster);
   const adopter = new MarkerAdopter(record);
@@ -128,25 +133,25 @@ try {
   const setups: Record<string, () => void> = {
     pinNear: () => {
       look(-12);
-      pins.update([pinEntry(1, -2, 14, 'Home'), pinEntry(2, 3, 30, 'Camp')], viewer, false, camera);
+      pins.update([pinEntry(1, -2, 14, 'Home'), pinEntry(2, 3, 30, 'Camp')], viewer, false, syncCam());
     },
     pinFar: () => {
       camera.fov = 12; camera.updateProjectionMatrix(); // a narrow view: the far beam keeps a constant angular width (0.003 rad), so it needs pixels to show
       look(4);
-      pins.update([pinEntry(3, 0, 2900, 'Far one')], viewer, false, camera); // beyond 1500 m: drawn at the limit, at far-plane depth
+      pins.update([pinEntry(3, 0, 2900, 'Far one')], viewer, false, syncCam()); // beyond 1500 m: drawn at the limit, at far-plane depth
     },
     nav: () => {
       look(-10);
-      nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 24), navStep(5, 60)] }, viewer, false, CELL, null, camera);
+      nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 24), navStep(5, 60)] }, viewer, false, CELL, null, syncCam());
     },
     mixed: () => {
       look(-12);
-      pins.update([pinEntry(1, 2, 12, 'Pin')], viewer, false, camera);
-      nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(-4, 16)] }, viewer, false, CELL, null, camera);
+      pins.update([pinEntry(1, 2, 12, 'Pin')], viewer, false, syncCam());
+      nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(-4, 16)] }, viewer, false, CELL, null, syncCam());
     },
     occluded: () => {
       look(0);
-      pins.update([pinEntry(1, 0, 16, 'Behind')], viewer, false, camera);
+      pins.update([pinEntry(1, 0, 16, 'Behind')], viewer, false, syncCam());
       occluder.position.set(base.x, base.y + 3, base.z + 9); // a wall across the beam's lower half
       occluder.visible = true;
     },
@@ -161,6 +166,7 @@ try {
   /** One acgl2-only frame as the host runs it: the clear, then drawAlpha (which ends with the markers). Three draws nothing but the depth-test occluder box (below). */
   const acglFrame = (): { px: Uint8Array; taken: number } => {
     err('before acglFrame');
+    syncCam();
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
     record.begin(); navLines.emit(); quest.emit(); pins.emit(); nav.emit(); patrol.emit(); tags.emit(tagPos); // the record-native overlays write their items before the adopter's copy loop

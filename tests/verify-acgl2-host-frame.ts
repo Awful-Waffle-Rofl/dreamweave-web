@@ -2,6 +2,7 @@
  * acgl2 host bridge (dreamweave/acgl2/frame.ts + frameInput.ts): which render targets are display-encoded, and the FrameInput the builder produces.
  * The frame order itself (clear, sky pass 0, opaque, sky pass 1, alpha) is pinned by verify-acgl2-host-install.ts and the threeoff frame tests.
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type Acgl2ThreeOffDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
@@ -35,25 +36,26 @@ describe('FrameInputBuilder', () => {
     const camera = new THREE.PerspectiveCamera(60, 2, 0.1, 4000);
     camera.position.set(123456.789, 12.5, -98765.4321);
     camera.rotation.y = 0.7;
+    mirrorCameraX(camera); // the reference: three's own mirrored camera, which the record must reproduce
+    camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
+    const rec = recordOfCamera(camera);
     const lights = createSkyLightsRecord();
     setSunDir(lights, 0, 200, 0); lights.sunColor.set([0.5, 0.25, 1]); lights.sunIntensity = 0.8;
     lights.ambientColor.set([0.2, 0.4, 0.6]); lights.ambientIntensity = 0.5; lights.objectAmbientScale = 1.5;
-    const b = new FrameInputBuilder({ camera, lights, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1, fog });
-    return { scene, camera, lights, b, fog };
+    const b = new FrameInputBuilder({ camera: rec, lights, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1, fog });
+    return { scene, camera, rec, lights, b, fog };
   }
 
   it('the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform', () => {
     const { camera, b } = world();
-    mirrorCameraX(camera);
-    camera.updateProjectionMatrix();
     expect(b.mirrored).toBe(true);
     const f = b.build(true);
     expect(f.cameraPos[0]).toBe(123456.789); // a Float32 would read 123456.7890625
     expect(f.cameraPos[2]).toBe(-98765.4321);
     expect(f.view).toBeInstanceOf(Float64Array);
     const inv = new THREE.Matrix4().copy(camera.matrixWorld).invert().toArray();
-    for (let i = 0; i < 16; i++) expect(f.view[i]).toBe(i % 4 === 0 ? -inv[i] : inv[i]);
+    for (let i = 0; i < 16; i++) expect(Math.abs(f.view[i] - (i % 4 === 0 ? -inv[i] : inv[i])) <= 1e-9 * Math.max(1, Math.abs(inv[i])), `view[${i}]`).toBe(true);
     const plain = new THREE.PerspectiveCamera(60, 2, 0.1, 4000).projectionMatrix.elements;
     for (let i = 0; i < 16; i++) expect(f.proj[i]).toBeCloseTo(Math.fround(plain[i]), 6); // (a negated zero reads -0)
     // The clip position of points around the camera, camera-relative so f32 precision is not the subject, equals three's.
@@ -68,26 +70,24 @@ describe('FrameInputBuilder', () => {
   });
 
   it('cameraArrays (the cell feed\'s camera, read before build) carries the very view / proj / cameraPos that build fills, equal to three\'s inverse world matrix with the mirror moved', () => {
-    const { camera, b } = world();
-    mirrorCameraX(camera);
-    camera.updateProjectionMatrix();
+    const { camera, rec, b } = world();
     const c = b.cameraArrays();
     expect(c.cameraPos[0]).toBe(123456.789);
     expect(c.cameraPos[1]).toBe(12.5);
     expect(c.cameraPos[2]).toBe(-98765.4321);
     const inv = new THREE.Matrix4().copy(camera.matrixWorld).invert().toArray();
-    for (let i = 0; i < 16; i++) expect(c.view[i]).toBe(i % 4 === 0 ? -inv[i] : inv[i]);
+    for (let i = 0; i < 16; i++) expect(Math.abs(c.view[i] - (i % 4 === 0 ? -inv[i] : inv[i])) <= 1e-9 * Math.max(1, Math.abs(inv[i])), `view[${i}]`).toBe(true);
     const f = b.build(true);
     expect(c.view).toBe(f.view);
     expect(c.proj).toBe(f.proj);
     expect(c.cameraPos).toBe(f.cameraPos);
-    camera.position.set(1, 2, 3); camera.updateMatrixWorld();
-    expect(b.cameraArrays().cameraPos[0]).toBe(1); // a later call re-reads the camera
+    rec.setPose(1, 2, 3, 0, 0, 0, 1); rec.update();
+    expect(b.cameraArrays().cameraPos[0]).toBe(1); // the arrays are the record's own: a pose published later reads through
   });
 
-  it('an unmirrored camera reports mirrored = false (the host keeps such a frame on three)', () => {
+  it('the world camera record always carries the mirror (there is no unmirrored world camera to keep on three)', () => {
     const { b } = world();
-    expect(b.mirrored).toBe(false);
+    expect(b.mirrored).toBe(true);
   });
 
   it('the lights record is read live every build, into the same arrays (no per-frame allocation), and a record the builder was not given is not read', () => {
@@ -120,9 +120,7 @@ describe('FrameInputBuilder', () => {
   });
 
   it('the terrain texture scale and the anisotropy reach FrameInput, re-read on every build (the prefs can change between frames)', () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    mirrorCameraX(camera);
+    const camera = cameraRecordOf();
     let texScale = 0.5, aniso = 16;
     const b = new FrameInputBuilder({ camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => texScale, anisotropy: () => aniso });
     let f = b.build(true);
@@ -135,9 +133,7 @@ describe('FrameInputBuilder', () => {
   });
 
   it('the graphics option rows (mip filter and bias, environment texture shift, far LOD scheme, the carried flags) reach FrameInput, re-read on every build; a source the host omits is the field default', () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    mirrorCameraX(camera);
+    const camera = cameraRecordOf();
     const base = { camera, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
     const bare = new FrameInputBuilder(base).build(true);
     expect([bare.mipFilter, bare.mipBias, bare.environmentTextureShift, bare.farLodScheme, bare.detailTexturing, bare.landscapeDetailTextures, bare.multiPassAlpha])
