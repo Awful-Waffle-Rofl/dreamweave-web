@@ -53,7 +53,7 @@ function movingParent(): { src: ParticleFrameSource; tick(dt: number): void } {
   let t = 0;
   const src: ParticleFrameSource = {
     offset: { x: 0.1, y: 0, z: 0.5 },
-    getFrame(pos, quat) { pos.set(40 + 3 * t, 2 + 0.2 * t, 55 - 2 * t); quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.4 * t); return true; },
+    getFrame(pos, quat) { pos.x = 40 + 3 * t; pos.y = 2 + 0.2 * t; pos.z = 55 - 2 * t; quat.x = 0; quat.y = Math.sin(0.2 * t); quat.z = 0; quat.w = Math.cos(0.2 * t); return true; }, // a rotation about +Y by 0.4 t
     inLandCell: () => true,
   };
   return { src, tick: (dt) => { t += dt; } };

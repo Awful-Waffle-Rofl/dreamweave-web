@@ -4,6 +4,7 @@
  * the look the model wears, or filing a player of a dungeon with no env cell id outdoors each fails here.
  */
 import * as THREE from 'three';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { describe, expect, it } from 'vitest';
 import { createSelectionApplier, createSelfSourceDeps, selfCell, type SelfHost } from '../packages/renderer/src/dreamweave/acgl2/selfGlue.ts';
 import { SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -55,7 +56,8 @@ describe('the player source reads what the host holds', () => {
   it('guid, model, setup, placement and physics state through the host getters; the cell follows playerInDungeon; the frames are the animation player\'s own array', () => {
     const { h, st } = host();
     const frames: FeedFrame[] = [{ origin: { x: 1, y: 2, z: 3 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
-    const src = new SelfFeedSource(createSelfSourceDeps(h));
+    const rec = new ObjectRecord();
+    const src = new SelfFeedSource(rec, createSelfSourceDeps(h));
     st.placement = 3; st.ps = 0x400c08; st.surfaceCell = 0xa9b40155; st.dungeonCell = 0x7d640105;
     let p = src.read()!;
     expect(p.guid).toBe(0x50000001);
@@ -64,14 +66,15 @@ describe('the player source reads what the host holds', () => {
     expect(p.obj.placement).toBe(3);
     expect(p.obj.physicsState).toBe(0x400c08);
     expect(p.frames).toBeNull(); // no animation player yet: rest pose
-    expect(p.cell).toBe(0xa9b40155 | 0); // in a building, not in a dungeon
+    expect(rec.cellId).toBe(0xa9b40155 | 0); // in a building, not in a dungeon (the player's record carries the cell)
+    expect(rec.drawn).toBe(true);
     st.animated = { motionManager: { getPartTransforms: () => frames } };
     st.inDungeon = true;
     p = src.read()!;
     expect(p.frames).toBe(frames);
-    expect(p.cell).toBe(0x7d640105 | 0);
+    expect(rec.cellId).toBe(0x7d640105 | 0);
     st.inDungeon = false; st.surfaceCell = 0;
-    expect(src.read()!.cell).toBe(0);
+    src.read(); expect(rec.cellId).toBe(0);
     st.guid = null;
     expect(src.read()).toBeNull();
   });
@@ -80,7 +83,7 @@ describe('the player source reads what the host holds', () => {
     const { h, st } = host();
     const visual: SelfHeldVisual = { setupId: 0x02000011, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
     st.equipment = [{ id: 7 }, { id: 0x80000011, visualDesc: visual }];
-    const src = new SelfFeedSource(createSelfSourceDeps(h));
+    const src = new SelfFeedSource(new ObjectRecord(), createSelfSourceDeps(h));
     const p = src.read()!;
     expect(p.heldItem(0x80000011)!.setupId).toBe(0x02000011);
     expect(p.heldItem(7)).toBeUndefined(); // equipped, but no desc
@@ -89,7 +92,7 @@ describe('the player source reads what the host holds', () => {
 
   it('the look is the one the MODEL wears: a new ObjDesc the host is still holding back does not rebuild acgl2\'s player until the model has it', () => {
     const { h, st } = host();
-    const src = new SelfFeedSource(createSelfSourceDeps(h));
+    const src = new SelfFeedSource(new ObjectRecord(), createSelfSourceDeps(h));
     let creates = 0, removes = 0;
     const layer: Acgl2ObjectTarget = {
       create: () => { creates++; return creates; }, setPose: () => true, attach: () => true, detach: () => true, hide: () => true, remove: () => { removes++; return true; },
@@ -114,7 +117,7 @@ describe('the player source reads what the host holds', () => {
 
   it('a player in a dungeon whose cell id is not an env cell is never filed outdoors: it stays on three', () => {
     const { h, st } = host();
-    const src = new SelfFeedSource(createSelfSourceDeps(h));
+    const src = new SelfFeedSource(new ObjectRecord(), createSelfSourceDeps(h));
     const posed: number[][] = [];
     const filed = new Set<number>();
     const layer: Acgl2ObjectTarget = {
@@ -138,7 +141,7 @@ describe('the player source reads what the host holds', () => {
 describe('the selection blink (SelectionLighting\'s applyLighting)', () => {
   function sel(opts: { self?: boolean; ownCopy?: THREE.Object3D; worldObjects?: boolean } = {}) {
     const { h: shost, st } = host();
-    const src = opts.self === false ? null : new SelfFeedSource(createSelfSourceDeps(shost));
+    const src = opts.self === false ? null : new SelfFeedSource(new ObjectRecord(), createSelfSourceDeps(shost));
     const player = model();
     const playerCopies: LightingCopies = new Map();
     const heldCopies = new Map<number, LightingCopies>();

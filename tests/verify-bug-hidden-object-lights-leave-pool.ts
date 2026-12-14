@@ -24,6 +24,7 @@ import {
 } from '../packages/renderer/src/effects/ObjectLights.js';
 import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
@@ -106,7 +107,7 @@ describe('ObjectLightCarrier — lights independent of NoDraw', () => {
     const player = new THREE.Group();
     scene.add(player);
     player.add(torch);
-    applyViewerFade(player, 1);
+    applyViewerFade(new ObjectRecord(), player, 1);
     expect(player.visible).toBe(false);
     budget.update(new THREE.Vector3(), 10);
     expect(renderedObjectLights(scene)).toEqual([pl]);

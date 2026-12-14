@@ -38,17 +38,14 @@ import {
 } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
-import { sliceSphere } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
-import { SH_NEAR_SPLIT_M, SH_PULLBACK_M } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
+import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
+import { SH_NEAR_SPLIT_M, SH_PULLBACK_M, sliceSphere } from '@ac/world-geom/shadowFit.js';
 import {
   MEASURE_BUDGET, OffscreenObjects, REMEASURE_FRAMES, SUPPRESSED_MEASURE_BUDGET, isOffscreenSuppressed, offscreenObjectsOn, setOffscreenObjectsOverride,
   type NearCasterVolume, type OffscreenHooks,
 } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { offscreenHoldsLight } from '../packages/renderer/src/dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring, readNearCasterVolume } from '../packages/renderer/src/dreamweave/perf/offscreenWiring.js';
-import {
-  callNearCasterHook, nearCasterHook, nearCasterRecord, publishNearCaster, shadowPassGate, sunShadowsLive,
-} from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { isOwnedWalkRoot, setCreatureWalkOverride } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { ObjectLightCarrier, initObjectLights, objectLightCarrierOf } from '../packages/renderer/src/effects/ObjectLights.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -291,7 +288,8 @@ function frontCamera(): THREE.PerspectiveCamera {
 
 /** The near cascade for `cam`, the sun along `sun` (unit, toward the sun). */
 function nearVolume(cam: THREE.PerspectiveCamera, sun: THREE.Vector3): NearCasterVolume {
-  const s = sliceSphere(cam.fov, cam.aspect, cam.near, SH_NEAR_SPLIT_M);
+  const t = Math.tan((cam.fov * Math.PI) / 360);
+  const s = sliceSphere(t * t * (1 + cam.aspect * cam.aspect), cam.near, SH_NEAR_SPLIT_M, { centerDepth: 0, radius: 0 });
   const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
   return { center: cam.position.clone().addScaledVector(fwd, s.centerDepth), sun: sun.clone().normalize(), radius: s.radius, pullback: SH_PULLBACK_M, centerDepth: s.centerDepth };
 }
@@ -665,13 +663,7 @@ describe('offscreen objects: review fixes (plain graphs)', () => {
 });
 
 describe('offscreen objects: review round 2 (plain graphs)', () => {
-  afterEach(() => {
-    setOffscreenObjectsOverride(null);
-    nearCasterHook.fn = null;
-    nearCasterRecord.valid = false;
-    sunShadowsLive.on = false;
-    shadowPassGate.on = false;
-  });
+  afterEach(() => { setOffscreenObjectsOverride(null); });
 
   function setup(): { scene: THREE.Scene; cam: THREE.PerspectiveCamera; list: { mesh: THREE.Object3D; itemType: number }[]; add: (x: number, z: number, itemType?: number) => THREE.Group } {
     setOffscreenObjectsOverride(true);
@@ -761,75 +753,63 @@ describe('offscreen objects: review round 2 (plain graphs)', () => {
     scene.updateMatrixWorld();
     expect(carrier.visible).toBe(false);
   });
+  /** What the host's fit writes into the shadow record (`NearCascadeFit.publishVolume`), by hand: the near volume of a fit. */
+  const publishVolume = (rec: ShadowRecord, v: { center: THREE.Vector3; sun: THREE.Vector3; radius: number; pullback: number; centerDepth: number; texel: number }): void => {
+    rec.cx = v.center.x; rec.cy = v.center.y; rec.cz = v.center.z; rec.sx = v.sun.x; rec.sy = v.sun.y; rec.sz = v.sun.z;
+    rec.radius = v.radius; rec.centerDepth = v.centerDepth; rec.pullback = v.pullback; rec.texel = v.texel; rec.volumeValid = true;
+  };
+  const volumeOf = (center: THREE.Vector3, sun: THREE.Vector3, radius: number, centerDepth: number, pullback: number, texel: number) => ({ center, sun, radius, centerDepth, pullback, texel });
+
   it('page wiring: the published near cascade reaches shadowPass field for field, with two texels of slack', () => {
     const { scene, list } = setup();
-    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
-    const fit = { center: new THREE.Vector3(1.5, 2.5, -3.5), radius: 17.25, texel: 0.0625 };
-    const sunZ = new THREE.Vector3(0.36, 0.48, 0.8);
-    publishNearCaster(fit, sunZ, 11.5, 42.75);
-    expect(nearCasterRecord.valid).toBe(true);
+    const rec = new ShadowRecord();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, shadow: rec });
+    publishVolume(rec, volumeOf(new THREE.Vector3(1.5, 2.5, -3.5), new THREE.Vector3(0.36, 0.48, 0.8), 17.25, 11.5, 42.75, 0.0625));
+    expect(rec.volumeValid).toBe(true);
     const seen: { center: number[]; sun: number[]; radius: number; pullback: number; centerDepth: number; slack: number }[] = [];
     const spy = vi.spyOn(off, 'shadowPass').mockImplementation((v, slack) => {
       seen.push({ center: v.center.toArray(), sun: v.sun.toArray(), radius: v.radius, pullback: v.pullback, centerDepth: v.centerDepth, slack });
       return 0;
     });
-    callNearCasterHook();
+    rec.onFit!();
     expect(spy).toHaveBeenCalledTimes(1);
     expect(seen[0]).toEqual({ center: [1.5, 2.5, -3.5], sun: [0.36, 0.48, 0.8], radius: 17.25, pullback: 42.75, centerDepth: 11.5, slack: 0.125 });
     // readNearCasterVolume alone, into a caller's object.
     const out: NearCasterVolume = { center: new THREE.Vector3(), sun: new THREE.Vector3(), radius: 0, pullback: 0, centerDepth: 0 };
-    expect(readNearCasterVolume(nearCasterRecord, out)).toBe(out);
+    expect(readNearCasterVolume(rec, out)).toBe(out);
     expect([out.center.toArray(), out.sun.toArray(), out.radius, out.pullback, out.centerDepth]).toEqual([[1.5, 2.5, -3.5], [0.36, 0.48, 0.8], 17.25, 42.75, 11.5]);
   });
 
-  it('page wiring: a non-creature is kept for the shadow pass only while the effect is on AND the gate was open', () => {
+  it('page wiring: a non-creature is kept for the shadow pass only while acgl2 drew its casters last frame (the record\'s `drawn`); the volume is offered only once a fit was published', () => {
     const { scene, cam, list, add } = setup();
     const stone = add(0, 6, 0x0); // a non-creature behind the camera
     scene.updateMatrixWorld();
-    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
-    const at = (effect: boolean, gate: boolean): boolean => {
-      sunShadowsLive.on = effect; shadowPassGate.on = gate;
+    const rec = new ShadowRecord();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, shadow: rec });
+    const at = (drawn: boolean): boolean => {
+      rec.drawn = drawn;
       off.decide(cam);
       return isOffscreenSuppressed(stone);
     };
-    expect(at(true, true)).toBe(false);
-    expect(at(true, false)).toBe(true);
-    expect(at(false, true)).toBe(true);
-    expect(at(true, true)).toBe(false);
+    expect(at(true)).toBe(false); // acgl2 draws casters: kept
+    expect(at(false)).toBe(true); // acgl2 draws none (night, a sealed interior, the dusk fade, the indoor skip, the knob off): suppressed
+    expect(at(true)).toBe(false);
   });
 
-  it('page wiring under threeOff: a non-creature is kept while acgl2 drew its casters last frame, whatever three\'s own (stale) gates say; with three drawing, acgl2\'s flag is ignored', () => {
-    const { scene, cam, list, add } = setup();
-    const stone = add(0, 6, 0x0); // a non-creature behind the camera
-    scene.updateMatrixWorld();
-    let threeOff = true;
-    const acgl2 = { drawn: false };
-    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, threeOff: () => threeOff, acgl2Shadow: acgl2, nearCasterRecord, nearCasterHook });
-    const at = (drawn: boolean, effect: boolean, gate: boolean): boolean => {
-      acgl2.drawn = drawn; sunShadowsLive.on = effect; shadowPassGate.on = gate;
-      off.decide(cam);
-      return isOffscreenSuppressed(stone);
-    };
-    expect(at(true, false, false)).toBe(false); // acgl2 draws casters: kept, three's gates closed
-    expect(at(false, true, true)).toBe(true); // acgl2 draws none: suppressed, three's gates open but three's pass does not run
-    threeOff = false;
-    expect(at(true, false, false)).toBe(true); // three draws: acgl2's flag does not count
-    expect(at(false, true, true)).toBe(false);
-  });
-
-  it('page wiring: a throwing safety net turns the feature off (everything woken, nothing suppressed again) and the hook stays installed', () => {
+  it('page wiring: a throwing safety net turns the feature off (everything woken, nothing suppressed again) and the listener stays installed', () => {
     const { scene, cam, list, add } = setup();
     const r = add(0, 6);
     scene.updateMatrixWorld();
-    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
+    const rec = new ShadowRecord();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, shadow: rec });
     off.decide(cam);
     expect(isOffscreenSuppressed(r)).toBe(true);
-    publishNearCaster({ center: new THREE.Vector3(), radius: 10, texel: 0.05 }, new THREE.Vector3(0, 1, 0), 5, 30);
+    publishVolume(rec, volumeOf(new THREE.Vector3(), new THREE.Vector3(0, 1, 0), 10, 5, 30, 0.05));
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(off, 'shadowPass').mockImplementation(() => { throw new Error('boom'); });
-    const hook = nearCasterHook.fn;
-    callNearCasterHook();
-    expect(nearCasterHook.fn).toBe(hook); // the wiring caught it: the pass did not drop the hook
+    const hook = rec.onFit;
+    rec.onFit!();
+    expect(rec.onFit).toBe(hook); // the wiring caught it: the host did not need to drop the listener
     expect(off.hasFailed).toBe(true);
     expect(isOffscreenSuppressed(r)).toBe(false);
     for (let f = 0; f < 5; f++) { off.decide(cam); expect(isOffscreenSuppressed(r)).toBe(false); }
@@ -837,15 +817,16 @@ describe('offscreen objects: review round 2 (plain graphs)', () => {
     err.mockRestore();
   });
 
-  it('page wiring: a safety net removed from the hook turns the feature off at the next decide', () => {
+  it('page wiring: a safety net removed from the record turns the feature off at the next decide', () => {
     const { scene, cam, list, add } = setup();
     const r = add(0, 6);
     scene.updateMatrixWorld();
-    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
+    const rec = new ShadowRecord();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, shadow: rec });
     off.decide(cam);
     expect(isOffscreenSuppressed(r)).toBe(true);
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    nearCasterHook.fn = null; // what pass.ts callNearCasterHook does to a listener that threw
+    rec.onFit = null; // what the shadow host does to a listener that threw
     off.decide(cam);
     expect(off.hasFailed).toBe(true);
     expect(isOffscreenSuppressed(r)).toBe(false);

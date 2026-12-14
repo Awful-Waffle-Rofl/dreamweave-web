@@ -164,6 +164,7 @@ describe('BUG.physicsstate-nodraw-ignored — creation-time visibility (no one-f
       quaternion: { set: () => {}, copy: () => {} },
       scale: { setScalar: () => {}, x: 1 },
       traverse: () => {},
+      children: [],
     };
   }
 

@@ -10,7 +10,7 @@
  *    mutate), and the copies are freed with the object;
  *  - the cache never hands out a disposed material.
  * Drives the real MaterialFactory / MaterialOwnership / ServerObjectManager /
- * PhysicsScriptPlayer / TerrainRenderer code.
+ * PhysicsScriptPlayer code.
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
@@ -22,7 +22,6 @@ import { cellObjectVariantOf } from '../packages/renderer/src/models/RetailLight
 import { applyTranslucency, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 
 const SURFACE = 0x08000123;
 
@@ -105,14 +104,6 @@ describe('disposeObjectTree — one ownership rule for every dispose path', () =
     disposeObjectTree(im);
     expect(imSpy).toHaveBeenCalled();
     expect(geomSpy).not.toHaveBeenCalled();
-  });
-
-  it('TerrainRenderer.disposeAttachment skips a shared cached material', () => {
-    const mf = factory();
-    const shared = mf.getMaterial(SURFACE);
-    const spy = disposeSpy(shared);
-    TerrainRenderer.disposeAttachment(meshWith(shared));
-    expect(spy.count).toBe(0);
   });
 
   it('an owned cellobject variant releases its owned base too', () => {

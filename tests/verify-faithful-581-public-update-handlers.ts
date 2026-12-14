@@ -97,7 +97,7 @@ describe('FAITHFUL.581 — PublicUpdatePosition (0x02DC)', () => {
 
   it('ServerObjectManager has applyPublicLocationUpdate that writes mesh.position', () => {
     expect(SOM).toMatch(/applyPublicLocationUpdate\([\s\S]+landblock: number,[\s\S]+x: number, y: number, z: number,[\s\S]+qw: number/);
-    expect(SOM).toMatch(/obj\.mesh\.position\.set\(wx, clampedY, wz\)/);
+    expect(SOM).toMatch(/this\.placeRoot\(obj, wx, clampedY, wz\)/);
   });
 
   it('main.ts onPublicUpdatePosition routes Location (type=1) through applyPublicLocationUpdate', () => {

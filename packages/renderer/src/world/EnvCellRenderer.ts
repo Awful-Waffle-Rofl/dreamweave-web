@@ -126,7 +126,7 @@ export class EnvCellRenderer {
    * applied earlier in the frame than this update, so they are current on
    * the frame they reappear.
    */
-  updateFurnitureLod(viewerWorld: THREE.Vector3): void {
+  updateFurnitureLod(viewerWorld: THREE.Vector3, cellDrawn?: (cellId: number) => boolean): void {
     if (!this.degradeLod) return;
     for (const entry of this.furniture) {
       const group = entry.group;
@@ -138,6 +138,8 @@ export class EnvCellRenderer {
       }
       if (!(root as THREE.Scene).isScene) { this.furniture.delete(entry); continue; }
       if (!visible) continue;
+      // The dungeon's cell groups no longer carry the drawn set in `visible` (it lives in DungeonViewRecord): an undrawn cell's furniture is skipped here as before.
+      if (cellDrawn && !cellDrawn(group.userData.envCellId as number)) continue;
       group.updateWorldMatrix(true, false);
       _viewerLocal.copy(viewerWorld);
       group.worldToLocal(_viewerLocal);

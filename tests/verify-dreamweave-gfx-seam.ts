@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
-import { GfxPipeline, compositeFragment, type GfxCompositeStage, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
+import { GfxPipeline, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -15,7 +15,7 @@ import {
   createRetailShaderRegistry, ceilingFor, MAIN_ANCHOR, RETAIL_LIGHT_ASSIGN, SCAFFOLD_CACHE_KEY,
   VERTEX_BACK_ANCHOR, VERTEX_FRONT_ANCHOR, type RetailShaderStep,
 } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
-import { DW_LIGHT_CEILING_HDR, DW_SOURCE_RAMP, SCAFFOLD_DEFAULTS, STAGE_ORDER, STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
+import { DW_LIGHT_CEILING_HDR, SCAFFOLD_DEFAULTS, STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { createGfxWorldEnv, NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import {
@@ -28,19 +28,13 @@ import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
-import { createReflectablesSource } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { TerrainRenderer, terrainMaterialHooks, type TerrainMaterialInfo } from '../packages/renderer/src/terrain/TerrainRenderer.js';
-import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
-import type { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
-import type { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
-import type { TMTerrainDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import {
   GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
 } from '../packages/renderer/src/models/RetailLighting.js';
@@ -79,11 +73,6 @@ function frameCtx(effects: Readonly<GfxEffects> = NO_EFFECTS, env: GfxWorldEnv =
 }
 
 describe('Wave B seam: the identity (empty registry = Classic)', () => {
-  it('the HDR ceiling sits below the light-source ramp (a lit surface is never restored as a flame)', () => {
-    expect(DW_SOURCE_RAMP[0]).toBeGreaterThan(DW_LIGHT_CEILING_HDR);
-    expect(DW_SOURCE_RAMP[1]).toBeGreaterThan(DW_SOURCE_RAMP[0]);
-  });
-
   it('the Classic branch is the retail light line itself, as an assignment', () => {
     expect(RETAIL_LIGHT_LINE.startsWith('vec3 acLight = ')).toBe(true);
     expect(RETAIL_LIGHT_ASSIGN).toBe(RETAIL_LIGHT_LINE.slice('vec3 '.length));
@@ -143,12 +132,10 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     expect(shader.uniforms.dwRawLight).toBeUndefined();
   });
 
-  it('with no phase installed (features: []), install registers no step, pass or stage: only the scaffold hook', () => {
+  it('with no phase installed (features: []), install registers no step: only the scaffold hook', () => {
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [] });
     expect(inst.shader.ids).toEqual([]);
     expect(inst.shader.cacheKey()).toBe(SCAFFOLD_CACHE_KEY);
-    expect(inst.pipeline.passIds).toEqual([]);
-    expect(inst.pipeline.stageIds).toEqual([]);
     expect(inst.pipeline.frameHookIds).toEqual(['scaffold']);
     inst.uninstall();
   });
@@ -157,11 +144,9 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('high'), setShaderExtension: () => {}, features: [] });
     const r = fakeRenderer();
-    const quad = captureQuad(r);
     h.frameHook!(asRenderer(r), () => r.render(h.scene, h.camera));
     expect(inst.shader.scaffold.dwRawLight.value).toBe(0);
     expect(inst.shader.scaffold.dwCeiling.value).toBe(1);
-    expect(quad()!.material.uniforms.dwSourceRestore.value).toBe(0);
     inst.uninstall();
   });
 });
@@ -413,24 +398,12 @@ function fakeRenderer(): FakeRenderer {
 }
 const asRenderer = (r: FakeRenderer) => r as unknown as THREE.WebGLRenderer;
 
-/** The last composite quad drawn. */
-function captureQuad(r: FakeRenderer): () => THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null {
-  let last: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
-  const render = r.render.bind(r);
-  r.render = (o, c) => { if (!(o as THREE.Scene).isScene) last = o as never; render(o, c); };
-  return () => last;
-}
-
 function pipeline(effects: () => Readonly<GfxEffects> = () => NO_EFFECTS, env: GfxWorldEnv = NULL_ENV) {
   return new GfxPipeline({
     scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(),
     state: () => ({ chosen: 'high', active: 'high', effects: effects(), chosenEffects: effects() }), env: () => env,
   });
 }
-
-const stage = (id: string, order: number, extra: Partial<GfxCompositeStage> = {}): GfxCompositeStage => ({
-  id, order, enabled: () => true, body: `\t\tc = c; // BODY_${id}`, ...extra,
-});
 
 describe('Wave B seam: frame hooks', () => {
   it('before runs in registration order ahead of the world draw; after runs in reverse once the frame is done', () => {
@@ -442,7 +415,7 @@ describe('Wave B seam: frame hooks', () => {
     p.addFrameHook({ id: 'a', before: (ctx) => log.push(`a.before:${ctx.frame}`), after: () => log.push('a.after') });
     p.addFrameHook({ id: 'b', before: () => log.push('b.before'), after: () => log.push('b.after') });
     p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
-    expect(log).toEqual(['a.before:1', 'b.before', 'world', 'composite', 'b.after', 'a.after']);
+    expect(log).toEqual(['a.before:1', 'b.before', 'world', 'b.after', 'a.after']);
     expect(() => p.addFrameHook({ id: 'a' })).toThrow(/duplicate frame hook/);
     expect(p.frameHookIds).toEqual(['a', 'b']);
   });
@@ -461,7 +434,7 @@ describe('Wave B seam: frame hooks', () => {
     expect(r.target).toBe(outer);
   });
 
-  it('before B throws: B is logged once, C\'s before and after never run, A and B unwind, and the world still draws and composites once', () => {
+  it('before B throws: B is logged once, C\'s before and after never run, A and B unwind, and the world still draws once', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const p = pipeline();
     const r = fakeRenderer();
@@ -469,11 +442,9 @@ describe('Wave B seam: frame hooks', () => {
     p.addFrameHook({ id: 'a', before: () => log.push('a.before'), after: () => log.push('a.after') });
     p.addFrameHook({ id: 'b', before: () => { throw new Error('b'); }, after: () => log.push('b.after') });
     p.addFrameHook({ id: 'c', before: () => log.push('c.before'), after: () => log.push('c.after') });
-    const quad = captureQuad(r);
     let draws = 0;
     p.renderFrame(asRenderer(r), () => { draws++; });
     expect(draws).toBe(1);
-    expect(quad()).not.toBeNull();
     expect(log).toEqual(['a.before', 'b.after', 'a.after']);
     p.renderFrame(asRenderer(r), () => { draws++; });
     expect(draws).toBe(2);
@@ -504,123 +475,7 @@ describe('Wave B seam: frame hooks', () => {
     expect(seen[0].env).toBe(env);
     expect(seen[0].effects).toEqual(presetEffects('medium'));
   });
-
-  it('passes get the env in enabled() and in their context', () => {
-    const env = { ...NULL_ENV, sealedInterior: () => true };
-    const p = pipeline(() => presetEffects('medium'), env);
-    const enabled = vi.fn((_e: Readonly<GfxEffects>, en: GfxWorldEnv) => !en.sealedInterior());
-    p.addPass({ id: 'bloom', order: 1, enabled, render: () => { throw new Error('must not run sealed'); } });
-    p.renderFrame(asRenderer(fakeRenderer()), () => {});
-    expect(enabled).toHaveBeenCalledWith(presetEffects('medium'), env);
-  });
 });
-
-describe('Wave B seam: composite stages', () => {
-  it('no stage: the copied colour is only written by the restore, which is gated on dwSourceRestore and wSrc; tScene is fetched only under the gate', () => {
-    const fs = compositeFragment([]);
-    expect(fs).toContain('vec3 c = texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb;');
-    expect(fs).toContain('float wSrc = 0.0;');
-    expect(fs).toContain('if ( dwSourceRestore > 0.5 ) { s0 = texelFetch( tScene, ivec2( gl_FragCoord.xy ), 0 ).rgb; wSrc = smoothstep( 1.32, 1.6, max( max( s0.r, s0.g ), s0.b ) ); }');
-    expect(count(fs, 'texelFetch( tScene')).toBe(1);
-    expect(fs).not.toContain('dwUv');
-    expect(fs).toContain('if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );');
-    expect(fs).toContain('pc_fragColor = vec4( c, 1.0 );');
-    // `c =` appears exactly in the copy and the gated restore.
-    expect(fs.match(/\bc = /g)).toHaveLength(2);
-    expect(fs).not.toMatch(/texture2?D?\s*\(/);
-  });
-
-  it('stages are spliced lowest order first (ties by registration), each behind its own enable uniform', () => {
-    const p = pipeline();
-    p.addCompositeStage(stage('late', 300));
-    p.addCompositeStage(stage('grade', STAGE_ORDER.grade));
-    p.addCompositeStage(stage('gradeb', STAGE_ORDER.grade));
-    expect(p.stageIds).toEqual(['grade', 'gradeb', 'late']);
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    p.renderFrame(asRenderer(r), () => {});
-    const fs = quad()!.material.fragmentShader;
-    const at = (id: string) => fs.indexOf(`BODY_${id}`);
-    expect(at('grade')).toBeLessThan(at('gradeb'));
-    expect(at('gradeb')).toBeLessThan(at('late'));
-    expect(fs.indexOf('if ( dwStage_grade > 0.5 ) {')).toBeLessThan(at('grade'));
-    // Every stage runs before the restore; with stages, s0 and dwUv are set before the first body.
-    expect(at('late')).toBeLessThan(fs.indexOf('if ( wSrc > 0.0 )'));
-    expect(fs.indexOf('vec3 s0 = texelFetch( tScene')).toBeLessThan(at('grade'));
-    expect(fs.indexOf('vec2 dwUv = ')).toBeLessThan(at('grade'));
-  });
-
-  it('enabled() decides each stage\'s uniform per frame, with the env; adding a stage rebuilds the composite once', () => {
-    let on = false;
-    const env = { ...NULL_ENV };
-    const enabled = vi.fn(() => on);
-    const p = pipeline(() => presetEffects('low'), env);
-    p.addCompositeStage(stage('grade', 1, { enabled }));
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    p.renderFrame(asRenderer(r), () => {});
-    const q1 = quad()!;
-    expect(q1.material.uniforms.dwStage_grade.value).toBe(0);
-    expect(enabled).toHaveBeenLastCalledWith(presetEffects('low'), env);
-    on = true;
-    p.renderFrame(asRenderer(r), () => {});
-    expect(quad()).toBe(q1); // no rebuild between frames
-    expect(q1.material.uniforms.dwStage_grade.value).toBe(1);
-    const dispose = vi.spyOn(q1.material, 'dispose');
-    const remove = p.addCompositeStage(stage('vig', 2));
-    p.renderFrame(asRenderer(r), () => {});
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(quad()).not.toBe(q1);
-    expect(quad()!.material.fragmentShader).toContain('BODY_vig');
-    remove();
-    p.renderFrame(asRenderer(r), () => {});
-    expect(quad()!.material.fragmentShader).not.toContain('BODY_vig');
-    expect(p.stageIds).toEqual(['grade']);
-  });
-
-  it('stage uniforms reach the material; bad or duplicate ids and uniform names throw', () => {
-    const p = pipeline();
-    const dwGExposure = { value: 1 };
-    p.addCompositeStage(stage('grade', 1, { uniforms: { dwGExposure } }));
-    expect(() => p.addCompositeStage(stage('grade', 2))).toThrow(/duplicate composite stage/);
-    expect(() => p.addCompositeStage(stage('Bad', 2))).toThrow(/bad composite stage id/);
-    expect(() => p.addCompositeStage(stage('a', 2, { uniforms: { exposure: { value: 1 } } }))).toThrow(/must start with 'dw'/);
-    expect(() => p.addCompositeStage(stage('b', 2, { uniforms: { dwGExposure: { value: 1 } } }))).toThrow(/already taken/);
-    expect(() => p.addCompositeStage(stage('c', 2, { uniforms: { dwSourceRestore: { value: 1 } } }))).toThrow(/already taken/);
-    expect(() => p.addCompositeStage(stage('d', 2, { uniforms: { dwStage_grade: { value: 1 } } }))).toThrow(/already taken/);
-    expect(() => p.addCompositeStage(stage('e', 2, { uniforms: { dwUv: { value: 1 } } }))).toThrow(/already taken/);
-    expect(p.stageIds).toEqual(['grade']);
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    p.renderFrame(asRenderer(r), () => {});
-    expect(quad()!.material.uniforms.dwGExposure).toBe(dwGExposure);
-  });
-
-  it('the source restore is on only while the scene target is HDR (an enabled hdr pass or stage)', () => {
-    const p = pipeline();
-    let passOn = false, stageOn = false;
-    p.addPass({ id: 'bloom', order: 1, hdr: true, enabled: () => passOn, render: () => {} });
-    p.addCompositeStage(stage('grade', 1, { hdr: true, enabled: () => stageOn }));
-    p.addCompositeStage(stage('ldr', 2)); // enabled, not hdr
-    const r = fakeRenderer();
-    const quad = captureQuad(r);
-    const run = () => {
-      let target: THREE.WebGLRenderTarget | null = null;
-      p.renderFrame(asRenderer(r), () => { target = r.target; });
-      const u = quad()!.material.uniforms;
-      return { hdr: (target as unknown as THREE.WebGLRenderTarget).texture.type === THREE.HalfFloatType, restore: u.dwSourceRestore.value, scene: u.tScene.value === (target as unknown as THREE.WebGLRenderTarget).texture };
-    };
-    expect(run()).toEqual({ hdr: false, restore: 0, scene: true });
-    passOn = true;
-    expect(run()).toEqual({ hdr: true, restore: 1, scene: true });
-    passOn = false; stageOn = true;
-    expect(run()).toEqual({ hdr: true, restore: 1, scene: true });
-    stageOn = false;
-    expect(run()).toEqual({ hdr: false, restore: 0, scene: true });
-  });
-});
-
-// ---------------------------------------------------------------- install: runtime and effects fan-out
 
 function fakeController(chosen: GfxPreset = 'classic'): GfxController & { subs: number; setActive(p: GfxPreset): void } {
   const fx = (p: GfxPreset) => (p === 'classic' ? NO_EFFECTS : presetEffects(p));
@@ -1269,8 +1124,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(GFX_FEATURES).toEqual([installShadows, installSunAim, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows] });
     try {
-      expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
-        .toEqual([['shadows'], [], [], ['scaffold', 'shadows']]);
+      expect([inst.shader.ids, inst.pipeline.frameHookIds])
+        .toEqual([[], ['scaffold', 'shadows']]); // the shadows feature is a frame hook only: acgl2 samples the map itself, no three shader step
     } finally {
       inst.uninstall(); // a failed assertion must not leak a phase's upstream hook into later tests
     }
@@ -1561,156 +1416,30 @@ describe('Water seam: rt.shader.retailOnly', () => {
   });
 });
 
-/** A 512^2 texture per terrain GID (every EoL terrain texture is 512^2). */
-function terrainTextures(): TextureManager {
-  return {
-    getTexture: () => new THREE.DataTexture(new Uint8Array(512 * 512 * 4), 512, 512, THREE.RGBAFormat),
-  } as unknown as TextureManager;
-}
-const terrainDescs = (types: number[]): TMTerrainDesc[] =>
-  types.map((terrainType, i) => ({ terrainType, terrainTex: { texGID: 0x05000100 + i, texTiling: 2 } })) as unknown as TMTerrainDesc[];
-
-/** TerrainRenderer's private material builders (the blend and coarse sites run only while blocks stream in). */
-interface TerrainRendererPrivates {
-  getMergedBlendMaterial(t: number, base: THREE.DataTexture, alphaGID: number, alpha: THREE.DataTexture): THREE.Material;
-  getCoarseTerrainMaterial(t: number): THREE.Material;
-  getCoarseBlendMaterial(t: number, base: THREE.DataTexture, alphaGID: number, alpha: THREE.DataTexture): THREE.Material;
-  getMergedRoadMaterial(alphaGID: number | null, alpha: THREE.DataTexture | null): THREE.Material;
-  getCoarseRoadMaterial(alphaGID: number | null, alpha: THREE.DataTexture | null): THREE.Material;
-}
-
-/** Build materials at all four creation sites (plus both road sites, which must not report): fine and coarse base for grass 0x01 and running water 0x10, a blend of each, twice over (the second call of each site is a cache hit). */
-function buildAllSites(): { tr: TerrainRenderer; made: THREE.Material[] } {
-  const tr = new TerrainRenderer(new THREE.Scene(), { getLoadedMeshes: () => new Map(), clear: () => {} } as unknown as TerrainManager);
-  tr.buildTerrainMaterials(terrainDescs([0x01, 0x10]), terrainTextures());
-  tr.buildTerrainMaterials(terrainDescs([0x01, 0x10]), terrainTextures()); // already built: no new material
-  const p = tr as unknown as TerrainRendererPrivates;
-  const base = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-  const alpha = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-  const made: THREE.Material[] = [];
-  for (let pass = 0; pass < 2; pass++) {
-    for (const t of [0x01, 0x10]) {
-      made.push(p.getMergedBlendMaterial(t, base, 0x05000201, alpha));
-      made.push(p.getCoarseTerrainMaterial(t));
-      made.push(p.getCoarseBlendMaterial(t, base, 0x05000201, alpha));
-    }
-    made.push(p.getMergedRoadMaterial(0x05000301, alpha), p.getCoarseRoadMaterial(0x05000301, alpha));
-  }
-  return { tr, made };
-}
-
-describe('Water seam: TerrainRenderer.terrainMaterialHooks', () => {
-  afterEach(() => { terrainMaterialHooks.created = null; });
-
-  it('is null by default', () => {
-    expect(terrainMaterialHooks.created).toBeNull();
-  });
-
-  it('reports each created base and blend material exactly once, fine and coarse, with its type and role; roads never', () => {
-    const calls: Array<[THREE.Material, TerrainMaterialInfo]> = [];
-    terrainMaterialHooks.created = (m, info) => { calls.push([m, { ...info }]); };
-    const { made } = buildAllSites();
-    expect(calls.map(([, i]) => i)).toEqual([
-      { terrainType: 0x01, role: 'base', coarse: false },
-      { terrainType: 0x10, role: 'base', coarse: false },
-      { terrainType: 0x01, role: 'blend', coarse: false },
-      { terrainType: 0x01, role: 'base', coarse: true },
-      { terrainType: 0x01, role: 'blend', coarse: true },
-      { terrainType: 0x10, role: 'blend', coarse: false },
-      { terrainType: 0x10, role: 'base', coarse: true },
-      { terrainType: 0x10, role: 'blend', coarse: true },
-    ]);
-    expect(new Set(calls.map(([m]) => m)).size).toBe(calls.length); // each material once
-    // The reported materials are the ones the sites hand out (the road materials are not among them).
-    const reported = new Set(calls.map(([m]) => m));
-    const roads = [made[6], made[7]];
-    for (const m of made) expect(reported.has(m)).toBe(!roads.includes(m));
-  });
-});
-
-describe('Water seam: pool meshes and the reflectables source', () => {
-  const LB = 0x7f7fffff, LB2 = 0x7f7effff;
-  /** A block: the western 4 vertex columns `water`, the rest grass (0x01). */
-  function block(id: number, water: number): LandblockMesh {
-    const terrain: number[] = [], heights: number[] = [];
-    for (let col = 0; col < 9; col++) for (let row = 0; row < 9; row++) { terrain.push((col < 4 ? water : 0x01) << 2); heights.push(0); }
-    return new LandblockMesh({ heights, terrain, landHeightTable: new Float32Array(256), landblockId: id });
-  }
-
-  it('poolMeshes is the base pool then the overlay pool; poolVersion moves only when the mesh set changes, a same-size swap included', () => {
-    const blocks = new Map([[LB, block(LB, 0x14)], [LB2, block(LB2, 0x10)]]);
-    let next: { loaded: number[]; unloaded: number[] } = { loaded: [LB], unloaded: [] };
-    const manager = {
-      clear: () => {}, getLoadedMeshes: () => new Map(),
-      update: () => { const r = next; next = { loaded: [], unloaded: [] }; return r; },
-      getMesh: (id: number) => blocks.get(id),
-    } as unknown as TerrainManager;
-    const tr = new TerrainRenderer(new THREE.Scene(), manager);
-    tr.buildTerrainMaterials(terrainDescs([0x01, 0x10, 0x14]), terrainTextures());
-    expect([tr.poolMeshes(), tr.poolVersion]).toEqual([[], 0]);
-    tr.update(0x7f * 192 + 1, 0x7f * 192 + 1);
-    const meshes = tr.poolMeshes();
-    expect(meshes).toEqual([...tr.baseTerrainPool.meshes, ...tr.overlayMergePool.meshes]);
-    expect(meshes.length).toBe(2); // grass and sea
-    const v1 = tr.poolVersion;
-    expect(v1).toBe(1);
-    expect(tr.poolVersion).toBe(v1); // nothing changed
-    // Swap the sea block for a river block: still two pool meshes (grass kept, sea gone, river new).
-    next = { loaded: [LB2], unloaded: [LB] };
-    tr.update(0x7f * 192 + 1, 0x7f * 192 + 1);
-    const swapped = tr.poolMeshes();
-    expect(swapped.length).toBe(2);
-    expect(swapped).not.toEqual(meshes);
-    expect(tr.poolVersion).toBe(v1 + 1);
-    tr.clear();
-    expect(tr.poolVersion).toBe(v1 + 2);
-  });
-
-  it('createReflectablesSource returns one object until a source moves, then a fresh one with the next version', () => {
-    const terrainList: THREE.Mesh[] = [new THREE.Mesh()];
-    const terrain = { poolMeshes: () => [...terrainList], poolVersion: 3 };
-    const set = new Set<THREE.Object3D>([new THREE.Object3D()]);
-    const buildings = { meshes: set, version: 0 };
-    const src = createReflectablesSource(terrain, buildings);
-    const a = src();
-    expect([a.version, a.terrain, a.buildings]).toEqual([1, terrainList, [...set]]);
-    expect(src()).toBe(a);
-    set.add(new THREE.Object3D()); buildings.version++;
-    const b = src();
-    expect([b.version, b.buildings.length]).toEqual([2, 2]);
-    terrainList.push(new THREE.Mesh()); terrain.poolVersion++;
-    const c = src();
-    expect([c.version, c.terrain.length]).toEqual([3, 2]);
-    expect(src()).toBe(c);
-  });
-});
-
 describe('Water seam: the world env sources', () => {
-  it('NULL_ENV: outdoors view, no ambient, no sky colours, no blocks, radius 0, nothing to reflect', () => {
+  it('NULL_ENV: outdoors view, no ambient, no sky colours, no blocks, radius 0', () => {
     expect([NULL_ENV.indoorView(), NULL_ENV.ambient(), NULL_ENV.skyColors(), NULL_ENV.terrainBlocks().size, NULL_ENV.terrainLoadRadius()])
       .toEqual([false, null, null, 0, 0]);
-    expect(NULL_ENV.reflectables()).toEqual({ version: 0, terrain: [], buildings: [] });
   });
 
-  it('createGfxWorldEnv forwards the indoor view, ambient, sky colours, terrain and reflectables live; absent sources read empty', () => {
+  it('createGfxWorldEnv forwards the indoor view, ambient, sky colours, terrain live; absent sources read empty', () => {
     const ambient = new THREE.AmbientLight();
     const horizon = new THREE.Color(0.2, 0.3, 0.4), zenith = new THREE.Color(0.1, 0.1, 0.3);
     const sky = { directionalLight: null, isSealedInterior: false, ambient, horizonColor: horizon, skyColor: zenith };
     let indoor: object | null = null;
     const blocks = new Map([[0x7f7fffff, { cellTerrainTypes: [], cellCornerTerrainTypes: [], geometry: { positions: new Float32Array(0) } }]]);
     let terrain: { getLoadedMeshes(): typeof blocks; getLoadRadius(): number } | null = null;
-    const refl = { version: 4, terrain: [], buildings: [] };
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
-    const env = createGfxWorldEnv({ ...base, skybox: sky, indoorView: () => indoor, terrain: () => terrain, reflectables: () => refl });
-    expect([env.indoorView(), env.ambient(), env.terrainBlocks().size, env.terrainLoadRadius(), env.reflectables()]).toEqual([false, ambient, 0, 0, refl]);
+    const env = createGfxWorldEnv({ ...base, skybox: sky, indoorView: () => indoor, terrain: () => terrain });
+    expect([env.indoorView(), env.ambient(), env.terrainBlocks().size, env.terrainLoadRadius()]).toEqual([false, ambient, 0, 0]);
     expect(env.skyColors()).toEqual({ horizon, zenith });
     expect(env.skyColors()!.horizon).toBe(horizon);
     indoor = {};
     terrain = { getLoadedMeshes: () => blocks, getLoadRadius: () => 8 };
     expect([env.indoorView(), env.terrainBlocks(), env.terrainLoadRadius()]).toEqual([true, blocks, 8]);
     const bare = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false } });
-    expect([bare.indoorView(), bare.ambient(), bare.skyColors(), bare.terrainBlocks().size, bare.terrainLoadRadius(), bare.reflectables().version])
-      .toEqual([false, null, null, 0, 0, 0]);
+    expect([bare.indoorView(), bare.ambient(), bare.skyColors(), bare.terrainBlocks().size, bare.terrainLoadRadius()])
+      .toEqual([false, null, null, 0, 0]);
   });
 });
 

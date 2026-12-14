@@ -31,7 +31,7 @@ export type CellMode = typeof CELL_MODE_OUTDOORS | typeof CELL_MODE_INDOOR_VIEW 
 /**
  * One frame of cell visibility. Reused: the same object and sets every frame (valid until the next `update`; copy what is kept).
  *
- * - `drawn`: the cells whose three groups are visible this frame (surface cells with `mesh.visible`; dungeon groups the cell flood draws). The census
+ * - `drawn`: the cells that draw this frame (surface cell record slots with `visible`; dungeon cells the flood rule draws, else the PVS slots). The census
  *   contract: acgl2 draws exactly these.
  * - `rects`: the cells clipped to a portal-flood rectangle (indoor view only: the cells the flood from the camera's cell reaches). A drawn cell with
  *   no rect draws unclipped, depth-tested with the landscape, as three does.
@@ -63,11 +63,11 @@ export interface IndoorViewLike {
   readonly cells: ReadonlySet<number>;
 }
 
-/** The slice of DungeonRenderer + DungeonCellFlood the feed reads. */
+/** The slice of the dungeon view record + DungeonCellFlood the feed reads. */
 export interface DungeonFeedSource {
   /** True while the player is in a dungeon with its cells streamed. */
   active(): boolean;
-  /** DungeonRenderer.cellGroups: the streamed cell groups by FULL cell id. */
+  /** DungeonViewRecord.cells: the streamed cell slots by FULL cell id (`visible` = the player's-PVS answer, the fallback). */
   cells(): ReadonlyMap<number, { visible: boolean }>;
   /** DungeonCellFlood.drawnCells(camera): the env cells (low 16 bits) the rule draws, null when the rule has no answer (every streamed group then draws). */
   drawnCells(camera: CellCamera): ReadonlySet<number> | null;
@@ -116,7 +116,7 @@ export interface CellFeedCounts { loaded: number; refused: number; loads: number
  * never cleared (CellIdSet), the bookkeeping maps only update existing keys, and the traversals use `forEach` with member callbacks.
  *
  * Call it once per frame, after the camera is final and after the three-side rules ran (`applySurfaceCellVisibility`, `updateIndoorView`,
- * `DungeonCellFlood.apply`), and BEFORE the dungeon rule's `restore()`: it reads the visibility they wrote and `drawnCells`. When building the frame throws,
+ * `DungeonCellFlood.settle`): it reads the visibility they wrote and `drawnCells`. When building the frame throws,
  * `setCellFrame` is skipped (acgl2 keeps the last good frame).
  */
 export class Acgl2CellFeedHub {
@@ -296,8 +296,8 @@ export class Acgl2CellFeedHub {
       f.landscape = false;
       const drawn = sources.dungeon.drawnCells(camera);
       this.curDrawn = drawn;
-      // DungeonCellFlood.apply shows the streamed groups whose cell is in the set; when none of them is (the black-frame guard) it stands down
-      // and every group draws as the page's PVS left it.
+      // The rule draws the streamed cells whose index is in the set; when none of them is (the black-frame guard) it stands down
+      // and every cell draws as the player's PVS slots left it.
       this.curAnyInDrawn = false;
       if (drawn && drawn.size > 0) sources.dungeon.cells().forEach(this.probeDungeonDrawn);
       sources.dungeon.cells().forEach(this.collectDungeon);

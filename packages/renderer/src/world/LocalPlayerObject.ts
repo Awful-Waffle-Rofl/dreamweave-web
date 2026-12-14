@@ -20,9 +20,12 @@
  */
 import type * as THREE from 'three';
 import type { PhysicsScript } from '@ac/dat-parser';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { playCreationDefaultScript } from '../effects/PlayScriptResolve.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { DegradeLod } from '../models/DegradeLod.js';
+import { refreshRecord } from '../models/ObjectTranslucency.js';
+import { linkPartRecord } from '../models/PartRecordLink.js';
 
 export interface SetupDefaultsDeps {
   /** The Setup's DefaultScript DID (0 / undefined = none). */
@@ -58,8 +61,16 @@ export interface LocalPlayerCreate {
  * physobj id == player_iid), the wire sound table (set_description @
  * 00514f40), ObjScale from the PhysicsDesc, and its Setup tag.
  */
-export function initLocalPlayerObject(model: THREE.Object3D, create: LocalPlayerCreate): void {
+export function initLocalPlayerObject(model: THREE.Object3D, create: LocalPlayerCreate, record: ObjectRecord): void {
   model.name = `player_${create.name}`;
+  // The record is what acgl2 reads (never degraded, ObjScale); the three root keeps both for DegradeLod and the part matrices until C1b deletes the mesh.
+  record.noDegrade = true;
+  // A new model starts unfaded: the record outlives the model it faded (a rebuild in first person), so its level is reset and the next applyViewerFade re-fades the new root.
+  record.viewerFadeQ = 0;
+  // C1a-2: the model's part state is mirrored into the record from here on (the part writers find it through the link). The parts the build made, and any state they already carry, are filed now.
+  linkPartRecord(model, record);
+  refreshRecord(model);
+  record.objScale = create.objScale && create.objScale > 0 ? create.objScale : 1;
   model.userData[DegradeLod.NO_DEGRADE_KEY] = true;
   model.userData[SOUND_TABLE_KEY] = create.soundTableId || 0;
   if (create.objScale && create.objScale !== 1) model.scale.setScalar(create.objScale);
@@ -81,8 +92,8 @@ export class LocalPlayerDefaults {
   constructor(private readonly deps: () => SetupDefaultsDeps) {}
 
   /** A new own model was built (login, or a re-sent own CreateObject). */
-  built(model: THREE.Object3D, create: LocalPlayerCreate): void {
-    initLocalPlayerObject(model, create);
+  built(model: THREE.Object3D, create: LocalPlayerCreate, record: ObjectRecord): void {
+    initLocalPlayerObject(model, create, record);
     this.pending = { model, setupId: create.setupId };
   }
 

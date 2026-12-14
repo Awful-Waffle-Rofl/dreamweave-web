@@ -34,7 +34,7 @@
  * ObjectLightCarrier is a scene child and server-object emitters are world-space scene children, SpellEffects.ts); a root
  * whose subtree changed size since it was measured (a wielded item: it is measured again); every non-creature while the sun
  * shadow pass is expected to draw (they may cast in the far cascade); and a creature inside a conservative copy of the
- * near shadow cascade's caster volume (creature parts cast only there, shadows/casters.ts). The shadow pass calls
+ * near shadow cascade's caster volume (creature parts cast only there: acgl2 PartCaster). The shadow pass calls
  * `shadowPass` with the volume it actually fitted, before any caster draws: it wakes any creature the conservative copy
  * missed and, when decide expected no pass (the gate turned on this frame), every non-creature, so no cascade is ever
  * drawn with a caster missing. Nothing is hidden at all while the indoor view is up (it draws the scene several times
@@ -90,7 +90,7 @@ export function isOffscreenSuppressed(o: THREE.Object3D): boolean { return (o as
  */
 export function isOffscreenHidden(o: THREE.Object3D): boolean { return (o as Root)[HIDDEN] === true; }
 
-/** ItemType Creature (shadows/casters.ts uses the same constant). */
+/** ItemType Creature (acgl2 PartCaster uses the same constant). */
 const TYPE_CREATURE = 0x10;
 
 export interface OffscreenCandidate { readonly mesh: THREE.Object3D | null; readonly itemType: number }
@@ -139,7 +139,7 @@ export interface OffscreenOptions {
   casterVolume?: () => NearCasterVolume | null;
   /** A root whose light lives outside its subtree (offscreenLightKeep.ts): never suppressed. */
   holdsLight?: (root: THREE.Object3D) => boolean;
-  /** Whether the shadow pass's safety net (`shadowPass`, through live.ts nearCasterHook) is still installed; false turns the feature off (`fail`). */
+  /** Whether the shadow pass's safety net (`shadowPass`, through the shadow record's onFit listener) is still installed; false turns the feature off (`fail`). */
   shadowNetLive?: () => boolean;
   /**
    * Dungeon viewers (dreamweave/perf/unreachedCells.ts): the env cells (low 16 bits) the portal flood from the CAMERA's cell reaches this frame, called once per
@@ -402,8 +402,8 @@ export class OffscreenObjects {
   }
 
   /**
-   * The shadow pass, right after it fitted the near cascade and before any caster draws (shadows/pass.ts recordNear, through
-   * live.ts nearCasterHook). Wakes every suppressed creature inside the volume it fitted, and, when decide did not expect the
+   * The shadow pass, right after it fitted the near cascade and before any caster draws (dreamweave/acgl2/shadowHost.ts, through
+   * the shadow record's onFit listener). Wakes every suppressed creature inside the volume it fitted, and, when decide did not expect the
    * pass this frame (the gate opened since), every suppressed non-creature too (they may cast in either cascade). Returns
    * how many woke.
    */

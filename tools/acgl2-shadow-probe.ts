@@ -1,11 +1,11 @@
 /**
  * acgl2-shadow-probe: read the M6 lightweight sun shadow's own state in the live client (debug build): the knob, what the caster list held on the last shadow frame,
- * how many parts carry caster bits, and whether three's shadow pass ran. Output: `<runs-dir>/<label>/shadow-probe.json`. Exit 0, or 3 when the page has no acgl2 contract.
+ * how many parts carry caster bits, and the host's shadow report (gfxDebug.info().shadows: the gate, strength, indoor skip and whether the fit ran). Output: `<runs-dir>/<label>/shadow-probe.json`. Exit 0, or 3 when the page has no acgl2 contract.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-shadow-probe.ts --scenario eastham-square --label shadowprobe --param acgl2shadow=1
  *
- * Under threeOff (the shadow's end state: three draws nothing) add `--param acgl2threeoff=1` and NO shadow parameter: the shadow is on by default there at the High tier (`--param acgl2shadow=0` is
- * the off control). Both shots (shadow on, shadow off) are then acgl2-only frames, `threeShadows.near.renders` must stay 0 (three's shadow pass never ran), `shadowOn.worldShadowCasters` is the
+ * The shadow is on by default at the High tier (`--param acgl2shadow=0` is the off control; acgl2 draws the frame and the map itself, three draws nothing). `hostShadows.fitted` says the
+ * host fitted the last frame, `shadowOn.worldShadowCasters` is the
  * caster records acgl2 drew into the map on the last frame (above 0 at High, 0 below it) and `onVsOff.darker` is the shadow's own pixels.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -70,7 +70,7 @@ const READ_JS = `(() => {
   if (cur) { cur.begin(0); for (let i = cur.next(); i >= 0; i = cur.next()) { listed++; if (w && i < w.dynCap) dynListed++; } }
   return { enabled: h.enabled, shadowKnob: h.knobs.shadow, shadowStats: inst.shadowStats ? JSON.parse(JSON.stringify(inst.shadowStats)) : null,
     partLimit: w ? w.partLimit : null, flaggedParts: total, nearParts: near, farParts: far, clipParts: clip, nearListedNow: listed, dyn: { dynCap: w ? w.dynCap : null, alive: dynAlive, posed: dynPosed, flagged: dynFlagged, posedNoCaster: dynNoNear, listedApprox: dynListed }, objects: info ? info.objects : null,
-    threeShadows: g && g.shadows ? JSON.parse(JSON.stringify(g.shadows)) : null, hasCasterBitsFn: !!(w && w.store && w.store.casterBits), hasBatchCasterFn: !!(w && w.store && w.store.batchCaster) };
+    hostShadows: g && g.shadows ? JSON.parse(JSON.stringify(g.shadows)) : null, hasCasterBitsFn: !!(w && w.store && w.store.casterBits), hasBatchCasterFn: !!(w && w.store && w.store.batchCaster) };
 })()`;
 
 export async function main(argv: string[]): Promise<number> {

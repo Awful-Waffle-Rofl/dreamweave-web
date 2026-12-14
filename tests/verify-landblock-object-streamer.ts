@@ -491,6 +491,41 @@ describe('PERF.3 — lazy interior cells', () => {
   });
 });
 
+describe('LandblockObjectStreamer - the surface cell record (C2-sf)', () => {
+  // The same block as the PERF.3 cases: stab cells 0x100 / 0x101, a deeper room 0x102 built on demand.
+  const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+  const cellPortals = { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101], 0x103: [0x104], 0x104: [0x103, 0x105], 0x105: [0x104] };
+  const BK = (0x20 << 8) | 0x30;
+  const slots = (h: ReturnType<typeof makeStreamer>) => h.streamer.surfaceCellRecord.blocks.get(BK)?.meshes;
+
+  it('mirrors the registry: a slot per built cell (stab cells drawn, demand cells not), the stab set shared, slots retired with their mesh, the block gone with the registry entry', () => {
+    const h = makeStreamer({ loadRadius: 8, numCells: 6, portals, cellPortals });
+    h.streamer.loadNow(0x20, 0x30);
+    expect([...slots(h)!.keys()].sort()).toEqual([0x100, 0x101]);
+    expect(slots(h)!.get(0x100)!.visible).toBe(true);
+    expect(h.streamer.surfaceCellRecord.blocks.get(BK)!.stabSet).toBe(h.streamer.surfaceCellRegistry.get(BK)!.stabSet);
+    expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
+    expect(slots(h)!.get(0x102)!.visible).toBe(false);
+    expect([...slots(h)!.keys()].sort()).toEqual([...cellsOf(h, BK)!.keys()].sort());
+    expect(h.streamer.retireSurfaceCells(-1)).toBe(1);
+    expect([...slots(h)!.keys()].sort()).toEqual([0x100, 0x101]);
+    const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
+    h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
+    expect(h.streamer.surfaceCellRecord.blocks.has(BK)).toBe(false);
+  });
+
+  it('the sealed-interior toggle hides every slot and restores only the ones it hid (a slot the rule hid stays hidden)', () => {
+    const h = makeStreamer({ numCells: 6, portals, cellPortals });
+    h.streamer.loadNow(0x20, 0x30);
+    slots(h)!.get(0x101)!.visible = false; // the surface rule hid it
+    h.streamer.setLandscapeVisible(false);
+    expect([...slots(h)!.values()].every((m) => !m.visible)).toBe(true);
+    h.streamer.setLandscapeVisible(true);
+    expect(slots(h)!.get(0x100)!.visible).toBe(true);
+    expect(slots(h)!.get(0x101)!.visible).toBe(false);
+  });
+});
+
 describe('VISUAL.dat-static-default-scripts — landblock statics carry their Setup DefaultScript', () => {
   const POOLED_TORCH = 0x020001eb;   // batched Setup static, DefaultScript 0x3300000b
   const FALLBACK_LAMP = 0x020005d8;  // per-object Setup static, DefaultScript 0x330006f8

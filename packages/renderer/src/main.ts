@@ -59,10 +59,11 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
+import { ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
 import { normalizeLandscapeDrawDistance, adaptedDrawDistance, adaptiveDrawDistanceSteps } from './world/LandscapeDrawDistance.js';
@@ -71,7 +72,8 @@ import { textureSamplerPrefs, type TexturePrefValues } from './models/TextureSam
 import { detailTexturing } from './models/DetailTexturing.js';
 import { DegradeLod } from './models/DegradeLod.js';
 import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrainAmbience.js';
-import { TerrainRenderer } from './terrain/TerrainRenderer.js';
+import { TerrainStreamer } from './terrain/TerrainStreamer.js';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { SceneryInstancer } from './terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from './terrain/SceneryInstancePool.js';
 import { collectLiveResources } from './models/ResourceSweep.js';
@@ -159,7 +161,7 @@ import { buildReporters } from './dreamweave/buildReporters.js';
 import { buildLightWorldReporter, framePhaseTimerFor, reusableDrawStats } from './dreamweave/buildLightWorldReporter.js';
 import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
-import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
+import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
@@ -177,7 +179,8 @@ import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, door
 import { DoorwayQueries, applyQuerySuspension, chooseDoorwayQueries, queryRuleForced, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { createWorldPoolLodUpdate } from './dreamweave/perf/poolLod.js';
-import { acgl2ShadowRecord, cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -187,13 +190,9 @@ import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
-import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
-import { applyOverlayArray, overlayArrayOn } from './dreamweave/perf/overlayArray.js';
-import { setOverlayArrayMaxLayers } from './terrain/OverlayArrayMerge.js';
-import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
-import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
+import { Acgl2FeedHub, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
@@ -201,7 +200,7 @@ import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
-import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
+import { IndoorViewRecord, floodIndoorClips, backdropVisible as recordBackdropVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -224,6 +223,7 @@ import {
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
+import { CellCameraArrays } from './dreamweave/acgl2/frameInput.js';
 import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
 import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
@@ -358,7 +358,7 @@ import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { parseListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
-import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, drawnWorldPos, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
+import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
@@ -373,9 +373,8 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
-import { setCellStencilClip } from './world/PortalPunch.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -565,7 +564,7 @@ import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
-import { PHYSICS_STATE_KEY } from './models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY, refreshRecord } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
@@ -2449,9 +2448,6 @@ async function main() {
     fogFar: 1800,
   });
   sceneManager.initRenderer(canvas);
-  // DreamWeave perf (draw-merge, step 2): opaque draws sorted by program before material; OFF by default (not pixel-identical, see the file); `?opaquesort=1` turns it on where URL overrides are honoured (dreamweave/perf/opaqueProgramSort.ts).
-  let opaqueSortOverride: boolean | null = null;
-  applyOpaqueProgramSort(sceneManager);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
@@ -2706,7 +2702,9 @@ async function main() {
     GameUI.readPersistedOptionsSettings().landscapeDrawDistance));
   const terrainManager = new TerrainManager({ loadRadius: initialLandscapeDrawDistance, landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
-  const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
+  // C3-tr: terrain DATA streams here and acgl2 plans and meshes its own terrain; the load / unload log (the landblock events record) is what its feed hub follows.
+  const landblockEvents = new LandblockEvents();
+  const terrainStreamer = new TerrainStreamer(terrainManager, landblockEvents);
 
   // RELEASE.streaming-charselect-weight — streamed DATs: the terrain
   // materials and sky objects read the world pack, which loads behind
@@ -2733,9 +2731,6 @@ async function main() {
       // terrain_desc[1] (building) / [2] (environment) detail surfaces. First: webac#23's
       // landscape surface ([0]) decides whether the terrain materials below carry the pass.
       const detail = detailTexturing.loadSurfaces(texMerge, textureManager);
-      terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-      terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-      terrainRenderer.buildRoadOverlays(texMerge, textureManager);
       console.log(`[AC] Detail texturing → building ${detail.building ? `0x${detail.building.texGID.toString(16)} ×${detail.building.tiling}` : 'none'},`
         + ` environment ${detail.environment ? `0x${detail.environment.texGID.toString(16)} ×${detail.environment.tiling}` : 'none'},`
         + ` ${detailTexturing.isEnabled ? 'on' : 'off'}`
@@ -2763,7 +2758,7 @@ async function main() {
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
   // The renderer is acgl2 with three off in every build; every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
-  const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err));
+  const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err), landblockEvents);
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
   // M6: three draws nothing (always: the hook stays installed), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
@@ -2773,8 +2768,6 @@ async function main() {
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
-  // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
-  terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
   const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
   const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); };
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
@@ -2790,8 +2783,6 @@ async function main() {
   // fallbacks) degrades through the same system as everything else.
   envCellRenderer.setDegradeLod(degradeLod);
   const pooledBuildingMeshes = new Set<THREE.Object3D>();
-  /** Bumped on every add or remove below (DreamWeave Enhanced water mirror: GfxWorldEnv.reflectables). */
-  let pooledBuildingVersion = 0;
   // CORE.17.h.g.c.b — building shells draw through their detail-pass
   // material variants (RenderDeviceD3D::DrawBuilding @ 0059f2a0 sets
   // Render::building_detail_surface around the building parts only).
@@ -2805,8 +2796,8 @@ async function main() {
   );
   const buildingsPool = new SceneryInstancePool(
     buildingInstancer, 'bldginst',
-    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; },
-    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; },
+    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); },
+    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); },
     { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
   /** The per-frame degrade-level pass over the three pools (skips scenery and statics under threeOff; dreamweave/perf/poolLod.ts). */
@@ -2862,19 +2853,6 @@ async function main() {
   // per landblock, their collision keys, the sealed-interior landscape
   // toggle and the budgeted load scheduler live in LandblockObjectStreamer
   // (world/LandblockObjectStreamer.ts); main.ts supplies the world services.
-  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
-  // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
-  applyTerrainCull(terrainRenderer);
-  // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; ON by default in DreamWeave (the owner accepted the residual pixel differences, see the file); `?overlayarray=0` turns it off (dreamweave/perf/overlayArray.ts).
-  // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh. Read only when the merge
-  // is going to run (with ?overlayarray=0 nothing of the merge runs), and again when acDebug turns it on.
-  const readOverlayArrayLimit = (): void => {
-    const arrayGl = sceneManager.renderer?.getContext() as WebGL2RenderingContext | undefined;
-    if (arrayGl?.MAX_ARRAY_TEXTURE_LAYERS !== undefined) setOverlayArrayMaxLayers(arrayGl.getParameter(arrayGl.MAX_ARRAY_TEXTURE_LAYERS) as number);
-  };
-  if (overlayArrayOn()) readOverlayArrayLimit();
-  applyOverlayArray(terrainRenderer);
-  let overlayArrayOverride: boolean | null = null;
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
   // stabs) run their Setup DefaultScript like every CPhysicsObj
   // (CPhysicsObj::InitDefaults @ 005139d0): torch flames, braziers, lamp
@@ -2911,7 +2889,6 @@ async function main() {
     cellDb,
     addToScene: o => { sceneManager.add(o); },
     removeFromScene: o => { sceneManager.scene.remove(o); },
-    setTerrainVisible: v => terrainRenderer.setLandscapeVisible(v),
     instancer: sceneryInstancer,
     buildingInstancer,
     // Debug builds: a block's objects being shown / hidden is also told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the
@@ -2971,9 +2948,9 @@ async function main() {
     ...(isDreamWeave() ? gfxStreamerDeps() : {}),
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
-  const arrivalRing = createArrivalRing(landblockObjects, terrainRenderer);
-  // DreamWeave release-frame split (?terrainslice=, on by default in DreamWeave; ?terrainslice=0 turns it off) - the held-arrival sites' terrain update: visuals deferred under the hold; off: update as before.
-  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainRenderer.update(worldX, worldZ, arrivalRing.terrainUpdateOptions());
+  const arrivalRing = createArrivalRing(landblockObjects);
+  // The held-arrival sites' terrain update: the streamer loads the data and logs the landblocks (the hub follows the log once per frame).
+  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainStreamer.update(worldX, worldZ);
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
@@ -3146,6 +3123,8 @@ async function main() {
   // whole under-terrain dungeon complexes (e.g. 0xACB5: 238 cells) —
   // rendered permanently while the player stood outdoors.
   const surfaceCellRegistry = landblockObjects.surfaceCellRegistry; // blockKey → cells (streamer-owned)
+  /** The same cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
+  const surfaceCellRecord = landblockObjects.surfaceCellRecord;
   let appliedSurfaceCellGeneration = -1;  // last generation the rule was applied to
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
   let currentSurfaceCellId = 0;           // full 32-bit cell id; 0 = outdoors
@@ -3155,7 +3134,6 @@ async function main() {
   // BUG.cell-floor-terrain-fight - building cells seen from outdoors draw only inside their punched
   // doorway (buildingCells.SurfaceCellClip); acDebug.setDoorwayClip is the A/B toggle.
   let surfaceCellClipEnabled = true;
-  const surfaceCellClip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
   // DreamWeave perf - clipped cell walls whose box misses every open punch skip their draw (dreamweave/world/doorwayRectCull.ts).
   const doorwayRectCull = new DoorwayRectCull();
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
@@ -3223,10 +3201,6 @@ async function main() {
       },
     }, surfaceCellRegistry, sceneManager.camera);
   }
-  /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
-  function releaseSurfaceCellClips(): void {
-    for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
-  }
   const surfaceCamPos = new THREE.Vector3();
   /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
   const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
@@ -3253,7 +3227,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) { releaseSurfaceCellClips(); return; }
+    if (!landblockObjects.landscapeVisible) return;
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3307,9 +3281,7 @@ async function main() {
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
-    surfaceCellClip.enabled = surfaceCellClipEnabled;
-    applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
-      surfacePortalGatingEnabled ? surfaceView : undefined, surfaceCellClip);
+    applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
   }
   // BUG.bunker-terrain-over-stairs — retail keys its indoor draw on the
   // VIEWER's cell (SmartBox::RenderNormalMode @ 00453aa0): with the camera in
@@ -3319,6 +3291,8 @@ async function main() {
   // (scene/IndoorView.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
+  // The cell lookup both indoor-view records use: one closure for the session (it reads indoorViewCellId when called), not one per frame.
+  const indoorViewCellAt = (x: number, y: number, z: number): number => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId);
   /** A cell read for the viewer's PVS missed a streamed file: read again at the next frame after it arrives (cellResidency.readRetryingOnArrival). */
   let indoorViewReread = false;
   let indoorViewPvs = new Set<number>();
@@ -3362,7 +3336,7 @@ async function main() {
     // ...and show them this frame (the surface rule ran from the player's cell): the flood picks
     // the ones the cell pass draws, the rest draw with the landscape, depth-tested.
     if (indoorViewPvs.size > 0) {
-      const meshes = surfaceCellRegistry.get(indoorViewCellId >>> 16)?.meshes;
+      const meshes = surfaceCellRecord.blocks.get(indoorViewCellId >>> 16)?.meshes;
       if (meshes) for (const c of indoorViewPvs) { const m = meshes.get(c); if (m) m.visible = true; }
     }
     if (indoorViewPvs.size > 0 && (!indoorViewPortals || !indoorViewGraph) && --indoorViewPortalRetry <= 0) {
@@ -3377,7 +3351,7 @@ async function main() {
       blockKey: indoorViewCellId >>> 16,
       cells: indoorViewPvs,
       playerCellId: currentSurfaceCellId,
-      cellAt: (x, y, z) => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId),
+      cellAt: indoorViewCellAt,
       outsidePortals: indoorViewPortals ?? undefined,
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
@@ -3387,7 +3361,10 @@ async function main() {
     } : null;
     // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
     // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
-    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
+    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
+      indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
+      indoorViewCellAt,
+    );
     else acgl2IndoorViewRecord.clear();
   }
 
@@ -3562,8 +3539,8 @@ async function main() {
     landblockObjects.setLoadRadius(r);
     console.log(`[AC] Landscape draw distance → ${r} landblocks (${r * 2 + 1}×${r * 2 + 1} grid)`);
     // Nothing streamed yet (pre-world) — startGame() loads with the new radii.
-    if (terrainRenderer.meshCount === 0 && terrainRenderer.pendingVisualCount === 0) return true;
-    terrainRenderer.update(playerWorldX, playerWorldZ);
+    if (terrainStreamer.loadedBlockCount === 0) return true;
+    terrainStreamer.update(playerWorldX, playerWorldZ);
     feedTerrainCollision(playerWorldX, playerWorldZ);
     const { blockX, blockY } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
     // REND.landblock-streaming-one-frame — a wider window (up to 51×51 at
@@ -3575,6 +3552,8 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
+  /** The object records acgl2 reads (world-geom records/objectRecord.ts): every server object's, and the local player's `self`. The manager is handed this store when it is made. */
+  const objectRecords = new ObjectRecordStore();
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
@@ -3622,7 +3601,7 @@ async function main() {
   let playerModel: THREE.Group | null = null;
   // DreamWeave perf (perf-lab lead 2, dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=0` off): a server object outside the
   // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
-  // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
+  // The shadow expectation, the near-cascade volume and the shadow fit's safety net (the shadow record's onFit listener) are wired in
   // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
   // DreamWeave perf (perf/indoor-unreached-hide, dreamweave/perf/unreachedCells.ts, `?unreachedobjects=0` off): in a dungeon a root in an env cell the portal
   // flood from the CAMERA's cell does not reach is suppressed too, though the PVS-only dungeon draw keeps it (the rooms behind a wall). Null = judge by the frustum alone.
@@ -3640,11 +3619,14 @@ async function main() {
   });
   /** The flood answer is taken once per frame (retry / hold counters count frames); `cellFloodFrame.beginFrame()` once per frame, just before the draw-time decisions (dreamweave/perf/dungeonCellFlood.ts CellFloodFrame). */
   const cellFloodFrame = new CellFloodFrame((cam) => unreachedFlood.reachedCells(cam));
+  // The camera arrays the dungeon flood runs on (C2-dg): written once per frame where `cellFloodFrame.beginFrame()` runs, read by the objects' and emitters' flood questions and the settle.
+  const dungeonFrameCam = new CellCameraArrays();
+  let dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
   const floodOncePerFrame = cellFloodFrame.raw;
   // DreamWeave perf (perf/dungeon-cell-flood, dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=0` off): the dungeon's cell groups draw only when the same flood reaches them
   // (retail PView::DrawCells), plus the player's own cell; a camera in a neighbouring cell draws the rooms it sees that the player's PVS lacks.
   const dungeonCellFlood = new DungeonCellFlood({
-    cells: () => dungeonRenderer.cellGroups,
+    record: dungeonRenderer.record,
     reached: (cam) => (dungeonCellFloodOn() ? floodOncePerFrame(cam) : null),
     active: () => playerInDungeon && !!activeDungeonGroup,
     playerCell: () => dungeonLandblockId,
@@ -3657,29 +3639,31 @@ async function main() {
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
-    floodCells: (cam) => (unreachedObjectsOn() ? cellFloodFrame.consumerCells(cam) : null), // the cells the cell groups draw (spill included), so a root draws with its group
+    floodCells: () => (unreachedObjectsOn() ? cellFloodFrame.consumerCells(dungeonCamArrays) : null), // the cells the cell groups draw (spill included), so a root draws with its group
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
     cellOf: (root) => objectFloodCell(envCellOf(root), playerCellForFlood(playerInDungeon, dungeonLandblockId)), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
-    sunShadowsLive,
-    shadowPassGate,
-    threeOff: threeOffOn,
-    acgl2Shadow: acgl2ShadowRecord,
-    nearCasterRecord,
-    nearCasterHook,
+    shadow: shadowRecord,
   });
+  /** The dungeon record's answer for a full env-cell id: the flood's drawn set when it has one, else the player's-PVS slot; undefined for a cell the record does not hold. */
+  const dungeonViewDrawn = (cellId: number): boolean | undefined => {
+    const rec = dungeonRenderer.record;
+    const slot = rec.cells.get(cellId >>> 0);
+    if (!slot) return undefined;
+    return rec.valid ? rec.drawn.has(cellId & 0xffff) : slot.visible;
+  };
   /**
    * Whether the cell renderers draw an env cell this frame, as a server object in it sees it (updateInteriorVisibility): the dungeon stream's PVS (a cell the PVS hid that last frame's camera
    * flood reached draws too, one frame late) or the surface building-cell rule; undefined when no renderer holds the cell. One answer for the objects and their emitters.
    */
   const dungeonCellDrawnForObjects = (cellId: number): boolean | undefined => cellDrawnWithFlood(dungeonRenderer.isCellDrawn(cellId), dungeonCellFlood.lastReached(cellId));
   const objectCellDrawnNow = (cellId: number): boolean | undefined =>
-    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRegistry);
+    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRecord.blocks);
   // DreamWeave perf (perf/cull-unreached-emitters, dreamweave/perf/unreachedEmitters.ts, `?unreachedemitters=0` off): an emitter draws only with its parent's cell (retail PView::DrawCells draws the
   // particle object with the cell it is in), so the emitters of a room the PVS or the camera flood does not draw are hidden for the world draw, as their objects already are.
   const unreachedEmitters = new UnreachedEmitters({
     emitters: () => spellEffects,
-    floodCells: cellFloodFrame.consumerCells, // the same drawn-cell answer as the cell groups and the objects
+    floodCells: () => cellFloodFrame.consumerCells(dungeonCamArrays), // the same drawn-cell answer as the cell groups and the objects
     cellDrawn: objectCellDrawnNow,
     playerCell: () => playerCellForFlood(playerInDungeon, dungeonLandblockId),
     setVisibleQuiet,
@@ -3874,6 +3858,7 @@ async function main() {
         // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
         // its part emitters, UV scroll and script values follow the new nodes.
         physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+        refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
         playerAppearanceDrawn = data;
         playerModelRebuilds++;
         playerAnimated?.refreshParts();
@@ -3921,6 +3906,7 @@ async function main() {
     })();
     if (!rebuilt || !playerModel) return;
     physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+    refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
     playerAppearanceDrawn = app;
     playerModelRebuilds++;
     playerAnimated?.refreshParts();
@@ -4669,7 +4655,6 @@ async function main() {
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
   let gfxForBlackFrame: GfxController | null = null;
-  let gfxPipelineForBlackFrame: { readonly allocEpoch: number } | null = null;
   /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
   let blackFrameControl: BlackFrameControl | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
@@ -6835,7 +6820,7 @@ async function main() {
     // (acDebug.playMusic).
 
     worldInputBound = true; // ASSESS — one-shot input registrations done
-    console.log(`[AC] Game started - ${landblockObjects.totalModelsPlaced} models, ${terrainRenderer.meshCount + terrainRenderer.pendingVisualCount} terrain blocks`);
+    console.log(`[AC] Game started - ${landblockObjects.totalModelsPlaced} models, ${terrainStreamer.loadedBlockCount} terrain blocks`);
   }
 
   /**
@@ -6970,7 +6955,7 @@ async function main() {
       cameraController.serverTurnedBody(teleportYaw);
 
       // Load terrain around new position (needed for surface buildings)
-      terrainRenderer.update(worldX, worldZ);
+      terrainStreamer.update(worldX, worldZ);
       feedTerrainCollision(worldX, worldZ);
 
       // DreamWeave perf (arrival ring) - a sealed arrival's ring loads budgeted, no hold; off: nothing, as before.
@@ -7153,7 +7138,7 @@ async function main() {
           dungeonRenderer.updateStream(localX, localY);
           cameraController.setPosition(decision.worldX, z + EYE_HEIGHT, decision.worldZ);
         } else {
-          terrainRenderer.update(decision.worldX, decision.worldZ);
+          terrainStreamer.update(decision.worldX, decision.worldZ);
           feedTerrainCollision(decision.worldX, decision.worldZ);
           // BUG.stale-surface-cell-sent — the blip puts the body where the server says without a swept
           // transition (SmartBox::BlipPlayer → SetPosition at the server's cell): the surface cell
@@ -10678,6 +10663,8 @@ async function main() {
     // ── Server message handling ──
     const serverMessageHandler = new ServerMessageHandler();
     serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager, sceneManager.scene);
+    serverObjectManager.records = objectRecords;
+    serverObjectManager.selfPartHost = { setupId: () => playerSetupId, placement: () => playerPlacement };
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);
@@ -10797,6 +10784,8 @@ async function main() {
         : undefined,
       // BUG.setlight-hook-emissive-only — SetLightHook → CPhysicsObj::
       // set_lights on the anchor's server object (its Setup lights).
+      // A ScaleHook ramp: the record acgl2 draws follows the root (the player's own record for the local model).
+      setScale: (anchor, value) => { serverObjectManager?.recordScriptScale(anchor, value, playerModel); },
       setLights: (anchor, on) => {
         const obj = serverObjectManager?.objectForMesh(anchor);
         if (obj) serverObjectManager!.setLights(obj.guid, on);
@@ -16149,9 +16138,10 @@ async function main() {
       if (!serverObjectManager) return null;
       const obj = serverObjectManager.getObject(targetGuid);
       if (!obj?.mesh) return null;
-      const dx = obj.mesh.position.x - playerWorldX;
-      const dy = obj.mesh.position.y - playerFeetY;
-      const dz = obj.mesh.position.z - playerWorldZ;
+      const rp = obj.record!.pos;
+      const dx = rp[0] - playerWorldX;
+      const dy = rp[1] - playerFeetY;
+      const dz = rp[2] - playerWorldZ;
       // BUG.collision-radius-step-up-hardcoded-human — resolved per-heritage
       // radius/height from the active collision instance, not the Human-only
       // statics.
@@ -18014,7 +18004,7 @@ async function main() {
           result.push({
             guid, name: obj.name, type: obj.itemType,
             objectDescFlags: obj.objectDescFlags, radarColor: obj.radarColor,
-            pos: obj.mesh?.position,
+            pos: obj.record ? new THREE.Vector3().fromArray(obj.record.pos) : undefined,
           });
         });
         return result;
@@ -18396,11 +18386,15 @@ async function main() {
         /** The motion interp is off the ground (Falling holds: sliding or in the air). */
         animAirborne: animController?.airborne ?? false,
       }),
+      /** Whether the dungeon's drawn set holds this env cell (full id): the record's flood answer when it has one, else the player's-PVS slot; undefined outside a dungeon or for a cell not streamed. The object census reads it (surfaceCellDrawn answers undefined for a dungeon cell). */
+      dungeonCellDrawn: (cellId: number): boolean | undefined => (playerInDungeon && activeDungeonGroup ? dungeonViewDrawn(cellId) : undefined),
+      /** The surface cell record's drawn flag for one env cell id (true / false; undefined when no record holds its block). The object census reads it. */
+      surfaceCellDrawn: (cellId: number): boolean | undefined => surfaceCellDrawn(surfaceCellRecord.blocks, cellId >>> 0),
       /** CORE.14.b — live surface interior-cell visibility state. */
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
         let gateCount = 0, alwaysOpenGates = 0;
-        for (const block of surfaceCellRegistry.values()) {
+        for (const block of surfaceCellRecord.blocks.values()) {
           stabCells += block.stabSet.size;
           for (const mesh of block.meshes.values()) {
             if (mesh.visible) visibleCells++; else hiddenCells++;
@@ -18412,7 +18406,7 @@ async function main() {
         }
         return {
           currentCellId: currentSurfaceCellId,
-          blocks: surfaceCellRegistry.size,
+          blocks: surfaceCellRecord.blocks.size,
           visibleCells, hiddenCells, stabCells,
           // CORE.14.b.1 — per-portal doorway gates
           gateCount, alwaysOpenGates,
@@ -18450,8 +18444,8 @@ async function main() {
             const sign = p && !p.requirePositive ? -1 : 1;
             let drawn = 0, clipped = 0;
             for (const c of gate.cells) {
+              if (surfaceCellRecord.blocks.get(blockKey)?.meshes.get(c)?.visible) drawn++;
               const m = block.meshes.get(c);
-              if (m?.visible) drawn++;
               if (m && m.userData.portalPunchClip === true) clipped++;
             }
             out.push({
@@ -18512,38 +18506,6 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
-      },
-      /**
-       * DreamWeave perf (draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's texture-array merge of the blend and road buckets. ON by default in DreamWeave (`?overlayarray=0` turns it off);
-       * a value regroups the pool at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only: `groups` is the merged meshes in the scene, `arrays`/`layers` the texture arrays built.
-       */
-      setOverlayArray: (on?: boolean | null) => {
-        if (on !== undefined) {
-          overlayArrayOverride = on === null ? null : !!on;
-          const mergeOn = overlayArrayOverride ?? overlayArrayOn();
-          if (mergeOn) readOverlayArrayLimit();
-          terrainRenderer.setOverlayArrayMerge(mergeOn);
-        }
-        const pool = terrainRenderer.overlayMergePool;
-        return { on: pool.arrayMergeOn, override: overlayArrayOverride, groups: Object.keys(pool.groupMembership()).length, ...pool.arrayStats() };
-      },
-      /** A/B diagnostic (the pixel probe's PO_OFF=1): the overlay pool's polygon offset off (`false`) or back to what each material had (`true`). */
-      setOverlayPolygonOffset: (on: boolean) => { terrainRenderer.setOverlayPolygonOffset(on); },
-      /** The overlay merge's landblock cluster size (an A/B handle: the probe). A number regroups at once; no argument reports. */
-      setOverlayArrayCluster: (size?: number) => {
-        if (size !== undefined) terrainRenderer.setOverlayArrayCluster(size);
-        return { cluster: terrainRenderer.overlayMergePool.groupCluster };
-      },
-      /**
-       * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. OFF by default (`?opaquesort=1` turns it on);
-       * a value installs or removes the sort at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only.
-       */
-      setOpaqueProgramSort: (on?: boolean | null) => {
-        if (on !== undefined) {
-          opaqueSortOverride = on === null ? null : !!on;
-          setOpaqueProgramSort(sceneManager, opaqueSortOverride ?? opaqueProgramSortOn());
-        }
-        return { on: opaqueSortOverride ?? opaqueProgramSortOn(), override: opaqueSortOverride };
       },
       // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
       backdropClipTrace: (on?: boolean, clear?: boolean) => {
@@ -18697,14 +18659,14 @@ async function main() {
         return { on: unreachedEmittersOn(), override: unreachedEmittersOverride(), frames: st.frames, hidden: st.hidden, hiddenLast: st.hiddenLast, examinedLast: st.examinedLast, emitters: spellEffects.activeCount };
       },
       /**
-       * DreamWeave perf - A/B: in a dungeon, the cell groups the camera's portal flood does not reach are hidden for the draw (dreamweave/perf/dungeonCellFlood.ts;
+       * DreamWeave perf - A/B: in a dungeon, the cell feed draws only the cells the camera's portal flood reaches (dreamweave/perf/dungeonCellFlood.ts, C2-dg record;
        * `?dungeoncellflood=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports only. `hiddenLast` /
-       * `shownLast` are the cells the last applied frame hid (PVS-visible, unreached) and showed (PVS-hidden, reached); the totals run since the page loaded.
+       * `shownLast` are the cells the last settled frame left out (PVS-visible, unreached) and added (PVS-hidden, reached); the totals run since the page loaded.
        */
       setDungeonCellFlood: (on?: boolean | null) => {
         if (on !== undefined) setDungeonCellFloodOverride(on === null ? null : !!on);
         const f = dungeonCellFlood;
-        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard, litKeptLast: f.litKeptLast, litKeptTotal: f.litKeptTotal, hideMsLast: f.hideMsLast, hideMsMax: f.hideMsMax, hideMsTotal: f.hideMsTotal, hideFrames: f.hideFrames };
+        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard };
       },
       /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
@@ -19087,28 +19049,6 @@ async function main() {
           radius: +s.radius.toFixed(3), distance: +s.distance.toFixed(2),
         }));
       },
-      /** Dump the first few scenery placements with their world positions vs ground Y for debugging floating trees. */
-      sampleScenery: () => {
-        const attachmentsMap: Map<number, THREE.Object3D[]> | undefined =
-          (terrainRenderer as unknown as { attachments: Map<number, THREE.Object3D[]> }).attachments;
-        if (!attachmentsMap) return null;
-        const samples: Array<{ landblock: string; objIdx: number; pos: { x: number; y: number; z: number }; setupId: string; bboxY: { min: number; max: number } }> = [];
-        for (const [id, list] of attachmentsMap) {
-          if (samples.length >= 8) break;
-          for (let i = 0; i < Math.min(2, list.length); i++) {
-            const obj = list[i];
-            const bbox = new THREE.Box3().setFromObject(obj);
-            samples.push({
-              landblock: '0x' + id.toString(16),
-              objIdx: i,
-              pos: { x: +obj.position.x.toFixed(2), y: +obj.position.y.toFixed(2), z: +obj.position.z.toFixed(2) },
-              setupId: '0x' + ((obj.userData?.objId ?? 0) >>> 0).toString(16),
-              bboxY: { min: +bbox.min.y.toFixed(2), max: +bbox.max.y.toFixed(2) },
-            });
-          }
-        }
-        return samples;
-      },
       /** Active PhysicsScript playback count + manual-trigger helper (FAITHFUL.177). */
       activeScripts: () => physicsScriptPlayer.activeCount,
       /** FX.relog-leak — emitters, scripts, and script holders no scene draws (tools/probe-relog-leak.ts). */
@@ -19221,25 +19161,6 @@ async function main() {
           out.commands = chatPoseTable.commands().slice(0, 30);
         }
         return out;
-      },
-      /**
-       * Count attached landscape scenery objects (trees/rocks/plants) — FAITHFUL.173.
-       * Reaches into the TerrainRenderer's private attachments map via the same
-       * scene root that other debug helpers traverse. Returns total attachments
-       * + per-landblock breakdown sized for ad-hoc inspection.
-       */
-      sceneryCount: () => {
-        const attachmentsMap: Map<number, THREE.Object3D[]> | undefined =
-          (terrainRenderer as unknown as { attachments: Map<number, THREE.Object3D[]> }).attachments;
-        if (!attachmentsMap) return { total: 0, blocks: 0, byBlock: {} as Record<string, number> };
-        let total = 0;
-        const byBlock: Record<string, number> = {};
-        for (const [id, list] of attachmentsMap) {
-          total += list.length;
-          const key = `0x${id.toString(16).padStart(8, '0')}`;
-          byBlock[key] = list.length;
-        }
-        return { total, blocks: attachmentsMap.size, byBlock };
       },
       floorAt: (x?: number, z?: number, fromY?: number) => {
         const px = x ?? playerWorldX;
@@ -19449,7 +19370,7 @@ async function main() {
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
         if (!obj?.mesh || !sceneManager.renderer) return null;
-        const p = obj.mesh.position.clone();
+        const p = new THREE.Vector3().fromArray(obj.record!.pos);
         p.y += Math.max(obj.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
         if (p.z > 1) return null;
@@ -21514,7 +21435,7 @@ async function main() {
                   // 005139d0 plays the Setup's DefaultScript — the Undead
                   // flaming skull, the Umbraen / Penumbraen smoke and crown,
                   // the Empyrean glow.
-                  localPlayerDefaults.built(playerModel, obj);
+                  localPlayerDefaults.built(playerModel, obj, objectRecords.self);
                   playerDefaultScript = { override: obj.defaultScript || 0, intensity: obj.defaultScriptIntensity ?? 0 };
                   playerSetupId = obj.setupId;
                   // BUG.own-objdescevent-dropped — fresh model, fresh
@@ -22195,7 +22116,7 @@ async function main() {
     selectLastAttacker: () => {
       if (lastAttackerGuid === null || !serverObjectManager) return;
       const obj = serverObjectManager.getObject(lastAttackerGuid);
-      if (obj && obj.mesh && obj.mesh.visible) selectTarget(obj);
+      if (obj && obj.mesh && obj.record?.drawn) selectTarget(obj);
     },
     giveSelected: () => runGiveDropCommand('give'),
     dropSelected: () => runGiveDropCommand('drop'),
@@ -22552,7 +22473,8 @@ async function main() {
       nametagBox.setFromObject(mesh);
       // Not drawn yet (its parts still loading): no height to keep; measured again next time.
       if (nametagBox.isEmpty()) return 0;
-      h = Math.max(0.3, nametagBox.max.y - mesh.getWorldPosition(nametagTmp).y);
+      serverObjectManager?.objectWorldPos(guid, nametagTmp);
+      h = Math.max(0.3, nametagBox.max.y - nametagTmp.y);
       nametagHeights.set(guid, h);
     }
     return h;
@@ -22568,15 +22490,18 @@ async function main() {
   const nametagTmp = new THREE.Vector3();
   /**
    * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
-   * object's mesh in the scene graph today; C1a-1 retargets it to the object record, and nothing else here changes. False: the object is not drawn this frame (`requireVisible` false
-   * skips that gate: the player's own position stays known with the own mesh hidden, as in first person).
+   * object's record (C1a-1: place and drawn bit). False: the object is not drawn this frame (`requireVisible` false skips that gate: the player's own position stays known with the
+   * own mesh hidden, as in first person).
    */
   const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }, requireVisible = true): boolean => {
     if (DW_DIAG_BUILD && nametagProbeSpots.size > 0) {
       const sp = nametagProbeSpots.get(guid);
       if (sp) { out.x = sp.x; out.y = sp.y; out.z = sp.z; return true; }
     }
-    return drawnWorldPos(serverObjectManager?.getObject(guid)?.mesh, nametagTmp, out, requireVisible);
+    const som = serverObjectManager;
+    if (!som) return false;
+    if (requireVisible && !som.getObject(guid)?.record?.drawn) return false;
+    return som.objectWorldPos(guid, out);
   };
   const nametagOut = { x: 0, y: 0, z: 0 };
   const nametagPos = (guid: number): { x: number; y: number; z: number } | null => (objectWorldPos(guid, nametagOut) ? nametagOut : null);
@@ -22670,8 +22595,8 @@ async function main() {
           // NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its own, so
           // this is the gate (as the nametags' nametagPos and the quest markers do). A Hidden-only creature is drawn
           // (retail: CPhysicsObj::set_hidden @ 00514c60), so it gets its row and numbers.
-          if (!o?.mesh?.visible) return false;
-          o.mesh.getWorldPosition(combatTmp);
+          if (!o?.mesh || !o.record?.drawn) return false;
+          serverObjectManager!.objectWorldPos(guid, combatTmp);
           physicsHeight = o.collisionHeight;
           drawnHeight = nametagMeshHeight(guid, o.mesh);
           heritage = agentAppraisals.get(guid >>> 0)?.int[188]; // PropertyInt.HeritageGroup, what nametagAppraisal reads; no object built per frame
@@ -22690,9 +22615,8 @@ async function main() {
           out.x = playerModel.position.x; out.y = playerModel.position.y; out.z = playerModel.position.z;
           return true;
         }
-        const m = serverObjectManager?.getObject(guid)?.mesh;
-        if (!m) return false;
-        m.getWorldPosition(combatTmp);
+        if (!serverObjectManager?.getObject(guid)?.mesh) return false;
+        serverObjectManager.objectWorldPos(guid, combatTmp);
         out.x = combatTmp.x; out.y = combatTmp.y; out.z = combatTmp.z;
         return true;
       },
@@ -22706,9 +22630,9 @@ async function main() {
       namedObjects: function* () {
         if (!serverObjectManager) return;
         for (const o of serverObjectManager.getAllObjects().values()) {
-          if (!o.mesh?.visible || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
-          const p = o.mesh.getWorldPosition(combatTmp);
-          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p.x, y: p.y, z: p.z };
+          if (!o.mesh || !o.record?.drawn || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
+          const p = o.record.pos;
+          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p[0], y: p[1], z: p[2] };
         }
       },
       worldHidden: () => gameUI.worldHiddenByPortalSpace || teleportBusy.value,
@@ -22717,20 +22641,56 @@ async function main() {
 
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
   // times a second like the nametags, then each frame only the chosen markers follow their objects.
-  const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
+  const questMarkers = new QuestMarkerOverlay(markerRecord);
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
-  const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  const pinBeams = new PinBeamOverlay(markerRecord);
   // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
   const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
-  const navBeam = new NavWaypointOverlay(sceneManager.scene);
+  const navBeam = new NavWaypointOverlay(markerRecord);
   const pinViewer = { x: 0, y: 0, z: 0 };
   /** Diagnostics only (`acDebug.overlayProbe`): a synthetic quest pin in the viewer's own cell, so a live run shows the quest direction marker and beam without a quest. */
   let questPinProbe: TrackerPin | null = null;
   const pinGateIn: PinWorldGateInput = { isDreamWeave: false, playerPinsOn: false, gameStarted: false, hasObjects: false, worldHiddenByPortalSpace: false, teleportBusy: false };
   const pinViewerTmp = new THREE.Vector3();
+  /** Diagnostics only (`acDebug.markerProbe('pin' | 'nav')`): two player-pin beams, or a Nav waypoint beam, ahead of the player, so a live run can show them without server data. */
+  let pinProbe: 'pin' | 'nav' | null = null;
+  /** The landblock-local (x, y) whose pin world position is (`wx`, `wz`) in the player's cell: the pin map is linear in the cell, so solve it from its unit steps. */
+  function pinLocalOf(cellId: number, wx: number, wz: number): { x: number; y: number } {
+    const o = pinWorld({ cellId, x: 0, y: 0, z: 0 }), ex = pinWorld({ cellId, x: 1, y: 0, z: 0 }), ey = pinWorld({ cellId, x: 0, y: 1, z: 0 });
+    const a = ex.x - o.x, b = ey.x - o.x, c = ex.z - o.z, d = ey.z - o.z, det = a * d - b * c;
+    const rx = wx - o.x, rz = wz - o.z;
+    return { x: (rx * d - b * rz) / det, y: (a * rz - c * rx) / det };
+  }
+  function updatePinProbe(): void {
+    // The landblock with an OUTDOOR cell number: a building cell number would make the Nav step an indoor one (hidden while the viewer is outdoors).
+    const cell = (((currentSurfaceCellId & 0xffff0000) | 0x0001) >>> 0), cam = sceneManager.camera;
+    pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ;
+    const at = (dx: number, dz: number) => pinLocalOf(cell, playerWorldX + dx, playerWorldZ + dz);
+    if (pinProbe === 'pin') {
+      const a = at(0, 14), b = at(6, 18);
+      const entry = (slot: number, p: { x: number; y: number }, label: string) => ({ slot, flags: 0, cellId: cell, x: p.x, y: p.y, z: playerFeetY, realmId: 0, label, place: '' });
+      pinBeams.update([entry(1, a, 'Probe'), entry(2, b, 'Camp')], pinViewer, false, cam);
+      navBeam.clear();
+    } else {
+      // 12 m ahead and 5 m to the side, on open ground: 24 m straight ahead is behind the Eastham square's building (the beam's lower part is hidden, its top is above the frame).
+      const p = at(-5, 12);
+      const step = { kind: 0, flags: 0, cell, x: p.x, y: p.y, z: playerFeetY, realm: 0, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Probe waypoint' };
+      navBeam.update({ kind: 'route', indicator: 2, current: 0, steps: [step] }, pinViewer, false, cell, null, cam);
+      pinBeams.clear();
+    }
+  }
+  /** Each drawn frame: place the pin and Nav beams, then write their items into the marker record. */
+  /** Diagnostics only: what the Nav overlay did with the probe state (frames it saw it, frames it decided to show a marker, items its emit wrote last frame, and its mode). */
+  const navProbeStats = { saw: 0, visible: 0, items: 0, mode: 'none' as string };
   function updatePinBeams(): void {
+    if (DW_DIAG_BUILD && pinProbe) { updatePinProbe(); if (pinProbe === 'nav') { navProbeStats.saw++; navProbeStats.mode = navBeam.mode; if (navBeam.mode !== 'none') navProbeStats.visible++; } } else updatePinBeamsTick();
+    pinBeams.emit();
+    if (DW_DIAG_BUILD && pinProbe === 'nav') { const before = markerRecord.itemCount; navBeam.emit(); navProbeStats.items = markerRecord.itemCount - before; return; }
+    navBeam.emit();
+  }
+  function updatePinBeamsTick(): void {
     const store = pinsSession?.store;
     const g = pinGateIn;
     g.isDreamWeave = isDreamWeave(); g.playerPinsOn = !!store && store.enabled; g.gameStarted = gameStarted; g.hasObjects = !!serverObjectManager;
@@ -22763,14 +22723,39 @@ async function main() {
   function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
-  const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
+  const patrolMarkers = new PatrolMarkerOverlay(markerRecord);
   const patrolScratch: RoutePoint[] = createPatrolScratch();
   // The route's legs, planned once per route (a dungeon's along the walk's own doorways), and drawn as a ground ribbon.
   const patrolPath = new RoutePathPlanner();
   apSpans.wrapMethod(patrolPath, 'step', 'ap:ribbon-step');
+  /** Diagnostics only (`acDebug.markerProbe('patrol')`): three rings and a ribbon through them on the ground ahead of the player, so a live run can show Patrol without a route. */
+  let patrolProbe = false;
   function updatePatrolMarkers(now: number): void {
-    if (now - patrolMarkersAt < 250) return;
-    patrolMarkersAt = now;
+    if (DW_DIAG_BUILD && patrolProbe) {
+      if (now - patrolMarkersAt >= 250) {
+        patrolMarkersAt = now;
+        const at = (dx: number, dz: number): { x: number; y: number; z: number } => ({ x: playerWorldX + dx, y: playerFeetY + 0.1, z: playerWorldZ + dz });
+        const pts = [at(-2, 4), at(2, 7), at(5, 11)];
+        patrolMarkers.setPoints(pts, 0);
+        const b = patrolMarkers.ribbonBuffers;
+        for (let i = 0; i < 4; i++) {
+          const p = i < 3 ? pts[i] : at(7, 15);
+          b.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6);
+          const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8];
+          b.color.set([...c, ...c], i * 6);
+        }
+        patrolMarkers.showRibbon(8);
+      }
+      patrolMarkers.emit();
+      return;
+    }
+    if (now - patrolMarkersAt >= 250) {
+      patrolMarkersAt = now;
+      updatePatrolMarkersTick(now);
+    }
+    patrolMarkers.emit();
+  }
+  function updatePatrolMarkersTick(now: number): void {
     const n = patrolRoute.length;
     if (!n || !autoPlay?.state.patrol || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { patrolMarkers.clear(); return; }
     const inDungeon = playerInDungeon;
@@ -22789,23 +22774,37 @@ async function main() {
   }
   let questMarkersAt = 0;
   let questMarkersOn = false;
+  /** Diagnostics only (`acDebug.markerProbe('quest')`): six quest glyphs (all three statuses, one hinted) in a ring round the player, so a live run can show them without quest data. */
+  let questProbe = false;
+  const questProbeChoices = Array.from({ length: 6 }, (_, i) => ({ guid: i + 1, status: (i % 3) + 1, lift: 1.4, dist: 3 }));
+  const questProbeHint = new Set([2]);
+  const questProbePos = (guid: number): { x: number; y: number; z: number } => {
+    const a = guid * (Math.PI / 3);
+    return { x: playerWorldX + 3 * Math.sin(a), y: playerFeetY, z: playerWorldZ + 3 * Math.cos(a) };
+  };
   function updateQuestMarkers(now: number): void {
+    if (DW_DIAG_BUILD && questProbe) {
+      if (now - questMarkersAt >= 250) { questMarkersAt = now; questMarkers.setMarkers(questProbeChoices, questProbeHint); }
+      questMarkers.follow(questProbePos, sceneManager.camera.position.x, sceneManager.camera.position.z);
+      questMarkers.emit();
+      return;
+    }
     if (now - questMarkersAt >= 250) {
       questMarkersAt = now;
       const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
       questMarkersOn = questMarkersActive({ isDreamWeave: isDreamWeave(), gameStarted, hasObjects: !!serverObjectManager, statusCount: questStatusStore.size, hintWcid, worldHiddenByPortalSpace: gameUI.worldHiddenByPortalSpace, teleportBusy: teleportBusy.value });
       if (!questMarkersOn || !serverObjectManager) { questMarkers.clear(); questMarkersOn = false; return; }
-      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
-      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
-      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const selfRec = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
+      const me = selfRec ? { x: selfRec.pos[0], y: selfRec.pos[1], z: selfRec.pos[2] } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const objects = new Map<number, QuestMarkerObject>();
       const r2 = QUEST_MARKER_RANGE * QUEST_MARKER_RANGE;
       const hintable: Array<[number, number]> = [];
       const hinted = new Map<number, QuestMarkerObject>();
       for (const guid of questStatusStore.guids()) {
         const o = serverObjectManager.getObject(guid);
-        if (!o?.mesh?.visible || o.wielderId) continue;
-        const p = o.mesh.getWorldPosition(nametagTmp);
+        if (!o?.mesh || !o.record?.drawn || o.wielderId) continue;
+        serverObjectManager.objectWorldPos(guid, nametagTmp);
+        const p = nametagTmp;
         const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
         const nametagStack = nametags.stackHeightOf(guid);
@@ -22816,7 +22815,8 @@ async function main() {
       if (hintWcid !== null) {
         for (const o of hintCandidates(serverObjectManager.getAllObjects().values(), hintWcid)) {
           if (!o.mesh) continue;
-          const p = o.mesh.getWorldPosition(nametagTmp);
+          serverObjectManager.objectWorldPos(o.guid, nametagTmp);
+          const p = nametagTmp;
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
           const nametagStack = nametags.stackHeightOf(o.guid);
@@ -22826,9 +22826,9 @@ async function main() {
         }
       }
       questMarkers.setMarkers(addHintMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()), hinted, me), npcHintGuids(hintWcid, hintable));
-      questMarkers.follow(nametagPos, sceneManager.camera);
+      questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z);
     }
-    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera);
+    if (questMarkersOn) { questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z); questMarkers.emit(); }
   }
 
   /**
@@ -23425,9 +23425,11 @@ async function main() {
           drawFeetY,
           playerDrawZ,
         );
+        objectRecords.self.pos[0] = playerDrawX; objectRecords.self.pos[1] = drawFeetY; objectRecords.self.pos[2] = playerDrawZ;
         // CORE.18.b.a — visibility is the camera's translucency, applied
         // below once the viewer position is known (applyViewerFade).
         playerModel.rotation.y = cameraController.playerYaw + Math.PI; // face player's direction, not camera
+        { const half = playerModel.rotation.y / 2, sq = objectRecords.self.quat; sq[0] = 0; sq[1] = Math.sin(half); sq[2] = 0; sq[3] = Math.cos(half); } // the same rotation, about Y, for the record
         // BUG.self-heritage-effects — a freshly built model, now placed, plays its Setup DefaultScript.
         localPlayerDefaults.placed(playerModel);
 
@@ -23585,11 +23587,11 @@ async function main() {
       const tracking = tracksCombatTarget(
         gameUI.optionsSettings.keepCombatTargetsInView === true,
         gameUI.hudState.combatMode,
-        trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.mesh?.visible } : null,
+        trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.record?.drawn } : null,
         serverObjectManager?.playerDescFlags ?? 0,
       );
       const trackTarget = tracking && trackObj?.mesh
-        ? rigTrackTarget.set(trackObj.mesh.position.x, trackObj.mesh.position.y + TRACK_TARGET_OFFSET_Z, trackObj.mesh.position.z)
+        ? rigTrackTarget.set(trackObj.record!.pos[0], trackObj.record!.pos[1] + TRACK_TARGET_OFFSET_Z, trackObj.record!.pos[2])
         : null;
       cameraRig.update({
         pivot: rigPivot.set(playerDrawX, pivotY, playerDrawZ),
@@ -23681,7 +23683,7 @@ async function main() {
         const vdx = camPos.x - playerDrawX;
         const vdy = camPos.y - pivotY;
         const vdz = camPos.z - playerDrawZ;
-        applyViewerFade(playerModel, cameraPlayerTranslucency(
+        applyViewerFade(objectRecords.self, playerModel, cameraPlayerTranslucency(
           cameraController.isFirstPerson, Math.sqrt(vdx * vdx + vdy * vdy + vdz * vdz)));
       }
 
@@ -23819,7 +23821,7 @@ async function main() {
       const blockCrossed = Math.floor(playerWorldX / 192) !== Math.floor(lastTerrainX / 192)
         || Math.floor(playerWorldZ / 192) !== Math.floor(lastTerrainZ / 192);
       if (tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
-        terrainRenderer.update(playerWorldX, playerWorldZ);
+        terrainStreamer.update(playerWorldX, playerWorldZ);
         feedTerrainCollision(playerWorldX, playerWorldZ);
         lastTerrainX = playerWorldX;
         lastTerrainZ = playerWorldZ;
@@ -23838,7 +23840,6 @@ async function main() {
         const yaw = cameraController.playerYaw;
         arrivalRing.tick(performance.now());
         landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
-        arrivalRing.pumpTerrain(); // DreamWeave ?terrainslice= - no-op unless an arrival deferred terrain
       }
 
       // Dungeon cell streaming — load/unload cells based on proximity
@@ -24060,20 +24061,18 @@ async function main() {
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
-    cellFloodFrame.beginFrame(); // the flood and the drawn-cell answer (cell groups, objects, emitters) are computed once per frame, first asked by decide below
+    cellFloodFrame.beginFrame(); // the flood and the drawn-cell answer (feed, objects, emitters) are computed once per frame, first asked by decide below
+    dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
     offscreenObjects.decide(sceneManager.camera);
-    // DreamWeave perf (dungeonCellFlood): the cell groups the camera's flood does not reach are hidden for the draw (and the furniture LOD update below skips them); restored after the draw.
-    // run(): apply, the callback (everything up to the end of the world draw, not re-indented to keep the diff small), then restore in a finally: a throw anywhere in between still puts the flags back.
-    dungeonCellFlood.run(sceneManager.camera, () => {
+    // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
+    dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
     // threeOff: the scenery and statics passes serve only three's instanced meshes (dreamweave/perf/poolLod.ts); the buildings pool keeps its pass (camera collision).
     updateWorldPoolLods(datLightViewerPos);
     // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
-    envCellRenderer.updateFurnitureLod(datLightViewerPos);
-    // Phase 2, after the last LOD writer: a lamp cell's drawables (its group stays visible for the lights) are hidden for the draw.
-    dungeonCellFlood.hideLitDrawables();
+    envCellRenderer.updateFurnitureLod(datLightViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
 
     // GAP.2 / CORE.17.h.g.c.c.b — DAT light budget: rebuild retail's
     // distance-sorted static / dynamic light lists from the player position
@@ -24124,7 +24123,6 @@ async function main() {
     if (!gameStarted && acgl2PortalTunnel?.isOpen) { if (!tunnelShowedCanvas) { tunnelShowedCanvas = true; sceneManager.setWorldShown(true); } }
     else if (tunnelShowedCanvas) { tunnelShowedCanvas = false; if (!gameStarted) sceneManager.setWorldShown(false); }
     if (draw) acgl2PortalTunnel?.draw(); // C9: the portal tunnel is acgl2's second viewport on the page canvas, drawn after the world's pass (or its skip) while the teleport animation shows it
-    });
     framePhases.mark(PHASE.render);
     compileTrace?.frameEnd({
       at: performance.now(), workMs: performance.now() - workStart,
@@ -24181,7 +24179,7 @@ async function main() {
       teleportBusy: () => teleportBusy.value,
       portalState: () => gameUI.portalSpaceState as number,
       gfx: () => gfxForBlackFrame,
-      gfxAllocEpoch: () => gfxPipelineForBlackFrame?.allocEpoch ?? 0,
+      gfxAllocEpoch: () => 0, // the Enhanced pipeline owns no GPU targets under acgl2, so its allocation counter never moves
       extraContext: () => ({
         build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID, gpu: gpuName(), userAgent: navigator.userAgent,
         dynamicResolution: sceneManager.dynamicResolution ? { ratio: sceneManager.dynamicResolution.ratio, scale: sceneManager.dynamicResolution.scale } : null,
@@ -24230,7 +24228,7 @@ async function main() {
         // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
         const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
         return {
-          figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
+          figure: { setupId: obj.setupId, objScale: obj.record?.objScale ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
           frames,
         };
       },
@@ -24291,7 +24289,7 @@ async function main() {
         shownBlocks: lbCensus.shownBlocks, shownModels: lbCensus.shownModels,
         sceneChildren: sceneManager.scene.children.length, sceneObjects,
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
-        collisionKeys: lbCensus.collisionKeys, terrainMeshes: terrainRenderer.meshCount,
+        collisionKeys: lbCensus.collisionKeys, terrainBlocks: terrainStreamer.loadedBlockCount,
         // Collision keys of the last arrival's ring blocks only (the exact check: prefetch blocks outside the ring load in timing order); null with no active ring.
         ...ringContentReadings(arrivalRing.debugRingKeys, landblockObjects),
         textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
@@ -24305,7 +24303,7 @@ async function main() {
     ...(autoPlayDebugRun ? { autoPlayRun: autoPlayDebugRun } : {}),
     ...(autoPlayZoneGetter ? { autoPlayZone: autoPlayZoneGetter } : {}),
     sweepUnusedResources,
-    sceneManager, cameraController, cameraRig, terrainRenderer, terrainManager,
+    sceneManager, cameraController, cameraRig, terrainStreamer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
     audioManager, soundPlayer, musicPlayer, motionManager,
     envCellRenderer, dungeonRenderer, clothingRenderer, appearanceManager, characterModelBuilder,
@@ -24358,7 +24356,7 @@ async function main() {
     /** DreamWeave far-terrain detail (dreamweave/gfx/farTerrain.ts): the stored row value, its setter (tools pin a tier's row), and the scheme drawn now. */
     setFarTerrainDetail,
     get farTerrainDetail() { return farTerrainSetting; },
-    get farLodScheme() { return terrainRenderer.farLodSchemeInForce; },
+    get farLodScheme() { return landblockEvents.farLodScheme; },
     /** DEBT.main-ts-extractions — the landblock object streamer (probes). */
     landblockObjects,
     /** CORE.17.h.g.c — Render.TextureFiltering / *TextureDetail (GameUI's
@@ -24418,7 +24416,7 @@ async function main() {
     wireQueryResets((fn) => gfx.subscribe(fn), () => doorwayQueries);
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
     // Far-terrain detail: the stored row value through the Classic rule (retail bands whenever the Classic preset is active).
-    farTerrainDriver = createFarTerrainDriver(gfx, () => farTerrainSetting, () => terrainRenderer);
+    farTerrainDriver = createFarTerrainDriver(gfx, () => farTerrainSetting, () => landblockEvents);
     farTerrainDriver.apply();
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({
@@ -24431,16 +24429,11 @@ async function main() {
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
       indoorView: () => sceneManager.indoorView, terrain: () => terrainManager,
-      reflectables: createReflectablesSource(terrainRenderer, {
-        meshes: pooledBuildingMeshes, get version() { return pooledBuildingVersion; },
-      }),
       sceneManager, effectiveDrawDistance: () => lastAppliedDrawDistance,
-      // Far haze clamps its fog end to what is drawn: deferred arrival terrain draws nothing until its flush.
-      loadedDrawDistance: () => (terrainRenderer.pendingVisualCount > 0 ? 0 : terrainManager.getLoadedRadius()),
-      terrainHost: () => terrainRenderer,
+      loadedDrawDistance: () => terrainManager.getLoadedRadius(),
       landHeights: () => horizonLand,
     });
-    gfxPipelineForBlackFrame = installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env }).pipeline;
+    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
@@ -24473,7 +24466,7 @@ async function main() {
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame (acgl2 alone, three renders nothing; a failure is a blank world and a notice) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
   {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
-    const selfSource = new SelfFeedSource(createSelfSourceDeps({
+    const selfSource = new SelfFeedSource(objectRecords.self, createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,
       playerModel: () => playerModel,
       playerSetupId: () => playerSetupId,
@@ -24501,8 +24494,8 @@ async function main() {
       horizon: new HorizonAdopter({
         root: () => horizonShared.root,
       }),
-      // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
+      // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
+      markers: new MarkerAdopter(markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter(),
@@ -24515,7 +24508,7 @@ async function main() {
         ...acgl2FrameSources({
           sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
-          farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
+          farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
         sky: skyFrameSource(skybox, () => isDreamWeave()),
       },
@@ -24530,16 +24523,16 @@ async function main() {
       cells: {
         hub: acgl2CellHub,
         sources: {
-          surface: () => landblockObjects.surfaceCellRegistry,
+          surface: () => surfaceCellRecord.blocks,
           indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
           indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
             active: () => playerInDungeon && !!activeDungeonGroup,
-            cells: () => dungeonRenderer.cellGroups,
-            drawnCells: () => dungeonCellFlood.drawnCells(sceneManager.camera),
+            cells: () => dungeonRenderer.record.cells,
+            drawnCells: (cam) => dungeonCellFlood.drawnCells(cam),
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
-          landscape: () => (sceneManager.indoorView ? backdropVisible(sceneManager.camera, sceneManager.indoorView) : landblockObjects.landscapeVisible),
+          landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
@@ -24575,6 +24568,16 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      /** `acDebug.markerProbe('quest' | 'patrol' | 'pin' | 'nav')` draws six quest glyphs, Patrol's rings and ribbon, two pin beams or a Nav beam, round the player (null clears them). */
+      /** Diagnostics only: the Nav probe counters (`navProbeStats`). */
+      dbg.navProbeStats = () => ({ ...navProbeStats });
+      dbg.markerProbe = (kind: string | null) => {
+        const wasQuest = questProbe, wasPatrol = patrolProbe, wasPin = pinProbe;
+        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol'; pinProbe = kind === 'pin' || kind === 'nav' ? kind : null;
+        if (wasPin && !pinProbe) { pinBeams.clear(); navBeam.clear(); }
+        if (wasQuest && !questProbe) { questMarkers.clear(); questMarkersAt = 0; }
+        if (wasPatrol && !patrolProbe) { patrolMarkers.clear(); patrolMarkersAt = -Infinity; }
+      };
       /** `acDebug.nametagsProbe(true)` turns the Nametags on with UB's default settings (false: back to the player's setting). */
       dbg.nametagsProbe = (on: boolean, opts?: { ahead?: number[] }) => {
         nametagsProbe = !!on; nametagsAt = 0;

@@ -12,7 +12,7 @@
  * End of retail (reference/client-eol): Render::UpdateFromPreferences @ 0054d850 forces landscape
  *   detail off; gmConfigUI attaches no Render.LandscapeDetailTextures row. The classic eras run that exe.
  *
- * Drives the shipped EraWorldRules, DetailTexturing, RetailLighting, TerrainRenderer and GameUI.
+ * Drives the shipped EraWorldRules, DetailTexturing, RetailLighting and GameUI.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -35,7 +35,6 @@ import {
   applyRetailLighting, patchLambertFragment, patchLambertVertex, retailLightingCacheKey,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { patchSamplerBias, SAMPLER_BIAS_CACHE_KEY, MIP_BIAS_UNIFORM } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { DatDatabase, DatReader } from '../packages/dat-parser/src/index.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
@@ -226,25 +225,6 @@ describe('the GLSL patch rides on the retail-lit landscape program', () => {
     const bldShader = compile(bld);
     expect(bldShader.fragmentShader).toContain(DETAIL_MAP_UNIFORM);
     expect(bldShader.fragmentShader).not.toContain(LAND_DETAIL_MAP_UNIFORM);
-  });
-
-  it('AC1999: the TerrainRenderer\'s own landscape materials (default, base, blend, road) all take it', () => {
-    detailTexturing.setLandscapeRule(R1999.world.landscapeDetailTextures);
-    const tr = new TerrainRenderer(new THREE.Scene(), new TerrainManager());
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const fallback = (tr as any).material as THREE.Material;
-    expect(fallback.customProgramCacheKey()).toContain(LAND_DETAIL_CACHE_KEY);
-    expect(compile(fallback).uniforms[LAND_DETAIL_ON_UNIFORM]).toBe(detailTexturing.landscapeUniformsFor().on);
-    const alpha = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-    const base = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const blend = (tr as any).getMergedBlendMaterial(1, base, 0x05000001, alpha) as THREE.Material;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const road = (tr as any).getMergedRoadMaterial(0x05000002, alpha) as THREE.Material;
-    for (const m of [blend, road]) {
-      expect(m.customProgramCacheKey()).toContain(LAND_DETAIL_CACHE_KEY);
-      expect(compile(m).fragmentShader).toContain(`uniform sampler2D ${LAND_DETAIL_MAP_UNIFORM};`);
-    }
   });
 });
 

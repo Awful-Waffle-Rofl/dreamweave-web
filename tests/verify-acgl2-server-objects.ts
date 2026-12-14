@@ -16,8 +16,8 @@ import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { PART_HIDDEN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
+import { PART_HIDDEN_KEY, recordPart } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { ItemType } from '@ac/shared';
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
@@ -759,7 +759,7 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     root.name = 'server_80000a01';
     for (const i of [0, 2, 3]) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); root.add(p); }
     root.position.set(50, 1, 50);
-    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: THREE.Group };
+    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, record: recordFromRoot(root), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: THREE.Group };
     const objs = new Map<number, FeedObject>([[obj.guid, obj]]);
     const feed = new Acgl2ObjectFeed({ objects: () => objs, frames: () => null });
     feed.attach(w.so as unknown as Acgl2ObjectTarget);
@@ -769,7 +769,7 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     const h = feed.handleOf(obj.guid);
     expect(h).toBeGreaterThanOrEqual(0);
     expect(w.so.recOf(h)!.parts.map((p) => p.index)).toEqual([0, 2, 3]); // the premise: row 1 is Setup part 2
-    root.getObjectByName('part_3')!.userData[PART_HIDDEN_KEY] = true; notePartState(root.getObjectByName('part_3')!);
+    root.getObjectByName('part_3')!.userData[PART_HIDDEN_KEY] = true; recordPart(root.getObjectByName('part_3')!);
     feed.update(++f, knobs); feed.update(++f, knobs);
     expect(w.dyn.partTranslucencyOf(h, 3)).toBe(1);
     expect(w.dyn.partTranslucencyOf(h, 2)).toBe(0);
@@ -777,7 +777,7 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     // and the same on part 2, which is row 1: it must not land on part 3's row
     root.getObjectByName('part_3')!.userData[PART_HIDDEN_KEY] = false;
     root.getObjectByName('part_2')!.userData[PART_HIDDEN_KEY] = true;
-    notePartState(root.getObjectByName('part_3')!); notePartState(root.getObjectByName('part_2')!);
+    recordPart(root.getObjectByName('part_3')!); recordPart(root.getObjectByName('part_2')!);
     feed.update(++f, knobs); feed.update(++f, knobs);
     expect(w.dyn.partTranslucencyOf(h, 2)).toBe(1);
     expect(w.dyn.partTranslucencyOf(h, 3)).toBe(0);

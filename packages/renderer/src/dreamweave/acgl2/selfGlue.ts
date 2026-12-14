@@ -10,7 +10,7 @@ import type { SelfFeedSource, SelfHeldVisual, SelfSourceDeps } from './selfSourc
  */
 
 /**
- * The env cell the player stands in, for `FeedPlayer.cell`: 0 = outdoors, an env cell id as it is, -1 = the host says it is indoors but holds no env cell id
+ * The env cell the player stands in, for the player record's `cellId`: 0 = outdoors, an env cell id as it is, -1 = the host says it is indoors but holds no env cell id
  * (a dungeon whose cell id is 0 or landblock-form, 0xXXYYFFFF): the feed then leaves the player on three instead of filing it outdoors inside a dungeon.
  */
 export function selfCell(inDungeon: boolean, dungeonCell: number, surfaceCell: number): number {

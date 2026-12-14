@@ -2,13 +2,13 @@
  * Node draw census: how many draw calls the shipped world issues at a spot, per preset and per camera heading,
  * without a browser or a GPU (design: docs/superpowers/specs/2026-12-03-draw-census-design.md).
  *
- * The real SceneManager, the shipped builders (terrain, landblock objects, pools, cells, sky, Enhanced Graphics)
- * and a real THREE.WebGLRenderer on the recording stub context (tests/_harness/stubGl.ts) draw each frame; draws
- * are counted with DRAW_CENSUS_SRC, the census measure-perf runs in the page (tools/lib/scene-census.ts).
+ * The three.js mode (SceneManager plus a THREE.WebGLRenderer on the recording stub context) is RETIRED: three no longer
+ * draws the world. Only --acgl2 runs, counting what the @ac/acgl2 core draws on the recording fake context
+ * (tests/_harness/acgl2FakeGl.ts). Flag text below that mentions three.js, --calibrate or the flood-off baseline describes the retired mode.
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>] [--acgl2]
+ *       [--check | --update-baseline] [--label L] --acgl2
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -26,12 +26,6 @@
  *                      `--doorway-flood` is the default and is accepted so old command lines keep working. The two occlusion rules (doorclose, doorwayquery) are not modeled here:
  *                      rule 2 needs a GPU occlusion query and rule 1 the live door state (ServerObjectManager.collectDoors), so the census baseline is the default as far as Node can run it.
  *                      With --calibrate the flood defaults OFF (the committed live recording predates the default); pass --doorway-flood to compare a recording of a flood-on page.
- *   --no-overlay-array  run with the terrain overlay texture-array merge OFF (dreamweave/perf/overlayArray.ts: on by default in the DreamWeave edition, so the census runs it unless told otherwise;
- *                      with --calibrate it defaults off, the committed recording predating the default; `--overlay-array` turns it on there). Counts differ from the baseline by design:
- *                      it excludes --check and --update-baseline (exit 2)
- *   --no-terrain-cull  run with the terrain pools' frustum culling OFF (dreamweave/perf/terrainCull.ts: on by default in the DreamWeave edition, so the census runs it unless told otherwise;
- *                      with --calibrate it defaults off, the committed recording predating the default; `--terrain-cull` turns it on there). Counts differ from the baseline by design:
- *                      it excludes --check and --update-baseline (exit 2)
  *   --no-doorway-planes  run with the doorway planes stage OFF (dreamweave/world/portalViews.ts, mirrored in tools/lib/draw-census/frame.ts: on by default in the DreamWeave edition since PR #312, so the
  *                      census runs it unless told otherwise; with --calibrate it defaults off, the committed recording predating the default; `--doorway-planes` turns it on there).
  *                      Counts differ from the baseline by design: it excludes --check and --update-baseline (exit 2)
@@ -50,12 +44,12 @@
  *                      An entry granted at a gap over max(25% of its live, 10 draws), or whose live value the
  *                      run no longer matches within the bucket tolerance, is refused and fails the calibration
  *   --no-write         with --calibrate: verify only, never write the calibration record
- *   --acgl2            also run what @ac/acgl2 (the three-free renderer) draws for each row: after the three.js row is measured, its streamed landblocks are loaded into an Acgl2
- *                      over the recording fake context (tests/_harness/acgl2FakeGl.ts) and one frame is run per heading at the camera the three.js census used. Prints draws, GL calls,
- *                      program switches, texture binds, triangles, parts tested and drawn and the per-pipeline-kind draws next to the three.js draws, and writes
- *                      verification/perf/draw-census/<label>-acgl2.json. With --acgl2, --check and --update-baseline act on the acgl2 result ONLY, against
- *                      tests/fixtures/draw-census/baseline-<spot>-acgl2.json (the three.js baselines are untouched; check those with the plain --check). Excludes --calibrate.
- *                      The two are NOT like-for-like (three sums every pass, acgl2 is one scene pass and one record per batch; acgl2 places no server objects): the not-modeled list is printed with the run.
+ *   --acgl2            required: the three.js mode is retired (a run without it exits 2). Runs what @ac/acgl2 (the three-free renderer) draws for each row: the row's streamed landblocks are loaded into an Acgl2
+ *                      over the recording fake context (tests/_harness/acgl2FakeGl.ts) and one frame is run per heading at the row's camera pose. Prints draws, GL calls,
+ *                      program switches, texture binds, triangles, parts tested and drawn and the per-pipeline-kind draws, and writes
+ *                      verification/perf/draw-census/<label>-acgl2.json. With --acgl2, --check and --update-baseline act on the acgl2 result against
+ *                      tests/fixtures/draw-census/baseline-<spot>-acgl2.json (the three.js baselines are deleted). Excludes --calibrate.
+ *                      acgl2 is one scene pass and one record per batch and places no server objects: the not-modeled list is printed with the run.
  *                      Blocks load nearest-first; a row that requests more than the world's MAX_BLOCKS drops the farthest and is refused by --check / --update-baseline
  *   --label L          run output name: verification/perf/draw-census/<L>.json (default census-<sha8>)
  *
@@ -97,8 +91,6 @@ const FRAME_MS = 1000 / 60;
 const realNow = performance.now.bind(performance);
 /** The flood's state for the rows (the default is on; `--no-doorway-flood` and a plain `--calibrate` turn it off): set by run() before the rows. */
 let censusDoorwayFlood = true;
-let censusTerrainCull = true;
-let censusOverlayArray = false;
 /** `--far-lod`: set by run() before the rows. */
 let censusFarLod = false;
 let censusDoorwayPlanes = true;
@@ -112,17 +104,17 @@ export type { LiveRecording } from './lib/draw-census-lib.js';
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
   pos: { x: number; y: number } | null;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null; farInterior: boolean | null; acgl2: boolean;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; farLod: boolean; doorwayFlood: boolean | null; doorwayPlanes: boolean | null; farInterior: boolean | null; acgl2: boolean;
 }
 
 function usage(msg: string): never {
   console.error(`[draw-census] ${msg}`);
-  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--no-doorway-flood] [--check|--update-baseline] [--label L] [--acgl2] [--calibrate live.json [--no-write]]');
+  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--check|--update-baseline] [--label L] --acgl2');
   process.exit(2);
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null, acgl2: false };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, farLod: false, doorwayFlood: null, doorwayPlanes: null, farInterior: null, acgl2: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -136,10 +128,6 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--far-lod') a.farLod = true;
     else if (k === '--doorway-flood') a.doorwayFlood = true;
     else if (k === '--no-doorway-flood') a.doorwayFlood = false;
-    else if (k === '--terrain-cull') a.terrainCull = true;
-    else if (k === '--no-terrain-cull') a.terrainCull = false;
-    else if (k === '--overlay-array') a.overlayArray = true;
-    else if (k === '--no-overlay-array') a.overlayArray = false;
     else if (k === '--doorway-planes') a.doorwayPlanes = true;
     else if (k === '--no-doorway-planes') a.doorwayPlanes = false;
     else if (k === '--far-interior') a.farInterior = true;
@@ -158,8 +146,6 @@ export function parseArgs(argv: string[]): Args {
   if (a.acgl2 && a.calibrate) usage('--acgl2 has no live recording to calibrate against: it cannot be combined with --calibrate');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   if (a.farLod && (a.check || a.updateBaseline)) usage('--far-lod changes the counts by design: it cannot be combined with --check or --update-baseline');
-  if (a.terrainCull === false && (a.check || a.updateBaseline)) usage('--no-terrain-cull changes the counts by design: it cannot be combined with --check or --update-baseline');
-  if (a.overlayArray === false && (a.check || a.updateBaseline)) usage('--no-overlay-array changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.doorwayPlanes === false && (a.check || a.updateBaseline)) usage('--no-doorway-planes changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.farInterior === false && (a.check || a.updateBaseline)) usage('--no-far-interior changes the counts by design: it cannot be combined with --check or --update-baseline');
   return a;
@@ -257,12 +243,12 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     const world = assembleCensusWorld(datsCache, {
       blockX: spot.bx, blockY: spot.by, ldd: spec.ldd, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
       degrade: { degradeDistance: config.degradeDistance, adaptiveDegradeBias: config.adaptiveDegradeBias, adaptiveDegrade: config.adaptiveDegrade },
-      buildingDetailTextures: config.buildingDetailTextures, terrainCull: censusTerrainCull, overlayArray: censusOverlayArray,
+      buildingDetailTextures: config.buildingDetailTextures,
     });
     // `--far-lod`: the tier's far-terrain LOD scheme, as main.ts applies it (the Classic preset stays on retail's bands); before the first stream.
     if (censusFarLod) {
       const { effectiveFarLodScheme } = await import('../packages/renderer/src/terrain/farLod.js');
-      world.terrainRenderer.setFarLodScheme(effectiveFarLodScheme(spec.preset !== 'classic', TIER_ROWS[spec.preset].farTerrainDetail));
+      world.landblockEvents.setFarLodScheme(effectiveFarLodScheme(spec.preset !== 'classic', TIER_ROWS[spec.preset].farTerrainDetail));
     }
     streamSettled(world, spot.x, spot.z, 0);
     const feetY = terrainHeightAt(world, spot.x, spot.z);
@@ -325,6 +311,12 @@ function table(r: RowResult): string {
 
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
+  // The three.js half is retired: it counted the draws THREE issued, and three no longer draws the world (acgl2's world draw hook is the only world draw), so every three row counts zero.
+  // Only `--acgl2` is kept: it counts what the @ac/acgl2 core draws for the row's streamed blocks and recorded poses, which does not depend on a three draw.
+  if (!args.acgl2) {
+    console.error('draw-census: the three.js census is retired (the three world draw is gone, every row would count zero). Run it with --acgl2 (the acgl2 census, baseline-<spot>-acgl2.json), or use tools/acgl2-object-census.ts / tools/gfx-ab.ts.');
+    return 2;
+  }
   // The builders log to the console (sky day group, detail texturing): keep stdout for the census.
   const log = console.log.bind(console);
   console.log = () => {};
@@ -336,10 +328,6 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   censusAcgl2 = args.acgl2;
   // An unset flood follows the edition's default (on); a calibration run defaults it off, the committed recording being of a page that predates the default.
   censusDoorwayFlood = args.doorwayFlood ?? !args.calibrate;
-  // The terrain pools cull against the frustum by default (dreamweave/perf/terrainCull.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
-  censusTerrainCull = args.terrainCull ?? !args.calibrate;
-  // The overlay pool folds its buckets into texture-array draws by default (dreamweave/perf/overlayArray.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
-  censusOverlayArray = args.overlayArray ?? !args.calibrate;
   // The doorway planes stage runs by default (dreamweave/world/portalViews.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusDoorwayPlanes = args.doorwayPlanes ?? !args.calibrate;
   // The far-interior rule runs by default (dreamweave/world/farBuildingInterior.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
@@ -398,7 +386,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     commit, dats: { portal: datIdentity(join(REPO, 'dat', 'client_portal.dat')), cell: datIdentity(join(REPO, 'dat', 'client_cell_1.dat')) },
     spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', terrainCull: censusTerrainCull ? 'on' : 'off', overlayArray: censusOverlayArray ? 'on' : 'off', doorwayPlanes: censusDoorwayPlanes ? 'on' : 'off', farInterior: censusFarInterior ? 'on' : 'off', serverObjects,
+    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', doorwayPlanes: censusDoorwayPlanes ? 'on' : 'off', farInterior: censusFarInterior ? 'on' : 'off', serverObjects,
     notModeled: notModeled(serverObjects, whyNoObjects, gaps), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });
@@ -428,7 +416,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     for (const n of ACGL2_NOT_MODELED) log(`[draw-census] NOT MODELED ${n}`);
     const dropped = acgl2DroppedRows(acgl2Rows);
     for (const d of dropped) log(`[draw-census] WARNING TRUNCATED ${d}: the row is a partial world, its counts are not comparable`);
-    if (args.check || args.updateBaseline) log(`[draw-census] NOTE three.js baseline NOT checked/updated (--acgl2 acts on baseline-${fixtureBase(args.spot)}-acgl2.json only; run the plain --check for the three.js baseline)`);
+    if (args.check || args.updateBaseline) log(`[draw-census] NOTE --check/--update-baseline act on baseline-${fixtureBase(args.spot)}-acgl2.json only (the three.js mode is retired)`);
     if (args.updateBaseline && dropped.length) { console.error('[draw-census] refusing --update-baseline: a row dropped blocks (acgl2 MAX_BLOCKS), so its counts would pin a partial world'); return 6; }
     const a2Base = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}-acgl2.json`);
     if (args.updateBaseline) {
@@ -446,7 +434,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
       else log(`[draw-census] check --acgl2 FAILED: ${cmp.rises.length} rise(s)${cmp.mismatch.length ? ', setup mismatch' : ''}`);
       return acgl2CheckExitCode(cmp);
     }
-    // The three.js baselines are not touched by an --acgl2 run (check them with the plain --check).
+    // The three.js baselines are not touched by an --acgl2 run (they are deleted).
     return 0;
   }
 

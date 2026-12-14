@@ -15,9 +15,17 @@
  *   - `viewerFadeQ`: the camera's viewer fade on the root in millionths (0 = none, 1_000_000 = fully faded), an integer so the feed can compare it unboxed.
  *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet.
  *
- * Per part (indexed by Setup part index; `partCount` of them are live, the arrays may be longer):
- *   - `translucencyQ` Int32Array (millionths), `partHidden` and `undrawnKids` Uint8Array (0 or 1), `luminous` and `diffuse` Float32Array (NaN = none).
- *   - `version`: a counter a writer bumps (`touchParts`) after changing any part value, so a reader can skip an unchanged record.
+ * Per part (indexed by Setup part index; `partCount` slots exist, the arrays may be longer; C1a-2):
+ *   - `partLive` Uint8Array: 1 when the slot has a part node on the host's object (a Setup part the host dropped or has not built stays 0 and is never read: a reader
+ *     treating it as translucency 0 would see parts that disagree where retail's parts do not).
+ *   - `translucencyQ` Int32Array (millionths, CPhysicsPart::curTranslucency), `partHidden` Uint8Array (CPhysicsPart draw_state bit 1: translucency 1, the part has no
+ *     draw), `undrawnKids` Uint8Array (1 when a mesh of the part is marked not drawn although the part itself is not hidden), `luminous` and `diffuse` Float32Array
+ *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written).
+ *   - `version`: a counter bumped when a part value or the part set changes (`setPart`, `ensurePart`, `setPartCount`, `touchParts`), so a reader can skip an unchanged record.
+ *
+ * Writers of the part values (all in the renderer, through `models/ObjectTranslucency.ts` and `models/PartMaterialState.ts`, which find the record by the object's root):
+ * a part's translucency (server value, a fade / cloak, a PhysicsScript PartTranslucency or Transparent hook), a part's draw state, a script's luminosity / diffusion, a streamed or
+ * degrade-level mesh built after the part state was set, and a rebuilt part node that carries the old one's state. Readers: the acgl2 object feed.
  */
 
 /** The marker for "no value" in the float fields (`liveTranslucency`, `luminous`, `diffuse`). */
@@ -31,6 +39,8 @@ export class ObjectRecord {
   guid = 0;
   /** Whether this is the local player's record (set once by the store; `reset` keeps it). */
   self = false;
+  /** Bumped by every `reset`: a holder of the record (an emitter riding it) compares it to know the record went back to the pool and may be another object's now. */
+  epoch = 0;
 
   readonly pos = new Float64Array(3);
   /** x, y, z, w. */
@@ -46,12 +56,25 @@ export class ObjectRecord {
   /** How many parts are live (the Setup's part count). */
   partCount = 0;
   translucencyQ: Int32Array<ArrayBuffer> = new Int32Array(0);
+  partLive: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   partHidden: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   undrawnKids: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   luminous: Float32Array<ArrayBuffer> = new Float32Array(0);
   diffuse: Float32Array<ArrayBuffer> = new Float32Array(0);
   /** Bumped by `touchParts` and by `setPartCount` when the part set changes. */
   version = 0;
+
+  /**
+   * Part frames (C5b): each part's frame LOCAL to the object root (the root's Setup space, Y-up, before ObjScale), the animation frame this host step posed it at, or its rest
+   * placement. `partPos` (3 per slot) and `partQuat` (x, y, z, w per slot) hold them; `partFrameSet` is 1 for a slot the host has written. Written only for an object some
+   * consumer wants (`wantPartFrames` > 0: an emitter rides one of its parts), by the host's animation step; `partFrameStamp` is that step's counter (0 = never written).
+   * `partWorldFrameInto` composes a slot with the root's pose, so a reader never lags the root.
+   */
+  wantPartFrames = 0;
+  partFrameStamp = 0;
+  partPos: Float64Array<ArrayBuffer> = new Float64Array(0);
+  partQuat: Float64Array<ArrayBuffer> = new Float64Array(0);
+  partFrameSet: Uint8Array<ArrayBuffer> = new Uint8Array(0);
 
   constructor() { this.quat[3] = 1; }
 
@@ -67,6 +90,7 @@ export class ObjectRecord {
     if (n > this.translucencyQ.length) {
       const cap = Math.max(n, this.translucencyQ.length * 2, 8);
       const tq = new Int32Array(cap); tq.set(this.translucencyQ.subarray(0, old)); this.translucencyQ = tq;
+      const pl = new Uint8Array(cap); pl.set(this.partLive.subarray(0, old)); this.partLive = pl;
       const ph = new Uint8Array(cap); ph.set(this.partHidden.subarray(0, old)); this.partHidden = ph;
       const uk = new Uint8Array(cap); uk.set(this.undrawnKids.subarray(0, old)); this.undrawnKids = uk;
       const lu = new Float32Array(cap).fill(NaN); lu.set(this.luminous.subarray(0, old)); this.luminous = lu;
@@ -77,11 +101,88 @@ export class ObjectRecord {
     this.version++;
   }
 
+  /** The part-frame arrays hold slots `0..n-1` (doubling; slots that are new read as unwritten). Allocates only when `n` passes the capacity. */
+  ensurePartFrames(n: number): void {
+    const cap = this.partFrameSet.length;
+    if (n <= cap) return;
+    const c = Math.max(n, cap * 2, 8);
+    const pp = new Float64Array(c * 3); pp.set(this.partPos); this.partPos = pp;
+    const pq = new Float64Array(c * 4); pq.set(this.partQuat); this.partQuat = pq;
+    const fs = new Uint8Array(c); fs.set(this.partFrameSet); this.partFrameSet = fs;
+  }
+
+  /** Write part `i`'s local frame (Y-up: position, then the orientation x, y, z, w). Allocates nothing once the slot exists. */
+  setPartFrame(i: number, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
+    const p = i * 3, q = i * 4, a = this.partPos, b = this.partQuat;
+    a[p] = px; a[p + 1] = py; a[p + 2] = pz;
+    b[q] = qx; b[q + 1] = qy; b[q + 2] = qz; b[q + 3] = qw;
+    this.partFrameSet[i] = 1;
+  }
+
+  /**
+   * Part `i`'s frame in world space, into `outPos` (x, y, z) and `outQuat` (x, y, z, w): the root's pose composed with the part's local frame (position
+   * `pos + quat * (objScale * local)`, orientation `quat * local`), the transform three's `matrixWorld.decompose` gave the part node. An unwritten slot (or one past the
+   * arrays) answers the ROOT's own frame, false. Allocates nothing.
+   */
+  partWorldFrameInto(i: number, outPos: { x: number; y: number; z: number }, outQuat: { x: number; y: number; z: number; w: number }): boolean {
+    const rp = this.pos, rq = this.quat;
+    const qx = rq[0], qy = rq[1], qz = rq[2], qw = rq[3];
+    if (!(i >= 0 && i < this.partFrameSet.length) || this.partFrameSet[i] === 0) {
+      outPos.x = rp[0]; outPos.y = rp[1]; outPos.z = rp[2];
+      outQuat.x = qx; outQuat.y = qy; outQuat.z = qz; outQuat.w = qw;
+      return false;
+    }
+    const s = this.objScale, lp = this.partPos, lq = this.partQuat, p = i * 3, q = i * 4;
+    const vx = lp[p] * s, vy = lp[p + 1] * s, vz = lp[p + 2] * s;
+    // v' = q * v * q^-1 (the same expansion as three's Vector3.applyQuaternion)
+    const ix = qw * vx + qy * vz - qz * vy, iy = qw * vy + qz * vx - qx * vz, iz = qw * vz + qx * vy - qy * vx, iw = -qx * vx - qy * vy - qz * vz;
+    outPos.x = ix * qw + iw * -qx + iy * -qz - iz * -qy + rp[0];
+    outPos.y = iy * qw + iw * -qy + iz * -qx - ix * -qz + rp[1];
+    outPos.z = iz * qw + iw * -qz + ix * -qy - iy * -qx + rp[2];
+    // q * lq (three's Quaternion.multiplyQuaternions)
+    const bx = lq[q], by = lq[q + 1], bz = lq[q + 2], bw = lq[q + 3];
+    outQuat.x = qx * bw + qw * bx + qy * bz - qz * by;
+    outQuat.y = qy * bw + qw * by + qz * bx - qx * bz;
+    outQuat.z = qz * bw + qw * bz + qx * by - qy * bx;
+    outQuat.w = qw * bw - qx * bx - qy * by - qz * bz;
+    return true;
+  }
+
   /** A writer changed a part value: readers that cached by `version` look again. */
   touchParts(): void { this.version++; }
 
+  /** Part slot `i` exists on the host's object: the arrays grow to hold it and it is live (read by the feed). Changes `version` only when the slot was not live. */
+  ensurePart(i: number): void {
+    if (i >= this.partCount) this.setPartCount(i + 1);
+    if (this.partLive[i] === 0) { this.partLive[i] = 1; this.version++; }
+  }
+
+  /**
+   * Write slot `i` whole (it becomes live): the part's translucency in millionths, its draw-state bit, whether one of its meshes is undrawn, and the script's luminosity /
+   * diffuse (NaN = none). `version` moves only when a value changed, so a writer may call this on every update. Allocates nothing once the arrays hold the slot.
+   */
+  setPart(i: number, translucencyQ: number, hidden: boolean, undrawnKids: boolean, luminous: number, diffuse: number): void {
+    this.ensurePart(i);
+    const h = hidden ? 1 : 0, u = undrawnKids ? 1 : 0;
+    const lu = Math.fround(luminous), df = Math.fround(diffuse);
+    const sameL = lu === this.luminous[i] || (lu !== lu && this.luminous[i] !== this.luminous[i]);
+    const sameD = df === this.diffuse[i] || (df !== df && this.diffuse[i] !== this.diffuse[i]);
+    if (this.translucencyQ[i] === translucencyQ && this.partHidden[i] === h && this.undrawnKids[i] === u && sameL && sameD) return;
+    this.translucencyQ[i] = translucencyQ; this.partHidden[i] = h; this.undrawnKids[i] = u;
+    this.luminous[i] = lu; this.diffuse[i] = df;
+    this.version++;
+  }
+
+  /** The host rebuilt the object's parts: every slot goes (the arrays keep their capacity) and the writers refill what exists. */
+  clearParts(): void {
+    this.resetParts(0, this.partCount);
+    this.partCount = 0;
+    this.version++;
+  }
+
   private resetParts(from: number, to: number): void {
     this.translucencyQ.fill(0, from, to);
+    this.partLive.fill(0, from, to);
     this.partHidden.fill(0, from, to);
     this.undrawnKids.fill(0, from, to);
     this.luminous.fill(NaN, from, to);
@@ -90,6 +191,7 @@ export class ObjectRecord {
 
   /** Back to the state of a new record (the part arrays keep their capacity). */
   reset(): void {
+    this.epoch++;
     this.guid = 0;
     this.pos.fill(0);
     this.quat.fill(0); this.quat[3] = 1;
@@ -98,6 +200,7 @@ export class ObjectRecord {
     this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE;
     this.resetParts(0, this.partCount);
     this.partCount = 0;
+    this.wantPartFrames = 0; this.partFrameStamp = 0; this.partFrameSet.fill(0);
     this.version++;
   }
 }

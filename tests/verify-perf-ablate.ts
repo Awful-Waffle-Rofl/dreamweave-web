@@ -45,8 +45,8 @@ async function record(spec: WorldSpec, names: string[], cycles = CYCLES): Promis
 describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
-      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip', 'interiors.far',
+      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'indoor.backdropclip', 'interiors.far',
       'lights.total8', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off',
       'lod.fast.off', 'anim.lod.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off', 'particles.cull.off', 'particles.freeze.off', INDOOR_SKIP_ROW,
     ]));
@@ -86,39 +86,6 @@ describe('apply then revert', () => {
       expect(diffFingerprints(before, after)).toEqual([]);
     });
   }
-  it('terrain.cull: a pool mesh created between apply and revert does not refuse the restore check (the handle is a scalar, not a per-mesh string)', async () => {
-    const a = ablationByName('terrain.cull');
-    const w = forAblation(a, FULL_WORLD);
-    const before = await fp(w);
-    const applyInfo = await w.page.evaluate(a.apply);
-    w.growTerrainPool(); // streaming adds a bucket mesh mid-slice; it takes the flag that is on
-    const revertInfo = await w.page.evaluate(a.revert);
-    const after = await fp(w);
-    expect(restoreCheck(before, after, applyInfo, revertInfo).mismatched).toEqual([]);
-  });
-  it('an unrelated row is not refused when a pool mesh appears during its slice', async () => {
-    const a = ablationByName('objects.anim');
-    const w = forAblation(a, FULL_WORLD);
-    const before = await fp(w);
-    const applyInfo = await w.page.evaluate(a.apply);
-    w.growTerrainPool();
-    const revertInfo = await w.page.evaluate(a.revert);
-    expect(restoreCheck(before, await fp(w), applyInfo, revertInfo).mismatched).toEqual([]);
-  });
-  it('terrain.cull apply and revert only toggle the flag: the product\'s rebuild hook stays installed and fires while culling is on', async () => {
-    const a = ablationByName('terrain.cull');
-    const w = forAblation(a, FULL_WORLD);
-    const seen: THREE.Object3D[] = [];
-    w.installTerrainHook((m) => { seen.push(m); });
-    await w.page.evaluate(a.apply);
-    expect(w.hasTerrainHook()).toBe(true);
-    const grown = w.growTerrainPool();
-    expect(seen).toEqual([grown]); // the ablated arm runs with the hook, like the shipped flag
-    await w.page.evaluate(a.revert);
-    expect(w.hasTerrainHook()).toBe(true);
-    w.growTerrainPool();
-    expect(seen).toEqual([grown]); // culling off again: not called
-  });
   it('a root that was already hidden goes back hidden', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const pre = w.scene.children.find((c) => c.name.startsWith('sceneryinst_'))!;
@@ -851,10 +818,10 @@ describe('controls', () => {
   });
   // The indoor backdrop clip is on by default (PR #343) and thins an indoor frame's backdrop in both arms of any row: a row that is not measuring it holds it off, so its base arm
   // does not change with the other rows selected, and the clip's per-frame traversal is not priced into the rule (review of #343, F1).
-  it('every doorway row and terrain.cull opens the page with ?backdropclip=0, like the clip row itself; no other row asks for it', () => {
+  it('every doorway row opens the page with ?backdropclip=0, like the clip row itself; no other row asks for it', () => {
     const pinned = ABLATIONS.filter((a) => (a.baseParams ?? []).some(([k, v]) => k === 'backdropclip' && v === '0')).map((a) => a.name).sort();
-    const owners = ABLATIONS.filter((a) => a.name.startsWith('doorway.') || a.name === 'terrain.cull' || a.name === 'indoor.backdropclip').map((a) => a.name).sort();
-    expect(owners).toEqual(['doorway.doorclose', 'doorway.flood', 'doorway.planes', 'doorway.query', 'indoor.backdropclip', 'terrain.cull']);
+    const owners = ABLATIONS.filter((a) => a.name.startsWith('doorway.') || a.name === 'indoor.backdropclip').map((a) => a.name).sort();
+    expect(owners).toEqual(['doorway.doorclose', 'doorway.flood', 'doorway.planes', 'doorway.query', 'indoor.backdropclip']);
     expect(pinned).toEqual(owners);
     // one shared session: the pin is the same value everywhere, so selecting the clip row with any of them does not conflict, and selecting any of them alone holds the clip off
     expect(ablationBaseParams(owners)).toContainEqual(['backdropclip', '0']);
@@ -3245,7 +3212,7 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
     return { v, frames: frameCount(w) - f0, log: [...draws(w)] };
   };
   const countBy = (log: Draw[], key: (d: Draw) => string): Record<string, number> => { const o: Record<string, number> = {}; for (const d of log) o[key(d)] = (o[key(d)] ?? 0) + 1; return o; };
-  const applyRow = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<{ census?: { casters: Record<string, number>; terrainCasting: number }; found?: boolean }> => (await w.page.evaluate(ablationByName(name).apply)) as never;
+  const applyRow = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<{ census?: { casters: Record<string, number> }; found?: boolean }> => (await w.page.evaluate(ablationByName(name).apply)) as never;
 
   it('the sixteen rows sit together at the end of the catalog (so the merge with other rows is a pure append), remove work and need no page switch', () => {
     expect(SHADOW_ROW_NAMES).toEqual([
@@ -3294,16 +3261,11 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
         expect(after.v).toBeCloseTo(base.v, 0);
       });
     }
-    it('the six classes partition the casters: the census at apply counts every castShadow mesh once, and terrain is not among them', async () => {
+    it('the six classes partition the casters: the census at apply counts every castShadow mesh once', async () => {
       const w = createFakeWorld(W);
       const info = await applyRow(w, 'shadows.casters.objects.off');
-      expect(info.census).toEqual({ casters: { ...NEAR_PER_FRAME }, terrainCasting: 0 });
+      expect(info.census).toEqual({ casters: { ...NEAR_PER_FRAME } });
       expect(Object.values(info.census!.casters).reduce((a, b) => a + b, 0)).toBe(NEAR_TOTAL);
-      // a terrain pool mesh that DID cast would be reported, not silently counted as 'other'
-      (w.page.win.__ac.terrainRenderer.poolMeshes() as THREE.Mesh[])[0].castShadow = true;
-      await w.page.evaluate(ablationByName('shadows.casters.objects.off').revert);
-      const again = await applyRow(w, 'shadows.casters.objects.off');
-      expect(again.census!.terrainCasting).toBe(1);
     });
     it('a class with no casters in the scene reads 0 in base and the row is refused as vacuous (the control counts a real quantity, so it cannot pass on nothing)', async () => {
       const w = createFakeWorld({ ...W, statics: 0 });
@@ -3408,7 +3370,6 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
       const base = await observe(w, a.name);
       expect(base.v, 'base reads the whole pass').toBeGreaterThanOrEqual(NEAR_TOTAL);
       const info = await applyRow(w, a.name);
-      expect(info.census?.terrainCasting).toBe(0);
       const abl = await observe(w, a.name);
       expect(abl.log.length).toBeGreaterThan(0);
       expect(countBy(abl.log, (d) => d.cascade).near, 'one near draw per frame').toBe(abl.frames);
