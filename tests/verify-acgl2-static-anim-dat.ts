@@ -13,7 +13,6 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, StaticAnimations, animationNeedsHost, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -22,16 +21,12 @@ import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockIn
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { StaticDefaultAnimation } from '../packages/world-geom/src/staticAnimation.js';
 import { resolveSetupParts } from '../packages/world-geom/src/setupParts.js';
-import { acFrameMatrix } from '../packages/world-geom/src/acFrame.js';
+import { acFrameMatrix, mul4Into } from '../packages/world-geom/src/acFrame.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { createLandblockSceneryBuilder } from '../packages/renderer/src/world/LandblockScenery.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
-import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 
@@ -39,16 +34,35 @@ interface GoldenModel { setupId: number; animId: number; animFrames: number; par
 interface GoldenOmega { setupId: number; animId: number; animFrames: number; omega: { x: number; y: number; z: number } }
 interface Golden { dt: number; steps: number; times: number[]; poseBlend: boolean; models: GoldenModel[]; omegaSteps: number; omegaModels: GoldenOmega[] }
 const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-static-anim-golden.json'), 'utf8')) as Golden;
+/** The ramp of the three.js script player (a TransparentPart hook), recorded at f4c56d02 (see the fixture's `source`): the value `elapsed` s after the hook fired. */
+const RAMP = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-part-translucency-ramp-golden.json'), 'utf8')) as { elapsed: number[]; ramps: Array<{ from: number; to: number; time: number; values: number[] }> };
+function rampAt(from: number, to: number, time: number, elapsed: number): number {
+  const r = RAMP.ramps.find((x) => x.from === from && x.to === to && x.time === time);
+  const i = RAMP.elapsed.indexOf(elapsed);
+  if (!r || i < 0) throw new Error(`no recorded ramp ${from} -> ${to} over ${time} s at ${elapsed} s`);
+  return r.values[i];
+}
+
+/** A column-major matrix from a position, a unit quaternion and a scale (what three's `Matrix4.compose` builds). */
+function compose(pos: ArrayLike<number>, q: ArrayLike<number>, sc: ArrayLike<number>): Float64Array {
+  const [x, y, z, w] = [q[0], q[1], q[2], q[3]];
+  const x2 = x + x, y2 = y + y, z2 = z + z;
+  const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
+  return Float64Array.from([
+    (1 - (yy + zz)) * sc[0], (xy + wz) * sc[0], (xz - wy) * sc[0], 0,
+    (xy - wz) * sc[1], (1 - (xx + zz)) * sc[1], (yz + wx) * sc[1], 0,
+    (xz + wy) * sc[2], (yz - wx) * sc[2], (1 - (xx + yy)) * sc[2], 0,
+    pos[0], pos[1], pos[2], 1]);
+}
 
 /** The entry: a turn about Y and a place inside block (0, 0) of the model's world (any block: the matrix is f64 and the band does not care). */
-const ENTRY = new THREE.Matrix4().compose(new THREE.Vector3(50.5, 3.25, 80.75), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7), new THREE.Vector3(1, 1, 1));
+const ENTRY = compose([50.5, 3.25, 80.75], [0, Math.sin(0.35), 0, Math.cos(0.35)], [1, 1, 1]);
 
 /** What three holds for part j of a model at step k, as a world matrix under `entry`. */
-function threeWorld(m: GoldenModel, k: number, j: number, entry: THREE.Matrix4): Float64Array {
+function threeWorld(m: GoldenModel, k: number, j: number, entry: ArrayLike<number>): Float64Array {
   const f = m.frames[k], o = j * 7, s = m.partScale[j];
-  const local = new THREE.Matrix4().compose(
-    new THREE.Vector3(f[o], f[o + 1], f[o + 2]), new THREE.Quaternion(f[o + 3], f[o + 4], f[o + 5], f[o + 6]), s ? new THREE.Vector3(s[0], s[1], s[2]) : new THREE.Vector3(1, 1, 1));
-  return Float64Array.from(new THREE.Matrix4().multiplyMatrices(entry, local).elements);
+  const local = compose([f[o], f[o + 1], f[o + 2]], [f[o + 3], f[o + 4], f[o + 5], f[o + 6]], s ?? [1, 1, 1]);
+  return mul4Into(new Float64Array(16), entry, local);
 }
 
 describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded from three.js (real dat Setups)', () => {
@@ -90,7 +104,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
         const rec: ObjectRec | null = lib.objectFor(m.setupId, false);
         expect(rec, `0x${m.setupId.toString(16)} has an object record`).not.toBeNull();
         const sa = new StaticAnimations(dyn, load, minQuantum);
-        expect(sa.tryAdd(0, m.setupId, m.animId, rec!, ENTRY.elements), `0x${m.setupId.toString(16)} is held`).toBe(true);
+        expect(sa.tryAdd(0, m.setupId, m.animId, rec!, ENTRY), `0x${m.setupId.toString(16)} is held`).toBe(true);
         const h = sa.handleAt(0);
         const got = new Float64Array(16);
         const check = (k: number, at: number): void => {
@@ -132,7 +146,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     }
   });
 
-  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), at the same speed and sense as the fixed three.js spin (#491), and equals the decompiled Frame::grotate arithmetic', () => {
+  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), and equals the decompiled Frame::grotate arithmetic (the three.js spin it was once compared with, PhysicsScriptPlayer on a tagged anchor, #491, is gone: C3-z)', () => {
     const lib = a.lib!, dyn = a.world!.dyn!;
     const origin = { x: 50.5, y: 80.75, z: 3.25 };
     const q0 = [0.1, -0.2, 0.3, 0]; q0[3] = Math.sqrt(1 - 0.01 - 0.04 - 0.09);
@@ -148,8 +162,6 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       const sa = new StaticAnimations(dyn, load);
       expect(sa.tryAdd(0, m.setupId, m.animId, rec, entry)).toBe(true);
       const h = sa.handleAt(0);
-      const tp = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as never);
-      const anchor = new THREE.Group(); tagStaticDefaultAnimation(anchor, m.setupId, m.animId);
       const local = new StaticDefaultAnimation(anim);
       const got = new Float64Array(16);
       sa.update(0);
@@ -163,21 +175,44 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
         expect(sa.stats.spun, `${tag} spins counted after step ${j}`).toBe(n);
         // (1) the retail arithmetic, in AC space, n times.
         let q = q0; for (let i = 0; i < n; i++) q = grotate(q, m.omega);
-        const want = new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().fromArray(acFrameMatrix(origin, { x: q[0], y: q[1], z: q[2], w: q[3] })), new THREE.Matrix4().fromArray(part)).elements;
+        const want = mul4Into(new Float64Array(16), acFrameMatrix(origin, { x: q[0], y: q[1], z: q[2], w: q[3] }), part);
         expect(dyn.partWorldInto(h, 0, got)).toBe(true);
         for (let c = 0; c < 16; c++) expect(Math.abs(got[c] - want[c]), `${tag} step ${j} (${n} spins) element ${c}`).toBeLessThan(1e-9);
-        // (2) three's spin (PhysicsScriptPlayer on a tagged looping-static anchor, #491), driven through the same SetOmega hook, matches: after n steps
-        // three's anchor quaternion in front of the entry's scene quaternion is the same rotation as acgl2's (one spin per step, same angle, same sense).
-        // The hook fires in step 1 and spins from step 2 in retail; three's player spins in the update that follows the hook, so n updates after it.
-        if (j === 1) { tp.executeHook({ hookType: AnimationHookType.SetOmega, direction: 0, axis: m.omega } as unknown as AnimationHook, scriptAnchor(anchor)); }
-        else tp.update(1 / 30 + 1e-6); // one quantum: exactly one step
-        const tq = anchor.quaternion.clone().multiply(new THREE.Quaternion(-q0[0], -q0[2], -q0[1], q0[3]));
-        const aq = new THREE.Quaternion(-q[0], -q[2], -q[1], q[3]);
-        const sign = Math.sign(tq.x * aq.x + tq.y * aq.y + tq.z * aq.z + tq.w * aq.w) || 1;
-        expect(Math.abs(tq.x - sign * aq.x) + Math.abs(tq.y - sign * aq.y) + Math.abs(tq.z - sign * aq.z) + Math.abs(tq.w - sign * aq.w), `${tag} three vs acgl2 spin after ${n} steps`).toBeLessThan(1e-9);
       }
       sa.removeSlot(0);
     }
+  });
+
+  it('C3-z: the TransparentPart pulse of Setup 0x020011c3 (Animation 0x03000a91: part 0, 0 -> 1 over 2 s at frame 29, 1 -> 0 over 2 s at frame 139, in a 240-frame loop) is HELD and follows the three.js ramp', () => {
+    const lib = a.lib!, dyn = a.world!.dyn!;
+    const rec = lib.objectFor(0x020011c3, false)!;
+    expect(rec).not.toBeNull();
+    const anim = load(0x03000a91)!;
+    expect(anim.numFrames).toBe(240);
+    expect(animationNeedsHost(anim), 'a TransparentPart hook no longer keeps a static on a host').toBe(false);
+    const sa = new StaticAnimations(dyn, load, 0);
+    expect(sa.tryAdd(0, 0x020011c3, 0x03000a91, rec, ENTRY)).toBe(true);
+    expect(sa.stats.needsHost).toBe(0);
+    expect(sa.holds(0x020011c3, ENTRY[12], ENTRY[13], ENTRY[14])).toBe(true);
+    const h = sa.handleAt(0);
+    const near = (got: number, want: number, what: string): void => { expect(Math.abs(got - want), `${what}: ${got} vs the recorded ${want}`).toBeLessThan(2e-6); };
+    sa.update(0);
+    sa.update(0.5);
+    expect(dyn.partTranslucencyOf(h, 0), 'before the first hook').toBe(0);
+    sa.update(1.02); // frame 29 is left at position 30 (1.0 s): the ramp 0 -> 1 over 2 s starts at 1.02
+    sa.update(1.02 + 1);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 1), 'one second into the fade-in');
+    sa.update(1.02 + 2);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 2), 'the fade-in ends');
+    sa.update(1.02 + 3);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 3), 'held at 1 until the next hook');
+    sa.update(4.7); // frame 139 is left at position 140 (4.67 s): 1 -> 0 over 2 s from 4.7
+    sa.update(4.7 + 1);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(1, 0, 2, 1), 'one second into the fade-out');
+    sa.update(4.7 + 2);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(1, 0, 2, 2), 'the fade-out ends');
+    sa.removeSlot(0);
+    expect(dyn.stats.objects).toBe(0);
   });
 
   it('the loader: a real block of animated statics holds each one no hook keeps on three, files none of them as a static row, and places them as three does', () => {
@@ -186,7 +221,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     expect(a.loadBlock(id, true)).toBe(true);
     const li = new LandblockInfo(new DatReader(cell.getFileData(((id & 0xffff0000) | 0xfffe) >>> 0)!));
     const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff;
-    const expected: Array<{ setupId: number; pos: THREE.Vector3 }> = [];
+    const expected: Array<{ setupId: number; pos: { x: number; y: number; z: number } }> = [];
     let hooked = 0;
     for (const o of li.objects) {
       if (((o.id >>> 24) & 0xff) !== 0x02) continue;
@@ -196,7 +231,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       if (!an || an.numFrames === 0) continue;
       if (animationNeedsHost(an)) { hooked++; continue; }
       // three's placement (LandblockObjectStreamer): position (offsetX + x, z, offsetZ + y), quaternion (-x, -z, -y, w).
-      expected.push({ setupId: o.id, pos: new THREE.Vector3(bx * 192 + o.frame.origin.x, o.frame.origin.z, by * 192 + o.frame.origin.y) });
+      expected.push({ setupId: o.id, pos: { x: bx * 192 + o.frame.origin.x, y: o.frame.origin.z, z: by * 192 + o.frame.origin.y } });
     }
     expect(expected.length, 'the block has animated statics').toBeGreaterThanOrEqual(12);
     const sa = a.statics!;
@@ -222,15 +257,14 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     expect(sa.stats.held).toBe(0);
   });
 
-  it('the hide rule: holds() finds every animated scenery object of a real block at the position THREE places it (three\'s own scenery builder and decompose); a 2e-4 shift misses', () => {
+  it('the hide rule: holds() finds every animated scenery object of a real block at the position THREE places it (the scenery builder\'s pose); a 2e-4 shift misses', () => {
     const id = (0x10 << 24 | 0x35 << 16 | 0xffff) >>> 0;
     expect(a.loadBlock(id, true)).toBe(true);
     const sa = a.statics!;
     const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!));
-    // LandblockObjectStreamer.placeAnimatedScenery: `entry.matrix.decompose(obj.position, obj.quaternion, obj.scale)` on the entries of this builder.
+    // LandblockObjectStreamer.placeDefaults: the entries' `pose` of this builder is where the streamer places a scenery piece.
     const build = createLandblockSceneryBuilder({ cellDb: cell as never, portalDb: portal as never, regionDesc: region, hasModel: () => true, objectPhysics: () => null, collision: new DungeonCollision(), warn: { warn: () => {} } });
     const res = build(0x10, 0x35)!;
-    const pos = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
     let animated = 0, found = 0, shiftedHeld = 0;
     for (const e of res.entries) {
       if (((e.objId >>> 24) & 0xff) !== 0x02) continue;
@@ -239,14 +273,32 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       const an = load(setup.defaultAnimation);
       if (!an || an.numFrames === 0 || animationNeedsHost(an)) continue;
       animated++;
-      e.matrix.decompose(pos, q, sc);
-      if (sa.holds(e.objId, pos.x, pos.y, pos.z)) found++;
-      if (sa.holds(e.objId, pos.x + 2e-4, pos.y, pos.z)) shiftedHeld++;
+      const [px, py, pz] = [e.pose[0], e.pose[1], e.pose[2]];
+      if (sa.holds(e.objId, px, py, pz)) found++;
+      if (sa.holds(e.objId, px + 2e-4, py, pz)) shiftedHeld++;
     }
     expect(animated, 'the block has animated scenery').toBeGreaterThan(0);
     expect(found, 'every animated scenery object is found where three places it').toBe(animated);
     expect(shiftedHeld, 'a 2e-4 shift is outside the rule (the check can fail)').toBe(0);
     a.unloadBlock(id);
+  });
+
+  it('C3-z: a static the layer REFUSES (a full band here) is filed at its Resting frame, not left to a three.js that is gone', () => {
+    const small = new Acgl2({ gl: createFakeGl().gl, dynamicParts: 8 }); // room for two four-part objects: the other ten of the block's twelve are refused
+    expect(small.finishPrograms()).toBeNull();
+    small.attachDats({ cell, portal: portal as never, region: new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) });
+    const id = (0x10 << 24 | 0x35 << 16 | 0xffff) >>> 0;
+    expect(small.loadBlock(id, true)).toBe(true);
+    const sa = small.statics!;
+    expect(sa.stats.refused, 'the band really refused some').toBeGreaterThan(0);
+    const w = small.world!;
+    const gfx = new Set<number>(small.lib!.objectFor(0x0200186f, false)!.parts.map((p) => p.gfxId));
+    let rows = 0;
+    for (let i = w.dynCap; i < w.partLimit; i++) if (w.alive[i] && gfx.has(w.store.chains[w.chainOf[i]].gfxId)) rows++;
+    let heldOfSetup = 0;
+    for (let k = 0; k < sa.stats.held; k++) if (sa.setupAt(k) === (0x0200186f | 0)) heldOfSetup++;
+    expect(heldOfSetup, 'the band held fewer than the twelve').toBeLessThan(12);
+    expect(rows, 'each refused 0x0200186f static has its four Resting rows').toBeGreaterThanOrEqual((12 - heldOfSetup) * 4);
   });
 
   it('with animatedStatics off (or no band) an animated static is a Resting-pose static row, as before A4.3', () => {

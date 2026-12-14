@@ -25,7 +25,6 @@ import { applySurfaceCellVisibility, buildBuildingGates, interiorLodShown, type 
 import { resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { INVALID_DID } from '@ac/world-geom/degrade.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
 import { resolveBuildingInteriorLod } from '../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
