@@ -154,7 +154,7 @@ describe('the part-state memo: what the layer receives equals the unmemoised wal
     const t = new Twin();
     t.run(3, 'warm');
     t.both((w) => setPartMaterialValue('luminous', part(w, 1, 0), 0.7)); t.step('script material');
-    expect(t.la.calls.some((c) => c.startsWith('setLuminosity(') && c.endsWith(',0.7)'))).toBe(true);
+    expect(t.la.calls.some((c) => c.startsWith('setLuminosity(') && c.endsWith(`,${Math.fround(0.7)})`))).toBe(true);
   });
 
   it('a part added later at another translucency, then removed (structure)', () => {
@@ -296,23 +296,29 @@ describe('notePartState and the registry', () => {
 });
 
 describe('the steady frame does not walk the parts', () => {
-  /** Count reads of every part's `userData` over `frames` updates of a world nobody writes to. */
-  function readsOver(knobs: Acgl2ObjectKnobs, frames: number): number {
+  /** Count reads of the `userData` of the objects' parts and of the held copy's part over `frames` updates of a world nobody writes to. */
+  function readsOver(knobs: Acgl2ObjectKnobs, frames: number): { objects: number; copy: number } {
     const w = makeWorld();
     const layer = new Layer();
     const feed = new Acgl2ObjectFeed({ objects: () => w.map, frames: () => null });
     feed.attach(layer);
-    let n = 0;
+    const n = { objects: 0, copy: 0 };
     feed.update(1, knobs); feed.update(2, knobs); feed.update(3, knobs); // created, memo built
-    for (const root of w.roots) for (const p of root.children) {
+    const count = (p: THREE.Object3D, key: 'objects' | 'copy'): void => {
       const ud = p.userData;
-      Object.defineProperty(p, 'userData', { get() { n++; return ud; }, configurable: true });
-    }
+      Object.defineProperty(p, 'userData', { get() { n[key]++; return ud; }, configurable: true });
+    };
+    for (const root of w.roots) for (const p of root.children) count(p, 'objects');
+    count(w.swordPart, 'copy');
     for (let f = 0; f < frames; f++) feed.update(4 + f, knobs);
     return n;
   }
-  it('with the memo: no part is read; without it: every part of every object, every frame', () => {
-    expect(readsOver(ON, 20)).toBe(0);
-    expect(readsOver(OFF, 20)).toBeGreaterThanOrEqual(20 * CREATURES.length * 4);
+  it('an object\'s parts are never read by the feed (the record holds their state), with the memo or without it', () => {
+    expect(readsOver(ON, 20).objects).toBe(0);
+    expect(readsOver(OFF, 20).objects).toBe(0);
+  });
+  it('a held copy is still three\'s: with the memo no part of it is read; without it, every frame', () => {
+    expect(readsOver(ON, 20).copy).toBe(0);
+    expect(readsOver(OFF, 20).copy).toBeGreaterThanOrEqual(20);
   });
 });

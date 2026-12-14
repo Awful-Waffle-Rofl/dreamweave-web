@@ -560,7 +560,7 @@ import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
-import { PHYSICS_STATE_KEY } from './models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY, refreshRecord } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
@@ -3866,6 +3866,7 @@ async function main() {
         // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
         // its part emitters, UV scroll and script values follow the new nodes.
         physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+        refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
         playerAppearanceDrawn = data;
         playerModelRebuilds++;
         playerAnimated?.refreshParts();
@@ -3913,6 +3914,7 @@ async function main() {
     })();
     if (!rebuilt || !playerModel) return;
     physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+    refreshRecord(playerModel); // C1a-2: the transplanted parts (and their carried state) are the record's part slots
     playerAppearanceDrawn = app;
     playerModelRebuilds++;
     playerAnimated?.refreshParts();

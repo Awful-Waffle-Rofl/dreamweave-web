@@ -36,8 +36,7 @@ import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.
 import { shadowPassGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
-import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
+import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
@@ -836,6 +835,9 @@ function effective(layer: FakeLayer, kind: 't' | 'l' | 'd', h: number, init: num
   return out;
 }
 
+/** A part flag written by hand on `node` (a part, or one of its meshes) is filed into the object's record the way the writers in ObjectTranslucency / PartMaterialState end. */
+function filed(node: THREE.Object3D): void { recordPart(node.name.startsWith('part_') ? node : node.parent!); }
+
 describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part writes), never declined', () => {
   const keys: Array<[string, (o: Fed) => THREE.Object3D, string, unknown, (layer: FakeLayer, h: number) => void]> = [
     ['PART_HIDDEN (a part with no draw, on the part node)', (o) => o.mesh.getObjectByName('part_2')!, PART_HIDDEN_KEY, true,
@@ -848,7 +850,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
   for (const [name, node, key, value, pins] of keys) {
     it(`${name}: created and drawn with the part written; the flag cleared, the whole-object values come back; set later, it stays drawn`, () => {
       const a = plain(0x80000070, 0x02000001, ItemType.Creature, 10), b = plain(0x80000071, 0x02000002, ItemType.Creature, 20);
-      node(a).userData[key] = value;
+      node(a).userData[key] = value; filed(node(a));
       const r = rig([a, b]);
       r.feed.traceWhy(true);
       r.run(3);
@@ -865,12 +867,12 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
       const n = r.layer.matCalls.length; r.run(3);
       expect(r.layer.matCalls.length).toBe(n);
       const creates = r.layer.creates;
-      delete node(a).userData[key]; notePartState(node(a)); // a writer of the flags tells the feed's watch (ObjectTranslucency / PartMaterialState do)
+      delete node(a).userData[key]; filed(node(a)); // a writer of the flags files the part into the record the feed reads (ObjectTranslucency / PartMaterialState do)
       r.run(2);
       expect(effective(r.layer, 't', ha, 0)).toEqual(Array(PARTS).fill(0));
       expect(effective(r.layer, 'l', ha, -1)).toEqual(Array(PARTS).fill(-1));
       expect(effective(r.layer, 'd', ha, 1)).toEqual(Array(PARTS).fill(1));
-      node(b).userData[key] = value; notePartState(node(b));
+      node(b).userData[key] = value; filed(node(b));
       r.run(2);
       pins(r.layer, hb);
       expect(r.layer.creates).toBe(creates); // never rebuilt, never unfiled
@@ -881,7 +883,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
 
   it('parts at different translucencies (a PartTranslucency hook) are each written with their own value; the root\'s viewer fade combines with every one', () => {
     const a = plain(0x80000072, 0x02000001, ItemType.Creature, 10);
-    const set = (i: number, q: number): void => { const p = a.mesh.getObjectByName(`part_${i}`)!; p.userData[PART_TRANSLUCENCY_Q_KEY] = q; notePartState(p); };
+    const set = (i: number, q: number): void => { const p = a.mesh.getObjectByName(`part_${i}`)!; p.userData[PART_TRANSLUCENCY_Q_KEY] = q; recordPart(p); };
     set(1, 250000); set(4, 500000);
     const r = rig([a]);
     r.run(2);
@@ -896,25 +898,25 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
 
   it('a script value on a part wins over the selection highlight on that part, the highlight reaches the others, and it restores', () => {
     const a = plain(0x80000073, 0x02000001, ItemType.Creature, 10);
-    a.mesh.getObjectByName('part_1')!.userData[PART_SCRIPT_MATERIAL_KEY] = { luminous: 0.7 };
+    a.mesh.getObjectByName('part_1')!.userData[PART_SCRIPT_MATERIAL_KEY] = { luminous: 0.7 }; recordPart(a.mesh.getObjectByName('part_1')!);
     const r = rig([a]);
     r.run(2);
     const h = r.feed.handleOf(a.guid);
     (a as { lightLevels: unknown }).lightLevels = { luminosity: 0.99, diffuse: 0.9 };
     r.run(2);
-    expect(effective(r.layer, 'l', h, -1)).toEqual([0.99, 0.7, 0.99, 0.99, 0.99, 0.99]);
+    expect(effective(r.layer, 'l', h, -1)).toEqual([0.99, Math.fround(0.7), 0.99, 0.99, 0.99, 0.99]); // the record holds a script value as a float32
     expect(effective(r.layer, 'd', h, 1)).toEqual(Array(PARTS).fill(0.9));
     (a as { lightLevels: unknown }).lightLevels = undefined;
     r.run(2);
-    expect(effective(r.layer, 'l', h, -1)).toEqual([-1, 0.7, -1, -1, -1, -1]);
+    expect(effective(r.layer, 'l', h, -1)).toEqual([-1, Math.fround(0.7), -1, -1, -1, -1]);
     expect(effective(r.layer, 'd', h, 1)).toEqual(Array(PARTS).fill(1));
   });
 
   it('a root with no part_N child carries its translucency on itself: drawn with that fade (the live value, else the server\'s), and back to opaque', () => {
     const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), op = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
-    for (const o of [tr, tf, op]) o.mesh.clear();
+    for (const o of [tr, tf, op]) { o.mesh.clear(); refreshRecord(o.mesh); } // a root with no parts: the record has no slots
     (tr as { translucency: number }).translucency = 0.5;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3;
+    tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3; tf.record.liveTranslucency = 0.3; // setObjectTranslucency writes both
     const r = rig([tr, tf, op]);
     r.feed.traceWhy(true);
     r.run(2);
@@ -925,8 +927,8 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(tf.guid))).toEqual([['t', r.feed.handleOf(tf.guid), -1, 0.3]]);
     expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(op.guid))).toEqual([]);
     (tr as { translucency: number }).translucency = 0;
-    tr.mesh.userData[TRANSLUCENCY_KEY] = 0;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0;
+    tr.mesh.userData[TRANSLUCENCY_KEY] = 0; tr.record.liveTranslucency = 0;
+    tf.mesh.userData[TRANSLUCENCY_KEY] = 0; tf.record.liveTranslucency = 0;
     r.run(2);
     expect(r.layer.live.size).toBe(3);
     expect(effective(r.layer, 't', r.feed.handleOf(tr.guid), 0)[0]).toBe(0);

@@ -31,7 +31,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *   - an object whose look acgl2 cannot reproduce: one whose dress the appearance layer refused (a recoloured / retextured one; `?acgl2recolour=0` keeps all
  *     of them on three), and an ITEM it only partly dressed. A creature or player (and what it holds) dressed in part is DRAWN, the refused surfaces in the
  *     model's own colours, and dressed again on a doubling wait until the layer reports it complete (zero missing characters, in every frame).
- *   PER-PART STATE is NOT one of them (M6 creatures): a part with no draw, script-set luminosity / diffusion, parts at different translucencies, and a root
+ *   PER-PART STATE (C1a-2: the object record's part slots, written by the part writers; a held copy's, still three's node flags until C1b-1) is NOT one of them (M6 creatures): a part with no draw, script-set luminosity / diffusion, parts at different translucencies, and a root
  *   with no `part_N` child that carries its own translucency are all drawn by acgl2, written through its per-part `setTranslucency` / `setLuminosity` /
  *   `setDiffuse` (`syncParts`, retail `CPhysicsPart::SetTranslucency @ 0050e670`, `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`), so a creature mid
  *   fade, mid script or cloaked never goes missing under a frame that has no three fallback. A held copy that carries a light, a translucent item or per-part
@@ -271,7 +271,13 @@ class HeldRec {
 
 class ObjRec {
   h = -1;
+  /** The node-structure memo: the object's held-copy list (`wielded_<n>` nodes under its parts), until C1b-1 moves the copies off three. The part STATE is the object record's (`partOf`). */
   readonly memo = new PartMemo();
+  /** `partOf`'s cache: the record and `version` it was computed for, and the answer (mixed or not, and what a uniform one left in `partOut`). */
+  partRc: ObjectRecord | null = null;
+  partVer = -1;
+  partMixed = false;
+  readonly partOut = new Float64Array(3);
   /** The local player's record (A4.7b): kept outside `recs`, never swept by the guid walk. */
   self = false;
   /** The player's guid, set once when the record is made (a test and debug read). */
@@ -397,6 +403,27 @@ function partStateOfList(parts: ReadonlyArray<THREE.Object3D>, out: Float64Array
     n++;
     const kids = part.children;
     for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true && !hidden) return true;
+  }
+  out[0] = t0 / 1e6; out[1] = n; out[2] = t0;
+  return false;
+}
+
+/**
+ * `partStateOf` over an object record's live part slots: true when the parts differ in a way one whole-object write cannot express (a script's luminosity / diffusion on a
+ * part, a part not at the others' translucency, a mesh with no draw on a part that is not itself hidden), else the one translucency they share is left in `out` ([value, parts
+ * seen, millionths]). A hidden part counts as translucency 1. Slots that are not live (no part node) are not parts. Reads, allocates nothing.
+ */
+function partStateOfRecord(rc: ObjectRecord, out: Float64Array): boolean {
+  let n = 0, t0 = 0;
+  const count = rc.partCount;
+  for (let i = 0; i < count; i++) {
+    if (rc.partLive[i] === 0) continue;
+    if (rc.luminous[i] === rc.luminous[i] || rc.diffuse[i] === rc.diffuse[i]) return true; // a script wrote a value (NaN = none)
+    const hidden = rc.partHidden[i] !== 0;
+    const pt = hidden ? 1000000 : rc.translucencyQ[i];
+    if (n === 0) t0 = pt; else if (pt !== t0) return true;
+    n++;
+    if (rc.undrawnKids[i] !== 0 && !hidden) return true;
   }
   out[0] = t0 / 1e6; out[1] = n; out[2] = t0;
   return false;
@@ -627,10 +654,10 @@ export class Acgl2ObjectFeed {
     const t = this.target!;
     if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
-    const take = this.wants(kind, obj, mesh, self, rec);
+    const rc = (self ? this.player!.record : obj.record)!;
+    const take = this.wants(kind, obj, self, rec, rc);
     const mixed = this.wantMixed;
     const ps0 = stateOf(obj);
-    const rc = (self ? this.player!.record : obj.record)!;
     const placed = !obj._culledByCell && !obj.lostCell && !obj.outOfWorld;
     // Hidden-only: retail draws the frozen object, so the record's `drawn` is not read for it; only the host's cell / world / viewer-fade reasons count.
     // The local player's record is drawn at a full viewer fade too: acgl2 draws that as translucency 1 (fadeOf), so it is not a reason to unfile.
@@ -678,7 +705,7 @@ export class Acgl2ObjectFeed {
     this.writeEntry(rc);
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
-    this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, mesh);
+    this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, null, rc);
     rec.posed = true;
     (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
     this.drawnN++;
@@ -694,7 +721,7 @@ export class Acgl2ObjectFeed {
   // ---- policy --------------------------------------------------------------------------------------------------------------------
 
   /** Whether acgl2 should draw this object (the knobs, and the looks it cannot reproduce yet). */
-  private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D, self: boolean, rec: ObjRec | undefined): boolean {
+  private wants(kind: ObjectKind, obj: FeedObject, self: boolean, rec: ObjRec | undefined, rc: ObjectRecord): boolean {
     const k = this.knobs;
     // The local player answers to `skipSelf` (checked before it is read), not to the kind knob for other players.
     this.wantWhy = FeedWhy.KnobKind;
@@ -702,15 +729,40 @@ export class Acgl2ObjectFeed {
     this.wantWhy = FeedWhy.Recolour;
     if (recoloured(obj) && !this.canDress(k)) return false;
     // Per-part state is drawn, not declined (`FeedWhy.PartState` / `BareTranslucent` are never answered now): mixed parts are written per part by `syncParts`,
-    // and a root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see: `bareFade`.
-    const mixed = this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch);
+    // and a root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part slots do not hold: `bareFadeOf` (the record's live translucency).
+    // The part state is the record's (C1a-2): the feed reads no part node of an object.
+    const mixed = this.partOf(rec, rc, this.partScratch);
     this.wantMixed = mixed;
-    if (!mixed && this.partScratch[1] === 0) this.bareFade(obj, mesh, this.partScratch);
+    if (!mixed && this.partScratch[1] === 0) this.bareFadeOf(obj, rc, this.partScratch);
     this.wantWhy = FeedWhy.Drawn;
     return true;
   }
 
-  /** A root with no `part_N` child: its fade is the root's own live translucency (`TRANSLUCENCY_KEY`, the server's value with the floor applied) or, before the host wrote one, the server's. Left in `out` like `partStateOf` does. */
+  /**
+   * The object's part state from its record: whether its parts differ in a way one whole-object write cannot express (`partStateOf`'s rule, over the live slots), else the
+   * one translucency they share in `out` ([value, parts seen, millionths]). Cached on the feed's record by the object record's `version`, so an object nobody wrote this frame
+   * costs one comparison. Reads the record only, allocates nothing.
+   */
+  private partOf(rec: ObjRec | undefined, rc: ObjectRecord, out: Float64Array): boolean {
+    if (rec !== undefined && rec.partRc === rc && rec.partVer === rc.version) {
+      if (rec.partMixed) return true;
+      const m = rec.partOut; out[0] = m[0]; out[1] = m[1]; out[2] = m[2];
+      return false;
+    }
+    const mixed = partStateOfRecord(rc, rec !== undefined ? rec.partOut : out);
+    if (rec !== undefined) { rec.partRc = rc; rec.partVer = rc.version; rec.partMixed = mixed; if (!mixed) { out[0] = rec.partOut[0]; out[1] = rec.partOut[1]; out[2] = rec.partOut[2]; } }
+    return mixed;
+  }
+
+  /** A root with no part slots: its fade is the record's live translucency (the server's value with the floor applied) or, before the host wrote one, the server's. Left in `out` like `partStateOf` does. */
+  private bareFadeOf(obj: Pick<FeedObject, 'translucency'>, rc: ObjectRecord, out: Float64Array): void {
+    const live = rc.liveTranslucency;
+    const v = live === live ? live : (obj.translucency ?? 0); // NaN: none written yet
+    const tt = v > 0 ? (v > 1 ? 1 : v) : 0;
+    out[0] = tt; out[2] = Math.round(tt * 1e6);
+  }
+
+  /** A held copy's node with no `part_N` child (the copy is still three's until C1b-1): its fade is the root's own live translucency (`TRANSLUCENCY_KEY`, the server's value with the floor applied) or, before the host wrote one, the server's. Left in `out` like `partStateOf` does. */
   private bareFade(obj: Pick<FeedObject, 'translucency'>, node: THREE.Object3D, out: Float64Array): void {
     const live = node.userData[TRANSLUCENCY_KEY];
     const v = typeof live === 'number' ? live : (obj.translucency ?? 0);
@@ -763,7 +815,7 @@ export class Acgl2ObjectFeed {
    * Make the layer's material state equal the host's for one object (A4.7): the selection levels by reference, the whole-object fade by value (`parts[0]`
    * was left by this frame's `wants` or `heldEligible`, combined with the camera's viewer fade on the root as three draws it: the two alphas multiply). Writes only on a change.
    */
-  private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, fadeQ: number, parts: Float64Array, mixed: boolean, partsNode: THREE.Object3D): void {
+  private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, fadeQ: number, parts: Float64Array, mixed: boolean, partsNode: THREE.Object3D | null, rc: ObjectRecord | null): void {
     const lv = levels ?? null;
     // Parts that agree again: the whole-object writes below overwrite every part's translucency, luminosity and diffuse (the per-part ones included).
     if (!mixed && mat.pm !== null) { mat.pm = null; mat.lit = STALE_LIT; mat.t = NaN; mat.qp = -1; }
@@ -773,8 +825,33 @@ export class Acgl2ObjectFeed {
       else { t.setLuminosity(h, -1, -1); t.setDiffuse(h, -1, 1); }
       if (mat.pm !== null) { mat.pm.l.fill(NaN); mat.pm.d.fill(NaN); } // the whole-object write replaced every part's value
     }
-    if (mixed) this.syncParts(t, h, mat, lv, fadeQ, partsNode);
+    if (mixed) { if (rc !== null) this.syncPartsOf(t, h, mat, lv, fadeQ, rc); else this.syncParts(t, h, mat, lv, fadeQ, partsNode!); }
     else this.fadeOf(t, h, mat, parts, fadeQ);
+  }
+
+  /**
+   * `syncParts` for an object (or the local player): the same writes, from the record's live part slots instead of `part_N` nodes. A slot is written to the layer by its
+   * Setup part index, only when the value changed. Reads the record only, allocates nothing once the part mix is sized.
+   */
+  private syncPartsOf(t: Acgl2ObjectTarget, h: number, mat: MatState, lv: LightingLevels | null, fadeQ: number, rc: ObjectRecord): void {
+    let pm = mat.pm;
+    if (pm === null) { pm = mat.pm = new PartMix(); mat.t = NaN; mat.qp = -1; }
+    const tv = fadeQ / 1e6;
+    const n = rc.partCount;
+    for (let idx = 0; idx < n; idx++) {
+      if (rc.partLive[idx] === 0) continue;
+      pm.fit(idx);
+      const undrawn = rc.partHidden[idx] !== 0 || rc.undrawnKids[idx] !== 0;
+      const pt = undrawn ? 1 : rc.translucencyQ[idx] / 1e6;
+      const tt = tv > 0 ? 1 - (1 - pt) * (1 - tv) : pt;
+      if (tt !== pm.t[idx]) { pm.t[idx] = tt; t.setTranslucency(h, idx, tt); }
+      let lum = lv ? lv.luminosity : -1, dif = lv ? lv.diffuse : 1;
+      const sl = rc.luminous[idx], sd = rc.diffuse[idx];
+      if (sl === sl) lum = sl; // NaN: no script value
+      if (sd === sd) dif = sd;
+      if (lum !== pm.l[idx]) { pm.l[idx] = lum; t.setLuminosity(h, idx, lum); }
+      if (dif !== pm.d[idx]) { pm.d[idx] = dif; t.setDiffuse(h, idx, dif); }
+    }
   }
 
   /**
@@ -1040,7 +1117,7 @@ export class Acgl2ObjectFeed {
     if (hr.ok && item) {
       const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
       // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
-      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? this.player!.record.viewerFadeQ : 0, this.heldScratch, this.heldMixed, node);
+      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? this.player!.record.viewerFadeQ : 0, this.heldScratch, this.heldMixed, node, null);
     }
     if (hr.ok) { this.copiesNow++; return true; }
     this.copiesRefusedNow++;

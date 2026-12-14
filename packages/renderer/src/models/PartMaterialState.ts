@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ownMeshMaterials } from './MaterialOwnership.js';
 import { CELL_LIGHTING_KEY, SCRIPT_MATERIAL_KEY, setCellLighting, setMaterialLuminosity } from './RetailLighting.js';
-import { inheritPartTranslucency, partMeshes } from './ObjectTranslucency.js';
+import { inheritPartTranslucency, partMeshes, recordPart } from './ObjectTranslucency.js';
 import { notePartState } from './PartStateWatch.js';
 
 /**
@@ -47,6 +47,7 @@ export function setPartMaterialValue(kind: 'luminous' | 'diffuse', part: THREE.O
   part.userData[PART_SCRIPT_MATERIAL_KEY] = rec;
   notePartState(part);
   applyMaterialValueToMeshes(kind, partMeshes(part), value);
+  recordPart(part); // the record the acgl2 object feed reads
 }
 
 /** The light set (`true` = cell pass) the nearest ancestor-or-self of `node` was switched to, if any. */

@@ -18,4 +18,4 @@ import { ... } from '@ac/world-geom/records/<name>.js';
 
 ## Records
 
-- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency and material state, plus the local player's record).
+- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency, draw state and script material state (live slots, written by the renderer's part writers through `models/PartRecordLink.ts`), plus the local player's record).
