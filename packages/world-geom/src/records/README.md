@@ -1,0 +1,18 @@
+# @ac/world-geom records
+
+Three-free per-frame data records that acgl2 consumes. One record per file, imported by deep path, with no barrel, so
+cutover tasks never share a file:
+
+```ts
+import { ... } from '@ac/world-geom/records/<name>.js';
+```
+
+## Invariants
+
+- A record file imports only `@ac/world-geom/math`, `@ac/shared` and `@ac/dat-parser`. Never `three`, never `packages/renderer`.
+  Enforced by `tools/check-acgl2-boundary.ts` (second project: `packages/world-geom/tsconfig.records.json`) and
+  `tests/verify-world-geom-records-three-free.ts`.
+- A record stores what acgl2 consumes, in the renderer's Y-up world frame, as Float64Array or plain numbers, written in
+  place, with no per-frame allocation.
+- No dual-write: the PR that adds a record deletes the three write and the three read it replaces.
+- `probe.ts` only proves the deep-path import and the boundary walk have a file to bite on; delete it when a real record lands.
