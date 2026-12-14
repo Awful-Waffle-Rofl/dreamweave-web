@@ -2,7 +2,7 @@
  * perf-steps - run several live perf tools back to back on ONE login: the step-list runner (design and rules: tools/lib/perf-steps-lib.ts).
  *
  *   npx tsx tools/perf-steps.ts --steps steps.json [--out <dir>] [--label L] [--attended] [--stop-on-fail] [--budget-s N] [--restore-reserve-s 240]
- *   npx tsx tools/perf-steps.ts --step "ablate drift-hub-wall --ablate objects.anim --slices 8" --step "indoor-shots drift-hub-wall --on 'window.acDebug.setUnreachedObjects(true)' --off 'window.acDebug.setUnreachedObjects(false)'" ...
+ *   npx tsx tools/perf-steps.ts --step "ablate drift-hub-wall --ablate objects.anim --slices 8" --step "indoor-shots drift-hub-wall --on 'window.acDebug.setUnreachedEmitters(true)' --off 'window.acDebug.setUnreachedEmitters(false)'" ...
  *   npx tsx tools/perf-steps.ts plan --steps steps.json     the steps, their output directories and the `--scene` / `--crowd` flags a queue job for them needs (no browser)
  *
  * A step is `{ "scenario": "<name>", "tool": "ablate" | "indoor-shots" | "pixel-twin", "args": ["--ablate", "objects.anim", ...], "id"?: "...", "estS"?: 300 }`: the tool's own

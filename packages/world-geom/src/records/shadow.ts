@@ -1,7 +1,7 @@
 /**
  * The sun-shadow record: what acgl2's near-cascade shadow consumes for ONE frame, as three-free data. The host's shadow fit (dreamweave/acgl2/shadowHost.ts, which runs
  * `NearCascadeFit` from packages/world-geom/src/shadowFit.ts on the frame's view and projection) WRITES it; the acgl2 install (dreamweave/acgl2/install.ts) READS it to hand
- * acgl2 the map matrix and the receiver state, and dreamweave/perf/offscreenWiring.ts READS the near volume. Nothing else touches it.
+ * acgl2 the map matrix and the receiver state. The near volume and `drawn` below were read by the three-era offscreen-objects safety net (deleted by C2-ob); they have no reader now (a later trim removes them). Nothing else touches it.
  *
  * Three groups of fields, each with one writer:
  *
@@ -11,14 +11,14 @@
  *     the map's side in texels. acgl2 owns the depth texture itself (`Acgl2.drawShadowCasters(size, map)`): no texture, framebuffer or render target lives in this record.
  *
  *   The near volume (the fit, per fitted frame; `volumeValid` stays true once set). The snapped slice centre `cx/cy/cz`, the slice sphere's `radius` and view depth
- *     `centerDepth`, the `pullback` toward the sun (from the same direction `sx/sy/sz`) and the `texel` size: what dreamweave/perf/offscreenObjects.ts keeps every creature that
- *     may cast into it drawn from.
+ *     `centerDepth`, the `pullback` toward the sun (from the same direction `sx/sy/sz`) and the `texel` size: what the deleted three-era offscreen-objects rule (C2-ob) kept every creature that
+ *     may cast into it drawn from. No reader now.
  *
- *   `drawn` (the acgl2 install, per frame): whether acgl2 drew its near-cascade casters in the LAST frame it drew. Read between frames by code that must know whether a shadow
- *     caster is still needed (dreamweave/perf/offscreenWiring.ts).
+ *   `drawn` (the acgl2 install, per frame): whether acgl2 drew its near-cascade casters in the LAST frame it drew. Read between frames by the deleted three-era offscreen-objects
+ *     rule (C2-ob) to know whether a shadow caster was still needed. No reader now.
  *
  * `takeover` is the install's answer to "does acgl2 draw this frame AND its own shadow" (the knob and the frame); the fit runs only when it answers true. `onFit` is the listener
- * the offscreen-objects safety net installs: the host calls it right after the fit and before any object is posed into acgl2 (a throwing listener is the host's to drop).
+ * the (deleted, C2-ob) offscreen-objects safety net installed: the host calls it right after the fit and before any object is posed into acgl2 (a throwing listener is the host's to drop).
  *
  * Imports nothing: tools/check-acgl2-boundary.ts and tests/verify-world-geom-records-three-free.ts keep three out of this directory. No allocation after construction.
  */
