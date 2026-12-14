@@ -21,7 +21,7 @@ function camera(): CensusCamera {
 
 let nextGuid = 1000;
 function obj(p: Partial<CensusObject> = {}): CensusObject {
-  return { guid: nextGuid++, wcid: 100, name: 'Barrel', setupId: 0x02000010, kind: 'item', wielderId: 0, physicsState: 0, x: 0, y: 0, z: -10, hasMesh: true, drawn: true, why: 'drawn', live: true, cell: undefined, own: false, ...p };
+  return { guid: nextGuid++, wcid: 100, name: 'Barrel', setupId: 0x02000010, kind: 'item', wielderId: 0, physicsState: 0, x: 0, y: 0, z: -10, hasRecord: true, drawn: true, why: 'drawn', live: true, cell: undefined, own: false, ...p };
 }
 
 function capture(objects: CensusObject[], p: Partial<CensusCapture> = {}): CensusCapture {
@@ -175,7 +175,7 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
     expect(judgeCensus(capture([OWN(), obj({ x: 900 })]), { minJudged: 0 }).exitCode).toBe(EXIT_PASS);
   });
   it('judgeObject reports a missing mesh as a missing draw, not as an excuse', () => {
-    expect(judgeObject(obj({ drawn: false, why: null, hasMesh: false }), 'in-frustum')).toMatchObject({ status: 'MISSING', reason: expect.stringContaining('no mesh') });
+    expect(judgeObject(obj({ drawn: false, why: null, hasRecord: false }), 'in-frustum')).toMatchObject({ status: 'MISSING', reason: expect.stringContaining('no record') });
   });
 });
 
@@ -226,6 +226,22 @@ describe('the page task reads the drawn stamp from the object records', () => {
     expect(drawn.get(3)).toBe(false);
     expect(drawn.get(4)).toBe(false);
     expect(res.player).toEqual({ present: true, drawn: true });
+  });
+  it('an object exists for the census when it has a record, not a mesh; its cell falls back to the record\'s cell, never to the root\'s', () => {
+    type Row = { guid: number; hasRecord: boolean; cell?: number };
+    const res = run([
+      [1, o({ drawnFrame: -1, cellId: 0xa9b40123 | 0 })], // a record, no mesh, no host cell id
+      [2, o(undefined, { mesh: { userData: { objCellId: 0x0105 } } })], // a mesh, no record: the root's cell is not read
+      [3, o({ drawnFrame: -1, cellId: 0 }, { objCellId: 0xa9b40130 })], // the host's own cell id wins
+      [4, o({ drawnFrame: -1, cellId: -1 })], // the record says indoors in an unknown cell: no cell
+    ], LATEST);
+    const by = new Map((res.objects as unknown as Row[]).map((x) => [x.guid, x]));
+    expect(by.get(1)).toMatchObject({ hasRecord: true, cell: 0x0123 });
+    expect(by.get(2)!.hasRecord).toBe(false);
+    expect(by.get(2)!.cell).toBeUndefined();
+    expect(by.get(3)).toMatchObject({ hasRecord: true, cell: 0x0130 });
+    expect(by.get(4)).toMatchObject({ hasRecord: true });
+    expect(by.get(4)!.cell).toBeUndefined();
   });
   it('the old stamp on the three root is not read: a root carrying the newest stamp under the old symbol does not make a stale record drawn', () => {
     const root: Record<symbol, number> = { [Symbol('acgl2DrawnFrame')]: LATEST };

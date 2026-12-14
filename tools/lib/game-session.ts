@@ -1277,7 +1277,7 @@ export async function deleteSpawnsNear(page: Page, wcids: readonly number[], rad
     const out: number[] = [];
     for (const [guid, o] of ac?.serverObjectManager?.getAllObjects?.() ?? []) {
       if ((guid >>> 0) < 0x80000000 || !(ws as number[]).includes(o.weenieClassId)) continue;
-      const m = o.mesh?.position;
+      const m = o.record ? { x: o.record.pos[0], z: o.record.pos[2] } : undefined;
       if (p && m && Math.hypot(m.x - p.x, m.z - p.z) > (r as number)) continue;
       out.push(guid >>> 0);
     }

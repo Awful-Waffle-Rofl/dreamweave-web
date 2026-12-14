@@ -62,7 +62,7 @@ const probeJs = (frames: number): string => `(async () => {
     };
     for (const [guid, o] of all) {
       const w = feed.whyOf(guid);
-      const why = w < 0 ? (o.wielderId ? 'wielded' : (o.mesh ? 'unseen' : 'no-mesh')) : names[w];
+      const why = w < 0 ? (o.wielderId ? 'wielded' : (o.record ? 'unseen' : 'no-record')) : names[w];
       const wcid = typeof o.weenieClassId === 'number' ? o.weenieClassId : null;
       const name = String(o.name || '');
       const kind = kindOf(o);

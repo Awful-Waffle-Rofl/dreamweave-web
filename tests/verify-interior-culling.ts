@@ -17,6 +17,7 @@ import {
   applySurfaceCellVisibility, surfaceCellDrawn, objectCellDrawn, type SurfaceCellBlock,
 } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonRenderer } from '../packages/renderer/src/world/DungeonRenderer.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -29,7 +30,7 @@ function obj(guid: number, objCellId: number, physicsState = 0): ServerObject {
     physicsState, position: null, worldX: 0, worldY: 0, worldZ: 0,
     radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0.6, stackSize: 0,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    mesh: { visible: true, userData: {} } as any, basePalette: 0,
+    mesh: { visible: true, userData: {} } as any, record: Object.assign(new ObjectRecord(), { geometry: true }), basePalette: 0,
     subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0,
     soundTableId: 0, objectDescFlags: 0, wielderId: 0, wieldedLocation: 0,
     parentLocation: 0,
