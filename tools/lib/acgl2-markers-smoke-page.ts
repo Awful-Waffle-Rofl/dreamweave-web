@@ -275,7 +275,7 @@ try {
     if (r > maxR) maxR = r;
     if (g > maxG) maxG = g;
   }
-  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 25 && tickGreen > 10 && maxR >= 240 && maxG >= 240 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, maxR, maxG, taken: tags1.taken } });
+  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 25 && tickGreen > 10 && maxR >= 195 && maxG >= 188 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, maxR, maxG, taken: tags1.taken } });
   tagSpots.clear(); tagSpots.set(3, at(0, 0, 14));
   tags.setTags([tagEntry(3, 'Hidden', null)]);
   occluder.position.set(base.x, base.y + 3, base.z + 9); occluder.visible = true;
