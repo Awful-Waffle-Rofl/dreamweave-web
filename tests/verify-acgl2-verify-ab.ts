@@ -521,7 +521,7 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     const seen: Array<{ build: string; js: string }> = [];
     const wrap = (open: Parameters<typeof runPixels>[0]): Parameters<typeof runPixels>[0] => async (build, scene) => {
       const page = await open(build, scene);
-      return { ...page, async evaluate(js: string) { if (/defineProperty/.test(js)) seen.push({ build, js }); return page.evaluate(js); } } as BuildPage;
+      return { ...page, async evaluate(js: string) { if (/defineProperty/.test(js) && !js.includes('kn.stopAfter')) seen.push({ build, js }); return page.evaluate(js); } } as BuildPage;
     };
     const logs: string[] = [];
     await runPixels(wrap(pixelRig(() => false).open), { ...PIXELS, probes: { parent: 'gradient' }, drivers: { parent: 'three', candidate: 'acgl2' } }, (m: string) => logs.push(m));
