@@ -397,6 +397,8 @@ describe('what the GL receives for a viewport', () => {
   it('a viewport pass binds the per-part scroll velocity texture beside the part matrices (the mesh sampler must not read another pass\'s texture)', () => {
     const { v, vp } = posed();
     const a = v.r.a;
+    vp.render(TARGET); // the first pass uploads the texture (that flush binds it too), so look at the second, with the cache shadow forgotten and nothing left to upload
+    a.invalidateGlState();
     const from = v.r.fake.log.length;
     vp.render(TARGET);
     const log = v.r.fake.since(from);
