@@ -20,6 +20,7 @@ import { attachHeldChild, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, res
 import { LIGHT_HIGH, setObjectLighting, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.js';
 import { inheritPartTranslucency, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { selfHitUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
+import { ownBodyParts, pickRayOf } from '../packages/renderer/src/world/OwnBodyPick.js';
 
 const HOLDER = 0x50000001;
 const SWORD = 0x80000010;
@@ -134,21 +135,25 @@ describe('heldCopyGuidAt', () => {
 });
 
 describe("the player's own held copy", () => {
+  /** What the host's own-body find casts: the model's parts, a held copy's hit naming its item (0: the body). */
+  const find = (model: THREE.Group, target: number | undefined) =>
+    selfHitUnderRay(pickRayOf(ray), model.visible ? ownBodyParts(model, (n) => heldCopyGuidAt(n as THREE.Object3D, model)) : null, target);
+
   it('selfHitUnderRay returns the hit on the held copy, which resolves to the item', () => {
     const model = holderModel([SWORD]);
     model.updateMatrixWorld(true);
-    const hit = selfHitUnderRay(ray, model, undefined);
+    const hit = find(model, undefined);
     expect(hit).not.toBeNull();
-    expect(heldCopyGuidAt(hit!.object, model)).toBe(SWORD);
+    expect(hit!.id).toBe(SWORD);
   });
 
   it('a nearer object beats the player; the pick distance is the comparison', () => {
     const model = holderModel([SWORD]);
     model.updateMatrixWorld(true);
-    expect(selfHitUnderRay(ray, model, 5)).toBeNull();
-    expect(selfHitUnderRay(ray, model, 9)).not.toBeNull();
+    expect(find(model, 5)).toBeNull();
+    expect(find(model, 9)).not.toBeNull();
     model.visible = false;
-    expect(selfHitUnderRay(ray, model, undefined)).toBeNull();
+    expect(find(model, undefined)).toBeNull();
   });
 });
 

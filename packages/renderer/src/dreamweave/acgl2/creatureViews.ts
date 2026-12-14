@@ -3,15 +3,15 @@
  * second acgl2 viewport drawn into an offscreen target at the size of the DOM canvas it paints, read back into that canvas (`Viewport.offscreen`: straight alpha,
  * display-encoded, top row first, so the bytes go to `ImageData` as they are).
  *
- * This module wires NO caller: GameUI's paperdoll, examine, chargen and barber draws move onto it one at a time (A4.8c.3 to 5). Its contract with them is
- * `open(kind)`, which answers null whenever acgl2 is not the one to draw, and `view.draw(canvas)`, which answers false whenever it did not: the caller then
- * keeps its current three.js draw, unchanged. A view that the switch, a failure or a fault closed stays closed (`view.closed`): the caller reopens it with
+ * GameUI's paperdoll, examine, chargen and barber draw through it and nothing else. Its contract with them is `open(kind)`, which answers null whenever acgl2
+ * cannot draw the view, and `view.draw(canvas)`, which answers false whenever it did not: the caller then leaves its panel area empty (`blankViewCanvas`), with no
+ * other draw. A view that the switch, a failure or a fault closed stays closed (`view.closed`): the caller reopens it with
  * `if (view === null || view.closed) view = views.open(kind)`. There is no other fallback and no keep-in-sync path.
  *
- * The gate (`open`, and again on every `draw`): the switch is wanted, the instance is built, it has `viewports`, its context is not lost and the `views` knob
- * allows the kind. It does NOT need `handle.enabled` (acgl2 drawing the world frame): chargen has no world frame. A refusal (a full band, a create that fails), a
+ * The gate (`open`, and again on every `draw`): the switch is wanted, the instance is built, it has `viewports`, its context is not lost and no view has faulted.
+ * It does NOT need `handle.enabled` (acgl2 drawing the world frame): chargen has no world frame. A refusal (a full band, a create that fails), a
  * figure that dressed only in part (`complete(h)` false: the refused parts would show the model's own surfaces) and any throw all end as `false`; a throw
- * also logs once and turns the `views` knob off for the session.
+ * also logs once and closes the views for the session.
  *
  * GL state: the context is shared with three.js, so every draw runs `renderer.resetState()` and `invalidateGlState()` first and `renderer.resetState()` after
  * (packages/acgl2/README.md "Host contract").
@@ -90,17 +90,22 @@ export interface CreatureView {
    * `levels` null restores the figure's own lighting (luminosity 0, diffuse 1: `CPhysicsObj::RestoreLighting`).
    */
   setPartLighting(parts: readonly number[] | null, levels: { luminosity: number; diffuse: number } | null): boolean;
-  /** Draw into `canvas` at the canvas's own size. False: nothing was drawn and the canvas is untouched; the caller draws with three.js. */
+  /** Draw into `canvas` at the canvas's own size. False: nothing was drawn and the canvas is untouched; the caller blanks its panel area (`blankViewCanvas`). */
   draw(canvas: HTMLCanvasElement): boolean;
   /**
    * True once the view is closed for good: by `close()`, by the switch going off, by a failed instance, or by a fault. A closed view answers false from everything
    * and never comes back; a refusal (a full band, a partly dressed figure) leaves it open. The caller's rule, before every use:
-   * `if (view === null || view.closed) view = views.open(kind)`, and a null from `open` means three.js draws that view for now (ask again later, not every frame:
+   * `if (view === null || view.closed) view = views.open(kind)`, and a null from `open` means that view is absent for now (ask again later, not every frame:
    * each `open` that succeeds makes a viewport).
    */
   readonly closed: boolean;
   /** Remove the figure and give the viewport back. Safe to call twice. */
   close(): void;
+}
+
+/** A refused view leaves its panel area empty: clear whatever an earlier draw read back into `canvas`. Never throws (a canvas without a 2D context is already empty). */
+export function blankViewCanvas(canvas: HTMLCanvasElement): void {
+  try { canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height); } catch { /* nothing to clear */ }
 }
 
 /** What the host exposes (`Acgl2Installation.creatureViews`; `UIHost.creatureViews`). */
@@ -147,7 +152,7 @@ export class CreatureViewsHost implements Acgl2CreatureViews {
   }
 
   /** @internal */ fault(what: string, err: unknown): void {
-    this.deps.log(`[acgl2] creature views: ${what} threw; the views stay on three.js for this session`, err);
+    this.deps.log(`[acgl2] creature views: ${what} threw; the views stay empty for this session`, err);
     this.faulted = true;
     // The other open views are gated off for the session now, but each figure holds band rows the world feed shares: give them all back (the faulting view's own `shut` after this is a no-op).
     this.closeAll(true);
@@ -183,7 +188,7 @@ class ViewImpl implements CreatureView {
       const wantsDress = !!f.appearance && ((f.appearance.perPartTextureOverrides?.size ?? 0) > 0 || (f.appearance.paletteColors?.length ?? 0) > 0);
       if (wantsDress) {
         const dresser = a?.appearance ?? null;
-        // No appearance layer, a dead handle, or a partial dress: three draws this figure, never an undressed one.
+        // No appearance layer, a dead handle, or a partial dress: the figure is refused, never drawn undressed.
         if (!dresser || !dresser.set(h, f.appearance!) || dresser.complete?.(h) === false) { this.dropFigure(); return false; }
       }
       if (f.translucency !== undefined && f.translucency !== 0) this.vp.objects.setTranslucency(h, -1, f.translucency);

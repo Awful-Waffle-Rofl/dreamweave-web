@@ -51,7 +51,7 @@ export function gpuRecords(records: readonly ChunkRecord[]): ChunkRecord[] {
 }
 
 /** Candidate - parent per rep, from the chunk means, for the reps that have both arms; keyed by rep. */
-function deltasByRep(records: readonly ChunkRecord[], field: 'cpu' | 'total'): Map<number, number> {
+export function deltasByRep(records: readonly ChunkRecord[], field: 'cpu' | 'total'): Map<number, number> {
   const byRep = new Map<number, Map<string, number>>();
   for (const c of records) {
     const m = byRep.get(c.rep) ?? new Map<string, number>();
@@ -184,7 +184,7 @@ export function diffRgba(a: Uint8Array, b: Uint8Array, w: number, h: number): Pi
 }
 
 /** One captured frame as the page reports it (`out.capture` of chunkTaskJs with `capture: true`). */
-export interface Capture { w: number; h: number; same: boolean; b64: string }
+export interface Capture { w: number; h: number; same: boolean; /** Pixels over the repeat threshold between the two consecutive renders of the frozen state (the determinism control, counted in the page). Absent in older captures. */ repeatOver?: number; b64: string }
 export interface ViewShot { scene: string; view: number; yawRad: number; capture: Capture }
 export interface ViewPair { scene: string; view: number; yawRad: number; w: number; h: number; trusted: boolean; diff: PixelDiff; why: string[] }
 
@@ -234,8 +234,11 @@ export function armMean(records: readonly ChunkRecord[], arm: string, field: 'cp
 
 export { tCritical95 };
 
-/** The tool's exit code after one more result. Pixel results are a GALLERY: they never move the exit code (byte equality across two logins is not a regression signal, docs/acgl2-verify.md). */
-export function foldExit(current: number, code: number, source: 'perf' | 'pixels'): number {
+/**
+ * The tool's exit code after one more result. Pixel results are a GALLERY: they never move the exit code (a cross-renderer pair, or any pair run without an allowed share, docs/acgl2-verify.md), except a blind positive control (exit 3, `pixelFold`). The one exception is
+ * `pixel-gate`: a pair judged against an allowed share (`--max-share`, or the calibrated CALIBRATED_MAX_SHARE when its default gate is on), which folds like a perf result (4 over the share, 3 untrusted or blind).
+ */
+export function foldExit(current: number, code: number, source: 'perf' | 'pixels' | 'pixel-gate'): number {
   if (source === 'pixels') return current;
   return code === EXIT_WORSE || (code === EXIT_UNTRUSTED && current !== EXIT_WORSE) ? code : current;
 }
