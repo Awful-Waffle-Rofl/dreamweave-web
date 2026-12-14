@@ -250,3 +250,24 @@ describe('CORE.17.q — point-light range + landscape immunity in the shader pat
     expect(compile(obj)).not.toContain(`#define ${LANDSCAPE_DEFINE}`);
   });
 });
+
+describe('C4-gd — the gradient record at one known fog tick (noon of the Sunny keyframes)', () => {
+  it('the horizon colour is the raw fog colour and the zenith is that colour times 0.35 + 0.5 * the sun brightness; swapping the two, or the scale, fails here', () => {
+    const sky = makeSky();
+    sky.setFog(new THREE.Fog(0x000000, 1, 2));
+    sky.updateTimeOfDay(0.5);
+    // NOON: world fog 0xc3c8dc (raw bytes, no colour-space conversion: what the sky draws the terrain edge into), sun brightness 0.80
+    const fog = [0xc3 / 255, 0xc8 / 255, 0xdc / 255];
+    const k = 0.35 + 0.5 * NOON.dirBright;
+    expect(k).toBeCloseTo(0.75, 12);
+    expect(Array.from(gradient.bottom)).toEqual(fog);
+    expect(Array.from(gradient.top)).toEqual(fog.map((c) => c * k));
+    // the getters the fog env reads are the same two colours
+    expect([sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b]).toEqual(fog);
+    expect([sky.skyColor.r, sky.skyColor.g, sky.skyColor.b]).toEqual(fog.map((c) => c * k));
+    // midnight (fog 0x171728, brightness 0.25): the record follows the tick
+    sky.updateTimeOfDay(0.0);
+    expect(Array.from(gradient.bottom)).toEqual([0x17 / 255, 0x17 / 255, 0x28 / 255]);
+    expect(Array.from(gradient.top)).toEqual([0x17, 0x17, 0x28].map((c) => (c / 255) * (0.35 + 0.5 * NIGHT.dirBright)));
+  });
+});
