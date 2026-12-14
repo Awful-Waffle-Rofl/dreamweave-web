@@ -11,12 +11,12 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType } from '@ac/shared';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
 import { counterSpot, findRouteViaOutside, loadCellGraph, type CellGraph } from '../packages/renderer/src/agent/cellPath.ts';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { TOOLS, TOOL_CALLER, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { FakeHost, HOLTBURG, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
@@ -405,12 +405,12 @@ describe('agent play reports 2026-10-12 (night)', () => {
 
 describe('5. line of fire: only objects in the world block, and the line says what blocks it', () => {
   const makeSOM = (): ServerObjectManager => {
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+    const som = makeSom({ setup: null }).som;
     som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 10, radius: 0.5, height: 1.8 });
     return som;
   };
   const put = (som: ServerObjectManager, guid: number, x: number, y: number, z: number, over: Partial<ServerObject> = {}): void => {
-    const o = { guid, name: 'Lich', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6, ...over } as unknown as ServerObject;
+    const o = { guid, name: 'Lich', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6, ...over } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(guid, o);
   };
   it('a held item (out of the world) or one released out of range blocks nothing; a chest in the room does, by name', () => {

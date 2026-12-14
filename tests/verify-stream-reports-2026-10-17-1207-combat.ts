@@ -6,11 +6,11 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { AttributeSystem, ItemType, VitalId, VitalSystem } from '@ac/shared';
 import { AgentApi, fullBoostLine, spellCastsOnYou } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult, AgentSpell } from '../packages/renderer/src/agent/types.ts';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
@@ -329,7 +329,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('4
     floorAt = (x, y, fromZ) => dc.getFloorHeight(x, y, fromZ, 30);
     meZ = floorAt(ME.x, ME.y, 5) ?? 0;
     const human = new SetupModel(new DatReader(portal.getFileData(0x02000001)!));
-    som = new ServerObjectManager({ loadSetupModel: () => human } as never, {} as never, new THREE.Scene());
+    som = makeSom({ setup: () => human }).som;
     som.missileEnvironmentSweep = (from, to, r) => {
       const h = dc.sweepSphere({ x: from.x, y: from.z, z: from.y }, { x: to.x, y: to.z, z: to.y }, r);
       return h ? { t: h.t, normal: { x: h.normal.x, y: h.normal.z, z: h.normal.y } } : null;
@@ -337,7 +337,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('4
     som.missileObjectSweep = () => null;
     som.missileLocalPlayer = () => ({ x: ME.x, y: ME.y, z: meZ, radius: human.radius, height: human.height, physicsRadius: human.spheres[0].radius });
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(0x80008846, {
-      guid: 0x80008846, name: 'Tumerok Commander', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), setupId: 0x02000001,
+      guid: 0x80008846, name: 'Tumerok Commander', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), setupId: 0x02000001,
       worldX: ME.x, worldZ: ME.y - 2, worldY: meZ, collisionRadius: human.radius, collisionHeight: human.height,
     } as unknown as ServerObject);
   }, 120_000);
