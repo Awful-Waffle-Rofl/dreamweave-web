@@ -23,6 +23,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const hasDat = fs.existsSync(resolve(__dirname, '..', 'dat/client_portal.dat'));
 
@@ -62,7 +63,7 @@ describe('PhysicsScriptPlayer — what a stall skips and what it does not', () =
     const anchor = new THREE.Object3D();
     player.play(makeScript(0x33000901, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
-    ]), anchor);
+    ]), scriptAnchor(anchor));
     player.update(10);
     expect(anchor.quaternion.y).toBe(0);
     player.update(0.5);
@@ -75,7 +76,7 @@ describe('PhysicsScriptPlayer — what a stall skips and what it does not', () =
     player.play(makeScript(0x33000902, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
       { t: 3, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000002 } },
-    ]), anchor);
+    ]), scriptAnchor(anchor));
     expect(playPositionalSound).toHaveBeenCalledTimes(1);
     player.update(5);
     expect(playPositionalSound).toHaveBeenCalledTimes(2);

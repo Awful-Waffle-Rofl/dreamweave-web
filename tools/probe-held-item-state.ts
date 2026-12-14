@@ -25,7 +25,8 @@ const SHAMSHIR_FIRE = 3855;
 const CRYSTAL_CAUL = 8022;
 
 /** The copies held under `holderGuid`'s mesh, with what the checks read. */
-const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(() => {
+const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(async () => {
+  const anchors = await import('/src/effects/ScriptAnchors.ts'); // the script player is keyed by records (C1b-3b); a held copy's record is its own
   const ac = window.__ac; const som = ac.serverObjectManager; const psp = ac.physicsScriptPlayer;
   const h = som.getObject(${holderGuid}); if (!h || !h.mesh) return null;
   h.mesh.updateMatrixWorld(true);
@@ -34,8 +35,10 @@ const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(() => {
     if (!o.name || !o.name.startsWith('wielded_') || !o.userData || !o.userData.wieldedGuid) return;
     const item = som.getObject(o.userData.wieldedGuid);
     const ws = o.getWorldScale(new o.scale.constructor());
-    const systems = [...(psp.objectSystems.get(o) || []), ...((psp.emittersById.get(o) || new Map()).values())];
-    const ownSystems = item && item.mesh ? [...(psp.objectSystems.get(item.mesh) || []), ...((psp.emittersById.get(item.mesh) || new Map()).values())] : [];
+    const rec = anchors.scriptAnchorIfAny(o);
+    const systems = [...(psp.objectSystems.get(rec) || []), ...((psp.emittersById.get(rec) || new Map()).values())];
+    const irec = item && item.mesh ? anchors.scriptAnchorIfAny(item.mesh) : undefined;
+    const ownSystems = irec ? [...(psp.objectSystems.get(irec) || []), ...((psp.emittersById.get(irec) || new Map()).values())] : [];
     let minOpacity = 1; o.traverse((m) => { if (m.isMesh) for (const mat of [].concat(m.material)) minOpacity = Math.min(minOpacity, mat.opacity); });
     out.push({
       item: o.userData.wieldedGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,

@@ -3,8 +3,9 @@ import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { buildAppearanceOverrides, type AppearanceData } from '@ac/world-geom/appearance.js';
 import { disposeObjectTree } from './MaterialOwnership.js';
-import { refreshHeld, setServerTranslucency } from './ObjectTranslucency.js';
-import { dropHeldRecord } from './HeldRecords.js';
+import { refreshRecord, setServerTranslucency } from './ObjectTranslucency.js';
+import { dropHeldRecord, holdCopyRecord } from './HeldRecords.js';
+import { linkedRecord } from './PartRecordLink.js';
 import { WIELDED_PLACEMENT_KEY } from './HeldKeys.js';
 import { PLACEMENT_RESTING, resolvedPlacementFrameId } from './SetupModelGroup.js';
 
@@ -212,23 +213,44 @@ export function buildWieldedItemMesh(
  * several children can share a holding location — so only an earlier copy
  * of the SAME item is replaced, anywhere under `root`. Keying by location
  * made the atlatl dart's ParentEvent (RightHand, as the atlatl) delete the
- * atlatl's mesh. Returns the copies removed (the caller frees their lights).
+ * atlatl's mesh. Returns the copies removed (the caller frees their lights). `release.stop` runs on each removed copy before its record goes back to the pool (remove, stop, drop: in that order).
  */
 export function attachHeldChild(
   root: THREE.Object3D, part: THREE.Object3D, itemMesh: THREE.Object3D,
-  parentLocation: number, wieldedGuid: number,
+  parentLocation: number, wieldedGuid: number, release?: DrawnTreeRelease,
 ): THREE.Object3D[] {
   const prior: THREE.Object3D[] = [];
   root.traverse((o) => {
     if (o !== itemMesh && o.name?.startsWith('wielded_') && o.userData?.wieldedGuid === wieldedGuid) prior.push(o);
   });
-  for (const o of prior) o.parent?.remove(o); // their records go back with the refresh below (refreshHeld prunes what left the tree)
+  for (const o of prior) {
+    o.parent?.remove(o);
+    // ORDER MATTERS: a script is found by its node's record, so stop the copy (and the copies on it) BEFORE the record is dropped; a stop after the drop finds no record, and the LIFO
+    // pool hands the same record to the new copy, so the old script would write into it.
+    if (release !== undefined) { for (const h of heldCopiesUnder(o)) release.stop(h); release.stop(o); }
+    dropHeldRecord(o); // a replaced copy's record (and its nested copies') goes back before the new copy is listed
+  }
   itemMesh.name = `wielded_${parentLocation}`;
   itemMesh.userData.wieldedGuid = wieldedGuid;
   part.add(itemMesh);
   cancelHolderScale(root, part, itemMesh);
-  refreshHeld(root); // the copy's record (C1b-1): a linked holder lists it, the copy's parts are filed
+  fileHeldCopy(part, itemMesh, wieldedGuid, parentLocation);
   return prior;
+}
+
+/**
+ * The wield step's record write (C1b-3d-1): `copy`, hung on `part` as the held item `wieldedGuid` at `parentLocation`, gets a record of its own, listed on the record of the
+ * root `part` hangs under (the holder's; when the caller's `getObjectByName('part_N')` lands on a held copy's own part, that copy's record: a name collision, not a design, which slice 3d-3 removes with the copy tree); the copy's parts and live translucency are filed. The only writer of a holder's `held` list: no
+ * tree walk finds copies, and a copy taken off the tree leaves the list where it is taken off (`dropHeldRecord`: destroyDrawnTree, a replaced copy, an orphan of an
+ * appearance rebuild; `dropHeldRecordsOf`: a deleted holder). A holder with no record (a clone, a preview figure) writes nothing. Not per frame.
+ */
+export function fileHeldCopy(part: THREE.Object3D, copy: THREE.Object3D, wieldedGuid: number, parentLocation: number): void {
+  const parent = part.parent;
+  const holder = parent === null ? undefined : linkedRecord(parent);
+  if (holder === undefined) return;
+  const placement = copy.userData[WIELDED_PLACEMENT_KEY];
+  holdCopyRecord(holder, copy, wieldedGuid, parentLocation, typeof placement === 'number' ? placement : NaN);
+  refreshRecord(copy);
 }
 
 /**
