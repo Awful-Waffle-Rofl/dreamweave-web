@@ -2203,6 +2203,7 @@ async function main() {
   const playServerSound = (guid: number, soundType: number, volume: number): ServerSoundOutcome => {
     const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
     const obj = isPlayer ? null : serverObjectManager?.getObject(guid);
+    const anchor: THREE.Object3D | null | undefined = isPlayer ? playerModel : obj && serverObjectManager!.drawnRoot(obj); // a held item has none: its copy's record places it (drawnPosition)
     const table = isPlayer
       ? (playerModel ? ((playerModel.userData[SOUND_TABLE_KEY] as number | undefined) ?? playerState.soundTableId) : null)
       : (obj ? (obj.soundTableId || 0) : null);

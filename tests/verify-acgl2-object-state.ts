@@ -44,7 +44,6 @@ import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlaye
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
-import { elidePart, materializePart } from '../packages/renderer/src/models/ElidedParts.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';

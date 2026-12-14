@@ -4295,15 +4295,6 @@ export class ServerObjectManager {
   }
 
   /**
-   * The record of the held copy that draws `obj` (a wielded item), its pose composed from the holder's current part frames now; undefined when nothing draws it (no holder, no
-   * copy, no holding location). Three-free: the copy's place is its record's, not the holder's `part_N` node, which nothing poses (C1b-3c).
-   */
-  private heldCopyRecordOf(obj: ServerObject): ObjectRecord | undefined {
-    const copy = this.heldCopyOf(obj); // the local player's own copy too (its holder is `records.self`)
-    return copy !== undefined && this.heldPoses.publishCopy(copy, this.heldStamp()) ? copy : undefined;
-  }
-
-  /**
    * Where `obj` is drawn, as a world position in `out`: its mesh's position, or the pose of the copy it is held as (the holder's animated hand). False when nothing draws it.
    * `drawnRoot(obj).getWorldPosition` read the holder's `part_N` node, which is at the rest pose now.
    */
@@ -4314,8 +4305,8 @@ export class ServerObjectManager {
       out.x = m.position.x; out.y = m.position.y; out.z = m.position.z;
       return true;
     }
-    const rec = this.heldCopyRecordOf(obj);
-    if (rec === undefined) return false;
+    const rec = this.heldCopyOf(obj); // its pose composed from the holder's current part frames now (the copy's place is its record's, not the holder's `part_N` node, which nothing poses: C1b-3c)
+    if (rec === undefined || !this.heldPoses.publishCopy(rec, this.heldStamp())) return false;
     out.x = rec.pos[0]; out.y = rec.pos[1]; out.z = rec.pos[2];
     return true;
   }
@@ -4335,8 +4326,8 @@ export class ServerObjectManager {
       out.z = e[2] * lx + e[6] * ly + e[10] * lz + e[14];
       return true;
     }
-    const rec = this.heldCopyRecordOf(obj);
-    if (rec === undefined) return false;
+    const rec = this.heldCopyOf(obj); // its pose composed from the holder's current part frames now (the copy's place is its record's, not the holder's `part_N` node, which nothing poses: C1b-3c)
+    if (rec === undefined || !this.heldPoses.publishCopy(rec, this.heldStamp())) return false;
     const s = rec.objScale, x = lx * s, y = ly * s, z = lz * s;
     const qx = rec.quat[0], qy = rec.quat[1], qz = rec.quat[2], qw = rec.quat[3];
     // v' = q * v * q^-1 (three's Vector3.applyQuaternion)
@@ -4350,7 +4341,8 @@ export class ServerObjectManager {
   /** `CPhysicsObj::RestoreLighting @ 00511ab0` — the parts draw their own materials again. */
   restoreLighting(guid: number): boolean {
     const obj = this.objects.get(guid);
-    if (obj?.wielderId && obj.lightLevels !== undefined && !obj.lightingCopies) { obj.lightLevels = undefined; return true; } // a held item: no node to restore, only the levels the feed reads
+    // Only levels (no node was lit): a held item's, which `setLighting` wrote for the feed; cleared whether or not it is still held (it may have been unwielded between the two calls).
+    if (obj && obj.lightLevels !== undefined && !obj.lightingCopies) { obj.lightLevels = undefined; return true; }
     if (!obj?.lightingCopies) return false;
     restoreObjectLighting(obj.lightingCopies);
     obj.lightingCopies = undefined;

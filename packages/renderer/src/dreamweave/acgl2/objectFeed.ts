@@ -40,7 +40,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *     (`CameraSet::UpdateCamera @ 00458ae0`, the player only: the LOCAL player, which the host feeds through `sources.player`, A4.7b);
  *   - hidden state, as retail has it (`CPhysicsObj::set_state @ 00514dd0`): a NoDraw root draws nothing (`set_nodraw @ 0050fca0` sets the object's own parts'
  *     no-draw bit), the root is unfiled. A Hidden-only root (0x4000) is still DRAWN (`set_hidden @ 00514c60` gives only its CHILDREN, the held items, NoDraw), so
- *     its held copies are taken out of acgl2 and the holder stays; three's `mesh.visible` is ignored for it (since #495 three draws a Hidden-only object too, frozen, via PHYSICS_NODRAW_MASK and HiddenDraw.ts).
+ *     its held copies are taken out of acgl2 and the holder stays; three's `mesh.visible` is ignored for it (since #495 three draws a Hidden-only object too, frozen, via PHYSICS_NODRAW_MASK).
  *
  * THE LOCAL PLAYER (A4.7b): it has no ServerObject, so `sources.player` hands the feed its model root, its own part-frame array, its env cell and a held-item lookup
  * (its held copies hang under the model like any holder's, but the items are not ServerObjects). It is ONE record, created once, posed every frame from the
@@ -325,7 +325,7 @@ function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
  * The PhysicsState bit that stops a root being drawn: NoDraw (0x20) only. `CPhysicsObj::set_state @ 00514dd0` sends the 0x20 edge to `set_nodraw @ 0050fca0`,
  * which sets the no-draw bit of the object's OWN parts (`CPartArray::SetNoDrawInternal @ 00518300`); the 0x4000 edge goes to `set_hidden @ 00514c60`, whose
  * hide branch calls SetNoDrawInternal only inside its loop over the object's children (disassembly: 00514ccf), freezes the object and plays script 0x76.
- * The host's `PHYSICS_NODRAW_MASK` is NoDraw alone too (since #495 three draws a Hidden-only object, frozen, via HiddenDraw.ts); both renderers agree.
+ * The host's `PHYSICS_NODRAW_MASK` is NoDraw alone too (since #495 three draws a Hidden-only object, frozen); both renderers agree.
  */
 export const HIDE_MASK = PhysicsState.NoDraw;
 
@@ -593,7 +593,7 @@ export class Acgl2ObjectFeed {
       else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true, ++rec.redressFails); }
     }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
-    // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it, and three is the fallback); a character is always drawn:
+    // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it); a character is always drawn:
     // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     const complete = this.syncCopies(t, rec, obj, rc);
     // The two opt-outs (held, recolour) are the owner's switches: they keep the holder on three.
@@ -877,7 +877,9 @@ export class Acgl2ObjectFeed {
 
   /**
    * Make acgl2's attachments equal the copy records on the holder's `held` list. True when every copy is attached (so the holder may be drawn by
-   * acgl2 without losing one), false when one is not (an item holder then stays on three; a character is drawn without that copy).
+   * acgl2 without losing one), false when one is not. A character is then drawn without that copy; an ITEM holder is declined (`FeedWhy.CopiesIncomplete`) and three
+   * draws it WITHOUT the copy, which has no node to hang on any more (C1b-3d-3). An item holder with a held copy is not reachable in the shipped data: only creatures wield
+   * (`kind !== 'item'`); the only non-Creature weenies with a wield create-list are three arrow weenies (ace_world_prod: 3 of 3139 holders), never a wielder on the wire.
    */
   private syncCopies(t: Acgl2ObjectTarget, rec: ObjRec, holder: FeedObject, rc: ObjectRecord): boolean {
     const hiddenHolder = (stateOf(holder) & PhysicsState.Hidden) !== 0;
@@ -896,7 +898,7 @@ export class Acgl2ObjectFeed {
     return complete;
   }
 
-  /** One held copy of the holder, by its record: false when it is not attached (the holder then stays on three), true otherwise (including a record that is no copy of anything). */
+  /** One held copy of the holder, by its record: false when it is not attached (a character holder is then drawn without it, an item holder is declined), true otherwise (including a record that is no copy of anything). */
   private syncCopy(t: Acgl2ObjectTarget, rec: ObjRec, crc: ObjectRecord, hiddenHolder: boolean): boolean {
     const held = rec.held;
     let hr: HeldRec | undefined;
@@ -955,7 +957,7 @@ export class Acgl2ObjectFeed {
     } catch (err) { this.faults++; this.onError('appearance', err); return DRESS_FAILED; }
   }
 
-  /** Whether acgl2 may draw this held copy as it is (otherwise the holder stays on three, which draws the copy under the holder's part). */
+  /** Whether acgl2 may draw this held copy as it is (otherwise the copy is not drawn: a character holder is drawn without it, an item holder is declined, and there is no copy tree under three any more). */
   private heldEligible(item: FeedObject | undefined, hr: HeldRec): boolean {
     if (!item || this.knobs.skipHeld) return false;
     if (recoloured(item) && !this.canDress(this.knobs)) return false;

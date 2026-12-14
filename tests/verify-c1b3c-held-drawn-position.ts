@@ -3,7 +3,8 @@
  * a positional server sound). The holder's `part_N` nodes are no longer posed (the animation writes the holder's RECORD), so `drawnRoot(item).getWorldPosition` answers the
  * holder's REST-pose hand. `ServerObjectManager.drawnPosition` / `drawnPoint` answer from the held copy's record instead.
  *
- * Expected values are the old node path's: the holder's part nodes posed from `posedFrames()` (what `AnimatedEntity.applyPartTransforms` did every step before this change),
+ * C1b-3d-3: the held item is a record on the holder's record now (HeldRecords.fileHeldCopy); the old three copy kit (the preview's `heldMesh.ts`) builds only the ORACLE node that is posed
+ * from the holder's frames, so the expected values stay the old node path's: the holder's part nodes posed from `posedFrames()` (what `AnimatedEntity.applyPartTransforms` did every step before this change),
  * the copy's `matrixWorld` read from them. The test builds a real animated holder and a held copy on the real dat, runs the holder through a run cycle until its hand has left
  * the rest pose, and requires (a) the rest-pose node answer is NOT the animated one (the test can fail), (b) `drawnPosition` equals the posed-node answer.
  * Mutation: `posedFrames()` returning the rest pose makes (b) fail.
@@ -18,7 +19,9 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { itemVisualDescOf } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
+import { attachHeldChild, buildWieldedItemMesh } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the old three copy tree, kept for the front-door preview: here ONLY the oracle
 import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -63,11 +66,14 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
     const copy = buildWieldedItemMesh(smr, itemVisualDescOf(item as never)!, undefined, () => null)!;
     copy.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
     copy.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-    attachHeldChild(root, part, copy, LOC, ITEM_GUID);
+    attachHeldChild(root, part, copy, LOC, ITEM_GUID); // the oracle node (the old copy tree): nothing in the world reads it
+    // the item as the world holds it: a copy RECORD on the holder's record
+    fileHeldCopy(holder.record!, ITEM_GUID, LOC, NaN, { setupId: ITEM.setup, objScale: 1 });
     item.wielderId = HOLDER; item.parentLocation = LOC;
     som.parentEvent(ITEM_GUID, HOLDER, LOC, 5);
     scene.updateMatrixWorld(true);
-    expect(som.drawnRoot(item)).toBe(copy);
+    expect(som.drawnRoot(item), 'a held item has no mesh of its own that draws it').toBeNull();
+    expect(som.drawnRecord(item)?.heldGuid, 'its copy is the record on the holder').toBe(ITEM_GUID);
 
     // the rest-pose answer: what the holder's unposed part node gives (the pre-fix reader)
     const restNode = P(copy.getWorldPosition(new THREE.Vector3()));
