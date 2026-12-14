@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gameUrl, paramArgs, withToolDiagnostics } from './game-session.ts';
 import type { PerfScenario, PinReport } from './perf-scenario.ts';
-import { SH_FAR_EVERY } from '../../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+/** The far shadow cascade's redraw cadence (renders). The cascade is gone (acgl2 draws the near one only); the capture's render count is kept. */
+const SH_FAR_EVERY = 4;
 
 /**
  * Renders before each capture's own: a capture is SH_FAR_EVERY renders in all, so the far shadow cascade (it redraws every SH_FAR_EVERY renders) runs once in every

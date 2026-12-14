@@ -15,4 +15,9 @@ import { ... } from '@ac/world-geom/records/<name>.js';
 - A record stores what acgl2 consumes, in the renderer's Y-up world frame, as Float64Array or plain numbers, written in
   place, with no per-frame allocation.
 - No dual-write: the PR that adds a record deletes the three write and the three read it replaces.
-- `probe.ts` only proves the deep-path import and the boundary walk have a file to bite on; delete it when a real record lands.
+
+## Records
+
+- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency and material state, plus the local player's record).
+- `landblockEvents.ts`: `LandblockEvents` (the ordered load / unload log the terrain streamer appends and the acgl2 feed hub drains once per frame, plus the far-terrain LOD scheme in force).
+- `skyClouds.ts`: the cloud detail (on, sun strength and direction, noise drift, the noise bytes). Writer: the gfx `clouds` feature; reader: `dreamweave/acgl2/skyCloudAdopter.ts`.

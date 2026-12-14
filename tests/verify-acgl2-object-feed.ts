@@ -33,7 +33,6 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
-import { shadowPassGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
@@ -44,6 +43,7 @@ import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/sr
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
+import { drawnParts } from './_harness/drawnParts.ts';
 
 (globalThis as { WebSocket?: unknown }).WebSocket ??= class { static readonly OPEN = 1; };
 
@@ -214,7 +214,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(), dresser: new FakeDresser(),
     feed: null as unknown as Acgl2ObjectFeed,
     run(n = 1, knobs = KNOBS()) { for (let i = 0; i < n; i++) r.feed.update(++frameNo, knobs); },
-    parts() { const out: THREE.Object3D[] = []; r.feed.drawables(out); return out; },
+    parts() { return drawnParts<THREE.Object3D>(r.feed, world.values(), [], opts.player?.()?.obj ?? null); },
   };
   let frameNo = 0;
   const sources: ObjectFeedSources = {
@@ -1326,7 +1326,7 @@ describe('steady state', () => {
       for (let i = 0; i < objs.length; i++) { const m = objs[i].mesh; m.position.x = 5 + i * 3 + (t % 50) * 0.1; m.quaternion.y = Math.sin(t * 0.01 + i); m.quaternion.w = Math.cos(t * 0.01 + i); m.quaternion.x = 0; m.quaternion.z = 0; }
       r.feed.update(1000 + t, K);
       hidden.length = 0;
-      r.feed.drawables(hidden);
+      drawnParts<THREE.Object3D>(r.feed, r.world.values(), hidden);
     };
     for (let i = 0; i < 5; i++) once();
     expect(hidden.length).toBe(80 * PARTS); // everything was really drawn: an idle loop's zero is not evidence
@@ -1346,8 +1346,7 @@ describe('steady state', () => {
     expect(r.layer.removes.length).toBe(removed);
     expect(r.layer.poses - posesBefore).toBe(80 * 1000); // every object posed every frame
     expect(r.feed.counts).toMatchObject({ drawn: 80, refused: 0, faults: 0, copies: 8 });
-    const sink: THREE.Object3D[] = [];
-    r.feed.drawables(sink);
+    const sink = drawnParts(r.feed, r.world.values());
     expect(sink.length).toBe(80 * PARTS);
   }, 120_000);
 });
@@ -1854,6 +1853,17 @@ describe('the local player (A4.7b)', () => {
     src.setLevels(null); r.run(3);
     expect(mats().slice(4)).toEqual([['l', h, -1, -1], ['d', h, -1, 1]]);
     expect(mats().length).toBe(6);
+  });
+
+  it('the player\'s own object (the self handle) is marked a character, and so is the item it holds: the shadow caster rule gives the local player feet shadows at any part size', () => {
+    const { r, w } = selfRig();
+    addCopy(w, 0x80000011);
+    r.run(4);
+    const h = r.feed.handleOf(GUID);
+    expect(h).toBeGreaterThanOrEqual(0);
+    expect(r.layer.chars.get(h)).toBe(true);
+    const [[itemH]] = [...r.layer.attached.entries()];
+    expect(r.layer.chars.get(itemH)).toBe(true);
   });
 
   it('the player\'s own object is created with noDegrade (retail: the own character is never lowered), with or without the model\'s NO_DEGRADE_KEY; the item it holds is not (it degrades as usual)', () => {

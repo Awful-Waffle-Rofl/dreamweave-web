@@ -99,7 +99,7 @@ export function planTransition(state: SessionState | null, next: PerfScenario, n
 }
 
 /** Handles that change by themselves while a page runs (streaming state, not a toggle someone set): never read as a leaked switch. */
-export const SELF_CHANGING_HANDLES: readonly string[] = ['terrainPool.frustumCulled', 'serverObjectManager.remoteTransitionWorld'];
+export const SELF_CHANGING_HANDLES: readonly string[] = ['serverObjectManager.remoteTransitionWorld'];
 
 /** The differences between the handle snapshot taken right after login and one taken now, self-changing handles left out. Empty = no switch leaked. */
 export function handleLeaks(baseline: Record<string, string>, now: Record<string, string>): string[] {
@@ -129,7 +129,6 @@ export const OVERRIDE_SETTERS: Readonly<Record<string, { setter: string; dry: bo
   'acDebug.unreachedEmitters': { setter: 'setUnreachedEmitters', dry: false },
   'acDebug.lodFast': { setter: 'setLodFast', dry: false },
   'acDebug.animLod': { setter: 'setAnimLod', dry: false },
-  'acDebug.overlayArray': { setter: 'setOverlayArray', dry: false },
   'acDebug.opaqueSort': { setter: 'setOpaqueProgramSort', dry: false },
 };
 

@@ -374,14 +374,12 @@ function main(): unknown {
   //     off the two are equal (the control: a draw that ignored the map would fail the first check, one that always darkened would fail the second).
   {
     const sh = a.programs!.programs.get('shadow')!;
-    const dtex = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, dtex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 256, 256);
-    const dfb = gl.createFramebuffer()!;
+    // acgl2's OWN near-cascade map (draw/ShadowPass.ts ensureMap: a DEPTH_COMPONENT24 texture and its depth-only framebuffer), the objects the host's frame draws its casters into.
+    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; mapSize: number } }).shadowPass;
+    const made = shp.ensureMap(256);
+    const dfb = shp.mapFramebuffer!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dfb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dtex, 0);
-    gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
-    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const complete = made && shp.mapSize === 256 && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     const bigGround = meshBatch({ positions: new Float32Array([-3, -3, 0.5, 3, -3, 0.5, 0, 3, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1] });
     const occluder = meshBatch(tri(0.2));
     a.parts!.set(40, translate(ORIGIN, 0, 0), [ORIGIN, 0, 0], 0);
@@ -401,7 +399,7 @@ function main(): unknown {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
       a.invalidateGlState(); a.cache.resetFrame();
-      a.setShadowReceiver(on ? { texture: dtex, map, sun: [0, 0, 1], strength: 1, offset: 0, bias: 0.002 } : null);
+      a.setShadowReceiver(on ? { map, sun: [0, 0, 1], strength: 1, offset: 0, bias: 0.002 } : null); // no texture: the receiver samples the pass's own map
       a.drawList(new Int32Array([PIPE_MESH_OPAQUE, bucket4, 40, 0, bigGround.firstIndex, bigGround.count]), 1, undefined, true);
       e.err(`shadow: ground draw (receiver ${on ? 'on' : 'off'})`);
       const b = new Uint8Array(W * H * 4);
@@ -412,11 +410,10 @@ function main(): unknown {
     const onBuf = drawGround(true), offBuf = drawGround(false);
     const inShadow = px(onBuf, sx, sy), litBeside = px(onBuf, lx, ly), offBehind = px(offBuf, sx, sy), offBeside = px(offBuf, lx, ly);
     const darker = inShadow[0] < litBeside[0] - TOL * 3;
-    results.push({ name: 'shadow: the framebuffer with a depth texture is complete', samples: [], ok: complete });
+    results.push({ name: 'shadow: acgl2 allocates its own map (a depth texture and a complete depth-only framebuffer)', samples: [], ok: complete });
     results.push({ name: 'shadow: a ground pixel behind the occluder is darker than one beside it (receiver on)', samples: [{ name: 'px', x: sx, y: sy, got: inShadow, want: litBeside, ok: darker }], ok: darker, note: `shadowed ${inShadow} lit ${litBeside}` });
     results.push({ name: 'shadow: the pixel beside the occluder is the receiver-off pixel (only the shadowed one changes)', samples: [], ok: near(litBeside, offBeside), note: `${litBeside} vs ${offBeside}` });
     results.push({ name: 'shadow: control - with the receiver off the pixel behind the occluder is as lit as the one beside it', samples: [], ok: near(offBehind, offBeside), note: `${offBehind} vs ${offBeside}` });
-    gl.deleteFramebuffer(dfb); gl.deleteTexture(dtex);
   }
 
   // 8c. M6 wide parts: a Sky Rift decor disc is a faded ADDITIVE part (alpha x (1 - part translucency), SRC_ALPHA / ONE, no depth write) thousands of times larger than any
@@ -822,6 +819,7 @@ function main(): unknown {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
       get vao() { return ga.arena!.vertexArray; }, standardPipelines: () => ga.standardPipelines(),
+      markerProgram: () => ga.programs?.programs.get('marker') ?? null,
       shadowOff: () => ga.shadowOff(), shadowLeave: () => ga.shadowLeave(),
     };
     const MAIN: number[] = [10, 20, 30];
@@ -1000,6 +998,92 @@ function main(): unknown {
       const sc = [s4('cutout figure: alpha is the texel alpha (160), colour straight (the lit colour, not brightened by 255 / 160)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 160])];
       results.push({ name: 'viewport offscreen: an alpha-tested (clip) surface keeps its straight colour at its fractional alpha', samples: sc, ok: okC && sc.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
       vpC.dispose();
+    }
+
+    // 5. a scene viewport (C11): a free look-at camera and the viewport's own marker pass, drawn into an offscreen image like the Dungeon 3D View does. The camera is in the
+    //    renderer's frame at -Z looking toward +Z (the frame a scene built for a right-handed camera maps to by negating z), so +x lands on the screen's right and +y on its top.
+    {
+      const SW = 64, SH = 64;
+      const CLEAR_PX = [40, 60, 80];
+      const sv = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true, clearColor: [CLEAR_PX[0] / 255, CLEAR_PX[1] / 255, CLEAR_PX[2] / 255, 1] });
+      const mk = sv.markers;
+      mk.defineMesh(1, [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], [0, 1, 2, 0, 2, 3]);
+      const off = sv.offscreen(SW, SH);
+      const into = new Uint8Array(SW * SH * 4);
+      const at = (x: number, y: number): number[] => { const i = (y * SW + x) * 4; return [into[i], into[i + 1], into[i + 2], into[i + 3]]; };
+      const samp = (name: string, x: number, y: number, want: number[]): Sample => ({ name, x, y, got: at(x, y), want, ok: at(x, y).every((v, i) => Math.abs(v - want[i]) <= TOL) });
+      type Q = { x?: number; y?: number; z?: number; s?: number; r?: number; g?: number; b?: number; a?: number; shade?: number; blend?: number; depth?: number; order?: number };
+      const draw = (eyeZ: number, quads: Q[]): void => {
+        sv.setLookAt([0, 0, eyeZ], [0, 0, 0], 45, 0.5, 100);
+        mk.begin();
+        for (const q of quads) {
+          const it = mk.next();
+          it.mesh = 1; it.x = q.x ?? 0; it.y = q.y ?? 0; it.z = q.z ?? 0; it.sx = it.sy = it.sz = q.s ?? 2;
+          it.r = q.r ?? 1; it.g = q.g ?? 1; it.b = q.b ?? 1; it.a = q.a ?? 1;
+          it.shade = q.shade ?? 0; it.blend = q.blend ?? 0; it.depth = q.depth ?? 0; it.order = q.order ?? 0;
+        }
+        ga.invalidateGlState(); ga.cache.resetFrame();
+        sv.render(off.target, 0);
+        g.err('scene viewport render');
+        off.read(into);
+      };
+      const LITSHADE = 3;
+      // the light toward the camera (renderer -Z): it travels along +y AC. A face turned to the camera is lit fully: tint 1 x 1 / pi = 0.3183 linear = 153 encoded.
+      sv.setLight([0, 1, 0], 1); sv.setAmbient(0);
+      mk.setHemisphere([0, 0, 0], [0, 0, 0]);
+      draw(-10, [{ shade: LITSHADE }]);
+      const sA = [samp('lit quad, sun only, facing the camera: 1 / pi encoded', 32, 32, [153, 153, 153, 255]), samp('clear colour outside the quad', 4, 4, [...CLEAR_PX, 255])];
+      results.push({ name: 'scene viewport: a lit face toward the sun is tint x sun / pi (encoded), the rect is cleared to the clear colour', samples: sA, ok: sA.every((q) => q.ok) });
+      // seen from behind, the flat normal turns to the viewer, which now faces away from the sun: black (control: not the clear colour)
+      draw(10, [{ shade: LITSHADE }]);
+      const sB = [samp('the same quad from behind: unlit by the sun, not the clear colour', 32, 32, [0, 0, 0, 255])];
+      results.push({ name: 'scene viewport: the lit face turns to the viewer (both sides lit by what they face)', samples: sB, ok: sB.every((q) => q.ok) });
+      // hemisphere only: a vertical face takes half sky and half ground (n.y = 0): sky (pi, 0, 0), ground (0, pi, 0) -> (0.5, 0.5, 0) linear
+      sv.setLight([0, 1, 0], 0);
+      mk.setHemisphere([Math.PI, 0, 0], [0, Math.PI, 0]);
+      draw(-10, [{ shade: LITSHADE }]);
+      const sC = [samp('vertical face: the mean of sky and ground (0.5, 0.5, 0) linear = 188, 188, 0', 32, 32, [188, 188, 0, 255])];
+      results.push({ name: 'scene viewport: the hemisphere light weights sky and ground by the normal\'s y', samples: sC, ok: sC.every((q) => q.ok) });
+      // orientation: +x on the right, +y on the top (no mirror image of the scene)
+      draw(-10, [{ x: 3, s: 1, r: 1, g: 0, b: 0 }, { y: 3, s: 1, r: 0, g: 0, b: 1 }]);
+      const sD = [samp('+x quad (red) on the right', 55, 32, [255, 0, 0, 255]), samp('nothing on the left', 9, 32, [...CLEAR_PX, 255]), samp('+y quad (blue) on the top', 32, 9, [0, 0, 255, 255]), samp('nothing at the bottom', 32, 55, [...CLEAR_PX, 255])];
+      results.push({ name: 'scene viewport: the camera is not a mirror image (+x right, +y up, as the AC camera sees them)', samples: sD, ok: sD.every((q) => q.ok) });
+      // depth: a blended green quad BEHIND an opaque red one is hidden by it; with the depth test off it draws over
+      const front = { z: -3, s: 3, r: 1, g: 0, b: 0, blend: 2 };
+      draw(-10, [front, { z: 0, s: 3, r: 0, g: 1, b: 0, order: 1 }]);
+      const hidden = at(32, 32);
+      draw(-10, [front, { z: 0, s: 3, r: 0, g: 1, b: 0, order: 1, depth: 2 }]);
+      const over = at(32, 32);
+      const sE = [{ name: 'behind the opaque quad: hidden (red)', x: 32, y: 32, got: hidden, want: [255, 0, 0, 255], ok: near(hidden.slice(0, 3), [255, 0, 0]) },
+        { name: 'depth test off: over it (green)', x: 32, y: 32, got: over, want: [0, 255, 0, 255], ok: near(over.slice(0, 3), [0, 255, 0]) }];
+      results.push({ name: 'scene viewport: a marker with the depth test off draws over a nearer opaque one (control: with it on it is hidden)', samples: sE, ok: sE.every((q) => q.ok) });
+      // a blended item over the clear colour: 50% white over (40, 60, 80) in encoded space
+      draw(-10, [{ s: 3, a: 0.5 }]);
+      const sF = [samp('half-transparent white over the clear colour (encoded blend)', 32, 32, [Math.round((255 + 40) / 2), Math.round((255 + 60) / 2), Math.round((255 + 80) / 2), 255])];
+      results.push({ name: 'scene viewport: a blended item mixes with what is behind it and the image stays opaque', samples: sF, ok: sF.every((q) => q.ok) });
+      // the Dungeon 3D View's own setup at its own scale: a floor soup 20 m across seen from 48 m up-and-back, the view's hemisphere and sun, a floor at alpha 0.96 that writes depth
+      // and a ghost floor below it, the camera at the orbit's default pitch. The floor must read as the formula says, not black.
+      mk.defineMesh(2, [-10, 0, -10, 10, 0, -10, 10, 0, 10, -10, 0, -10, 10, 0, 10, -10, 0, 10], [0, 1, 2, 3, 4, 5]);
+      mk.defineMesh(3, [-10, -6, -10, 10, -6, -10, 10, -6, 10, -10, -6, -10, 10, -6, 10, -10, -6, 10], [0, 1, 2, 3, 4, 5]);
+      mk.setHemisphere([1.6, 1.4206, 1.1568], [0.0256, 0.0165, 0.0097]);
+      sv.setLight([30, -20, -80], 1.2);
+      sv.setAmbient(0);
+      sv.setLookAt([0, 34, -34], [0, 0, 0], 45, 0.5, 600);
+      mk.begin();
+      for (const spec of [{ mesh: 2, a: 0.96, depth: 1, order: 0 }, { mesh: 3, a: 0.16, depth: 0, order: 1 }]) {
+        const it = mk.next();
+        it.mesh = spec.mesh; it.r = 0.1878; it.g = 0.2789; it.b = 0.3916; it.a = spec.a; it.shade = LITSHADE; it.depth = spec.depth; it.order = spec.order;
+      }
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      sv.render(off.target, 0);
+      g.err('scene viewport dungeon-scale render');
+      off.read(into);
+      const sunN = Math.hypot(-30, 80, 20), nl = 80 / sunN; // the toward-sun direction in the renderer frame is (-30, 80, 20) / |.|; the floor normal is +y
+      const enc = (lin: number): number => Math.round((lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055) * 255);
+      const floorWant = [0.1878 * (1.6 + 1.2 * nl) / Math.PI, 0.2789 * (1.4206 + 1.2 * nl) / Math.PI, 0.3916 * (1.1568 + 1.2 * nl) / Math.PI].map(enc);
+      const sG = [samp('the lit floor at the orbit scale (formula: tint x (sky + sun n.L) / pi, alpha 0.96 over the clear colour; the ghost floor below is behind it)', 32, 32, [...floorWant.map((v, i) => Math.round(v * 0.96 + CLEAR_PX[i] * 0.04)), 255])];
+      results.push({ name: 'scene viewport: a dungeon-scale lit floor (the view\'s hemisphere, sun, alpha and depth write) reads as the formula says, not black', samples: sG, ok: sG.every((q) => q.ok), note: `want ${floorWant}` });
+      sv.dispose();
     }
     ga.dispose();
   }

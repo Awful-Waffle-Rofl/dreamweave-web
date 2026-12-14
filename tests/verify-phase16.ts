@@ -150,12 +150,9 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
         const system = new ParticleSystem(info);
         system.update(0.1);
 
-        // The particles are laid out as instanced GfxObj meshes (VISUAL.particles-oriented-quads)
+        // The system is a scene node holding the simulation; acgl2 lays the particles out
         const obj = system.object3D;
         expect(obj).toBeInstanceOf(THREE.Object3D);
-        expect(system.meshes.length).toBeGreaterThan(0);
-        expect(system.meshes[0]).toBeInstanceOf(THREE.InstancedMesh);
-        expect(system.drawnCount).toBe(system.activeCount - [...Array(system.activeCount)].filter((_, i) => system.alphaAt(i) <= 0).length);
 
         system.dispose();
         break;
@@ -202,9 +199,8 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       const info = new ParticleEmitterInfo(new DatReader(data));
       const system = new ParticleSystem(info);
 
-      expect(system.meshes[0]).toBeInstanceOf(THREE.InstancedMesh);
-      expect(system.meshes[0].geometry).toBeInstanceOf(THREE.BufferGeometry);
-      expect(system.meshes[0].parent?.parent).toBe(system.object3D);
+      expect(system.object3D).toBeInstanceOf(THREE.Object3D);
+      expect(system.adoptionSource).toBeNull(); // a bare emitter (no parent frame): acgl2 takes only parented systems
 
       system.dispose();
     });

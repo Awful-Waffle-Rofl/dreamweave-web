@@ -22,7 +22,7 @@ import {
   GRAPH_CACHE_MAX, HOLD_CAMERA_CELL_FRAMES, RETRY_FRAMES, UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn,
 } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { objectFloodCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
-import { nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
@@ -441,7 +441,7 @@ describe('offscreen objects with a dungeon flood', () => {
     scene.updateMatrixWorld();
     let asked = 0;
     const off = createOffscreenWiring({
-      scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook,
+      scene, objects: () => list, hooks: HOOKS, shadow: new ShadowRecord(),
       floodCells: () => { asked++; return new Set([A]); },
       cellOf: envCellOf,
     });

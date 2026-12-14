@@ -8,7 +8,7 @@
  * frame) decides whether and what to show; place (after the camera moved and the world rendered) projects it, so it never lags the
  * canvas. Per frame it allocates nothing: reused vectors and result, DOM writes only on change.
  */
-import * as THREE from 'three';
+import { worldToViewInto, type CameraMatrices, type PointOut } from '@ac/world-geom/cameraMatrices.js';
 import type { TrackerPin } from './questTracker.js';
 import { QUEST_PIN_COLOR, questDirectionMarkerVisible } from './questPin.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
@@ -64,7 +64,7 @@ export class QuestDirectionMarker {
   private lastRot = NaN;
   private pin: TrackerPin | null = null;
   private world: Vec3 = { x: 0, y: 0, z: 0 };
-  private readonly view = new THREE.Vector3();
+  private readonly view: PointOut = { x: 0, y: 0, z: 0 };
   private readonly out: QuestDirectionPlacement = makePlacement();
 
   /** `mount` puts the root where it should live (main.ts: inside GameUI's HUD container, so windows cover it); default is document.body. */
@@ -100,13 +100,12 @@ export class QuestDirectionMarker {
     this.active = true;
   }
 
-  /** After the camera update and the render: project the target with the camera as it is now. `width`/`height` are CSS pixels. */
-  place(camera: THREE.PerspectiveCamera, width: number, height: number): void {
+  /** After the camera update and the render: project the target with the camera as it is now (`camera.view` current). `width`/`height` are CSS pixels. */
+  place(camera: CameraMatrices, width: number, height: number): void {
     if (!this.active) return;
     const w = this.world;
-    camera.updateMatrixWorld();
-    this.view.set(w.x, w.y + QUEST_DIRECTION_LIFT, w.z).applyMatrix4(camera.matrixWorldInverse);
-    const pe = camera.projectionMatrix.elements;
+    worldToViewInto(this.view, camera, w.x, w.y + QUEST_DIRECTION_LIFT, w.z);
+    const pe = camera.projection;
     const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, QUEST_DIRECTION_EDGE_INSET, this.out);
     this.apply(p, this.dist);
   }

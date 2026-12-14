@@ -128,9 +128,7 @@ describe('the player source reads what the host holds', () => {
     feed.update(1, KNOBS); feed.update(2, KNOBS);
     expect(posed).toEqual([]);
     expect(feed.isDrawn(0x50000001)).toBe(false);
-    const hide: THREE.Object3D[] = [];
-    feed.drawables(hide);
-    expect(hide).toEqual([]);
+    expect(feed.counts.drawn).toBe(0);
     st.dungeonCell = 0x7d640105; feed.update(3, KNOBS);
     expect(posed).toEqual([[0x7d640105 | 0]]);
     expect(feed.isDrawn(0x50000001)).toBe(true);

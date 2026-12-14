@@ -27,12 +27,11 @@ class Target implements MarkerTarget {
   }
 }
 
-const none = { quest: () => null, pins: () => null, nav: () => null, patrol: () => null };
 const TRI = [0, 0, 0, 1, 0, 0, 0, 1, 0];
 
 function setup() {
   const rec = new MarkerRecord();
-  const adopter = new MarkerAdopter(none, rec);
+  const adopter = new MarkerAdopter(rec);
   const mesh = rec.allocMeshId(), tex = rec.allocTextureId();
   rec.defineMesh(mesh, TRI, [0, 1, 2]);
   rec.defineTexture(tex, { width: 4, height: 4 });
@@ -56,15 +55,6 @@ describe('MarkerAdopter copy loop (record -> MarkerPass)', () => {
     expect(t.items).toHaveLength(1);
     for (const k of keys) expect([k, t.items[0][k as keyof MarkerItemShape]]).toEqual([k, want[k]]);
     expect(keys).toContain('depth');
-  });
-
-  it('an item type without depth (acgl2 before #605) is copied without inventing the field', () => {
-    const s = setup();
-    const t = new Target();
-    t.next = () => { const x = { mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 }; t.items.push(x); return x; };
-    s.write();
-    s.adopter.frame(t);
-    expect('depth' in t.items[0]).toBe(false);
   });
 
   it('copies a new mesh, a new texture and every item field, and turns the pass on', () => {

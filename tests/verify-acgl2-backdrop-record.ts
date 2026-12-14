@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { IndoorViewRecord, backdropVisible, nearPlaneInsideCell, outsideViewVisible } from '@ac/world-geom/records/cellVisibility.js';
+import { leastGrowth } from './_harness/heapGrowth.js';
 import { cameraArraysAt, type CameraPose } from './_harness/cellCameraArrays.js';
 
 /** The room, in three world coordinates: X in [-5, 5], Y in [-1, 3], Z in [-8, 0]; one outside portal in its far wall (Z = -8, X in [-1, 1], Y in [0, 2]). */
@@ -46,5 +47,16 @@ describe('backdrop record: the landscape test on the camera arrays equals the ol
     expect(bits((p) => backdropVisible(r, cameraArraysAt(p)))).toBe('1'.repeat(POSES.length));
     expect(new Set(GOLDEN.outside).size).toBe(2);
     expect(new Set(GOLDEN.near).size).toBe(2);
+  });
+
+  // nearPlaneInsideCell is left out: it hands doubles to the cellAt callback, which boxes them (about 330 B a call measured on an opaque callback), so its figure is the callback's, not the function's.
+  it('outsideViewVisible (the frustum half of backdropVisible) allocates nothing per call: the planes and the raw rows are module-level buffers; a probe control reads high', () => {
+    const cams = POSES.map((p) => cameraArraysAt(p));
+    let k = 0, sink = 0;
+    const step = (): void => { if (outsideViewVisible(PORTALS, cams[k++ % cams.length])) sink++; };
+    const control = (): void => { const a = new Array<number>(16).fill(k++); sink += a.length; };
+    expect(leastGrowth(control, 20000)).toBeGreaterThan(100000);
+    expect(leastGrowth(step, 20000)).toBeLessThan(16384);
+    expect(sink).toBeGreaterThan(0);
   });
 });

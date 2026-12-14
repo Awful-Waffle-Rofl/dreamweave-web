@@ -102,8 +102,8 @@ export interface LandblockObjectStreamerDeps {
   addToScene(obj: THREE.Object3D): void;
   /** sceneManager.scene.remove. */
   removeFromScene(obj: THREE.Object3D): void;
-  /** terrainRenderer.setLandscapeVisible (the sealed-interior toggle). */
-  setTerrainVisible(visible: boolean): void;
+  /** Retired by C3-tr (the terrain meshes it toggled are gone; main.ts passes nothing). Kept optional for the tests that still pass one; C3-sc removes it with the pools. */
+  setTerrainVisible?(visible: boolean): void;
   instancer: {
     hasModel(objId: number): boolean;
     getWorldBBox(objId: number, worldMatrix: THREE.Matrix4): THREE.Box3 | null;
@@ -469,7 +469,7 @@ export class LandblockObjectStreamer {
   setLandscapeVisible(visible: boolean): void {
     if (this._landscapeVisible === visible) return;
     this._landscapeVisible = visible;
-    this.deps.setTerrainVisible(visible);
+    this.deps.setTerrainVisible?.(visible);
     // PERF.1 — pooled scenery/statics/buildings live outside the per-block lists.
     this.deps.sceneryPool.setVisible(visible);
     this.deps.staticsPool.setVisible(visible);

@@ -3,6 +3,7 @@ import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
+import { readCameraFrame } from './cameraFrame.js';
 
 /** What the frame input reads from the world (SkyboxRenderer owns the lights; the scene owns the fog). */
 export interface FrameInputSources extends Partial<OptionSources> {
@@ -38,24 +39,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   sky?(): SkyFrameInput;
 }
 
-const M = new THREE.Matrix4();
 const SUN_DIR = new THREE.Vector3();
 const RAW = { r: 0, g: 0, b: 0 };
-
-/**
- * The camera arrays of acgl2's contract (see FrameInputBuilder), written in place from a three camera: `view` = the camera's inverse world matrix with row 0 negated (the AC mirror), `proj` = its
- * projection with row 0 negated back, `pos` = the eye. Shared by the builder and by `CellCameraArrays`, so every reader of a frame's camera sees the same numbers.
- */
-export function writeCameraArrays(camera: THREE.Camera, view: Float64Array, proj: Float32Array, pos: Float64Array): void {
-  if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
-  M.copy(camera.matrixWorld).invert();
-  M.toArray(view as unknown as number[]);
-  proj.set(camera.projectionMatrix.elements);
-  // Move the mirror from proj to view (column-major: row 0 is elements 0, 4, 8, 12).
-  for (let c = 0; c < 4; c++) { view[c * 4] = -view[c * 4]; proj[c * 4] = -proj[c * 4]; }
-  const e = camera.matrixWorld.elements;
-  pos[0] = e[12]; pos[1] = e[13]; pos[2] = e[14];
-}
 
 /** The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. One instance, reused; valid until the next `write`. */
 export class CellCameraArrays {
@@ -63,7 +48,7 @@ export class CellCameraArrays {
   private readonly proj = new Float32Array(16);
   private readonly pos = new Float64Array(3);
   private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.pos };
-  write(camera: THREE.Camera): CellCamera { writeCameraArrays(camera, this.view, this.proj, this.pos); return this.cam; }
+  write(camera: THREE.Camera): CellCamera { readCameraFrame(camera, this.view, this.proj, this.pos); return this.cam; }
 }
 
 /**
@@ -115,7 +100,7 @@ export class FrameInputBuilder {
    */
   cameraArrays(): CellCamera { this.writeCamera(); return this.cam; }
 
-  private writeCamera(): void { writeCameraArrays(this.src.camera, this.view, this.proj, this.cameraPos); }
+  private writeCamera(): void { readCameraFrame(this.src.camera, this.view, this.proj, this.cameraPos); }
 
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
