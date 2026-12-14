@@ -150,6 +150,6 @@ export class SelfFeedSource {
     return e.obj;
   };
 
-  /** Logout: every slice goes. */
-  reset(): void { this.held.clear(); this.heldLevels.clear(); this.levelsNow = undefined; this.obj.lightLevels = undefined; this.record.drawn = false; }
+  /** Logout: every slice goes, and the record forgets the frame it was last posed in (the record outlives the session; the census reads the stamp). */
+  reset(): void { this.held.clear(); this.heldLevels.clear(); this.levelsNow = undefined; this.obj.lightLevels = undefined; this.record.drawn = false; this.record.drawnFrame = -1; }
 }

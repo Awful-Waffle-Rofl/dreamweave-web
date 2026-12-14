@@ -1705,6 +1705,7 @@ describe('the local player (A4.7b)', () => {
     expect(r.feed.drewRecord(w.record)).toBe(true);
     w.model = null; r.run(1); // logout: the source answers null
     expect(r.feed.drewRecord(w.record)).toBe(false);
+    expect(w.record.drawnFrame).toBe(-1); // the record outlives the session: a stale stamp must not win the census' newest-frame test after a relog
     expect(r.feed.handleOf(GUID)).toBe(-1);
   });
 
