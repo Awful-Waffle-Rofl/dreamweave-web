@@ -106,7 +106,7 @@ describe('animquantum: pose recompose quantum', () => {
     expect(e.posedFrames()[0].origin.x).toBe(6);
   });
 
-  it('poseCurrent drops the held pose: the sequence's current frame shows now and the next 30 Hz tick writes at once', () => {
+  it('poseCurrent drops the held pose: the current sequence frame shows now and the next 30 Hz tick writes at once', () => {
     const { e, part, pose } = rig();
     setAnimQuantum(true);
     pose.x = 1; e.updateQuantised(0.01);

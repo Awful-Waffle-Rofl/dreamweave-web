@@ -113,7 +113,7 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     expect(spawns[0].world.y).toBeCloseTo(1.77 - 1.33, 5);
   });
 
-  it('a rotated part turns the hook offset with it (orientation is pinned; a part's scale never moves an emitter)', () => {
+  it('a rotated part turns the hook offset with it (orientation is pinned; part scale never moves an emitter)', () => {
     const c = Math.SQRT1_2;
     const turned = { // AC: part 0 at (0.5, 0, 1) turned 90 degrees about AC z; part 1 at (0, 2, 0), default scale (2, 3, 4)
       parts: [0x01000001, 0x01000002], parentIndex: [] as number[],
