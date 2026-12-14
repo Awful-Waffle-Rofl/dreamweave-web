@@ -21,7 +21,7 @@ function camera(): CensusCamera {
 
 let nextGuid = 1000;
 function obj(p: Partial<CensusObject> = {}): CensusObject {
-  return { guid: nextGuid++, wcid: 100, name: 'Barrel', setupId: 0x02000010, kind: 'item', wielderId: 0, physicsState: 0, x: 0, y: 0, z: -10, hasMesh: true, drawn: true, why: 'drawn', live: true, cell: undefined, own: false, ...p };
+  return { guid: nextGuid++, wcid: 100, name: 'Barrel', setupId: 0x02000010, kind: 'item', wielderId: 0, physicsState: 0, x: 0, y: 0, z: -10, hasRecord: true, drawn: true, why: 'drawn', live: true, cell: undefined, own: false, ...p };
 }
 
 function capture(objects: CensusObject[], p: Partial<CensusCapture> = {}): CensusCapture {
@@ -175,7 +175,7 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
     expect(judgeCensus(capture([OWN(), obj({ x: 900 })]), { minJudged: 0 }).exitCode).toBe(EXIT_PASS);
   });
   it('judgeObject reports a missing mesh as a missing draw, not as an excuse', () => {
-    expect(judgeObject(obj({ drawn: false, why: null, hasMesh: false }), 'in-frustum')).toMatchObject({ status: 'MISSING', reason: expect.stringContaining('no mesh') });
+    expect(judgeObject(obj({ drawn: false, why: null, hasRecord: false }), 'in-frustum')).toMatchObject({ status: 'MISSING', reason: expect.stringContaining('no record') });
   });
 });
 

@@ -22,7 +22,7 @@ const scene = {};
 function obj(over: Partial<ObjsendObject> = {}): ObjsendObject {
   return {
     guid: 0x80000001, weenieClassId: 1000, itemType: 0x10, setupId: 0x02000001, physicsState: 0x408,
-    worldX: 10, worldZ: 0, objCellId: 0xa9b40021, mesh: { visible: true, parent: scene }, ...over,
+    worldX: 10, worldZ: 0, objCellId: 0xa9b40021, record: {}, mesh: { visible: true, parent: scene }, ...over,
   };
 }
 
@@ -35,7 +35,7 @@ function table(): ObjsendObject[] {
     obj({ guid: 3, weenieClassId: 7, itemType: 0x10, mesh: null }), // Setup, no mesh
     obj({ guid: 4, weenieClassId: 9, itemType: 0x80, mesh: { visible: true, parent: null } }), // detached
     obj({ guid: 5, weenieClassId: 9, itemType: 0x80, mesh: { visible: false, parent: scene } }), // invisible for no reason
-    obj({ guid: 6, weenieClassId: 12, mesh: null, setupId: 0 }), // nothing to draw
+    obj({ guid: 6, weenieClassId: 12, mesh: null, record: undefined, setupId: 0 }), // nothing to draw
     obj({ guid: 7, physicsState: 0x4000, mesh: { visible: true, parent: scene } }), // Hidden-only: drawn, frozen (CPhysicsObj::set_hidden @ 00514c60 no-draws only its children)
     obj({ guid: 8, physicsState: 0x20, mesh: null }), // NoDraw
     obj({ guid: 9, _culledByCell: true, mesh: { visible: false, parent: scene } }), // its env cell not drawn
@@ -151,7 +151,7 @@ describe('ObjsendReporter through the retail command system', () => {
     }
     // …and one the client never held (it had lost it).
     g.reporter.objectCreated(0x80000777);
-    objects = table().map((o) => (o.lostCell || (o.setupId && !o.mesh) ? { ...o, lostCell: false, mesh: { visible: true, parent: scene } } : o));
+    objects = table().map((o) => (o.lostCell || (o.setupId && !o.mesh) ? { ...o, lostCell: false, record: {}, mesh: { visible: true, parent: scene } } : o));
     g.fire();
     expect(g.events).toHaveLength(2);
     expect(g.events[1]).toMatchObject({

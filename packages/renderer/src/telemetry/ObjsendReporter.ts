@@ -32,7 +32,8 @@
  *  - `lostCell`: ObjectMaint took it out of the world because its cell is not
  *    loaded (CPhysicsObj::leave_visibility; ServerObjectManager.updateObjectMaint),
  *  - `noMesh`: it has a Setup but no built mesh (the Setup or a part was not
- *    resident and the streamed rebuild has not landed, or the build threw),
+ *    resident and the streamed rebuild has not landed, or the build threw):
+ *    a record with no mesh, or no record at all with a Setup id,
  *  - `detached`: a mesh that is not in the scene graph,
  *  - `invisible`: a mesh in the scene whose root is not visible for none of
  *    the reasons above.
@@ -86,6 +87,8 @@ export interface ObjsendObject {
   lostCell?: boolean;
   outOfWorld?: boolean;
   _culledByCell?: boolean;
+  /** The object's record: present once its Setup id is known (it has a model), whether or not the three mesh was built. */
+  record?: unknown;
   mesh: { visible: boolean; parent: unknown } | null;
 }
 
@@ -138,7 +141,8 @@ export function summarizeObjects(
     if ((o.physicsState & HIDE_MASK) !== 0) { c.hiddenByState++; continue; }
     let why: 'lostCell' | 'noMesh' | 'detached' | 'invisible' | null = null;
     if (o.lostCell) why = 'lostCell';
-    else if (!o.mesh) { if (o.setupId) why = 'noMesh'; }
+    else if (o.record === undefined) { if (o.setupId) why = 'noMesh'; }
+    else if (!o.mesh) why = 'noMesh';
     else if (!o.mesh.parent) why = 'detached';
     else if (o._culledByCell) { c.culledByCell++; continue; }
     else if (!o.mesh.visible) why = 'invisible';
