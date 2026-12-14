@@ -236,14 +236,28 @@ try {
   const noQuest = acglFrame();
   const qd = compare(q1.px, noQuest.px);
   let yellow = 0, greenQ = 0, greyQ = 0, dark = 0;
+  // Handedness: collect the yellow ? pixels (x, row). A normal "?" carries its arc (most of its mass) in one half and the arc bulges to the RIGHT of the glyph's centre; a mirrored one bulges left.
+  const yx: number[] = [], yr: number[] = [];
   for (let i = 0; i < q1.px.length; i += 4) {
     const r = q1.px[i], g = q1.px[i + 1], b = q1.px[i + 2];
-    if (r > 120 && g > 90 && b < 100 && r > b + 60) yellow++;
+    const px = (i >> 2) % W, row = Math.floor((i >> 2) / W);
+    if (r > 90 && g > 70 && r > b + 40 && g > b + 25 && r - g < 80) { yellow++; yx.push(px); yr.push(row); }
     if (g > 110 && r < 110 && b < 130 && g > r + 40) greenQ++;
     if (Math.abs(r - g) < 14 && Math.abs(g - b) < 14 && r > 70 && r < 190) greyQ++;
-    if (r < 64 && g < 64 && b < 64 && !(Math.abs(r - CLEAR[0]) < 12 && Math.abs(g - CLEAR[1]) < 12 && Math.abs(b - CLEAR[2]) < 12)) dark++;
+    // The outline shell is neutral dark (linear 0x141414); the clear colour is bluish, so a neutral dark pixel is the outline.
+    if (r < 48 && Math.abs(r - g) < 5 && Math.abs(g - b) < 5) dark++;
   }
-  results.push({ name: 'quest glyphs: yellow ?, green !, grey ? with a dark outline draw, repeatably; none draws nothing', ok: qd.differing > 150 && yellow > 5 && greenQ > 15 && same(q1.px, q2.px) && noQuest.taken === 0 && q1.taken === 6, metrics: { differing: qd.differing, yellow, green: greenQ, grey: greyQ, dark, taken: q1.taken } });
+  let handed = 0, arcOffset = 0;
+  if (yx.length >= 12) {
+    const minX = Math.min(...yx), maxX = Math.max(...yx), minR = Math.min(...yr), maxR = Math.max(...yr);
+    const midR = (minR + maxR) / 2, midX = (minX + maxX) / 2;
+    let lo = 0, hi = 0, loX = 0, hiX = 0;
+    for (let k = 0; k < yx.length; k++) { if (yr[k] < midR) { lo++; loX += yx[k]; } else { hi++; hiX += yx[k]; } }
+    const arcX = lo >= hi ? loX / Math.max(1, lo) : hiX / Math.max(1, hi); // the heavier half is the arc
+    arcOffset = arcX - midX;
+    handed = arcOffset > 0.02 * (maxX - minX + 1) ? 1 : 0;
+  }
+  results.push({ name: 'quest glyphs: yellow ?, green !, grey ? with a dark outline draw, repeatably; none draws nothing', ok: qd.differing > 150 && yellow > 5 && greenQ > 15 && dark > 10 && handed === 1 && same(q1.px, q2.px) && noQuest.taken === 0 && q1.taken === 6, metrics: { differing: qd.differing, yellow, green: greenQ, grey: greyQ, dark, handed, arcOffset: r3(arcOffset), taken: q1.taken } });
 
   // Patrol (record-native: three no longer draws it, so this is acgl2-only): three rings and the route ribbon on the ground ahead. Cyan rings and ribbon cover pixels, repeatably; none draws nothing.
   clearAll(); look(-35);

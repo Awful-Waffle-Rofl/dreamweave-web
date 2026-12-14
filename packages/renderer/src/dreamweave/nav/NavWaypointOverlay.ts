@@ -15,7 +15,7 @@ import { formatDistance } from './navStepText.js';
 import { NAV_COLOR, grayWaypoint, waypointInRealm, waypointLabelText, type NavWaypoint } from './navWaypoint.js';
 import type { NavState } from './navStore.js';
 import { PIN_BEAM_HEIGHT, canvasPinLabelFactory, pinBeamGeometry, pinRingGeometry, type CameraLike, type PinLabelFactory } from '../pins/PinBeamOverlay.js';
-import { beamPlacement, pinWorld, type Vec3 } from '../pins/pinPlacement.js';
+import { beamPlacementInto, pinWorld, type BeamPlace, type Vec3 } from '../pins/pinPlacement.js';
 import { linearOfHex } from '../markerGeometry.js';
 import { BLEND_ADDITIVE, BLEND_NORMAL, CULL_NONE, MARKER_QUAD, SHADE_COLOR, SHADE_SPRITE, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 
@@ -69,6 +69,8 @@ export class NavWaypointOverlay {
   private aspect = 1;
   /** Label canvases drawn since construction (tests: unchanged text draws nothing). */
   textureDraws = 0;
+  /** Reused placement result (no per-frame object). */
+  private readonly scratch: BeamPlace = { x: 0, y: 0, z: 0, distance: 0, far: false };
   /** Reused label anchor (no per-frame object). */
   private readonly at = { x: 0, y: 0, z: 0 };
 
@@ -102,7 +104,7 @@ export class NavWaypointOverlay {
       this.waypoint = w;
       this.world = pinWorld({ cellId: w.cell, x: w.x, y: w.y, z: w.z });
     }
-    const p = beamPlacement(viewer, this.world, camera.far);
+    const p = beamPlacementInto(this.scratch, viewer, this.world, camera.far);
     const cp = camera.position;
     const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
     const beam = this.beam, ring = this.ring;
