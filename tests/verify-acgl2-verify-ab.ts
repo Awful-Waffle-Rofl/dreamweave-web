@@ -672,9 +672,34 @@ describe('runPixels: the sky particle layers are hidden under the pinned clock',
     expect(b.object3D.visible).toBe(false);
     expect(JSON.parse(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: win }) as string).hidden).toBe(2);
     expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: {} } })).toBe(false);
+    expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: { physicsScriptPlayer: { skyEmitters: [] } } } })).toBe(false); // no `add`: not the player's emitter set
+    expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: { physicsScriptPlayer: { skyEmitters: new Set() } } } })).toBe('{"hidden":0,"hooked":true}');
+    expect(threeEmittersHidden('{"hidden":0,"hooked":true}')).toBe(false); // the first application must find an emitter
+    expect(threeEmittersHidden('{"hidden":0,"hooked":true}', false)).toBe(true); // a later one needs the hook only
+    expect(threeEmittersHidden('{"hidden":0,"hooked":false}', false)).toBe(false);
+    expect(threeEmittersHidden('{"hidden":3}')).toBe(false); // no hook
     expect(threeEmittersHidden('{"hidden":0}')).toBe(false);
     expect(threeEmittersHidden(false)).toBe(false);
     expect(threeEmittersHidden('{"hidden":3,"hooked":true}')).toBe(true);
+  });
+  it('hidden:0 fails only the FIRST application to a page; later ones need the hook alone (a pinned night run applies it before every capture)', async () => {
+    let calls = 0;
+    const res = await runPixels(pixelRig(() => false, () => true, (b) => (b === 'parent' && ++calls > 1 ? '{"hidden":0,"hooked":true}' : '{"hidden":3,"hooked":true}')).open, { ...PINNED, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(calls).toBeGreaterThan(2); // the later applications really did answer hidden:0
+    expect(res.skyParticlesHidden.parent).toBe(true);
+    expect(res.hideProblem).toBeNull();
+    // ... and a later answer that lost the hook is still a failure
+    const bad = await runPixels(pixelRig(() => false, () => true, (b) => (b === 'parent' && ++calls > 100 ? '{"hidden":0,"hooked":false}' : '{"hidden":3,"hooked":true}')).open, { ...PINNED, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(bad.hideProblem).toBeNull(); // (the counter never reached 100 in this short run: the control for the next one)
+    calls = 99;
+    const lost = await runPixels(pixelRig(() => false, () => true, (b) => (b === 'parent' && ++calls > 100 ? '{"hidden":0,"hooked":false}' : '{"hidden":3,"hooked":true}')).open, { ...PINNED, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(lost.skyParticlesHidden.parent).toBe(false);
+    expect(lost.hideProblem).toMatch(/not hidden on the parent page/);
+  });
+  it('--probe-candidate skyemitters on an acgl2 page whose hide fails is recorded in skyParticlesHidden (unpinned), as on the pinned path', async () => {
+    const res = await runPixels(pixelRig(() => false, (b) => b !== 'candidate').open, { ...PIXELS, probes: { candidate: 'skyemitters' } });
+    expect(res.skyParticlesHidden.candidate).toBe(false);
+    expect(res.hideProblem).toMatch(/not hidden on the candidate page/);
   });
   it('--keep-three-sky-emitters is parsed, and off by default', () => {
     expect(parseVerifyArgs(['--mode', 'pixels', '--pin-clock']).keepThreeSkyEmitters).toBe(false);

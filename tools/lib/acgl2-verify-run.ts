@@ -129,9 +129,9 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
     three: `(() => { const k = window.__ac && window.__ac.skybox; if (!k) return 'none'; const r4 = (x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x); const g = k.activeDayGroup, st = g ? g.skyTime : [], t = k.timeOfDay; let pi = 0; for (let i = 1; i < st.length; i++) { if (st[i].begin <= t) pi = i; else break; } const col = (c) => (c ? [r4(c.r), r4(c.g), r4(c.b)] : null); const ents = (k.skyObjectEntries || []).map((e) => ({ i: e.index, gfx: e.skyObj.defaultGFXObjectId.toString(16), pr: e.skyObj.properties, base: e.isBaseSky, ov: e.isStaticOverlay, wx: e.isWeather, vis: e.mesh.visible, lum: r4(e.state.luminosity), dif: r4(e.state.diffuse), tr: r4(e.state.translucency), pos: e.mesh.position ? [r4(e.mesh.position.x), r4(e.mesh.position.y), r4(e.mesh.position.z)] : null, rot: e.mesh.rotation ? [r4(e.mesh.rotation.x), r4(e.mesh.rotation.y), r4(e.mesh.rotation.z)] : null })); return JSON.stringify({ group: k.dayGroupName, gi: k.dayGroupIndex, pinned: k.isDayGroupPinned, frozen: k.isTimeOfDayFrozen, tod: r4(t), cloudTime: r4(k.cloudTime), absDay: k.currentAbsoluteDay, weather: k.isWeatherEnabled, clockTicks: k.gameClockTicks === undefined ? null : k.gameClockTicks, groups: (k.dayGroups || []).length, skyTimeN: st.length, slot: [pi, (pi + 1) % Math.max(1, st.length)], top: col(k.skyColor), bottom: col(k.horizonColor), fog: k.worldFogOn, ents }); })()`,
     acgl2: `(() => { const k = window.__ac && window.__ac.skybox; if (!k) return 'none'; const r4 = (x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x); const g = k.activeDayGroup, st = g ? g.skyTime : [], t = k.timeOfDay; let pi = 0; for (let i = 1; i < st.length; i++) { if (st[i].begin <= t) pi = i; else break; } const col = (c) => (c ? [r4(c.r), r4(c.g), r4(c.b)] : null); const ents = (k.skyObjectEntries || []).map((e) => ({ i: e.index, gfx: e.skyObj.defaultGFXObjectId.toString(16), pr: e.skyObj.properties, base: e.isBaseSky, ov: e.isStaticOverlay, wx: e.isWeather, vis: e.mesh.visible, lum: r4(e.state.luminosity), dif: r4(e.state.diffuse), tr: r4(e.state.translucency), pos: e.mesh.position ? [r4(e.mesh.position.x), r4(e.mesh.position.y), r4(e.mesh.position.z)] : null, rot: e.mesh.rotation ? [r4(e.mesh.rotation.x), r4(e.mesh.rotation.y), r4(e.mesh.rotation.z)] : null })); return JSON.stringify({ group: k.dayGroupName, gi: k.dayGroupIndex, pinned: k.isDayGroupPinned, frozen: k.isTimeOfDayFrozen, tod: r4(t), cloudTime: r4(k.cloudTime), absDay: k.currentAbsoluteDay, weather: k.isWeatherEnabled, clockTicks: k.gameClockTicks === undefined ? null : k.gameClockTicks, groups: (k.dayGroups || []).length, skyTimeN: st.length, slot: [pi, (pi + 1) % Math.max(1, st.length)], top: col(k.skyColor), bottom: col(k.horizonColor), fog: k.worldFogOn, ents }); })()`,
   },
-  /** The sky particle emitters hidden on both families (they emit on real time with random spawns even while the clock is frozen, so two logins of a frozen sky differ: gfx-ab-lib.ts HIDE_SKY_EMITTERS_JS, measured 2026-12-02). The three family hides every live sky-cell emitter of the physics script player (and logs how many); the acgl2 family is the sky particle layer hide. The three script also wraps the emitter set's `add`, so an emitter born later (during the warm frames of a capture) is hidden at birth; runPixels also applies it again before EVERY capture. An answer of false, or `hidden:0`, is a failed hide (the run is untrusted, exit 3): a build with a sky has emitters. Pair it on both builds. */
+  /** The sky particle emitters hidden on both families (they emit on real time with random spawns even while the clock is frozen, so two logins of a frozen sky differ: gfx-ab-lib.ts HIDE_SKY_EMITTERS_JS, measured 2026-12-02). The three family hides every live sky-cell emitter of the physics script player (and logs how many); the acgl2 family is the sky particle layer hide. The three script also wraps the emitter set's `add`, so an emitter born later (during the warm frames of a capture) is hidden at birth; runPixels also applies it again before EVERY capture. An answer of false is a failed hide (untrusted, exit 3), and so is `hidden:0` on the FIRST application to a page (a build with a sky has emitters); after that `hooked:true` is enough (threeEmittersHidden). The hook and the `visible` override stay for the life of the page: the page is closed after the run, so nothing reads them again, but a page that is reused afterwards keeps its emitters hidden. Pair it on both builds. */
   skyemitters: {
-    three: `(() => { const p = window.__ac && window.__ac.physicsScriptPlayer; if (!p || !p.skyEmitters) return false; const set = p.skyEmitters; const hide = (sys) => { const o = sys && sys.object3D; if (!o) return false; Object.defineProperty(o, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; }; if (!set.__veilHideAdd) { const add = set.add.bind(set); set.add = (sys) => { hide(sys); return add(sys); }; set.__veilHideAdd = true; } let n = 0; for (const sys of p.skyEmitters) if (hide(sys)) n++; return JSON.stringify({ hidden: n, hooked: true }); })()`,
+    three: `(() => { const p = window.__ac && window.__ac.physicsScriptPlayer; if (!p || !p.skyEmitters || typeof p.skyEmitters.add !== 'function') return false; const set = p.skyEmitters; const hide = (sys) => { const o = sys && sys.object3D; if (!o) return false; Object.defineProperty(o, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; }; if (!set.__veilHideAdd) { const add = set.add.bind(set); set.add = (sys) => { hide(sys); return add(sys); }; set.__veilHideAdd = true; } let n = 0; for (const sys of p.skyEmitters) if (hide(sys)) n++; return JSON.stringify({ hidden: n, hooked: true }); })()`,
     acgl2: `(() => { const a = window.__ac && window.__ac.acgl2, i = a && a.debugInstance ? a.debugInstance() : null; if (!i || !i.skyParticles) return false; let n = 0; for (const l of i.skyParticles) { if (l && typeof l.draw === 'function') { l.draw = () => 0; n++; } } return n > 0; })()`,
   },
   /** A dump, not a hide: answers a JSON string (the Veil's rot, opacity, state and the per-face mean colours of its cube), which runPixels logs. */
@@ -145,10 +145,15 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
   },
 };
 
-/** The three family's sky emitter hide: true when it ran and found at least one emitter (a build with a sky has them), false otherwise. The page's answer is the SKY_PROBES.skyemitters.three JSON. */
-export function threeEmittersHidden(answer: unknown): boolean {
+/**
+ * The three family's sky emitter hide: whether the page's answer (the SKY_PROBES.skyemitters.three JSON) is a good hide. It must say `hooked:true`. On the FIRST application to a page it must also have hidden at least one emitter (a build with a sky has them, so
+ * `hidden:0` there means the sky had not started or the player is not the sky's owner); after that `hooked:true` is enough, because a hook that is in place hides every later birth and `hidden` is only the count of emitters alive just then (it can
+ * legitimately be 0 between two captures of a pinned run). Anything that is not that JSON (false, a non-string, bad JSON) is a failed hide.
+ */
+export function threeEmittersHidden(answer: unknown, first = true): boolean {
   if (typeof answer !== 'string') return false;
-  try { const j = JSON.parse(answer) as { hidden?: unknown }; return typeof j.hidden === 'number' && j.hidden > 0; } catch { return false; }
+  try { const j = JSON.parse(answer) as { hidden?: unknown; hooked?: unknown }; return j.hooked === true && typeof j.hidden === 'number' && (j.hidden > 0 || !first); } catch { return false; }
+}
 }
 
 export interface PixelRunOptions {
@@ -250,6 +255,16 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
         const family = (o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2';
         // the three page's emitters: hidden by default under the pinned clock (opt out with keepThreeSkyEmitters) and whenever the skyemitters probe is asked for it
         const threeHide = family === 'three' && ((pinned && !o.keepThreeSkyEmitters) || probe === 'skyemitters');
+        // the three page's sky emitter hide: the FIRST application is judged strictly (hidden > 0), later ones by the hook alone; each is ANDed into hidden[build]
+        let threeFirst = true;
+        const applyThree = async (): Promise<void> => {
+          const h = await page.evaluate(SKY_PROBES.skyemitters.three);
+          const ok = threeEmittersHidden(h, threeFirst);
+          hidden[build] = (hidden[build] ?? true) && ok;
+          if (threeFirst) log(ok ? `[verify] ${build}: three sky emitters hidden for determinism ${String(h)}` : `[verify] ${build}: the three sky emitters could NOT be hidden (answer ${String(h)}; the pair will be untrusted)`);
+          threeFirst = false;
+        };
+        if (threeHide) await applyThree();
         if (probe) {
           const spec = SKY_PROBES[probe];
           if (!Object.hasOwn(SKY_PROBES, probe)) throw new Error(`unknown sky probe ${probe} (${Object.keys(SKY_PROBES).join(', ')})`);
@@ -263,14 +278,10 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           const yaw = step * v;
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
           await page.waitForTimeout(o.holdMs);
-          if (threeHide) {
-            // the always-on spawner makes new emitters between captures (the script also hooks the set's add): hide again before EACH capture
-            const h = await page.evaluate(SKY_PROBES.skyemitters.three);
-            const ok = threeEmittersHidden(h);
-            hidden[build] = (hidden[build] ?? true) && ok;
-            if (v === 0) log(ok ? `[verify] ${build}: three sky emitters hidden for determinism ${String(h)}` : `[verify] ${build}: the three sky emitters could NOT be hidden (answer ${String(h)}; the pair will be untrusted)`);
-          } else if (probe === 'skyemitters') {
+          if (threeHide) await applyThree(); // the always-on spawner makes new emitters between captures (the script also hooks the set's add): hide again before EACH capture
+          else if (probe === 'skyemitters') {
             const h = await page.evaluate(SKY_PROBES.skyemitters[family]);
+            hidden[build] = (hidden[build] ?? true) && h === true; // the acgl2 family: a failed hide is recorded as on the pinned path
             log(`[verify] ${build} view ${v}: skyemitters ${String(h)}`);
           }
           const capture = await captureFrame(page, o.warm, { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
@@ -281,7 +292,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
         if (build === PARENT && scene === o.scenes[0] && o.views > 0) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${CONTROL_NUDGE_RAD})`);
           await page.waitForTimeout(o.holdMs);
-          if (threeHide) { const h = await page.evaluate(SKY_PROBES.skyemitters.three); hidden[build] = (hidden[build] ?? true) && threeEmittersHidden(h); } // the control capture too
+          if (threeHide) await applyThree(); // the control capture too
           const nudged = await captureFrame(page, o.warm, { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           const first = shots.parent.find((s) => s.scene === scene && s.view === 0)!.capture;
           // Thresholded like the views: a byte-level diff of two same-login captures already differs by tens of thousands of pixels, so it saw a change in any frame and could never fail.
