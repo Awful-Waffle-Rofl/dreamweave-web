@@ -1,17 +1,15 @@
 /**
  * Animation LOD (dreamweave/perf/animLod.ts, `?animlod=<metres>`): a creature that is not engaged and is farther from the player than the lever
- * holds its pose (no sequence step) while its body keeps interpolating; looping DAT statics past the lever hold theirs.
+ * holds its pose (no sequence step) while its body keeps interpolating. (Looping DAT statics held theirs too until C3-z deleted the three meshes they animated.)
  *
  * Layers, each pinning what the runtime receives:
  *   1. the pure rules: the switch parser, the freeze rule with its hysteresis, the engaged test;
  *   2. the real ServerObjectManager.updateAnimations with a counting entity: the freeze edge, position-only movement, every exemption, the
  *      hysteresis, the thaw frame, the engaged hold, the off switch, the frame gauges;
- *   3. the real StaticAnimationDriver on a fake Animation: the same rule for looping statics.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
   animLodDisplaced, animLodMoving, installAnimLodExempt, newMoveAnchor, animLodStats, animLodThawDistance, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride,
@@ -397,104 +395,7 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
   });
 });
 
-// ---- StaticAnimationDriver --------------------------------------------------------------------------------------------------------
-
-const ID = { w: 1, x: 0, y: 0, z: 0 };
-function fakeAnim(n = 4): Animation {
-  const partFrames = Array.from({ length: n }, (_, f) => ({
-    frames: [{ origin: { x: 0, y: 0, z: f }, orientation: ID }, { origin: { x: 2, y: 0, z: 0 }, orientation: ID }],
-    hooks: [],
-  }));
-  return { id: 0x03000001, flags: 0, numParts: 2, numFrames: n, posFrames: [], partFrames } as unknown as Animation;
-}
-
-function staticAt(x: number): THREE.Group {
-  const g = new THREE.Group();
-  for (let i = 0; i < 2; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; g.add(p); }
-  tagStaticDefaultAnimation(g, 0x02000493, 0x03000001);
-  g.position.set(x, 0, 0);
-  g.updateMatrixWorld(true);
-  return g;
-}
-
-describe('StaticAnimationDriver - the distance freeze', () => {
-  beforeEach(() => { setPoseBlend(false); });
-  afterEach(() => { setPoseBlend(true); setAnimLodOverride(null); });
-
-  function rigStatic(x: number, lever = 80) {
-    const view = { x: 0, y: 0, z: 0 };
-    let on = lever;
-    const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => on, viewer: () => view });
-    const node = staticAt(x);
-    driver.attach(node);
-    const step = () => driver.update(1 / 30 + 1e-6);
-    const frozen = (n: THREE.Object3D = node): boolean => { let f = false; driver.forEachRunning((x, fz) => { if (x === n) f = fz; }); return f; };
-    return { driver, node, view, step, frozen, setLever: (m: number) => { on = m; } };
-  }
-
-  it('near (79.9 m): loops as before; far (80.1 m): holds its pose (no step)', () => {
-    const near = rigStatic(79.9);
-    near.step(); near.step();
-    expect(near.node.children[0].position.y).toBe(2);
-    const far = rigStatic(80.1);
-    far.step();
-    const held = far.node.children[0].position.y;
-    far.step(); far.step();
-    expect(far.node.children[0].position.y).toBe(held);
-    expect(far.frozen()).toBe(true);
-    expect(animLodStats.frozenStatics).toBe(1);
-    expect(animLodStats.animatedStatics).toBe(0);
-  });
-
-  it('hysteresis and the thaw: resumes from the held frame, one step', () => {
-    const r = rigStatic(81);
-    r.step(); r.step();
-    expect(r.frozen()).toBe(true);
-    const held = r.node.children[0].position.y;
-    r.view.x = 4; r.step(); // 77 m: still frozen
-    expect(r.node.children[0].position.y).toBe(held);
-    r.view.x = 7; r.step(); // 74 m: thawed, one ordinary step
-    expect(r.frozen()).toBe(false);
-    expect(r.node.children[0].position.y).toBe((held + 1) % 4);
-    expect(animLodStats.animatedStatics).toBe(1);
-  });
-
-  it('lever 0 or no viewer never freezes, and turning the lever off thaws', () => {
-    const off = rigStatic(500, 0);
-    off.step(); off.step();
-    expect(off.frozen()).toBe(false);
-    const noView = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => 80, viewer: () => null });
-    const n = staticAt(500); noView.attach(n);
-    noView.update(1 / 30 + 1e-6);
-    let noViewFrozen = false; noView.forEachRunning((_x, fz) => { noViewFrozen = fz; });
-    expect(noViewFrozen).toBe(false);
-    const r = rigStatic(500);
-    r.step();
-    expect(r.frozen()).toBe(true);
-    r.setLever(0); r.step();
-    expect(r.frozen()).toBe(false);
-  });
-
-  it('an unknown position (matrixWorld never walked) never freezes; detach thaws', () => {
-    const view = { x: 1000, y: 0, z: 0 }; // far from the unwalked identity matrix, so only the unknown-position rule can keep it animating
-    const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => 80, viewer: () => view });
-    const g = new THREE.Group();
-    g.add(new THREE.Object3D(), new THREE.Object3D());
-    tagStaticDefaultAnimation(g, 1, 0x03000001);
-    g.position.set(500, 0, 0); // matrixWorld still identity: not walked yet
-    driver.attach(g);
-    const frozenNow = (): boolean => { let f = false; driver.forEachRunning((x, fz) => { if (x === g) f = fz; }); return f; };
-    driver.update(1 / 30 + 1e-6);
-    expect(frozenNow()).toBe(false);
-    g.updateMatrixWorld(true);
-    view.x = 0; // and once walked, 500 m from the viewer, it freezes
-    driver.update(1 / 30 + 1e-6);
-    expect(frozenNow()).toBe(true);
-    driver.detach(g);
-    let running = 0; driver.forEachRunning(() => { running++; });
-    expect(running).toBe(0); // detached: the driver holds nothing of it
-  });
-});
+// C3-z: the looping DAT statics' distance freeze is gone with the three meshes it froze (acgl2 steps them with retail's own pacing: no distance gate, StaticAnimations).
 
 describe('animLodDistance - the live lever', () => {
   afterEach(() => { setAnimLodOverride(null); });

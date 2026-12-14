@@ -79,7 +79,7 @@ describe('renderer main.ts — runtime wiring sanity', () => {
   // 382 NextRefillTime); verify-attack-charge-build.ts covers the client half.
   // FAITHFUL.199's "scenery placed at exact terrain Y (no baseLift hack)"
   // source-pin was converted to a behavioral test when CORE.14 moved scenery
-  // rendering into SceneryInstancer: verify-scenery-instancer.ts asserts the
+  // rendering into the (deleted) SceneryInstancer: its test asserted the
   // instance world matrix translation Y equals p.z exactly (see
   // 'FAITHFUL.199 — placement Y is exact ground z, no baseLift').
   // FAITHFUL.199's "scenery registers cylinder collision" source-pin was
