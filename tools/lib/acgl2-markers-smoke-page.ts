@@ -84,7 +84,7 @@ try {
   const quest = new QuestMarkerOverlay(record);
   const pins = new PinBeamOverlay(scene);
   const nav = new NavWaypointOverlay(scene);
-  const patrol = new PatrolMarkerOverlay(scene);
+  const patrol = new PatrolMarkerOverlay(record);
 
   const core = new Acgl2({ gl });
   renderer.resetState();
@@ -93,7 +93,7 @@ try {
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const navLines = new NavLinesOverlay(record);
-  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
+  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav }, record);
   const target = { framebuffer: null, width: W, height: H };
 
   // The viewer: a landblock-local spot (cell 0xa9b4001c), so the world coordinates are large like a real one.
@@ -135,24 +135,10 @@ try {
       look(-10);
       nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 24), navStep(5, 60)] }, viewer, false, CELL, null, camera);
     },
-    patrol: () => {
-      look(-35);
-      patrol.setPoints([at(-3, 0.1, 6), at(2, 0.1, 9), at(6, 0.1, 13)], 0);
-      const b = patrol.ribbonBuffers;
-      const xs = [-3, 2, 6, 7], zs = [6, 9, 13, 18];
-      for (let i = 0; i < 4; i++) {
-        const p = at(xs[i], 0.1, zs[i]);
-        b.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6);
-        const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8];
-        b.color.set([...c, ...c], i * 6);
-      }
-      patrol.showRibbon(8);
-    },
     mixed: () => {
       look(-12);
       pins.update([pinEntry(1, 2, 12, 'Pin')], viewer, false, camera);
       nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(-4, 16)] }, viewer, false, CELL, null, camera);
-      patrol.setPoints([at(0, 0.1, 5), at(1, 0.1, 9)], 0);
     },
     occluded: () => {
       look(0);
@@ -168,7 +154,7 @@ try {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
-    record.begin(); navLines.emit(); quest.emit(); // the record-native overlays write their items before the adopter's copy loop
+    record.begin(); navLines.emit(); quest.emit(); patrol.emit(); // the record-native overlays write their items before the adopter's copy loop
     const taken = adopter.frame(core.markers);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -193,7 +179,7 @@ try {
   results.push({ name: 'the adopter and acgl2 constants agree (blend, shade, cull, quad id)', ok: Adopter.BLEND_NORMAL === Markers.MARKER_BLEND_NORMAL && Adopter.BLEND_ADDITIVE === Markers.MARKER_BLEND_ADDITIVE && Adopter.BLEND_OPAQUE === Markers.MARKER_BLEND_OPAQUE && Adopter.SHADE_COLOR === Markers.MARKER_SHADE_COLOR && Adopter.SHADE_MATCAP === Markers.MARKER_SHADE_MATCAP && Adopter.SHADE_SPRITE === Markers.MARKER_SHADE_SPRITE && Adopter.CULL_NONE === Markers.MARKER_CULL_NONE && Adopter.CULL_BACK === Markers.MARKER_CULL_BACK && Adopter.CULL_FRONT === Markers.MARKER_CULL_FRONT && Adopter.MARKER_QUAD === Markers.MARKER_QUAD });
 
   // Tolerance: the matcap and the label textures differ by gamma-space against linear-light filtering at their edges, and a beam's alpha ramps by a level or two.
-  const minCover: Record<string, number> = { pinNear: 150, pinFar: 20, nav: 100, patrol: 300, mixed: 300, occluded: 150 };
+  const minCover: Record<string, number> = { pinNear: 150, pinFar: 20, nav: 100, mixed: 300, occluded: 150 };
   for (const name of Object.keys(setups)) {
     clearAll();
     setups[name]();
@@ -259,6 +245,22 @@ try {
     if (r < 40 && g < 40 && b < 40 && !(Math.abs(r - CLEAR[0]) < 12 && Math.abs(g - CLEAR[1]) < 12 && Math.abs(b - CLEAR[2]) < 12)) dark++;
   }
   results.push({ name: 'quest glyphs: yellow ?, green !, grey ? with a dark outline draw, repeatably; none draws nothing', ok: qd.differing > 150 && yellow > 15 && greenQ > 15 && dark > 10 && same(q1.px, q2.px) && noQuest.taken === 0 && q1.taken === 6, metrics: { differing: qd.differing, yellow, green: greenQ, grey: greyQ, dark, taken: q1.taken } });
+
+  // Patrol (record-native: three no longer draws it, so this is acgl2-only): three rings and the route ribbon on the ground ahead. Cyan rings and ribbon cover pixels, repeatably; none draws nothing.
+  clearAll(); look(-35);
+  patrol.setPoints([at(-3, 0.1, 6), at(2, 0.1, 9), at(6, 0.1, 13)], 0);
+  const pb = patrol.ribbonBuffers;
+  { const xs = [-3, 2, 6, 7], zs = [6, 9, 13, 18];
+    for (let i = 0; i < 4; i++) { const p = at(xs[i], 0.1, zs[i]); pb.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6); const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8]; pb.color.set([...c, ...c], i * 6); } }
+  patrol.showRibbon(8);
+  const p1 = acglFrame(), p2 = acglFrame();
+  images['patrol-acgl2'] = png(p1.px);
+  patrol.clear();
+  const noPatrol = acglFrame();
+  const pd = compare(p1.px, noPatrol.px);
+  let cyan = 0;
+  for (let i = 0; i < p1.px.length; i += 4) { const r = p1.px[i], g = p1.px[i + 1], b = p1.px[i + 2]; if (b > 140 && g > 100 && r < g && b > r + 40) cyan++; }
+  results.push({ name: 'patrol: rings and ribbon draw (cyan), repeatably; none draws nothing', ok: pd.differing > 300 && cyan > 100 && same(p1.px, p2.px) && noPatrol.taken === 0 && p1.taken === 4, metrics: { differing: pd.differing, cyan, taken: p1.taken } });
 
   // A plain three frame after an acgl2 frame is byte-identical to the one before: the acgl2 frame leaves three's state (and the overlays' own objects) as it found them.
   clearAll(); setups.mixed();

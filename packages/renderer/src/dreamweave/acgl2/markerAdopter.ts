@@ -25,7 +25,6 @@
 import * as THREE from 'three';
 import { PIN_FAR_DEPTH_KEY, PIN_SLOT_COUNT, type PinBeamOverlay } from '../pins/PinBeamOverlay.js';
 import type { NavWaypointOverlay } from '../nav/NavWaypointOverlay.js';
-import type { PatrolMarkerOverlay } from '../autoplay/PatrolMarkerOverlay.js';
 import {
   MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT,
   SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF,
@@ -54,7 +53,6 @@ export interface MarkerTarget {
 export interface MarkerSources {
   pins(): PinBeamOverlay | null;
   nav(): NavWaypointOverlay | null;
-  patrol(): PatrolMarkerOverlay | null;
 }
 
 /** How a geometry is handed over: as built, mirrored in x with the winding reversed (the quest glyph), or turned -90 degrees about X (a ring built in the XY plane). */
@@ -99,10 +97,9 @@ export class MarkerAdopter {
       this.target = target; this.last = target;
     }
     // The three-based overlays write their items now; the record's list already holds what the record-native overlays (Nav Lines) wrote this frame.
-    const pins = this.src.pins(), nav = this.src.nav(), patrol = this.src.patrol();
+    const pins = this.src.pins(), nav = this.src.nav();
     if (pins) this.pins(rec, pins);
     if (nav) this.nav(rec, nav);
-    if (patrol) this.patrol(rec, patrol);
     const n = this.copy(target);
     target.active = n > 0;
     this.items = n;
@@ -297,16 +294,4 @@ export class MarkerAdopter {
     return this.beamPoolLabel(t, o.beamMesh, o.ringMesh, o.labelSprite);
   }
 
-  private patrol(t: MarkerWriter, o: PatrolMarkerOverlay): number {
-    const group = o.group;
-    if (!group.visible || group.parent === null) return 0;
-    // Every visible child is checked before any is queued: a child acgl2 cannot take leaves the whole group to three (never half drawn twice, as the quest marker's two halves).
-    const rings = o.ringMeshes;
-    if (o.ribbon.visible && this.meshId(t, o.ribbon.geometry, V_PLAIN, true) < 0) return 0;
-    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.meshId(t, rings[i].geometry, V_FLAT_X) < 0) return 0;
-    let n = 0;
-    if (o.ribbon.visible && this.colorMesh(t, o.ribbon, V_PLAIN, true)) n++;
-    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.colorMesh(t, rings[i], V_FLAT_X)) n++;
-    return n;
-  }
 }

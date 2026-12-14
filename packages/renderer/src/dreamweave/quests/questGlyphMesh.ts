@@ -8,6 +8,8 @@
  * GLYPH_HEIGHT tall at scale 1 and lies in the local XY plane facing +Z. The "?" is asymmetric (its hook's free end is at x < 0), so the mesh is built mirrored (mirrorX) for the
  * mirrored world camera (see QuestMarkerOverlay).
  */
+import { linearOfHex } from '../markerGeometry.js';
+
 /** Glyph height in metres at scale 1. */
 export const GLYPH_HEIGHT = 0.5;
 
@@ -258,15 +260,10 @@ export function mirrorX(m: GlyphMesh): GlyphMesh {
 
 // ---- colour ---------------------------------------------------------------------------------------------------------------------------------
 
-const toLinear = (c: number): number => (c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4));
 const toSrgb = (c: number): number => (c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055);
 const hex2 = (c: number): string => Math.round(Math.max(0, Math.min(1, toSrgb(c))) * 255).toString(16).padStart(2, '0');
 
-/** A '#rrggbb' sRGB colour as LINEAR r, g, b (what the record's item colours are). */
-export function linearOfHex(hex: string): [number, number, number] {
-  const v = parseInt(hex.slice(1), 16);
-  return [toLinear(((v >> 16) & 255) / 255), toLinear(((v >> 8) & 255) / 255), toLinear((v & 255) / 255)];
-}
+export { linearOfHex };
 
 function shade(hex: string, f: number): string {
   const c = linearOfHex(hex);

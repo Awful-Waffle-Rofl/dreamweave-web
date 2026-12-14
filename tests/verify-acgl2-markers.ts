@@ -69,8 +69,8 @@ function world() {
   const quest = new QuestMarkerOverlay(record, () => ({ width: 8, height: 8 }));
   const pins = new PinBeamOverlay(scene, (text) => labelTexture(10 + text.length * 6, 16));
   const nav = new NavWaypointOverlay(scene, (text) => labelTexture(10 + text.length * 6, 16));
-  const patrol = new PatrolMarkerOverlay(scene);
-  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
+  const patrol = new PatrolMarkerOverlay(record);
+  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav }, record);
   const target = new FakeTarget();
   return { scene, camera, quest, pins, nav, patrol, adopter, target, record };
 }
@@ -226,38 +226,58 @@ describe('acgl2 world markers: the host contract', () => {
     void NAV_COLUMN_RADIUS;
   });
 
-  it('patrol: flat rings (the -90 degree X turn baked in), a polygon offset, per-ring opacity, a dynamic ribbon, and only the group handed to the frame', () => {
+  it('patrol: flat rings (the -90 degree X turn baked in), a polygon offset, per-ring opacity, a dynamic ribbon', () => {
     const w = world();
     const at = (dx: number, dz: number) => ({ x: base.x + dx, y: base.y + 0.1, z: base.z + dz });
     w.patrol.setPoints([at(-3, 6), at(2, 9), at(6, 13)], 0);
     const b = w.patrol.ribbonBuffers;
     for (let i = 0; i < 3; i++) { b.position.set([i, 0, 5, i + 1, 0, 5], i * 6); b.color.set([1, 1, 1, 1, 1, 1], i * 6); }
     w.patrol.showRibbon(6);
+    w.patrol.emit();
     expect(w.adopter.frame(w.target)).toBe(4); // ribbon + 3 rings
     const [ribbon, next, later1] = w.target.items;
-    expect(ribbon.count).toBe(((6 >> 1) - 1) * 6); // the overlay's draw range
+    expect(ribbon.count).toBe(((6 >> 1) - 1) * 6); // the overlay's drawn count
     expect(w.target.meshes.get(ribbon.mesh)!.dynamic).toBe(true);
     expect([ribbon.offsetFactor, ribbon.offsetUnits]).toEqual([-2, -2]);
     expect(ribbon.blend).toBe(Adopter.BLEND_NORMAL);
+    expect(ribbon.order).toBe(11);
     expect(ribbon.a).toBeCloseTo(0.8, 6);
     expect(next.a).toBeCloseTo(PATROL_NEXT_OPACITY, 6);
     expect(later1.a).toBeCloseTo(PATROL_LATER_OPACITY, 6);
     expect(next.sx).toBeGreaterThan(later1.sx); // the next point's ring is larger
-    expect([next.x, next.y, next.z]).toEqual([at(-3, 6).x, at(-3, 6).y + 0.12, at(-3, 6).z].map((v) => Math.fround(v) === v ? v : v));
-    // the ring mesh: built in the XY plane, handed over lying flat: (x, y, 0) -> (x, 0, -y)
-    const ringGeo = w.patrol.ringMeshes[0].geometry;
-    const p = ringGeo.getAttribute('position').array;
-    const held = w.target.meshes.get(next.mesh)!.positions;
-    expect(held.slice(0, 3)).toEqual([p[0], p[2], -p[1]].map((v) => Math.fround(v)));
+    expect([next.x, next.y, next.z]).toEqual([at(-3, 6).x, at(-3, 6).y + 0.12, at(-3, 6).z]);
+    // ring colours: 0x7fe9ff (next) and 0x3aa6c8 (later), linear
+    expect(next.r).toBeCloseTo(linear('#7fe9ff').r, 6); expect(next.b).toBeCloseTo(linear('#7fe9ff').b, 6);
+    expect(later1.g).toBeCloseTo(linear('#3aa6c8').g, 6);
+    expect(next.blend).toBe(Adopter.BLEND_NORMAL); expect(next.cull).toBe(Adopter.CULL_NONE);
+    expect([next.offsetFactor, next.offsetUnits]).toEqual([-2, -2]);
+    // the ring mesh: handed over lying flat: three's RingGeometry vertex (x, y, 0) -> (x, 0, -y); the first vertex is the inner radius at angle 0
+    const held = w.target.meshes.get(next.mesh)!;
+    expect(held.positions.slice(0, 3)).toEqual([Math.fround(0.9), 0, -0]);
+    expect(held.positions.length / 3).toBe(2 * 29);
+    expect(held.indices.length / 3).toBe(2 * 28);
     // the ribbon's buffers are re-sent when the overlay marks them updated (and only then)
     const before = w.target.defines;
+    w.patrol.emit();
     w.adopter.frame(w.target);
     expect(w.target.defines).toBe(before);
     b.position[0] = 9;
     w.patrol.showRibbon(6);
+    w.patrol.emit();
     w.adopter.frame(w.target);
     expect(w.target.defines).toBe(before + 1);
     expect(w.target.meshes.get(ribbon.mesh)!.positions[0]).toBe(9);
+  });
+
+  it('patrol: fewer than two path vertices draw no ribbon, clear() draws nothing', () => {
+    const w = world();
+    w.patrol.setPoints([{ x: 1, y: 2, z: 3 }], 0);
+    w.patrol.showRibbon(2);
+    w.patrol.emit();
+    expect(w.adopter.frame(w.target)).toBe(1); // the one ring
+    w.patrol.clear();
+    w.patrol.emit();
+    expect(w.adopter.frame(w.target)).toBe(0);
   });
 
   it('a geometry acgl2 cannot take (no index) is not queued', () => {
@@ -268,19 +288,6 @@ describe('acgl2 world markers: the host contract', () => {
     beam.geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3)); // no index
     w.adopter.frame(w.target);
     expect(w.target.items.some((i) => i.mesh < 0 && i.shade !== Adopter.SHADE_SPRITE)).toBe(false);
-  });
-
-  it('patrol: a child acgl2 cannot take is not queued (nothing queued), the group is never half drawn', () => {
-    const w = world();
-    const at = (dx: number, dz: number) => ({ x: base.x + dx, y: base.y + 0.1, z: base.z + dz });
-    w.patrol.setPoints([at(-3, 6), at(2, 9), at(6, 13)], 0);
-    expect(w.adopter.frame(w.target)).toBe(3);
-    const ring = w.patrol.ringMeshes.find((r) => r.visible)!;
-    const bad = new THREE.BufferGeometry();
-    bad.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3)); // no index
-    ring.geometry = bad;
-    expect(w.adopter.frame(w.target)).toBe(0);
-    expect(w.target.items).toEqual([]);
   });
 
   it('hands everything back on a null target (acgl2 stopped drawing), and again when the target changes', () => {

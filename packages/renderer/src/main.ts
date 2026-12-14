@@ -22713,14 +22713,39 @@ async function main() {
   function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
-  const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
+  const patrolMarkers = new PatrolMarkerOverlay(markerRecord);
   const patrolScratch: RoutePoint[] = createPatrolScratch();
   // The route's legs, planned once per route (a dungeon's along the walk's own doorways), and drawn as a ground ribbon.
   const patrolPath = new RoutePathPlanner();
   apSpans.wrapMethod(patrolPath, 'step', 'ap:ribbon-step');
+  /** Diagnostics only (`acDebug.markerProbe('patrol')`): three rings and a ribbon through them on the ground ahead of the player, so a live run can show Patrol without a route. */
+  let patrolProbe = false;
   function updatePatrolMarkers(now: number): void {
-    if (now - patrolMarkersAt < 250) return;
-    patrolMarkersAt = now;
+    if (DW_DIAG_BUILD && patrolProbe) {
+      if (now - patrolMarkersAt >= 250) {
+        patrolMarkersAt = now;
+        const at = (dx: number, dz: number): { x: number; y: number; z: number } => ({ x: playerWorldX + dx, y: playerFeetY + 0.1, z: playerWorldZ + dz });
+        const pts = [at(-2, 4), at(2, 7), at(5, 11)];
+        patrolMarkers.setPoints(pts, 0);
+        const b = patrolMarkers.ribbonBuffers;
+        for (let i = 0; i < 4; i++) {
+          const p = i < 3 ? pts[i] : at(7, 15);
+          b.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6);
+          const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8];
+          b.color.set([...c, ...c], i * 6);
+        }
+        patrolMarkers.showRibbon(8);
+      }
+      patrolMarkers.emit();
+      return;
+    }
+    if (now - patrolMarkersAt >= 250) {
+      patrolMarkersAt = now;
+      updatePatrolMarkersTick(now);
+    }
+    patrolMarkers.emit();
+  }
+  function updatePatrolMarkersTick(now: number): void {
     const n = patrolRoute.length;
     if (!n || !autoPlay?.state.patrol || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { patrolMarkers.clear(); return; }
     const inDungeon = playerInDungeon;
@@ -24475,7 +24500,7 @@ async function main() {
         root: () => horizonShared.root,
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
+      markers: new MarkerAdopter({ pins: () => pinBeams, nav: () => navBeam }, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
@@ -24546,8 +24571,13 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
-      /** `acDebug.markerProbe('quest')` draws six quest glyphs round the player (null clears them). */
-      dbg.markerProbe = (kind: string | null) => { const was = questProbe; questProbe = kind === 'quest'; if (was && !questProbe) { questMarkers.clear(); questMarkersAt = 0; } };
+      /** `acDebug.markerProbe('quest' | 'patrol')` draws six quest glyphs, or Patrol's rings and ribbon, round the player (null clears them). */
+      dbg.markerProbe = (kind: string | null) => {
+        const wasQuest = questProbe, wasPatrol = patrolProbe;
+        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol';
+        if (wasQuest && !questProbe) { questMarkers.clear(); questMarkersAt = 0; }
+        if (wasPatrol && !patrolProbe) { patrolMarkers.clear(); patrolMarkersAt = -Infinity; }
+      };
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
     }
   }
