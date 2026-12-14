@@ -42,7 +42,7 @@ export const PARTICLES_JS = `(() => {
     ac.spellEffects.forEachSystem((s) => { const k = s.parentKind; if (k === 'record') recordEmitters++; else if (k === 'node') nodeEmitters++; });
     const som = ac.serverObjectManager, p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 };
     const check = (rec, mesh) => {
-      if (!rec || rec.wantPartFrames <= 0 || !mesh) return;
+      if (!rec || !(rec.wantPartFrames > 0) || !mesh) return;
       claimedObjects++;
       for (let i = 0; i < rec.partFrameSet.length; i++) {
         if (rec.partFrameSet[i] === 0) continue;
@@ -58,7 +58,7 @@ export const PARTICLES_JS = `(() => {
     for (const o of som.getAllObjects().values()) check(o.record, o.mesh);
     const pre = partChecked, preD = partMaxDelta;
     check(som.records.self, ac.playerModel);
-    selfClaim = som.records.self.wantPartFrames; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet).filter((v) => v === 1).length;
+    selfClaim = som.records.self.wantPartFrames ?? 0; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet || []).filter((v) => v === 1).length;
     selfMaxDelta = selfChecked > 0 ? partMaxDelta : 0; void preD;
   }
   return { selfClaim, selfChecked, selfSet, selfMaxDelta, recordEmitters, nodeEmitters, claimedObjects, partChecked, partMissing, partMaxDelta, enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
