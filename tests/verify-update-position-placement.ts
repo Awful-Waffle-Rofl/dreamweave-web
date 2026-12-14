@@ -6,7 +6,7 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { fakeGroup } from './_harness/somFixture.js';
 import { deserializeMessage } from '../packages/network/src/MessageSerializer.js';
 import { ServerMessageHandler, type UpdatePositionData } from '../packages/renderer/src/network/ServerMessageHandler.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -50,11 +50,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('SetPlacementFrame on a built obj
   });
 
   it('posePlacement moves each part to the placement frame (AC z → three y)', () => {
-    const group = new THREE.Group();
-    const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
-    expect(renderer.posePlacement(group, SETUP, 0x65)).toBe(true);
+    const group = fakeGroup(1);
+    const part = group.children[0]!;
+    expect(renderer.posePlacement(group as never, SETUP, 0x65)).toBe(true);
     expect(part.position.y).toBeCloseTo(-0.035, 3);
-    renderer.posePlacement(group, SETUP, 0);
+    renderer.posePlacement(group as never, SETUP, 0);
     expect(part.position.y).toBeCloseTo(0, 6);
   });
 
@@ -66,7 +66,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('SetPlacementFrame on a built obj
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).setupModelRenderer = { posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; } };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const obj = { guid: 1, setupId: SETUP, mesh: new THREE.Group(), placement: undefined } as any;
+    const obj = { guid: 1, setupId: SETUP, mesh: fakeGroup(), placement: undefined } as any;
     som.setPlacementFrame(obj, 0x65); // CreateObject without a placement is already Resting
     som.setPlacementFrame(obj, 0);
     som.setPlacementFrame(obj, 0);

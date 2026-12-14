@@ -14,6 +14,9 @@ import type { ParticleFrameSource } from './ParticleSystem.js';
  * stops) when the record has gone back to the store's pool (`epoch` moved), so an object that left the world never keeps a parent, and a pooled record reused by another
  * object is never followed.
  *
+ * A held copy (`heldGuid` set) is a record nobody writes from a three node: its pose comes from `world/HeldCopyPose`, composed by the host for a copy with `wantPartFrames` (a root
+ * emitter takes the claim too) and at once when an emitter starts (`requestPartFrames`). A copy the host could not compose (`partFrameStamp` still 0) has no frame: getFrame false.
+ *
  * Still read off the owner's three root, because they are flags and not the frame: `inCell` (CELL_LIGHTING_KEY), `ownerCell` (`emitterCellId`) and `inLandCell`
  * (DegradeLod.LAND_CELL_KEY). Their records are C2-ob's (cells) and C1b's.
  */
@@ -29,10 +32,13 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
   let owner = root as FlagNode;
   const epoch = rec.epoch;
   const part = (partIndex >>> 0) === NO_PART ? -1 : partIndex;
+  // A held copy has no pose of its own to read: the host composes it (`world/HeldCopyPose`) for a copy somebody wants, and that is a root emitter's pose as much as a part's.
+  const held = rec.heldGuid !== 0;
+  const wants = part >= 0 || held;
   let released = false;
-  if (part >= 0) {
+  if (wants) {
     rec.wantPartFrames++;
-    requestPartFrames(owner, rec); // the part's frame for THIS frame: the animation step has already run
+    requestPartFrames(owner, rec); // the part's frame (a copy's pose) for THIS frame: the animation step has already run
   }
   return {
     kind: 'record',
@@ -42,6 +48,7 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
     },
     getFrame(outPos: Vec3Like, outQuat: QuatLike): boolean {
       if (rec.epoch !== epoch) return false;
+      if (held && rec.partFrameStamp === 0) return false; // the host could not compose the copy (no holding location, no Setup): there is no pose to follow
       if (part < 0) {
         const p = rec.pos, q = rec.quat;
         outPos.x = p[0]; outPos.y = p[1]; outPos.z = p[2];
@@ -54,7 +61,7 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
     release() {
       if (released) return;
       released = true;
-      if (part >= 0 && rec.epoch === epoch && rec.wantPartFrames > 0) rec.wantPartFrames--;
+      if (wants && rec.epoch === epoch && rec.wantPartFrames > 0) rec.wantPartFrames--;
     },
     inCell() {
       for (let n: FlagNode | null = owner; n; n = n.parent) {

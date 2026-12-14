@@ -2,3 +2,6 @@
 export const WIELDED_PLACEMENT_KEY = 'acWieldedPlacement';
 /** The name prefix of a held copy's node (`wielded_<ParentLocation>`). */
 export const WIELDED_PREFIX = 'wielded_';
+/** userData: the held item's Setup id and its own ObjScale, stamped when the copy is built; the copy's record is composed from them (HeldRecords `heldCopyInfo`). */
+export const WIELDED_SETUP_KEY = 'acWieldedSetup';
+export const WIELDED_SCALE_KEY = 'acWieldedScale';

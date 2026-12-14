@@ -10,8 +10,8 @@ import { AgentApi, compassToYaw } from '../packages/renderer/src/agent/AgentApi.
 import type { AgentItem, AgentResult } from '../packages/renderer/src/agent/types.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
 import { castRepeatArgs } from '../tools/ac-agent/tools.ts';
-import * as THREE from 'three';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { makeSom } from './_harness/somFixture.js';
+import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import type { DungeonNav } from './_harness/dungeonNav.js';
@@ -60,7 +60,7 @@ describe('agent play reports 2026-10-13', () => {
     });
 
     it('the client stamps when the server last placed an object (ServerObject.serverPlaceAt → the agent\'s heardAt)', () => {
-      const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+      const som = makeSom({ setup: null }).som;
       const o = { guid: ARCANIST, name: 'Claude Arcanist', itemType: 0x10, physicsState: 0, worldX: 0, worldZ: 0, worldY: 0, cellId: 0, objCellId: 0 } as unknown as ServerObject;
       (som as unknown as { objects: Map<number, ServerObject> }).objects.set(ARCANIST, o);
       const before = performance.now();

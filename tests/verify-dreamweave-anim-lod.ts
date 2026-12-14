@@ -23,6 +23,12 @@ import type { CreateObjectData } from '@ac/network';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { MotionTable, MotionData } from '@ac/dat-parser/file-types/MotionTable.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
+import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { attachHeldChild, WIELDED_PLACEMENT_KEY, WIELDED_SCALE_KEY, WIELDED_SETUP_KEY } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 
 const LB = 0xA9B40017;
@@ -215,8 +221,8 @@ function creatureMesh(): THREE.Group {
   return g;
 }
 
-function newManager(): ServerObjectManager {
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+function newManager(loadSetupModel: (id: number) => unknown = () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] })): ServerObjectManager {
+  const som = new ServerObjectManager({ loadSetupModel } as never, {} as never, { add: () => {}, remove: () => {} } as never);
   (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = creatureMesh;
   som.setPlayerGuid(PLAYER);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
@@ -232,9 +238,9 @@ function createAt(som: ServerObjectManager, guid: number, itemType = 0x10): void
   } as unknown as CreateObjectData);
 }
 
-function rig(opts: { lever?: number; itemType?: number; gate?: boolean } = {}) {
+function rig(opts: { lever?: number; itemType?: number; gate?: boolean; loadSetupModel?: (id: number) => unknown } = {}) {
   setAnimLodOverride(opts.lever ?? 80);
-  const som = newManager();
+  const som = newManager(opts.loadSetupModel);
   createAt(som, GUID, opts.itemType);
   const fake = fakeEntity();
   som.registerAnimatedEntity(GUID, fake.ent as never);
@@ -1048,5 +1054,143 @@ describe('a held creature thaws when it begins acting (owner ruling 2026-12-10),
     r.run(1);
     expect(r.obj.animLod?.frozen).toBe(false);
     expect(r.update).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---- C1b-3d-2: a held copy's emitters follow a pose composed from records, through the real manager, wield step and script player ------
+
+describe('held copy emitters (C1b-3d-2): the record pose, against the old copy tree\'s matrixWorld', () => {
+  beforeEach(() => { setAnimLodOverride(null); });
+  afterEach(() => { setAnimLodOverride(null); });
+
+  const ITEM = 0x02000777;
+  const q = (x: number, y: number, z: number, angle: number) => { const n = Math.hypot(x, y, z), s = Math.sin(angle / 2) / n; return { x: x * s, y: y * s, z: z * s, w: Math.cos(angle / 2) }; };
+  const frameOf = (ox: number, oy: number, oz: number, o = { x: 0, y: 0, z: 0, w: 1 }) => ({ origin: { x: ox, y: oy, z: oz }, orientation: o });
+  const HOLD = frameOf(0.07, -0.02, 0.11, q(1, 0, 0, Math.PI / 2));
+  const FRAME_A = [frameOf(0, 0, 0), frameOf(0.1, 0.05, 0.9, q(0, 0, 1, 0.4))];
+  const FRAME_B = [frameOf(0, 0, 0), frameOf(0.5, -0.2, 0.6, q(1, 0, 0, -0.9))];
+  const ITEM_FRAMES = [frameOf(0, 0, 0), frameOf(0.02, 0.4, -0.1, q(0, 1, 0, 0.8))];
+  const setupOf = (frames: ReturnType<typeof frameOf>[], scale: Array<{ x: number; y: number; z: number } | undefined>, holds: Array<[number, number, ReturnType<typeof frameOf>]>) => ({
+    radius: 0.5, height: 1.8, cylSpheres: [], spheres: [], parts: frames.map((_, i) => 0x01000000 + i), defaultScale: scale, parentIndex: [],
+    holdingLocations: new Map(holds.map(([loc, partId, frame]) => [loc, { partId, frame }])), connectionPoints: new Map(),
+    placementFrames: new Map([[0, { frames }]]),
+  });
+  const SETUPS = new Map<number, unknown>([
+    [0x02000001, setupOf(FRAME_A, [undefined, { x: 1.5, y: 1.5, z: 1.5 }], [[1, 1, HOLD]])],
+    [ITEM, setupOf(ITEM_FRAMES, [undefined, { x: 1, y: 2, z: 0.5 }], [])],
+  ]);
+
+  /** A part node posed the way applyPartTransforms poses it (AC frame, Y-up axes) with the Setup scale. */
+  function pose(node: THREE.Object3D, f: ReturnType<typeof frameOf>, scale?: { x: number; y: number; z: number }): void {
+    node.position.set(f.origin.x, f.origin.z, f.origin.y);
+    node.quaternion.set(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w);
+    if (scale) node.scale.set(scale.x, scale.z, scale.y);
+  }
+
+  const SWIRL = {
+    id: 0x320002cd, emitterType: 1, particleType: 9, gfxObjId: 0, hwGfxObjId: 0x010016c8, birthrate: 1 / 6, maxParticles: 12, initialParticles: 0, totalParticles: 0, totalSeconds: 0,
+    lifespan: 2, lifespanRand: 0, offsetDir: { x: 0, y: -1, z: 0 }, minOffset: 0.1, maxOffset: 0.1, a: { x: 0, y: 0.2, z: 0 }, minA: 1, maxA: 1, b: { x: 0, y: 0, z: 0 }, minB: 1, maxB: 1,
+    c: { x: 0, y: -0.5, z: 0 }, minC: 1, maxC: 1, startScale: 5, finalScale: 0.1, scaleRand: 0, startTrans: 1, finalTrans: 0.4, transRand: 0, isParentLocal: 0,
+  } as unknown as ParticleEmitterInfo;
+  const script = (partIndex: number) => ({ id: 0x33000001, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x320002cd, partIndex, offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 0 } }] });
+
+  function world() {
+    const r = rig({ loadSetupModel: (id) => SETUPS.get(id) });
+    const sources: ParticleFrameSource[] = [];
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {
+        spawnParticleEffect: (info: ParticleEmitterInfo, _p: unknown, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: ParticleFrameSource }) => {
+          sources.push(opts.frameSource!);
+          return new ParticleSystem(info, 0xffffff, undefined, opts.frameSource);
+        },
+        removeParticleSystem: (s: ParticleSystem) => s.dispose(),
+      },
+      soundPlayer: { playPositionalSound: () => Promise.resolve() },
+      loadEmitterInfo: () => SWIRL,
+      getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+    } as never);
+    const holderParts = [0, 1].map((i) => r.obj.mesh!.getObjectByName(`part_${i}`)!);
+    let frames = FRAME_A;
+    const draw = (f: typeof FRAME_A): void => { frames = f; f.forEach((fr, i) => pose(holderParts[i], fr, i === 1 ? { x: 1.5, y: 1.5, z: 1.5 } : undefined)); };
+    draw(FRAME_A);
+    (r.ent as unknown as { posedFrames: () => unknown }).posedFrames = () => frames;
+    // The wield step, as main.ts does it: the item's mesh at its own scale, hung on the holder's holding part at the holding frame.
+    const item = new THREE.Group();
+    ITEM_FRAMES.forEach((fr, i) => { const g = new THREE.Group(); g.name = `part_${i}`; pose(g, fr, i === 1 ? { x: 1, y: 2, z: 0.5 } : undefined); item.add(g); });
+    item.scale.setScalar(1.3);
+    item.userData[WIELDED_PLACEMENT_KEY] = 0; item.userData[WIELDED_SETUP_KEY] = ITEM; item.userData[WIELDED_SCALE_KEY] = 1.3;
+    pose(item, HOLD);
+    attachHeldChild(r.obj.mesh!, holderParts[1], item, 1, 0x80000099);
+    const copyRec = r.obj.record!.held[0];
+    return { ...r, player, sources, item, copyRec, holderParts, draw, step: (n = 1) => { r.run(n); } };
+  }
+
+  /** What the old tree's node says: matrixWorld decomposed, as makeEmitterFrameSource.getFrame did. */
+  function oracle(node: THREE.Object3D): { p: THREE.Vector3; q: THREE.Quaternion } {
+    node.updateWorldMatrix(true, false);
+    const p = new THREE.Vector3(), qq = new THREE.Quaternion();
+    node.matrixWorld.decompose(p, qq, new THREE.Vector3());
+    return { p, q: qq };
+  }
+  function expectSource(src: ParticleFrameSource, want: { p: THREE.Vector3; q: THREE.Quaternion }, what: string): void {
+    const p = new THREE.Vector3(), qq = new THREE.Quaternion();
+    expect(src.getFrame(p, qq), `${what}: has a frame`).toBe(true);
+    expect(p.distanceTo(want.p), `${what}: position`).toBeLessThan(1e-6);
+    expect(Math.abs(Math.abs(qq.dot(want.q)) - 1), `${what}: rotation`).toBeLessThan(1e-9);
+  }
+
+  it('root and part emitters on a copy start where the old tree puts them, at the frame the holder was drawn with', () => {
+    const w = world();
+    w.step(2);
+    w.player.play(script(0xffffffff) as never, scriptAnchor(w.item));
+    w.player.play(script(1) as never, scriptAnchor(w.item));
+    expect(w.sources.length).toBe(2);
+    expect((w.sources[0] as { kind?: string }).kind).toBe('record');
+    expect((w.sources[1] as { kind?: string }).kind).toBe('record');
+    expect(w.copyRec.wantPartFrames).toBe(2);
+    expectSource(w.sources[0], oracle(w.item), 'root emitter');
+    expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'part emitter');
+  });
+
+  it('follows the frame drawn: through a distance freeze (no pose step) the holder\'s root moves it, and a thaw onto a new frame moves it again', () => {
+    const w = world();
+    w.step(2);
+    w.player.play(script(0xffffffff) as never, scriptAnchor(w.item));
+    w.player.play(script(1) as never, scriptAnchor(w.item));
+    w.calls.length = 0;
+    // frozen: far away, not engaged: the entity is not stepped, its drawn frame is the last one
+    w.st.d = 120;
+    w.step(3);
+    expect(w.obj.animLod?.frozen).toBe(true);
+    expect(w.calls.length).toBe(0);
+    expectSource(w.sources[0], oracle(w.item), 'frozen, root emitter');
+    expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'frozen, part emitter');
+    // the holder's root moves while frozen (a server position): the copy goes with it, in the same step
+    const before = new THREE.Vector3(); w.sources[0].getFrame(before, new THREE.Quaternion());
+    w.obj.physics!.pos.x += 3;
+    w.step(1);
+    const after = new THREE.Vector3(); w.sources[0].getFrame(after, new THREE.Quaternion());
+    expect(after.distanceTo(before)).toBeGreaterThan(1);
+    expectSource(w.sources[0], oracle(w.item), 'frozen then moved, root emitter');
+    // thawed onto another pose: the drawn frame changes, the emitter follows it
+    w.st.d = 5;
+    w.draw(FRAME_B);
+    w.step(2);
+    expect(w.obj.animLod?.frozen).toBe(false);
+    expectSource(w.sources[0], oracle(w.item), 'thawed, root emitter');
+    expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'thawed, part emitter');
+    expect(w.sources[0].getFrame(new THREE.Vector3(), new THREE.Quaternion())).toBe(true);
+  });
+
+  it('reads nothing from the copy tree: a copy node moved by hand moves no emitter', () => {
+    const w = world();
+    w.step(2);
+    w.player.play(script(0xffffffff) as never, scriptAnchor(w.item));
+    const want = oracle(w.item);
+    w.item.position.x += 40; // the old read would follow this
+    w.item.updateWorldMatrix(true, false);
+    w.step(2);
+    expectSource(w.sources[0], want, 'node moved, emitter did not');
+    expect(oracle(w.item).p.distanceTo(want.p)).toBeGreaterThan(10);
   });
 });

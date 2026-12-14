@@ -7,12 +7,11 @@
  * getBlockersNear → CreatureCollision.addCreatureObstacles → DungeonCollision.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { makeSom, FakeVec3 } from './_harness/somFixture.js';
 import { PhysicsState, makePlane, type PhysicsPolygon } from '@ac/shared';
 import { addCreatureObstacles, type CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 type V3 = [number, number, number];
 function quad(a: V3, b: V3, c: V3, d: V3): PhysicsPolygon {
@@ -66,9 +65,9 @@ function blocker(over: Partial<CreatureBlocker> = {}): CreatureBlocker {
 
 /** Walk the feet +X (THREE x = AC x) from 2 m west of the door toward it in 0.1 m steps; returns the final x. */
 function walkInto(dc: DungeonCollision, steps = 30): number {
-  const p = new THREE.Vector3(48, 0, 50);
+  const p = new FakeVec3(48, 0, 50);
   for (let i = 0; i < steps; i++) {
-    const [ax, az] = dc.getAdjustedMovement(p, 0.1, 0);
+    const [ax, az] = dc.getAdjustedMovement(p as never, 0.1, 0);
     p.x += ax; p.z += az;
   }
   return p.x;
@@ -91,8 +90,8 @@ describe('addCreatureObstacles — a HasPhysicsBSP object collides by its part B
     const s = Math.SQRT1_2;
     const dc = new DungeonCollision();
     addCreatureObstacles(dc, [blocker({ quat: { w: s, x: 0, y: 0, z: s } })], physics);
-    const p = new THREE.Vector3(50, 0, 48);
-    for (let i = 0; i < 30; i++) { const [ax, az] = dc.getAdjustedMovement(p, 0, 0.1); p.x += ax; p.z += az; }
+    const p = new FakeVec3(50, 0, 48);
+    for (let i = 0; i < 30; i++) { const [ax, az] = dc.getAdjustedMovement(p as never, 0, 0.1); p.x += ax; p.z += az; }
     expect(p.z).toBeLessThan(50 - 0.1);
   });
 
@@ -110,9 +109,7 @@ describe('addCreatureObstacles — a HasPhysicsBSP object collides by its part B
 describe('ServerObjectManager.getBlockersNear — every in-cell object, not only creatures', () => {
   const LB = 0xA9B40017;
   function som() {
-    const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ radius: 1, height: 3, cylSpheres: [], spheres: [] }) };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const m = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+    const { som: m } = makeSom({ setup: { radius: 1, height: 3, cylSpheres: [], spheres: [] }, meshes: 'create', appearance: 'palette' });
     m.setPlayerGuid(0x50000001);
     return m;
   }
