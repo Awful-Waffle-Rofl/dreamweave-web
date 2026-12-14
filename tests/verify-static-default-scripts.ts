@@ -448,7 +448,7 @@ describe('PhysicsScriptPlayer — hidden anchors draw no particles', () => {
     player.play(makeScript(1, [flame(0, 0, 0, 0), flame(5, 0, 0, 0)]), scriptAnchor(a));
     player.play(makeScript(2, [flame(0, 0, 0, 0), flame(5, 0, 0, 0)]), scriptAnchor(b));
     expect(player.activeCount).toBe(2);
-    expect(player.countActive(x => x !== a)).toBe(1);
+    expect(player.countActive(x => x !== scriptAnchor(a))).toBe(1);
   });
 });
 

@@ -843,6 +843,7 @@ export class PhysicsScriptPlayer {
 
   /** The scripts queued on one object, current first (probes / tests). */
   queuedScripts(anchor: ObjectRecord): readonly PhysicsScript[] {
+    this.fresh(anchor);
     return (this.states.get(anchor)?.scripts ?? []).map(d => d.script);
   }
 
@@ -934,6 +935,7 @@ export class PhysicsScriptPlayer {
 
   /** Live emitters an object owns by hook emitter id (probes / tests). */
   emittersFor(anchor: ObjectRecord): ReadonlyMap<number, ParticleSystem> {
+    this.fresh(anchor);
     return this.emittersById.get(anchor) ?? new Map();
   }
 

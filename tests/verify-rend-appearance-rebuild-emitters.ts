@@ -61,6 +61,8 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     const som = makeSom(() => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())));
     const obj = som.createObject(baseData({ translucency: 0.4 }))!;
     const old = obj.mesh!;
+    const recBefore = obj.record;
+    expect(recBefore).toBeDefined();
     expect(old.userData[TRANSLUCENCY_KEY]).toBe(0.4);
     const calls: [THREE.Object3D | null, THREE.Object3D][] = [];
     som.onMeshReplaced = (o, prev) => calls.push([o.mesh, prev]);
@@ -69,6 +71,9 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     expect(calls[0][1]).toBe(old);
     expect(calls[0][0]).toBe(obj.mesh);
     expect(obj.mesh).not.toBe(old);
+    // C1b-3b: the object's script anchor is its record, and a rebuild keeps it: the new mesh is linked to the same record.
+    expect(obj.record).toBe(recBefore);
+    expect(scriptAnchor(obj.mesh!)).toBe(recBefore);
     const mat = (obj.mesh!.children[0] as THREE.Mesh).material as THREE.Material;
     expect(mat.opacity).toBeCloseTo(0.6, 6);
   });
@@ -125,7 +130,9 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
       ],
     } as never, scriptAnchor(oldMesh));
 
+    const recBefore = scriptAnchor(oldMesh);
     transferAnchorNodes(player, oldMesh, newMesh);
+    expect(scriptAnchor(newMesh)).toBe(recBefore); // the key did not change: only what is bound to the nodes moved
 
     expect(newMesh.userData.setupId).toBe(0x02000abc);
     expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(1);

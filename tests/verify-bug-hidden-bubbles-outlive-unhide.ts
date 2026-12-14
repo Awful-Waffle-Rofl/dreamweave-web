@@ -210,7 +210,7 @@ describe('a StopParticle / DestroyParticle reaches an emitter still waiting for 
     land(); await landed(arrival);
     expect(systems).toHaveLength(1);
     expect(systems[0].isStopped).toBe(true);
-    expect([...player.emittersFor(rebuilt).keys()]).toEqual([ID]);
+    expect([...player.emittersFor(scriptAnchor(rebuilt)).keys()]).toEqual([ID]);
   });
 
   it('the object deleted while waiting (stopForAnchor): no emitter', async () => {
