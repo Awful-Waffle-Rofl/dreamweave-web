@@ -109,31 +109,22 @@ describe('CORE.17.k — the portal-space notice is a spew-box line, not a chat l
     ui.hidePortalSpace();
   });
 
-  it('BUG.portal-tunnel-hides-hud — the tunnel covers the world only: the HUD (spew strip included) paints over it', () => {
+  it('BUG.portal-tunnel-hides-hud — the tunnel is drawn on the page canvas, under the DOM: the HUD (spew strip included) paints over it and no element covers it', () => {
     const { ui, container } = makeUI();
     ui.showPortalSpace(); ui.teleportTick(performance.now() / 1000);
-    const tunnel = domWindow.document.getElementById('portal-space-tunnel') as HTMLElement;
-    expect(tunnel).toBeTruthy();
-    expect(tunnel).toBe(ui.portalSpaceOverlay);
+    // C9: acgl2 draws the tunnel on the world canvas (UIHost.portalTunnel); there is no overlay element to sit above or below the HUD.
+    expect(domWindow.document.getElementById('portal-space-tunnel')).toBeNull();
     expect(ui.portalSpaceCovering).toBe(true);
     const hud = domWindow.document.getElementById('game-hud') as HTMLElement;
     expect(hud).toBeTruthy();
     expect(hud.style.display).toBe('block');
-    // Both are position:fixed siblings in the root stacking context, so
-    // their z-index alone decides the paint order.
-    const zTunnel = Number(tunnel.style.zIndex);
-    const zHud = Number(hud.style.zIndex);
-    expect(tunnel.parentElement).toBe(domWindow.document.body);
-    expect(zTunnel).toBeGreaterThan(ZLayer.GAME_CANVAS);
-    expect(zTunnel).toBeLessThan(zHud);
+    expect(Number(hud.style.zIndex)).toBeGreaterThan(ZLayer.GAME_CANVAS);
     // The notice shows on the one HUD strip; no mirrored copy on the tunnel.
     expect(domWindow.document.getElementById('portal-spew-box')).toBeNull();
     const spew = container.querySelector('#hud-spew-box') as HTMLElement;
     expect(hud.contains(spew)).toBe(true);
     expect(spew.textContent).toContain('In Portal Space - Please Wait...');
-    expect(tunnel.querySelector('.spew-item')).toBeNull();
     ui.hidePortalSpace();
-    expect(domWindow.document.getElementById('portal-space-tunnel')).toBeNull();
     expect(ui.portalSpaceCovering).toBe(false);
   });
 

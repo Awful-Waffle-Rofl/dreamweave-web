@@ -134,7 +134,7 @@ describe('PortalTunnelHost', () => {
     r.made[0].throwOnRender = true;
     const resets = r.calls.reset;
     expect(r.host.draw()).toBe(false);
-    expect(r.calls.reset).toBe(resets + 1);
+    expect(r.calls.reset).toBe(resets + 2); // the reset before the draw and the one after the throw
     expect(r.logs).toHaveLength(1);
     expect(r.made[0].disposed).toBe(1);
     r.host.open(2);

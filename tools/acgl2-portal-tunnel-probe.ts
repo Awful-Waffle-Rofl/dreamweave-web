@@ -7,7 +7,7 @@
  * Sequence: open the `--from` scenario, switch acgl2 on, wait for it to be built, install a per-frame sampler and a long-task observer in the page, then
  * hop to `--to` and back, `--hops` times in all (each scenario goto is a real teleport: an arrival tunnel). Per hop: the first frame the tunnel was mounted
  * (GameUI), the frames the sampler saw in the tunnel's first TUNNEL_WINDOW_MS, the longest gap between them, the long tasks (>= 50 ms) that started in that
- * window, and how many tunnel frames acgl2 drew (`portalTunnel.drawCount`). A page screenshot is taken ~SHOT_AFTER_MS into the tunnel of each hop
+ * window, and how many tunnel frames acgl2 drew (`portalTunnel.drawCount`). A canvas capture is taken ~SHOT_AFTER_MS into the tunnel of each hop
  * (`<label>/tunnel-hop<N>.png`): view it, the verdict does not judge pixels.
  * Verdict (exit 0 = pass): every hop mounted a tunnel, acgl2 drew tunnel frames on every hop, and no hop's longest frame gap in the window passed HITCH_MS.
  * Output: `<runs-dir>/<label>/acgl2-tunnel.json`. Run it through tools/acgl2-live-twin.sh so a debug-build Vite is serving the page.
@@ -23,6 +23,33 @@ const TUNNEL_WINDOW_MS = 2000;
 const HITCH_MS = 100;
 /** The screenshot is taken this long after the tunnel mounted (inside the window, past the fade-in). */
 const SHOT_AFTER_MS = 1200;
+
+/**
+ * The screenshot: the page canvas has no preserved drawing buffer, so the pixels are read in the same call that drew the tunnel (a wrapped `portalTunnel.draw`),
+ * on the next draw after `window.__tunWant` is set. Cleared back on `window.__tunShot` as a PNG data URL.
+ */
+const SHOT_HOOK_JS = `(() => {
+  const pt = window.__ac.gameUI.uiHost.portalTunnel, gl = window.__ac.sceneManager.renderer.getContext();
+  if (!pt || pt.__shotHooked) return !!pt;
+  const orig = pt.draw; window.__tunShot = null; window.__tunWant = false;
+  pt.draw = function () {
+    const r = orig.apply(this, arguments);
+    if (window.__tunWant && r) {
+      window.__tunWant = false;
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, buf = new Uint8Array(w * h * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const ctx = c.getContext('2d'), img = ctx.createImageData(w, h);
+      for (let y = 0; y < h; y++) img.data.set(buf.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+      ctx.putImageData(img, 0, 0);
+      window.__tunShot = c.toDataURL('image/png');
+    }
+    return r;
+  };
+  pt.__shotHooked = true;
+  return true;
+})()`;
 
 /** window.__tun: one row per animation frame, the long tasks, and one mark per hop. */
 const SAMPLER_JS = `(() => {
@@ -91,6 +118,7 @@ export async function main(argv: string[]): Promise<number> {
       for (let i = 0; i < 40; i++) { if (await page.evaluate(`!!(window.acDebug.acgl2Info && window.acDebug.acgl2Info().built)`)) break; await page.waitForTimeout(1000); }
       await page.waitForTimeout(settleMs);
       await page.evaluate(SAMPLER_JS);
+      if (!(await page.evaluate(SHOT_HOOK_JS))) { log('[acgl2-tunnel] no UIHost.portalTunnel on the page (acgl2 not installed)'); return 3; }
       const stats: HopStat[] = [];
       const shots: string[] = [];
       for (let h = 1; h <= hops; h++) {
@@ -103,9 +131,17 @@ export async function main(argv: string[]): Promise<number> {
           const mountedAt = await page.evaluate(`(() => { const r = window.__tun.rows; for (let i = r.length - 1; i >= 0; i--) { if (r[i].t < ${hopFrom}) break; if (r[i].mounted) { let j = i; while (j > 0 && r[j - 1].mounted && r[j - 1].t >= ${hopFrom}) j--; return r[j].t; } } return null; })()`) as number | null;
           const now = await page.evaluate(`performance.now()`) as number;
           if (mountedAt !== null && now - mountedAt >= SHOT_AFTER_MS) {
-            const file = join(dir, `tunnel-hop${h}.png`);
-            await page.screenshot({ path: file });
-            shot = file;
+            await page.evaluate(`window.__tunShot = null; window.__tunWant = true`);
+            for (let k = 0; k < 40; k++) {
+              const url = await page.evaluate(`window.__tunShot`) as string | null;
+              if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) {
+                shot = join(dir, `tunnel-hop${h}.png`);
+                writeFileSync(shot, Buffer.from(url.slice(22), 'base64'));
+                break;
+              }
+              await page.waitForTimeout(50);
+            }
+            if (shot === null) break; // the tunnel drew no frame to read: the verdict's draw count says so
           } else await page.waitForTimeout(50);
         }
         if (shot) shots.push(shot);
