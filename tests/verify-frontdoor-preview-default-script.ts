@@ -7,18 +7,20 @@
  * (0x320009CE / 0x320009CF, the eyes). The preview never played it, so the
  * Umbraen doll ended at the waist (owner report, 2026-11-29).
  *
- * The kit block drives the kit through its seams with a fake effects player
- * (no WebGL, no DATs). The DAT block plays the real Umbraen script on a real
- * Umbraen figure.
+ * The runner block drives the three-free script runner over synthetic PhysicsScripts (CreateParticle,
+ * Stop, Destroy, CallPES ordering) against a recording view. The kit block drives the kit through its
+ * seams with a fake effects player (no WebGL, no DATs). The DAT block plays the real Umbraen script
+ * through the runner into a recording view.
  */
 import { describe, expect, it, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import {
-  createCharacterPreview, EFFECTS_FRAME_MS, type FrameScheduler, type PreviewAnimator, type PreviewRenderer,
+  createCharacterPreview, EFFECTS_FRAME_MS, type FrameScheduler, type PreviewAnimator,
 } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
-import { PreviewController, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
-import type { PreviewEffects } from '../packages/renderer/src/dreamweave/frontdoor/preview/effects.js';
+import { PreviewController } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
+import { createPreviewEffects, type EffectsView, type PreviewEffects } from '../packages/renderer/src/dreamweave/frontdoor/preview/effects.js';
+import type { PreviewStage } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.js';
+import type { CreatureView } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 
 function fakeCanvas() {
@@ -39,122 +41,252 @@ function fakeFrames() {
 
 /** An animator that never plays (only the effects keep the loop running). */
 const stillAnimator: PreviewAnimator = {
-  bind: () => undefined, start: () => true, stop: () => true, update: () => false, playing: false, currentMode: 'idle', dispose: () => undefined,
+  bindHeritage: () => undefined, frames: () => [], start: () => true, stop: () => true, update: () => false, playing: false, currentMode: 'idle', dispose: () => undefined,
 };
 
-/** A recording effects player: live while it has an attached figure and `live` is set. */
+/** A recording effects player: live while it has an attached view and `live` is set. */
 function fakeEffects() {
   const e = {
-    scene: null as THREE.Scene | null,
-    attached: [] as Array<[THREE.Object3D, number]>,
-    detached: [] as THREE.Object3D[],
-    updates: 0,
+    attached: [] as Array<[unknown, number]>,
+    detaches: 0,
+    updates: [] as number[],
     live: true,
     disposed: 0,
-    current: null as THREE.Object3D | null,
-    roots: [new THREE.Group()] as THREE.Object3D[],
-    liveRoots() { return e.roots; },
-    attach(figure: THREE.Object3D, setupId: number) { e.attached.push([figure, setupId]); e.current = figure; return true; },
-    detach(figure: THREE.Object3D) { e.detached.push(figure); if (e.current === figure) e.current = null; },
-    update() { e.updates++; return e.live && e.current !== null; },
+    current: null as unknown,
+    attach(view: unknown, setupId: number) { e.attached.push([view, setupId]); e.current = view; return true; },
+    detach() { e.detaches++; e.current = null; },
+    started: () => [] as never[],
+    update(dt: number) { e.updates.push(dt); return e.live && e.current !== null; },
     dispose() { e.disposed++; },
   };
   return e;
 }
 
-function make() {
+/** A view that counts its draws. */
+function fakeView() {
+  const v = {
+    draws: 0, steps: 0,
+    setFigure: () => true, attachItem: () => true, setPose: () => true, setCamera: () => undefined, setLight: () => undefined, setPartLighting: () => true,
+    draw: () => { v.draws++; return true; }, stepParticles: () => { v.steps++; },
+    startEmitter: () => 0, stopEmitter: () => true, destroyEmitter: () => true, emitterLive: () => false,
+    closed: false, close: () => undefined,
+  };
+  return v;
+}
+
+async function make() {
   const canvas = fakeCanvas();
-  const renderer = { renders: 0, setClearColor: vi.fn(), setSize: vi.fn(), render() { renderer.renders++; }, dispose: vi.fn() };
+  const view = fakeView();
+  const stage: PreviewStage = { open: () => view as unknown as CreatureView, lost: false, dispose: () => undefined };
   const frames = fakeFrames();
   const effects = fakeEffects();
-  let show!: (f: ShownFigure) => void;
-  let liveExtras: (() => Iterable<THREE.Object3D>) | undefined;
+  let show!: (f: unknown) => unknown;
   const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
     fetch: vi.fn(), env: { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false },
     frames: frames.sched, ResizeObserver: null, devicePixelRatio: () => 1,
-    createRenderer: () => renderer as unknown as PreviewRenderer,
+    createStage: () => Promise.resolve(stage),
     createAnimator: () => stillAnimator,
-    createEffects: (scene) => { effects.scene = scene; return effects as PreviewEffects; },
-    createController: (figures, s, env, extras) => { show = s; liveExtras = extras; return new PreviewController(figures, s, env, extras); },
+    createEffects: () => effects as PreviewEffects,
+    createController: (figures, s, env) => { show = s as never; return new PreviewController(figures, s, env); },
   });
-  frames.step(); // the first draw, then idle
-  return { renderer, frames, effects, kit, show: (f: ShownFigure) => show(f), liveExtras: () => [...(liveExtras?.() ?? [])] };
+  await kit.debug.ready;
+  frames.step(); // the first frame, then idle
+  return { view, frames, effects, kit, show: (f: Partial<{ setupId: number }> = {}) => show({ figure: { setupId: 1 }, held: [], heritage: 5, gender: 1, kind: 'appearance', ...f }) as { ok: boolean }, canvas };
 }
 
+/** A recording view for the real runner: an emitter is live until stopped or destroyed. */
+function recordingView() {
+  const starts: Array<{ id: number; part: number; offset: unknown; h: number }> = [];
+  const live = new Set<number>();
+  const log: string[] = [];
+  let next = 1;
+  const v: EffectsView & { starts: typeof starts; live: Set<number>; log: string[] } = {
+    starts, live, log,
+    startEmitter(id, part, offset) { const h = next++; starts.push({ id, part, offset, h }); live.add(h); log.push(`start ${id.toString(16)}`); return h; },
+    stopEmitter(h) { live.delete(h); log.push(`stop ${h}`); return true; },
+    destroyEmitter(h) { live.delete(h); log.push(`destroy ${h}`); return true; },
+    emitterLive(h) { return live.has(h); },
+  };
+  return v;
+}
+
+/** A synthetic PhysicsScript file body: hooks as `[time, kind, ...args]`. */
+type StepSpec =
+  | { t: number; create: { info: number; part: number; id: number; at?: [number, number, number] } }
+  | { t: number; stop: number }
+  | { t: number; destroy: number }
+  | { t: number; pes: number; pause: number }
+  | { t: number; sound: number };
+function scriptBytes(id: number, steps: StepSpec[]): ArrayBuffer {
+  const size = 8 + steps.reduce((n, s) => n + 8 + 8 + ('create' in s ? 4 + 4 + 28 + 4 : 'pes' in s ? 8 : 4), 0);
+  const b = new DataView(new ArrayBuffer(size));
+  let o = 0;
+  const u32 = (v: number) => { b.setUint32(o, v >>> 0, true); o += 4; };
+  const i32 = (v: number) => { b.setInt32(o, v, true); o += 4; };
+  const f32 = (v: number) => { b.setFloat32(o, v, true); o += 4; };
+  u32(id); u32(steps.length);
+  for (const s of steps) {
+    b.setFloat64(o, s.t, true); o += 8;
+    if ('create' in s) {
+      u32(13); i32(0); u32(s.create.info); u32(s.create.part);
+      const at = s.create.at ?? [0, 0, 0];
+      f32(at[0]); f32(at[1]); f32(at[2]); f32(1); f32(0); f32(0); f32(0);
+      u32(s.create.id);
+    } else if ('stop' in s) { u32(15); i32(0); u32(s.stop); }
+    else if ('destroy' in s) { u32(14); i32(0); u32(s.destroy); }
+    else if ('pes' in s) { u32(19); i32(0); u32(s.pes); f32(s.pause); }
+    else { u32(1); i32(0); u32(s.sound); }
+  }
+  return b.buffer;
+}
+
+function runner(scripts: Record<number, StepSpec[]>, rollDice?: (max: number) => number) {
+  const db = { getFileData: (id: number) => (scripts[id >>> 0] ? scriptBytes(id >>> 0, scripts[id >>> 0]) : null) };
+  return createPreviewEffects({ db, setupDefaultScript: (setupId) => (setupId === 7 ? 0x33000001 : undefined), rollDice });
+}
+
+describe('front door preview effects: the DefaultScript runner (synthetic scripts)', () => {
+  it('time-zero CreateParticle hooks run on attach, later ones at their time; a whole-object part is -1 and the offset is the hook\'s', () => {
+    const fx = runner({ 0x33000001: [
+      { t: 0, create: { info: 0x32000001, part: 3, id: 0, at: [0.5, 1, 2] } },
+      { t: 0.5, create: { info: 0x32000002, part: 0xffffffff, id: 0 } },
+    ] });
+    const v = recordingView();
+    expect(fx.attach(v, 7)).toBe(true);
+    expect(v.starts.map((s) => [s.id, s.part])).toEqual([[0x32000001, 3]]);
+    expect(v.starts[0].offset).toEqual({ x: 0.5, y: 1, z: 2 });
+    expect(fx.update(0.4)).toBe(true);
+    expect(v.starts).toHaveLength(1);
+    expect(fx.update(0.2)).toBe(true);
+    expect(v.starts.map((s) => [s.id, s.part])).toEqual([[0x32000001, 3], [0x32000002, -1]]);
+    fx.dispose();
+  });
+
+  it('a non-zero emitter id replaces the emitter holding it; Stop and Destroy address it by id', () => {
+    const fx = runner({ 0x33000001: [
+      { t: 0, create: { info: 0x32000001, part: 0, id: 5 } },
+      { t: 0.1, create: { info: 0x32000002, part: 0, id: 5 } },
+      { t: 0.2, stop: 5 },
+      { t: 0.3, create: { info: 0x32000003, part: 0, id: 6 } },
+      { t: 0.4, destroy: 6 },
+    ] });
+    const v = recordingView();
+    fx.attach(v, 7);
+    fx.update(0.15);
+    expect(v.log).toEqual(['start 32000001', 'destroy 1', 'start 32000002']);
+    fx.update(0.1);
+    expect(v.log.at(-1)).toBe('stop 2');
+    fx.update(0.1);
+    fx.update(0.1);
+    expect(v.log.slice(-2)).toEqual(['start 32000003', 'destroy 3']);
+    expect(v.live.size).toBe(0);
+    expect(fx.update(0.1)).toBe(false); // nothing live, no script left
+    fx.dispose();
+  });
+
+  it('CallPES plays the nested script after RollDice(0, pause); a pause under F_EPSILON plays it at once', () => {
+    const rolls: number[] = [];
+    const fx = runner({
+      0x33000001: [{ t: 0, pes: 0x33000002, pause: 1 }, { t: 0, pes: 0x33000003, pause: 0.0001 }],
+      0x33000002: [{ t: 0, create: { info: 0x32000002, part: 0, id: 0 } }],
+      0x33000003: [{ t: 0, create: { info: 0x32000003, part: 0, id: 0 } }],
+    }, (max) => { rolls.push(max); return max / 2; });
+    const v = recordingView();
+    fx.attach(v, 7);
+    expect(rolls).toEqual([1]); // only the real pause is rolled
+    expect(v.starts.map((s) => s.id)).toEqual([0x32000003]);
+    fx.update(0.4);
+    expect(v.starts).toHaveLength(1);
+    fx.update(0.2);
+    expect(v.starts.map((s) => s.id)).toEqual([0x32000003, 0x32000002]);
+    fx.dispose();
+  });
+
+  it('a script that calls itself with no pause stops at the hook budget instead of spinning', () => {
+    const fx = runner({ 0x33000001: [{ t: 0, pes: 0x33000001, pause: 0 }] });
+    const v = recordingView();
+    expect(fx.attach(v, 7)).toBe(true); // returns (bounded)
+    fx.dispose();
+  });
+
+  it('a setup with no default script, a missing script and a hook the doll cannot show all do nothing; detach forgets the view', () => {
+    const fx = runner({ 0x33000001: [{ t: 0, sound: 0x0a000001 }] });
+    const v = recordingView();
+    expect(fx.attach(v, 9)).toBe(false); // no script for the setup
+    expect(fx.attach(v, 7)).toBe(true); // a Sound hook: nothing starts, nothing throws
+    expect(v.starts).toEqual([]);
+    expect(createPreviewEffects({ db: { getFileData: () => null }, setupDefaultScript: () => 0x33000009 }).attach(v, 7)).toBe(false);
+    fx.detach();
+    expect(fx.update(0.1)).toBe(false);
+    fx.dispose();
+    expect(fx.attach(v, 7)).toBe(false);
+  });
+});
+
 describe('front door preview: the figure plays its Setup DefaultScript', () => {
-  it('a shown figure starts its setup\'s default script, on the group the view draws', () => {
-    const { effects, show, kit } = make();
-    const group = new THREE.Group();
-    show({ group, heritage: 5, kind: 'appearance', setupId: 0x0200196f });
-    expect(effects.attached).toEqual([[group, 0x0200196f]]);
-    expect(effects.scene).toBeInstanceOf(THREE.Scene);
-    let root: THREE.Object3D = group;
-    while (root.parent) root = root.parent;
-    expect(root).toBe(effects.scene); // the emitters live in the scene the kit renders
+  it('a shown figure starts its setup\'s default script, on the view the kit draws', async () => {
+    const { effects, show, kit, view } = await make();
+    show({ setupId: 0x0200196f });
+    expect(effects.attached).toEqual([[view, 0x0200196f]]);
     kit.dispose();
   });
 
-  it('keeps the loop running while the effects are live, and idles when they are not', () => {
-    const { effects, frames, show, kit } = make();
-    show({ group: new THREE.Group(), heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+  it('keeps the loop running while the effects are live, and idles when they are not', async () => {
+    const { effects, frames, show, kit } = await make();
+    show({ setupId: 0x0200196f });
     for (let i = 0; i < 20; i++) {
       expect(frames.pending.size, `frame ${i}`).toBe(1);
       frames.step();
     }
-    expect(effects.updates).toBeGreaterThanOrEqual(20); // the emitters advance every frame
+    expect(effects.updates.length).toBeGreaterThanOrEqual(20); // the emitters advance every frame
     effects.live = false;
     frames.step();
     expect(frames.pending.size).toBe(0);
     kit.dispose();
   });
 
-  it('effects alone redraw at about 30 fps, not every 16 ms frame', () => {
-    const { frames, renderer, show, kit } = make();
-    show({ group: new THREE.Group(), heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+  it('effects alone redraw at about 30 fps, not every 16 ms frame; each drawn frame steps the view\'s particles', async () => {
+    const { frames, view, show, kit } = await make();
+    show({ setupId: 0x0200196f });
     frames.step(); // the new figure's own draw
-    const before = renderer.renders;
+    const before = view.draws;
+    const stepsBefore = view.steps;
     for (let i = 0; i < 60; i++) frames.step(); // 960 ms of 16 ms frames
-    const drawn = renderer.renders - before;
+    const drawn = view.draws - before;
     expect(EFFECTS_FRAME_MS).toBeGreaterThan(16);
     expect(drawn).toBeGreaterThanOrEqual(28);
     expect(drawn).toBeLessThanOrEqual(31);
+    expect(view.steps - stepsBefore).toBe(drawn);
     kit.dispose();
   });
 
-  it('the frame the effects end on is drawn, even inside the frame cap (a finite script\'s last particles go)', () => {
-    const { effects, frames, renderer, show, kit } = make();
-    show({ group: new THREE.Group(), heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+  it('the frame the effects end on is drawn, even inside the frame cap (a finite script\'s last particles go)', async () => {
+    const { effects, frames, view, show, kit } = await make();
+    show({ setupId: 0x0200196f });
     frames.step(); // drawn: the new figure
-    const before = renderer.renders;
+    const before = view.draws;
     effects.live = false; // the script ends 16 ms later, inside EFFECTS_FRAME_MS
     frames.step();
-    expect(renderer.renders).toBe(before + 1);
+    expect(view.draws).toBe(before + 1);
     expect(frames.pending.size).toBe(0);
     kit.dispose();
   });
 
-  it('the figure release counts what the effects draw as live (the kit hands the controller their roots)', () => {
-    const { effects, liveExtras, kit } = make();
-    expect(liveExtras()).toEqual(effects.roots);
-    kit.dispose();
-  });
-
-  it('a replaced figure\'s effects stop with it; dispose stops the last and frees the player', () => {
-    const { effects, show, kit } = make();
-    const a = new THREE.Group();
-    const b = new THREE.Group();
-    show({ group: a, heritage: 5, kind: 'appearance', setupId: 0x0200196f });
-    show({ group: b, heritage: 5, kind: 'look', setupId: 0x02001970 });
-    expect(effects.detached).toEqual([a]);
+  it('a replaced figure\'s effects stop with it; dispose stops the last and frees the player', async () => {
+    const { effects, show, kit } = await make();
+    show({ setupId: 0x0200196f });
+    const d0 = effects.detaches;
+    show({ setupId: 0x02001970 });
+    expect(effects.detaches).toBeGreaterThan(d0);
     expect(effects.attached.map(([, id]) => id)).toEqual([0x0200196f, 0x02001970]);
     kit.dispose();
-    expect(effects.detached).toEqual([a, b]);
+    expect(effects.current).toBeNull();
     expect(effects.disposed).toBe(1);
   });
 
-  it('a figure without a setup id plays nothing', () => {
-    const { effects, show, kit } = make();
-    show({ group: new THREE.Group(), heritage: 1, kind: 'appearance' });
+  it('a figure without a setup id plays nothing', async () => {
+    const { effects, show, kit } = await make();
+    show({ setupId: undefined });
     expect(effects.attached).toEqual([]);
     kit.dispose();
   });
@@ -163,45 +295,26 @@ describe('front door preview: the figure plays its Setup DefaultScript', () => {
 const datPresent = existsSync(DAT_PATHS.portal);
 
 describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs DAT files)', () => {
-  let scene: THREE.Scene;
-  let figure: THREE.Group;
-  let effects: PreviewEffects;
   let setupId: number;
   let defaultScript: number | undefined;
+  let partCount: number;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let dat: any;
 
   beforeAll(async () => {
-    const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
-    const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
-    const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
+    const { DatSetupModels, defaultAppearanceFor } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+    const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
     const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
-    const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-    const { defaultAppearanceFor, PreviewFigures, buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
-    const { createPreviewEffects } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/effects.js');
     const db = openDat(DAT_PATHS.portal);
-    const textures = new TextureManager(db);
-    const materials = new MaterialFactory(db, textures);
-    const models = new ModelRenderer(db, materials);
-    const setups = new SetupModelRenderer(db, models);
+    const setups = new DatSetupModels(db);
     const builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
     const sex = builder.getSexCG(5 as never, 1 as never)!;
     setupId = sex.setupId;
     defaultScript = setups.loadSetupModel(setupId)?.defaultScript;
-    figure = buildCharacterModel(builder, setups, 5 as never, 1 as never, defaultAppearanceFor(sex))!;
-    scene = new THREE.Scene();
-    scene.add(figure);
-    const setupDefaultScript = (id: number) => setups.loadSetupModel(id)?.defaultScript;
-    effects = createPreviewEffects(scene, { db, textures, setupDefaultScript });
-    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
-    const { ParticleEmitterInfo } = await import('../packages/dat-parser/src/file-types/ParticleEmitterInfo.js');
-    const { resolveEmitterSprite } = await import('../packages/renderer/src/effects/EmitterSprite.js');
-    dat = {
-      db, textures, materials, setups, builder, sex, buildCharacterModel, defaultAppearanceFor, PreviewFigures, createPreviewEffects, TextureManager,
-      setupDefaultScript, DatReader, ParticleEmitterInfo, resolveEmitterSprite,
-    };
+    partCount = setups.loadSetupModel(setupId)?.parts.length ?? 0;
+    void defaultAppearanceFor;
+    dat = { db, setups, setupDefaultScript: (id: number) => setups.loadSetupModel(id)?.defaultScript };
   }, 120_000);
 
   it('the Umbraen male setup is 0x0200196F with DefaultScript 0x33001256', () => {
@@ -209,156 +322,95 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     expect(defaultScript).toBe(0x33001256);
   });
 
-  it('attaching plays its five emitters into the scene; they last, and detaching removes them', () => {
-    expect(effects.attach(figure, setupId)).toBe(true);
-    expect(effects.emitterCount!()).toBe(5); // started by attach itself, before any update
-    for (let i = 0; i < 30; i++) expect(effects.update(1 / 30)).toBe(true);
-    expect(effects.emitterCount!()).toBe(5); // 2 x 0x320009CF, 2 x 0x320009CE (eyes), 1 x 0x320009D0 (pelvis smoke)
-    expect(effects.liveRoots()).toHaveLength(0); // an emitter is no scene node (C5c)
+  it('attaching starts its five emitters on the pelvis and head parts; they last, and detaching stops asking', () => {
+    const fx = createPreviewEffects({ db: dat.db, setupDefaultScript: dat.setupDefaultScript });
+    const v = recordingView();
+    expect(fx.attach(v, setupId)).toBe(true);
+    // 2 x 0x320009CF, 2 x 0x320009CE (eyes), 1 x 0x320009D0 (pelvis smoke): started by attach itself, before any update.
+    expect(v.starts.map((s) => s.id).sort()).toEqual([0x320009ce, 0x320009ce, 0x320009cf, 0x320009cf, 0x320009d0]);
+    for (const s of v.starts) expect(s.part === -1 || (s.part >= 0 && s.part < partCount), `part ${s.part} of ${partCount}`).toBe(true);
+    for (let i = 0; i < 30; i++) expect(fx.update(1 / 30)).toBe(true);
+    expect(v.starts).toHaveLength(5);
     // Still live seconds later: the smoke is a standing emitter, not a burst.
-    for (let i = 0; i < 90; i++) effects.update(1 / 30);
-    expect(effects.emitterCount!()).toBe(5);
-    effects.detach(figure);
-    expect(effects.emitterCount!()).toBe(0);
-    expect(effects.update(1 / 30)).toBe(false);
-    expect(effects.liveRoots()).toEqual([]);
+    for (let i = 0; i < 90; i++) fx.update(1 / 30);
+    expect(v.live.size).toBe(5);
+    fx.detach();
+    expect(fx.update(1 / 30)).toBe(false);
+    fx.dispose();
   });
 
-  it('100 rounds of attach / update / detach leave the scene as it was', () => {
-    const s = new THREE.Scene();
-    const f = dat.buildCharacterModel(dat.builder, dat.setups, 5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
-    s.add(f);
-    const baseline = s.children.length;
-    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript });
+  it('100 rounds of attach / update / detach start five emitters each and keep nothing', () => {
+    const fx = createPreviewEffects({ db: dat.db, setupDefaultScript: dat.setupDefaultScript });
     for (let round = 0; round < 100; round++) {
-      expect(fx.attach(f, setupId)).toBe(true);
+      const v = recordingView();
+      expect(fx.attach(v, setupId)).toBe(true);
       for (let i = 0; i < 5; i++) fx.update(1 / 30);
-      expect(fx.emitterCount!(), `round ${round}`).toBe(5);
-      expect(s.children.length - baseline, `round ${round}`).toBe(0); // an emitter is no scene child (C5c)
-      fx.detach(f);
-      expect(fx.emitterCount!(), `round ${round}`).toBe(0);
-      expect(s.children.length, `round ${round}`).toBe(baseline);
+      expect(v.starts, `round ${round}`).toHaveLength(5);
+      fx.detach();
       expect(fx.update(1 / 30)).toBe(false);
     }
     fx.dispose();
   });
 
-  // No retail 0x33 script in the portal DAT carries a Sound hook (hook type 1), so the sound path is driven by a
-  // synthetic one: a Sound hook (wave 0x0A000001) at time 0, served by a wrapped DAT under an unused id.
-  const SOUND_SCRIPT = 0x3300fff0;
-  function soundScriptDb() {
-    const b = new DataView(new ArrayBuffer(4 + 4 + 8 + 12));
-    b.setUint32(0, SOUND_SCRIPT, true); b.setUint32(4, 1, true); b.setFloat64(8, 0, true);
-    b.setUint32(16, 1, true); b.setInt32(20, 0, true); b.setUint32(24, 0x0a000001, true);
-    return { getFileData: (id: number) => ((id >>> 0) === SOUND_SCRIPT ? b.buffer.slice(0) : dat.db.getFileData(id)) };
-  }
-
-  it('a Sound hook reaches the injected sound player, and the default player takes it without a script fault', () => {
-    const db = soundScriptDb();
-    const calls: string[] = [];
-    const recorder = new Proxy({}, {
-      get: (_t, key) => { calls.push(String(key)); return key === 'playPositionalSound' ? () => Promise.resolve() : 1; },
-    });
-    const f = new THREE.Group();
-    const s = new THREE.Scene();
-    s.add(f);
-    const loud: PreviewEffects = dat.createPreviewEffects(s, { db, textures: dat.textures, setupDefaultScript: () => SOUND_SCRIPT, soundPlayer: recorder });
-    expect(loud.attach(f, 1)).toBe(true);
-    loud.update(1 / 30);
-    expect(calls).toContain('playPositionalSound');
-    loud.dispose();
-    // The default (PREVIEW_SILENT_SOUND): the same hook runs without a throw (it chains .catch on the result).
-    // A throwing hook is contained by PhysicsScriptPlayer.scriptFault, which logs it and drops the object's
-    // scripts: no such log.
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      const quiet: PreviewEffects = dat.createPreviewEffects(s, { db, textures: dat.textures, setupDefaultScript: () => SOUND_SCRIPT });
-      quiet.attach(f, 1);
-      quiet.update(1 / 30);
-      quiet.dispose();
-      expect(errors.mock.calls.filter((c) => String(c[0]).includes('PhysicsScript error'))).toEqual([]);
-    } finally {
-      errors.mockRestore();
-    }
-  });
-
   it('a solid-colour emitter still plays: Setup 0x02000BA6 (script 0x33000453, emitter 0x320002C2)', () => {
     expect(dat.setupDefaultScript(0x02000ba6)).toBe(0x33000453);
-    const s = new THREE.Scene();
-    const f = new THREE.Group();
-    s.add(f);
-    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript });
-    expect(fx.attach(f, 0x02000ba6)).toBe(true);
-    // Its emitter (surface type 0x10011: solid colour, additive, no Base1Image) is a short burst, live from
-    // attach for ~0.3 s.
-    expect(fx.emitterCount!()).toBe(1);
+    const fx = createPreviewEffects({ db: dat.db, setupDefaultScript: dat.setupDefaultScript });
+    const v = recordingView();
+    expect(fx.attach(v, 0x02000ba6)).toBe(true);
+    expect(v.starts.map((s) => s.id)).toEqual([0x320002c2]);
     expect(fx.update(1 / 30)).toBe(true);
     fx.dispose();
   });
+});
 
-  // Hiding the sprite texture 0x060038AF leaves each emitter's GfxObj resolved with map-less surfaces
-  // (resolveEmitterSprite still builds it): drawn, they were the black squares of the first preview build.
-  it('an emitter whose sprite carries no texture is left out (no solid squares)', () => {
-    const hidden = { getFileData: (id: number) => ((id >>> 0) === 0x060038af ? null : dat.db.getFileData(id)) };
-    const s = new THREE.Scene();
-    const f = dat.buildCharacterModel(dat.builder, dat.setups, 5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
-    s.add(f);
-    const baseline = s.children.length;
-    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: hidden, textures: new dat.TextureManager(hidden), setupDefaultScript: dat.setupDefaultScript });
-    fx.attach(f, setupId);
-    for (let i = 0; i < 30; i++) fx.update(1 / 30);
-    expect(s.children.length - baseline).toBe(0);
-    expect(fx.liveRoots()).toEqual([]);
-    fx.dispose();
+describe('front door preview kit with the real script runner: what a replaced or refused figure leaves behind', () => {
+  /** A kit over the REAL runner (synthetic scripts) and a view that records every emitter call; `refuse` makes the next setFigure answer false. */
+  async function makeReal(scripts: Record<number, StepSpec[]>) {
+    const canvas = fakeCanvas();
+    const rec = recordingView();
+    const view = Object.assign(fakeView(), { refuse: false }, rec) as unknown as ReturnType<typeof fakeView> & typeof rec & { refuse: boolean };
+    view.setFigure = (() => !view.refuse) as never;
+    const stage: PreviewStage = { open: () => view as unknown as CreatureView, lost: false, dispose: () => undefined };
+    const frames = fakeFrames();
+    const effects = runner(scripts);
+    let show!: (f: unknown) => unknown;
+    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch: vi.fn(), env: { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false },
+      frames: frames.sched, ResizeObserver: null, devicePixelRatio: () => 1,
+      createStage: () => Promise.resolve(stage),
+      createAnimator: () => stillAnimator,
+      createEffects: () => effects,
+      createController: (figures, s, env) => { show = s as never; return new PreviewController(figures, s, env); },
+    });
+    await kit.debug.ready;
+    frames.step();
+    const showFig = (setupId: number) => show({ figure: { setupId }, held: [], heritage: 5, gender: 1, kind: 'appearance', setupId }) as { ok: boolean };
+    return { kit, view, frames, effects, showFig };
+  }
+
+  const SCRIPT = { 0x33000001: [{ t: 0, create: { info: 0x32000001, part: 3, id: 0 } }, { t: 0.5, create: { info: 0x32000002, part: 3, id: 0 } }] as StepSpec[] };
+
+  it('a replaced figure takes its script with it: a hook the old script had still pending never fires on the new figure', async () => {
+    const { kit, view, frames, showFig } = await makeReal(SCRIPT);
+    expect(showFig(7).ok).toBe(true);
+    expect(view.starts.map((s) => s.id)).toEqual([0x32000001]); // the time-zero hook; the 0.5 s one is pending
+    expect(showFig(8).ok).toBe(true); // a figure with no script
+    for (let i = 0; i < 60; i++) frames.step(); // a second of frames
+    expect(view.starts.map((s) => s.id)).toEqual([0x32000001]); // the pending hook did not fire on the new figure
+    kit.dispose();
   });
 
-  it('swapping figures through the controller never disposes the live smoke sprite (the release counts the emitters)', async () => {
-    const s = new THREE.Scene();
-    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript });
-    let up: THREE.Object3D | null = null;
-    // The kit's show (kit.ts): the old figure's effects stop, the new figure's start.
-    const show = (f: ShownFigure) => {
-      if (up) { fx.detach(up); s.remove(up); }
-      s.add(f.group);
-      fx.attach(f.group, f.setupId!);
-      up = f.group;
-    };
-    const app = dat.defaultAppearanceFor(dat.sex);
-    const figures = {
-      fetcher: { ensure: async () => ({ fetched: [], unknownRoots: [] }), pack: async () => ({}) },
-      sex: () => dat.sex,
-      optionRoots: () => [],
-      appearanceRoots: () => [],
-      prepareAppearance: async () => [],
-      buildAppearance: () => ({ group: dat.buildCharacterModel(dat.builder, dat.setups, 5, 1, app), misses: [], unknownReads: [] }),
-      // The real release (PreviewFigures.releaseExcept) over the real texture and material caches.
-      releaseExcept: (live: Iterable<THREE.Object3D>) => dat.PreviewFigures.prototype.releaseExcept.call({ materials: dat.materials, textures: dat.textures, lod: { updateParts() {} } }, live),
-    };
-    const env = { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false };
-    // The emitters' sprite textures (resolveEmitterSprite caches them per DAT + texture manager, so these are
-    // the objects the systems draw), watched from before the first figure is shown.
-    const maps = new Set<THREE.Texture>();
-    for (const id of [0x320009ce, 0x320009cf, 0x320009d0]) {
-      const info = new dat.ParticleEmitterInfo(new dat.DatReader(dat.db.getFileData(id)));
-      const sp = dat.resolveEmitterSprite(info, dat.db, dat.textures);
-      for (const subs of sp?.gfx?.gfxObjs ?? []) for (const sub of subs) if (sub.surface.map) maps.add(sub.surface.map);
-      if (sp?.map) maps.add(sp.map);
-    }
-    expect(maps.size).toBeGreaterThan(0);
-    const disposed: THREE.Texture[] = [];
-    for (const t of maps) t.addEventListener('dispose', () => disposed.push(t));
-    const c = new PreviewController(figures as never, show, env, () => fx.liveRoots());
-    // A throw inside the release is swallowed into an 'unavailable' status: watch for it, so a release that never
-    // ran cannot pass for one that kept the sprites.
-    const states: string[] = [];
-    c.onStatus((st) => states.push(st.state));
-    for (let round = 0; round < 4; round++) {
-      await c.setAppearance(5, 1, { ...app });
-      for (let i = 0; i < 10; i++) fx.update(1 / 30);
-    }
-    expect(c.stats.shown).toBe(4);
-    expect(states).not.toContain('unavailable');
-    expect(disposed).toEqual([]);
-    fx.dispose();
+  it('a figure the view refuses leaves the previous figure and its script running: the doll keeps drawing and the pending hook still fires', async () => {
+    const { kit, view, frames, showFig } = await makeReal(SCRIPT);
+    expect(showFig(7).ok).toBe(true);
+    const draws = view.draws;
+    view.refuse = true;
+    expect(showFig(8).ok).toBe(false);
+    for (let i = 0; i < 60; i++) frames.step();
+    expect(view.draws).toBeGreaterThan(draws); // still drawn: not frozen, not blank
+    expect(view.starts.map((s) => s.id)).toEqual([0x32000001, 0x32000002]); // the old script ran on
+    view.refuse = false;
+    expect(showFig(8).ok).toBe(true); // and a later good show replaces it normally
+    kit.dispose();
   });
 });
