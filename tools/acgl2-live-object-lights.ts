@@ -18,7 +18,6 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
-import { adminCommand } from './lib/game-session.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -83,7 +82,7 @@ async function main(): Promise<number> {
       ignore = A.torchesSeen; // torches already standing there are not the spawned one
       if (!A.ok || A.acgl2 === null) { log('[object-lights] acgl2 is not up or reports no lights'); return 3; }
       // B: spawn the torch next to the player and wait for it to be in the host's list and in acgl2.
-      await adminCommand(page, `@create ${wcid}`);
+      await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(`@create ${wcid}`)})`); // the chat path an admin's own typing takes (game-session adminCommand)
       let B = A;
       for (let i = 0; i < 40; i++) { await page.waitForTimeout(500); B = await read(); if (B.torch !== null && B.acgl2 !== null && B.acgl2.litObjects > A.acgl2.litObjects) break; }
       if (B.torch === null) { log(`[object-lights] @create ${wcid} produced no object of setup 0x${torchSetup.toString(16)} (admin account? wrong setup id?)`); return 3; }
