@@ -3586,14 +3586,20 @@ export class ServerObjectManager {
    * C1b-3d-2: the held copies' poses, composed from records. The holder's frames are asked of the host (`partFramesOf`: what the holder was drawn with this step, a frozen or
    * 30 Hz-held pose included), never read back from the holder's record.
    */
+  private readonly heldBase: HeldBase = { setupId: 0, placement: PLACEMENT_RESTING, frames: null }; // one answer object, rewritten per ask: the per-frame writer allocates nothing
   private readonly heldPoses = new HeldCopyPoses({
     baseOf: (holder): HeldBase | null => {
+      const b = this.heldBase;
       if (holder === this.records.self) {
         const host = this.selfPartHost;
-        return host !== null && this.localPlayerGuid !== 0 ? { setupId: host.setupId(), placement: host.placement(), frames: this.partFramesOf(this.localPlayerGuid) } : null;
+        if (host === null || this.localPlayerGuid === 0) return null;
+        b.setupId = host.setupId(); b.placement = host.placement(); b.frames = this.partFramesOf(this.localPlayerGuid);
+        return b;
       }
       const obj = this.objects.get(holder.guid);
-      return obj !== undefined && obj.record === holder ? { setupId: obj.setupId, placement: obj.placement ?? PLACEMENT_RESTING, frames: this.partFramesOf(obj.guid) } : null;
+      if (obj === undefined || obj.record !== holder) return null;
+      b.setupId = obj.setupId; b.placement = obj.placement ?? PLACEMENT_RESTING; b.frames = this.partFramesOf(obj.guid);
+      return b;
     },
     setupOf: (setupId) => { try { return this.setupModelRenderer.loadSetupModel(setupId); } catch { return null; } },
   });
