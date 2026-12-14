@@ -10,7 +10,6 @@ import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/m
 import { copyLitMaterial } from '../packages/renderer/src/world/SelectionLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
 import { createRetailShaderRegistry, type RetailShaderStep } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -335,29 +334,20 @@ describe('re-review R2: the in-cell variant shares the base program unless a com
 
 // ---------------------------------------------------------------- F2 remainder: the real SceneManager hands its render counter to the indoor view
 
-describe('F2: SceneManager.render counts frames and gives the counter to renderIndoorView', () => {
-  it('two real render() calls: the counter goes 1, 2; a memo left for frame 1 is read in frame 1 and not in frame 2', () => {
+describe('F2: SceneManager.render counts drawn frames and runs the world draw hook once per frame', () => {
+  it('two real render() calls: the counter goes 1, 2, 3 and the hook runs once each (the indoor view is no longer drawn through three, so the memo hand-off to renderIndoorView is gone)', () => {
     const sm = new SceneManager();
     let passes = 0;
     (sm as unknown as { renderer: unknown }).renderer = {
-      domElement: { style: { visibility: 'visible' } }, autoClear: true, render: () => { passes++; }, clearDepth: () => {}, info: { programs: null },
+      domElement: { style: { visibility: 'visible' } }, autoClear: true, render: () => {}, clearDepth: () => {}, info: { programs: null },
     };
-    const room = new THREE.Group(); room.name = 'envcell_7d640105';
-    sm.scene.add(new THREE.Mesh(), room);
+    sm.worldDrawHook = () => { passes++; };
     sm.camera.updateMatrixWorld(true);
-    const behind: PortalPolygon = [new THREE.Vector3(-1, -1, 4), new THREE.Vector3(1, -1, 4), new THREE.Vector3(1, 2, 4), new THREE.Vector3(-1, 2, 4)];
-    const view: IndoorViewContext = { blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: 0x7d640105, cellAt: () => 0x7d640105, outsidePortals: [behind] };
-    sm.indoorView = view;
     expect(sm.renderSerial).toBe(0);
-    sm.render(); // control: nothing seeded, the real answer (a doorway behind) is no backdrop: the cells only
-    expect([sm.renderSerial, passes]).toEqual([1, 1]);
-    // a memo for the next frame (serial 2) saying the backdrop draws: read in frame 2, so frame 2 draws the backdrop pass too
-    view.backdropMemo = { serial: 2, value: true, matrix: Array.from(sm.camera.matrixWorld.elements) };
-    passes = 0;
-    sm.render();
-    expect([sm.renderSerial, passes]).toEqual([2, 2]);
-    passes = 0;
-    sm.render(); // serial 3: the serial-2 memo is stale, the real answer again
-    expect([sm.renderSerial, passes]).toEqual([3, 1]);
+    for (const n of [1, 2, 3]) {
+      passes = 0;
+      sm.render();
+      expect([sm.renderSerial, passes]).toEqual([n, 1]);
+    }
   });
 });
