@@ -1266,7 +1266,7 @@ describe('steady state', () => {
     for (let i = 0; i < 80; i += 10) {
       const item = { ...(plain(0x80000200 + i, 0x02000011, ItemType.MeleeWeapon) as object), mesh: null, wielderId: objs[i].guid, physics: { scale: 1 } } as unknown as FeedObject;
       r.world.set(item.guid, item);
-      const c = new THREE.Group(); c.name = 'wielded_1'; c.userData.wieldedGuid = item.guid; objs[i]hangCopy(.mesh.getObjectByName('part_0')!, c);
+      const c = new THREE.Group(); c.name = 'wielded_1'; c.userData.wieldedGuid = item.guid; hangCopy(objs[i].mesh.getObjectByName('part_0')!, c);
     }
     const hidden: THREE.Object3D[] = [];
     let t = 0;
