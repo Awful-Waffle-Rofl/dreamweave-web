@@ -90,6 +90,7 @@ import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, re
 import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
+import { NametagHeights, heldFiguresOf, nametagDegrade } from './scene/NametagHeight.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -179,7 +180,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, elidePartsOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -22044,21 +22045,19 @@ async function main() {
   const nametagAssess = new NametagAssessQueue();
   // The object's drawn height, measured once: the tag goes over whichever is higher, it or the physics height.
   // A Sparring Golem's physics cylinder is lower than its trunk, and the tag hung inside it, hidden (2026-10-12).
-  const nametagHeights = new Map<number, number>();
-  const nametagBox = new THREE.Box3();
-  const nametagMeshHeight = (guid: number, mesh: THREE.Object3D): number => {
-    let h = nametagHeights.get(guid);
-    if (h === undefined) {
-      nametagBox.setFromObject(mesh);
-      // Not drawn yet (its parts still loading): no height to keep; measured again next time.
-      if (nametagBox.isEmpty()) return 0;
-      serverObjectManager?.objectWorldPos(guid, nametagTmp);
-      h = Math.max(0.3, nametagBox.max.y - nametagTmp.y);
-      nametagHeights.set(guid, h);
-    }
-    return h;
-  };
+  // C1b-3f-2: from the figure itself (figureBoundsAc over the Setup, part changes and live part frames), no Box3 over a mesh; the first non-empty measure per guid is kept (scene/NametagHeight.ts).
+  const nametagHeights = new NametagHeights(createFigureBoundsSource({
+    loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
+    geometryOf: (id) => modelRenderer.getGeometry(id),
+    degrade: nametagDegrade(degradeLod, elidePartsOn), // C1b-3f-2 review: drawnOnly follows the elision switch, as the world mesh does
+  }));
+  const nametagMeshHeight = (guid: number, o: RadarServerObject): number => nametagHeights.heightOf(
+    guid, o.setupId, o.record?.objScale ?? o.physics?.scale ?? 1, o, () => serverObjectManager?.partFramesOf(guid) ?? null, o.placement ?? PLACEMENT_RESTING,
+    () => heldFiguresOf(o.record, (id) => setupModelRenderer.loadSetupModel(id)),
+  );
   let nametagsAt = 0;
+  /** Diagnostics only (`acDebug.nametagHeights()`): the last chosen-source list's drawn objects and the height the tag rule used for each (a live A/B of the nametag height reads it). */
+  let nametagSourcesDiag: Array<{ guid: number; name: string; base: string; height: number }> = [];
   /** Diagnostics only (`acDebug.nametagsProbe(true)`): UB's default settings with Nametags on, so a live run shows the tags without the plugin windows. */
   let nametagsProbe = false;
   /** Diagnostics only: synthetic tagged spots placed ahead of the camera by `acDebug.nametagsProbe(true, { ahead: [3, 25] })` (guid, name, world point); read by `objectWorldPos` and the source list below. */
@@ -22098,8 +22097,9 @@ async function main() {
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
         if (!base || !objectWorldPos(o.guid, nametagOut)) continue; // not drawn: no tag
         const p = nametagOut;
-        sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
+        sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
+      if (DW_DIAG_BUILD) nametagSourcesDiag = sources.map((x) => ({ guid: x.guid, name: x.name, base: x.base, height: x.height }));
       if (DW_DIAG_BUILD) for (const [guid, sp] of nametagProbeSpots) sources.push({ guid, name: sp.name, base: 'Npc', x: sp.x, y: sp.y, z: sp.z, height: 1.8, appraisal: null });
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
       const selfPos = { x: 0, y: 0, z: 0 };
@@ -22163,8 +22163,7 @@ async function main() {
           if (combatSelfModel !== playerModel || combatSelfRebuilds !== playerModelRebuilds || combatSelfHeight <= 0) {
             combatSelfModel = playerModel;
             combatSelfRebuilds = playerModelRebuilds;
-            nametagBox.setFromObject(playerModel);
-            combatSelfHeight = nametagBox.isEmpty() ? 0 : Math.max(0.3, nametagBox.max.y - objectRecords.self.pos[1]);
+            combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
           }
           const sp = objectRecords.self.pos;
           combatTmp.set(sp[0], sp[1], sp[2]); // the record's pose: where the body is drawn
@@ -22178,7 +22177,7 @@ async function main() {
           if (!o?.mesh || !o.record?.drawn) return false;
           serverObjectManager!.objectWorldPos(guid, combatTmp);
           physicsHeight = o.collisionHeight;
-          drawnHeight = nametagMeshHeight(guid, o.mesh);
+          drawnHeight = nametagMeshHeight(guid, o);
           heritage = agentAppraisals.get(guid >>> 0)?.int[188]; // PropertyInt.HeritageGroup, what nametagAppraisal reads; no object built per frame
         }
         const nametagStack = nametags.stackHeightOf(guid); // 0 with no tag shown (always, in DreamWeave: nametags need automation)
@@ -22390,7 +22389,7 @@ async function main() {
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
         const nametagStack = nametags.stackHeightOf(guid);
         if (hintWcid !== null) hintable.push([guid, o.weenieClassId]);
-        objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
+        objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o)), nametagStack });
       }
       // The NPC hint: a visible object with the current step's wcid gets a marker even with no quest status of its own.
       if (hintWcid !== null) {
@@ -22401,7 +22400,7 @@ async function main() {
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
           const nametagStack = nametags.stackHeightOf(o.guid);
-          const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), nametagStack };
+          const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o)), nametagStack };
           hinted.set(o.guid, ob);
           hintable.push([o.guid, o.weenieClassId]);
         }
@@ -24154,6 +24153,12 @@ async function main() {
       };
       /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
       dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count, probeSpots: nametagProbeSpots.size });
+      /** `acDebug.nametagHeights()`: every drawn tagged object's height as the tag rule took it at the last chooser pass (4 Hz, only while nametags are on), and the own character's drawn height measure now. */
+      dbg.nametagHeights = () => ({
+        on: nametagsOn,
+        sources: nametagSourcesDiag,
+        self: nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(aceCharGuid ?? myPlayerGuid ?? 0) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id))),
+      });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**
        * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with
