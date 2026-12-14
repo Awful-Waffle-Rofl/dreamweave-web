@@ -15,7 +15,7 @@
  *     may cast into it drawn from.
  *
  *   `drawn` (the acgl2 install, per frame): whether acgl2 drew its near-cascade casters in the LAST frame it drew. Read between frames by code that must know whether a shadow
- *     caster is still needed (offscreenWiring, gfx/shadows/live.ts casterShadowsLive).
+ *     caster is still needed (dreamweave/perf/offscreenWiring.ts).
  *
  * `takeover` is the install's answer to "does acgl2 draw this frame AND its own shadow" (the knob and the frame); the fit runs only when it answers true. `onFit` is the listener
  * the offscreen-objects safety net installs: the host calls it right after the fit and before any object is posed into acgl2 (a throwing listener is the host's to drop).

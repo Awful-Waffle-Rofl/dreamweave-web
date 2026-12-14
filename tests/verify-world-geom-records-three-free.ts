@@ -7,10 +7,12 @@ import { repoRoot, threeImporters } from '../tools/three-import-count.ts';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom/records must not import three'); });
 
+import { createSkyGradientRecord, gradientSphere } from '@ac/world-geom/records/skyGradient.js';
 import { createSkyVeilRecord, skyVeil, veilSphere } from '@ac/world-geom/records/skyVeil.js';
 import { COLLISION_BUILDING, collisionGroupKey, CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
+import { skyDetail, createSkyDetailRecord, pushSkyDetailMoon, clearSkyDetailRecord } from '@ac/world-geom/records/skyDetail.js';
 import { skyClouds, createSkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
 import { horizonRing, createHorizonRingRecord, setHorizonSector, clearHorizonRing } from '@ac/world-geom/records/horizonRing.js';
 
@@ -30,6 +32,12 @@ describe('world-geom records: three-free', () => {
     expect([ring.sectors.size, ring.triangles, ring.shown, horizonRing.shown]).toEqual([0, 0, false, false]);
     expect(createSkyVeilRecord().faces).toBeNull();
     expect([skyVeil.on, skyVeil.cloudScale, veilSphere().indices.length]).toEqual([false, 1, 27072]);
+    expect([createSkyGradientRecord().on, gradientSphere().indices.length]).toEqual([true, 2880]);
+    const detail = createSkyDetailRecord();
+    pushSkyDetailMoon(detail, 0x1001f67);
+    expect([detail.moonCount, skyDetail.on, skyDetail.moonScale]).toEqual([1, false, 1]);
+    clearSkyDetailRecord(detail);
+    expect([detail.moonCount, detail.discCount]).toEqual([0, 0]);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {
     // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).

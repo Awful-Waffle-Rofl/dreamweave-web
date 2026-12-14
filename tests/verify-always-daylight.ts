@@ -26,6 +26,7 @@ import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { resolve } from 'node:path';
+import { makeFog } from './_harness/skyFogRecord.js';
 
 const REPO = resolve(__dirname, '..');
 const SK = readFileSync(resolve(REPO, 'packages/renderer/src/effects/SkyboxRenderer.ts'), 'utf8');
@@ -60,7 +61,7 @@ describe('FAITHFUL.492 / DECOMP.always-daylight-scope — SkyboxRenderer.setForc
 
   it('pins the sun + ambient to phase 0.5 on the next frame (LScape::SetDay resets the tick timers)', () => {
     const sky = newSky();
-    const fog = new THREE.Fog(0, 1, 2);
+    const fog = makeFog(0, 1, 2);
     sky.setFog(fog);
     sky.syncGameClock(0); // midnight
     sky.update(0.01);

@@ -58,7 +58,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -173,6 +173,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -401,7 +402,6 @@ import { LayoutRenderer } from './ui/LayoutRenderer.js';
 import { UITextureLoader } from './ui/UITextureLoader.js';
 import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/CursorManager.js';
 import { setGlobalCursor } from './ui/GlobalCursor.js';
-import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
 import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
@@ -578,7 +578,7 @@ import { connectionLostText, characterErrorNotice, connectionFailureNotice, NET_
 import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndCause, type DisconnectedCause } from './session/RefusalRoute.js';
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
-import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
+import { DatLightBudget } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
 import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
@@ -2429,8 +2429,6 @@ async function main() {
   preworldReporter?.bootStage('renderer_init');
   await new Promise(r => setTimeout(r, 50));
 
-  // VISUAL.fog-sky-tint-towns — D3D linear range fog (RetailFog.ts), before any program compiles.
-  installRetailFog();
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -2930,7 +2928,6 @@ async function main() {
   // first TimeSync header (sent within seconds of connecting) replaces this
   // with the server's PortalYearTicks clock via skybox.syncGameClock().
   skybox.updateTimeOfDay(0.35);
-  sceneManager.scene.add(skybox.skyObject);
   sceneManager.scene.add(skybox.directionalLight);
   sceneManager.scene.add(skybox.ambient);
   // CORE.17.q — the retail "player light" (SmartBox::viewer_light): white,
@@ -2938,7 +2935,6 @@ async function main() {
   // added to the dynamic light list every frame indoors and out.
   const viewerLight = createViewerLight();
   sceneManager.scene.add(viewerLight);
-  if (sceneManager.scene.fog) skybox.setFog(sceneManager.scene.fog as THREE.Fog);
   if (sceneManager.scene.background instanceof THREE.Color) {
     skybox.setSceneBackground(sceneManager.scene.background);
   }
@@ -3191,8 +3187,6 @@ async function main() {
   let indoorViewGraph: PortalGraph | null = null;
   /** Frames until the next try while a PVS cell's data is still streaming in. */
   let indoorViewPortalRetry = 0;
-  /** DatLightBudget.forEachLight once the budget exists (the pad count's light list). */
-  let indoorViewLights: IndoorViewContext['forEachPointLight'];
   function updateIndoorView(): void {
     let camCell = 0;
     // BUG.doorway-pvs-over-terrain — the camera's cell, not the player's: a camera still in the
@@ -3240,7 +3234,6 @@ async function main() {
       playerCellId: currentSurfaceCellId,
       cellAt: indoorViewCellAt,
       outsidePortals: indoorViewPortals ?? undefined,
-      forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
       portalGraph: indoorViewGraph ?? undefined,
     } : null;
@@ -18449,6 +18442,11 @@ async function main() {
         cameraController.cameraYawOffset = 0;
         return cameraController.yaw;
       },
+      /** Deterministic camera pitch (radians, + = up) for sky captures (tools/acgl2-live-boot-check.ts --pitch). Returns the pitch the camera renders with. */
+      setCameraPitch: (pitch: number) => {
+        cameraController.pitch = pitch;
+        return cameraController.pitch;
+      },
       /** Inspect a GfxObj's physics geometry (BSP + polygons + spheres) for collision debugging. */
       inspectPhysics: (gfxId: number) => {
         const gfx = modelRenderer.loadGfxObj(gfxId);
@@ -22016,51 +22014,15 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  // GAP.2 / CORE.17.h.g.c.c.b — scene-wide DAT light budget: retail's
-  // Render::world_lights static + dynamic lists (see DatLightBudget). The
-  // device cap keeps the enabled total under MAX_VERTEX_UNIFORM_VECTORS (the
-  // lights are summed per vertex since CORE.17.q.a — the fragment stage
-  // carries no light uniforms); the filler step quantises the program
-  // variants (both invisible).
-  const datLightBudget = new DatLightBudget(sceneManager.scene, {
-    deviceMaxLights: deviceLightLimit(sceneManager.renderer?.capabilities.maxVertexUniforms ?? 0),
-    fillerStep: DEFAULT_FILLER_STEP,
-    // PERF.4 — one constant point-light total (caps + external headroom) so
-    // turning never changes the lit programs' variant (see DatLightBudget).
-    fixedLightCount: true,
-  });
+  // BUG.server-object-setup-lights — the scene's light registry: physics objects' Setup lights (ObjectLights) register here as they are built and hang off a carrier under
+  // the scene root. No pool runs over it: acgl2 builds and pools its own lights from the cell and object records (the three point lights are never enabled, nothing reads them).
+  const datLightBudget = new DatLightBudget(sceneManager.scene);
   // BUG.server-object-setup-lights — physics objects' Setup lights
   // (ObjectLights) register here as they are built.
   setObjectLightSink(datLightBudget);
-  // PERF.external-light-registry — the one non-DAT point light, counted from the registry each frame.
-  datLightBudget.registerExternalLight(viewerLight);
-  indoorViewLights = (visit) => datLightBudget.forEachLight(visit);
   const datLightViewerPos = new THREE.Vector3();
-  // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): 0x43ffd0's caps, each
-  // light ranked by its owner's origin from the player's current cell's frame (0x43f7b0).
+  // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
-  // Every era's insertion ranks a light by its owner's origin (0054d1b0 / 0x43f7b0).
-  datLightBudget.rankFromHolder = lightPoolRanksFromOwner(eraRules.world.lightPool);
-  const datLightCellOrigin = new THREE.Vector3();
-  let datLightCellOriginId = -1;
-  let datLightCellOriginFound = false;
-  let datLightCellOriginTriedAt = -Infinity;
-  /** The world origin of the env cell the player stands in (its group's position), or null. */
-  function playerCellFrameOrigin(): THREE.Vector3 | null {
-    const cell = (movementSync?.lastSentFrame?.cellId ?? 0) >>> 0;
-    if ((cell & 0xffff) < 0x100) return null; // a land cell: no pool lights reach its draws
-    const now = performance.now();
-    // A scene search: on a cell change, and while the cell's group isn't built yet at most twice a second.
-    if (cell !== datLightCellOriginId || (!datLightCellOriginFound && now - datLightCellOriginTriedAt >= 500)) {
-      datLightCellOriginId = cell;
-      datLightCellOriginTriedAt = now;
-      // The cell's frame origin from its dat (the cell has no scene group any more: acgl2 draws it, C3-cl).
-      const env = envCellRenderer.loadEnvCell(cell);
-      datLightCellOriginFound = !!env;
-      if (env) datLightCellOrigin.set(((cell >>> 24) & 0xff) * 192 + env.position.origin.x, env.position.origin.z, ((cell >>> 16) & 0xff) * 192 + env.position.origin.y);
-    }
-    return datLightCellOriginFound ? datLightCellOrigin : null;
-  }
 
   // The browser stops rAF for a hidden, minimized or covered window; the worker's beat keeps the game
   // simulating (no drawing) so movement, physics and the agent's tasks carry on (scene/BackgroundTicker.ts).
@@ -23729,17 +23691,6 @@ async function main() {
     dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
 
-    // GAP.2 / CORE.17.h.g.c.c.b — DAT light budget: rebuild retail's
-    // distance-sorted static / dynamic light lists from the player position
-    // (Render::player_pos) under SetDegradeLevelInternal's caps
-    // (max_static_lights / max_dynamic_lights — 40 / 7 at deg_mul 0) and
-    // enable exactly the lights the lists keep.
-    datLightBudget.update(
-      (ac1999LightPool ? playerCellFrameOrigin() : null) ?? (playerModel ? playerModel.position : datLightViewerPos),
-      undefined,
-      ac1999LightPool ? ac1999LightCaps(degradeLod.controller.degMul) : degradeLod.controller.derived,
-    );
-
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
     // and scissored warm passes; during play, newly streamed subtrees get an
     // async compile + a 1x1 geometry-upload draw.
@@ -23972,6 +23923,8 @@ async function main() {
     /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
     get combatOverlay() { return combatOverlay; },
     serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
+    /** C4-fg: the sky fog record (colour, range, on) the frame reads; live probes read the fog here. */
+    skyFog,
     get playerModel() { return playerModel; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */
@@ -24039,8 +23992,6 @@ async function main() {
       degMul: degradeLod.controller.degMul,
       /** Render::SetDegradeLevelInternal's derived caps / cut-offs + the live *_2dsq. */
       derived: { ...degradeLod.controller.derived, objectDistance2dSq: degradeLod.controller.objectDistance2dSq, particleDistance2dSq: degradeLod.controller.particleDistance2dSq },
-      /** CORE.17.h.g.c.c.b — the world-light lists (static / dynamic actives, fillers, caps) + the viewer light's active state. */
-      lights: { ...datLightBudget.census(), viewerLightActive: viewerLight.visible },
       fps: degradeLod.framesPerSecond,
     }),
     /** Frame-pacing telemetry: simulated vs wall time (see frameStats above). */
@@ -24138,10 +24089,10 @@ async function main() {
       horizon: new HorizonAdopter(),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
       markers: new MarkerAdopter(markerRecord),
-      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
-      skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
+      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
+      skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
-      skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyDetail: new SkyDetailAdopter(),
       skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       roots: { skyPivots: () => skybox.skyPivots },

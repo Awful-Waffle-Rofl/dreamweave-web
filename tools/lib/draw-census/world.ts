@@ -242,12 +242,10 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const skybox = new SkyboxRenderer(regionDesc.skyInfo, regionDesc.gameTime);
   skybox.pinDayGroup(options.dayGroup ?? 0);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
-  sceneManager.scene.add(skybox.skyObject);
   sceneManager.scene.add(skybox.directionalLight);
   sceneManager.scene.add(skybox.ambient);
   const viewerLight = createViewerLight();
   sceneManager.scene.add(viewerLight);
-  if (sceneManager.scene.fog) skybox.setFog(sceneManager.scene.fog as THREE.Fog);
   if (sceneManager.scene.background instanceof THREE.Color) skybox.setSceneBackground(sceneManager.scene.background);
   // main.ts:2777-2787 - sky objects (clouds, sun, moons, stars), then the phase re-applied.
   skybox.initSkyObjects(modelRenderer);

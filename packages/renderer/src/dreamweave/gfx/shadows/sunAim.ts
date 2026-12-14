@@ -24,7 +24,7 @@
 import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxRuntime } from '../runtime.js';
-import { skyDetailTargets } from '../skydetail/index.js';
+import { skyDetailTargets } from '../skydetail/targets.js';
 
 /** The lowest elevation (degrees) the aimed light takes while retail's own light is at least this high. */
 export const SUN_AIM_FLOOR_DEG = 2;

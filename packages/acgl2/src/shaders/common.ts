@@ -16,7 +16,8 @@
  * `smoothstep(near, far, vFogDepth)` after that encode. That round trip is three-specific and is why acgl2 does not copy it.
  *
  * ---- Fog: retail's per-VERTEX LINEAR fog (FOGVERTEXMODE=LINEAR, FOGTABLEMODE=NONE; SetDefaultD3DStates @ 005a3800) -------------
- * The vertex stage computes the fog amount `(depth - near) / (far - near)` clamped to 0..1 from the view depth (clip w) and the
+ * The vertex stage computes the fog amount `(depth - near) / (far - near)` clamped to 0..1 from the eye-to-vertex DISTANCE (RANGEFOGENABLE = 1;
+ * `length` of the camera-relative position, not the view depth) and the
  * fragment stage mixes it over the colour (colour * (1 - f) + fogColor * f). D3D interpolates that per-vertex factor linearly in
  * SCREEN space; GLSL ES 3.00 varyings are perspective-correct and `noperspective` does not exist, so the factor travels as
  * `vec2(f * w, w)`: perspective-correct interpolation of both and a divide recovers the screen-space linear value exactly.
@@ -105,10 +106,14 @@ export function reencode(p: ShaderParams, v: string): string {
   return p.linearTex ? `  ${v}.rgb = acLinearToSRGB( ${v}.rgb );\n` : '';
 }
 
-/** Vertex-stage fog (see the header): the varying carries vec2(f * w, w). */
-export const GLSL_VERTEX_FOG = `vec2 vertexFog(float depth) {
-  float f = u_fogColor.w > 0.5 ? clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
-  return vec2(f * depth, depth);
+/**
+ * Vertex-stage fog (see the header): the varying carries vec2(f * w, w). The factor is linear in `range`, the eye-to-vertex DISTANCE
+ * (D3DRS_RANGEFOGENABLE = 1: retail and the pre-acgl2 client fog by the length of the view-space position, not the view depth), and `w` is the clip
+ * w, which only makes the screen-space interpolation come out affine (the ratio of the two interpolated components is the interpolated factor).
+ */
+export const GLSL_VERTEX_FOG = `vec2 vertexFog(float range, float w) {
+  float f = u_fogColor.w > 0.5 ? clamp((range - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
+  return vec2(f * w, w);
 }
 `;
 

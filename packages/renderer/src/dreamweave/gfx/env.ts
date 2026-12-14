@@ -6,6 +6,7 @@
 import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
+import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
 import { backdropVisible, backdropVisibleMemo, type IndoorViewContext } from '../../scene/IndoorView.js';
@@ -96,16 +97,12 @@ export interface GfxWorldEnv {
    * `reapplyFog` (when the host has it) runs a fog tick now, so a changed extension value reaches the fog at once.
    */
   fogHost(): { setFogExtension(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void } | null;
-  /** False while DisableDistanceFog (or the fog system) has nulled scene.fog. */
+  /** False while DisableDistanceFog (or the fog system) has switched the fog record off. */
   distanceFogEnabled(): boolean;
   /** Map View is on (SceneManager.isFogSystemDisabled). */
   mapView(): boolean;
   /** The sky's ambient light (SkyboxRenderer.ambient), or null before the sky exists. The retail sky materials are lit by it and the sun. */
   skyAmbient(): THREE.AmbientLight | null;
-  /** The sky's gradient sphere (SkyboxRenderer.skyObject), drawn behind the sky objects, or null before the sky exists. */
-  skyGradient(): THREE.Object3D | null;
-  /** The scene background colour (the fog colour SkyboxRenderer publishes), or null when it is not a colour. */
-  skyBackground(): THREE.Color | null;
   /** An environs (EnvironChange) fog override is active (SkyboxRenderer.environOverrideState is set). */
   fogOverrideActive(): boolean;
   /** The environs override's blend, 0 at its start to 1 and above at full (SkyboxRenderer.environOverrideTransition); 0 without one. */
@@ -153,8 +150,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   distanceFogEnabled: () => true,
   mapView: () => false,
   skyAmbient: () => null,
-  skyGradient: () => null,
-  skyBackground: () => null,
   fogOverrideActive: () => false,
   fogOverrideTransition: () => 0,
   dayGroup: () => -1,
@@ -168,7 +163,7 @@ export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
-    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void; readonly skyObject?: THREE.Object3D | null;
+    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
@@ -184,8 +179,10 @@ export interface GfxWorldEnvSources {
   } | null | undefined;
   /** The horizon ring's landblock source (horizon/landHeights.ts createLandHeights). Absent: none. */
   landHeights?: () => GfxLandHeights | null;
-  /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
-  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown; readonly background?: unknown };
+  /** The sky fog record (`records/skyLight`) whose `on` is `distanceFogEnabled`. Absent: the shared one. */
+  fog?: SkyFogRecord;
+  /** The scene manager's camera and map-view state (structural: env.ts never imports SceneManager). */
+  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined;
     readonly isFogSystemDisabled: boolean;
     /** The indoor view and the render counter: `outdoorSurfacesInView` reads them (`indoorBackdropOf` below). Absent: never indoors. */
     readonly indoorView?: IndoorViewContext | null; readonly renderSerial?: number };
@@ -211,6 +208,7 @@ export function indoorBackdropOf(
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
+  const fogRec = src.fog ?? sharedFog;
   // One wrapper for the env's lifetime: haze reads fogHost() every frame, so it must not allocate.
   const fogHost: ReturnType<GfxWorldEnv['fogHost']> = typeof src.skybox.setFogExtension === 'function'
     ? {
@@ -236,14 +234,9 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     effectiveDrawDistance: () => src.effectiveDrawDistance?.() ?? 8,
     loadedDrawDistance: () => src.loadedDrawDistance?.() ?? Infinity,
     fogHost: () => fogHost,
-    distanceFogEnabled: () => (src.sceneManager ? src.sceneManager.scene.fog != null : true),
+    distanceFogEnabled: () => (src.sceneManager ? fogRec.on : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,
     skyAmbient: () => src.skybox.ambient ?? null,
-    skyGradient: () => src.skybox.skyObject ?? null,
-    skyBackground: () => {
-      const bg = src.sceneManager?.scene.background as { isColor?: boolean } | null | undefined;
-      return bg && bg.isColor === true ? bg as THREE.Color : null;
-    },
     fogOverrideActive: () => src.skybox.environOverrideState != null,
     fogOverrideTransition: () => src.skybox.environOverrideTransition ?? 0,
     dayGroup: () => src.skybox.dayGroupIndex ?? -1,

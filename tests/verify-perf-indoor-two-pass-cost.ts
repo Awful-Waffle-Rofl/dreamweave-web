@@ -5,12 +5,11 @@
  * tools/bench-indoor-view.ts on a town-sized scene (18.7k objects, a real
  * WebGLRenderer on the stub context, interleaved medians): ordinary frame
  * 4.9 ms, indoor frame 6.9 ms (+42%). The second render() repeated three's
- * scene.updateMatrixWorld (1.4 ms: every unfrozen node) and the pad-light
- * count walked every visible node (0.5 ms).
+ * scene.updateMatrixWorld (1.4 ms: every unfrozen node) and a point-light
+ * pad count (deleted since: three draws no world) walked every visible node (0.5 ms).
  *
  * Now (scene/IndoorView.ts renderIndoorView):
  *  - the world matrices update once per indoor frame;
- *  - the pad count comes from the DAT light list (DatLightBudget.forEachLight);
  *  - the landscape backdrop draws only while an outside portal of the
  *    viewer's cells is in view: PView::DrawCells @ 005a4840 draws LScape only
  *    when `outside_view.view_count != 0`, and PView::ClipPortals @ 005a5520
@@ -30,7 +29,6 @@ import {
   backdropVisible, nearPlaneInsideCell, outsidePortalPolygons, outsideViewVisible, portalPolygonInFrustum, renderIndoorView,
   type IndoorViewContext, type OutsidePortalCellData, type PortalPolygon,
 } from '../packages/renderer/src/scene/IndoorView.js';
-import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
@@ -79,10 +77,7 @@ function shopScene() {
   cell.add(new THREE.Mesh(geo, mat), sconce);
   scene.add(terrain, door, lampPost, npc, cell, new THREE.DirectionalLight(), new THREE.AmbientLight(), new THREE.PointLight());
   for (const o of [terrain, door, cell, npc, lampPost]) o.position.set(0, 0, -5);
-  const lights: THREE.Object3D[] = [];
-  scene.traverse((o) => { if (o.userData.datLight) lights.push(o); });
-  const forEachPointLight: IndoorViewContext['forEachPointLight'] = (visit) => { for (const l of lights) visit(l); };
-  return { scene, door, cell, npc, lampPost, forEachPointLight };
+  return { scene, door, cell, npc, lampPost };
 }
 
 const doorway = (z: number): PortalPolygon => [
@@ -97,11 +92,6 @@ function camera(): THREE.PerspectiveCamera {
   return cam;
 }
 
-const pointLightsSeen = (scene: THREE.Scene) => {
-  let n = 0;
-  scene.traverseVisible((x) => { if ((x as THREE.PointLight).isPointLight) n++; });
-  return n;
-};
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -111,13 +101,12 @@ describe('PERF.indoor-two-pass-cost — the scene graph is walked once per indoo
     const { renderer } = createStubRenderer();
     const s = shopScene();
     const cam = camera();
-    // A first indoor frame adds its pad lights (top-level nodes the ordinary frame then walks too).
-    renderIndoorView(renderer, s.scene, cam, ctx({ outsidePortals: [ahead], forEachPointLight: s.forEachPointLight }));
+    renderIndoorView(renderer, s.scene, cam, ctx({ outsidePortals: [ahead] }));
     spy.mockClear();
     renderer.render(s.scene, cam);
     const ordinary = spy.mock.calls.length;
     spy.mockClear();
-    renderIndoorView(renderer, s.scene, cam, ctx({ outsidePortals: [ahead], forEachPointLight: s.forEachPointLight }));
+    renderIndoorView(renderer, s.scene, cam, ctx({ outsidePortals: [ahead] }));
     expect(ordinary).toBeGreaterThan(10);
     expect(spy.mock.calls.length).toBeLessThanOrEqual(ordinary);
     // The scene's own flag is back for the next ordinary frame.
@@ -170,7 +159,7 @@ describe('PERF.indoor-two-pass-cost — PView::DrawCells draws the landscape onl
     const order: string[] = [];
     s.door.onBeforeRender = () => { order.push('door'); };
     (s.cell.children[0] as THREE.Mesh).onBeforeRender = () => { order.push('cell'); };
-    renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [ahead], forEachPointLight: s.forEachPointLight }));
+    renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [ahead] }));
     expect(order).toEqual(['door', 'cell']);
     expect(stub.log.clears[0] & GL_COLOR_BUFFER_BIT).not.toBe(0);
     expect(stub.log.clears.slice(1)).toEqual([GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT]); // Clear(4) + the punch-bit stencil (BUG.cell-floor-terrain-fight)
@@ -184,7 +173,7 @@ describe('PERF.indoor-two-pass-cost — PView::DrawCells draws the landscape onl
     s.door.onBeforeRender = () => { order.push('door'); };
     (s.cell.children[0] as THREE.Mesh).onBeforeRender = () => { order.push('cell'); };
     const render = vi.spyOn(renderer, 'render');
-    renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [behind], forEachPointLight: s.forEachPointLight }));
+    renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [behind] }));
     expect(render).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['cell']);
     expect(stub.log.clears).toHaveLength(1);
@@ -228,62 +217,6 @@ describe('PERF.indoor-two-pass-cost — PView::DrawCells draws the landscape onl
     const render = vi.spyOn(renderer, 'render');
     renderIndoorView(renderer, shopScene().scene, cam, room(0.15));
     expect(render).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('PERF.indoor-two-pass-cost — pads from the DAT light list keep the outdoor program variants', () => {
-  for (const [label, portals] of [['doorway in view', ahead], ['doorway behind', behind]] as const) {
-    it(`${label}: every pass sees the ordinary frame's point-light count, and it matches the scene walk`, () => {
-      const { renderer } = createStubRenderer();
-      const s = shopScene();
-      const single = pointLightsSeen(s.scene);
-      const counts: number[] = [];
-      const real = renderer.render.bind(renderer);
-      renderer.render = (scene: THREE.Object3D, cam: THREE.Camera) => { counts.push(pointLightsSeen(s.scene)); real(scene, cam); };
-      renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [portals], forEachPointLight: s.forEachPointLight }));
-      const fromList = [...counts];
-      counts.length = 0;
-      renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [portals] }));
-      expect(fromList.every((c) => c === single)).toBe(true);
-      expect(fromList).toEqual(counts);
-      expect(pointLightsSeen(s.scene)).toBe(single);
-    });
-  }
-
-  it('a disabled light, a light under a hidden group and a light no longer in the scene are not counted', () => {
-    const { renderer } = createStubRenderer();
-    const s = shopScene();
-    const off = datLight(false);
-    const hiddenGroup = new THREE.Group();
-    hiddenGroup.visible = false;
-    const underHidden = datLight();
-    hiddenGroup.add(underHidden);
-    s.lampPost.add(off, hiddenGroup);
-    const gone = datLight();
-    const list: THREE.Object3D[] = [off, underHidden, gone];
-    s.forEachPointLight!((l) => { list.push(l); });
-    const single = pointLightsSeen(s.scene);
-    const counts: number[] = [];
-    const real = renderer.render.bind(renderer);
-    renderer.render = (scene: THREE.Object3D, cam: THREE.Camera) => { counts.push(pointLightsSeen(s.scene)); real(scene, cam); };
-    renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [ahead], forEachPointLight: (v) => { for (const l of list) v(l); } }));
-    expect(counts).toEqual([single, single]);
-  });
-
-  it('DatLightBudget.forEachLight lists the gathered DAT lights and the tracked object lights, never its fillers', () => {
-    const s = shopScene();
-    const budget = new DatLightBudget(s.scene, { fixedLightCount: true });
-    const objectLight = datLight();
-    objectLight.userData.datLightTracked = true;
-    s.scene.add(objectLight);
-    budget.track(objectLight);
-    budget.update(new THREE.Vector3(0, 0, 0), 0);
-    const listed: THREE.Object3D[] = [];
-    budget.forEachLight((l) => listed.push(l));
-    const dat: THREE.Object3D[] = [];
-    s.scene.traverse((o) => { if (o.userData.datLight && !o.userData.datLightFiller) dat.push(o); });
-    expect(new Set(listed)).toEqual(new Set([...dat, objectLight]));
-    expect(listed.some((l) => l.userData.datLightFiller)).toBe(false);
   });
 });
 

@@ -35,6 +35,8 @@ interface Entry {
   readonly anchor: AnchorNode;
   readonly rec: ObjectRecord;
   readonly guid: number;
+  /** Where this entry sits in `entries`: kept current by the swap-remove in `unlink`, so a release costs no search. */
+  index: number;
 }
 
 /** `part_<n>`'s n, or -1: no regular expression, so the per-frame walk of a part emitter's anchor allocates nothing. */
@@ -76,7 +78,7 @@ export class StaticAnchorRecords {
     rec.drawn = true;
     this.copyRoot(anchor, rec);
     if (setup) writePartFrames(rec, null, this.restFrames(setup), 0);
-    const entry: Entry = { anchor, rec, guid };
+    const entry: Entry = { anchor, rec, guid, index: this.entries.length };
     this.entries.push(entry);
     this.byAnchor.set(anchor, entry);
     linkPartRecord(anchor, rec);
@@ -88,8 +90,8 @@ export class StaticAnchorRecords {
     const entry = this.byAnchor.get(anchor);
     if (entry === undefined) return false;
     this.byAnchor.delete(anchor);
-    const at = this.entries.indexOf(entry);
-    if (at >= 0) { const last = this.entries.pop()!; if (last !== entry) this.entries[at] = last; }
+    const last = this.entries.pop()!;
+    if (last !== entry) { this.entries[entry.index] = last; last.index = entry.index; }
     unlinkPartRecord(anchor); // before the record goes back to the pool: a stale anchor must not write the next record
     this.store.remove(entry.guid);
     return true;

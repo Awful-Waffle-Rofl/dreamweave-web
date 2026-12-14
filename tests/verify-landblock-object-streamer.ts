@@ -748,6 +748,26 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
     expect(h.scene.has(tagged[0])).toBe(true);
   });
 
+  for (const how of ['returns null', 'throws'] as const) {
+    it(`an animated static whose mesh build ${how} is still placed and still registers its collision (collision does not wait on a three mesh)`, () => {
+      const warns: string[] = [];
+      const animSetup = { defaultScript: 0, defaultAnimation: 0x0300091d, parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as unknown as SetupModel;
+      const h = makeStreamer({
+        stabIds: [ANIM_STATIC],
+        extra: {
+          setupModels: { createSetupMesh: () => { if (how === 'throws') throw new Error('mesh failed'); return null; }, loadSetupModel: () => animSetup },
+          warn: { warn: (d) => { warns.push(d); } },
+        },
+      });
+      h.streamer.loadNow(0x20, 0x30);
+      expect(h.scene.size).toBe(0); // no mesh, so no animation host
+      expect(h.streamer.totalModelsPlaced).toBe(2); // the static (placed, no mesh) and the harness's building: a count of placements, not of meshes built (nothing gates on it)
+      // the STATIC's own collision key (the building registers its own `bl:` keys, so a non-empty list alone would not tell)
+      expect((h.streamer.blockCollisionKeys((0x20 << 8) | 0x30) ?? []).filter((k) => typeof k === 'string' && k.startsWith('st:'))).toEqual(['st:8240:0:c0']);
+      expect(warns.some((w) => /failed to build/.test(w))).toBe(how === 'throws');
+    });
+  }
+
   it('animated scenery placements become per-object meshes at their placement matrix; the rest build nothing', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [0x01000077, ANIM_SCENERY], defaultAnims: { [ANIM_SCENERY]: 0x03000751 } });
     h.streamer.loadNow(0x20, 0x30);

@@ -211,20 +211,25 @@ function main(): unknown {
   frame({ ambient: [0.2, 0.2, 0.2], objectAmbientScale: 2 });
   check('lighting: objectAmbientScale 2', draw(rows3), [{ part: 0, want: mul(R, 0.4) }]);
 
-  // 5. fog, retail's linear per-vertex model: view depth (clip w) is 1.0 here. near 0.75 / far 1.75 puts the sample at 25% of the
-  //    range: linear gives 0.25, smoothstep would give 0.156, so this cannot pass by accident. The fog mixes into the colour after
+  // 5. fog, retail's linear per-vertex model over the eye DISTANCE (RANGEFOGENABLE; C4-fg): the triangle sits at z = 0.5, so each vertex's range is
+  //    hypot(x, y, 0.5) and the sample is the screen-space blend of the three vertex factors (rangeFog). near 0.5 / far 1.5 puts the sample near
+  //    30% of the range: linear gives it, smoothstep would give about 0.2, so this cannot pass by accident. The fog mixes into the colour after
   //    the modulate, in the same (gamma) space.
+  const rangeFog = (x0: number, near: number, far: number): number => {
+    const f = (x: number, y: number): number => Math.min(1, Math.max(0, (Math.hypot(x, y, 0.5) - near) / (far - near)));
+    return 0.375 * f(x0 - 0.2, -0.2) + 0.375 * f(x0 + 0.2, -0.2) + 0.25 * f(x0, 0.2); // the sample (x0, -0.1) in the triangle (x0 -+ 0.2, -0.2), (x0, 0.2)
+  };
   const fogMix = (c: number[], fog: number[], f: number): number[] => c.slice(0, 3).map((v, i) => Math.round(v * (1 - f) + fog[i] * 255 * f));
-  frame({ fog: { color: [0, 0, 1], near: 0.75, far: 1.75 } });
-  check('fog: linear at 25% of the range (0.25, not smoothstep 0.156)', draw(rows3), [{ part: 0, want: fogMix(R, [0, 0, 1], 0.25) }]);
+  frame({ fog: { color: [0, 0, 1], near: 0.5, far: 1.5 } });
+  check('fog: linear in the eye distance (not smoothstep, not the view depth)', draw(rows3), [{ part: 0, want: fogMix(R, [0, 0, 1], rangeFog(partX[0], 0.5, 1.5)) }]);
   frame({ fog: { color: [0, 0, 1], near: 0.1, far: 0.5 } });
   check('fog: past far is fully fogged', draw(rows3), [{ part: 0, want: [0, 0, 255] }]);
   frame({ fog: { color: [0, 0, 1], near: 2, far: 3 } });
   check('fog: nearer than near is unfogged', draw(rows3), [{ part: 0, want: R.slice(0, 3) }]);
-  frame({ fog: { color: [0, 0, 1], near: 0.75, far: 1.75 } });
+  frame({ fog: { color: [0, 0, 1], near: 0.5, far: 1.5 } });
   check('fog: an additive surface is not fogged (flags bit 0)', (() => { surf(7, layers[0], { flags: 1 }); return draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 7]])); })(), [{ part: 0, want: R.slice(0, 3) }]);
 
-  // 5b. screen-space interpolation of the vertex fog: a triangle whose vertices sit at view depth 1, 3, 1 (proj: clip.w = z,
+  // 5b. screen-space interpolation of the vertex fog: a triangle whose vertices sit at view depth 1, 3, 1 (eye distance w * hypot(sx, sy, 1); proj: clip.w = z,
   //     clip.z = 0). D3D interpolates the per-vertex factor linearly in SCREEN space; a plain GLSL varying would be perspective
   //     correct and give a visibly different factor at the same pixel.
   {
@@ -235,7 +240,7 @@ function main(): unknown {
       normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1],
     });
     a.parts!.set(10, ident(), [0, 0, 0], 0);
-    e.frame({ proj: persp, fog: { color: [0, 0, 1], near: 0, far: 4 } }, [0, 0, 0], [0, 0, 0]);
+    e.frame({ proj: persp, fog: { color: [0, 0, 1], near: 0, far: 8 } }, [0, 0, 0], [0, 0, 0]);
     const buf = draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[10, 0]], fogMesh));
     const [X, Y] = [W / 2, 8]; // pixel column 32, row 8: just inside the bottom edge (y = -0.8 is row 6.4)
     const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
@@ -244,8 +249,9 @@ function main(): unknown {
     const l0 = ((sy[1] - sy[2]) * (nx - sx[2]) + (sx[2] - sx[1]) * (ny - sy[2])) / d;
     const l1 = ((sy[2] - sy[0]) * (nx - sx[2]) + (sx[0] - sx[2]) * (ny - sy[2])) / d;
     const l2 = 1 - l0 - l1;
-    const affine = (l0 * w[0] + l1 * w[1] + l2 * w[2]) / 4; // linear in depth per vertex: f = depth / 4
-    const persCorrect = 1 / (l0 / w[0] + l1 / w[1] + l2 / w[2]) / 4;
+    const rg = w.map((wi, i) => wi * Math.hypot(sx[i]!, sy[i]!, 1)); // the eye distance of each vertex (position = (sx w, sy w, w))
+    const affine = (l0 * rg[0]! + l1 * rg[1]! + l2 * rg[2]!) / 8; // linear in range per vertex: f = range / 8
+    const persCorrect = (l0 / w[0]! * rg[0]! + l1 / w[1]! * rg[1]! + l2 / w[2]! * rg[2]!) / (l0 / w[0]! + l1 / w[1]! + l2 / w[2]!) / 8;
     checkAt('fog: per-vertex factor interpolates linearly in SCREEN space', buf, X, Y, fogMix(R, [0, 0, 1], affine),
       `affine f=${affine.toFixed(3)} (a perspective-correct varying would give ${persCorrect.toFixed(3)})`);
   }
@@ -310,8 +316,8 @@ function main(): unknown {
     results.push({ name: 'detail: control - the detail changes the pixel by more than the tolerance (a draw that ignored the sampler would fail the check above)', samples: [], ok: Math.max(...dWant.map((v, i) => Math.abs(v - plainWant(G)[i]))) > TOL * 3, note: `${dWant} vs ${plainWant(G)}` });
     frameD({ detailBuilding: 0 });
     check('detail: tiling 0 in the Frame block (option off) draws plain', draw(rows3), [{ part: 1, want: plainWant(G) }]);
-    frameD({ fog: { color: [0, 0, 1], near: 0.75, far: 1.75 } });
-    check('detail: fog fogs the detail colour too (retail fogs the second draw)', draw(rows3), [{ part: 1, want: want(G, 0.25, [0, 0, 1], 0, 0) }]);
+    frameD({ fog: { color: [0, 0, 1], near: 0.5, far: 1.5 } });
+    check('detail: fog fogs the detail colour too (retail fogs the second draw)', draw(rows3), [{ part: 1, want: want(G, rangeFog(partX[1], 0.5, 1.5), [0, 0, 1], 0, 0) }]);
     frameD({ outputSrgb: false });
     check('detail: linear target decodes the detailed colour once at the end', draw(rows3), [{ part: 1, want: want(G, 0, [0, 0, 0], 0, 0).map(lin) }]);
     // clip pass: the base draw keeps the pixel (texel alpha 100/255 >= ref), the detail draw keeps its alpha test with the DETAIL alpha (90/255 = 0.353)

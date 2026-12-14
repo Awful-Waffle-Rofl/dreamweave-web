@@ -106,7 +106,6 @@
       ],
       "fidelity": "tradeoff",
       "scenarios": ["town-noon"],
-      "screen": "shadows.off",
       "status": "shelved"
     },
     {
@@ -140,7 +139,6 @@
       ],
       "fidelity": "transparent",
       "scenarios": ["town-noon"],
-      "screen": "shadows.off",
       "status": "shelved"
     },
     {
@@ -187,7 +185,6 @@
       ],
       "fidelity": "tradeoff",
       "scenarios": ["tent-a1a4"],
-      "screen": "lights.total8",
       "status": "idea"
     }
   ]

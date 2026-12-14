@@ -9,7 +9,7 @@ const { browser, page } = await enterWorld({ gpu: true });
 let done = false; page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi Holtburg'); for (let i = 0; i < 90 && !done; i++) await page.waitForTimeout(500); await page.waitForTimeout(3000);
 const st = () => page.evaluate(`(() => { const a = window.__ac; const sc = a.sceneManager.scene; let amb = 0; const lv = []; sc.traverse(o => { if (o.isAmbientLight) { amb++; lv.push(+o.intensity.toFixed(3)); } });
-  const f = sc.fog; return JSON.stringify({ t: +(a.skybox.environOverrideTransition ?? -1).toFixed(2), ov: !!a.skybox.environOverrideState, ambLights: amb, amb: lv, fog: f ? [+f.near.toFixed(0), +f.far.toFixed(0), '#' + f.color.getHexString()] : null }); })()`);
+  const r = a.skyFog; const f = r.on ? { near: r.near, far: r.far, hex: [0, 1, 2].map((i) => Math.round(r.color[i] * 255).toString(16).padStart(2, '0')).join('') } : null; return JSON.stringify({ t: +(a.skybox.environOverrideTransition ?? -1).toFixed(2), ov: !!a.skybox.environOverrideState, ambLights: amb, amb: lv, fog: f ? [+f.near.toFixed(0), +f.far.toFixed(0), '#' + f.hex] : null }); })()`);
 console.log('before', await st());
 await adminCommand(page, '@setlbenviron RedFog');
 for (let i = 0; i < 14; i++) { await page.waitForTimeout(2000); console.log('red +' + (2 * (i + 1)) + 's', await st()); }

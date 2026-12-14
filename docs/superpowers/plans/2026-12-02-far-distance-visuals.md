@@ -1,5 +1,7 @@
 # Far-Distance Visuals Implementation Plan
 
+> **Superseded by C4-fg (2026-12-14):** `RetailFog` and three's `scene.fog` are deleted; fog is the three-free record `packages/world-geom/src/records/skyLight.ts` (`skyFog`), read by acgl2's frame input. Text below that names them describes the pre-acgl2 design.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make long-distance outdoor views read as landscape instead of a pale flat band. On Low and

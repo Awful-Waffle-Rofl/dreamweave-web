@@ -2,7 +2,7 @@
  * tools/lib/draw-census-lib.ts - the draw census's pure parts, on synthetic three.js scenes drawn by a real
  * THREE.WebGLRenderer over the recording stub context (no DATs, no world). Counting: an InstancedMesh is one draw,
  * a three-group mesh three, a double-sided transparent mesh two, a mesh outside the frustum none; passes are
- * attributed to the render / shadow-map entry that issued them. The matrix walk count matches what the shipped
+ * attributed to the render entry that issued them. The matrix walk count matches what the shipped
  * hidden-subtree skip actually visits. Ratchet and calibration verdicts, the row plan and the virtual clock.
  */
 import { execFileSync } from 'node:child_process';
@@ -83,46 +83,27 @@ describe('draw counting (three.js decides, DRAW_CENSUS_SRC counts)', () => {
     expect(r.passes).toEqual([{ key: 'render:Scene>screen', draws: 1 }]);
   });
 
-  it('an extra render to a target and a shadow-map render are their own passes', async () => {
+  it('an extra render to a target is its own pass', async () => {
     const { renderer } = createStubRenderer(128, 64);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.autoUpdate = false;
     const scene = new THREE.Scene();
-    const caster = new THREE.Mesh(box(), new THREE.MeshLambertMaterial());
-    caster.castShadow = true;
-    scene.add(caster);
-    const sun = new THREE.DirectionalLight();
-    sun.castShadow = true;
-    sun.position.set(5, 10, 5);
-    scene.add(sun, sun.target);
+    scene.add(new THREE.Mesh(box(), new THREE.MeshBasicMaterial()));
     const rt = new THREE.WebGLRenderTarget(32, 16);
     const quadScene = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial());
     quadScene.name = 'post';
     const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const cam = camera();
-    // As gfx/shadows/pass.ts does: the cascades render from inside a render() of an empty carrier (three has a
-    // render state only there), so the carrier's own entry draws nothing and the shadow entry is innermost.
-    const carrier = new THREE.Scene();
-    carrier.name = 'carrier';
-    carrier.onAfterRender = () => {
-      sun.shadow.needsUpdate = true;
-      renderer.shadowMap.needsUpdate = true; // autoUpdate off: this render is the only shadow pass
-      renderer.shadowMap.render([sun], scene, cam);
-    };
     const r = await measureFrame(renderer, () => {
       scene.updateMatrixWorld();
-      renderer.render(carrier, cam);
       renderer.setRenderTarget(rt);
       renderer.render(scene, cam);
       renderer.setRenderTarget(null);
       renderer.render(quadScene, quadCam);
     });
     expect(r.passes).toEqual([
-      { key: 'shadow:Scene', draws: 1 },
       { key: 'render:Scene>rt32x16', draws: 1 },
       { key: 'render:post>screen', draws: 1 },
     ]);
-    expect(r.draws).toBe(3);
+    expect(r.draws).toBe(2);
   });
 
   it('averages over several measured frames, after one warm-up', async () => {
@@ -139,39 +120,29 @@ describe('draw counting (three.js decides, DRAW_CENSUS_SRC counts)', () => {
   });
 
   it('counts a pass that runs every 4th frame, at every phase, as its exact per-frame mean', async () => {
-    // The far shadow cascade's shape: a shadow pass from a carrier render on one frame in four (SH_FAR_EVERY).
+    // A periodic pass: a second render of its own scene on one frame in four.
     for (let phase = 0; phase < 4; phase++) {
       const { renderer } = createStubRenderer(64, 64);
-      renderer.shadowMap.enabled = true;
-      renderer.shadowMap.autoUpdate = false;
       const scene = new THREE.Scene();
-      const sun = new THREE.DirectionalLight();
-      sun.castShadow = true;
-      scene.add(sun);
       const m = new THREE.Mesh(box(), new THREE.MeshBasicMaterial());
       m.name = 'caster';
-      m.castShadow = true;
       scene.add(m);
+      const periodic = new THREE.Scene();
+      periodic.name = 'Periodic';
+      periodic.add(new THREE.Mesh(box(), new THREE.MeshBasicMaterial()));
+      periodic.children[0].name = 'caster';
       const cam = camera();
-      const carrier = new THREE.Scene();
-      carrier.name = 'carrier';
       let frame = 0;
-      carrier.onAfterRender = () => {
-        if (frame % 4 !== phase) return;
-        sun.shadow.needsUpdate = true;
-        renderer.shadowMap.needsUpdate = true;
-        renderer.shadowMap.render([sun], scene, cam);
-      };
       const r = await measureFrame(renderer, () => {
         scene.updateMatrixWorld();
-        renderer.render(carrier, cam);
         renderer.render(scene, cam);
+        if (frame % 4 === phase) renderer.render(periodic, cam);
         frame++;
       }, defaultCensusFrames('high'));
       // Pass order is first-seen, which depends on the phase; the counts do not.
       expect([...r.passes].sort((a, b) => a.key.localeCompare(b.key))).toEqual([
+        { key: 'render:Periodic>screen', draws: 0.25 },
         { key: 'render:Scene>screen', draws: 1 },
-        { key: 'shadow:Scene', draws: 0.25 },
       ]);
       expect(r.draws).toBe(1.25);
       expect(r.buckets).toEqual({ caster: 1.25 });
@@ -187,9 +158,9 @@ describe('draw counting (three.js decides, DRAW_CENSUS_SRC counts)', () => {
 
   it('restores the renderer after measuring', async () => {
     const { renderer } = createStubRenderer(64, 64);
-    const before = [renderer.render, renderer.renderBufferDirect, renderer.shadowMap.render];
+    const before = [renderer.render, renderer.renderBufferDirect];
     await measureFrame(renderer, () => renderer.render(new THREE.Scene(), camera()));
-    const after = [renderer.render, renderer.renderBufferDirect, renderer.shadowMap.render];
+    const after = [renderer.render, renderer.renderBufferDirect];
     after.forEach((f, i) => expect(f).toBe(before[i]));
   });
 });

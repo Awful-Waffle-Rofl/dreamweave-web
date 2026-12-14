@@ -19,7 +19,7 @@
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
  *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the DreamWeave `clouds` effect's state in the `skyClouds` record: smooth
  *                B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun); y = the sun's strength (0..1); zw = the noise drift (noise-texture units)
- *   u_skyDome    1 draws the base sky box with the sky detail (M6, three's `skydetail` effect, dreamweave/gfx/skydetail/shader.ts: B-spline sampling, and three's output dither: material.dithering)
+ *   u_skyDome    1 draws the base sky box with the sky detail (M6, the `skydetail` effect, decided by dreamweave/gfx/skydetail and copied by the host adopter: B-spline sampling and an output dither)
  *   u_skyCloudSun  xyz = the sun's world direction (the Frame's `u_sunDir`, the three.js light's position minus its target); the sun term of the scatter lobe
  *
  * The geometry is 1/4 size about the camera, so the fog depth is scaled back by 4 (retail draws the sky at its own size, zfar x 4).
@@ -39,7 +39,7 @@ const CLOUD_SCATTER_GAIN = SKY_CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER = SKY_CLO
 const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
 /**
- * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of the host's `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)` (dreamweave/gfx/clouds/shader.ts, kept for the sky detail dome)
+ * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of the host's former `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)` (the cloud and sky detail patches that carried it were deleted in C4-cl and C4-sd)
  * with the layer of the array texture in place of the map, the layer's own size (`textureSize`) in place of `dwCloudTexel`, and the mip bias `u_sunColor.w` in place of `acMipBias`.
  * Explicit gradients from the original uv keep the tap offsets out of the mip choice; the bias scales them by 2^bias.
  */
@@ -104,8 +104,8 @@ void main() {
   vec3 n = normalize(mat3(u_skyModel) * a_normal);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_rel = rel;
-  float depth = gl_Position.w * 4.0;
-  float f = (u_skyParams.w > 0.5 && u_fogColor.w > 0.5) ? clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
+  float range = length(rel) * 4.0; // the eye distance (RANGEFOGENABLE), the geometry being 1/4 size about the camera
+  float f = (u_skyParams.w > 0.5 && u_fogColor.w > 0.5) ? clamp((range - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
   v_fog = vec2(f * gl_Position.w, gl_Position.w);
   // The material's Ambient is 1; Diffuse scales the sun term only (SetDiffuseSimple).
   v_light = clamp(u_ambient.rgb * u_ambient.w + u_skyParams.y * u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0), 0.0, 1.0);

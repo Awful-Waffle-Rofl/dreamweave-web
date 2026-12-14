@@ -72,14 +72,14 @@ export function dropSkyVeilData(r: SkyVeilRecord): void {
 
 /**
  * The unit sphere the Veil's sky is drawn on: the tessellation of THREE.SphereGeometry(1, 96, 48), vertex for vertex (the layout the acgl2 sky pass and its winding were written
- * against). Positions xyz, then the triangle indices.
+ * against). Positions xyz, then the triangle indices. `radius` scales it as THREE.SphereGeometry(radius, ...) does (the sky gradient's sphere is the same tessellation at 500, 32, 16).
  */
 export const VEIL_SPHERE_WIDTH_SEGMENTS = 96;
 export const VEIL_SPHERE_HEIGHT_SEGMENTS = 48;
 
 export interface VeilSphere { readonly positions: Float32Array; readonly indices: Uint16Array }
 
-export function buildVeilSphere(widthSegments = VEIL_SPHERE_WIDTH_SEGMENTS, heightSegments = VEIL_SPHERE_HEIGHT_SEGMENTS): VeilSphere {
+export function buildVeilSphere(widthSegments = VEIL_SPHERE_WIDTH_SEGMENTS, heightSegments = VEIL_SPHERE_HEIGHT_SEGMENTS, radius = 1): VeilSphere {
   const w = widthSegments, h = heightSegments;
   const positions = new Float32Array((w + 1) * (h + 1) * 3);
   const grid: number[][] = [];
@@ -92,9 +92,9 @@ export function buildVeilSphere(widthSegments = VEIL_SPHERE_WIDTH_SEGMENTS, heig
     for (let ix = 0; ix <= w; ix++) {
       const u = ix / w;
       const phi = u * Math.PI * 2;
-      positions[n * 3] = -Math.cos(phi) * sinTheta;
-      positions[n * 3 + 1] = Math.cos(theta);
-      positions[n * 3 + 2] = Math.sin(phi) * sinTheta;
+      positions[n * 3] = -radius * Math.cos(phi) * sinTheta; // three's own operation order, so a radius other than 1 rounds the same way
+      positions[n * 3 + 1] = radius * Math.cos(theta);
+      positions[n * 3 + 2] = radius * Math.sin(phi) * sinTheta;
       row.push(n++);
     }
     grid.push(row);

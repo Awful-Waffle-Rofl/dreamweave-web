@@ -32,7 +32,7 @@ void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(gl_Position.w);
+  v_fog = vertexFog(length(rel), gl_Position.w);
   v_sh = shadowCoord(rel, n);
   v_sunShare = sunShareD(n, partDiffuse());
   v_light = vertexLightD(n, partDiffuse()); // A4.7: the part material's diffuse scales the sun term only, not the ambient (see vertexLightD)

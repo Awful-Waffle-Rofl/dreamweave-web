@@ -59,7 +59,7 @@ export interface SelectionHost {
   /** The player's lit material copies, and those of each held item by guid. */
   playerCopies: LightingCopies;
   heldCopies: Map<number, LightingCopies>;
-  /** The `wielded_*` copy of an item in the player's own hand, when the item is no ServerObject (undefined otherwise). */
+  /** The `wielded_*` copy NODE of an item in the player's own hand, when the item is no ServerObject (undefined otherwise). The selection lighting still reads the node; the feed reads the holder record's `held` list instead. */
   ownHeldCopy(guid: number): THREE.Object3D | undefined;
   /** acgl2's feed of the player (null on a page without acgl2). */
   self(): SelfFeedSource | null;
