@@ -60,7 +60,7 @@ export function meshCasterClass(mesh: THREE.Mesh): CasterClass {
  * The clip-map casters' onBeforeShadow: three's caster renderer hands it the depth material it is about to draw
  * with (a per-material clone carrying `map` and `alphaTest`, reassigned from the source material on every draw),
  * so with the switch off the clone draws this one caster as solid. For a source drawing with alpha-to-coverage
- * (foliage/a2c.ts) three put a fixed 0.5 in place of the retail ref; the hook puts the source's ref back, so the
+ * (set by the removed foliage installer) three put a fixed 0.5 in place of the retail ref; the hook puts the source's ref back, so the
  * foliage shadow cut-out is the same with or without the `foliage` effect.
  */
 function clipShadowHook(

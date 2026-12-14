@@ -310,6 +310,12 @@ function table(r: RowResult): string {
 }
 
 async function main(): Promise<number> {
+  // Retired: this census counted the draws THREE issued, and three no longer draws the world (acgl2's world draw hook is the only world draw), so every row counted zero.
+  console.error('draw-census: retired. The three.js world draw is gone, so this census counts nothing. Use tools/acgl2-object-census.ts (every object acgl2 should draw) or tools/gfx-ab.ts (live acgl2 A/B) instead.');
+  return 2;
+}
+
+async function mainRetired(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
   // The builders log to the console (sky day group, detail texturing): keep stdout for the census.
   const log = console.log.bind(console);
