@@ -163,16 +163,18 @@ const sorted = (xs: Array<number | 'mesh'>): Array<number | 'mesh'> => [...xs].s
 // ------------------------------------------------------------------------------------------------------------------------------ filing
 
 describe('acgl2 cell filing (synthetic dungeon)', () => {
-  it('a cell files its own mesh and the stabs it takes into its list; the animated stab stays on three, the scripted one is filed', () => {
+  it('a cell files its own mesh and the stabs it takes into its list; the animated stab is filed at its Resting frame here (this rig has no static-animation layer), the scripted one too', () => {
     const r = rig();
     expect(r.cl.loadCell(CELL_A)).toBe(true);
-    // Owned: the mesh, the long, the small cube, the scripted cube. NOT 0x02000003 (animated).
-    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
-    expect(r.cl.stats.animatedSkipped).toBe(1);
-    expect(r.cl.stats.stabs).toBe(3);
+    // Owned: the mesh, the long, the small cube, the animated cube (Resting frame: no layer to hold it) and the scripted cube.
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000003, 0x02000004]));
+    expect(r.cl.stats.animatedSkipped).toBe(0);
+    expect(r.cl.stats.animatedRest).toBe(1);
+    expect(r.cl.stats.animatedHeld).toBe(0);
+    expect(r.cl.stats.stabs).toBe(4);
     // No neighbour is loaded yet, but the long stab already sits in B's list (it reaches 3 m into B): filing does not need B.
     expect(listModels(r, CELL_B)).toEqual([0x02000001]);
-    expect(listModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    expect(listModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000003, 0x02000004]));
     // The cell mesh part carries the cell flags and a punch (the doorway to the landscape); stabs carry PART_CELL only.
     const mesh = r.w.cellOwnedParts(CELL_A).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
     expect(r.w.flags[mesh] & PART_CELL).toBe(PART_CELL);
@@ -186,14 +188,19 @@ describe('acgl2 cell filing (synthetic dungeon)', () => {
     for (let c = 0; c < 64; c++) expect(r.w.cellParts(slot, c)).toEqual([]);
   });
 
-  it('the stab policy is two switches: animated stabs filed at their Resting frame, scripted stabs left to three', () => {
+  it('the stab policy is two switches: animated stabs (on by default, C3-an) and scripted stabs (on by default) each file or are left out', () => {
     const r = rig();
-    r.cl.policy.fileAnimated = true;
     r.cl.policy.fileScripted = false;
     r.cl.loadCell(CELL_A);
     expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000003]));
     expect(r.cl.stats.scriptedSkipped).toBe(1);
     expect(r.cl.stats.animatedSkipped).toBe(0);
+    const q = rig();
+    q.cl.policy.fileAnimated = false;
+    q.cl.loadCell(CELL_A);
+    expect(ownedModels(q, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    expect(q.cl.stats.animatedSkipped).toBe(1);
+    expect(q.cl.stats.animatedRest).toBe(0);
   });
 
   it('a stab sits at its exact DAT frame plus the block offset, and the cell mesh at the cell frame; the CellLib record keeps its landblock-local matrix', () => {
@@ -368,11 +375,12 @@ describe('acgl2 cell filing: what was not filed, and punch-only cells', () => {
   it('stabsOf lists the filed stab positions and every unfiled one with its reason (A2.5 hides only what was filed)', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);
-    // A's DAT list: 0 long, 1 small, 2 animated, 3 scripted.
+    // A's DAT list: 0 long, 1 small, 2 animated, 3 scripted. All four are filed by default (the animated one at its Resting frame in this rig).
     const s = r.cl.stabsOf(CELL_A)!;
-    expect([...s.filed]).toEqual([0, 1, 3]);
-    expect(s.unfiled).toEqual([{ index: 2, id: 0x02000003, reason: 'animated' }]);
+    expect([...s.filed]).toEqual([0, 1, 2, 3]);
+    expect(s.unfiled).toEqual([]);
     expect(r.cl.stabsOf(CELL_B)).toBeUndefined(); // not loaded
+    r.cl.policy.fileAnimated = false;
     r.cl.policy.fileScripted = false;
     r.cl.unloadCell(CELL_A); r.cl.loadCell(CELL_A);
     expect(r.cl.stabsOf(CELL_A)!.unfiled.map((u) => `${u.index}:${u.reason}`)).toEqual(['2:animated', '3:scripted']);

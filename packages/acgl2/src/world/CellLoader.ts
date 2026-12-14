@@ -7,10 +7,10 @@
  *    EnvCellRenderer does and what `WorldLoader` does for a landblock static). Its parts are filed in the OWNER cell's list and in every cell the stab reaches into
  *    (world-geom `cellStaticSpill`, computed per stab), so a stair bigger than its room is found from either room. Parts share the World's draw-once stamp
  *    with outdoor parts: `World.claimPart`.
- *  - WHICH stabs acgl2 takes (`CellStabPolicy`): a Setup with a default animation (the three.js path builds those per object, never instanced:
- *    EnvCellRenderer "SWEEP1006B") stays on three by default. A Setup with a default SCRIPT (torch flames, brazier fire) is a static mesh plus emitters; the mesh is
- *    filed here and the emitters stay with three. NOTE this differs from the landscape (M1): `WorldLoader` files animated Setups at their Resting frame
- *    (parity class A); the flags below make either choice one line.
+ *  - WHICH stabs acgl2 takes (`CellStabPolicy`): a Setup with a default animation loops it (C3-an; retail makes every DAT static the same STATIC object, `CEnvCell::init_static_objects @ 0052c350`):
+ *    it is held by the landscape's static-animation layer (`StaticAnimations.tryAddCell`: one mechanism for both), filed in the stab's cells' lists as a dynamic-band object, and given back
+ *    with the cell. A stab the layer refuses is filed at its Resting frame. A Setup with a default SCRIPT (torch flames, brazier fire) is a static mesh plus emitters; the mesh is
+ *    filed here and the emitters stay with three (its script anchor), and a Setup with BOTH gets both: the anchor and the animated pose.
  *  - The cell's block slot: the landblock's own when loaded, else a terrain-less cell-only block (World.ensureCellBlock). A block holding open cells is never
  *    evicted and keeps its slot when its terrain is unloaded.
  *  - Refusal: `loadCell` is false (nothing kept) when the dats have no such cell, or the world is full and no block farther from the focus can give up its slot.
@@ -25,6 +25,7 @@ import type { ModelLib } from './ModelLib.js';
 import { BLOCK_SIZE, PART_CELL, PART_CELL_MESH, type World } from './World.js';
 import { CELL_LIGHT_FLOATS, type CellLightStore } from './CellLights.js';
 import { structuralMisses } from './MissGate.js';
+import type { StaticAnimations } from './StaticAnimations.js';
 
 interface V3 { x: number; y: number; z: number }
 interface Q4 { w: number; x: number; y: number; z: number }
@@ -45,13 +46,17 @@ export interface CellReader { read(cellId: number): CellData | null }
 export interface CellSlots { slotForCell(landblockId: number): number }
 
 export interface CellStabPolicy {
-  /** File a stab whose Setup has a default animation (it is drawn at its Resting frame; default false: animated stabs stay on three). */
+  /**
+   * File a stab whose Setup has a default animation (default true, C3-an). With the static-animation layer it is HELD: a dynamic-band object that loops the animation at retail's
+   * pace (`StaticAnimations.tryAddCell`); one the layer refuses (a hook that restyles the object, an unreadable animation, a full band) and every animated stab of a loader
+   * built without the layer is filed at its Resting frame as a static part. false: not filed at all (the stab is not drawn).
+   */
   fileAnimated: boolean;
   /** File a stab whose Setup has a default script (the mesh only; the emitters stay on three; default true). */
   fileScripted: boolean;
 }
 
-export const DEFAULT_STAB_POLICY: Readonly<CellStabPolicy> = { fileAnimated: false, fileScripted: true };
+export const DEFAULT_STAB_POLICY: Readonly<CellStabPolicy> = { fileAnimated: true, fileScripted: true };
 
 export interface CellLoaderStats {
   /** Cells held now. */
@@ -59,9 +64,12 @@ export interface CellLoaderStats {
   /** `loadCell` calls that returned false: no data for the id / the world was full. */
   noData: number;
   refused: number;
-  /** Stabs filed, stabs left on three because their Setup is animated (or scripted, when the policy says so), stabs filed in at least one other cell. */
+  /** Stabs filed, stabs not filed because their Setup is animated (or scripted, when the policy says so), stabs filed in at least one other cell. */
   stabs: number;
   animatedSkipped: number;
+  /** Animated stabs HELD by the static-animation layer (they loop), and animated stabs filed at their Resting frame because the layer refused them or there is none. Both count in `stabs` too. */
+  animatedHeld: number;
+  animatedRest: number;
   scriptedSkipped: number;
   spilled: number;
   /** A stab whose spill could not be computed (a cell on its portal walk has no dat data): filed in its own cell only. */
@@ -80,7 +88,7 @@ export interface CellStabs { readonly filed: readonly number[]; readonly unfiled
 interface LoadedCell { rec: CellRec; slot: number; punchId: number; parts: number; stabs: number; filed: number[]; unfiled: UnfiledStab[] }
 
 /** `lights`: the Setup's LightInfo as [offset x, y, z (render axes), r, g, b (bytes / 255), intensity, falloff] each. */
-interface StabInfo { animated: boolean; scripted: boolean; lights: number[]; parts: Array<{ box: Box; frame: FrameLike | null; scale: V3 | null }> }
+interface StabInfo { animated: boolean; animId: number; scripted: boolean; lights: number[]; parts: Array<{ box: Box; frame: FrameLike | null; scale: V3 | null }> }
 
 /** The model-keyed caches (a Setup's or GfxObj's boxes: small, shared by every block) hold this many entries; the oldest go first. */
 const CACHE_LIMIT = 4096;
@@ -100,7 +108,7 @@ export class CellLoader {
   private readonly gfxBoxCache = new Map<number, Box | null>();
   private readonly stabCache = new Map<number, StabInfo | null>();
   private readonly scratchM = new Float64Array(16);
-  readonly stats: CellLoaderStats = { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
+  readonly stats: CellLoaderStats = { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, animatedHeld: 0, animatedRest: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
 
   constructor(
     private readonly world: World,
@@ -111,6 +119,8 @@ export class CellLoader {
     readonly policy: CellStabPolicy = { ...DEFAULT_STAB_POLICY },
     /** Where each cell's static lights are filed for the per-frame pool (see CellLights.ts); null = none are kept. */
     private readonly lightStore: CellLightStore | null = null,
+    /** The default-animation statics layer (`WorldLoader.statics`): holds the animated stabs. null = none (an animated stab is then filed at its Resting frame). */
+    private readonly statics: StaticAnimations | null = null,
   ) {}
 
   has(cellId: number): boolean { return this.loaded.has(cellId >>> 0); }
@@ -179,7 +189,18 @@ export class CellLoader {
       if (structuralMisses() !== m) { stabMissed = true; break; }
       if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       const spill = this.spillOf(id, stab, info, data);
-      const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
+      let n = 0;
+      if (info.animated && this.statics) {
+        // C3-an: a looping stab is a dynamic-band object filed in its cells' lists (the owner, then the spill), posed on frame 0 now and stepped by `updateStatics`.
+        m = structuralMisses();
+        const held = this.statics.tryAddCell(id, [id, ...spill], stab.id, info.animId, orec, sm);
+        if (structuralMisses() !== m) { stabMissed = true; break; } // its Animation is still on its way: the retry builds the cell again (a refused stab would stay at its Resting frame for the cell's life)
+        if (held) { n = orec.parts.length; this.stats.animatedHeld++; }
+      }
+      if (n === 0) {
+        n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
+        if (n > 0 && info.animated) this.stats.animatedRest++;
+      }
       if (n > 0) {
         entry.parts += n; entry.stabs++; this.stats.stabs++; entry.filed.push(si);
         if (spill.length > 0) this.stats.spilled++;
@@ -187,6 +208,7 @@ export class CellLoader {
     }
     if (stabMissed) {
       // Undo exactly what this call did (as `unloadCell` does for a held cell) and count nothing: the retry counts the stabs once.
+      this.statics?.removeCell(id);
       this.world.removeCell(id);
       this.cells.release(rec);
       Object.assign(stats, before); // every counter this attempt moved (stabs, skips, spills, punchOnlyDropped, spillUnknown): the retry counts them once. A refused attempt is not counted as `noData` either.
@@ -205,6 +227,7 @@ export class CellLoader {
     const c = this.loaded.get(id);
     if (!c) return;
     this.lightStore?.delete(id);
+    this.statics?.removeCell(id);
     this.world.removeCell(id);
     this.cells.release(c.rec);
     this.loaded.delete(id);
@@ -318,7 +341,7 @@ export class CellLoader {
     let info: StabInfo | null = null;
     if (hi === PortalFileType.GraphicsObject) {
       const box = this.gfxBox(stabId);
-      info = { animated: false, scripted: false, lights: [], parts: box ? [{ box, frame: null, scale: null }] : [] };
+      info = { animated: false, animId: 0, scripted: false, lights: [], parts: box ? [{ box, frame: null, scale: null }] : [] };
     } else if (hi === PortalFileType.Setup) {
       const setup = this.lib.setupOf(stabId);
       if (setup) {
@@ -327,7 +350,7 @@ export class CellLoader {
           const box = this.gfxBox(pl.gfxObjId);
           if (box) parts.push({ box, frame: pl.frame, scale: pl.scale ?? null });
         }
-        info = { animated: setup.defaultAnimation !== 0, scripted: setup.defaultScript !== 0, lights: setupLights(setup), parts };
+        info = { animated: setup.defaultAnimation !== 0, animId: setup.defaultAnimation, scripted: setup.defaultScript !== 0, lights: setupLights(setup), parts };
       }
     }
     return structuralMisses() === missed ? remember(this.stabCache, stabId, info) : info; // a model still on its way: not cached (its boxes would be missing parts for good)
