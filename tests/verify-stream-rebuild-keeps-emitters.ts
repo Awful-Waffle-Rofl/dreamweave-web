@@ -17,7 +17,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { attachHeldChild, destroyDrawnTree } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { attachHeldChild, destroyDrawnTree, WIELDED_PLACEMENT_KEY, WIELDED_SCALE_KEY, WIELDED_SETUP_KEY } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
@@ -54,10 +54,19 @@ function portalMesh(x: number): THREE.Group {
  * none, the Setup's placement): part 0 stands 3 m along x, where the rebuilt mesh has it.
  */
 const PORTAL_SETUP = {
-  parts: [0x010016c8], defaultScale: [], parentIndex: [-1], holdingLocations: new Map(), connectionPoints: new Map(),
+  parts: [0x010016c8], defaultScale: [], parentIndex: [-1], connectionPoints: new Map(),
+  // a holding location at the origin of part 0 (a held copy of this same Setup hangs there: its pose is composed from the holder's records, C1b-3d-2)
+  holdingLocations: new Map([[1, { partId: 0, frame: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } }]]),
   placementFrames: new Map([[0, { frames: [{ origin: { x: 3, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]),
   radius: 1, height: 1, stepUpHeight: 0.1, stepDownHeight: 0.1, spheres: [], cylSpheres: [],
 };
+
+/** A held copy of the portal Setup, stamped the way buildWieldedItemMesh stamps one (what the copy's record is composed from). */
+function heldMesh(): THREE.Group {
+  const g = portalMesh(0);
+  g.userData[WIELDED_SETUP_KEY] = 0x020001b3; g.userData[WIELDED_SCALE_KEY] = 1; g.userData[WIELDED_PLACEMENT_KEY] = 0;
+  return g;
+}
 
 function portalData() {
   return {
@@ -128,7 +137,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     expect(obj.record!.wantPartFrames).toBe(0); // the claim goes with the emitter: an object with no part emitter costs nothing
   });
 
-  it('a held copy has a record (C1b-1) but nobody writes its pose or part frames: its emitter stays on the node path, at the copy\'s own place, and claims no part frames', () => {
+  it('a held copy\'s emitter follows the pose composed from the holder\'s record (C1b-3d-2), not the copy node: the record path, the claim on the COPY\'s record, no claim on the holder\'s', () => {
     const scene = new THREE.Scene();
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -152,22 +161,27 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     } as any);
     const holder = som.createObject(portalData())!;
     holder.mesh!.position.set(10, 0, 0); holder.mesh!.updateMatrixWorld(true);
-    const copy = portalMesh(0); copy.position.set(0, 0, 5);
+    holder.record!.pos[0] = 10; // the record is what the pose is composed from
+    const copy = heldMesh(); copy.position.set(0, 0, 5);
     attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, 0x80000044);
     scene.updateMatrixWorld(true);
-    expect(holder.record!.held).toHaveLength(1); // the copy has a record: this is what an emitter must not mistake for an object's
+    expect(holder.record!.held).toHaveLength(1); // the copy has a record of its own
     player.play(CREATION_SCRIPT as never, scriptAnchor(copy));
     expect(systems).toHaveLength(1);
     const sys = systems[0];
     sys.update(0.5);
-    expect(sys.parentKind).toBe('node');
-    expect(holder.record!.held[0].wantPartFrames).toBe(0);
-    expect(holder.record!.wantPartFrames).toBe(0);
+    expect(sys.parentKind).toBe('record');
+    const rec = holder.record!.held[0];
+    expect(rec.wantPartFrames).toBe(1); // the part emitter claims the copy's pose
+    expect(holder.record!.wantPartFrames).toBe(0); // and nothing of the holder's
+    // part 0 of the holder stands 3 m along x (PORTAL_SETUP) from the holder at x = 10, the hold is at its origin: the copy's record, composed on the emitter's start
+    expect(rec.pos[0]).toBeCloseTo(13, 9);
+    expect(rec.pos[2]).toBeCloseTo(0, 9); // the copy node's own z = 5 is never read
+    const xs = [...Array(sys.activeCount)].map((_, i) => sys.positionAt(i).x);
     const zs = [...Array(sys.activeCount)].map((_, i) => sys.positionAt(i).z);
     expect(sys.activeCount).toBeGreaterThan(0);
-    const xs = [...Array(sys.activeCount)].map((_, i) => sys.positionAt(i).x);
-    expect(Math.max(...zs)).toBeGreaterThan(4); // the copy's own place (holder at x = 10, the copy 5 m along z), not the origin an unwritten record would give
-    expect(Math.min(...xs)).toBeGreaterThan(9);
+    expect(Math.min(...xs)).toBeGreaterThan(12);
+    expect(Math.max(...zs)).toBeLessThan(2);
     sys.dispose();
   });
 
@@ -297,7 +311,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     } as any);
     const holder = som.createObject(portalData())!;
     scene.updateMatrixWorld(true);
-    const copy = portalMesh(0);
+    const copy = heldMesh();
     attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, HELD_GUID);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const tables = (): Map<unknown, Set<unknown>> => (player as any).objectSystems;
@@ -330,7 +344,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     player.play(CREATION_SCRIPT as never, rec);
     expect(tables().get(rec)?.size).toBe(1);
     const release = { stop: (n: THREE.Object3D) => player.stopForNode(n) };
-    const replacement = portalMesh(0);
+    const replacement = heldMesh();
     for (const prior of attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, replacement, 1, HELD_GUID, release)) destroyDrawnTree(prior, release);
     expect(tables().get(rec)).toBeUndefined(); // no objectSystems entry right after attach + destroy, with no update in between
     expect(systems[0].isDisposed).toBe(true); // removeParticleSystem ran (the rig disposes), not a later sweep

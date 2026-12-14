@@ -57,8 +57,10 @@ function expectPose(gotP: V3, gotQ: Q4, want: { p: number[]; q: number[] }, what
   expect(Math.abs(gotP.x - want.p[0]), `${what} x`).toBeLessThan(EPS);
   expect(Math.abs(gotP.y - want.p[1]), `${what} y`).toBeLessThan(EPS);
   expect(Math.abs(gotP.z - want.p[2]), `${what} z`).toBeLessThan(EPS);
-  const dot = gotQ.x * want.q[0] + gotQ.y * want.q[1] + gotQ.z * want.q[2] + gotQ.w * want.q[3];
-  expect(Math.abs(Math.abs(dot) - 1), `${what} rotation`).toBeLessThan(1e-9); // q and -q are one rotation
+  // q and -q are one rotation, and decompose of a matrix built from dat quaternions (norm 1 +- 6e-7) leaves a quaternion that is not exactly unit: compare the directions.
+  const ng = Math.sqrt(gotQ.x * gotQ.x + gotQ.y * gotQ.y + gotQ.z * gotQ.z + gotQ.w * gotQ.w), nw = Math.sqrt(want.q[0] ** 2 + want.q[1] ** 2 + want.q[2] ** 2 + want.q[3] ** 2);
+  const dot = (gotQ.x * want.q[0] + gotQ.y * want.q[1] + gotQ.z * want.q[2] + gotQ.w * want.q[3]) / (ng * nw);
+  expect(Math.abs(Math.abs(dot) - 1), `${what} rotation`).toBeLessThan(1e-12);
 }
 
 /** A Setup of `parts` parts with its placement frames, per-part default scales and holding locations (the fields the part resolution and the hold read). */
@@ -302,7 +304,8 @@ describe('the per-frame writer allocates nothing', () => {
 // ---------------------------------------------------------------- mutation guards
 
 describe('the inputs are each pinned (a wrong one is a different pose)', () => {
-  const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[3] && s.partScale !== null && s.objScale !== 1)!;
+  // A non-uniform part scale: a uniform one divides out of the held pose entirely (retail does not scale a child by its holder), so omitting it moves nothing.
+  const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[3] && s.partScale?.x === 1.2 && s.objScale !== 1)!;
   const g = HELD_SYNTHETIC_GOLDEN[c.key];
   const poseOf = (r: Rig): number[] => { r.poses.publish(r.holder, 1); return Array.from(r.copy.pos); };
   const golden = pose(g[1]).p;

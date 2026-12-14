@@ -1,13 +1,17 @@
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { mat4 } from '@ac/world-geom/math/index.js';
-import { acFrameMatrixInto, heldItemMatrixInto, mul4Into, PLACEMENT_RESTING, resolveSetupParts, type AcFrameVec3, type ResolvedSetupPart, type SetupPartsSource } from '@ac/world-geom';
+import { mat4, quat, vec3 } from '@ac/world-geom/math/index.js';
+import { acFrameMatrixInto, heldItemMatrixInto, heldItemPartMatrixInto, mul4Into, PLACEMENT_RESTING, resolveSetupParts, type AcFrameVec3, type ResolvedSetupPart, type SetupPartsSource } from '@ac/world-geom';
 import { heldCopyInfo, holderRecordOf } from '../models/HeldRecords.js';
-import { writePartFrames, type PartFrameLike } from './PartFrameWriter.js';
+import type { PartFrameLike } from './PartFrameWriter.js';
 
 /**
  * C1b-3d-2: the pose of a held copy, composed from records and the world-geom `heldItemMatrixInto`, with no scene graph. A held copy has an `ObjectRecord` of its own
  * (`models/HeldRecords`), and its emitters and scripts (`effects/RecordEmitterFrame`, `PhysicsScriptPlayer`) follow that record: the root's `pos`, `quat` and `objScale`, and the
  * part frames local to the copy root (`ObjectRecord.partWorldFrameInto`). This module is the one writer of those fields for a copy.
+ *
+ * The copy's pose is the DECOMPOSITION of the matrices, as the old read took it (`matrixWorld.decompose` of the copy node and of each of its part nodes): the root's `pos` and `quat`, and
+ * each part's world position and rotation, stored as a frame local to the root (so `partWorldFrameInto` gives the part's decomposed world frame back, shear and all, not
+ * `root x local` of a rigid copy: a holder part with a non-uniform Setup scale makes the held matrix a shear, and the two differ by tens of centimetres there).
  *
  * The composition is the one acgl2 draws the copy at (`acgl2/world/ServerObjects.poseItem`, the same `heldItemMatrixInto`) and the one the old copy tree gave `matrixWorld`:
  *   holder root (record pose x ObjScale) x holder part frame (the frame the host DREW the holder with this step: its posed animation frames, else the placement frame) x the part's
@@ -35,12 +39,15 @@ export interface HeldPoseHost {
   setupOf(setupId: number): SetupPartsSource | null;
 }
 
-interface Resolved { parts: ResolvedSetupPart[]; frames: Array<ResolvedSetupPart['frame'] | undefined> }
+interface Resolved { parts: ResolvedSetupPart[] }
 
 const scratchRoot = new Float64Array(16);
 const scratchPart = new Float64Array(16);
 const scratchWorld = new Float64Array(16);
 const scratchHeld = new Float64Array(16);
+const scratchPartM = new Float64Array(16);
+const scratchP = new Float64Array(3), scratchD = new Float64Array(3), scratchL = new Float64Array(3);
+const scratchQ = new Float64Array(4), scratchQInv = new Float64Array(4), scratchLQ = new Float64Array(4);
 const scratchScale: [number, number, number] = [1, 1, 1];
 const scratchChain: AcFrameVec3 = { x: 1, y: 1, z: 1 };
 
@@ -49,17 +56,17 @@ export class HeldCopyPoses {
 
   constructor(private readonly host: HeldPoseHost) {}
 
-  /** The Setup's parts at `placement`, resolved once (and their frames by part index, the shape `writePartFrames` takes). Empty when the Setup does not load. */
+  /** The Setup's parts at `placement`, resolved once. Empty when the Setup does not load. */
   private partsOf(setupId: number, placement: number): Resolved {
     let byPlacement = this.resolved.get(setupId);
     const hit = byPlacement?.get(placement);
     if (hit !== undefined) return hit;
     if (byPlacement === undefined) { byPlacement = new Map(); this.resolved.set(setupId, byPlacement); }
-    const r: Resolved = { parts: [], frames: [] };
+    const r: Resolved = { parts: [] };
     try {
       const s = this.host.setupOf(setupId);
-      if (s !== null) { r.parts = resolveSetupParts(s, placement); for (const p of r.parts) r.frames[p.partIndex] = p.frame; }
-    } catch { r.parts = []; r.frames = []; }
+      if (s !== null) r.parts = resolveSetupParts(s, placement);
+    } catch { r.parts = []; }
     byPlacement.set(placement, r);
     return r;
   }
@@ -126,10 +133,27 @@ export class HeldCopyPoses {
     scratchChain.x = hs * (ps ? ps.x : 1); scratchChain.y = hs * (ps ? ps.y : 1); scratchChain.z = hs * (ps ? ps.z : 1);
     heldItemMatrixInto(scratchHeld, scratchWorld, hold.frame, info.objScale, scratchChain);
     mat4.decompose(scratchHeld, copy.pos, copy.quat, null);
+    // A unit quaternion (three's decompose of a matrix built from dat quaternions is off by ~1e-7): the part frames below are relative to it.
+    const cq = copy.quat, qn = 1 / (Math.sqrt(cq[0] * cq[0] + cq[1] * cq[1] + cq[2] * cq[2] + cq[3] * cq[3]) || 1); // not Math.hypot: it allocates
+    cq[0] *= qn; cq[1] *= qn; cq[2] *= qn; cq[3] *= qn;
     copy.objScale = info.objScale;
 
-    // The copy's parts: the item's own placement frames, local to the copy root (ObjScale not applied: `partWorldFrameInto` applies it).
-    writePartFrames(copy, null, this.partsOf(info.setupId, Number.isNaN(copy.heldPlacement) ? PLACEMENT_RESTING : copy.heldPlacement).frames, stamp);
+    // The copy's parts: each item part at the item's placement frame, decomposed in the world, then expressed local to the copy root (`partWorldFrameInto` composes it back with the
+    // root's pose and ObjScale: position `pos + quat * (objScale * local)`, orientation `quat * local`).
+    const itemParts = this.partsOf(info.setupId, Number.isNaN(copy.heldPlacement) ? PLACEMENT_RESTING : copy.heldPlacement).parts;
+    copy.ensurePartFrames(itemParts.length);
+    quat.invert(scratchQInv, cq);
+    const s = copy.objScale, inv = s !== 0 ? 1 / s : 1;
+    for (let i = 0; i < itemParts.length; i++) {
+      const p = itemParts[i];
+      heldItemPartMatrixInto(scratchPartM, scratchHeld, p.frame, p.scale);
+      mat4.decompose(scratchPartM, scratchP, scratchQ, null);
+      vec3.sub(scratchD, scratchP, copy.pos);
+      vec3.applyQuaternion(scratchL, scratchD, scratchQInv);
+      quat.multiply(scratchLQ, scratchQInv, scratchQ);
+      copy.setPartFrame(p.partIndex, scratchL[0] * inv, scratchL[1] * inv, scratchL[2] * inv, scratchLQ[0], scratchLQ[1], scratchLQ[2], scratchLQ[3]);
+    }
+    copy.partFrameStamp = stamp;
     return true;
   }
 }
