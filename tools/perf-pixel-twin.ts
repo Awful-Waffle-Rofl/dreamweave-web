@@ -1,5 +1,5 @@
 /**
- * perf-pixel-twin - the live pixel proof for the DreamWeave perf switches: creature walk, offscreen objects and lodfast change the
+ * perf-pixel-twin - the live pixel proof for the DreamWeave perf switches: creature walk, lodfast and the particle culls change the
  * cost of a frame and nothing it shows.
  *
  *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]

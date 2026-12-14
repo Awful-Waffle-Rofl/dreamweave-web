@@ -27,7 +27,7 @@ import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import {
   initObjectLights, syncObjectLights, destroyObjectLights, objectLightsOf, releaseObjectLightsIn,
-  stripClonedObjectLights, setObjectLightSink, hasLightingOn,
+  setObjectLightSink, hasLightingOn,
 } from '../packages/renderer/src/effects/ObjectLights.js';
 import { RETAIL_LIGHT_RANGE_ADJUST, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
@@ -105,19 +105,14 @@ describe('ObjectLights — CPartArray::InitLights / DestroyLights', () => {
     expect(hasLightingOn(0x00400c08)).toBe(true); // CPhysicsObj ctor default state
   });
 
-  it('releaseObjectLightsIn frees a subtree\'s lights (a wielded torch); a clone never carries them', () => {
+  it('releaseObjectLightsIn frees a subtree\'s lights (a wielded torch)', () => {
     const wielder = new THREE.Group();
     const torch = new THREE.Group();
     wielder.add(torch);
     const live = new Set<THREE.Object3D>();
     const sink = { track: (l: THREE.Object3D) => live.add(l), untrack: (l: THREE.Object3D) => live.delete(l) };
     initObjectLights(torch, [light()], false, sink);
-    const clone = wielder.clone(true);
-    stripClonedObjectLights(clone);
-    let clonedLights = 0;
-    clone.traverse((o) => { if ((o as THREE.PointLight).isPointLight) clonedLights++; });
-    expect(clonedLights).toBe(0);
-    expect(objectLightsOf(torch)).toHaveLength(1); // the live torch keeps its light
+    expect(objectLightsOf(torch)).toHaveLength(1);
     releaseObjectLightsIn(wielder, sink);
     expect(live.size).toBe(0);
     expect(objectLightsOf(torch)).toHaveLength(0);

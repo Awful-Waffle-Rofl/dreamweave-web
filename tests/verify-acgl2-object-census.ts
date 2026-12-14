@@ -21,7 +21,7 @@ function camera(): CensusCamera {
 
 let nextGuid = 1000;
 function obj(p: Partial<CensusObject> = {}): CensusObject {
-  return { guid: nextGuid++, wcid: 100, name: 'Barrel', setupId: 0x02000010, kind: 'item', wielderId: 0, physicsState: 0, x: 0, y: 0, z: -10, hasMesh: true, drawn: true, why: 'drawn', live: true, offscreen: false, cell: undefined, own: false, ...p };
+  return { guid: nextGuid++, wcid: 100, name: 'Barrel', setupId: 0x02000010, kind: 'item', wielderId: 0, physicsState: 0, x: 0, y: 0, z: -10, hasMesh: true, drawn: true, why: 'drawn', live: true, cell: undefined, own: false, ...p };
 }
 
 function capture(objects: CensusObject[], p: Partial<CensusCapture> = {}): CensusCapture {
@@ -78,7 +78,6 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       ['culled by cell (interior, the host cell rule: _culledByCell)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: true, cell: 0x136 }],
       ['culled by cell (interior, _culledByCell, a land-cell object)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x0021 }],
       ['culled by cell (interior, _culledByCell, no record answer)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: undefined, cell: 0x136 }],
-      ['culled by cell (interior, offscreen decision)', { why: 'not-live', offscreen: true, cell: 0x105 }, { why: 'not-live', offscreen: true, cell: 0x0021 }],
     ];
     for (const [name, excused, notExcused] of cases) {
       const a = judgeCensus(capture([OWN(), obj(), obj({ ...base, ...excused })]));
@@ -138,12 +137,6 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
     const r = judgeCensus(capture([OWN(), obj(), obj({ drawn: false, why: 'cell-not-held', cell: 0x105 }), obj({ drawn: false, why: 'part-state' })]));
     expect(r.judged).toBe(2); expect(r.cellCulled).toBe(1); expect(r.counts.MISSING).toBe(1);
     expect(formatCensus('s', r)).toContain('1 culled by an interior cell (not judged)');
-  });
-  it('an in-frustum land-cell root the offscreen decision holds is MISSING (the decision disagrees with the plain test)', () => {
-    const o = obj({ drawn: false, why: 'not-live', offscreen: true, cell: 0x0021 });
-    const r = judgeCensus(capture([OWN(), obj(), o]));
-    expect(r.exitCode).toBe(EXIT_MISSING);
-    expect(r.rows.find((x) => x.status === 'MISSING')!.reason).toContain('offscreen decision');
   });
   it('a held item is judged by its holder: drawn holder -> drawn, missing holder -> MISSING, an unknown holder -> expected', () => {
     const holder = obj({ guid: 7001 }), held = obj({ guid: 7002, wielderId: 7001, drawn: true, why: 'drawn', x: null, z: null });
@@ -278,5 +271,23 @@ describe('settleNotLive: wait for the feed\'s not-live decline count to hold sti
     expect(c.loops()).toBe(3);
     expect(new Script(notLiveProbeJs()).runInNewContext(mk(null).win)).toBeNull();
     expect(notLiveProbeJs()).not.toContain('`');
+  });
+});
+
+describe('a cell cull is reported as one wherever the object stands against the frustum (C2-ob)', () => {
+  it('a flood-culled interior object behind the camera is counted as culled by cell, not as outside the frustum', () => {
+    const o = obj({ drawn: false, why: 'not-live', cellDrawn: false, culledByCell: true, cell: 0x10c, x: 0, y: 0, z: 50 });
+    const r = judgeCensus(capture([OWN(), obj(), o]));
+    const row = r.rows.find((x) => x.cell === 0x10c)!;
+    expect(row.zone).not.toBe('in-frustum');
+    expect(row.reason).toContain('culled by cell');
+    expect(r.cellCulled).toBe(1);
+  });
+  it('an object outside the frustum in a drawn cell is still just outside the frustum', () => {
+    const o = obj({ drawn: false, why: 'not-live', cellDrawn: true, cell: 0x125, x: 0, y: 0, z: 50 });
+    const r = judgeCensus(capture([OWN(), obj(), o]));
+    const row = r.rows.find((x) => x.cell === 0x125)!;
+    expect(row.reason).toContain('outside the frustum');
+    expect(r.cellCulled).toBe(0);
   });
 });

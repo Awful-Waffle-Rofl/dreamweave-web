@@ -353,7 +353,6 @@ import { lookToFigure } from './CharacterLookFigure.js';
 import { blankViewCanvas, type CreatureView, type CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 import { ChargenPrefetcher, chargenAppearanceIds } from '../models/ChargenPrefetch.js';
 import { AppearanceManager } from '../models/AppearanceManager.js';
-import { EXAMINE_HEADING_DEG } from './CreatureViewCamera.js';
 import { ChargenViewAnimator, PaperdollPoser, SummaryViewObject, loadChargenDidMapper, resolveChargenAnimationDids } from './ChargenViewAnimation.js';
 import {
   attributeStateId, sliderPositionForValue, sliderWidgetX, sliderBarWidth, sliderValueFromPosition,
@@ -450,7 +449,7 @@ import {
   type HitTestImage, type WornPlacement,
 } from './PaperdollHitTest.js';
 import { SELECTION_FLIP_TIME, type LightingLevels } from '../world/SelectionLighting.js';
-import { collectPartObjects } from '../animation/AnimatedEntity.js';
+import { resolveSetupParts } from '@ac/world-geom/setupParts.js';
 import { calendarFromClock, formatCalendarDate, formatCalendarTime, type CalendarGameTime } from '../derethTime.js';
 // FAITHFUL.480 — UITextureLoader import removed (was used only by the
 // just-dropped orphan field assignment).
@@ -1892,11 +1891,11 @@ export class GameUI {
     step('barber', () => this.barberPanel?.paint());
     step('paperdoll', () => this.onPlayerObjDescChanged());
     const examine = this.examinePreviewLast;
-    if (examine?.canvas.isConnected) step('examine', () => this.renderExaminePreview(examine.canvas, examine.model));
+    if (examine?.canvas.isConnected) step('examine', () => this.renderExaminePreview(examine.canvas));
   }
 
-  /** The examine viewport's last figure (redrawn when the renderer's context comes back). */
-  private examinePreviewLast: { canvas: HTMLCanvasElement; model: THREE.Group } | null = null;
+  /** The examine viewport's canvas (redrawn when the renderer's context comes back). */
+  private examinePreviewLast: { canvas: HTMLCanvasElement } | null = null;
 
   // DAT asset references
   private portalDb: DatDatabase | null;
@@ -9157,34 +9156,28 @@ export class GameUI {
    * (gmCGAppearancePage: DoRotation / ZoomIn / ZoomOut / gmCG3DView).
    */
   /**
-   * GAP.24 — the examined creature/player in the examine panel's canvas, drawn by acgl2's creature view (BasicCreatureExamineUI::Init @ 004ab9c0). `model` is a
-   * detached CLONE of the world object's model, kept on the CPU only: its bounding box frames the camera so tiny rabbits and tall Lugians both fill the viewport.
+   * GAP.24 — the examined creature/player in the examine panel's canvas, drawn by acgl2's creature view (BasicCreatureExamineUI::Init @ 004ab9c0) from the host's figure
+   * source for the examined guid; the figure's own bounding box (`UIHost.figureBoundsOf`) frames the camera so tiny rabbits and tall Lugians both fill the viewport.
    * A view acgl2 refuses (no view, no figure, a refused figure, a failed draw) leaves the canvas empty.
    */
-  private renderExaminePreview(canvas: HTMLCanvasElement, model: THREE.Group): void {
-    this.examinePreviewLast = { canvas, model };
-    if (!this.drawExamineWithAcgl2(canvas, model)) blankViewCanvas(canvas);
+  private renderExaminePreview(canvas: HTMLCanvasElement): void {
+    this.examinePreviewLast = { canvas };
+    if (!this.drawExamineWithAcgl2(canvas)) blankViewCanvas(canvas);
   }
 
   /** A4.8c.4 — the examine portrait's acgl2 view (one, created lazily on the first draw, closed with the panel). */
   private examineAcgl2: ExamineAcgl2View | null = null;
-  private readonly examineBox = new THREE.Box3();
-  private readonly examineMinAc: [number, number, number] = [0, 0, 0];
-  private readonly examineMaxAc: [number, number, number] = [0, 0, 0];
 
-  /** Draw the examined figure through acgl2's creature views; false = nothing was drawn. */
-  private drawExamineWithAcgl2(canvas: HTMLCanvasElement, model: THREE.Group): boolean {
+  /** Draw the examined figure through acgl2's creature views; false = nothing was drawn. The camera frames the figure's own box (CPartArray::GetBoundingBox, seeded at the origin), in AC axes. */
+  private drawExamineWithAcgl2(canvas: HTMLCanvasElement): boolean {
     const host = this.uiHost;
-    if (!host?.creatureViews || !host.examineFigureOf) return false;
-    this.examineAcgl2 ??= new ExamineAcgl2View({ views: () => this.uiHost?.creatureViews, figureOf: (guid) => this.uiHost?.examineFigureOf?.(guid) });
-    // CPU only: the headed clone's box, seeded at the origin (CPartArray::GetBoundingBox), in AC axes. No three.js draw.
-    model.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
-    model.updateMatrixWorld(true);
-    const box = this.examineBox.setFromObject(model);
-    const mn = this.examineMinAc, mx = this.examineMaxAc;
-    mn[0] = Math.min(box.min.x, 0); mn[1] = Math.min(box.min.z, 0); mn[2] = Math.min(box.min.y, 0);
-    mx[0] = Math.max(box.max.x, 0); mx[1] = Math.max(box.max.z, 0); mx[2] = Math.max(box.max.y, 0);
-    return this.examineAcgl2.draw(canvas, this.examineCurrentGuid, mn, mx);
+    if (!host?.creatureViews || !host.examineFigureOf || !host.figureBoundsOf) return false;
+    this.examineAcgl2 ??= new ExamineAcgl2View({
+      views: () => this.uiHost?.creatureViews,
+      figureOf: (guid) => this.uiHost?.examineFigureOf?.(guid),
+      boundsOf: (figure, frames, headingDeg, out) => this.uiHost?.figureBoundsOf?.(figure, frames, headingDeg, out) ?? false,
+    });
+    return this.examineAcgl2.draw(canvas, this.examineCurrentGuid);
   }
 
   /**
@@ -16073,11 +16066,22 @@ export class GameUI {
     return view.draw(canvas) ? canvas : null;
   }
 
-  /** `parts` without the Setup part indexes the player's model does not have (the same parts three's blink finds). */
+  /** `parts` without the Setup part indexes the player's figure does not have (resolveSetupParts over the figure's Setup: the parts acgl2 builds it from). */
   private paperdollPartsPresent(parts: readonly number[]): number[] {
-    const have = collectPartObjects(this.uiHost?.playerModel as THREE.Object3D);
-    return parts.filter((i) => !!have[i]);
+    const setupId = this.uiHost?.paperdollFigure?.()?.setupId;
+    const setup = setupId ? this.uiHost?.loadSetup?.(setupId) : null;
+    if (!setup) return [];
+    let have = this.setupPartIndexes.get(setup);
+    if (!have) {
+      have = new Set<number>();
+      for (const p of resolveSetupParts(setup)) have.add(p.partIndex);
+      this.setupPartIndexes.set(setup, have);
+    }
+    return parts.filter((i) => have.has(i));
   }
+
+  /** The part indexes `resolveSetupParts` gives, once per Setup object (a blink asks every step). */
+  private readonly setupPartIndexes = new WeakMap<object, Set<number>>();
 
   /** The paperdoll's acgl2 view goes (the portrait canvas is gone, or the session ends): its figure holds band rows the world shares. */
   private closePaperdollView(): void {
@@ -38967,7 +38971,7 @@ export class GameUI {
 
     if (view.page === 'item' && view.item) this.fillExamineItemPage(handle, view.item, view.inscription);
     else if (view.page === 'spell' && view.spell) this.fillExamineSpellPage(handle, view.spell);
-    else if (view.creature) this.fillExamineCreaturePage(handle, view.creature, view.previewMesh ?? null);
+    else if (view.creature) this.fillExamineCreaturePage(handle, view.creature, view.showFigure ?? false);
   }
 
   /**
@@ -38988,8 +38992,8 @@ export class GameUI {
     }
     const title = view.page === 'character' && view.creature.page === 'character' ? view.creature.windowTitle : view.title;
     handle.setText(EXAMINATION_WINDOW.title, title);
-    // The viewport keeps its figure (replaceExaminePreview redraws a rebuilt mesh).
-    this.fillExamineCreaturePage(handle, view.creature, null);
+    // The viewport keeps its figure (redrawExaminePreview redraws a rebuilt mesh).
+    this.fillExamineCreaturePage(handle, view.creature, false);
     return true;
   }
 
@@ -39034,15 +39038,15 @@ export class GameUI {
   /**
    * The examined creature's world mesh was rebuilt (an ObjDesc change or a
    * streamed rebuild) while its creature / character page is open: redraw
-   * the viewport from `previewMesh`, a fresh figure clone of the new mesh.
+   * the viewport from the figure source (a rebuilt look is read at the draw).
    * False when that object's figure is not showing.
    */
-  replaceExaminePreview(guid: number, previewMesh: THREE.Group): boolean {
+  redrawExaminePreview(guid: number): boolean {
     const handle = this.examinePanelHandle;
     if (!handle || guid !== this.examineCurrentGuid || this.examineCurrentPage === 'item' || this.examineCurrentPage === 'spell') return false;
     const canvas = handle.elements.get(CREATURE_EXAMINE_ELEMENTS.paperDoll)?.querySelector('canvas.ac-examine-preview') as HTMLCanvasElement | null;
     if (!canvas) return false;
-    this.renderExaminePreview(canvas, previewMesh);
+    this.renderExaminePreview(canvas);
     return true;
   }
 
@@ -39273,7 +39277,7 @@ export class GameUI {
   }
 
   /** The creature / character page (0x10000140). */
-  private fillExamineCreaturePage(handle: LayoutHandle, page: CreaturePageModel | CharacterPageModel, previewMesh: THREE.Group | null): void {
+  private fillExamineCreaturePage(handle: LayoutHandle, page: CreaturePageModel | CharacterPageModel, showFigure: boolean): void {
     const C = CREATURE_EXAMINE_ELEMENTS;
     const lr = this.layoutRenderer!;
     handle.setVisible(C.creatureHeader, page.headerPanel === C.creatureHeader);
@@ -39290,14 +39294,14 @@ export class GameUI {
 
     // The 3D model in the viewport 0x10000148 (BasicCreatureExamineUI::Init @ 004ab9c0).
     const viewportEl = handle.elements.get(C.paperDoll);
-    if (viewportEl && previewMesh) {
+    if (viewportEl && showFigure) {
       const d = handle.descs.get(C.paperDoll);
       const canvas = document.createElement('canvas');
       canvas.className = 'ac-examine-preview';
       canvas.width = d?.width ?? 300; canvas.height = d?.height ?? 265;
       Object.assign(canvas.style, { position: 'absolute', left: '0', top: '0', width: `${canvas.width}px`, height: `${canvas.height}px` });
       viewportEl.appendChild(canvas);
-      this.renderExaminePreview(canvas, previewMesh);
+      this.renderExaminePreview(canvas);
     }
     // The viewport, misc list and allegiance line own UIObjects (attribute
     // 0xcd), so they draw over the page's stat-row scrims: LayoutRenderer

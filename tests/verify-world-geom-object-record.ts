@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { ObjectRecord, ObjectRecordStore, RECORD_NONE, RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
-import { holdCopyRecord, dropHeldRecord, dropHeldRecordsOf, pruneHeldRecords, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
+import { holdCopyRecord, dropHeldRecord, dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { linkPartRecord, linkedRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 
 describe('ObjectRecord defaults', () => {
@@ -312,13 +312,13 @@ describe('held copy records (C1b-1; no scene root needed: a root is any object)'
     dropHeldRecord(copy);
   });
 
-  it('pruneHeldRecords keeps the copies named and hands the rest back; dropHeldRecordsOf hands back all, nested copies included', () => {
+  it('dropHeldRecord hands back one copy and leaves the others; dropHeldRecordsOf hands back all, nested copies included', () => {
     const holder = new ObjectRecord(), c1 = {}, c2 = {}, c3 = {}, nested = {};
     const r1 = holdCopyRecord(holder, c1, 1, 1, 0);
     holdCopyRecord(holder, c2, 2, 2, 0);
     const r3 = holdCopyRecord(holder, c3, 3, 3, 0);
     const rn = holdCopyRecord(r3, nested, 4, 1, 0); // a dart on the third copy
-    pruneHeldRecords(holder, [c1, c3]);
+    dropHeldRecord(c2);
     expect(holder.held).toEqual([r1, r3]);
     expect(linkedRecord(c2)).toBeUndefined();
     dropHeldRecordsOf(holder);
