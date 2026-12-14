@@ -1,9 +1,9 @@
 /**
  * Real-GL smoke test for the acgl2 HOST bridge (packages/renderer/src/dreamweave/acgl2/frame.ts): bundles
  * tools/lib/acgl2-host-smoke-page.ts with esbuild and runs it in a headless browser (SwiftShader), like tools/acgl2-gl-smoke.ts.
- * The page runs the real three.js renderer and the real Acgl2 core on one context, with a stand-in for the world model that
- * stamps rectangles and then dirties the GL state, and reads pixels back: the frame order, that the target is re-set after every
- * resetState, that off restores three exactly, and that a multisampled scene target receives the alpha pass.
+ * The page runs the world canvas (WorldCanvas) and the real Acgl2 core on one context, with a stand-in for the world model that
+ * stamps rectangles and then dirties the GL state, and reads pixels back: the frame order (clear, opaque, alpha), that dirty state does not leak into the next frame,
+ * and that an acgl2-less frame is the clear alone.
  *
  * Usage: timeout -k 30 300 npx tsx tools/acgl2-host-gl-smoke.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--json]
  * Exit 0 all checks passed; 1 a check failed or the core was unhealthy; 2 no browser or the run failed.

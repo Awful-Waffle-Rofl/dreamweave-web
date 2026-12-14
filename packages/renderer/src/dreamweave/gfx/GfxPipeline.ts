@@ -12,12 +12,14 @@
  * this frame, and the frame still draws.
  */
 import type * as THREE from 'three';
+import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { GfxEffects, GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 
 /** What a frame hook gets: the frame about to be drawn (or just drawn, in `after`). */
 export interface GfxFrameContext {
-  readonly renderer: THREE.WebGLRenderer;
+  /** The world canvas (its context, pixel ratio and drawing buffer; three-free). */
+  readonly renderer: WorldCanvas;
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
   readonly effects: Readonly<GfxEffects>;
@@ -82,7 +84,7 @@ export class GfxPipeline {
    * one is logged and the rest are skipped this frame. `after` of every entered hook runs in the finally, latest first; the first
    * `after` error is rethrown.
    */
-  renderFrame(renderer: THREE.WebGLRenderer, draw: () => void): void {
+  renderFrame(renderer: WorldCanvas, draw: () => void): void {
     const frameCtx: GfxFrameContext = {
       renderer, scene: this.getScene(), camera: this.getCamera(), effects: this.getState().effects, env: this.getEnv(), frame: ++this.frameNo,
     };

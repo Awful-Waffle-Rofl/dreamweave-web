@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 import { GfxPipeline, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
@@ -70,7 +71,7 @@ const step = (id: string, order: number, extra: Partial<RetailShaderStep> = {}):
 });
 
 function frameCtx(effects: Readonly<GfxEffects> = NO_EFFECTS, env: GfxWorldEnv = NULL_ENV): GfxFrameContext {
-  return { renderer: {} as THREE.WebGLRenderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), effects, env, frame: 1 };
+  return { renderer: {} as unknown as WorldCanvas, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), effects, env, frame: 1 };
 }
 
 describe('Wave B seam: the identity (empty registry = Classic)', () => {
@@ -397,7 +398,7 @@ function fakeRenderer(): FakeRenderer {
     getDrawingBufferSize(v) { return v.set(64, 32); },
   };
 }
-const asRenderer = (r: FakeRenderer) => r as unknown as THREE.WebGLRenderer;
+const asRenderer = (r: FakeRenderer) => r as unknown as WorldCanvas;
 
 function pipeline(effects: () => Readonly<GfxEffects> = () => NO_EFFECTS, env: GfxWorldEnv = NULL_ENV) {
   return new GfxPipeline({

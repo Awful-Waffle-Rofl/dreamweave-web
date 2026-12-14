@@ -71,6 +71,8 @@ export interface FakeGlOptions {
   completion?: () => boolean;
   /** Bytes readPixels writes (default [255, 255, 255, 255]). */
   readPixelsBytes?: number[];
+  /** MAX_SAMPLES answer (default 0: a context with no multisampling, so offscreen targets are single-sample). */
+  maxSamples?: number;
   /** checkFramebufferStatus result is incomplete. */
   incompleteFramebuffer?: boolean;
   /** isContextLost() answer (default false). */
@@ -122,7 +124,7 @@ const REAL: Record<string, number> = {
   UNSIGNED_BYTE: 0x1401, UNSIGNED_INT: 0x1405, FLOAT: 0x1406, RGBA: 0x1908, TEXTURE_2D: 0x0de1, TEXTURE_2D_ARRAY: 0x8c1a, TEXTURE0: 0x84c0,
   ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, UNIFORM_BUFFER: 0x8a11, COPY_READ_BUFFER: 0x8f36, COPY_WRITE_BUFFER: 0x8f37,
   STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8,
-  MAX_TEXTURE_SIZE: 0x0d33, MAX_ARRAY_TEXTURE_LAYERS: 0x88ff, MAX_UNIFORM_BLOCK_SIZE: 0x8a30, MAX_UNIFORM_BUFFER_BINDINGS: 0x8a2f,
+  MAX_SAMPLES: 0x8d57, MAX_TEXTURE_SIZE: 0x0d33, MAX_ARRAY_TEXTURE_LAYERS: 0x88ff, MAX_UNIFORM_BLOCK_SIZE: 0x8a30, MAX_UNIFORM_BUFFER_BINDINGS: 0x8a2f,
   MAX_VERTEX_TEXTURE_IMAGE_UNITS: 0x8b4c, MAX_TEXTURE_IMAGE_UNITS: 0x8872, UNIFORM_BUFFER_OFFSET_ALIGNMENT: 0x8a34,
   VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, CURRENT_PROGRAM: 0x8b8d,
   FRAMEBUFFER_COMPLETE: 0x8cd5, INVALID_INDEX: 0xffffffff, VIEWPORT: 0x0ba2, ACTIVE_TEXTURE: 0x84e0, VERTEX_ARRAY_BINDING: 0x85b5,
@@ -225,6 +227,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     getParameter: (p) => {
       switch (p) {
         case REAL.MAX_TEXTURE_SIZE: return limits.maxTextureSize;
+        case REAL.MAX_SAMPLES: return opts.maxSamples ?? 0;
         case REAL.MAX_ARRAY_TEXTURE_LAYERS: return limits.maxArrayTextureLayers;
         case REAL.MAX_UNIFORM_BLOCK_SIZE: return limits.maxUniformBlockSize;
         case REAL.MAX_UNIFORM_BUFFER_BINDINGS: return limits.maxUniformBufferBindings;

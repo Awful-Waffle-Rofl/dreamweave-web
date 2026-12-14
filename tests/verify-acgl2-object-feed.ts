@@ -15,11 +15,11 @@ import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type Acgl2Dats, type FrameStats } from '../packages/acgl2/src/index.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
   ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, STORM_EVIDENCE_FRAMES, kindOf, recoloured,
@@ -1308,7 +1308,7 @@ const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: ()
 function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const withLayer = opts.withLayer ?? true;
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
+  const camera = new THREE.PerspectiveCamera();
   const a = plain(0x80000001, 0x02000001, ItemType.Creature, 10), b = plain(0x80000002, 0x02000002, ItemType.Misc, 20);
   scene.add(a.mesh, b.mesh);
   const layer = new FakeLayer();
@@ -1323,14 +1323,14 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const gl = noopGl();
   const renders: string[] = [];
   const renderer = {
-    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
+    autoClear: true, info: { autoReset: true, reset() {} },
     render(s: THREE.Object3D) {
       if (s !== scene) { renders.push('empty'); return; }
       renders.push('main');
     },
-    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const world = new Map<number, FeedObject>([[a.guid, a], [b.guid, b]]);
   const errors: string[] = [];
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null }, (w, e) => { errors.push(`${w}: ${e instanceof Error ? e.message : String(e)}`); });
@@ -1344,7 +1344,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     load: () => Promise.resolve((init) => { factoryInits.push(init); return inst; }), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
   };
   const enable = async (): Promise<boolean> => { install.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return install.handle.enabled; };
   return { install, frame, enable, layer, calls, a, b, feed, world, renders, errors, factoryInits };

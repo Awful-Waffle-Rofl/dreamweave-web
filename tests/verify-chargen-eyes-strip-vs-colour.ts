@@ -17,7 +17,7 @@ import {
   appearanceRollLists, defaultRandomSource, randomizeAppearance, resetAppearance, scriptedRandomSource, RETAIL_RAND_MAX,
 } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { CharacterModelBuilder } from '../packages/renderer/src/models/CharacterModelBuilder.js';
-import { buildCharacterModel } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
+import { buildCharacterModel } from './_harness/characterModelBuild.js';
 
 const randFor = (draw: number, n: number): number => Math.ceil((draw * (RETAIL_RAND_MAX + 1)) / n);
 

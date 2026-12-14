@@ -51,7 +51,6 @@ function rig(): Rig {
     } : null),
     wanted: () => state.wanted,
     contextLost: () => state.contextLost,
-    resetState: () => { log.push('reset'); },
     log: (m) => { logs.push(m); },
   };
   const canvas = (w: number, h: number): HTMLCanvasElement => {
@@ -108,12 +107,12 @@ describe('draw', () => {
     const canvas = r.canvas(64, 32);
     r.log.length = 0;
     expect(v.draw(canvas)).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'createImageData', 'read', 'reset', 'put']);
+    expect(r.log).toEqual(['invalidate', 'offscreen', 'render true 0', 'createImageData', 'read', 'put']);
     expect(r.offscreens).toEqual([[64, 32]]);
     expect(r.reads[0]!.length).toBe(64 * 32 * 4);
     r.log.length = 0;
     expect(v.draw(canvas)).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'render true 0', 'read', 'reset', 'put']); // same size: the target and the image are kept
+    expect(r.log).toEqual(['invalidate', 'render true 0', 'read', 'put']); // same size: the target and the image are kept
     expect(v.draw(r.canvas(80, 40))).toBe(true);
     expect(r.offscreens).toEqual([[64, 32], [80, 40]]);
   });
@@ -132,7 +131,7 @@ describe('draw', () => {
     expect(v.draw(r.canvas(8, 8))).toBe(false);
   });
 
-  it('a throw logs once, closes that view for good, gives its viewport back and leaves the GL state reset', () => {
+  it('a throw logs once, closes that view for good, gives its viewport back', () => {
     const r = rig();
     const v = r.host.open()!;
     const other = r.host.open()!;
@@ -142,7 +141,7 @@ describe('draw', () => {
     expect(v.closed).toBe(true);
     expect(r.logs.length).toBe(1);
     expect(r.log.filter((l) => l === 'dispose').length).toBe(1);
-    expect(r.log.slice(-2)).toEqual(['reset', 'dispose']); // reset again after the throw, then the viewport goes
+    expect(r.log.slice(-1)).toEqual(['dispose']); // the viewport goes
     expect(other.closed).toBe(false); // one view's fault does not take the others
     expect(r.host.openCount).toBe(1);
     r.state.throwIn = null;

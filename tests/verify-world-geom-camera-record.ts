@@ -76,7 +76,6 @@ describe('the camera record equals the old three camera, per pose', () => {
       it('the frame input hands acgl2 those arrays', () => {
         const b = new FrameInputBuilder({ camera: rec, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
         const input = b.build(true);
-        expect(b.mirrored).toBe(true);
         near(input.view, g.acgl2.view, 'frame view');
         near(input.proj, g.acgl2.proj, 'frame proj', 1e-6);
         near(input.cameraPos, g.acgl2.pos, 'frame pos');
@@ -129,6 +128,14 @@ describe('the camera record equals the old three camera, per pose', () => {
 });
 
 describe('the record API', () => {
+  it('mirrored is a readonly constant true (C13b: the world camera is always the CORE.18 mirror; there is no unmirrored camera to refuse)', () => {
+    const rec = new CameraRecord();
+    expect(rec.mirrored).toBe(true);
+    // @ts-expect-error mirrored is readonly: tsc fails this line if the field is ever writable again
+    const write = (): void => { rec.mirrored = false; };
+    void write;
+    expect(rec.mirrored).toBe(true);
+  });
   it('update() bumps the serial and rewrites everything from the pose and lens', () => {
     const rec = recordFor(CAMERA_GOLDEN[0]);
     const s = rec.serial;

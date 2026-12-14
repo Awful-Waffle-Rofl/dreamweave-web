@@ -257,14 +257,16 @@ describe('the camera record (C13a): SceneManager writes it, the three camera is 
     expect(sm.cameraRecord.near).toBe(0.1);
   });
 
-  it('haze\'s far-plane write (camera.far, then updateProjectionMatrix) reaches the record', () => {
+  it('haze\'s far-plane write (the record\'s setLens then update) survives a later lens write and reaches the fed three camera on the next pose publish', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
-    sm.camera.far = 6000;
-    sm.camera.updateProjectionMatrix();
-    expect(sm.cameraRecord.far).toBe(6000);
-    expect(sm.cameraRecord.projection[10]).toBeCloseTo(-(6000 + 0.1) / (6000 - 0.1), 12);
+    const rec = sm.cameraRecord;
+    rec.setLens(rec.fovDeg, rec.aspect, rec.near, 6000); // what haze's setPlane does (C13b: it writes the record, nothing reverse-feeds from the three camera)
+    rec.update();
+    expect(rec.far).toBe(6000);
+    expect(rec.projection[10]).toBeCloseTo(-(6000 + 0.1) / (6000 - 0.1), 12);
     sm.resize(1280, 720); // a later lens write keeps the far plane
-    expect(sm.cameraRecord.far).toBe(6000);
+    expect(rec.far).toBe(6000);
+    expect(sm.camera.far).toBe(6000);
   });
 });
