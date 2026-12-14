@@ -482,7 +482,7 @@ describe.skipIf(!datPresent)('EnvCellRenderer — Holtburg Dungeon sconces are s
     const mf = new MaterialFactory(portalDb, new TextureManager(portalDb));
     const mr = new ModelRenderer(portalDb, mf);
     const sr = new SetupModelRenderer(portalDb, mr);
-    cellMesh = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr).createCellMesh(cellId);
+    cellMesh = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr).createCellAnchors(cellId);
   });
 
   it('tags each 0x020001eb stab with DefaultScript 0x3300000b and the driver starts it in the scene', () => {

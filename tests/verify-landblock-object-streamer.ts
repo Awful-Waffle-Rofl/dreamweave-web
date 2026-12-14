@@ -38,7 +38,7 @@ import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCo
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { STATIC_SCRIPT_KEY, StaticScriptDriver } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
@@ -98,6 +98,8 @@ interface HarnessOpts {
   /** cell index → its CellPortals' otherCellIds (0xFFFF = outside). */
   cellPortals?: Record<number, number[]>;
   scenery?: boolean;
+  /** Each built cell hands its onAnchor one script anchor (C3-cl). */
+  cellAnchors?: boolean;
   /** The two LandblockInfo stabs' ids (default POOLED_STATIC, FALLBACK_STATIC). */
   stabIds?: readonly number[];
   /** Setup id → its DefaultScript. */
@@ -134,6 +136,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
   // C3-sc: the real record store the streamer links its script anchors into.
   const anchors = new StaticAnchorRecords();
   const cellMeshCalls: number[] = [];
+  const cellGroups = new Map<number, THREE.Object3D>(); // the anchor group each built cell handed the streamer (latest per cell)
   const sceneryCalls: number[] = [];
   const numCells = opts.numCells ?? 1;
   const attached: THREE.Object3D[] = [];
@@ -145,7 +148,11 @@ function makeStreamer(opts: HarnessOpts = {}) {
     objectsShown: (k, on) => { shownLog.push(`${k.toString(16)} ${on}`); if (on) shown.add(k); else shown.delete(k); },
     anchorRecords: anchors,
     envCells: {
-      createCellMesh: (cellId) => { cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; return g; },
+      createCellAnchors: (cellId, onAnchor) => {
+        cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; g.userData.envCellId = cellId; cellGroups.set(cellId, g);
+        if (opts.cellAnchors) { const a = new THREE.Object3D(); a.name = 'static_script_cell'; a.userData[STATIC_SCRIPT_KEY] = 0x3300000b; g.add(a); onAnchor?.(a, { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never); }
+        return g;
+      },
       getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
       loadEnvCell: (cellId) => ({
         staticObjects: [],
@@ -192,12 +199,12 @@ function makeStreamer(opts: HarnessOpts = {}) {
   };
   const streamer = new LandblockObjectStreamer(deps);
   return {
-    streamer, scene, collision, shown, shownLog, anchors, cellKeys, cellMeshCalls, sceneryCalls, attached, detached,
+    streamer, scene, collision, shown, shownLog, anchors, cellKeys, cellMeshCalls, cellGroups, sceneryCalls, attached, detached,
     get dirty() { return collision.collisionParts.count; },
   };
 }
 
-const cellsOf = (h: ReturnType<typeof makeStreamer>, blockKey: number) => h.streamer.surfaceCellRegistry.get(blockKey)?.meshes;
+const cellsOf = (h: ReturnType<typeof makeStreamer>, blockKey: number) => h.streamer.surfaceCellRecord.blocks.get(blockKey)?.meshes;
 
 describe('LandblockObjectStreamer — load registers, unload retires', () => {
   it("loads a block's statics (pooled + per-object), building shell and collision keys", () => {
@@ -215,7 +222,7 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
     expect(h.streamer.blockCollisionKeys(blockKey)).toHaveLength(3);
     expect(h.streamer.buildingShells).toHaveLength(1);
     expect(h.streamer.buildingShells[0].blockKey).toBe(blockKey);
-    expect(h.streamer.surfaceCellRegistry.has(blockKey)).toBe(true);
+    expect(h.streamer.surfaceCellRecord.blocks.has(blockKey)).toBe(true);
     expect(h.streamer.totalModelsPlaced).toBe(3);
     // Loading again is a no-op (the LandblockInfo id is tracked).
     h.streamer.loadNow(0x20, 0x30);
@@ -242,7 +249,7 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
     expect(h.shown.has(blockKey)).toBe(false); // the world feed was told the objects went
     expect(h.anchors.size).toBe(0); // every anchor record went back with its block
     expect(h.streamer.buildingShells).toHaveLength(0);
-    expect(h.streamer.surfaceCellRegistry.has(blockKey)).toBe(false);
+    expect(h.streamer.surfaceCellRecord.blocks.has(blockKey)).toBe(false);
     expect(h.streamer.surfaceCellGeneration).toBe(gen0 + 1);
     expect(h.streamer.loadedBuildingMeshes.has(blockKey)).toBe(false);
     expect(h.collision.collisionParts.count).toBe(0); // the building and cell parts retire with the block
@@ -266,7 +273,7 @@ describe('LandblockObjectStreamer — sealed-interior landscape toggle', () => {
     const h = makeStreamer({ numCells: 1, portals: [{ otherCellId: 0x100 }], cellPortals: {} });
     h.streamer.loadNow(0x20, 0x30);
     // An invisible-by-design mesh (the surface rule hid the stab cell).
-    const cell = cellsOf(h, (0x20 << 8) | 0x30)!.get(0x100)!;
+    const cell = h.cellGroups.get(0x20300100)!;
     cell.visible = false;
     h.streamer.setLandscapeVisible(false);
     expect([...h.scene].every((o) => !o.visible)).toBe(true);
@@ -384,7 +391,7 @@ describe('PERF.3 — lazy interior cells', () => {
     expect([...h.cellKeys].sort()).toEqual([id(0x100), id(0x101), id(0x102)]);
     // Stab cells start visible (the outdoor rule), exactly as before.
     for (const m of cellsOf(h, BK)!.values()) expect(m.visible).toBe(true);
-    expect(h.streamer.loadedBuildingMeshes.get(BK)).toHaveLength(2);
+    expect(h.streamer.loadedBuildingMeshes.get(BK)).toHaveLength(0); // C3-cl: the cells are not in the raycast list any more (the camera ray reads the C8a collision parts)
   });
 
   it("the player's cell + PVS build on demand, retire when the player's cell leaves the block, and rebuild on re-entry", () => {
@@ -393,10 +400,10 @@ describe('PERF.3 — lazy interior cells', () => {
     const dirty0 = h.dirty;
     // Standing in 0x101, whose PVS is {0x100, 0x101, 0x102}.
     expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
-    const deeper = cellsOf(h, BK)!.get(0x102)!;
+    const deeper = h.cellGroups.get(id(0x102))!;
     expect(deeper).toBeDefined();
     expect(h.scene.has(deeper)).toBe(true);
-    expect(deeper.visible).toBe(false); // the surface rule decides; not a stab cell
+    expect(cellsOf(h, BK)!.get(0x102)!.visible).toBe(false); // the surface rule decides; not a stab cell
     expect(h.dirty).toBeGreaterThan(dirty0); // the camera ray's parts learn the cell
     // Idempotent; out-of-range indices are ignored.
     expect(h.streamer.ensureSurfaceCells(BK, [0x102, 0x0ff, 0x200])).toBe(0);
@@ -425,7 +432,7 @@ describe('PERF.3 — lazy interior cells', () => {
     h.streamer.loadNow(0x20, 0x30);
     missing = true; // the deeper room's Environment / textures aren't resident yet
     expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
-    const partial = cellsOf(h, BK)!.get(0x102)!;
+    const partial = h.cellGroups.get(id(0x102))!;
     const gen = h.streamer.surfaceCellGeneration;
     missing = false;
     settle();
@@ -436,7 +443,7 @@ describe('PERF.3 — lazy interior cells', () => {
     expect(h.streamer.surfaceCellGeneration).toBe(gen + 1);
     // …which builds it again from the resident files.
     expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
-    expect(cellsOf(h, BK)!.get(0x102)).not.toBe(partial);
+    expect(h.cellGroups.get(id(0x102))).not.toBe(partial);
   });
 
   it('a hidden (prefetch-ring) block builds nothing visible on demand and unload disposes demand cells', () => {
@@ -444,7 +451,7 @@ describe('PERF.3 — lazy interior cells', () => {
     h.streamer.loadAround(0x22, 0x30); // block 0x2030 is two blocks west: prefetch ring
     h.streamer.pump(0x22, 0x30);
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
-    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    expect(h.streamer.surfaceCellRecord.blocks.has(BK)).toBe(false);
     expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
     // Hidden block: its cells draw nothing.
     expect([...h.scene].filter((o) => o.name.startsWith('envcell_20300') && o.visible)).toHaveLength(0);
@@ -475,7 +482,7 @@ describe('LandblockObjectStreamer - the surface cell record (C2-sf)', () => {
     h.streamer.loadNow(0x20, 0x30);
     expect([...slots(h)!.keys()].sort()).toEqual([0x100, 0x101]);
     expect(slots(h)!.get(0x100)!.visible).toBe(true);
-    expect(h.streamer.surfaceCellRecord.blocks.get(BK)!.stabSet).toBe(h.streamer.surfaceCellRegistry.get(BK)!.stabSet);
+    expect(h.streamer.surfaceCellRecord.blocks.get(BK)!.stabSet.size).toBeGreaterThan(0);
     expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
     expect(slots(h)!.get(0x102)!.visible).toBe(false);
     expect([...slots(h)!.keys()].sort()).toEqual([...cellsOf(h, BK)!.keys()].sort());
@@ -532,6 +539,53 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     const pos = { x: 0, y: 0, z: 0 }, quat = { x: 0, y: 0, z: 0, w: 1 };
     expect(rec.partWorldFrameInto(0, pos, quat)).toBe(true);
     expect([pos.x, pos.y, pos.z]).toEqual([0x20 * 192 + 20, 5 + 1.77, 0x30 * 192 + 30].map(v => expect.closeTo(v, 5)));
+  });
+
+  it('C3-cl: a cell\'s script anchors are linked as the cell registers; retiring a demand cell and unloading the block hand every record back', () => {
+    const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+    const h = makeStreamer({ loadRadius: 8, numCells: 6, portals, cellPortals: { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] }, cellAnchors: true });
+    h.streamer.loadNow(0x20, 0x30);
+    const BK = (0x20 << 8) | 0x30;
+    const stabAnchors = h.anchors.size;
+    expect(stabAnchors).toBe(2); // one per stab cell
+    expect(h.cellGroups.get(0x20300100)!.children).toHaveLength(1);
+    expect(h.anchors.recordOf(h.cellGroups.get(0x20300100)!.children[0])).toBeDefined();
+    expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
+    expect(h.anchors.size).toBe(stabAnchors + 1); // the demand cell's anchor is linked too
+    expect(h.streamer.retireSurfaceCells(-1)).toBe(1);
+    expect(h.anchors.size).toBe(stabAnchors); // its record went back with its cell
+    const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
+    h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
+    expect(h.anchors.size).toBe(0);
+  });
+
+  it('C3-cl: a cell\'s torch emitter follows the cell\'s slot - shown when the surface rule shows a demand cell, hidden when it hides it', () => {
+    const vis = new Map<THREE.Object3D, boolean>();
+    const driver = new StaticScriptDriver({ play: vi.fn(), stop: vi.fn(), setParticlesVisible: (a, v) => { vis.set(a, v); } });
+    const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+    const h = makeStreamer({
+      loadRadius: 8, numCells: 6, portals, cellPortals: { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] }, cellAnchors: true,
+      extra: { staticScripts: { attach: (o) => { driver.attach(o); }, detach: (o) => { driver.detach(o); } } },
+    });
+    h.streamer.loadNow(0x20, 0x30);
+    const BK = (0x20 << 8) | 0x30;
+    expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
+    const group = h.cellGroups.get(0x20300102)!;
+    const torch = group.children[0];
+    const scene = new THREE.Scene();
+    scene.add(group);
+    driver.sync();
+    expect(vis.get(torch)).toBe(false); // a demand cell starts undrawn: its emitter is hidden with it
+    const slot = h.streamer.surfaceCellRecord.blocks.get(BK)!.meshes.get(0x102)!;
+    slot.visible = true; // what the surface rule writes when the player's PVS reaches the cell
+    h.streamer.syncCellAnchorVisibility();
+    driver.sync();
+    expect(group.visible).toBe(true);
+    expect(vis.get(torch)).toBe(true);
+    slot.visible = false;
+    h.streamer.syncCellAnchorVisibility();
+    driver.sync();
+    expect(vis.get(torch)).toBe(false);
   });
 
   it('statics without a DefaultScript get no anchor; unloading the block detaches every tree it attached', () => {
@@ -851,7 +905,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       extra: {
         setupModels: { createSetupMesh: (id) => (id === CF_FAILING_STATIC ? null : new THREE.Group()), loadSetupModel: () => null },
         envCells: {
-          createCellMesh: (cellId) => { h.cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; return g; },
+          createCellAnchors: (cellId) => { h.cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; h.cellGroups.set(cellId, g); return g; },
           getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
           loadEnvCell: (cellId) => ({
             staticObjects: (cellId & 0xffff) === 0x101 ? [{ id: 0x01000055, frame: { origin: { x: 1, y: 2, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } }] as never : [],
@@ -895,7 +949,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
     expect(h.cellMeshCalls).toEqual([]);
     expect(h.shown.size).toBe(0);
-    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    expect(h.streamer.surfaceCellRecord.blocks.has(BK)).toBe(false);
     // C3-sc: phase 1 builds no per-object mesh (statics and the building shell have none; a cell mesh waits for the visual job).
     expect([...h.scene]).toEqual([]);
     // A PVS demand (main.ts updateIndoorView, which re-ensures only on a camera-cell change) builds the
@@ -933,7 +987,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     expect(h.cellMeshCalls).toHaveLength(2); // the job ran
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
     expect(h.shown.size).toBe(0);
-    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    expect(h.streamer.surfaceCellRecord.blocks.has(BK)).toBe(false);
     expect([...h.scene].filter((o) => o.visible)).toEqual([]);
     // Walking back shows it whole.
     h.streamer.streamAround(0x20, 0x30);
@@ -979,7 +1033,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       expect(h.streamer.census()).toEqual(want.streamer.census());
       expect(sceneShape(h)).toEqual(sceneShape(want));
       expect(h.shownLog).toEqual(want.shownLog);
-      expect([...h.streamer.surfaceCellRegistry.keys()]).toEqual([...want.streamer.surfaceCellRegistry.keys()]);
+      expect([...h.streamer.surfaceCellRecord.blocks.keys()]).toEqual([...want.streamer.surfaceCellRecord.blocks.keys()]);
       expect([...cellsOf(h, BK)!.keys()]).toEqual([...cellsOf(want, BK)!.keys()]);
       expect(h.cellMeshCalls).toEqual(want.cellMeshCalls);
       expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
@@ -1005,7 +1059,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       if (!h.streamer.isBlockShown(0x20, 0x30)) {
         expect([...h.scene].filter((o) => o.visible)).toEqual([]);
         expect(h.shown.size).toBe(0);
-        expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+        expect(h.streamer.surfaceCellRecord.blocks.has(BK)).toBe(false);
       }
     }
     // mandatory for this block did not drain it (a visual job is never mandatory): one cell per pump, then the show.
@@ -1160,7 +1214,7 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
   it('every gate of the building carries one record: its levels with a doorway node, the sort centre in AC coordinates, 1 / scale', () => {
     const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? chain : null)) });
     h.streamer.loadNow(0x20, 0x30);
-    const gates = h.streamer.surfaceCellRegistry.get(BK)!.gates!;
+    const gates = h.streamer.surfaceCellRecord.blocks.get(BK)!.gates!;
     expect(gates.length).toBe(1);
     const lod = gates[0].interiorLod!;
     expect(lod.levelHasPortals).toEqual([true, false, false]);
@@ -1176,13 +1230,13 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
     h.streamer.loadNow(0x20, 0x30);
     const ox = 0x20 * 192, oy = 0x30 * 192;
     // Doorway unresolved against the fake (a vertical square at the building origin), so no side test: gates with polys test their plane. Stand 3 m out along the square's normal (-y/+y by its winding).
-    const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+    const gate = h.streamer.surfaceCellRecord.blocks.get(BK)!.gates![0];
     const s = gate.polys[0].requirePositive ? 1 : -1;
     const n = gate.polys[0].plane;
     const pick = (_c: unknown, d: number) => (d < 98 ? 0 : d < 114 ? 1 : 2); // the retail default ranges of the chain above (50 + 48, 50 + 48 + 16)
     const at = (t: number) => ({ x: gate.polys[0].center.x + s * n.nx * t, y: gate.polys[0].center.y + s * n.ny * t, z: gate.polys[0].center.z + s * n.nz * t });
     for (const [t, drawn] of [[10, true], [90, true], [150, false]] as const) {
-      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), { viewpoints: [at(t)], frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 })), interiorLevel: pick as never });
+      applySurfaceCellVisibility(h.streamer.surfaceCellRecord.blocks, -1, new Set(), { viewpoints: [at(t)], frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 })), interiorLevel: pick as never });
       expect([...cellsOf(h, BK)!.values()].map((m) => m.visible), `t=${t} from ${ox},${oy}`).toEqual([drawn, drawn]);
     }
   });
@@ -1190,17 +1244,17 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
   it('no chainFor in the deps (a test double, an upstream wiring) leaves the gates unrecorded, never throws', () => {
     const h = makeStreamer({ numCells: 6, portals });
     h.streamer.loadNow(0x20, 0x30);
-    expect(h.streamer.surfaceCellRegistry.get(BK)!.gates!.every((g) => g.interiorLod === undefined)).toBe(true);
+    expect(h.streamer.surfaceCellRecord.blocks.get(BK)!.gates!.every((g) => g.interiorLod === undefined)).toBe(true);
   });
 
   it('a building whose level 0 has no doorway node, or that has no chain, gets no record (the rule leaves it unlimited)', () => {
     // a fresh chain object: levelsWithPortals caches per chain, and the shared one already holds the portal answer
     const noPortal0 = makeStreamer({ numCells: 6, portals, extra: { ...withLod((id) => (id === BUILDING_ID ? { ...chain } : null)), models: { createMesh: () => new THREE.Group(), loadGfxObj: () => gfxOf(false) as never } } });
     noPortal0.streamer.loadNow(0x20, 0x30);
-    expect(noPortal0.streamer.surfaceCellRegistry.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
+    expect(noPortal0.streamer.surfaceCellRecord.blocks.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
     const noChain = makeStreamer({ numCells: 6, portals, extra: withLod(() => null) });
     noChain.streamer.loadNow(0x20, 0x30);
-    expect(noChain.streamer.surfaceCellRegistry.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
+    expect(noChain.streamer.surfaceCellRecord.blocks.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
   });
 
   it('streamed DATs (F4): a building whose lower-level GfxObj is not resident has no record at first, gets it when the file lands, and its doorway then closes at 150 m', () => {
@@ -1214,20 +1268,20 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
         extra: { ...lodDeps, models: { ...lodDeps.models, loadGfxObj: (id: number) => (id === L0 ? gfxOf(true) : id === L1 ? (l1Resident ? gfxOf(false) : (noteDatMiss(), null)) : null) as never } },
       });
       h.streamer.loadNow(0x20, 0x30);
-      const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+      const gate = h.streamer.surfaceCellRecord.blocks.get(BK)!.gates![0];
       expect(gate.interiorLod ?? null).toBeNull();
       const poly = gate.polys[0];
       const s = poly.requirePositive ? 1 : -1;
       const far = { x: poly.center.x + s * poly.plane.nx * 150, y: poly.center.y + s * poly.plane.ny * 150, z: poly.center.z + s * poly.plane.nz * 150 };
       const view = { viewpoints: [far], frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 })), interiorLevel: ((_c: unknown, d: number) => (d < 98 ? 0 : d < 114 ? 1 : 2)) as never };
-      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), view);
+      applySurfaceCellVisibility(h.streamer.surfaceCellRecord.blocks, -1, new Set(), view);
       expect([...cellsOf(h, BK)!.values()].map((m) => m.visible)).toEqual([true, true]); // no record yet: unlimited, as before
       // the file arrives (the streamed DAT's store announces it, batched)
       noteDatMissResolved(); l1Resident = true;
       vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 10);
       noteDatMissResolved(); vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 10);
       expect(gate.interiorLod?.levelHasPortals).toEqual([true, false, false]);
-      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), view);
+      applySurfaceCellVisibility(h.streamer.surfaceCellRecord.blocks, -1, new Set(), view);
       expect([...cellsOf(h, BK)!.values()].map((m) => m.visible)).toEqual([false, false]);
     } finally { vi.useRealTimers(); }
   });
@@ -1243,7 +1297,7 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
         extra: { ...lodDeps, models: { ...lodDeps.models, loadGfxObj: (id: number) => (id === L0 ? gfxOf(true) : id === L1 ? (l1Loads++, l1Resident ? gfxOf(false) : (noteDatMiss(), null)) : null) as never } },
       });
       h.streamer.loadNow(0x20, 0x30);
-      const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+      const gate = h.streamer.surfaceCellRecord.blocks.get(BK)!.gates![0];
       expect(gate.interiorLod ?? null).toBeNull();
       h.streamer.dispose();
       const before = l1Loads;

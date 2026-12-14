@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
-import type { AppearanceData } from '../packages/renderer/src/models/AppearanceOverrides.js';
+import type { AppearanceData } from '../packages/world-geom/src/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
@@ -28,7 +28,7 @@ const FRAMES = [
   { origin: { x: 0.1, y: 0.2, z: 0.3 }, orientation: { x: 0, y: 0, z: 0.7071, w: 0.7071 } },
 ];
 
-/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them). */
+/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them; GameUI still holds it for the portrait canvas). */
 function playerModel(nParts = 17): THREE.Group {
   const g = new THREE.Group();
   g.scale.setScalar(1.1);
@@ -132,10 +132,14 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUI(container);
+    // The Setup the figure is built from has `parts` parts (the blink lights only the Setup's own: resolveSetupParts over `UIHost.loadSetup`).
+    const nParts = opts.parts ?? 17;
+    const fakeSetup = { parts: Array.from({ length: nParts }, (_, i) => 0x01000100 + i), placementFrames: new Map(), defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map() };
     ui.setUIHost({
       playerModel: playerModel(opts.parts),
       ...(opts.views === false ? {} : { creatureViews: r.host }),
       paperdollFigure: () => look,
+      loadSetup: (id: number) => (id === look.setupId ? fakeSetup : null),
     } as never);
     // The poser's dat read is not under test: it answers the held doll frame, or none (the animation not resident).
     ui.paperdollPoser = { framesFor: () => (opts.frames === false ? null : FRAMES), pose: () => false };
@@ -430,6 +434,16 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(blanks.n).toBe(0);
   });
 
+  it('a Setup the host cannot read now (a streamed file not resident) lights nothing, and the step still draws with acgl2', () => {
+    const { r, ui, draw, blanks } = setup();
+    draw();
+    ui.uiHost.loadSetup = () => null;
+    r.log.length = 0;
+    draw({ parts: [1, 2], levels: LIGHT_HIGH });
+    expect(r.log.filter((l) => /^(luminosity|diffuse)/.test(l))).toEqual([]);
+    expect(blanks.n).toBe(0);
+  });
+
   it('a blink on parts the Setup has none of lights nothing and still draws with acgl2', () => {
     const { r, draw, blanks } = setup({ parts: 3 });
     draw();
@@ -493,15 +507,18 @@ describe('the examine portrait\'s figure source (UIHost.examineFigureOf): the lo
   const REST = [null, null] as never;
   function make(selfGuid: number | null, paperdoll: PaperdollFigureSource | null) {
     const calls: string[] = [];
-    const otherSource = { figure: { setupId: 0x02000099, objScale: 2, desc: {} as never, appearance: null }, frames: null };
+    const LIVE = [null, null, null] as never;
+    const otherFigure = { setupId: 0x02000099, objScale: 2, desc: {} as never, appearance: null };
+    const otherSource = { figure: otherFigure, motionTableId: 0x09000042, liveFrames: LIVE };
+    let rest: unknown = REST;
     const get = createExamineFigureSource({
       selfGuid: () => selfGuid,
       paperdollFigure: () => paperdoll,
-      restFrames: (id) => { calls.push(`rest ${id}`); return REST; },
+      restFrames: (id) => { calls.push(`rest ${id}`); return rest as never; },
       selfMotionTableId: () => 0x09000007,
       other: (g) => { calls.push(`other ${g}`); return otherSource; },
     });
-    return { get, calls, otherSource };
+    return { get, calls, otherSource, otherFigure, LIVE, setRest: (r: unknown) => { rest = r; } };
   }
 
   it('guid === self: the paperdoll figure (setup, scale, drawn look, appearance) posed with the player\'s motion table rest frames', () => {
@@ -520,14 +537,28 @@ describe('the examine portrait\'s figure source (UIHost.examineFigureOf): the lo
     expect(calls).toEqual([]);
   });
 
-  it('another guid: the ServerObject path answers, and the paperdoll is not read', () => {
-    const { get, calls, otherSource } = make(SELF, lookOf(1));
-    expect(get(OTHER)).toBe(otherSource);
-    expect(calls).toEqual([`other ${OTHER}`]);
+  it('another guid: the ServerObject path answers with its figure, posed at its own motion table\'s rest frames; the paperdoll is not read', () => {
+    const { get, calls, otherFigure } = make(SELF, lookOf(1));
+    const src = get(OTHER)!;
+    expect(src.figure).toBe(otherFigure);
+    expect(src.frames).toBe(REST);
+    expect(calls).toEqual([`other ${OTHER}`, `rest ${0x09000042}`]);
+  });
+
+  it('another guid: the rest frames beat the live frames; the live frames stand in only when the table has none', () => {
+    const { get, LIVE, setRest } = make(SELF, lookOf(1));
+    expect(get(OTHER)!.frames).not.toBe(LIVE);
+    setRest(null);
+    expect(get(OTHER)!.frames).toBe(LIVE);
+  });
+
+  it('another guid that is gone: no figure', () => {
+    const get = createExamineFigureSource({ selfGuid: () => SELF, paperdollFigure: () => null, restFrames: () => REST, selfMotionTableId: () => 0, other: () => null });
+    expect(get(OTHER)).toBeNull();
   });
 
   it('before login (no self guid) every guid is another object\'s', () => {
-    const { get, otherSource } = make(null, lookOf(1));
-    expect(get(SELF)).toBe(otherSource);
+    const { get, otherFigure } = make(null, lookOf(1));
+    expect(get(SELF)!.figure).toBe(otherFigure);
   });
 });

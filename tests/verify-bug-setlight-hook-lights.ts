@@ -16,8 +16,7 @@ import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
-import { objectLightsOf, setObjectLightSink } from '../packages/renderer/src/effects/ObjectLights.js';
+import { objectLightsOf } from '../packages/renderer/src/effects/ObjectLights.js';
 import { setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { resolvePlayScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -27,7 +26,6 @@ import { AnimationHookType } from '../packages/dat-parser/src/file-types/Animati
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';
 
-afterEach(() => setObjectLightSink(null));
 
 function light(): LightInfo {
   return {
@@ -38,8 +36,6 @@ function light(): LightInfo {
 
 function rig(physicsState: number) {
   const scene = new THREE.Scene();
-  const budget = new DatLightBudget(scene, { fixedLightCount: true });
-  setObjectLightSink(budget);
   const mat = new THREE.MeshStandardMaterial({ emissive: 0xff8000 });
   mat.emissiveIntensity = 0.5;
   const smr = {
@@ -69,7 +65,7 @@ function rig(physicsState: number) {
     setLights: (anchor, on) => { const o = som.objectForMesh(anchor); if (o) som.setLights(o.guid, on); },
     setNoDraw: (anchor, on) => { const o = som.objectForMesh(anchor); return o ? som.setNoDraw(o.guid, on) : false; },
   });
-  return { scene, budget, som, obj, player, mat };
+  return { scene, som, obj, player, mat };
 }
 
 const hookScript = (on: number) => ({
@@ -77,11 +73,10 @@ const hookScript = (on: number) => ({
 }) as unknown as PhysicsScript;
 
 describe('SetLight hook → CPhysicsObj::set_lights on the server object', () => {
-  it('lights off: LightingOn cleared, the Setup lights destroyed and out of the pool; the material is untouched', () => {
-    const { budget, obj, player, mat } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
-    budget.update(new THREE.Vector3(), 0);
+  it('lights off: LightingOn cleared, the Setup lights destroyed; the material is untouched', () => {
+    const { obj, player, mat } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
     const [pl] = objectLightsOf(obj.mesh!);
-    expect(pl.visible).toBe(true);
+    expect(pl).toBeDefined();
     player.play(hookScript(0), obj.mesh!);
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(0);
     expect(obj.physicsState & PhysicsState.Missile).toBe(PhysicsState.Missile);
@@ -91,13 +86,11 @@ describe('SetLight hook → CPhysicsObj::set_lights on the server object', () =>
   });
 
   it('lights on: LightingOn set and the lights built (InitLights)', () => {
-    const { budget, obj, player } = rig(0);
+    const { obj, player } = rig(0);
     expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
     player.play(hookScript(1), obj.mesh!);
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(PhysicsState.LightingOn);
-    const [pl] = objectLightsOf(obj.mesh!);
-    budget.update(new THREE.Vector3(), 0);
-    expect(pl.visible).toBe(true);
+    expect(objectLightsOf(obj.mesh!)).toHaveLength(1);
   });
 
   it('a later server SetState still decides (the hook is a local state change)', () => {

@@ -731,7 +731,8 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
       const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
       const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
       const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
-      const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+      const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+      const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
       const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
       const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
       const textureManager = new TextureManager(db, 2048, 4096, null);
@@ -739,10 +740,10 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
       const modelRenderer = new ModelRenderer(db, materialFactory);
       const setupModelRenderer = new SetupModelRenderer(db, modelRenderer);
       setupModelRenderer.setDegradeLod(new DegradeLod(db));
-      const clothingRenderer = new ClothingRenderer(db, setupModelRenderer, modelRenderer, materialFactory);
+      const clothingRenderer = new ClothingTables(db);
       const builder = new CharacterModelBuilder(db, setupModelRenderer, clothingRenderer, new AppearanceManager(db));
       const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
-      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) builder.buildCharacterModel(heritage, gender, appearance as never);
+      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) buildCharacterModel(builder, setupModelRenderer, heritage, gender, appearance as never);
     };
     const epoch = datMissEpoch();
     await buildFigures(sd.portal);

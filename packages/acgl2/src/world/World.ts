@@ -9,7 +9,7 @@
  *
  * ---- Frame ---------------------------------------------------------------------------------------------------------------
  *   beginFrame(f): f64 frustum from view/proj -> for each loaded block: sphere test -> its 64 cells: sphere test -> each filed part:
- *   stamp, sphere test, retail's degrade level (selectDegradeLevel, same distance rules as the three.js SceneryInstancePool) ->
+ *   stamp, sphere test, retail's degrade level (selectDegradeLevel, same distance rules as the three.js SceneryInstancePool, deleted in C3-sc / C3-cl) ->
  *   the level mesh's batches become draw records in retail's order (the opaque and alpha lists: see "List order" below and ListFill.ts).
  *   Per-frame work allocates nothing once the lists have reached their working size (they double when a frame overflows them).
  *
@@ -1554,7 +1554,7 @@ export class World {
   }
 
   /**
-   * Retail's viewer distance of part `i` (CYpt, before the degrade rule's 1 / scale), over the distance the three.js SceneryInstancePool.selectLevel measures: a
+   * Retail's viewer distance of part `i` (CYpt, before the degrade rule's 1 / scale), over the distance the deleted three.js SceneryInstancePool.selectLevel measured: a
    * building part its own sort-centre distance; any other part the viewer's 2-D distance to its land cell's centre when that is beyond
    * MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq, else the part's sort centre.
    */
@@ -1570,7 +1570,7 @@ export class World {
       const ox = this.ox[i], oz = this.oz[i];
       const lcx = (Math.floor(ox / CELL_SIZE) + 0.5) * CELL_SIZE, lcz = (Math.floor(oz / CELL_SIZE) + 0.5) * CELL_SIZE;
       const cdx = lcx - camX, cdz = lcz - camZ;
-      // An env-cell part has no land cell: CObjCell::GetViewerDistance is 0 in a cell (three's SceneryInstancePool `landCells: false`).
+      // An env-cell part has no land cell: CObjCell::GetViewerDistance is 0 in a cell (the deleted three SceneryInstancePool's `landCells: false` did the same).
       const cellDist = (this.flags[i] & PART_CELL) ? -1 : Math.sqrt(cdx * cdx + cdz * cdz);
       if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { d = cellDist; this.pickSrc = 2; }
       else {

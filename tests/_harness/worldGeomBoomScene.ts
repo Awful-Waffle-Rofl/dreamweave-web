@@ -20,8 +20,11 @@
  * This file imports nothing from the extraction: it must run at the pre-extraction commit.
  */
 import * as THREE from 'three';
-import { makePlane, TerrainCollision, type PhysicsPolygon } from '@ac/shared';
+import { makePlane, TerrainCollision, landblockX, landblockY, type PhysicsPolygon } from '@ac/shared';
 import { PICK_DOUBLE_SIDE } from '@ac/world-geom/pickGeom.js';
+import { buildCellGeometryData } from '@ac/world-geom/cellGeometry.js';
+import { surfaceIsTextured } from '../../packages/renderer/src/models/ModelRenderer.js';
+import type { EnvCellRenderer } from '../../packages/renderer/src/world/EnvCellRenderer.js';
 import type { BoomMeshPart } from '@ac/world-geom/cameraBoom.js';
 import { COLLISION_BUILDING, COLLISION_CELL, collisionGroupKey } from '@ac/world-geom/records/collisionParts.js';
 import { DungeonCollision, collisionKey } from '../../packages/renderer/src/world/DungeonCollision.js';
@@ -121,6 +124,56 @@ export function partsOfRoots(roots: readonly THREE.Object3D[], mode: 'meshes' | 
     });
   }
   return out;
+}
+
+/**
+ * An env cell's drawn geometry as the old three cell mesh held it (EnvCellRenderer.createCellMesh before C3-cl): the cell's vertex buffer with one material group per surface
+ * batch (front-face or both-face), the hole boxes on `userData`, the group at the cell's frame. The tests that measure the camera against drawn walls and the cell-centre
+ * rules need it as three geometry; the renderer itself builds none now (acgl2 draws the cell), so it is rebuilt here from the same three-free data (`buildCellGeometryData`).
+ */
+export function cellGeometryGroup(env: EnvCellRenderer, cellId: number): THREE.Group | null {
+  const envCell = env.loadEnvCell(cellId);
+  if (!envCell) return null;
+  const cellStruct = env.getCellStruct(envCell);
+  if (!cellStruct) return null;
+  const factory = (env as unknown as { materialFactory: { getSurface(id: number): unknown } }).materialFactory;
+  const data = buildCellGeometryData(cellStruct, envCell.surfaces, (id) => surfaceIsTextured(factory.getSurface(id) as never), new Set(envCell.cellPortals.map((p) => p.polygonId)));
+  const group = new THREE.Group();
+  group.name = `envcell_${(cellId >>> 0).toString(16).padStart(8, '0')}`;
+  group.userData.envCellId = cellId >>> 0;
+  const index: number[] = [];
+  const materials: THREE.Material[] = [];
+  const geometry = new THREE.BufferGeometry();
+  data.batches.forEach((b, i) => {
+    geometry.addGroup(index.length, b.indices.length, i);
+    for (const k of b.indices) index.push(k);
+    materials.push(new THREE.MeshBasicMaterial({ side: b.bothFaces ? THREE.DoubleSide : THREE.FrontSide }));
+  });
+  geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(index), 1));
+  const mesh = new THREE.Mesh(geometry, materials);
+  mesh.userData.cellGeometry = true;
+  group.add(mesh);
+  if (data.holeBoxes) group.userData.holeBoxes = data.holeBoxes;
+  const pos = envCell.position;
+  group.position.set(landblockX(cellId) * 192 + pos.origin.x, pos.origin.z, landblockY(cellId) * 192 + pos.origin.y);
+  group.quaternion.set(-pos.orientation.x, -pos.orientation.z, -pos.orientation.y, pos.orientation.w);
+  group.updateMatrixWorld(true);
+  // The objects standing in the cell (the old cell mesh carried them as per-object meshes under the cell group): the plain parts the camera ray reads, as meshes at their world frames.
+  const inverse = group.matrixWorld.clone().invert();
+  for (const part of env.createCellCollisionParts(cellId, true)?.statics ?? []) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(part.positions as ArrayLike<number>), 3));
+    if (part.indices) geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(part.indices as ArrayLike<number>), 1));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(inverse).multiply(new THREE.Matrix4().fromArray(Array.from(part.world)));
+    group.add(mesh);
+  }
+  group.updateMatrixWorld(true);
+  return group;
 }
 
 /** File plain parts in a collision world's record: the land parts as one building group, each env cell's as a cell group. */

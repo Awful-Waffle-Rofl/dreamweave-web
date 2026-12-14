@@ -7,7 +7,8 @@ import {
   applyRetailLighting, setSkyDiffuse, lightColourRule,
 } from '../models/RetailLighting.js';
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
-import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
+import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, resetSkyLightsToStart, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
+import { retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';
@@ -28,11 +29,6 @@ import {
  * convert to the output colour space (fog, scene background) must go through `setSrgbFromRaw` instead.
  */
 
-/** An AC ARGB uint32 (0xAARRGGBB, or 0x00RRGGBB) as a THREE.Color of raw bytes / 255 (see above). */
-function argbToColor(argb: number): THREE.Color {
-  const c = skyArgbToRgb(argb);
-  return new THREE.Color(c.r, c.g, c.b);
-}
 
 /**
  * CORE.17.e - write a raw-byte colour (see above) into a managed THREE.Color so that, after three.js's working-to-output
@@ -166,8 +162,8 @@ interface SetupSkyEntry {
  * timeOfDay: 0.0 = midnight, ~0.5 = noon, 1.0 = midnight.
  */
 export class SkyboxRenderer {
-  private sunLight: THREE.DirectionalLight;
-  private ambientLight: THREE.AmbientLight;
+  /** The lights record the light tick writes (the shared one the frame reads unless `setLights` links another). */
+  private lightsRec: SkyLightsRecord = sharedLights;
   private sceneBackground: THREE.Color | null = null;
   /** The fog record the fog tick writes (the shared one the frame reads unless `setFog` links another). */
   private fogRec: SkyFogRecord = sharedFog;
@@ -252,19 +248,13 @@ export class SkyboxRenderer {
   private litDirBright = 0;
 
   /** Cached interpolation colors to avoid per-frame allocations. */
-  private readonly tmpDirColor = new THREE.Color();
-  private readonly tmpAmbColor = new THREE.Color();
   private readonly tmpFogColor = new THREE.Color();
   private readonly tmpFallbackFog = new THREE.Color();
 
   constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient) {
     // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
     this.publishGradient();
-
-    this.sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
-    this.sunLight.position.set(100, 200, 100);
-
-    this.ambientLight = new THREE.AmbientLight(0x404040, 0.5);
+    resetSkyLightsToStart(this.lightsRec); // a new renderer starts from the pre-tick lights, as its own three lights did
 
     if (gameTime && gameTime.dayLength > 0) {
       this.dayDuration = gameTime.dayLength;
@@ -707,12 +697,14 @@ export class SkyboxRenderer {
     return this.dayDuration;
   }
 
-  get directionalLight(): THREE.DirectionalLight {
-    return this.sunLight;
+  /** The lights record this renderer writes (records/skyLight.ts): the sun, the ambient and the object ambient scale. */
+  get lights(): SkyLightsRecord {
+    return this.lightsRec;
   }
 
-  get ambient(): THREE.AmbientLight {
-    return this.ambientLight;
+  /** Link another lights record (tests). Production writes the shared one the frame reads. */
+  setLights(rec: SkyLightsRecord): void {
+    this.lightsRec = rec;
   }
 
   /** Seconds of cloud scroll (held by freezeTimeOfDay); Enhanced cloud detail drifts its noise by it. */
@@ -866,8 +858,11 @@ export class SkyboxRenderer {
       // The sealed arm of CellManager::ChangePosition: ambient_color =
       // white · DUNGEON_LIGHT_MINIMUM, for env cells and objects alike (no
       // calc_object_light factor — the object scale is exactly 1).
-      this.ambientLight.color.copy(argbToColor(DUNGEON_AMBIENT_COLOR));
-      this.ambientLight.intensity = DUNGEON_LIGHT_MINIMUM;
+      const lr = this.lightsRec;
+      const amb = skyArgbToRgb(DUNGEON_AMBIENT_COLOR);
+      lr.ambientColor[0] = amb.r; lr.ambientColor[1] = amb.g; lr.ambientColor[2] = amb.b;
+      lr.ambientIntensity = DUNGEON_LIGHT_MINIMUM;
+      lr.objectAmbientScale = retailObjectAmbientScale(0, DUNGEON_LIGHT_MINIMUM);
       setRetailLightLevels(0, DUNGEON_LIGHT_MINIMUM);
       if (!this.landscapeLoaded) {
         this.applyInitialSunlight();
@@ -890,10 +885,11 @@ export class SkyboxRenderer {
    * sun's: straight below, lighting the faces that look down.
    */
   private applyInitialSunlight(): void {
-    this.sunLight.intensity = RETAIL_INITIAL_SUNLIGHT_BRIGHTNESS;
-    this.sunLight.color.setRGB(1, 1, 1);
+    const lr = this.lightsRec;
+    lr.sunIntensity = RETAIL_INITIAL_SUNLIGHT_BRIGHTNESS;
+    lr.sunColor[0] = 1; lr.sunColor[1] = 1; lr.sunColor[2] = 1;
     // AC (x, y, z) → ours (x, z, y): AC z is our up axis.
-    this.sunLight.position.set(RETAIL_INITIAL_SUNLIGHT.x, RETAIL_INITIAL_SUNLIGHT.z, RETAIL_INITIAL_SUNLIGHT.y).multiplyScalar(200);
+    setSunDir(lr, RETAIL_INITIAL_SUNLIGHT.x, RETAIL_INITIAL_SUNLIGHT.z, RETAIL_INITIAL_SUNLIGHT.y);
   }
 
   /**
@@ -1346,28 +1342,28 @@ export class SkyboxRenderer {
     if (tick.overrideBlending && advanceTransition) this.overrideTransition = stepOverrideTransition(this.overrideTransition);
     const sun = tick.sun;
     const ambLevel = tick.ambLevel;
-    this.tmpDirColor.setRGB(sun.dirColor.r, sun.dirColor.g, sun.dirColor.b);
-    this.tmpAmbColor.setRGB(tick.ambColor.r, tick.ambColor.g, tick.ambColor.b);
+    const lr = this.lightsRec;
 
     // CORE.17.e — retail SkyDesc::GetLighting: the sunlight vector is
     // dir_bright · direction, and PrimD3DRender::UpdateLightsInternal turns
     // it into a directional light with Diffuse = dir_color · |sunlight|. The
     // RetailLighting shader patch sums light colours WITHOUT three.js's 1/PI
     // BRDF, so the DAT brightness is the intensity verbatim.
-    this.sunLight.intensity = sun.dirBright;
+    lr.sunIntensity = sun.dirBright;
     // 1999 (lightColourRule 'intensityOnly', BUG.ac1999-grey-lighting): the levels only, white.
     const coloured = lightColourRule.value === 'rgb';
-    if (coloured) this.sunLight.color.copy(this.tmpDirColor);
-    else this.sunLight.color.setRGB(1, 1, 1);
+    if (coloured) { lr.sunColor[0] = sun.dirColor.r; lr.sunColor[1] = sun.dirColor.g; lr.sunColor[2] = sun.dirColor.b; }
+    else { lr.sunColor[0] = 1; lr.sunColor[1] = 1; lr.sunColor[2] = 1; }
     const sunDir = skySunDirection(sun.dirHeading, sun.dirPitch);
-    this.sunLight.position.set(sunDir.x, sunDir.y, sunDir.z).multiplyScalar(200);
+    setSunDir(lr, sunDir.x, sunDir.y, sunDir.z);
 
-    // The scene ambient carries the LANDSCAPE value (amb_color · level);
-    // object materials scale it by the SetWorldAmbientLight factor
-    // (level + 0.2·dir_bright) / level via the shared uniform.
-    this.ambientLight.intensity = ambLevel;
-    if (coloured) this.ambientLight.color.copy(this.tmpAmbColor);
-    else this.ambientLight.color.setRGB(1, 1, 1);
+    // The ambient carries the LANDSCAPE value (amb_color · level);
+    // objects scale it by the SetWorldAmbientLight factor
+    // (level + 0.2·dir_bright) / level (`objectAmbientScale`; the same factor feeds the retail-lit three materials of the creature views through setRetailLightLevels).
+    lr.ambientIntensity = ambLevel;
+    if (coloured) { lr.ambientColor[0] = tick.ambColor.r; lr.ambientColor[1] = tick.ambColor.g; lr.ambientColor[2] = tick.ambColor.b; }
+    else { lr.ambientColor[0] = 1; lr.ambientColor[1] = 1; lr.ambientColor[2] = 1; }
+    lr.objectAmbientScale = retailObjectAmbientScale(sun.dirBright, ambLevel);
     setRetailLightLevels(sun.dirBright, ambLevel);
     this.litDirBright = sun.dirBright;
   }
@@ -1547,22 +1543,22 @@ export class SkyboxRenderer {
     const brightness = Math.max(0, 1 - dist * 3);
 
     // Directional light
-    this.sunLight.intensity = 0.2 + brightness * 0.8;
-    this.sunLight.color.setRGB(1, 1, 1);
+    const lr = this.lightsRec;
+    lr.sunIntensity = 0.2 + brightness * 0.8;
+    lr.sunColor[0] = 1; lr.sunColor[1] = 1; lr.sunColor[2] = 1;
     if (brightness < 0.5) {
-      this.sunLight.color.lerp(new THREE.Color(0xff8844), 1 - brightness * 2);
+      // lerp toward 0xff8844 as three's colour management held it (sRGB to linear), by 1 - 2 * brightness
+      const a = 1 - brightness * 2;
+      lr.sunColor[1] = 1 + (0.24620132 - 1) * a;
+      lr.sunColor[2] = 1 + (0.05780543 - 1) * a;
     }
 
     // Ambient light
-    this.ambientLight.intensity = 0.15 + brightness * 0.45;
+    lr.ambientIntensity = 0.15 + brightness * 0.45;
 
     // Sun arc
     const angle = t * Math.PI * 2 - Math.PI / 2;
-    this.sunLight.position.set(
-      Math.cos(angle) * 200,
-      Math.max(Math.sin(angle) * 200, -50),
-      50,
-    );
+    setSunDir(lr, Math.cos(angle) * 200, Math.max(Math.sin(angle) * 200, -50), 50);
 
     // Sky colors
     const night = new THREE.Color(0x000822);

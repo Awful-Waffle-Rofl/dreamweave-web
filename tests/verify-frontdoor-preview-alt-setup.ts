@@ -64,10 +64,10 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-    const { defaultAppearanceFor } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+    const { defaultAppearanceFor, buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
     const { createPreviewEffects } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/effects.js');
     const { PhysicsScriptPlayer } = await import('../packages/renderer/src/effects/PhysicsScriptPlayer.js');
     const { initSetupDefaults } = await import('../packages/renderer/src/world/LocalPlayerObject.js');
@@ -78,10 +78,10 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
     const materials = new MaterialFactory(db, textures);
     const models = new ModelRenderer(db, materials);
     const setups = new SetupModelRenderer(db, models);
-    const builder = new CharacterModelBuilder(db, setups, new ClothingRenderer(db, setups, models, materials), new AppearanceManager(db));
+    const builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
     const setupDefaultScript = (id: number) => setups.loadSetupModel(id)?.defaultScript;
     const loadScript = (id: number) => { const b = db.getFileData(id); return b ? PhysicsScript.read(new DatReader(b)) : null; };
-    dat = { db, textures, setups, builder, defaultAppearanceFor, createPreviewEffects, PhysicsScriptPlayer, initSetupDefaults, setupDefaultScript, loadScript };
+    dat = { db, textures, setups, builder, buildCharacterModel, defaultAppearanceFor, createPreviewEffects, PhysicsScriptPlayer, initSetupDefaults, setupDefaultScript, loadScript };
   }, 120_000);
 
   /** Each part node's drawn GfxObj ids, in part order. */
@@ -98,7 +98,7 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
         const alt = sex.hairStyleList[style].alternateSetup >>> 0;
         const worldSetup = alt > 0 ? alt : sex.setupId >>> 0;
         expect(worldSetup, `style ${style}`).not.toBe(sex.setupId >>> 0); // every Undead style has its own
-        const worldModel = dat.builder.buildCharacterModel(11, gender, app, worldSetup) as THREE.Group;
+        const worldModel = dat.buildCharacterModel(dat.builder, dat.setups, 11, gender, app, worldSetup) as THREE.Group;
         const worldPlayed: number[] = [];
         dat.initSetupDefaults(worldModel, worldSetup, { setupDefaultScript: dat.setupDefaultScript, loadScript: dat.loadScript, play: (s: { id: number }) => worldPlayed.push(s.id >>> 0) });
 
@@ -106,7 +106,7 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
         // effects the kit attaches with the shown figure's setup.
         // buildAppearance's own private step (the doll's figure is the player's own, never degraded) runs for real.
         const figuresThis = {
-          fetcher: { resident: { takeMisses: () => [] } }, sex: (h: number, g: number) => dat.builder.getSexCG(h, g), builder: dat.builder,
+          fetcher: { resident: { takeMisses: () => [] } }, sex: (h: number, g: number) => dat.builder.getSexCG(h, g), builder: dat.builder, setups: dat.setups,
           lod: { fallBackToBase() {} }, ownFigure: (PreviewFigures.prototype as unknown as { ownFigure: unknown }).ownFigure,
         };
         const figures = {

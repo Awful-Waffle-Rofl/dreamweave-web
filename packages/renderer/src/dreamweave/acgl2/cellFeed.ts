@@ -51,7 +51,7 @@ export interface CellFrame {
   readonly pool: CellIdSet;
 }
 
-/** The slice of `landblockObjects.surfaceCellRegistry` the feed reads (SurfaceCellBlock). */
+/** The slice of `landblockObjects.surfaceCellRecord.blocks` the feed reads (SurfaceBlockRecord). */
 export interface SurfaceBlockLike {
   readonly meshes: ReadonlyMap<number, { visible: boolean }>;
   readonly stabSet: ReadonlySet<number>;

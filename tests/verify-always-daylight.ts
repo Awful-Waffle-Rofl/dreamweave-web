@@ -65,11 +65,11 @@ describe('FAITHFUL.492 / DECOMP.always-daylight-scope — SkyboxRenderer.setForc
     sky.setFog(fog);
     sky.syncGameClock(0); // midnight
     sky.update(0.01);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 3);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.25, 3);
     sky.setForceDaylight(true);
     sky.update(0.01);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.8, 3);
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 3);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.8, 3);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 3);
     // …but the clock and the fog keep the real (midnight) time
     expect(sky.currentTimeOfDay).toBeLessThan(0.01);
     expect(fog.far).toBeCloseTo(400, 0);

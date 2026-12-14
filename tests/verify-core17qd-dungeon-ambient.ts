@@ -66,9 +66,12 @@ const bytes = (c: THREE.Color): [number, number, number] => {
 };
 
 /** The scene ambient × the object scale = what an env cell / object material sums. */
+const hexOf = (c: ArrayLike<number>): number => (Math.round(c[0] * 255) << 16) | (Math.round(c[1] * 255) << 8) | Math.round(c[2] * 255);
 const objectAmbient = (sky: SkyboxRenderer): [number, number, number] => {
-  const k = sky.ambient.intensity * currentObjectAmbientScale();
-  return [sky.ambient.color.r * k, sky.ambient.color.g * k, sky.ambient.color.b * k];
+  // the record's object scale is the one acgl2 reads; the retail-lit three materials (creature views) read RetailLighting's, which the same tick feeds
+  expect(sky.lights.objectAmbientScale).toBeCloseTo(currentObjectAmbientScale(), 12);
+  const k = sky.lights.ambientIntensity * sky.lights.objectAmbientScale;
+  return [sky.lights.ambientColor[0] * k, sky.lights.ambientColor[1] * k, sky.lights.ambientColor[2] * k];
 };
 
 describe('CORE.17.q.d — DUNGEON_LIGHT_MINIMUM', () => {
@@ -84,13 +87,13 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     const sky = makeSky();
     sky.updateTimeOfDay(0.5);
     // outdoors at noon: the landscape ambient is the sky's, objects add 0.2·|sun|
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo(retailObjectAmbientScale(0.80, 0.35), 6);
     sky.setSealedInterior(true);
-    expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
-    expect(sky.ambient.color.r).toBeCloseTo(1, 6);
-    expect(sky.ambient.color.g).toBeCloseTo(1, 6);
-    expect(sky.ambient.color.b).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
+    expect(sky.lights.ambientColor[0]).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientColor[1]).toBeCloseTo(1, 6);
+    expect(sky.lights.ambientColor[2]).toBeCloseTo(1, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo(1, 6);
     const [r, g, b] = objectAmbient(sky);
     expect(r).toBeCloseTo(0.2, 6);
@@ -106,10 +109,10 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
 
     const night = makeSky();
     night.updateTimeOfDay(0.0);
-    expect(night.ambient.color.g).toBeCloseTo(100 / 255, 6); // the sky's c864ff outdoors
+    expect(night.lights.ambientColor[1]).toBeCloseTo(100 / 255, 6); // the sky's c864ff outdoors
     night.setSealedInterior(true);
     expect(objectAmbient(night)).toEqual(atNoon);
-    expect(night.ambient.color.g).toBeCloseTo(1, 6);
+    expect(night.lights.ambientColor[1]).toBeCloseTo(1, 6);
   });
 
   it('the light tick idles while sealed: a whole day of clock ticks changes nothing', () => {
@@ -119,15 +122,15 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     sky.updateTimeOfDay(0.5);
     sky.noteLandscapeLoaded(); // entered from outdoors (a direct sealed login fogs with SetDefaultDeviceStates', verify-initial-sunlight.ts)
     sky.setSealedInterior(true);
-    const sunBefore = sky.directionalLight.intensity;
-    const sunColorBefore = sky.directionalLight.color.getHex();
+    const sunBefore = sky.lights.sunIntensity;
+    const sunColorBefore = hexOf(sky.lights.sunColor);
     for (let i = 0; i <= 24; i++) {
       sky.update(sky.DAY_DURATION / 7); // 25 × a seventh of a day of game clock (solo-mode free run)
-      expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
-      expect(sky.ambient.color.getHex()).toBe(0xffffff);
+      expect(sky.lights.ambientIntensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
+      expect(hexOf(sky.lights.ambientColor)).toBe(0xffffff);
       expect(currentObjectAmbientScale()).toBeCloseTo(1, 6);
-      expect(sky.directionalLight.intensity).toBe(sunBefore);
-      expect(sky.directionalLight.color.getHex()).toBe(sunColorBefore);
+      expect(sky.lights.sunIntensity).toBe(sunBefore);
+      expect(hexOf(sky.lights.sunColor)).toBe(sunColorBefore);
       expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
       expect(fog.near).toBe(150);
       expect(fog.far).toBe(2400);
@@ -147,8 +150,8 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     sky.update(1);
     expect(sky.isTimeOfDayFrozen).toBe(true);
     expect(sky.currentTimeOfDay).toBe(0);
-    expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
-    expect(sky.ambient.color.getHex()).toBe(0xffffff);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
+    expect(hexOf(sky.lights.ambientColor)).toBe(0xffffff);
     expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
   });
 
@@ -164,8 +167,8 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     expect(fog.near).toBe(0);
     expect(fog.far).toBe(400);
     // …but the ambient is still the constant, not the night sky's
-    expect(sky.ambient.color.getHex()).toBe(0xffffff);
-    expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
+    expect(hexOf(sky.lights.ambientColor)).toBe(0xffffff);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
   });
 
   it('leaving re-lights from the running clock on the spot, sun back, object scale back', () => {
@@ -176,10 +179,9 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     sky.setSealedInterior(true);
     sky.updateTimeOfDay(0.0); // the clock reached midnight underground
     sky.setSealedInterior(false);
-    expect(sky.directionalLight.visible).toBe(true);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 6);
-    expect(sky.ambient.intensity).toBeCloseTo(0.40, 6);
-    expect(sky.ambient.color.g).toBeCloseTo(100 / 255, 6);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.25, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.40, 6);
+    expect(sky.lights.ambientColor[1]).toBeCloseTo(100 / 255, 6);
     expect(currentObjectAmbientScale()).toBeCloseTo(retailObjectAmbientScale(0.25, 0.40), 6);
     expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
     expect(fog.near).toBe(0);
@@ -196,6 +198,6 @@ describe('CORE.17.q.d — a sealed cell lights at the constant, at every hour', 
     sky.updateTimeOfDay(0.0);
     sky.setSealedInterior(true);
     expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
-    expect(sky.ambient.intensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(DUNGEON_LIGHT_MINIMUM, 6);
   });
 });

@@ -42,7 +42,6 @@ import { DatWriter } from '../packages/dat-parser/src/era1999/DatWriter.js';
 import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { AC1999_WORLD_RULES, CLASSIC_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { openDat, dataPath, DAT_PATHS } from './_harness/dat.js';
 
 const PORTAL_1999 = dataPath('dat-sets/ac1999-retail/portal.dat');
@@ -195,42 +194,6 @@ describe.skipIf(!have1999)('AC1999 portal — GfxObjs served with their implied 
     expect(overlay.get(TURBINE_BOX, () => null, baseHas)).toBeNull();
     // Every other type still passes through as the set's own.
     expect(overlay.get(TURBINE_BOX_DEGRADE, oldTranslation, baseHas)).toBeUndefined();
-  });
-
-  it('Mayoi 0xE234: the marker box beside the stone sign draws nothing; the sign and grass draw', () => {
-    const info = new LandblockInfo(new DatReader(cell.getFileData(0xe234fffe)!));
-    const box = info.objects.find((o) => o.id === TURBINE_BOX)!;
-    expect(box.frame.origin.x).toBeCloseTo(164.039, 2);
-    expect(box.frame.origin.y).toBeCloseTo(41.449, 2);
-    // The shipped static path: SceneryInstancePool with the world's DegradeLod.
-    const lod = new DegradeLod(portal);
-    const source = { createMesh: () => {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial()));
-      return g;
-    } };
-    const inScene = new Set<THREE.InstancedMesh>();
-    const pool = new SceneryInstancePool(new SceneryInstancer(source, { loadSetupModel: () => null }), 'staticinst',
-      (m) => inScene.add(m as THREE.InstancedMesh), (m) => inScene.delete(m as THREE.InstancedMesh), { lod });
-    const at = (objId: number, x: number, y: number, z: number): InstanceEntry =>
-      ({ objId, matrix: new THREE.Matrix4().makeTranslation(x, z, -y) });
-    const o = box.frame.origin;
-    pool.addBlock(0xe234, [
-      at(TURBINE_BOX, o.x, o.y, o.z),
-      at(GRASS, o.x + 1, o.y, o.z),
-    ]);
-    // Where the reporter stood: ~2 m off the box, beside the sign (0x0200031D at 166.69, 44.24).
-    pool.updateLod(new THREE.Vector3(166.2, 166.2 + 1.7, -42.8));
-    expect(pool.levelCensusFor(TURBINE_BOX)).toEqual({ 1: 1 });
-    expect(pool.levelCensusFor(GRASS)).toEqual({ 0: 1 });
-    const drawn = [...inScene].filter((m) => m.visible && m.count > 0).map((m) => m.name);
-    expect(drawn.some((n) => n.includes('01000fde'))).toBe(false);
-    expect(drawn.some((n) => n.includes('01001126'))).toBe(true);
-    // And from anywhere else: never drawn.
-    for (const d of [0.5, 5, 30, 200]) {
-      pool.updateLod(new THREE.Vector3(o.x + d, o.z + 1.7, -o.y));
-      expect(pool.levelCensusFor(TURBINE_BOX), `${d} m`).toEqual({ 1: 1 });
-    }
   });
 
   it('body and clothing parts draw their chain\'s level 0 (the detailed mesh) up close, as 1999 and end of retail do', () => {

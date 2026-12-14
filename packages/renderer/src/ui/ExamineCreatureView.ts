@@ -1,7 +1,7 @@
 /**
  * The examine portrait drawn by acgl2 (A4.8c.4): the examined object's figure on the host's `creatureViews` seam (dreamweave/acgl2/creatureViews.ts) (no other
- * draw exists). The host's clone of the examined mesh stays, on the CPU only: its bounding box frames the camera (`examineCameraPosition`, retail's
- * `BasicCreatureExamineUI::Init @ 004ab9c0`) until acgl2 can give the box itself (C1b, which owns the model build, retires the clone).
+ * draw exists). The camera is framed from the figure's own bounding box (`figureBoundsAc`, via `boundsOf`: its Setup, part changes, the part frames the view is posed
+ * with and the GfxObj vertex boxes; `examineCameraPosition`, retail's `BasicCreatureExamineUI::Init @ 004ab9c0`). No scene graph is built for it.
  *
  * Contract (shared with the paperdoll, chargen and barber wirings): a view comes from `views.open('examine')`, reopened by
  * `if (view === null || view.closed) view = views.open('examine')`; a null view, a missing figure, a refused figure or a false from `draw` all end as
@@ -11,7 +11,7 @@
  */
 import type { Acgl2CreatureViews, CreatureFigure, CreatureView } from '../dreamweave/acgl2/creatureViews.js';
 import type { FeedFrame } from '../dreamweave/acgl2/objectFeed.js';
-import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition, type AcVec3 } from './CreatureViewCamera.js';
+import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition } from './CreatureViewCamera.js';
 
 /** What the host knows of an examined object: its figure (Setup, scale, ObjDesc, dress, its own translucencyOriginal) and the part frames to pose it with. */
 export interface ExamineFigureSource {
@@ -25,6 +25,8 @@ export interface ExamineAcgl2Deps {
   views(): Acgl2CreatureViews | null | undefined;
   /** The examined object's figure source, or null (the local player has no ServerObject; an object that is gone). */
   figureOf(guid: number): ExamineFigureSource | null | undefined;
+  /** The figure's framing box (`UIHost.figureBoundsOf`): AC axes [minX, minY, minZ, maxX, maxY, maxZ] of the figure at `frames`, headed `headingDeg`, seeded at the origin; false when it has none. */
+  boundsOf(figure: CreatureFigure, frames: ExamineFigureSource['frames'], headingDeg: number, out: number[]): boolean;
 }
 
 interface MutableFrame {
@@ -36,27 +38,32 @@ export class ExamineAcgl2View {
   private view: CreatureView | null = null;
   private readonly pool: MutableFrame[] = [];
   private readonly snapshot: Array<FeedFrame | null> = [];
+  private readonly box: number[] = [0, 0, 0, 0, 0, 0];
   private readonly min: [number, number, number] = [0, 0, 0];
   private readonly max: [number, number, number] = [0, 0, 0];
 
   constructor(private readonly deps: ExamineAcgl2Deps) {}
 
   /**
-   * Draw `guid`'s figure into `canvas`, the camera framed from the AC bounding box `min`..`max` of the headed figure. False: nothing was drawn and the
+   * Draw `guid`'s figure into `canvas`, the camera framed from the AC bounding box of the headed figure at the pose it is drawn in. False: nothing was drawn and the
    * caller leaves the canvas empty (`blankViewCanvas`).
    */
-  draw(canvas: HTMLCanvasElement, guid: number, min: AcVec3, max: AcVec3): boolean {
+  draw(canvas: HTMLCanvasElement, guid: number): boolean {
     const views = this.deps.views();
     if (!views) return false;
+    const src = this.deps.figureOf(guid);
+    if (!src) return false;
+    // The box before the view: a figure with no Setup or geometry makes no viewport.
+    const frames = this.copyFrames(src.frames);
+    if (!this.deps.boundsOf(src.figure, frames, EXAMINE_HEADING_DEG, this.box)) return false;
     if (this.view === null || this.view.closed) this.view = views.open('examine');
     const view = this.view;
     if (view === null) return false;
-    const src = this.deps.figureOf(guid);
-    if (!src) return false;
     if (!view.setFigure(src.figure)) return false;
-    if (!view.setPose(this.copyFrames(src.frames), EXAMINE_HEADING_DEG)) return false;
-    this.min[0] = min[0]; this.min[1] = min[1]; this.min[2] = min[2];
-    this.max[0] = max[0]; this.max[1] = max[1]; this.max[2] = max[2];
+    if (!view.setPose(frames, EXAMINE_HEADING_DEG)) return false;
+    const b = this.box;
+    this.min[0] = b[0]; this.min[1] = b[1]; this.min[2] = b[2];
+    this.max[0] = b[3]; this.max[1] = b[4]; this.max[2] = b[5];
     view.setCamera(examineCameraPosition(this.min, this.max, canvas.width, canvas.height));
     view.setLight(EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY);
     return view.draw(canvas);

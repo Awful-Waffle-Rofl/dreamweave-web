@@ -755,7 +755,6 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
     const mr = new ModelRenderer(portalDb, mf);
     const sr = new SetupModelRenderer(portalDb, mr);
     ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-    ecr.setInstancer(new SceneryInstancer(mr, sr));
     const dr = new DungeonRenderer(cellDb, ecr);
     const geo = ((DUNGEON_LB << 16) | 0xffff) >>> 0;
     dr.initStream(geo);

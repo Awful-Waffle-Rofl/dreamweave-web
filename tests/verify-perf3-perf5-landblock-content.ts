@@ -64,7 +64,7 @@ describe.skipIf(!HAS_DATS)('PERF.3 / PERF.5 — landblock content over the real 
     const { streamer, collision, env } = makeCensusStreamer(dats, 8);
     streamer.loadAround(0xac, 0xb5);
     const bk = (0xac << 8) | 0xb5;
-    const block = streamer.surfaceCellRegistry.get(bk)!;
+    const block = streamer.surfaceCellRecord.blocks.get(bk)!;
     const stabOnly = block.meshes.size;
     expect(stabOnly).toBe(block.stabSet.size);
     // The deep room 0xACB50104 is walkable (collision present) but not a stab cell.

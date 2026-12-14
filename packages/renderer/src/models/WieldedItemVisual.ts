@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
-import { buildAppearanceOverrides, type AppearanceData } from './AppearanceOverrides.js';
+import { buildAppearanceOverrides, type AppearanceData } from '@ac/world-geom/appearance.js';
 import { disposeObjectTree } from './MaterialOwnership.js';
 import { refreshHeld, setServerTranslucency } from './ObjectTranslucency.js';
 import { dropHeldRecord } from './HeldRecords.js';
@@ -323,19 +323,4 @@ export function destroyDrawnTree(root: THREE.Object3D, hooks: DrawnTreeRelease):
   dropHeldRecord(root);
   root.parent?.remove(root);
   disposeObjectTree(root);
-}
-
-/**
- * Take every held copy off `root` (a clone of a holder). Retail's paperdoll
- * figure is a fresh object (gmPaperDollUI::RedressCreature @ 004a3bc0:
- * CPhysicsObj::makeObject from the player's Setup, then
- * DoObjDescChangesFromDefault with the player's visual desc). It has no
- * children, so a wielded weapon, shield or torch never shows on it, and the
- * click map (GetPaperDollItemUnderMouse @ 004a4920) has body regions only.
- * Those items are picked from their slots. Returns the copies removed.
- */
-export function stripHeldCopies(root: THREE.Object3D): THREE.Object3D[] {
-  const held = heldCopiesUnder(root);
-  for (const o of held) o.parent?.remove(o);
-  return held;
 }

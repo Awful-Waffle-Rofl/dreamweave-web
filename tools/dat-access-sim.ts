@@ -313,7 +313,8 @@ async function main(): Promise<void> {
   const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
-  const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+  const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+  const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
   const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const { MotionManager } = await import('../packages/renderer/src/animation/MotionManager.js');
@@ -322,12 +323,12 @@ async function main(): Promise<void> {
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
   const degradeLod = new DegradeLod(portalDb);
   setupModelRenderer.setDegradeLod(degradeLod);
-  const clothingRenderer = new ClothingRenderer(portalDb, setupModelRenderer, modelRenderer, materialFactory);
+  const clothingRenderer = new ClothingTables(portalDb);
   const characterModelBuilder = new CharacterModelBuilder(portalDb, setupModelRenderer, clothingRenderer, new AppearanceManager(portalDb));
   const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
   tryRun('showCharacterCreate', () => ui?.showCharacterCreate());
   const buildChar = (h: number, g: number): void => tryRun(`char ${h}/${g}`, () => {
-    characterModelBuilder.buildCharacterModel(h, g, appearance as never);
+    buildCharacterModel(characterModelBuilder, setupModelRenderer, h, g, appearance as never);
     const mt = characterModelBuilder.getMotionTableId(h, g);
     if (mt) { const mm = new MotionManager(portalDb); const t = mm.loadMotionTable(mt); if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); } }
   });
@@ -366,8 +367,6 @@ async function main(): Promise<void> {
   const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
   const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
   const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-  envCellRenderer.setInstancer(sceneryInstancer);
-  envCellRenderer.setDegradeLod(degradeLod);
   const noop = () => {};
   const collision = new DungeonCollision();
   const warn = { warn: noop };
@@ -442,13 +441,13 @@ async function main(): Promise<void> {
     const set = new Set<number>([DROP]);
     for (const v of ec.visibleCells ?? []) set.add(((DROP & 0xffff0000) | v) >>> 0);
     gateCells = set.size;
-    for (const id of set) envCellRenderer.createCellMesh(id);
+    for (const id of set) envCellRenderer.createCellAnchors(id);
   });
   tryRun('dungeon server objects', () => {
     for (const r of instStmt.all(0x01F6) as Array<{ weenie_Class_Id: number }>) loadWeenie(r.weenie_Class_Id);
   });
   rec.setPhase('dungeon-rest');
-  tryRun('dungeon rest', () => { const g = dungeonRenderer.createDungeon(0x01F6FFFF); dungeonCells = g?.children.length ?? 0; });
+  tryRun('dungeon rest', () => { for (const id of dungeonRenderer.findInteriorCells(0x01F6FFFF)) if (envCellRenderer.createCellAnchors(id)) dungeonCells++; });
 
   // ui-all: every layout once
   rec.setPhase('ui-all');

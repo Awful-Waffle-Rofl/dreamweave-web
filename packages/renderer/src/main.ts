@@ -86,9 +86,9 @@ import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterIn
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
-import { setObjectLightSink, syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
+import { syncObjectLights, releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
-import { cloneForExamine } from './ui/examineFigureBase.js';
+import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -173,7 +173,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
-import { skyFog } from '@ac/world-geom/records/skyLight.js';
+import { skyFog, skyLights } from '@ac/world-geom/records/skyLight.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -392,7 +392,7 @@ import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
 import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
-import { ClothingRenderer } from './models/ClothingRenderer.js';
+import { ClothingTables } from './models/ClothingTables.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
 import { GameUI } from './ui/GameUI.js';
@@ -539,9 +539,10 @@ import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, Hear
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
-import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
+import { type AppearanceData, buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
+import { transplantPartChildren } from './models/PartTransplant.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
-import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
+import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
@@ -578,9 +579,8 @@ import { connectionLostText, characterErrorNotice, connectionFailureNotice, NET_
 import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndCause, type DisconnectedCause } from './session/RefusalRoute.js';
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
-import { DatLightBudget } from './effects/DatLightBudget.js';
-import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
+import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2666,9 +2666,9 @@ async function main() {
   };
   const ensureDungeonLandblock = (): ((lb: number) => Promise<void>) | undefined =>
     (worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined);
-  const clothingRenderer = new ClothingRenderer(worldPortalDb, setupModelRenderer, modelRenderer, materialFactory);
+  const clothingTables = new ClothingTables(worldPortalDb);
   const appearanceManager = new AppearanceManager(worldPortalDb);
-  const characterModelBuilder = new CharacterModelBuilder(worldPortalDb, setupModelRenderer, clothingRenderer, appearanceManager);
+  const characterModelBuilder = new CharacterModelBuilder(worldPortalDb, setupModelRenderer, clothingTables, appearanceManager);
 
   // Terrain collision
   const terrainCollision = new TerrainCollision();
@@ -2757,12 +2757,6 @@ async function main() {
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
-  // PERF.1 — cell static objects (furniture/torches) batch per cell through
-  // the same shared instancer (see EnvCellRenderer.createCellMesh).
-  envCellRenderer.setInstancer(sceneryInstancer);
-  // CORE.17.h.g.c.c.a — cell furniture (pooled batches + bare-GfxObj
-  // fallbacks) degrades through the same system as everything else.
-  envCellRenderer.setDegradeLod(degradeLod);
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to
    * build) — every one counted, at most one console line per 5 s, never chat.
@@ -2833,6 +2827,8 @@ async function main() {
     scriptPending: scriptId => worldStreamingDats?.pendingFor(() => loadPhysicsScript(scriptId), [fileKey('portal', scriptId)]) ?? null,
   });
   dungeonRenderer.staticScripts = staticScripts;
+  // C3-sc / C3-cl: a streamed dungeon cell's script anchors' emitters ride records too (world/StaticAnchorRecords), linked as the cell streams in.
+  dungeonRenderer.anchorRecords = staticAnchorRecords;
   // PERF.browser-memory-crash — the resource sweep (models/ResourceSweep.ts).
   let sweptUnloadCount = 0;
   let lastResourceSweep = 0;
@@ -2932,13 +2928,10 @@ async function main() {
   // first TimeSync header (sent within seconds of connecting) replaces this
   // with the server's PortalYearTicks clock via skybox.syncGameClock().
   skybox.updateTimeOfDay(0.35);
-  sceneManager.scene.add(skybox.directionalLight);
-  sceneManager.scene.add(skybox.ambient);
   // CORE.17.q — the retail "player light" (SmartBox::viewer_light): white,
   // 2.25 intensity, 10 m falloff × 1.5 range, 2 m above the player origin,
-  // added to the dynamic light list every frame indoors and out.
-  const viewerLight = createViewerLight();
-  sceneManager.scene.add(viewerLight);
+  // added to the dynamic light list every frame indoors and out. Since C4-lt it is the viewer half of the
+  // three-free sky lights record (`skyLights`, which the sky's light tick also writes the sun and ambient into); there are no three light objects.
   if (sceneManager.scene.background instanceof THREE.Color) {
     skybox.setSceneBackground(sceneManager.scene.background);
   }
@@ -3080,8 +3073,7 @@ async function main() {
   // every cell beyond a building portal's first room — deeper rooms and
   // whole under-terrain dungeon complexes (e.g. 0xACB5: 238 cells) —
   // rendered permanently while the player stood outdoors.
-  const surfaceCellRegistry = landblockObjects.surfaceCellRegistry; // blockKey → cells (streamer-owned)
-  /** The same cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
+  /** The shown blocks' interior cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
   const surfaceCellRecord = landblockObjects.surfaceCellRecord;
   let appliedSurfaceCellGeneration = -1;  // last generation the rule was applied to
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
@@ -3170,6 +3162,7 @@ async function main() {
     cameraGateView(cam, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
+    landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
   }
   // BUG.bunker-terrain-over-stairs — retail keys its indoor draw on the
   // VIEWER's cell (SmartBox::RenderNormalMode @ 00453aa0): with the camera in
@@ -7528,7 +7521,7 @@ async function main() {
   // the selection blink's length.
   gameUI.onLandscapeMinAmbient = (level) => skybox.setLandscapeMinAmbient(level);
   // 1999: the brightness slider also sets the viewer light (EraWorldRules.viewerLightPerBrightness).
-  gameUI.onViewerLightLevel = (level) => setViewerLightLevel(viewerLight, level);
+  gameUI.onViewerLightLevel = (level) => setViewerLightLevel(skyLights, level);
   skybox.skyObjectsOnTick = eraRules.world.skyObjectsOnTick;
   selectionLighting.endCount = eraRules.world.selectionFlipEndCount;
   gameUI.setClientRules(eraRules);
@@ -10560,31 +10553,9 @@ async function main() {
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
       radarFeedCtx.holderOf = (guid) => som.getObject(guid);
     }
-    /** The examination viewport's figure: a clone of the live world mesh, normalized and posed. */
-    const examineFigureClone = (mesh: THREE.Object3D, motionTableId: number): THREE.Group => {
-      const previewMesh = cloneForExamine(mesh, setupModelRenderer);
-      // CPhysicsObj::makeObject @ 005144b0 → MorphToExistingObject @ 0050fab0
-      // copies the part array only: the figure holds no weapon, shield or
-      // torch (as the paperdoll, stripHeldCopies).
-      stripHeldCopies(previewMesh);
-      // The viewport has its own light rig; the object's own lights
-      // (a held torch) stay with the live object.
-      stripClonedObjectLights(previewMesh);
-      previewMesh.position.set(0, 0, 0);
-      // A fresh makeObject is not Hidden: a player portaling in (the
-      // world mesh not drawn) still shows in the viewport.
-      previewMesh.visible = true;
-      // BUG.examine-copies-live-pose — the clone carries the live pose
-      // (mid-run, an attack, an emote). Retail's figure is a fresh
-      // makeObject standing in its motion table's default state
-      // (BasicCreatureExamineUI::Init @ 004ab9c0; ExamineFigurePose.ts).
-      (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).pose(previewMesh, motionTableId);
-      return previewMesh;
-    };
+    // The examination viewport's figure is the host's figure source (examineFigureOf), read at each draw: a rebuilt look (an ObjDesc change, a streamed rebuild) only needs the redraw.
     refreshSelfExamineFigure = () => {
-      if (playerModel && aceCharGuid !== null && gameUI.isExaminingFigure(aceCharGuid)) {
-        gameUI.replaceExaminePreview(aceCharGuid, examineFigureClone(playerModel, playerMotionTableId));
-      }
+      if (aceCharGuid !== null && gameUI.isExaminingFigure(aceCharGuid)) gameUI.redrawExaminePreview(aceCharGuid);
     };
     serverObjectManager.setTerrainCollision(terrainCollision);
     // BUG.gravity-item-placed-midair — a Gravity item the server places over
@@ -10967,11 +10938,8 @@ async function main() {
     serverObjectManager.onMeshReplaced = (obj, oldMesh) => {
       if (obj.mesh) physicsScriptPlayer.transferAnchor(oldMesh, obj.mesh);
       else physicsScriptPlayer.stopForAnchor(oldMesh);
-      // An open examination of this creature keeps the old look otherwise
-      // (its figure is a clone taken when the appraisal arrived).
-      if (obj.mesh && (obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) {
-        gameUI.replaceExaminePreview(obj.guid, examineFigureClone(obj.mesh, obj.motionTableId));
-      }
+      // An open examination of this creature redraws its figure with the new look.
+      if (obj.mesh && (obj.itemType & ItemType.Creature) !== 0 && gameUI.isExaminingFigure(obj.guid)) gameUI.redrawExaminePreview(obj.guid);
     };
     // BUG.spellcast-effects / BUG.remote-anim-sound-hooks — CSequence::
     // execute_hooks runs an animation frame's hooks on the object
@@ -13884,16 +13852,13 @@ async function main() {
         const name = header.name;
         const iconId = header.iconId;
         // GAP.24 — persons/monsters get a 3D model preview in the examine
-        // panel instead of the icon (ToD patch note, era-correct). Clone
-        // the live world mesh (appearance/clothing already applied) and
-        // normalize it to origin for the panel's framing camera.
-        let previewMesh: THREE.Group | null = null;
-        // Our own character has no ServerObject; its figure is playerModel.
-        const figure = obj?.mesh && (obj.itemType & ItemType.Creature) !== 0
-          ? { mesh: obj.mesh, motionTableId: obj.motionTableId }
-          : isSelf && playerModel ? { mesh: playerModel, motionTableId: playerMotionTableId } : null;
+        // panel instead of the icon (ToD patch note, era-correct): acgl2 draws
+        // the figure (appearance/clothing applied) from the host's figure
+        // source for this guid (examineFigureOf). Our own character has no
+        // ServerObject; its figure is the paperdoll's.
+        const hasFigure = !!(obj?.mesh && (obj.itemType & ItemType.Creature) !== 0) || (isSelf && !!playerModel);
         // A re-appraisal refreshes the open page in place and keeps its viewport figure.
-        if (figure && awaitedAppraisals.has(data.guid >>> 0)) previewMesh = examineFigureClone(figure.mesh, figure.motionTableId);
+        const showFigure = hasFigure && awaitedAppraisals.has(data.guid >>> 0);
         // VISUAL.examine-panel-layout-2100001c — retail's gmFloatyExaminationUI:
         // SetAppraiseInfo @ 004adae0 picks the page, SetTitleText the title,
         // ItemExamineUI / CreatureExamineUI / CharExamineUI fill it
@@ -13908,7 +13873,7 @@ async function main() {
         // the client holds the object: a shop ware's are its merchandise row's, a ground item's valid
         // locations its CreateObject record's (ui/examine/appraisedWeenie.ts).
         const itemCtx = itemAppraisalContext(data, { obj, held, stock });
-        const view: ExaminationView = { guid: data.guid, title, page, previewMesh };
+        const view: ExaminationView = { guid: data.guid, title, page, showFigure };
         if (page === 'item') {
           // The 1999 client.exe builds its own lines (ItemExaminePanel::SetAppraiseInfo @ 0x0050b6c0).
           view.item = (eraRules.appraisalText === 'ac1999' ? buildItemAppraisalText1999 : buildItemAppraisalText)(data, itemCtx);
@@ -18313,13 +18278,13 @@ async function main() {
        */
       doorways: () => {
         const out: Array<{ block: number; x: number; y: number; z: number; nx: number; ny: number; nz: number; complete: boolean; polys: number; cells: number[]; drawn: number }> = [];
-        for (const [blockKey, block] of surfaceCellRegistry) {
+        for (const [blockKey, block] of surfaceCellRecord.blocks) {
           for (const gate of block.gates ?? []) {
             const p = gate.polys[0];
             const sign = p && !p.requirePositive ? -1 : 1;
             let drawn = 0;
             for (const c of gate.cells) {
-              if (surfaceCellRecord.blocks.get(blockKey)?.meshes.get(c)?.visible) drawn++;
+              if (block.meshes.get(c)?.visible) drawn++;
             }
             out.push({
               block: blockKey, x: p?.center.x ?? NaN, y: p?.center.y ?? NaN, z: p?.center.z ?? NaN,
@@ -19054,43 +19019,6 @@ async function main() {
         };
       },
       /**
-       * Inspect a cell's group: world position, quaternion, contained static-object
-       * parts, and per-part world Y. Pass the cell name as it appears in
-       * findClippingObjects (e.g. "envcell_a9b40158").
-       */
-      inspectCell: (cellName: string) => {
-        let cell: THREE.Object3D | null = null;
-        sceneManager.scene.traverse((o) => { if (o.name === cellName) cell = o; });
-        if (!cell) return null;
-        const c = cell as THREE.Object3D;
-        const wp = new THREE.Vector3();
-        c.getWorldPosition(wp);
-        const bbox = new THREE.Box3().setFromObject(c);
-        const children = c.children.map(child => {
-          const cwp = new THREE.Vector3();
-          child.getWorldPosition(cwp);
-          const cbbox = new THREE.Box3().setFromObject(child);
-          return {
-            name: child.name,
-            localY: +child.position.y.toFixed(3),
-            worldY: +cwp.y.toFixed(3),
-            bboxMinY: isFinite(cbbox.min.y) ? +cbbox.min.y.toFixed(3) : null,
-            bboxMaxY: isFinite(cbbox.max.y) ? +cbbox.max.y.toFixed(3) : null,
-          };
-        });
-        return {
-          worldPos: { x: +wp.x.toFixed(3), y: +wp.y.toFixed(3), z: +wp.z.toFixed(3) },
-          bboxMinY: +bbox.min.y.toFixed(3),
-          bboxMaxY: +bbox.max.y.toFixed(3),
-          children,
-        };
-      },
-      /**
-       * Find static objects within the given world-space radius of the player and
-       * report each object's mesh world Y compared with the floor under it.
-       * If meshY < floorY by more than ~0.2m the object is clipping through the floor.
-       */
-      /**
        * Heal the character to full health/stamina/mana via the @heal admin
        * command (AdminCommands.cs:3345). Useful between melee swings during
        * testing — `+TestChar` is a 5HP pure-mage build that can't survive
@@ -19104,9 +19032,11 @@ async function main() {
        */
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
-        if (!obj?.mesh || !sceneManager.renderer) return null;
-        const p = new THREE.Vector3().fromArray(obj.record!.pos);
-        p.y += Math.max(obj.collisionHeight, 1) * 0.6;
+        // The local player is no ServerObject: its chest (the point ownBodyPickProbe aims at), so a probe can right-click the own avatar.
+        const own = !obj && guid === myPlayerGuid && !!playerModel; // visible or not: acgl2 draws the avatar and the three model may be hidden
+        if (!(own || obj?.mesh) || !sceneManager.renderer) return null;
+        const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
+        if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
         if (p.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
@@ -19258,42 +19188,6 @@ async function main() {
       // buildCharacterDelete/buildCharacterRestore for the ACE format).
       deleteCharacter: (guid: number) => sendCharacterDelete(guid),
       restoreCharacter: (guid: number) => sendCharacterRestore(guid),
-      findClippingObjects: (radius = 30) => {
-        const scene = sceneManager.scene;
-        const out: any[] = [];
-        scene.traverse((obj) => {
-          if (!obj.name || (!obj.name.startsWith('setup_') && !obj.name.startsWith('mesh_'))) return;
-          if (!obj.parent) return;
-          // Skip top-level building exteriors etc., we want ones inside an envcell group
-          const inEnvCell = obj.parent.name?.startsWith('envcell_');
-          if (!inEnvCell) return;
-          const wp = new THREE.Vector3();
-          obj.getWorldPosition(wp);
-          const dx = wp.x - playerWorldX;
-          const dz = wp.z - playerWorldZ;
-          const dist = Math.sqrt(dx*dx + dz*dz);
-          if (dist > radius) return;
-          // Get the bbox in world space
-          const bbox = new THREE.Box3().setFromObject(obj);
-          // Find cell floor at object XZ
-          const coll = playerInDungeon ? dungeonCollision : outdoorCollision;
-          const floorY = coll?.getFloorHeight(wp.x, wp.z, wp.y) ?? null;
-          out.push({
-            name: obj.name,
-            cell: obj.parent.name,
-            wpY: +wp.y.toFixed(2),
-            bboxMinY: +bbox.min.y.toFixed(2),
-            bboxMaxY: +bbox.max.y.toFixed(2),
-            floorAtObj: floorY !== null ? +floorY.toFixed(2) : null,
-            // negative = object base is BELOW floor (clipping through)
-            clipDelta: floorY !== null ? +(bbox.min.y - floorY).toFixed(2) : null,
-            dist: +dist.toFixed(1),
-          });
-        });
-        // Sort by clipping severity (most-clipping first)
-        out.sort((a, b) => (a.clipDelta ?? 0) - (b.clipDelta ?? 0));
-        return out.slice(0, 20);
-      },
     };
     if (acDebugEnabled) console.log('[AC] Debug: window.acDebug available (sendChat, sendTalk, attack, getTarget, getEntities, testAttack, testDeath)');
 
@@ -22092,13 +21986,8 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  // BUG.server-object-setup-lights — the scene's light registry: physics objects' Setup lights (ObjectLights) register here as they are built and hang off a carrier under
-  // the scene root. No pool runs over it: acgl2 builds and pools its own lights from the cell and object records (the three point lights are never enabled, nothing reads them).
-  const datLightBudget = new DatLightBudget(sceneManager.scene);
-  // BUG.server-object-setup-lights — physics objects' Setup lights
-  // (ObjectLights) register here as they are built.
-  setObjectLightSink(datLightBudget);
-  const datLightViewerPos = new THREE.Vector3();
+  // BUG.server-object-setup-lights — physics objects' Setup lights (ObjectLights) hang off their objects as disabled three point lights: no pool runs over them (DatLightBudget was deleted in C4-lt), acgl2 builds and pools its own lights from the cell and object records.
+  const lodViewerPos = new THREE.Vector3();
   // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
 
@@ -23413,7 +23302,6 @@ async function main() {
       }
       // CORE.17.q — the retail viewer light rides the player everywhere
       // (SmartBox::set_viewer → Render::add_dynamic_light every frame).
-      updateViewerLight(viewerLight, playerModel ? playerModel.position : null, camPos);
       // CORE.17.h.g.c.c.b — but it is only ACTIVE inside a cell: an outdoor
       // viewer draws under Render::useSunlightSet(1) with the sun as the
       // only hardware light (SmartBox::RenderNormalMode @ 00453aa0), so no
@@ -23423,7 +23311,7 @@ async function main() {
       // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
       // outdoors looking in through a doorway (PView::DrawPortal): never keyed on the camera's cell
       // (effects/ViewerLight.ts viewerLightOn).
-      viewerLight.visible = viewerLightForFrame(viewerLightOverride, playerInDungeon, currentSurfaceCellId);
+      writeViewerLight(skyLights, playerModel ? playerModel.position : null, camPos, viewerLightOverride, playerInDungeon, currentSurfaceCellId);
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.
@@ -23757,7 +23645,7 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
-    sceneManager.camera.getWorldPosition(datLightViewerPos);
+    sceneManager.camera.getWorldPosition(lodViewerPos);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
@@ -23767,11 +23655,7 @@ async function main() {
     offscreenObjects.decide(sceneManager.camera);
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
-    degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
-    // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
-    // stream / portal-visibility pass above, so a cell that just reappeared
-    // is partitioned on the frame it shows).
-    envCellRenderer.updateFurnitureLod(datLightViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
+    degradeLod.updateParts(lodViewerPos, sceneManager.scene);
 
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
     // and scissored warm passes; during play, newly streamed subtrees get an
@@ -23891,7 +23775,7 @@ async function main() {
   // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
   const paperdollFigure = createPaperdollFigureSource({
     setupId: () => playerSetupId,
-    modelScale: () => (playerModel ? playerModel.scale.x : null),
+    modelScale: () => (playerModel ? objectRecords.self.objScale : null), // the record the own CreateObject's ObjScale lands in (initLocalPlayerObject); still null until the model exists (C1b-3e drops the model gate)
     drawn: () => playerAppearanceDrawn,
     rebuilds: () => playerModelRebuilds,
     appearanceOf: (desc) => serverObjectManager?.appearanceOf(desc) ?? null,
@@ -23901,6 +23785,13 @@ async function main() {
     get creatureViews() { return acgl2CreatureViews; },
     get portalTunnel() { return acgl2PortalTunnel; },
     paperdollFigure,
+    // C1b-2b - the examine portrait's framing box from the figure itself (figureBoundsAc): the Setup, the ObjDesc part changes, the pose frames and the GfxObj vertex boxes (no clone, no Box3).
+    figureBoundsOf: createFigureBoundsSource({
+      loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
+      geometryOf: (id) => modelRenderer.getGeometry(id),
+      degrade: degradeLod,
+    }),
+    loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
     // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look; the local player has none, so its figure is the paperdoll's (the model's setup, scale and drawn look).
     examineFigureOf: createExamineFigureSource({
       selfGuid: () => aceCharGuid,
@@ -23911,11 +23802,10 @@ async function main() {
         const som = serverObjectManager;
         const obj = som?.getObject(guid);
         if (!som || !obj || !obj.setupId) return null;
-        // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
-        const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
         return {
           figure: { setupId: obj.setupId, objScale: obj.record?.objScale ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
-          frames,
+          motionTableId: obj.motionTableId,
+          liveFrames: som.partFramesOf(guid),
         };
       },
     }),
@@ -23992,8 +23882,8 @@ async function main() {
     sceneManager, cameraController, cameraRig, terrainStreamer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
     audioManager, soundPlayer, musicPlayer, motionManager,
-    envCellRenderer, dungeonRenderer, clothingRenderer, appearanceManager, characterModelBuilder,
-    viewerLight, datLightBudget,
+    envCellRenderer, dungeonRenderer, clothingTables, appearanceManager, characterModelBuilder,
+    skyLights,
     /** CORE.17.h.g.c.c.b — A/B hook for the viewer light's outdoor rule (null = retail). */
     get viewerLightOverride() { return viewerLightOverride; },
     set viewerLightOverride(v: boolean | null) { viewerLightOverride = v; },
@@ -24067,8 +23957,6 @@ async function main() {
     setDegradePrefs,
     degradeLod,
     lodCensus: () => ({
-      /** CORE.17.h.g.c.c.a — the per-cell furniture pools. */
-      cells: envCellRenderer.furnitureLodCensus(),
       parts: degradeLod.levelCensus(),
       partCount: degradeLod.partCount,
       prefs: { ...degradeLod.prefs },
@@ -24183,7 +24071,6 @@ async function main() {
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
       sources: {
         ...acgl2FrameSources({
-          sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
           farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
@@ -24212,7 +24099,7 @@ async function main() {
           landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
-        viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
+        viewerLight: (out) => viewerLightToAcgl2(skyLights, out),
       },
       // The server-object feed (M3, A3.3): creatures, NPCs, players, ground items and held items are posed into acgl2 from the objects three runs (the animation
       // player's own part frames, the root's place and cell), and only the ones acgl2 drew lose their part nodes in three's main pass. `serverObjectManager` is read

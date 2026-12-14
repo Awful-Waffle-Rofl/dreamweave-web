@@ -1,7 +1,7 @@
 /**
  * CharacterModelBuilder look golden (A4.8c.5 prep, no-behaviour-change extraction).
  *
- * `buildCharacterModel` hands `SetupModelRenderer.createSetupMeshWithOverrides` five things: the setup id, the part
+ * The preview kit's `buildCharacterModel` (frontdoor/preview/figure.ts) hands `SetupModelRenderer.createSetupMeshWithOverrides` five things: the setup id, the part
  * changes, the per-part texture overrides and the composite palette (the "look"). tests/fixtures/character-look-golden.json
  * holds a digest of those arguments for every heritage x gender the portal.dat's CharGen offers, over several
  * appearance presets, recorded from the code as it stood BEFORE the look was split out of the three build
@@ -122,6 +122,7 @@ describe('ChargenViewAnimator.frames (no DATs)', () => {
 describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let builder: any;
+  let buildModel: (heritage: number, gender: number, appearance: AppearanceInfo, setupIdOverride?: number) => THREE.Group | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let captured: any[] | null = null;
 
@@ -130,7 +131,8 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+    const figure = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
     const db = openDat(DAT_PATHS.portal);
@@ -140,7 +142,8 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     // Capture what the build hands the mesh builder; no mesh is built.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (setups as any).createSetupMeshWithOverrides = (...args: unknown[]) => { captured = args; return new THREE.Group(); };
-    builder = new CharacterModelBuilder(db, setups, new ClothingRenderer(db, setups, models, materials), new AppearanceManager(db));
+    builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
+    buildModel = (...a: [number, number, AppearanceInfo, number?]) => figure.buildCharacterModel(builder, setups, ...a);
   }, 120_000);
 
   function record(): Record<string, Digest & { named: boolean }> {
@@ -148,11 +151,11 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     for (const { heritage, gender, sex } of builder.sexes()) {
       for (const p of presets(sex)) {
         captured = null;
-        const group = builder.buildCharacterModel(heritage, gender, p.appearance, p.setupIdOverride);
+        const group = buildModel(heritage, gender, p.appearance, p.setupIdOverride);
         expect(group, `${heritage}/${gender}/${p.name}`).not.toBeNull();
         const a = captured as unknown as [number, number, Map<number, number> | undefined, Map<number, Map<number, number>> | undefined, number[] | undefined];
         expect(a[1]).toBe(PLACEMENT_RESTING);
-        out[`h${heritage}-g${gender}-${p.name}`] = { ...digestLook(a[0], a[2], a[3], a[4]), named: group.name === 'player_character' };
+        out[`h${heritage}-g${gender}-${p.name}`] = { ...digestLook(a[0], a[2], a[3], a[4]), named: group!.name === 'player_character' };
       }
     }
     return out;
@@ -192,11 +195,11 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     try {
       builder.buildCharacterLook = () => ({ setupId: 5, partChanges: new Map(), perPartTextureOverrides: new Map(), paletteColors: null });
       captured = null;
-      builder.buildCharacterModel(1, 1, appearance());
+      buildModel(1, 1, appearance());
       expect(captured![0]).toBe(5);
       expect(captured!.slice(2, 5)).toEqual([undefined, undefined, undefined]);
       builder.buildCharacterLook = () => ({ setupId: 5, ...pass });
-      builder.buildCharacterModel(1, 1, appearance(), 9);
+      buildModel(1, 1, appearance(), 9);
       expect(captured![0]).toBe(9);
       expect(captured![2]).toBe(pass.partChanges);
       expect(captured![3]).toBe(pass.perPartTextureOverrides);
@@ -210,7 +213,7 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     try {
       captured = null;
       expect(builder.buildCharacterLook(9999, 1, appearance())).toBeNull();
-      expect(builder.buildCharacterModel(9999, 1, appearance())).toBeNull();
+      expect(buildModel(9999, 1, appearance())).toBeNull();
       expect(captured).toBeNull();
     } finally { console.warn = warn; }
     const am = builder.appearanceManager;

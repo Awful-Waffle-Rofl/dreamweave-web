@@ -23,7 +23,7 @@ import { PhysicsScriptPlayer, PART_GFXOBJ_KEY } from '../packages/renderer/src/e
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
-import { transplantPartChildren } from '../packages/renderer/src/models/AppearanceOverrides.js';
+import { transplantPartChildren } from '../packages/renderer/src/models/PartTransplant.js';
 import { setCellLighting, cellObjectBaseOf, retailLightingKindOf } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { setObjectTranslucency, setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';

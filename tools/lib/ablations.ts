@@ -279,8 +279,8 @@ export const OBJECT_ROOTS_JS = `() => {
 export const LAND_CELL_KEY = 'acLandCell';
 
 /**
- * The pooled building exteriors (bldginst_*) plus the building FALLBACK meshes the streamer keeps (loadedBuildingMeshes). That list also holds the
- * interior EnvCell meshes (LandblockObjectStreamer.ts:200-201, :818), which are not buildings' exteriors and must not be hidden: only members tagged
+ * The pooled building exteriors (bldginst_*) plus the building FALLBACK meshes the streamer keeps (loadedBuildingMeshes). That list held the
+ * interior EnvCell meshes until C3-cl (the cells are not in it now: acgl2 draws them), which are not buildings' exteriors and must not be hidden: only members tagged
  * with the land-cell key (set on the fallbacks at :1208, never on cell meshes) are taken.
  */
 export const BUILDING_ROOTS_JS = `() => {
@@ -298,7 +298,7 @@ export const SKY_ROOTS_JS = `() => {
 }`;
 
 /**
- * The interior cell groups: every scene node named `envcell_<id>` (EnvCellRenderer.createCellMesh), found by a walk that does not descend into one, so
+ * The interior cell groups: every scene node named `envcell_<id>` (EnvCellRenderer.createCellAnchors: since C3-cl a group of script anchors, no geometry), found by a walk that does not descend into one, so
  * the batched furniture pools (`envfurninst_*`) and per-object stabs that hang under a cell group go with it. Cell groups are top-level scene children
  * today (LandblockObjectStreamer.buildCellMesh addToScene); the walk does not depend on that.
  */

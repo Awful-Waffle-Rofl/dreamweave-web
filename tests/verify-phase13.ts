@@ -3,7 +3,7 @@
  *
  * Tests:
  *  - SetupModelRenderer assembles multi-part models with correct part counts and Frame transforms
- *  - ClothingRenderer loads ClothingTables and applies base effects to setup meshes
+ *  - ClothingTables loads ClothingTables (the base-effect apply to setup meshes went with ClothingRenderer, C1b-2a)
  *  - AppearanceManager resolves PaletteSet hue→colors for skin/hair/clothing variations
  */
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -21,9 +21,10 @@ import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
 import { ModelRenderer } from '@ac/renderer/models/ModelRenderer.js';
 import { SetupModelRenderer } from '@ac/renderer/models/SetupModelRenderer.js';
-import { ClothingRenderer } from '@ac/renderer/models/ClothingRenderer.js';
+import { ClothingTables } from '@ac/renderer/models/ClothingTables.js';
 import { AppearanceManager } from '@ac/renderer/models/AppearanceManager.js';
 import { CharacterModelBuilder } from '@ac/renderer/models/CharacterModelBuilder.js';
+import { buildCharacterModel } from '@ac/renderer/dreamweave/frontdoor/preview/figure.js';
 import { getPartPlacements } from '@ac/renderer/models/SetupModelGroup.js';
 import { openDat } from './_harness/dat.js';
 
@@ -34,7 +35,7 @@ let textureManager: TextureManager;
 let materialFactory: MaterialFactory;
 let modelRenderer: ModelRenderer;
 let setupModelRenderer: SetupModelRenderer;
-let clothingRenderer: ClothingRenderer;
+let clothingRenderer: ClothingTables;
 let appearanceManager: AppearanceManager;
 let characterModelBuilder: CharacterModelBuilder;
 
@@ -45,7 +46,7 @@ beforeAll(() => {
   materialFactory = new MaterialFactory(portalDb, textureManager);
   modelRenderer = new ModelRenderer(portalDb, materialFactory);
   setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
-  clothingRenderer = new ClothingRenderer(portalDb, setupModelRenderer, modelRenderer, materialFactory);
+  clothingRenderer = new ClothingTables(portalDb);
   appearanceManager = new AppearanceManager(portalDb);
   characterModelBuilder = new CharacterModelBuilder(portalDb, setupModelRenderer, clothingRenderer, appearanceManager);
 });
@@ -223,9 +224,9 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
   });
 
   // ============================================================
-  // ClothingRenderer tests
+  // ClothingTables tests
   // ============================================================
-  describe('ClothingRenderer', () => {
+  describe('ClothingTables', () => {
     it('should load ClothingTables from portal.dat', () => {
       const ids = findClothingTableIds(20);
       expect(ids.length).toBeGreaterThanOrEqual(10);
@@ -279,30 +280,6 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
         if (withTextureEffects > 20) break;
       }
       expect(withTextureEffects).toBeGreaterThan(0);
-    });
-
-    it('should apply clothing effect to a setup mesh', () => {
-      const clothingIds = findClothingTableIds(50);
-      let applied = 0;
-
-      for (const ctId of clothingIds) {
-        const ct = clothingRenderer.loadClothingTable(ctId);
-        if (!ct || ct.clothingBaseEffects.size === 0) continue;
-
-        // Get first setup model ID from clothing base effects
-        const setupId = ct.clothingBaseEffects.keys().next().value;
-        if (setupId === undefined) continue;
-
-        const group = setupModelRenderer.createSetupMesh(setupId);
-        if (!group) continue;
-
-        const result = clothingRenderer.applyClothingEffect(group, ctId, setupId);
-        if (result) {
-          applied++;
-          if (applied >= 3) break;
-        }
-      }
-      expect(applied).toBeGreaterThanOrEqual(1);
     });
 
     it('should have clothing sub-palette effects', () => {
@@ -475,7 +452,7 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
     });
 
     it('should build character model for Aluvian male', () => {
-      const model = characterModelBuilder.buildCharacterModel(
+      const model = buildCharacterModel(characterModelBuilder, setupModelRenderer,
         Heritage.Aluvian,
         Gender.Male,
         makeDefaultAppearance(),
@@ -492,7 +469,7 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
     });
 
     it('should build character model for Gharundim female', () => {
-      const model = characterModelBuilder.buildCharacterModel(
+      const model = buildCharacterModel(characterModelBuilder, setupModelRenderer,
         Heritage.Gharundim,
         Gender.Female,
         makeDefaultAppearance(),
@@ -510,7 +487,7 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
       const heritages = [Heritage.Aluvian, Heritage.Gharundim, Heritage.Sho, Heritage.Viamontian];
 
       for (const heritage of heritages) {
-        const model = characterModelBuilder.buildCharacterModel(
+        const model = buildCharacterModel(characterModelBuilder, setupModelRenderer,
           heritage,
           Gender.Male,
           makeDefaultAppearance(),
@@ -522,14 +499,14 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
     it('should produce different models for different hair styles', () => {
       const app1 = makeDefaultAppearance();
       app1.hairStyle = 0;
-      const model1 = characterModelBuilder.buildCharacterModel(Heritage.Aluvian, Gender.Male, app1);
+      const model1 = buildCharacterModel(characterModelBuilder, setupModelRenderer, Heritage.Aluvian, Gender.Male, app1);
 
       const sexCG = characterModelBuilder.getSexCG(Heritage.Aluvian, Gender.Male);
       const maxHair = sexCG ? sexCG.hairStyleList.length - 1 : 1;
 
       const app2 = makeDefaultAppearance();
       app2.hairStyle = maxHair;
-      const model2 = characterModelBuilder.buildCharacterModel(Heritage.Aluvian, Gender.Male, app2);
+      const model2 = buildCharacterModel(characterModelBuilder, setupModelRenderer, Heritage.Aluvian, Gender.Male, app2);
 
       expect(model1).not.toBeNull();
       expect(model2).not.toBeNull();

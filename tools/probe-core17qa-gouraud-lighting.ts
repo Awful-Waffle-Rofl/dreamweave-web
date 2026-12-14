@@ -56,8 +56,8 @@ async function main() {
   await step('dungeon_noon', '0', 'dungeon-yaw0');
   for (const [name, yaw] of [['yaw1', 1.6], ['yaw2', 3.2], ['yaw3', 4.8]] as [string, number][]) { await page.evaluate((y) => (window as any).acDebug?.setPlayerYaw?.(y), yaw); await page.waitForTimeout(2500); await page.screenshot({ path: `${OUT}/${TAG}-dungeon-${name}.png` }); }
   await page.evaluate((y) => (window as any).acDebug?.setPlayerYaw?.(y), 0); await page.waitForTimeout(2000);
-  await step('dungeon_torchesOnly', '(() => { window.__ac.skybox.ambient.visible = false; window.__ac.viewerLight.intensity = 0; })()', 'dungeon-torches-only');
-  await step('dungeon_torchesOff', '(() => { window.__ac.skybox.ambient.visible = true; window.__ac.viewerLight.intensity = 2.25; window.__ac.sceneManager.scene.traverse((o) => { if (o.isPointLight && o.userData.datLight) o.visible = false; }); window.__ac.datLightBudget.update = () => {}; })()', 'dungeon-torches-off');
+  await step('dungeon_torchesOnly', '(() => { window.__ac.skyLights.ambientIntensity = 0; window.__ac.skyLights.viewer[6] = 0; })()', 'dungeon-torches-only');
+  await step('dungeon_torchesOff', '(() => { window.__ac.skyLights.ambientIntensity = 0.5; window.__ac.skyLights.viewer[6] = 2.25; window.__ac.sceneManager.scene.traverse((o) => { if (o.isPointLight && o.userData.datLight) o.visible = false; }); window.__ac.datLightBudget.update = () => {}; })()', 'dungeon-torches-off');
   const programs = await page.evaluate(() => { const r = (window as any).__ac?.sceneManager?.renderer; return r ? { programs: r.info.programs?.length, calls: r.info.render.calls } : null; });
   writeFileSync(`${OUT}/${TAG}-probe-samples.json`, JSON.stringify({ tag: TAG, teleport: TELEPORT, where, lights, programs, glErrors, boxes: BOXES, results }, null, 2));
   console.log('glErrors:', glErrors.length, glErrors.slice(0, 3));
