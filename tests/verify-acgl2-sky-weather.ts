@@ -318,8 +318,18 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     const w = new SkyWeatherEmitters();
     const anchor = new THREE.Object3D(); anchor.userData.skyProps = 0; new THREE.Group().add(anchor);
     expect(w.sink(anchor, info(), { x: 0, y: 0, z: 0 })).not.toBeNull(); // the window opened at login, before acgl2's first frame
+    const lay = (): void => { // the layers' books are written when a frame lays them out
+      t.r.a.beginFrame({
+        view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array([0, 0, 0]),
+        env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+        degMul: 0, outputSrgb: true, frameNo: 1,
+        sky: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false },
+      } as never);
+    };
+    lay();
     expect(a.skyParticles[0].stats.emitters).toBe(0);
     w.frame(t.r.a as unknown as SkyWeatherTarget, [10, 10, 10], 0, true);
+    lay();
     expect(a.skyParticles[0].stats.emitters).toBe(1);
     expect(a.skyParticles[1].stats.emitters).toBe(0);
   });
