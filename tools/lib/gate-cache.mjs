@@ -137,25 +137,29 @@ export const VT_KEY_VERSION = 1;
 /** Files whose content is part of the key of every test: the config, the tracer, this library. */
 export const TOOL_FILES = [
   'tools/lib/gate-cache.mjs', 'tools/lib/gate-cache-closure.mjs', 'tools/lib/gate-cache-trace.mjs',
-  'tools/gate-cache/trace-setup.mjs', 'tools/gate-cache/job-finish.mjs', 'tools/gate-cache/vitest.cache.config.mjs',
+  'tools/gate-cache/trace-setup.mjs', 'tools/gate-cache/job-finish.mjs', 'tools/gate-cache/vitest.cache.config.mjs', 'tools/gate-cache/unhandled-reporter.mjs',
 ];
 /** Extra entry points of the config closure: files vitest loads that vitest.config.ts only names as strings. */
 export const CONFIG_ENTRIES = ['vitest.config.ts', 'tests/_harness/suite-guard.ts', 'tools/gate-cache/vitest.cache.config.mjs', 'tools/gate-cache/trace-setup.mjs'];
-/** Environment variables a test may read without becoming uncacheable (the cache wrapper keeps them identical across jobs). */
+/**
+ * Environment variables a test may read without becoming uncacheable: names that change no test's behaviour. EVERYTHING else a test
+ * (or the code it loads) reads from process.env makes the file uncacheable, because an unprefixed switch (BRIDGE_ERA_PROBE, UB_MAP_*, ...)
+ * can change a verdict as much as a prefixed one. TZ is pinned to UTC and CI unset by tools/sim-vitest.sh in cache mode, so both are
+ * identical in every job. A new name that appears in tests/ must be classified (see the env-name ratchet in tests/verify-gate-cache.ts).
+ */
 export const ENV_ALLOW = [
   /^ACJS_DAT_(DIR|SETS_DIR)$/, /^ACJS_TEST_(LOCK|WORKERS)$/, /^ACJS_SKIP_PERF_SELFTESTS$/, /^ACJS_GATE_/, /^PERF_(RESTORE|GOD)_OWED_FILE$/,
   /^NODE(_|$)/, /^VITEST/, /^VITE_/, /^npm_/, /^(CI|HOME|USER|LOGNAME|PATH|PWD|OLDPWD|SHELL|TERM|COLORTERM|TZ|LANG|LANGUAGE|TMPDIR|TMP|TEMP|DEBUG|FORCE_COLOR|NO_COLOR|MODE|BASE_URL|PROD|DEV|SSR|TEST|INIT_CWD|SHLVL|_)$/,
   /^LC_/,
+  // read by the libraries every worker loads (vite, ws, graceful-fs, chokidar, esbuild, playwright-core, ...): measured on the 485-file wide set
+  // (a seed run flagged 266 files, 224 of them for these names alone), none of them is a project switch
+  /^(WATCH_REPORT_DEPENDENCIES|WS_NO_BUFFER_UTIL|GRACEFUL_FS_PLATFORM|TEST_GRACEFUL_FS_GLOBAL_PATCH|DEBUG_FILE|DEBUG_FD|DEBUG_VITE_SOURCEMAP_COMBINE_FILTER|MAX_LOG_LENGTH|OSTYPE|__IS_WSL_TEST__|LOCALAPPDATA|COLOR|BROWSER|EDITOR|GIT_EDITOR|FORCE_TTY|NoDefaultCurrentDirectoryInExePath|INVOCATION_ID|TEAMCITY_VERSION|TERM_PROGRAM|WK_DISABLE_FRAME_SESSIONS|XDG_CACHE_HOME|ESBUILD_BINARY_PATH|ESBUILD_WORKER_THREADS|TINYGLOBBY_DEBUG|TSC_NONPOLLING_WATCHER|PWDEBUG)$/,
+  /^(CHOKIDAR_|COREPACK_|PLAYWRIGHT_|PW_|PWTEST_)/,
 ];
 
 export function envAllowed(name) { return ENV_ALLOW.some((re) => re.test(name)); }
-/**
- * Only this project's own switches make a test uncacheable when read. Ambient variables (CI detection by std-env, terminal colour,
- * proxy settings, ...) are read by libraries in every worker and change no test's behaviour; flagging them would make nothing cacheable.
- * A test that branches on some other ambient variable is NOT covered: that is a documented limit of the cache.
- */
-export const PROJECT_ENV = /^(ACJS_|PERF_|AC_|DW_|DREAMWEAVE_|SIM_|ACE_|REGEN_|UPDATE_|LIVE_|PROBE_|GL_)/;
-export function envFlagged(name) { return PROJECT_ENV.test(name) && !envAllowed(name); }
+/** A read of any name outside ENV_ALLOW makes the file uncacheable. */
+export function envFlagged(name) { return !envAllowed(name); }
 
 function dirIndex(tree) {
   // dir -> Set of immediate child names, and the set of all directories
@@ -242,6 +246,7 @@ export function pruneStore(root, { keepPerTest = 3, maxAgeDays = 30 } = {}) {
     let files;
     try { files = fs.readdirSync(path.join(base, d)); } catch { continue; }
     for (const f of files) {
+      if (f.endsWith('.tmp')) continue; // another process's entry between writeFileSync and renameSync (writeAtomic)
       const full = path.join(base, d, f);
       try {
         const st = fs.statSync(full);

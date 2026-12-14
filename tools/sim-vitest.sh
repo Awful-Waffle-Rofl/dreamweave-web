@@ -61,6 +61,9 @@ else
   if [ "$cache" = 1 ]; then
     out="$PWD/.gate-cache-out"; rm -rf "$out"; mkdir -p "$out"
     export ACJS_GATE_TRACE_DIR="$out/trace"
+    export ACJS_GATE_UNHANDLED_FILE="$out/unhandled.json"
+    # the ambient switches the tracer treats as inert are pinned, so a pass means the same on every machine
+    export TZ=UTC; unset CI
     extra=()
     if [ -n "$skip_gz" ]; then
       if [ -n "$cache_major" ] && [ "$(node -p 'process.versions.node.split(".")[0]')" != "$cache_major" ]; then
@@ -73,9 +76,9 @@ else
         echo "CACHE skip list unreadable: everything runs"
       fi
     fi
-    npx vitest run --config tools/gate-cache/vitest.cache.config.mjs --reporter=default --reporter=json --outputFile.json="$out/vitest.json" ${extra[@]+"${extra[@]}"} "$@"
+    npx vitest run --config tools/gate-cache/vitest.cache.config.mjs --reporter=default --reporter=json --reporter=./tools/gate-cache/unhandled-reporter.mjs --outputFile.json="$out/vitest.json" ${extra[@]+"${extra[@]}"} "$@"
     rc=$?
-    node tools/gate-cache/job-finish.mjs "$out/vitest.json" "$out/trace" "$out/results.json" || echo "CACHE job-finish failed: nothing to record"
+    node tools/gate-cache/job-finish.mjs "$out/vitest.json" "$out/trace" "$out/results.json" "$rc" "$out/unhandled.json" || echo "CACHE job-finish failed: nothing to record"
   else
     npx vitest run "$@"
     rc=$?

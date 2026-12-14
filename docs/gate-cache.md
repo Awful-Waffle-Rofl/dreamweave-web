@@ -32,9 +32,20 @@ A file is skipped only when a stored PASS matches both:
 Only passes are stored. A failure, a skipped or todo test inside the file, a timeout or a missing result is never stored.
 A stored entry carries a checksum of its own body; a missing, truncated or edited entry is a miss.
 
+A pass is also trusted for 7 days only (`ACJS_GATE_MAX_AGE_DAYS`; older = a miss, shown as `stale=N` on the plan line): the lander's one
+`--no-cache` wide run per batch is what refreshes it. A job that had unhandled errors or rejections (vitest's JSON still says "passed"), that
+exited non-zero without any failed file, or whose reporter output is missing is TAINTED and records nothing.
+`--pre` runs under `set -e`; any failure in it fails the job (its status becomes the job's) even when vitest passes, and vitest still runs so its
+passes are recorded.
+
+A wide plan also prints `MILESTONE stale=N total=M` (and one `MILESTONE stale: <file>` line each): the milestone files left out of wide whose
+current key has no recorded pass, i.e. their inputs changed since the last milestone run. Run `--set milestone` when it is not 0 for files your batch touches.
+The hermetic synthetic half of the cell-geometry golden test is its own file (`verify-world-geom-cellgeom-synthetic.ts`) and stays in wide.
+
 A file is UNCACHEABLE (always runs) when the tracer or the resolver cannot account for what it depends on: it spawns a child process or
-worker, connects to a non-loopback host, writes inside the repo, scans a directory recursively, reads a project environment switch
-(`ACJS_*`, `PERF_*`, ... outside the allowlist in `tools/lib/gate-cache.mjs`), reads outside the repo, the dat folder and the temp dir,
+worker, connects to a non-loopback host, writes inside the repo, scans a directory recursively, reads ANY environment variable outside the inert allowlist
+(`ENV_ALLOW` in `tools/lib/gate-cache.mjs`: ambient names and what vite, ws, chokidar, playwright and friends read; `TZ` is pinned to UTC and `CI` unset in the job),
+calls `fs.glob`/`fs.globSync`, reads outside the repo, the dat folder and the temp dir,
 reads more than 2000 repo files, has an unresolved import, or reaches `import.meta.glob` or a computed `import()`/`require()`.
 `tools/gate-cache/declared-inputs.json` can force a file uncacheable, add inputs to its key, or vouch for a computed import of npm packages.
 
@@ -54,8 +65,9 @@ for the new commit's tree without a job (`sim-tsc: CACHE HIT`). On a miss the jo
 
 ## Limits worth knowing
 
-* A test that depends on the clock, on randomness without a seed, or on an ambient environment variable that is not a project switch
-  is cached like any other: the cache cannot see those. A pass that depends on them was already luck.
+* A test that depends on the clock or on randomness without a seed is cached like any other: the cache cannot see those. A pass that depends on them was already luck.
+  Environment variables are the opposite: any name outside the inert allowlist makes the file uncacheable, and tests/verify-gate-cache.ts keeps
+  a ratchet over the names tests/ reads (`tools/gate-cache/env-switches.json`).
 * The dat stamp is size plus head and tail 64 KB, not a full hash: a dat edited in the middle without changing size would not be noticed.
 * Reads through a path the tracer does not patch (native addons, `process.binding`, file descriptors inherited from outside) are invisible.
 * Recorded read sets are verified against the commit, so a pass recorded in a job tree that differs from its commit (uncommitted files,

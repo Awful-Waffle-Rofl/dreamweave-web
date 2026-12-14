@@ -94,6 +94,13 @@ export function startTrace({ root, datDir = null, env = process.env }) {
       });
     }
   }
+  // fs.glob / fs.globSync / fs.promises.glob (Node 22) enumerate directories without going through readdir: not traceable, so uncacheable
+  for (const n of ['glob', 'globSync']) {
+    for (const obj of [fs, fsp]) {
+      if (typeof obj[n] !== 'function') continue;
+      patch(obj, n, (orig) => function (...a) { flags.add('recursive-readdir'); return orig.apply(this, a); });
+    }
+  }
   for (const n of WRITE_SYNC.concat(WRITE_CB)) {
     for (const obj of [fs, fsp]) {
       if (typeof obj[n] !== 'function') continue;

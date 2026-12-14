@@ -10,7 +10,8 @@
 #                    (--no-cache is implied; tools/gate-cache/sets.json)
 #   --no-cache       run every file (the lander's one uncached wide run per batch); passes are still recorded
 #   --no-record      do not store anything from this run
-#   --pre CMD        a shell command run in the same job first (boundary check, selftests); its failure fails the job
+#   --pre CMD        a shell command run in the same job first (boundary check, selftests); it runs under `set -e`, and ANY failure in it
+#                    fails the job (the exit code becomes its status) even when vitest passes; vitest still runs so its passes are recorded
 #   --label L  --budget DUR  --max-wait DUR  --mem GB    sim options (defaults: gate-vt, 45m, 30m, 7)
 # Output ends with:  CACHE hits=N runs=M uncacheable=K   (hits = skipped on a cached pass; runs = files that ran, uncacheable included)
 # Exit: the job's (vitest's) exit code; 21 = the queue gave no machine; 2 = usage. The cache never changes a verdict: a missing
@@ -19,7 +20,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 REPO="$PWD"
 SIM="${SIM_VT_BIN:-sim}"
-GC="node $REPO/tools/gate-cache.mjs"
+GC=(node "$REPO/tools/gate-cache.mjs")
 rev=HEAD; set_name=""; nocache=0; norecord=0; pre=""; label="gate-vt"; budget=45m; maxwait=30m; mem=7; submit=0; record_job=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -47,7 +48,7 @@ PLANS="$CACHE/plans"; mkdir -p "$PLANS"
 record() { # job id: pull the results, store the passes, print the summary
   local job="$1" plan="$PLANS/$1.json" art res
   [ -f "$plan" ] || { echo "gate-vitest: no plan for job $job (looked for $plan)" >&2; return 2; }
-  art="$($SIM artifacts "$job" 2>&1)"
+  art="$("$SIM" artifacts "$job" 2>&1)"
   res="$(printf '%s\n' "$art" | grep -o '[^ ]*results\.json' | head -1)"
   if [ -z "$res" ] || [ ! -f "$res" ]; then
     echo "gate-vitest: no results.json pulled for $job; nothing recorded" >&2
@@ -55,7 +56,7 @@ record() { # job id: pull the results, store the passes, print the summary
     return 0
   fi
   local extra=""; [ "$(node -p "require('$plan').noRecord ? 1 : 0")" = 1 ] && extra="--no-record"
-  $GC record --plan "$plan" --results "$res" $extra
+  "${GC[@]}" record --plan "$plan" --results "$res" $extra
 }
 
 if [ -n "$record_job" ]; then record "$record_job"; exit $?; fi
@@ -66,8 +67,9 @@ plan="$PLANS/plan-${sha:0:9}-$$.json"
 planargs=(plan --rev "$sha" --out "$plan" --repo "$REPO")
 [ -n "$set_name" ] && planargs+=(--set "$set_name")
 [ "$nocache" = 1 ] && planargs+=(--no-cache)
-$GC "${planargs[@]}" -- "$@" || { echo "gate-vitest: the planner failed; running everything uncached" >&2; plan=""; }
+"${GC[@]}" "${planargs[@]}" -- "$@" || { echo "gate-vitest: the planner failed; running everything uncached" >&2; plan=""; }
 
+[ -n "$plan" ] && [ ! -f "$plan" ] && { echo "gate-vitest: the planner exited 0 but wrote no plan; running everything uncached" >&2; plan=""; }
 skipgz=""; major=""
 if [ -n "$plan" ] && [ -f "$plan.skipgz" ]; then skipgz="$(cat "$plan.skipgz")"; major="$(node -p "require('$plan').nodeMajor")"; fi
 # the filters the job runs: the set's filters (or the milestone files) when --set is used, else the ones given
@@ -77,12 +79,17 @@ vargs=(--cache-trace)
 [ -n "$major" ] && vargs+=(--cache-major "$major")
 [ -n "$skipgz" ] && vargs+=(--cache-skip-gz "$skipgz")
 q() { printf '%q ' "$@"; }
-job_cmd="${pre:+$pre; echo PRE_EXIT=\$?; }bash tools/sim-vitest.sh $(q "${vargs[@]}") -- $(q "${vfilters[@]}")"
-job_cmd="$job_cmd; r=\$?; echo VT_EXIT=\$r; exit \$r"
-# an unplanned run (planner failed) keeps the plain command: no tracer, nothing to record
-[ -z "$plan" ] && job_cmd="${pre:+$pre; echo PRE_EXIT=\$?; }bash tools/sim-vitest.sh $(q "${vfilters[@]}"); r=\$?; echo VT_EXIT=\$r; exit \$r"
+# the job's exit status is the --pre status when that failed, else vitest's: a red boundary check must never read green
+pre_part=""; [ -n "$pre" ] && pre_part="( set -e; $pre ); p=\$?; echo PRE_EXIT=\$p; "
+tail_part="; r=\$?; if [ \"\${p:-0}\" -ne 0 ]; then r=\$p; fi; echo VT_EXIT=\$r; exit \$r"
+if [ -n "$plan" ]; then
+  job_cmd="${pre_part}bash tools/sim-vitest.sh $(q "${vargs[@]}") -- $(q "${vfilters[@]}")${tail_part}"
+else
+  # an unplanned run (planner failed) keeps the plain command: no tracer, nothing to record
+  job_cmd="${pre_part}bash tools/sim-vitest.sh $(q "${vfilters[@]}")${tail_part}"
+fi
 
-job="$($SIM submit --class work --caps node --mem "$mem" --budget "$budget" --source "commit:$sha" --repo dreamweave-web --label "$label" \
+job="$("$SIM" submit --class work --caps node --mem "$mem" --budget "$budget" --source "commit:$sha" --repo dreamweave-web --label "$label" \
   --pull .gate-cache-out/results.json -- bash -c "$job_cmd")" || { echo "gate-vitest: sim submit failed" >&2; exit 2; }
 job="$(printf '%s' "$job" | tail -1)"
 if [ -n "$plan" ]; then
@@ -91,7 +98,7 @@ if [ -n "$plan" ]; then
 fi
 echo "JOB $job"; echo "PLAN $PLANS/$job.json"
 if [ "$submit" = 1 ]; then exit 0; fi
-timeout -k 30 "${SIM_VT_CEILING:-3h}" $SIM wait "$job" --max-wait "$maxwait"
+timeout -k 30 "${SIM_VT_CEILING:-3h}" "$SIM" wait "$job" --max-wait "$maxwait"
 rc=$?
 if [ "$rc" = 21 ]; then echo "gate-vitest: the queue gave no machine in time" >&2; exit 21; fi
 [ -n "$plan" ] && record "$job"

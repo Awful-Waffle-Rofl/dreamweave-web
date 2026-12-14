@@ -18,7 +18,9 @@ const LITERAL_EDGE = /\b(?:vi|vitest)\.(?:importActual|importMock|doMock|mock)\s
 // importActual / importMock whose argument is not exactly one plain string literal (a concatenation, a variable, a template with ${})
 const NONLITERAL_ACTUAL = /\b(?:vi|vitest)\.(?:importActual|importMock)\s*(?:<[^>()]*>)?\(\s*(?!(['"`])[^'"`$\n]+\1\s*[,)])/;
 const SRC_RE = /\.(ts|mts|cts|tsx|js|mjs|cjs|jsx)$/;
-const COMPUTED_DYNAMIC = /\b(?:import|require)\s*\(\s*(?!['"`])/;
+// any import()/require() whose argument is not exactly one plain string literal ('a/' + 'b.js', a variable, a template with ${}):
+// the closure cannot follow it and vite resolves it outside the worker tracer's sight
+const COMPUTED_DYNAMIC = /\b(?:import|require)\s*\(\s*(?!(['"`])[^'"`$\n]+\1\s*[,)])/;
 const TEMPLATE_DYNAMIC = /\b(?:import|require)\s*\(\s*`[^`]*\$\{/;
 
 /**

@@ -2,8 +2,8 @@
 export interface GatePlan {
   v: number; sha: string; set: string | null; nodeMajor: number; filters: string[]; noCache: boolean;
   tests: Record<string, { st: 'hit' | 'miss' | 'uncacheable'; why: string; key: string | null }>;
-  skip: string[]; milestoneExcluded: string[]; warn: string[];
-  counts: { hits: number; miss: number; uncacheable: number; total?: number };
+  skip: string[]; milestoneExcluded: string[]; milestone: { total: number; stale: string[] } | null; warn: string[];
+  counts: { hits: number; miss: number; uncacheable: number; stale: number; total?: number };
   noRecord?: boolean;
 }
 export function makePlan(o: { repo: string; rev: string; filters: string[]; set?: string | null; noCache?: boolean; nodeMajor?: number; env?: Record<string, string | undefined>; esbuild?: unknown }): Promise<GatePlan>;

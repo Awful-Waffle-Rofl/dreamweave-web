@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
@@ -66,7 +67,7 @@ export async function makePlan({ repo, rev, filters, set = null, noCache = false
     if (set === 'wide') effFilters = [...sets.wide.filters, ...filters];
     else if (set === 'milestone') effFilters = [...sets.milestone.files, ...filters];
   }
-  const plan = { v: STORE_VERSION, sha, set, nodeMajor, filters: effFilters, noCache, tests: {}, skip: [], milestoneExcluded: [], warn: [], counts: { hits: 0, miss: 0, uncacheable: 0 } };
+  const plan = { v: STORE_VERSION, sha, set, nodeMajor, filters: effFilters, noCache, tests: {}, skip: [], milestoneExcluded: [], milestone: null, warn: [], counts: { hits: 0, miss: 0, uncacheable: 0, stale: 0 } };
   const cands = candidateTests(tree, effFilters.filter((f) => !f.startsWith('-')));
   const optionLike = effFilters.some((f) => f.startsWith('-'));
   const mset = new Set(set === 'wide' ? milestoneFiles : []);
@@ -95,7 +96,9 @@ export async function makePlan({ repo, rev, filters, set = null, noCache = false
     const workspaceNames = workspaceNamesOf(tree, blobText);
     const cfgEntries = CONFIG_ENTRIES.filter((p) => tree.has(p));
     const sources = [...tree.keys()].filter((p) => /^(packages|services|tests|tools|perf-lab)\//.test(p) || !p.includes('/'));
-    const closures = await computeClosures({ esbuild: eb, root: tmpDir, entries: [...new Set([...cfgEntries, ...live])], workspaceNames, sources, allowComputed: new Set(Object.keys(loadDeclaredFile(repo, sha).computedImportOk || {})) });
+    // a wide run also keys the milestone files it leaves out, only to report how many have no recorded pass (MILESTONE stale=N)
+    const mlive = set === 'wide' ? milestoneFiles.filter((f) => tree.has(f)) : [];
+    const closures = await computeClosures({ esbuild: eb, root: tmpDir, entries: [...new Set([...cfgEntries, ...live, ...mlive])], workspaceNames, sources, allowComputed: new Set(Object.keys(loadDeclaredFile(repo, sha).computedImportOk || {})) });
     const cfgClosure = new Set();
     for (const e of cfgEntries) for (const f of closures.get(e).files) cfgClosure.add(f);
     for (const e of cfgEntries) if (closures.get(e).reasons.length) plan.warn.push(`config closure flagged: ${closures.get(e).reasons.join(',')}`);
@@ -104,27 +107,44 @@ export async function makePlan({ repo, rev, filters, set = null, noCache = false
     const kids = dirIndex(tree);
     const datDir = findDatDir(env);
     const ctx = { tree, kids, datDir };
-    for (const rel of live) {
+    const maxAgeDays = Number(env.ACJS_GATE_MAX_AGE_DAYS) > 0 ? Number(env.ACJS_GATE_MAX_AGE_DAYS) : 7;
+    const maxAgeMs = maxAgeDays * 86400000;
+    const evalTest = (rel) => {
       const cl = closures.get(rel);
       const declared = declaredAll[rel];
-      if (declared && declared.uncacheable) { mark(rel, 'uncacheable', `declared: ${declared.why || 'uncacheable'}`); continue; }
-      if (!cl || cl.reasons.length) { mark(rel, 'uncacheable', cl ? cl.reasons.join(',') : 'no closure'); continue; }
+      if (declared && declared.uncacheable) return { st: 'uncacheable', why: `declared: ${declared.why || 'uncacheable'}`, key: null };
+      if (!cl || cl.reasons.length) return { st: 'uncacheable', why: cl ? cl.reasons.join(',') : 'no closure', key: null };
       // vitest reads <dir>/__snapshots__/<file>.snap in its main process, where the tracer cannot see it
       const snap = `${path.posix.dirname(rel)}/__snapshots__/${path.posix.basename(rel)}.snap`;
       const key = testKey({ test: rel, closure: cl.files, extras: tree.has(snap) ? [snap] : [], tree, cfgHash: cfgH, nodeMajor, declared });
       const entry = readEntry(root, key);
-      if (!entry) { mark(rel, 'miss', 'no entry', key); continue; }
-      if (entry.uncacheable) { mark(rel, 'uncacheable', `recorded: ${entry.uncacheable}`, key); continue; }
+      if (!entry) return { st: 'miss', why: 'no entry', key };
+      if (entry.uncacheable) return { st: 'uncacheable', why: `recorded: ${entry.uncacheable}`, key };
+      // a pass is only trusted for a week (ACJS_GATE_MAX_AGE_DAYS): the lander's uncached run per batch is what refreshes it
+      const age = Date.now() - Date.parse(entry.at);
+      if (!Number.isFinite(age) || age > maxAgeMs) return { st: 'miss', why: 'stale entry', key, stale: true };
       const bad = verifyReads(entry, ctx);
-      if (bad) { mark(rel, 'miss', bad, key); continue; }
-      if (noCache) { mark(rel, 'miss', 'cached pass ignored (--no-cache)', key); continue; }
-      mark(rel, 'hit', 'cached pass', key);
-      plan.skip.push(rel);
+      if (bad) return { st: 'miss', why: bad, key };
+      if (noCache) return { st: 'miss', why: 'cached pass ignored (--no-cache)', key };
+      return { st: 'hit', why: 'cached pass', key };
+    };
+    for (const rel of live) {
+      const r = evalTest(rel);
+      mark(rel, r.st, r.why, r.key);
+      if (r.stale) plan.counts.stale++;
+      if (r.st === 'hit') plan.skip.push(rel);
+    }
+    if (mlive.length) {
+      // fresh = a pass recorded for exactly the milestone file's current key whose reads still match; anything else is stale
+      const stale = [];
+      for (const rel of mlive) { const r = evalTest(rel); if (!(r.st === 'hit' || (r.st === 'miss' && r.why === 'cached pass ignored (--no-cache)'))) stale.push(rel); }
+      plan.milestone = { total: mlive.length, stale };
     }
   } catch (e) {
     plan.warn.push(`planner failed, running everything: ${String(e && e.message ? e.message : e).split('\n')[0]}`);
     plan.skip = [...plan.milestoneExcluded];
-    plan.counts = { hits: 0, miss: 0, uncacheable: 0 };
+    plan.counts = { hits: 0, miss: 0, uncacheable: 0, stale: 0 };
+    plan.milestone = null;
     for (const rel of live) mark(rel, 'miss', 'planner failed');
   } finally {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -142,6 +162,7 @@ export function recordResults({ repo, plan, results, env = process.env, noRecord
   const sum = { hits: plan.counts.hits, runs: 0, uncacheable: 0, recorded: 0, rejected: [], warn: [] };
   if (!results || results.v !== 1 || typeof results.files !== 'object') { sum.warn.push('no usable results.json: nothing recorded'); return sum; }
   sum.runs = Object.keys(results.files).length;
+  if (results.tainted) { sum.warn.push(`the job is tainted (${results.tainted}): nothing recorded`); return sum; }
   for (const rel of plan.skip) if (results.files[rel]) sum.warn.push(`${rel} was skipped yet ran`);
   if (results.node !== plan.nodeMajor) { sum.warn.push(`job ran Node ${results.node}, the plan assumed ${plan.nodeMajor}: nothing recorded`); return sum; }
   const root = cacheRoot(repo, env);
@@ -157,14 +178,13 @@ export function recordResults({ repo, plan, results, env = process.env, noRecord
     if (decl && decl.inputs) flags = flags.filter((f) => f !== 'spawn' && f !== 'worker');
     if (flags.length) {
       sum.uncacheable++;
-      if (!noRecord) writeEntry(root, { v: STORE_VERSION, test: rel, key: p.key, node: plan.nodeMajor, at: new Date().toISOString(), reads: [], dats: [], uncacheable: flags.join(',') });
+      if (!noRecord) { try { writeEntry(root, { v: STORE_VERSION, test: rel, key: p.key, node: plan.nodeMajor, at: new Date().toISOString(), reads: [], dats: [], uncacheable: flags.join(',') }); } catch (e) { sum.warn.push(`${rel}: could not store the entry (${String(e && e.message || e).split('\n')[0]})`); } }
       continue;
     }
     const mismatch = (t.reads || []).find((x) => x.t === 'f' && tree.get(x.p) !== x.h);
     if (mismatch) { sum.rejected.push(`${rel}: read of ${mismatch.p} differs from the commit`); continue; }
     if (noRecord) continue;
-    writeEntry(root, { v: STORE_VERSION, test: rel, key: p.key, node: plan.nodeMajor, at: new Date().toISOString(), reads: t.reads, dats: t.dats || [] });
-    sum.recorded++;
+    try { writeEntry(root, { v: STORE_VERSION, test: rel, key: p.key, node: plan.nodeMajor, at: new Date().toISOString(), reads: t.reads, dats: t.dats || [] }); sum.recorded++; } catch (e) { sum.warn.push(`${rel}: could not store the entry (${String(e && e.message || e).split('\n')[0]})`); }
   }
   try { pruneStore(root); } catch { /* pruning is best effort */ }
   return sum;
@@ -194,7 +214,11 @@ async function main() {
     writeAtomic(out, JSON.stringify(plan));
     writeAtomic(`${out}.skipgz`, plan.skip.length ? zlib.gzipSync(plan.skip.join('\n')).toString('base64') : '');
     for (const w of plan.warn) console.error(`gate-cache: ${w}`);
-    console.log(`CACHE plan hits=${plan.counts.hits} runs=${plan.counts.miss + plan.counts.uncacheable} uncacheable=${plan.counts.uncacheable} milestone-excluded=${plan.milestoneExcluded.length}`);
+    console.log(`CACHE plan hits=${plan.counts.hits} runs=${plan.counts.miss + plan.counts.uncacheable} uncacheable=${plan.counts.uncacheable} stale=${plan.counts.stale} milestone-excluded=${plan.milestoneExcluded.length}`);
+    if (plan.milestone) {
+      console.log(`MILESTONE stale=${plan.milestone.stale.length} total=${plan.milestone.total}`);
+      for (const f of plan.milestone.stale) console.log(`MILESTONE stale: ${f}`);
+    }
     return 0;
   }
   if (cmd === 'record') {
@@ -220,6 +244,6 @@ async function main() {
   return 2;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) { // not `file://${argv[1]}`: a path with a space is %20-encoded in import.meta.url, and main would silently never run
   main().then((c) => process.exit(c), (e) => { console.error(`gate-cache: ${e && e.message ? e.message : e}`); process.exit(2); });
 }

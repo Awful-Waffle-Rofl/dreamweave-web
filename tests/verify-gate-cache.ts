@@ -13,9 +13,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import * as esbuild from 'esbuild';
 import { makePlan, recordResults, summaryLine, type GatePlan } from '../tools/gate-cache.mjs';
-import { cacheRoot, lsTree, tscKey, tscCacheHit, tscCacheRecord, envAllowed, blobSha } from '../tools/lib/gate-cache.mjs';
+import { cacheRoot, lsTree, tscKey, tscCacheHit, tscCacheRecord, envAllowed, envFlagged, blobSha, pruneStore, readEntry, writeEntry } from '../tools/lib/gate-cache.mjs';
+import UnhandledReporter from '../tools/gate-cache/unhandled-reporter.mjs';
 
 vi.setConfig({ testTimeout: 120000 });
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,8 +41,8 @@ function quietStore(): string {
 }
 
 /** A tiny repo shaped like ours: two tests, a shared module chain, a fixture, a lockfile, a tsconfig. */
-function mkRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-cache-test-'));
+function mkRepo(spaced = false) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), spaced ? 'gate cache test-' : 'gate-cache-test-'));
   dirs.push(dir);
   const store = quietStore();
   dirs.push(store);
@@ -48,13 +50,13 @@ function mkRepo() {
   git(dir, 'init', '-q', '-b', 'main');
   write('package.json', '{"name":"t","private":true,"type":"module"}\n');
   write('package-lock.json', '{"lockfileVersion":3}\n');
-  write('tsconfig.json', '{"compilerOptions":{"strict":true,"paths":{"@t/lib":["./modules/t/src/lib.ts"]}}}\n');
-  write('modules/t/src/lib.ts', "import { deep } from './deep/b.ts';\nexport const lib = () => deep() + 1;\n");
-  write('modules/t/src/deep/b.ts', 'export const deep = () => 41;\n');
-  write('modules/t/src/other.ts', 'export const other = 2;\n');
+  write('tsconfig.json', '{"compilerOptions":{"strict":true,"paths":{"@t/lib":["./services/t/src/lib.ts"]}}}\n');
+  write('services/t/src/lib.ts', "import { deep } from './deep/b.ts';\nexport const lib = () => deep() + 1;\n");
+  write('services/t/src/deep/b.ts', 'export const deep = () => 41;\n');
+  write('services/t/src/other.ts', 'export const other = 2;\n');
   write('tests/fixtures/data.txt', 'fixture-v1\n');
   write('tests/verify-a.ts', "import { lib } from '@t/lib';\nimport { test, expect } from 'vitest';\ntest('a', () => expect(lib()).toBe(42));\n");
-  write('tests/verify-b.ts', "import { other } from '../modules/t/src/other.ts';\nimport { test, expect } from 'vitest';\ntest('b', () => expect(other).toBe(2));\n");
+  write('tests/verify-b.ts', "import { other } from '../services/t/src/other.ts';\nimport { test, expect } from 'vitest';\ntest('b', () => expect(other).toBe(2));\n");
   write('docs/notes.md', 'notes\n');
   const commit = (msg: string) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--allow-empty', '-m', msg); return git(dir, 'rev-parse', 'HEAD'); };
   commit('init');
@@ -106,7 +108,7 @@ describe('vitest result cache: plan and record', () => {
   it('MUTATION deep transitive dependency: only the test that imports it reruns', async () => {
     const r = mkRepo();
     await warm(r);
-    r.write('modules/t/src/deep/b.ts', 'export const deep = () => 99;\n');
+    r.write('services/t/src/deep/b.ts', 'export const deep = () => 99;\n');
     r.commit('change a module two imports deep');
     const p = await r.plan();
     expect(p.tests['tests/verify-a.ts'].st).toBe('miss');
@@ -160,7 +162,7 @@ describe('vitest result cache: plan and record', () => {
     const r = mkRepo();
     await warm(r);
     expect((await r.plan(['tests/verify-'], { nodeMajor: 24 })).counts.hits).toBe(0);
-    r.write('tsconfig.json', '{"compilerOptions":{"strict":false,"paths":{"@t/lib":["./modules/t/src/lib.ts"]}}}\n');
+    r.write('tsconfig.json', '{"compilerOptions":{"strict":false,"paths":{"@t/lib":["./services/t/src/lib.ts"]}}}\n');
     r.commit('tsconfig');
     expect((await r.plan()).counts.hits).toBe(0);
   });
@@ -250,10 +252,18 @@ describe('vitest result cache: plan and record', () => {
     const r = mkRepo();
     r.write('tests/verify-c.ts', "import './missing-file.ts';\n");
     r.write('tests/verify-d.ts', "const mods = import.meta.glob('./x/*.ts');\nexport {};\n");
-    r.write('tests/verify-e.ts', "import { other } from '../modules/t/src/other.ts';\nexport const e = other;\n");
+    r.write('tests/verify-e.ts', "import { other } from '../services/t/src/other.ts';\nexport const e = other;\n");
     r.write('tools/gate-cache/declared-inputs.json', JSON.stringify({ tests: { 'tests/verify-e.ts': { uncacheable: true, why: 'reads the moon' } } }));
+    // the shape of tests/verify-bug-invented-portal-burst-and-spell-effects.ts: a module that must stay deleted, named by a concatenation
+    r.write('tests/verify-h.ts', "import { expect, test } from 'vitest';\ntest('h', async () => { await expect(import('../services/t/src/' + 'PortalEffect.js')).rejects.toThrow(); });\n");
+    r.write('tests/verify-i.ts', "import { test } from 'vitest';\nconst n = 'other';\ntest('i', async () => { await import(`../services/t/src/${n}.ts`); await import(n); });\n");
+    r.write('tests/verify-j.ts', "import { test } from 'vitest';\ntest('j', async () => { await import('../services/t/src/other.ts'); await import('../services/t/src/other.ts', { with: {} }); });\n");
     r.commit('more tests');
     const p = await r.plan();
+    expect(p.tests['tests/verify-h.ts'].st).toBe('uncacheable');
+    expect(p.tests['tests/verify-h.ts'].why).toContain('computed-dynamic-import');
+    expect(p.tests['tests/verify-i.ts'].why).toContain('computed-dynamic-import');
+    expect(p.tests['tests/verify-j.ts'].st).toBe('miss'); // positive control: plain literal dynamic imports stay cacheable
     expect(p.tests['tests/verify-c.ts'].st).toBe('uncacheable');
     expect(p.tests['tests/verify-c.ts'].why).toContain('unresolved-import');
     expect(p.tests['tests/verify-d.ts'].why).toContain('glob-import');
@@ -262,14 +272,14 @@ describe('vitest result cache: plan and record', () => {
 
   it('vi.importActual / vi.mock literals count as imports, a computed importActual is uncacheable', async () => {
     const r = mkRepo();
-    r.write('tests/verify-f.ts', "import { vi } from 'vitest';\nvi.mock('../modules/t/src/other.ts', async () => ({ ...(await vi.importActual('../modules/t/src/deep/b.ts')) }));\n");
-    r.write('tests/verify-g.ts', "import { vi } from 'vitest';\nconst n = 'x';\nawait vi.importActual('../modules/t/src/' + n);\n");
+    r.write('tests/verify-f.ts', "import { vi } from 'vitest';\nvi.mock('../services/t/src/other.ts', async () => ({ ...(await vi.importActual('../services/t/src/deep/b.ts')) }));\n");
+    r.write('tests/verify-g.ts', "import { vi } from 'vitest';\nconst n = 'x';\nawait vi.importActual('../services/t/src/' + n);\n");
     r.commit('mock tests');
     let p = await r.plan();
     expect(p.tests['tests/verify-g.ts'].why).toContain('dynamic-importActual');
     recordResults({ repo: r.dir, plan: p, env: r.env, results: results(p, { 'tests/verify-f.ts': { status: 'passed', trace: traceOf(r.dir, []) } }) });
     expect((await r.plan()).tests['tests/verify-f.ts'].st).toBe('hit');
-    r.write('modules/t/src/deep/b.ts', 'export const deep = () => 7;\n'); // only reachable through the importActual literal
+    r.write('services/t/src/deep/b.ts', 'export const deep = () => 7;\n'); // only reachable through the importActual literal
     r.commit('change what importActual loads');
     p = await r.plan();
     expect(p.tests['tests/verify-f.ts'].st).toBe('miss');
@@ -332,7 +342,10 @@ describe('run-time read tracer (child process)', () => {
     expect(runTrace("fs.writeFileSync('generated.txt', 'x');").trace.flags).toContain('write-in-repo');
     expect(runTrace("fs.readdirSync('.', { recursive: true });").trace.flags).toContain('recursive-readdir');
     expect(runTrace("void process.env.ACJS_SOME_NEW_SWITCH;").trace.flags).toContain('env:ACJS_SOME_NEW_SWITCH');
-    expect(runTrace("void process.env.GITHUB_ACTIONS; void process.env.FORCE_COLOR;").trace.flags).toEqual([]); // ambient variables are not flagged
+    // the gate is inverted: any name outside the inert allowlist flags the file, prefixed or not
+    expect(runTrace("void process.env.BRIDGE_ERA_PROBE;").trace.flags).toContain('env:BRIDGE_ERA_PROBE');
+    expect(runTrace("void process.env.UB_MAP_SOMETHING; void process.env.JUDDER_REPORT;").trace.flags).toEqual(expect.arrayContaining(['env:UB_MAP_SOMETHING', 'env:JUDDER_REPORT']));
+    expect(runTrace("void process.env.FORCE_COLOR; void process.env.TZ; void process.env.CI;").trace.flags).toEqual([]);
     expect(runTrace("void process.env.HOME; void process.env.ACJS_DAT_DIR;").trace.flags).toEqual([]);
     expect(runTrace("fs.writeFileSync('../outside.txt', 'x'); fs.readFileSync('../outside.txt');").trace.flags.some((f: string) => f.startsWith('external:'))).toBe(true);
   });
@@ -343,7 +356,7 @@ describe('run-time read tracer (child process)', () => {
       Object.defineProperty(process.env, 'GC_PROBE2', { value: 'x', configurable: true, writable: true, enumerable: true });
       if (!Object.keys(process.env).includes('GC_PROBE2')) throw new Error('enumeration lost');
       if (cp.execSync === undefined) throw new Error('x');`);
-    expect(trace.flags).toEqual([]);
+    expect(trace.flags.filter((f: string) => !f.startsWith('env:GC_PROBE'))).toEqual([]); // GC_PROBE* are unclassified names, so they flag; nothing else may
   });
 
   it('stamps a client dat read instead of flagging it, and a write to the temp dir is not a repo write', () => {
@@ -360,6 +373,33 @@ describe('run-time read tracer (child process)', () => {
     expect(envAllowed('ACJS_DAT_DIR')).toBe(true);
     expect(envAllowed('VITEST_WORKER_ID')).toBe(true);
     expect(envAllowed('PERF_ACCOUNT')).toBe(false);
+    expect(envAllowed('BRIDGE_ERA_PROBE')).toBe(false);
+    expect(envFlagged('BRIDGE_ERA_PROBE')).toBe(true);
+    expect(envFlagged('UB_MAP_X')).toBe(true);
+    expect(envFlagged('TZ')).toBe(false);
+  });
+
+  it('RATCHET env names: every process.env name that tests/ reads is either inert (ENV_ALLOW) or a classified switch (tools/gate-cache/env-switches.json)', () => {
+    const switches = new Set<string>(JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tools/gate-cache/env-switches.json'), 'utf8')).names);
+    const unclassified = new Set<string>();
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const f = path.join(d, e.name);
+        if (e.isDirectory()) { if (e.name !== 'node_modules') walk(f); continue; }
+        if (!/\.(ts|tsx|mts|js|mjs)$/.test(e.name)) continue;
+        const t = fs.readFileSync(f, 'utf8');
+        for (const m of t.matchAll(/process\.env\.([A-Za-z_][A-Za-z0-9_]*)/g)) if (!envAllowed(m[1]) && !switches.has(m[1])) unclassified.add(m[1]);
+        for (const m of t.matchAll(/process\.env\[\s*['"`]([A-Za-z_][A-Za-z0-9_]*)['"`]\s*\]/g)) if (!envAllowed(m[1]) && !switches.has(m[1])) unclassified.add(m[1]);
+      }
+    };
+    walk(path.join(REPO_ROOT, 'tests'));
+    expect([...unclassified].sort(), 'add each new name to tools/gate-cache/env-switches.json (a behaviour switch: tests reading it never cache) or to ENV_ALLOW (it changes nothing)').toEqual([]);
+    for (const n of switches) expect(envAllowed(n), `${n} is listed as a switch but ENV_ALLOW calls it inert`).toBe(false);
+  });
+
+  it('MUTATION fs.glob / fs.globSync (invisible to readdir) make the file uncacheable', () => {
+    const { trace } = runTrace("if (typeof fs.globSync !== 'function') throw new Error('this Node has no fs.globSync'); fs.globSync('tests/fixtures/*.txt');");
+    expect(trace.flags).toContain('recursive-readdir');
   });
 });
 
@@ -373,7 +413,7 @@ describe('tsc input stamp', () => {
     r.write('docs/notes.md', 'edited\n');
     r.commit('docs');
     expect(tscKey(r.dir, 'HEAD')).toBe(k0);
-    r.write('modules/t/src/other.ts', 'export const other = 3;\n'); // one character
+    r.write('services/t/src/other.ts', 'export const other = 3;\n'); // one character
     r.commit('one char');
     const k1 = tscKey(r.dir, 'HEAD');
     expect(k1).not.toBe(k0);
@@ -382,12 +422,12 @@ describe('tsc input stamp', () => {
 
   it('a tsconfig, package.json or lockfile change misses; a json file imported by a TS file misses, an unreferenced json does not', () => {
     const r = mkRepo();
-    r.write('modules/t/src/data.json', '{"a":1}\n');
-    r.write('modules/t/src/unused.json', '{"b":1}\n');
-    r.write('modules/t/src/uses.ts', "import data from './data.json';\nexport const d = data;\n");
+    r.write('services/t/src/data.json', '{"a":1}\n');
+    r.write('services/t/src/unused.json', '{"b":1}\n');
+    r.write('services/t/src/uses.ts', "import data from './data.json';\nexport const d = data;\n");
     r.commit('json');
     const base = tscKey(r.dir, 'HEAD');
-    for (const [file, text] of [['tsconfig.json', '{"compilerOptions":{"strict":false}}\n'], ['package-lock.json', '{"lockfileVersion":3,"y":2}\n'], ['package.json', '{"name":"t2"}\n'], ['modules/t/src/data.json', '{"a":2}\n']] as const) {
+    for (const [file, text] of [['tsconfig.json', '{"compilerOptions":{"strict":false}}\n'], ['package-lock.json', '{"lockfileVersion":3,"y":2}\n'], ['package.json', '{"name":"t2"}\n'], ['services/t/src/data.json', '{"a":2}\n']] as const) {
       const keep = fs.readFileSync(path.join(r.dir, file), 'utf8');
       r.write(file, text);
       r.commit(`mut ${file}`);
@@ -396,7 +436,7 @@ describe('tsc input stamp', () => {
       r.commit(`restore ${file}`);
       expect(tscKey(r.dir, 'HEAD'), `restored ${file}`).toBe(base);
     }
-    r.write('modules/t/src/unused.json', '{"b":2}\n');
+    r.write('services/t/src/unused.json', '{"b":2}\n');
     r.commit('unreferenced json');
     expect(tscKey(r.dir, 'HEAD')).toBe(base);
   });
@@ -468,5 +508,208 @@ describe('shell wiring (fake sim)', () => {
   it('lsTree names blobs the way the tracer hashes them', () => {
     const r = mkRepo();
     expect(lsTree(r.dir, 'HEAD').get('tests/fixtures/data.txt')).toBe(blobSha(Buffer.from('fixture-v1\n')));
+  });
+});
+
+describe('gate-vitest.sh exit status (fake sim that runs the submitted job)', () => {
+  /** A fixture clone with the real tool files, a stub tools/sim-vitest.sh (exit $STUB_VT_RC) and a fake sim whose `submit` RUNS the job command and whose `wait` exits with the job's status. */
+  function gvFixture(spaced: boolean) {
+    const r = mkRepo(spaced);
+    for (const f of ['tools/gate-vitest.sh', 'tools/gate-cache.mjs', 'tools/lib/gate-cache.mjs', 'tools/lib/gate-cache-closure.mjs', 'tools/lib/gate-cache-trace.mjs']) {
+      fs.mkdirSync(path.dirname(path.join(r.dir, f)), { recursive: true });
+      fs.copyFileSync(path.join(REPO_ROOT, f), path.join(r.dir, f));
+    }
+    r.write('tools/sim-vitest.sh', '#!/bin/bash\necho "STUB sim-vitest ran"\nexit "${STUB_VT_RC:-0}"\n');
+    const head = r.commit('tools');
+    const sim = path.join(r.dir, 'fakesim');
+    fs.writeFileSync(sim, [
+      '#!/bin/bash',
+      'case "$1" in',
+      '  submit) shift; while [ "$1" != "--" ]; do shift; done; shift; "$@" > "$0.job" 2>&1; echo $? > "$0.rc"; echo JOBFAKE ;;',
+      '  wait) exit "$(cat "$0.rc")" ;;',
+      '  artifacts) echo "no artifacts" ;;',
+      'esac', ''].join('\n'), { mode: 0o755 });
+    const run = (args: string[], stubRc = 0) => {
+      const out = spawnSync('bash', [path.join(r.dir, 'tools/gate-vitest.sh'), '--rev', head, ...args, '--', 'tests/verify-a.ts'], {
+        cwd: r.dir, encoding: 'utf8',
+        env: { ...GIT_ENV, ...r.env, SIM_VT_BIN: sim, ACJS_GATE_ESBUILD_FROM: REPO_ROOT, STUB_VT_RC: String(stubRc) },
+      });
+      const job = fs.existsSync(`${sim}.job`) ? fs.readFileSync(`${sim}.job`, 'utf8') : '';
+      return { status: out.status, out: out.stdout + out.stderr, job };
+    };
+    return { run };
+  }
+
+  it('MUTATION a failing --pre fails the job even when vitest passes (and set -e makes the first failing command count); a passing --pre does not', () => {
+    const { run } = gvFixture(false);
+    let r = run(['--pre', 'exit 7']);
+    expect(r.job).toContain('PRE_EXIT=7');
+    expect(r.job).toContain('STUB sim-vitest ran'); // vitest still runs, so its passes can be recorded
+    expect(r.status, r.out).toBe(7);
+    r = run(['--pre', 'false; true']);
+    expect(r.status, r.out).not.toBe(0);
+    r = run(['--pre', 'true; echo ok']);
+    expect(r.job).toContain('PRE_EXIT=0');
+    expect(r.status, r.out).toBe(0);
+    r = run([]);
+    expect(r.status, r.out).toBe(0);
+  });
+
+  it('the job status is vitest\'s when --pre passed, and gate-vitest.sh exits with the status of `sim wait`', () => {
+    const { run } = gvFixture(false);
+    const r = run(['--pre', 'true'], 3);
+    expect(r.job).toContain('VT_EXIT=3');
+    expect(r.status, r.out).toBe(3);
+    expect(run([], 5).status).toBe(5);
+  });
+
+  it('MUTATION a checkout path with a space still works (the planner and the sim binary are quoted)', () => {
+    const { run } = gvFixture(true);
+    const r = run(['--pre', 'exit 4']);
+    expect(r.out).toContain('CACHE plan');
+    expect(r.status, r.out).toBe(4);
+    expect(run([]).status).toBe(0);
+  });
+});
+
+describe('job-finish.mjs and the unhandled-error reporter', () => {
+  const JOB_FINISH = path.join(REPO_ROOT, 'tools/gate-cache/job-finish.mjs');
+  function finish(files: Record<string, string[]>, rc: number | null, unhandled: number | null) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-jf-'));
+    dirs.push(root);
+    const tests = Object.entries(files).map(([rel, statuses]) => ({
+      name: path.join(root, rel), status: statuses.every((x) => x === 'passed') ? 'passed' : 'failed',
+      assertionResults: statuses.map((x) => ({ status: x })),
+    }));
+    fs.writeFileSync(path.join(root, 'vitest.json'), JSON.stringify({ testResults: tests }));
+    fs.mkdirSync(path.join(root, 'trace'), { recursive: true });
+    for (const rel of Object.keys(files)) fs.writeFileSync(path.join(root, 'trace', `${sha1Hex(rel)}.json`), JSON.stringify({ reads: [], dats: [], flags: [] }));
+    if (unhandled !== null) fs.writeFileSync(path.join(root, 'unhandled.json'), JSON.stringify({ count: unhandled }));
+    const out = spawnSync(process.execPath, [JOB_FINISH, path.join(root, 'vitest.json'), path.join(root, 'trace'), path.join(root, 'results.json'), String(rc ?? ''), path.join(root, 'unhandled.json')], { cwd: root, encoding: 'utf8' });
+    expect(out.status, out.stderr).toBe(0);
+    return JSON.parse(fs.readFileSync(path.join(root, 'results.json'), 'utf8'));
+  }
+  const sha1Hex = (x: string) => createHash('sha1').update(x).digest('hex');
+
+  it('positive control: a clean run (exit 0, no unhandled errors) reports its passes with their traces', () => {
+    const res = finish({ 'tests/verify-a.ts': ['passed'] }, 0, 0);
+    expect(res.tainted).toBeUndefined();
+    expect(res.files['tests/verify-a.ts']).toMatchObject({ status: 'passed' });
+    expect(res.files['tests/verify-a.ts'].trace).not.toBeNull();
+  });
+
+  it('MUTATION unhandled errors taint the job: every file reads not-passed and carries no trace (vitest\'s JSON still says passed)', () => {
+    const res = finish({ 'tests/verify-a.ts': ['passed'], 'tests/verify-b.ts': ['passed'] }, 1, 2);
+    expect(res.tainted).toContain('unhandled');
+    for (const f of Object.values(res.files) as Array<{ status: string; trace: unknown }>) { expect(f.status).toBe('notpassed'); expect(f.trace).toBeNull(); }
+  });
+
+  it('MUTATION a non-zero exit with no failed file taints the job; a non-zero exit explained by a failed file does not', () => {
+    const tainted = finish({ 'tests/verify-a.ts': ['passed'] }, 1, 0);
+    expect(tainted.tainted).toContain('exited 1');
+    expect(tainted.files['tests/verify-a.ts'].status).toBe('notpassed');
+    const ok = finish({ 'tests/verify-a.ts': ['passed'], 'tests/verify-b.ts': ['passed', 'failed'] }, 1, 0);
+    expect(ok.tainted).toBeUndefined();
+    expect(ok.files['tests/verify-a.ts'].status).toBe('passed');
+    expect(ok.files['tests/verify-b.ts'].status).toBe('failed');
+  });
+
+  it('MUTATION a missing unhandled-error count (reporter did not run) or exit code taints the job', () => {
+    expect(finish({ 'tests/verify-a.ts': ['passed'] }, 0, null).tainted).toContain('no unhandled-error count');
+    expect(finish({ 'tests/verify-a.ts': ['passed'] }, null, 0).tainted).toContain('no vitest exit code');
+  });
+
+  it('a tainted results.json records nothing', async () => {
+    const r = mkRepo();
+    const p = await r.plan();
+    const res = { ...results(p, { 'tests/verify-a.ts': { status: 'passed', trace: traceOf(r.dir, []) } }), tainted: 'unit test' };
+    const sum = recordResults({ repo: r.dir, plan: p, env: r.env, results: res });
+    expect(sum.recorded).toBe(0);
+    expect(sum.warn.join(' ')).toContain('tainted');
+    expect((await r.plan()).counts.hits).toBe(0);
+  });
+
+  it('the reporter writes the number of unhandled errors it is given', () => {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-rep-')), 'sub', 'unhandled.json');
+    dirs.push(path.dirname(path.dirname(f)));
+    const saved = process.env.ACJS_GATE_UNHANDLED_FILE;
+    process.env.ACJS_GATE_UNHANDLED_FILE = f;
+    try {
+      new UnhandledReporter().onTestRunEnd([], [new Error('a'), new Error('b')]);
+      expect(JSON.parse(fs.readFileSync(f, 'utf8'))).toEqual({ count: 2 });
+      new UnhandledReporter().onTestRunEnd([], []);
+      expect(JSON.parse(fs.readFileSync(f, 'utf8'))).toEqual({ count: 0 });
+    } finally { if (saved === undefined) delete process.env.ACJS_GATE_UNHANDLED_FILE; else process.env.ACJS_GATE_UNHANDLED_FILE = saved; }
+  });
+});
+
+describe('store hygiene, entry age and the milestone report', () => {
+  it('MUTATION pruning leaves another process\'s in-flight temp file alone (and still removes garbage)', async () => {
+    const r = mkRepo();
+    await warm(r);
+    const sub = fs.readdirSync(path.join(r.store, 'vt'))[0];
+    const tmp = path.join(r.store, 'vt', sub, 'x.json.123.abc.tmp');
+    const junk = path.join(r.store, 'vt', sub, 'garbage.json');
+    fs.writeFileSync(tmp, 'half written');
+    fs.writeFileSync(junk, 'not json');
+    pruneStore(r.store);
+    expect(fs.existsSync(tmp)).toBe(true);
+    expect(fs.existsSync(junk)).toBe(false);
+  });
+
+  it('MUTATION one entry that cannot be stored does not drop the others (the failure is a warning)', async () => {
+    const r = mkRepo();
+    let p = await r.plan();
+    for (let i = 0; i < 20 && p.tests['tests/verify-a.ts'].key!.slice(0, 2) === p.tests['tests/verify-b.ts'].key!.slice(0, 2); i++) { r.write('tests/verify-b.ts', `// ${i}\nimport { other } from '../services/t/src/other.ts';\nimport { test, expect } from 'vitest';\ntest('b', () => expect(other).toBe(2));\n`); r.commit(`b ${i}`); p = await r.plan(); }
+    expect(p.tests['tests/verify-a.ts'].key!.slice(0, 2)).not.toBe(p.tests['tests/verify-b.ts'].key!.slice(0, 2));
+    fs.mkdirSync(path.join(r.store, 'vt'), { recursive: true });
+    fs.writeFileSync(path.join(r.store, 'vt', p.tests['tests/verify-a.ts'].key!.slice(0, 2)), 'a file where the shard directory should be');
+    const sum = recordResults({ repo: r.dir, plan: p, env: r.env, results: results(p, {
+      'tests/verify-a.ts': { status: 'passed', trace: traceOf(r.dir, []) },
+      'tests/verify-b.ts': { status: 'passed', trace: traceOf(r.dir, []) },
+    }) });
+    expect(sum.recorded).toBe(1);
+    expect(sum.warn.join(' ')).toContain('could not store');
+    expect((await r.plan()).tests['tests/verify-b.ts'].st).toBe('hit');
+  });
+
+  it('MUTATION an entry older than 7 days is a miss ("stale entry"); ACJS_GATE_MAX_AGE_DAYS widens it', async () => {
+    const r = mkRepo();
+    const { p } = await warm(r);
+    for (const rel of ['tests/verify-a.ts', 'tests/verify-b.ts']) {
+      const e = readEntry(r.store, p.tests[rel].key!);
+      writeEntry(r.store, { ...e, at: new Date(Date.now() - 10 * 86400000).toISOString() });
+    }
+    const old = await r.plan();
+    expect(old.counts).toMatchObject({ hits: 0, stale: 2 });
+    expect(old.tests['tests/verify-a.ts']).toMatchObject({ st: 'miss', why: 'stale entry' });
+    const wide = await r.plan(['tests/verify-'], { env: { ...r.env, ACJS_GATE_MAX_AGE_DAYS: '30' } });
+    expect(wide.counts).toMatchObject({ hits: 2, stale: 0 });
+  });
+
+  it('MUTATION the wide plan reports how many milestone files have no recorded pass for their current key', async () => {
+    const r = mkRepo();
+    r.write('tools/gate-cache/sets.json', JSON.stringify({ wide: { filters: ['tests/verify-'] }, milestone: { files: ['tests/verify-b.ts'] } }));
+    r.commit('sets');
+    let wide = await r.plan([], { set: 'wide' });
+    expect(wide.milestone).toEqual({ total: 1, stale: ['tests/verify-b.ts'] });
+    const ms = await r.plan([], { set: 'milestone' });
+    recordResults({ repo: r.dir, plan: ms, env: r.env, results: results(ms, { 'tests/verify-b.ts': { status: 'passed', trace: traceOf(r.dir, []) } }) });
+    wide = await r.plan([], { set: 'wide' });
+    expect(wide.milestone).toEqual({ total: 1, stale: [] });
+    r.write('services/t/src/other.ts', 'export const other = 3;\n'); // an input of the milestone file changes
+    r.commit('change what the milestone file imports');
+    wide = await r.plan([], { set: 'wide' });
+    expect(wide.milestone).toEqual({ total: 1, stale: ['tests/verify-b.ts'] });
+    expect(Object.keys(wide.tests)).toEqual(['tests/verify-a.ts']); // the report does not put it back into the run
+  });
+
+  it('the cell-geometry split: the hermetic synthetic half is a separate wide file, only the real-dat half is a milestone file', () => {
+    const sets = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tools/gate-cache/sets.json'), 'utf8'));
+    const synth = 'tests/verify-world-geom-cellgeom-synthetic.ts';
+    expect(fs.existsSync(path.join(REPO_ROOT, synth))).toBe(true);
+    expect(sets.milestone.files).not.toContain(synth);
+    expect(sets.milestone.files).toContain('tests/verify-world-geom-cellgeom.ts');
+    expect(sets.wide.filters.some((f: string) => synth.startsWith(f))).toBe(true);
   });
 });
