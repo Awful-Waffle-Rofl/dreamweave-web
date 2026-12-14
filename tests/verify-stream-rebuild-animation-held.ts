@@ -129,9 +129,8 @@ describe('STREAM.cold-creature-never-animates', () => {
     som.rebuildMesh(d.guid, d);
     const animated = som.getAnimated(d.guid);
     expect(animated).toBeDefined();
-    expect(animated!.group).toBe(som.getObject(d.guid)!.mesh);
     som.updateAnimations(2 / 30);
-    expect(som.getObject(d.guid)!.mesh!.getObjectByName('part_0')!.position.x).toBeGreaterThan(0);
+    expect(som.partFramesOf(d.guid)![0].origin.x).toBeGreaterThan(0);
   });
 
   it('the motion state the server sent while it waited (create, then a MovementEvent) is applied', () => {
@@ -358,7 +357,7 @@ describe('STREAM.initial-motion-not-retried — our own character', () => {
     ]);
     const db = streamedPortal(files, withheld);
     const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
-    const player = new AnimatedEntity(onePartGroup(), db as never);
+    const player = new AnimatedEntity(db as never);
     expect(player.initFromMotionTable(MOTION_TABLE)).toBe(true);
     som.registerAnimatedEntity(0x50000001, player, true);
     const mm = player.motionManager;

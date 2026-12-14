@@ -9,7 +9,6 @@
  * caveat in tests/_harness/allocProbe.ts; not confirmed), and it is a test knob, not the shipped path.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { AnimatedEntity, setAnimQuantum, setAnimQuantumAll, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
@@ -21,9 +20,7 @@ const PARTS = 20, OTHERS = 24;
 
 /** A real entity over PARTS parts whose stubbed player hands back the same two prebuilt frame arrays every call. */
 function entity(everyFrame: boolean): { e: AnimatedEntity; touch: (v: number) => void } {
-  const group = new THREE.Group();
-  for (let i = 0; i < PARTS; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-  const e = new AnimatedEntity(group, {} as DatDatabase);
+  const e = new AnimatedEntity({} as DatDatabase);
   e.everyFrame = everyFrame;
   const key: Frame[] = [], blended: Frame[] = [];
   for (let i = 0; i < PARTS; i++) {

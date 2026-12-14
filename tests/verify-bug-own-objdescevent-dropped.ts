@@ -23,13 +23,14 @@
  * outside SOM, so the fix adds a dedicated own-appearance path:
  * buildAppearanceOverrides (shared with the initial player build) +
  * transplantPartChildren (in-place part swap preserving the live Group)
- * + AnimatedEntity.refreshParts (re-bind animation to the new parts).
+ * (the animation owns no part node, so a transplant leaves it driving the same sequence).
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { transplantPartChildren } from '../packages/renderer/src/models/PartTransplant.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 
 function makePart(name: string, x = 0, y = 0, z = 0): THREE.Mesh {
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
@@ -248,44 +249,34 @@ describe('BUG.own-objdescevent-dropped — transplantPartChildren', () => {
   });
 });
 
-describe('BUG.own-objdescevent-dropped — AnimatedEntity part re-binding', () => {
+describe('BUG.own-objdescevent-dropped - the animation survives a part transplant', () => {
   // A dummy DatDatabase is fine: MotionManager's constructor only stores it.
   const dummyDb = {} as never;
 
-  function poseViaStubbedTransforms(entity: AnimatedEntity, frames: Array<{ origin: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } }>): void {
-    // Drive the SHIPPED update() path with a stubbed transform source —
-    // no motion table is loaded, so player transforms would be empty.
-    (entity.motionManager as { getPartTransforms: () => unknown }).getPartTransforms = () => frames;
-    entity.update(0.016);
-  }
-
   const frame0 = { origin: { x: 42, y: 43, z: 44 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
 
-  it('refreshParts() re-binds animation to transplanted parts', () => {
+  it('an entity owns no part node: a transplant leaves the pose it hands the record (posedFrames) untouched', () => {
     const group = new THREE.Group();
     group.add(makePart('part_0'));
-    const entity = new AnimatedEntity(group, dummyDb);
+    const entity = new AnimatedEntity(dummyDb);
+    (entity.motionManager as { getPartTransforms: () => unknown }).getPartTransforms = () => [frame0];
+    entity.update(0.016);
+    expect(entity.posedFrames()).toEqual([frame0]);
 
-    // Transplant: replace part_0 with a fresh mesh, as the own-ObjDescEvent
-    // path does.
     const fresh = new THREE.Group();
-    const newP0 = makePart('part_0');
-    fresh.add(newP0);
+    fresh.add(makePart('part_0'));
     transplantPartChildren(group, fresh);
-    entity.refreshParts();
-
-    poseViaStubbedTransforms(entity, [frame0]);
-    // AC Z-up → Three.js Y-up swap: (x, z, y)
-    expect(newP0.position.toArray()).toEqual([42, 44, 43]);
+    entity.poseCurrent(); // what a rebuilt object does: it shows the sequence's current frame
+    expect(entity.posedFrames()).toEqual([frame0]);
   });
 
-  it('a wielded item\'s nested part_0 never shadows the player\'s own part_0', () => {
+  it('a wielded item\'s nested part_0 never shadows the owner\'s own part_0 (part-node pose of a static anchor)', () => {
     const group = new THREE.Group();
     const playerP0 = makePart('part_0');
     const playerP1 = makePart('part_1');
     group.add(playerP0, playerP1);
 
-    // Wielded item attached under the player's part_1 — item setups carry
+    // Wielded item attached under the player's part_1 - item setups carry
     // their own part_N-named children (SetupModelRenderer names every
     // setup's parts part_0, part_1, ...).
     const item = new THREE.Group();
@@ -294,10 +285,10 @@ describe('BUG.own-objdescevent-dropped — AnimatedEntity part re-binding', () =
     item.add(itemP0);
     playerP1.add(item);
 
-    const entity = new AnimatedEntity(group, dummyDb);
-    entity.refreshParts(); // collected AFTER the attachment exists
-
-    poseViaStubbedTransforms(entity, [frame0]);
+    const parts = collectPartObjects(group);
+    expect(parts).toEqual([playerP0, playerP1]);
+    applyPartTransforms(parts, [frame0]);
+    // AC Z-up to Three.js Y-up swap: (x, z, y)
     expect(playerP0.position.toArray()).toEqual([42, 44, 43]);
     expect(itemP0.position.toArray()).toEqual([0, 0, 0]); // untouched
   });
