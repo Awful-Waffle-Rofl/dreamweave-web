@@ -31,6 +31,7 @@ import {
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT } from './_harness/stubGl.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 /** The cell pass's clear after the backdrop: depth (Clear(4)), plus the stencil to the punch bit (BUG.cell-floor-terrain-fight); never colour. */
 const isCellPassClear = (m: number): boolean => (m & GL_DEPTH_BUFFER_BIT) !== 0 && (m & GL_COLOR_BUFFER_BIT) === 0;
@@ -220,7 +221,7 @@ async function loadCellWorld(portal: string, cell: string, ac1999: boolean, view
   for (const id of ids) {
     const d = env.getCellCollisionData(id)!;
     collision.addCell(id, d.cellStruct, d.position, d.outsidePortalPolygonIds, d.neighborCellIds);
-    meshes.set(id & 0xffff, env.createCellMesh(id)!);
+    meshes.set(id & 0xffff, cellGeometryGroup(env, id)!);
   }
   return { pvs, graph, collision, meshes };
 }

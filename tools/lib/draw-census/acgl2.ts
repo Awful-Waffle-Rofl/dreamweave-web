@@ -28,16 +28,12 @@ export function capturePose(world: CensusWorld, heading: number, yaw: number): C
 }
 
 /**
- * The landblocks the three.js row holds: every loaded terrain block (file id), and the set the three object pools hold instances for
- * (block key bx << 8 | by). The blocks carrying objects are a subset of the terrain blocks.
+ * The landblocks the three.js row holds: every loaded terrain block (file id), and the set the three object pools held instances for (always empty now:
+ * the world's objects are acgl2's, C3-sc / C3-cl).
  */
 export function rowBlocks(world: CensusWorld): { terrain: number[]; objects: Set<number> } {
   const terrain = [...world.terrainManager.getLoadedMeshes().keys()].sort((a, b) => a - b);
   const objects = new Set<number>();
-  for (const pool of [world.staticsPool, world.sceneryPool, world.buildingsPool]) {
-    const fams = (pool as unknown as { families: Map<number, { blockCounts: Map<number, number> }> }).families;
-    for (const fam of fams.values()) for (const k of fam.blockCounts.keys()) objects.add(((k >> 8) << 24 | (k & 0xff) << 16 | 0xffff) >>> 0);
-  }
   return { terrain, objects };
 }
 

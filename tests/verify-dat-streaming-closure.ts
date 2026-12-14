@@ -121,7 +121,6 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     setupModelRenderer.setDegradeLod(degradeLod);
     const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
     const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-    envCellRenderer.setInstancer(sceneryInstancer);
     envCellRenderer.setDegradeLod(degradeLod);
     return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryInstancer };
   }
@@ -261,9 +260,9 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const r = await renderers();
     const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
     const dungeon = new DungeonRenderer(r.cellDb, r.envCellRenderer);
-    const { result, scope } = store.scoped(() => dungeon.createDungeon(((DUNGEON << 16) | 0xffff) >>> 0));
+    const { result, scope } = store.scoped(() => dungeon.findInteriorCells(((DUNGEON << 16) | 0xffff) >>> 0).filter((id) => r.envCellRenderer.createCellAnchors(id) !== null));
     expect([...scope.keys].map((k) => k.toString(16))).toEqual([]);
-    expect(result?.children.length ?? 0).toBeGreaterThan(100);
+    expect(result.length).toBeGreaterThan(100);
 
     // The torches' DefaultScript emitters (Setup → PhysicsScript → CreateParticle →
     // ParticleEmitterInfo → HW GfxObj) draw textured, not as white quads.

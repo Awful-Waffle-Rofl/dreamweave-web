@@ -200,7 +200,7 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
     cellDb: d.cellDb,
     addToScene: () => {}, removeFromScene: () => {},
     envCells: {
-      createCellMesh: () => new THREE.Group(),
+      createCellAnchors: () => new THREE.Group(),
       getCellCollisionData: (id) => d.env.getCellCollisionData(id),
       loadEnvCell: (id) => d.env.loadEnvCell(id),
     },

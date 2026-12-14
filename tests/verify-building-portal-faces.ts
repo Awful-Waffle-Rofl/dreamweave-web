@@ -25,6 +25,7 @@ import { EnvCellRenderer } from '../packages/renderer/src/world/EnvCellRenderer.
 import { Surface } from '../packages/dat-parser/src/file-types/Surface.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 /** Two quads: polygon 0 on a textured surface, polygon 1 on a solid-colour one. */
 function stubRenderer(): ModelRenderer {
@@ -93,7 +94,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('E
   it('the 0xB2AA cells (only untextured pink 0x08000B79 / 0x08000B7A faces) draw no structure; a dungeon cell still does', () => {
     const structural = (cellId: number): number => {
       let n = 0;
-      cells.createCellMesh(cellId)?.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.userData.cellGeometry) n++; });
+      cellGeometryGroup(cells, cellId)?.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.userData.cellGeometry) n++; });
       return n;
     };
     expect(cells.loadEnvCell(0xb2aa0100)!.surfaces).toEqual([0x08000b79, 0x08000b7a]);

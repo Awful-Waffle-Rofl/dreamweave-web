@@ -261,7 +261,6 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
     const mr = new ModelRenderer(portalDb, mf);
     const sr = new SetupModelRenderer(portalDb, mr);
     ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-    ecr.setInstancer(new SceneryInstancer(mr, sr));
     dr = new DungeonRenderer(cellDb, ecr);
     group = dr.initStream(GEO)!;
     dc = new DungeonCollision();

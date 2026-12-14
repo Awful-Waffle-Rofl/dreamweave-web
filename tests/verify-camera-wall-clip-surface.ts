@@ -29,7 +29,7 @@ import { surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/rend
 import { CAMERA_MIN_BOOM } from '../packages/renderer/src/scene/RetailCamera.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
-import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -389,7 +389,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
       objs.push(g);
     }
     for (let i = 0x100; i < 0x100 + info.numCells; i++) {
-      const m = env.createCellMesh((prefix | i) >>> 0);
+      const m = cellGeometryGroup(env, (prefix | i) >>> 0);
       if (m) objs.push(m);
     }
     loadCollisionMeshes(dc, objs);

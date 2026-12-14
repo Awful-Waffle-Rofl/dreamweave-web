@@ -1,7 +1,7 @@
 import { mat4, quat, vec3 } from '@ac/world-geom/math/index.js';
 import { acFrameMatrix } from '@ac/world-geom/acFrame.js';
 import { getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
-import { buildCellGeometryData, type CellGeometryData } from '@ac/world-geom/cellGeometry.js';
+import { buildCellGeometryData } from '@ac/world-geom/cellGeometry.js';
 import { computePickSphere, PICK_DOUBLE_SIDE, type PickSphere } from '@ac/world-geom/pickGeom.js';
 import type { CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
@@ -88,11 +88,11 @@ export class CollisionPartBuilder {
   }
 
   /**
-   * One env cell's geometry (and, with `statics`, the objects standing in it) at the cell's frame, as EnvCellRenderer.createCellMesh placed them: the group at
+   * One env cell's geometry (and, with `statics`, the objects standing in it) at the cell's frame, as the cell was once placed in the scene: the group at
    * the landblock offset + the cell frame, each static at its exact DAT frame with the group's rotation undone, so a static's world frame is its own.
    * `isTextured` is the cell pass's own (surface ids of the cell's list).
    */
-  cellParts(cellId: number, cell: CellFacts, cellStruct: CellStruct, isTextured: (surfaceId: number) => boolean, statics: boolean, built?: CellGeometryData): CellCollisionParts {
+  cellParts(cellId: number, cell: CellFacts, cellStruct: CellStruct, isTextured: (surfaceId: number) => boolean, statics: boolean): CellCollisionParts {
     const envCellId = cellId >>> 0;
     const offX = landblockX(cellId) * 192, offZ = landblockY(cellId) * 192;
     const pos = cell.position;
@@ -100,8 +100,7 @@ export class CollisionPartBuilder {
     const group = mat4.compose(new Float64Array(16), [offX + pos.origin.x, pos.origin.z, offZ + pos.origin.y], q, ONE);
     const out: CellCollisionParts = { geometry: null, statics: [] };
 
-    // `built`: the cell mesh's own geometry data for this cell when the renderer just built it (same cell, same textured test and portal polygons).
-    const data = built ?? buildCellGeometryData(cellStruct, cell.surfaces, isTextured, new Set(cell.cellPortals.map((p) => p.polygonId)));
+    const data = buildCellGeometryData(cellStruct, cell.surfaces, isTextured, new Set(cell.cellPortals.map((p) => p.polygonId)));
     let n = 0;
     for (const b of data.batches) n += b.indices.length;
     if (n > 0) {
@@ -112,7 +111,7 @@ export class CollisionPartBuilder {
     }
     if (!statics || cell.staticObjects.length === 0) return out;
 
-    // createCellMesh: each stab sits at offset = (stab.origin - cell.origin) in render axes, turned by the inverse of the cell's rotation, with the stab's own
+    // Each stab sits at offset = (stab.origin - cell.origin) in render axes, turned by the inverse of the cell's rotation, with the stab's own
     // rotation behind that inverse, so the group's rotation on top gives the stab's own world frame.
     const invQ = quat.invert([0, 0, 0, 1], q);
     const offset = [0, 0, 0], localQ = [0, 0, 0, 1];

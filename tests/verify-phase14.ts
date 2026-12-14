@@ -22,7 +22,7 @@ import { EnvCellRenderer } from '@ac/renderer/world/EnvCellRenderer.js';
 import { DungeonRenderer } from '@ac/renderer/world/DungeonRenderer.js';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
 import { openDat } from './_harness/dat.js';
-import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 const hasRequiredDat = fs.existsSync('dat/client_portal.dat') && fs.existsSync('dat/client_cell_1.dat');
 
@@ -187,7 +187,7 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
       for (const id of ids) {
         attempted++;
         try {
-          const mesh = envCellRenderer.createCellMesh(id);
+          const mesh = cellGeometryGroup(envCellRenderer, id);
           if (mesh && mesh.children.length > 0) {
             rendered++;
           }
@@ -204,7 +204,7 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
       let checked = 0;
       for (const id of ids) {
         try {
-          const mesh = envCellRenderer.createCellMesh(id);
+          const mesh = cellGeometryGroup(envCellRenderer, id);
           if (!mesh || mesh.children.length === 0) continue;
           expect(Number.isFinite(mesh.position.x)).toBe(true);
           expect(Number.isFinite(mesh.position.y)).toBe(true);
@@ -224,7 +224,7 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
 
       for (const id of ids) {
         try {
-          const mesh = envCellRenderer.createCellMesh(id);
+          const mesh = cellGeometryGroup(envCellRenderer, id);
           if (!mesh || mesh.children.length === 0) continue;
 
           let hasNaN = false;
@@ -363,7 +363,7 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
     });
 
     it('should compute correct world positions for static objects in rotated cells', () => {
-      // Simulate the exact math from EnvCellRenderer.createCellMesh()
+      // Simulate the exact math from the cell frame (cellGeometryGroup)
       // for rotated cells and verify the inverse quaternion produces
       // correct world positions matching worldOffset + stab.origin
       const ids = findInteriorCellIds(500);
@@ -582,7 +582,7 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
 
         if (portalPolys > 0 && totalPolys > portalPolys) {
           // This cell has portal openings that should be excluded from geometry
-          const mesh = envCellRenderer.createCellMesh(id);
+          const mesh = cellGeometryGroup(envCellRenderer, id);
           if (mesh) {
             // The rendered geometry should have FEWER triangles than if all
             // polygons were included — portal openings are skipped

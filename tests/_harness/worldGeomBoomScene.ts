@@ -123,6 +123,32 @@ export function partsOfRoots(roots: readonly THREE.Object3D[], mode: 'meshes' | 
   return out;
 }
 
+/**
+ * An env cell's geometry as the three group the camera tests measured and cast against before C3-cl (the renderer no longer builds one): the cell frame as the group's
+ * position / rotation, one `cellGeometry` mesh at identity, `userData.envCellId` set. Built from the renderer's own `createCellCollisionParts` geometry (the same
+ * `buildCellGeometryData` batches and textured test the cell mesh used), so a test measures the same triangles it always did. Null when the cell does not load; a cell
+ * with no drawable polygon gives a group with no mesh. These tests exist for the camera and collision rules, which still take their geometry from three meshes in
+ * the test; production reads plain parts.
+ */
+export function cellGeometryGroup(env: { createCellCollisionParts(cellId: number, statics: boolean): { geometry: { world: ArrayLike<number>; positions: ArrayLike<number>; indices: ArrayLike<number> | null } | null } | null }, cellId: number): THREE.Group | null {
+  const parts = env.createCellCollisionParts(cellId, false);
+  if (!parts) return null;
+  const group = new THREE.Group();
+  group.name = `envcell_${(cellId >>> 0).toString(16).padStart(8, '0')}`;
+  group.userData.envCellId = cellId >>> 0;
+  const g = parts.geometry;
+  if (!g) return group;
+  new THREE.Matrix4().fromArray(Array.from(g.world)).decompose(group.position, group.quaternion, group.scale);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(g.positions), 3));
+  if (g.indices) geometry.setIndex(new THREE.BufferAttribute(g.indices instanceof Uint32Array || g.indices instanceof Uint16Array ? g.indices : Uint32Array.from(g.indices), 1));
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  mesh.userData.cellGeometry = true;
+  group.add(mesh);
+  group.updateMatrixWorld(true);
+  return group;
+}
+
 /** File plain parts in a collision world's record: the land parts as one building group, each env cell's as a cell group. */
 export function loadCollisionParts(dc: DungeonCollision, parts: readonly BoomMeshPart[]): void {
   const rec = dc.collisionParts;
