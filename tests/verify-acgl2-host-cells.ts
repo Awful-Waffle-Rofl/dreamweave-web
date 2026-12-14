@@ -18,7 +18,7 @@ import * as v8 from 'node:v8';
 import * as vm from 'node:vm';
 import * as THREE from 'three';
 import {
-  Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES,
+  Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES, CELL_RETRIES_PER_FRAME,
   type Acgl2CellFeed, type CellFrame, type CellFrameSources, type CellViewRect, type IndoorViewLike, type SurfaceBlockLike,
 } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { cellPortalGraph, floodIndoorClips, floodIndoorView, type CellPortalData, type ClipRect } from '../packages/renderer/src/scene/IndoorView.js';
@@ -47,12 +47,25 @@ class NullFeed implements Acgl2CellFeed {
   setCellFrame(): void { this.frames++; }
 }
 
+/** An acgl2 side that refuses the given cells for a non-streaming reason and records nothing but a count. */
+class RefusingFeed implements Acgl2CellFeed {
+  asks = 0;
+  constructor(private readonly refuse: Set<number>) {}
+  loadCell(id: number): boolean { if (!this.refuse.has(id)) return true; this.asks++; return false; }
+  lastRefusalWasMiss(): boolean { return false; }
+  unloadCell(): void { /* none */ }
+  setCellFrame(): void { /* none */ }
+}
+
 /** The acgl2 side: records the calls and keeps the loaded set; a frame is copied on receipt (the host reuses it). */
 class FakeAcgl2 implements Acgl2CellFeed {
   readonly loaded = new Set<number>();
   readonly log: string[] = [];
   readonly frames: Array<{ mode: number; frameNo: number; landscape: boolean; drawn: number[]; open: number[]; pool: number[]; rects: Array<[number, number, number, number, number]> }> = [];
   refuse = new Set<number>();
+  /** What `lastRefusalWasMiss` answers after a refusal. */
+  refusalIsMiss = true;
+  lastRefusalWasMiss(): boolean { return this.refusalIsMiss; }
   throwFor = new Set<number>();
   throwOn: 'load' | 'unload' | 'frame' | null = null;
   doubleLoads = 0;
@@ -225,6 +238,106 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(ref.deref()).toBeUndefined();
   });
 
+  it('PIN: a cell that is refused for good is asked about a handful of times over 1000 frames (30, then 300, then 1800 frames apart), not every 30', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x100));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    for (let i = 1; i <= 1000; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.loadCalls).toBe(3);                                  // ticks 1, 31, 331
+    for (let i = 1001; i <= 4000; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.loadCalls).toBe(5);                                  // 2131, 3931
+  });
+
+  it('an arrival resets the backoff (the cell is asked again within 30 frames)', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x101));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    const asks = (): number => fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length;
+    for (let i = 1; i <= 400; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(3);                                                // ticks 1, 31, 331: now 1800 apart
+    fake.refuse.clear();
+    for (let i = 401; i <= 500; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(3);                                                // nothing told it
+    hub.noteArrival();
+    for (let i = 501; i <= 540; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(4);
+    expect(hub.counts.refused).toBe(0);
+  });
+
+  it('PIN: a refusal that is NOT a streaming miss (capacity, no data) keeps the 30-frame retry for good: nothing signals when room appears', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x101));
+    fake.refusalIsMiss = false;
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    const asks = (): number => fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length;
+    for (let i = 1; i <= 400; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks()).toBe(14);                                               // ticks 1, 31, ..., 391
+    fake.refuse.clear();
+    for (let i = 401; i <= 430; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.refused).toBe(0);                                    // taken within 30 frames of the room appearing, with no arrival and no unload
+  });
+
+  it('PIN: every arrival is honoured at once: a cell refused twice (next retry due at 331) whose file arrives at tick 100 is asked again within 30 frames of the arrival', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x101));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    for (let i = 1; i <= 5; i++) { if (i === 5) hub.noteArrival(); hub.update(w.sources(), CAMERA, i); }   // an earlier arrival, as on a cold entry
+    for (let i = 6; i <= 99; i++) hub.update(w.sources(), CAMERA, i);
+    fake.refuse.clear();                                                   // the file arrives at tick 100
+    hub.noteArrival();
+    for (let i = 100; i <= 100 + CELL_REFUSED_RETRY_FRAMES; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts.refused).toBe(0);
+  });
+
+  it('PIN: the retry work is paced: with 6 refused cells due at once only CELL_RETRIES_PER_FRAME are asked per frame, oldest attempt first', () => {
+    const w = new World();
+    const idx = [0x101, 0x102, 0x103, 0x104, 0x105, 0x106];
+    w.block(BLOCK_A, [0x100], [0x100, ...idx]);
+    const fake = new FakeAcgl2();
+    for (const i of idx) fake.refuse.add(full(BLOCK_A, i));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update(w.sources(), CAMERA, 1);                                    // first asks: not paced
+    expect(hub.counts.refused).toBe(6);
+    const mark = fake.log.length;
+    for (let i = 2; i <= 30; i++) hub.update(w.sources(), CAMERA, i);
+    expect(fake.log.length).toBe(mark);
+    hub.update(w.sources(), CAMERA, 31);
+    expect(fake.log.slice(mark)).toEqual([0x101, 0x102].map((i) => `+${full(BLOCK_A, i).toString(16)}`));
+    hub.update(w.sources(), CAMERA, 32);
+    expect(fake.log.slice(mark + 2)).toEqual([0x103, 0x104].map((i) => `+${full(BLOCK_A, i).toString(16)}`));
+    hub.noteArrival();                                                     // an arrival does not lift the pacing either
+    const before = fake.log.length;
+    hub.update(w.sources(), CAMERA, 33);
+    expect(fake.log.length - before).toBe(CELL_RETRIES_PER_FRAME);
+  });
+
+  it('a load that THROWS is not a streaming miss, whatever the last refusal said: it keeps the 30-frame retry', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const fake = new FakeAcgl2();
+    fake.refuse.add(full(BLOCK_A, 0x101));                                 // refusal 1: a miss (the flag stays true)
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update(w.sources(), CAMERA, 1);                                    // asked at 1: refused as a miss (tries 1)
+    fake.refuse.clear(); fake.throwFor.add(full(BLOCK_A, 0x101));          // from now on it throws
+    for (let i = 2; i <= 100; i++) hub.update(w.sources(), CAMERA, i);
+    const asks = fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length;
+    expect(asks).toBeGreaterThanOrEqual(4);                                // 1, 31, 61, 91 (a miss-style backoff after the 31 would have waited to 331)
+  });
+
   it('a refused cell is not counted as loaded, is retried 30 frames after ITS OWN last attempt, and is never unloaded if acgl2 never took it', () => {
     const w = new World();
     w.block(BLOCK_A, [0x100], [0x100, 0x101]);
@@ -248,6 +361,9 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(asks(full(BLOCK_A, 0x102))).toBe(2);
     fake.refuse.clear();
     for (let i = 42; i <= 80; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts).toMatchObject({ loaded: 1, refused: 2 }); // the second retry of each waits CELL_REFUSED_BACKOFF_FRAMES[1] frames: the cause is gone but nothing says so
+    hub.noteArrival();                                                     // ... a streamed file arrived: the backoff starts over, each is due 30 frames after its last attempt (31, 41)
+    for (let i = 81; i <= 120; i++) hub.update(w.sources(), CAMERA, i);
     expect(hub.counts).toMatchObject({ loaded: 3, refused: 0 });
     expect(hub.counts.loadCalls).toBeGreaterThan(hub.counts.loads);       // loads = accepted only
     // A refused cell the host drops meanwhile is forgotten without an unload.
@@ -560,6 +676,29 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     expect([f.drawn, f.rects, f.openGate, f.pool]).toEqual(parts);
     parts.forEach((p, i) => expect([hub.lastFrame.drawn, hub.lastFrame.rects, hub.lastFrame.openGate, hub.lastFrame.pool][i]).toBe(p));
     expect(f.drawn.count).toBe(50);
+  });
+
+  it('PIN: a permanently refused cell (a whole-file session with a missing cell, a stuck stream) costs under 512 bytes per update, retries included, and the refused map is never iterated with an iterator', () => {
+    const w = busyWorld(50);
+    const feed = new RefusingFeed(new Set([full(BLOCK_A, 0x110), full(BLOCK_A, 0x111), full(BLOCK_A, 0x112)]));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(feed);
+    const src = w.sources();
+    hub.update(src, CAMERA, 1);
+    expect(hub.counts.refused).toBe(3);
+    const perFrame = heapGrowthPerCall((i) => hub.update(src, CAMERA, i + 2), 4000);
+    expect(perFrame).toBeLessThan(512);
+    expect(hub.counts.refused).toBe(3);
+    expect(feed.asks).toBeGreaterThan(100);                                // the retries really ran (every 30 frames each)
+    // The heap figure depends on the JIT (a warmed-up for...of can be escape-analysed away, as it is when the whole file runs), so pin the form itself: no iterator is made from the map.
+    const refused = (hub as unknown as { refused: Map<number, number> }).refused;
+    let iterators = 0;
+    for (const k of [Symbol.iterator, 'entries', 'keys', 'values'] as const) {
+      const orig = (refused as unknown as Record<string | symbol, () => unknown>)[k];
+      Object.defineProperty(refused, k, { value: function (this: unknown) { iterators++; return orig.call(this); }, configurable: true });
+    }
+    for (let i = 0; i < 200; i++) hub.update(src, CAMERA, i + 5000);
+    expect(iterators).toBe(0);
   });
 
   it('a dungeon frame is allocation-free too (the real DungeonCellFlood in the loop)', () => {

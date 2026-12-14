@@ -218,7 +218,6 @@ export class PinBeamOverlay {
   private readonly added = new Set<THREE.Object3D>();
   /** Per update: which slots have a pin to draw (reused, so a frame allocates no flag array). */
   private readonly live = new Uint8Array(PIN_SLOT_COUNT);
-  private warm: THREE.Object3D | null = null;
   /** Label textures built since construction (tests: unchanged text builds nothing). */
   textureDraws = 0;
 
@@ -406,39 +405,12 @@ export class PinBeamOverlay {
     this.show(s.label, true);
   }
 
-  /**
-   * A throwaway beam and label far below the world that use the SHARED slot-1 material, geometry and label material,
-   * for RendererWarmup.precompile: the additive vertex-colour material and the mapped sprite are new programs, and
-   * without it the first pin shown would compile them mid-frame. The caller adds the returned group to the scene;
-   * dispose() removes it. The label material gets a 1x1 placeholder map here (its first real label replaces it).
-   */
-  warmupObject(): THREE.Object3D {
-    if (!this.warm) {
-      const s = this.slots[0];
-      const group = new THREE.Group();
-      group.name = 'pin-beam-warmup';
-      const beam = new THREE.Mesh(this.beamGeo, s.beam.material);
-      const label = new THREE.Sprite(s.label.material);
-      if (!label.material.map) {
-        const px = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-        px.needsUpdate = true;
-        label.material.map = px;
-      }
-      for (const o of [beam, label]) { o.raycast = () => {}; o.position.set(0, -1e5, 0); }
-      group.add(beam, label);
-      this.warm = group;
-    }
-    return this.warm;
-  }
-
   /** Every beam hidden (the pool and its textures stay). */
   clear(): void {
     for (const s of this.slots) { this.hide(s); s.entry = null; }
   }
 
   dispose(): void {
-    this.warm?.removeFromParent();
-    this.warm = null;
     for (const s of this.slots) {
       this.hide(s);
       for (const o of [s.beam, s.pool, s.label]) o.removeFromParent();

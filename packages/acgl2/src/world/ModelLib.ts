@@ -31,6 +31,7 @@ import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../g
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
 import { SURFACE_FLAG_ADDITIVE, type SurfaceRecords, type SurfaceRecord } from '../gl/DataTextures.js';
 import { buildPickGeometry, type PickGeometry } from './Pick.js';
+import { MISS_GIVE_UP_MS, datMissEpoch, isPending, missNow, noDatMissSince, readStruct, structuralMisses } from './MissGate.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, alphaPipelineFor } from '../draw/Pipelines.js';
 import { SURF_NO_CAST, hasCutoutTexels, isTranslucentOnlyType, partCasterBits, surfaceCasterClass } from './PartCaster.js';
 
@@ -144,7 +145,9 @@ export interface ObjectRec {
 }
 
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
-type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; baseImageId: string; degraded: boolean; triedAt: number; surf: Surface | null };
+type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; baseImageId: string; degraded: boolean; triedAt: number; surf: Surface | null;
+  /** `missNow()` when the texture first read as "not yet" (streaming), or -1: the binding draws its flat colour until the file arrives (`retryOnArrival`). */
+  awaitSince: number };
 
 /**
  * `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). `id` is set
@@ -190,6 +193,8 @@ export const OVERRIDE_GRACE_LIMIT = 64;
 /** Idle object records kept for reuse before the oldest are evicted (a block crossing reuses most of them). */
 export const IDLE_OBJECT_LIMIT = 256;
 const NO_BYTES = new Uint8Array(0);
+/** A refused override's first-miss time is forgotten after this long (nothing asked for it: its object is gone); a fresh miss then starts a new window. */
+const MISS_FIRST_KEEP_MS = 3_600_000;
 
 export interface ModelLibStats {
   meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number;
@@ -241,9 +246,18 @@ export class ModelLib {
 
   private readSurface(id: number): Surface | null {
     try {
-      const d = this.src.portal.getFileData(id);
+      const d = readStruct(this.src.portal, id);
       return d ? Surface.read(new DatReader(d)) : null;
     } catch { return null; }
+  }
+
+  /**
+   * A decode that read a streamed file that is "not yet" resident answers null, even when it produced an image: `TextureDecoder.getRGBA` returns the texture in its default
+   * colours when its PALETTE is on its way (it only skips its own cache), and `acquire` would keep that layer under the full id for good. Null makes the caller wait for
+   * the file instead (`awaitSince`, `retryOnArrival`). A whole-file dat never moves the epoch, so this is the plain decode there.
+   */
+  private whole(decode: () => RgbaImage | null): () => RgbaImage | null {
+    return () => { const e = datMissEpoch(); const r = decode(); return r !== null && !noDatMissSince(e) ? null : r; };
   }
 
   /**
@@ -339,6 +353,7 @@ export class ModelLib {
     const have = this.surfaceBindings.get(key);
     if (have) return have;
     const s = surfaceId ? this.readSurface(surfaceId) : null;
+    let awaitSince = -1;
     let layer: LayerHandle | null = null;
     let imageId = '';
     let baseImageId = ''; // the full-size image this binding stands for: `imageId` unless it holds a shrunk copy (`<id>~n`)
@@ -351,9 +366,11 @@ export class ModelLib {
       const hasTexture = (s.type & SurfaceType.Base1Image) !== 0 || isClip;
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, true, isTranslucentOnlyType(s.type));
+        const seen = datMissEpoch();
+        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type));
         if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
-        else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too; null (undecodable) falls to the solid colour for good
+        else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
+        else if (!noDatMissSince(seen)) { degraded = true; awaitSince = this.startWaiting(); baseImageId = id; } // not decodable YET (streaming): the flat colour until the file arrives (`retryOnArrival`); a file the dat lacks falls to the colour for good
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
@@ -380,7 +397,7 @@ export class ModelLib {
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
-    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, baseImageId: baseImageId || imageId, degraded, triedAt: this.textures.layersFreed, surf: s };
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, baseImageId: baseImageId || imageId, degraded, triedAt: this.textures.layersFreed, surf: s, awaitSince };
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
     return b;
@@ -438,26 +455,35 @@ export class ModelLib {
    * cached, so once layers were freed (idle objects collected) each is tried again and, when its texture now fits, its surface record and
    * the batch rows that name its slot are rewritten in place. Returns how many were upgraded.
    */
-  private retryDegraded(): number {
+  private retryDegraded(arrival = false, poll = false): number {
     let upgraded = 0;
     const keepReclaim = this.reclaim;
     const keep = this.pressure; // a retry refused again must not make the next load evict every idle object
     const freed = this.textures.layersFreed;
+    const now = arrival ? missNow() : 0;
     for (const b of this.bindingBySlot.values()) {
       // A refusal can only turn into a success after a layer was freed: skip the decode and the acquire when none was since the last try.
-      if (!b.degraded || b.triedAt === freed) continue;
+      // A binding waiting for a streamed texture is retried when a file arrives (`arrival`), not when a layer is freed.
+      const waiting = b.awaitSince >= 0;
+      if (!b.degraded || (waiting ? !arrival : b.triedAt === freed)) continue;
+      if (waiting && !poll && now - b.awaitSince > MISS_GIVE_UP_MS) continue; // no progress for the whole window: left to the slow poll, not forgotten
       b.triedAt = freed;
       const surfaceId = Math.floor(b.key / 2), clamp = (b.key & 1) === 1;
       const s = surfaceId ? this.readSurface(surfaceId) : null;
-      if (!s) { b.degraded = false; continue; }
+      if (!s) { b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; }
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
-      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; continue; }
+      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; }
       const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
-      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, flat, isTranslucentOnlyType(s.type));
+      const seen = datMissEpoch();
+      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type));
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
-      if (!r) { b.degraded = false; continue; } // undecodable: final, never retried
+      if (!r) {
+        if (!noDatMissSince(seen)) { if (!waiting) b.awaitSince = this.startWaiting(); continue; } // (its texture or palette) still on its way: tried at the next arrival
+        b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; // undecodable: final, never retried
+      }
+      if (waiting) { b.awaitSince = -1; this.awaiting--; }
       const old = b.imageId;
       b.imageId = r.id ?? id; b.baseImageId = id; b.degraded = r.id !== undefined;
       this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
@@ -475,9 +501,52 @@ export class ModelLib {
     return upgraded;
   }
 
+  /** Bindings drawing a flat colour until a streamed texture arrives (`retryOnArrival` does nothing while this is 0). */
+  private awaiting = 0;
+  /** `missNow()` of the newest wait begun (a binding's or an override's first miss): while it is within `MISS_GIVE_UP_MS`, an arrival signal bumps `retryStamp`. */
+  private newestWait = -Infinity;
+  /** A binding starts waiting for a streamed texture now: counted, and its first-miss time returned. */
+  private startWaiting(): number { const t = missNow(); this.awaiting++; if (t > this.newestWait) this.newestWait = t; return t; }
+  /** Arrival signals handled; with `layersFreed` it is the stamp a refused override waits on (`retryStamp`). */
+  private arrivals = 0;
+
+  /**
+   * A streamed file arrived (the dat store's `onDatMissResolved`): the bindings that fell to a flat colour because their texture had not arrived try it again, and the
+   * ones that find it are upgraded in place (their surface record and the batch rows that name the slot are rewritten, as `retryDegraded` does for a layer that was
+   * full). Returns how many were upgraded. Free when nothing waits.
+   */
+  retryOnArrival(poll = false): number {
+    if (this.awaiting === 0 && this.missFirst.size === 0) return 0;
+    // A refused override is asked again when this changes. A signal changes it only while some wait is within its window; the slow poll always does.
+    if (poll || missNow() - this.newestWait <= MISS_GIVE_UP_MS) this.arrivals++;
+    this.sweepMissFirst();
+    return this.awaiting === 0 ? 0 : this.retryDegraded(true, poll);
+  }
+
+  /** `layersFreed` plus the arrivals handled: it changes whenever a refused (array full, or texture not here yet) override may now succeed. */
+  get retryStamp(): number { return this.textures.layersFreed + this.arrivals; }
+
+  /** Per override image: when its texture first read as "not yet" (the window after which a signal no longer retries it; the slow poll always does). */
+  private readonly missFirst = new Map<string, number>();
+  private sweepMissFirst(): void {
+    if (this.missFirst.size === 0) return;
+    const now = missNow();
+    for (const [k, t] of this.missFirst) if (now - t > MISS_FIRST_KEEP_MS) this.missFirst.delete(k);
+  }
+
+  /**
+   * True when a Surface file of `ids` has not arrived yet (streaming): a mesh built now would bind the magenta missing layer to that surface for good, so the caller builds
+   * nothing and asks again later. A surface id 0 (none) or a file the dat does not hold is not pending.
+   */
+  surfacesPending(ids: ArrayLike<number>): boolean {
+    for (let i = 0; i < ids.length; i++) if (ids[i] !== 0 && isPending(this.src.portal, ids[i])) return true;
+    return false;
+  }
+
   private unrefBinding(slot: number): void {
     const b = this.bindingBySlot.get(slot);
     if (!b || --b.refs > 0) return;
+    if (b.awaitSince >= 0) this.awaiting--;
     this.releaseImage(b.imageId);
     this.surfaceBindings.delete(b.key);
     this.bindingBySlot.delete(slot);
@@ -544,9 +613,19 @@ export class ModelLib {
       try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; }
     };
     const scan = isTranslucentOnlyType(s.type);
-    let r = this.acquire(imageId, decode, clamp, scan);
-    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, clamp, scan);
+    const seen = datMissEpoch();
+    const whole = this.whole(decode);
+    let r = this.acquire(imageId, whole, clamp, scan);
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, clamp, scan);
     if (r === REFUSED) return OVERRIDE_REFUSED;
+    if (!r && !noDatMissSince(seen)) {
+      // The texture (or its palette) is not here YET (streaming): refused like a full array, so the object keeps what it draws and the caller retries once a file arrived
+      // (`retryStamp`). Never settled on the surface's colour: past `MISS_GIVE_UP_MS` only the slow poll bumps the stamp, so a stuck one stays cheap and a late one is still bound.
+      let first = this.missFirst.get(imageId);
+      if (first === undefined) { first = missNow(); this.missFirst.set(imageId, first); if (first > this.newestWait) this.newestWait = first; }
+      return OVERRIDE_REFUSED;
+    }
+    this.missFirst.delete(imageId);
     let layer: LayerHandle, held: string, paletted = false, ocut = true;
     if (r) { layer = r.h; held = imageId; paletted = r.paletted; ocut = r.cutouts; } else {
       // Undecodable: the surface's solid colour for good, as surfaceBinding falls back.
@@ -648,7 +727,7 @@ export class ModelLib {
 
   private loadGfx(id: number): GfxObj | null {
     try {
-      const d = this.src.portal.getFileData(id);
+      const d = readStruct(this.src.portal, id);
       return d ? new GfxObj(new DatReader(d)) : null;
     } catch { return null; }
   }
@@ -659,9 +738,13 @@ export class ModelLib {
     const have = this.meshByKey.get(key);
     if (have !== undefined) return have;
     let idx = -1;
+    const missed = structuralMisses();
     const gfx = this.loadGfx(gfxId);
+    // A GfxObj or one of its Surfaces that streaming has not delivered yet: no mesh now, and nothing cached, so the next ask builds it (a Surface read as absent would bind
+    // the magenta missing layer to this mesh for good).
+    if (gfx && this.surfacesPending(gfx.surfaces)) return -1;
     if (gfx) idx = this.addMesh(gfx, gfxId, building, key);
-    this.meshByKey.set(key, idx);
+    if (structuralMisses() === missed) this.meshByKey.set(key, idx);
     return idx;
   }
 
@@ -774,6 +857,7 @@ export class ModelLib {
   private freeMesh(index: number): void {
     const e = this.meshes[index];
     if (!e || e.dead) return;
+    this.orphans.delete(index);
     this.arena.remove(e.rec.id);
     for (const slot of e.slots) this.unrefBinding(slot);
     this.meshByKey.delete(e.key);
@@ -807,16 +891,18 @@ export class ModelLib {
     const have = this.chainByKey.get(key);
     if (have !== undefined) return have;
     let out = -1;
+    const missed = structuralMisses();
     const gfx = this.loadGfx(gfxId);
     if (gfx) {
       let degrades: GfxObjLOD[] | null = null;
       if (gfx.didDegrade) {
         try {
-          const d = this.src.portal.getFileData(gfx.didDegrade);
+          const d = readStruct(this.src.portal, gfx.didDegrade);
           const parsed = d ? GfxObjDegradeInfo.read(new DatReader(d)) : null;
           if (parsed && parsed.degrades.length > 0) degrades = parsed.degrades;
         } catch { degrades = null; }
       }
+      if (structuralMisses() !== missed) return -1; // the degrade list is on its way: a chain built without it would be one level for good
       const ids = degrades ? degrades.map((l) => (l.gfxObjId === 0xffffffff || l.gfxObjId === 0 ? -1 : l.gfxObjId)) : [gfxId];
       const levelMesh = new Int32Array(ids.length);
       let bounds = -1;
@@ -824,12 +910,20 @@ export class ModelLib {
         levelMesh[i] = ids[i] < 0 ? -1 : this.meshFor(ids[i], building);
         if (levelMesh[i] >= 0) { this.meshes[levelMesh[i]].refs++; if (bounds < 0) bounds = levelMesh[i]; } // counted at once: nothing later in this call may free it
       }
+      if (structuralMisses() !== missed) { // a level's GfxObj is on its way: undo, build no chain now (the meshes already built stay cached for the retry)
+        for (let i = 0; i < ids.length; i++) {
+          if (levelMesh[i] < 0) continue;
+          const m = this.meshes[levelMesh[i]];
+          if (--m.refs === 0) this.orphans.set(levelMesh[i], { key: m.key, at: missNow() }); // kept for the retry, swept by `collect` if nobody asks again; every undo restamps it
+        }
+        return -1;
+      }
       if (bounds >= 0) {
         out = this.freeChainIdx.pop() ?? this.chains.length;
         this.chains[out] = { gfxId, degrades, levelMesh, sortX: gfx.sortCenter.x, sortY: gfx.sortCenter.z, sortZ: gfx.sortCenter.y, boundsMesh: bounds, key, refs: 0, dead: false };
       }
     }
-    this.chainByKey.set(key, out);
+    if (structuralMisses() === missed) this.chainByKey.set(key, out);
     return out;
   }
 
@@ -840,6 +934,7 @@ export class ModelLib {
     const key = objId * 2 + (building ? 1 : 0);
     const have = this.objects.get(key);
     if (have !== undefined) return have;
+    const missed = structuralMisses();
     let rec: ObjectRec | null = null;
     const hi = (objId >>> 24) & 0xff;
     const made: number[] = [];
@@ -848,9 +943,12 @@ export class ModelLib {
       if (chain >= 0) { made.push(chain); rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY, index: 0, scale: null }], key, refs: 0 }; }
     } else if (hi === PortalFileType.Setup) {
       let setup: SetupModel | null = null;
-      try { const d = this.src.portal.getFileData(objId); setup = d ? new SetupModel(new DatReader(d)) : null; } catch { setup = null; }
+      try { const d = readStruct(this.src.portal, objId); setup = d ? new SetupModel(new DatReader(d)) : null; } catch { setup = null; }
       if (setup) rec = this.recFromParts(objId, key, resolveSetupParts(setup), building, made);
     }
+    // No record because a file is still on its way: nothing is cached (the chains built for no record are evicted as usual), so the next ask builds it.
+    // (A record built across a miss is incomplete too: a part whose GfxObj was on its way is missing from it for good, so it is dropped, not kept.)
+    if (structuralMisses() !== missed) { this.registerRec(key, null, made); this.objects.delete(key); return null; }
     return this.registerRec(key, rec, made);
   }
 
@@ -867,7 +965,10 @@ export class ModelLib {
     const have = this.objects.get(key);
     if (have !== undefined) return have;
     const made: number[] = [];
-    return this.registerRec(key, this.recFromParts(objId, key, parts, false, made), made);
+    const missed = structuralMisses();
+    const rec = this.recFromParts(objId, key, parts, false, made);
+    if (structuralMisses() !== missed) { this.registerRec(key, null, made); this.objects.delete(key); return null; } // see objectFor
+    return this.registerRec(key, rec, made);
   }
 
   /** The parts of a resolved Setup that have geometry, as an object record (not yet registered). Chains built for a record that ends up empty are listed in `made`. */
@@ -916,6 +1017,21 @@ export class ModelLib {
       this.idle.delete(rec);
       this.objects.delete(rec.key);
       for (const p of rec.parts) { const c = this.chains[p.chain]; if (--c.refs === 0) this.evictChain(p.chain); }
+    }
+    if (this.orphans.size > 0) this.sweepOrphans();
+  }
+
+  /**
+   * Meshes built for a chain whose later level was still on its way (`chainFor` undid the chain) sit at no references. They stay cached for the retry, which reuses them;
+   * one nobody asked for again within `MISS_GIVE_UP_MS` (the object never arrived, was given up on, or its block unloaded) is freed here, or its arena range would stay for good.
+   */
+  private readonly orphans = new Map<number, { key: number; at: number }>();
+  private sweepOrphans(): void {
+    const now = missNow();
+    for (const [idx, o] of this.orphans) {
+      const m = this.meshes[idx];
+      if (!m || m.dead || m.key !== o.key || m.refs > 0) { this.orphans.delete(idx); continue; } // taken again (or freed another way): not an orphan
+      if (now - o.at > MISS_GIVE_UP_MS) { this.freeMesh(idx); this.orphans.delete(idx); }
     }
   }
 
@@ -973,7 +1089,7 @@ export class ModelLib {
   }
 
   setupOf(objId: number): SetupModel | null {
-    try { const d = this.src.portal.getFileData(objId); return d ? new SetupModel(new DatReader(d)) : null; } catch { return null; }
+    try { const d = readStruct(this.src.portal, objId); return d ? new SetupModel(new DatReader(d)) : null; } catch { return null; }
   }
 }
 

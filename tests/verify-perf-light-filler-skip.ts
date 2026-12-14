@@ -3,12 +3,12 @@
  * "filler" lights, and the per-vertex light loop used to evaluate every one of them in full. They now carry distance 0 and the retail light term rejects a
  * light whose distance is <= 0 on its first line. The OUTPUT must not change, for any light and for every point-light rule, so this runs the shipped GLSL numerically
  * (the GLSL-subset evaluator) against the same function with the guard line removed (the pre-skip code), over a grid of lights, points and normals.
+ * (The soft per-pixel pool term this file also pinned went with the dropped `smooth` effect, docs/acgl2-dropped-enhanced.md section 8.)
  */
 import { describe, it, expect } from 'vitest';
 import {
   GLSL_AC_POINT_LIGHT_FN, ENVCELL_DEFINE, POINT_1999_DEFINE, patchLambertVertex,
 } from '../packages/renderer/src/models/RetailLighting.js';
-import { SMOOTH_POOL_FN, pxPoolLight, type PxPoolLight } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import * as THREE from 'three';
 
@@ -73,36 +73,6 @@ describe('filler skip: the retail point-light term is output-identical with the 
       expect(nonZero).toBeGreaterThan(20); // the grid reaches real contributions, so equality is not vacuous
     });
   }
-});
-
-describe('filler skip: the soft pool term (High, envcell) is output-identical with the early-out, and its TS reference matches', () => {
-  const guard = /^\s*if \( light\.distance <= 0\.0 \) return vec3\( 0\.0 \);\s*$/m;
-  const fn = (src: string): string => src.split('\n').slice(0, src.split('\n').findIndex((l, i) => i > 0 && /^\t}\s*$/.test(l)) + 1).join('\n');
-  const body = fn(SMOOTH_POOL_FN);
-  it('the shipped body carries the guard; with it removed it is the pre-skip body', () => {
-    expect(guard.test(body)).toBe(true);
-  });
-  it('new == pre-skip == pxPoolLight over fillers, a zero-range light and real lights', () => {
-    const fNew = glslFunction(body), fOld = glslFunction(body.replace(guard, ''));
-    const pxl: Array<{ tag: string; l: PxPoolLight }> = [
-      { tag: 'filler', l: { position: [0, 0, 0], color: [0, 0, 0], distance: 0, decay: 1 } },
-      { tag: 'zero-range', l: { position: [0, 0, 0], color: [0.9, 0.7, 0.4], distance: 0, decay: 1 } },
-      { tag: 'zero-range static', l: { position: [0, 0, 0], color: [0.9, 0.7, 0.4], distance: 0, decay: -80 } },
-      { tag: 'dynamic', l: { position: [0, 0, 0], color: [0.9, 0.7, 0.4], distance: 7, decay: 1 } },
-      { tag: 'static', l: { position: [0, 0, 0], color: [0.9, 0.7, 0.4], distance: 5, decay: -80 } },
-    ];
-    let nonZero = 0;
-    for (const { tag, l } of pxl) for (const dist of [1e-5, 0.5, 1, 2.5, 4, 6, 9]) for (const n of dirs) for (const r99 of [0, 1]) {
-      const p = [-dist, 0, 0];
-      const a = fNew(l as unknown as GVal, p, n, r99) as number[];
-      const b = fOld(l as unknown as GVal, p, n, r99) as number[];
-      expect([tag, dist, n, r99, a]).toEqual([tag, dist, n, r99, b]);
-      const ts = pxPoolLight(l, p as [number, number, number], n as [number, number, number], r99 === 1);
-      for (let c = 0; c < 3; c++) expect([tag, dist, n, r99, c, a[c]]).toEqual([tag, dist, n, r99, c, expect.closeTo(ts[c], 9)]);
-      if (a[0] > 0) nonZero++;
-    }
-    expect(nonZero).toBeGreaterThan(10);
-  });
 });
 
 describe('filler skip: the cellobject sphere test rejects a zero-range light before its sphere maths', () => {

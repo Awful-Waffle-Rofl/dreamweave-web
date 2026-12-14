@@ -51,7 +51,6 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { isOwnedWalkRoot, setCreatureWalkOverride } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { ObjectLightCarrier, initObjectLights, objectLightCarrierOf } from '../packages/renderer/src/effects/ObjectLights.js';
-import { WeaponLightTracker, isWeaponGlowHolder, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/weaponLights.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -504,47 +503,6 @@ describe('offscreen objects: review fixes (plain graphs)', () => {
     scene.updateMatrixWorld();
     expect(carrier.visible).toBe(false);
   });
-
-  it('a holder of a glowing wielded weapon is kept; forced off screen, the weapon still offers its light (and a glowing missile too)', () => {
-    const { scene, cam, list, add } = setup();
-    const holder = add(0, 6);
-    const sword = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1, 0.1), new THREE.MeshBasicMaterial());
-    sword.name = 'wielded_sword';
-    sword.userData.wieldedGuid = 0x7777;
-    holder.children[0].add(sword);
-    const missile = add(3, 8, 0x0);
-    const objects = [
-      { guid: list[0].guid, mesh: holder },
-      { guid: 0x7777, mesh: sword, uiEffects: UI_EFFECTS_FIRE },
-      { guid: 0x8888, mesh: missile, uiEffects: UI_EFFECTS_FIRE },
-    ];
-    const env = { ...NULL_ENV, serverObjects: () => objects, liveProjectiles: () => [objects[2]] } as unknown as GfxWorldEnv;
-    const tracker = new WeaponLightTracker();
-    const lit = (): number => { const out: unknown[] = []; tracker.collect(env, frameNo++, { push: (l) => out.push(l) }); return out.length; };
-    let frameNo = 0;
-    scene.updateMatrixWorld();
-    expect(lit()).toBe(2); // the scan found the sword; the missile is in flight
-    expect(isWeaponGlowHolder(holder)).toBe(true);
-    expect(offscreenHoldsLight(holder)).toBe(true);
-    expect(offscreenHoldsLight(missile)).toBe(false);
-    const kept = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS, holdsLight: offscreenHoldsLight });
-    kept.decide(cam);
-    expect(isOffscreenSuppressed(holder)).toBe(false);
-    expect(isOffscreenSuppressed(missile)).toBe(true);
-    kept.wakeAll(); // the marks live on the roots: hand them to the second instance clean
-    const forced = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
-    forced.decide(cam);
-    expect(isOffscreenSuppressed(holder)).toBe(true);
-    forced.draw(cam, false, () => {
-      expect(holder.visible).toBe(false);
-      expect(missile.visible).toBe(false);
-      expect(lit()).toBe(2); // the lights phase runs inside the draw
-    });
-    // A real hide still drops them.
-    holder.visible = false; missile.visible = false;
-    expect(lit()).toBe(0);
-  });
-
   it('indoor frames do no suppression work: nothing suppressed, no forced walk after the first, and it resumes outdoors', () => {
     const { scene, cam, list, add } = setup();
     for (let i = 0; i < 6; i++) add(i - 3, 20);
@@ -803,29 +761,6 @@ describe('offscreen objects: review round 2 (plain graphs)', () => {
     scene.updateMatrixWorld();
     expect(carrier.visible).toBe(false);
   });
-
-  it('the glow holders are forgotten on reset and when a scan finds none', () => {
-    const { scene, add } = setup();
-    const holder = add(0, 6);
-    const sword = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1, 0.1), new THREE.MeshBasicMaterial());
-    sword.name = 'wielded_sword';
-    sword.userData.wieldedGuid = 0x7777;
-    holder.children[0].add(sword);
-    const objects = [{ guid: 0x5000, mesh: holder }, { guid: 0x7777, mesh: sword, uiEffects: UI_EFFECTS_FIRE }];
-    const env = { ...NULL_ENV, serverObjects: () => objects, liveProjectiles: () => [] } as unknown as GfxWorldEnv;
-    const tracker = new WeaponLightTracker();
-    scene.updateMatrixWorld();
-    tracker.collect(env, 0, { push: () => 0 });
-    expect(isWeaponGlowHolder(holder)).toBe(true);
-    tracker.reset();
-    expect(isWeaponGlowHolder(holder)).toBe(false);
-    tracker.collect(env, 1, { push: () => 0 });
-    expect(isWeaponGlowHolder(holder)).toBe(true);
-    holder.children[0].remove(sword);
-    tracker.collect(env, 1 + 15, { push: () => 0 });
-    expect(isWeaponGlowHolder(holder)).toBe(false);
-  });
-
   it('page wiring: the published near cascade reaches shadowPass field for field, with two texels of slack', () => {
     const { scene, list } = setup();
     const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });

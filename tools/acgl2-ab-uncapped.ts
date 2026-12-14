@@ -12,7 +12,7 @@
  *
  * As a sim job (give it --budget, the tool's own ceiling does not cover a hang inside one chunk): `sim submit --class batch --no-page --budget 40m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts ...`
  * `--verdict`: after the table, print the pass/fail cell row of `acgl2` against `three` (paired per-rep delta, one-sided 95% upper bound, k of n; rule in
- * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs the `three` arm and `acgl2` (or a three-off stand-in: `acgl2-threeoff`, `acgl2-threeoff-shadow`, each judged against three) in `--arms`. By default only the CPU column decides;
+ * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs the `three` arm and `acgl2` (or a three-off stand-in: `acgl2-threeoff`, `acgl2-threeoff-noshadow`, each judged against three) in `--arms`. By default only the CPU column decides;
  * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails, or when the empty-batch pixel proof does (a chunk whose `emptyDiff` exceeds its `emptyCtl`: the hide is meant to change no pixel).
  * `--frames`: before the timed reps (frozen time, so the page is not yet spent), render ONE frozen game state with `knobs.threeOff` off and on and save both frames, a pixel diff and the counts to <runs-dir>/<label>/frames-*.png / frames.json
  * (the threeOff pixel proof: red = a pixel more than 8/255 apart, orange = any other difference).
@@ -69,7 +69,7 @@ async function main(): Promise<number> {
   const verdict = verdictGpu || process.argv.includes('--verdict');
   // The three-off arms stand in for `acgl2` in the verdict (their chunks are judged against three's, below), so a run of only those against three has a verdict too.
   const STAND_INS = VERDICT_STAND_INS;
-  if (verdict && !(arms.includes('three') && (arms.includes('acgl2') || arms.some((a) => STAND_INS.includes(a))))) { console.error('[ab] --verdict needs the three arm and an acgl2 arm (acgl2, acgl2-threeoff or acgl2-threeoff-shadow) in --arms'); return 2; }
+  if (verdict && !(arms.includes('three') && (arms.includes('acgl2') || arms.some((a) => STAND_INS.includes(a))))) { console.error('[ab] --verdict needs the three arm and an acgl2 arm (acgl2, acgl2-threeoff or acgl2-threeoff-noshadow) in --arms'); return 2; }
   let gpuToleranceMs = 0.2;
   try { gpuToleranceMs = parseToleranceMs(arg('gpu-tolerance-ms', '0.2')); } catch (e) { console.error(`[ab] ${(e as Error).message}`); return 2; }
   if (profileArms.length > 0) validateArms(profileArms);

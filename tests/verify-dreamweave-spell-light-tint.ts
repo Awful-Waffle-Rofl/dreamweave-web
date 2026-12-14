@@ -10,7 +10,7 @@ import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { initObjectLights, syncObjectLights, objectLightsOf, tintedLightColor } from '../packages/renderer/src/effects/ObjectLights.js';
 import { lightColourRule } from '../packages/renderer/src/models/RetailLighting.js';
 import { elementTintForName, NETHER_LIGHT_COLOR, spellLightTint, wireSpellLightTint } from '../packages/renderer/src/dreamweave/gfx/lights/spellLightTint.js';
-import { elementLightColor, UI_EFFECTS_ACID, UI_EFFECTS_FIRE, UI_EFFECTS_FROST, UI_EFFECTS_LIGHTNING } from '../packages/renderer/src/dreamweave/gfx/lights/weaponLights.js';
+import { elementLightColor, UI_EFFECTS_ACID, UI_EFFECTS_FIRE, UI_EFFECTS_FROST, UI_EFFECTS_LIGHTNING } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.js';
 
 const WHITE_BOLT: LightInfo = {
   viewerSpaceLocation: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } as LightInfo['viewerSpaceLocation'],

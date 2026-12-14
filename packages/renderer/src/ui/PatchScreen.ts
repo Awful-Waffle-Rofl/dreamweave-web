@@ -676,6 +676,19 @@ export function showPatchFailureNotice(doc: Document, text: string, reload: () =
 }
 
 /**
+ * The renderer failure: acgl2 cannot draw the world (dreamweave/acgl2/install.ts), so the frame is a clear and the player is told here. The same plate as the patch failure under its OWN
+ * id, so it neither replaces a live patch or local-files failure plate nor is removed when one of those is shown later.
+ */
+export function showRendererFailureNotice(doc: Document, text: string, reload: () => void = () => doc.defaultView?.location.reload()): BootNoticeHandle {
+  doc.getElementById('acgl2-failure')?.remove();
+  return showBootNotice(doc, {
+    id: 'acgl2-failure', backdrop: 'clear',
+    paragraphs: [{ text, className: 'patch-failure-text' }],
+    buttons: [{ label: 'Reload', className: 'patch-failure-reload', onClick: reload }],
+  });
+}
+
+/**
  * DreamWeave local dat streaming: a read of the player's own game files failed while the game was running
  * (dreamweave/localDats/store.ts). The persistent plate with its Reload button, never a transient spew line:
  * a dead store leaves interiors and far scenery missing, and a line that fades explains nothing afterwards.

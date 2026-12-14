@@ -147,6 +147,8 @@ export interface DatResidentSource {
   get(fileId: number): ArrayBuffer | null;
   /** Whether the file exists in the DAT (resident or not). */
   has(fileId: number): boolean;
+  /** Optional: whether the file is resident right now. A peek: it counts no miss, queues no read and touches no LRU. A source without it cannot answer. */
+  isResident?(fileId: number): boolean;
   /** Ids known to exist, optionally of one type prefix (high byte). */
   listIds(typePrefix?: number): number[];
   /** Number of files known to exist. */
@@ -550,6 +552,15 @@ export class DatDatabase implements DatFileSource {
   hasFile(fileId: number): boolean {
     if (!this.overlay) return this.hasBaseFile(fileId);
     return this.overlay.has(fileId >>> 0, (id) => this.hasBaseFile(id));
+  }
+
+  /**
+   * Whether `fileId` would read as non-null right now, without counting a miss or queuing a read. True for a whole-file DAT that holds it; for a streamed DAT whether the
+   * file is resident; null when the source cannot say (a resident source with no peek), so the caller must read to find out.
+   */
+  isResident(fileId: number): boolean | null {
+    if (this.resident) return this.resident.isResident ? this.resident.isResident(fileId >>> 0) : null;
+    return this.hasFile(fileId);
   }
 
   private hasBaseFile(fileId: number): boolean {

@@ -32,7 +32,7 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 import { DOOR_CLOSE_AFTER_FRAMES } from '../../packages/renderer/src/dreamweave/world/doorwayDoors.ts';
-import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, fillerSkipEnabled, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
+import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
 import { mulberry32 } from '../../tools/lib/perf-stats.ts';
@@ -107,12 +107,6 @@ export interface WorldSpec {
   /** The context has no WEBGL_debug_renderer_info extension (a masked renderer). */
   maskedGpu?: boolean;
   /**
-   * Enhanced graphics' light report (`__ac.gfxDebug.info().lights`, packages/renderer/src/dreamweave/gfx/lights/index.ts): the weapon lights the tracker holds and the
-   * retail Setup lights the last budget pass enabled. Each reads 0 once its switch (`gfxDebug.set('weaponLights' | 'setupLights', false)`) is off, as the real ones do.
-   * Absent = no gfxDebug handle at all (a Classic page).
-   */
-  lights?: { weapons: number; setup: number };
-  /**
    * perf/indoor-shadow-skip: the world is an indoor pose where the sun pass has no receiver. While the skip is on (`gfxDebug.set('shadowIndoorSkip', false)` turns it off; the
    * DreamWeave default is on) the frame hook draws no shadow pass and counts the frame in `info().shadows.indoorSkipped`; off, the pass draws as the spec says. Present (even
    * `false`: a pose the skip never fires at, so the counter stays 0) it gives `__ac.gfxDebug` a `shadows` report with `indoorSkip` and `indoorSkipped`.
@@ -158,7 +152,7 @@ export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8, lights: { weapons: 2, setup: 5 } };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
@@ -589,24 +583,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const sceneManager = new FakeSceneManager();
 
   setFillerSkipEnabled(true); // module state: every world starts on the shipped default
-  const lightSw = { weaponLights: true, setupLights: true };
   // perf/indoor-shadow-skip: the switch (on by default in DreamWeave) and the frames it held the sun pass off.
   let indoorSkipOn = true; let indoorSkipped = 0;
   const indoorSkipNow = (): boolean => spec.indoorShadowSkip === true && indoorSkipOn;
-  const gfxDebug = spec.lights || spec.indoorShadowSkip !== undefined ? {
+  const gfxDebug = spec.indoorShadowSkip !== undefined ? {
     set: (name: string, on: boolean | number): boolean => {
       if (name === 'shadowIndoorSkip' && spec.indoorShadowSkip !== undefined) { indoorSkipOn = !!on; return true; }
-      if (name === 'fillerSkip') { setFillerSkipEnabled(!!on); return true; }
-      if (!spec.lights || (name !== 'weaponLights' && name !== 'setupLights')) return false;
-      lightSw[name] = !!on; return true;
+      return false;
     },
     info: () => ({
-      ...(spec.lights ? {
-        lights: {
-          live: 3 + (lightSw.weaponLights ? spec.lights.weapons : 0), weapons: lightSw.weaponLights ? spec.lights.weapons : 0, setup: lightSw.setupLights ? spec.lights.setup : 0,
-          weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights, fillerSkipEnabled: fillerSkipEnabled(),
-        },
-      } : {}),
       ...(spec.indoorShadowSkip !== undefined ? { shadows: { indoorSkip: indoorSkipOn, indoorSkipped } } : {}),
     }),
   } : undefined;
