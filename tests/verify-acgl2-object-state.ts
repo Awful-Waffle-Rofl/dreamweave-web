@@ -30,6 +30,8 @@ import {
 } from '../packages/renderer/src/world/SelectionLighting.ts';
 import { PHYSICS_NODRAW_MASK } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { PHYSICS_STATE_KEY, PART_TRANSLUCENCY_KEY, PART_TRANSLUCENCY_Q_KEY, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
@@ -70,17 +72,22 @@ class Layer implements Acgl2ObjectTarget {
   setDiffuse(h: number, part: number, d: number): boolean { this.log.push(['d', h, part, d]); this.mat.get(h)!.d = d; return true; }
 }
 
-type Fed = FeedObject & { mesh: THREE.Group; lightLevels?: unknown; physicsState: number };
+type Fed = FeedObject & { mesh: THREE.Group; record: ObjectRecord; lightLevels?: unknown; physicsState: number };
 
 function creature(guid: number, x = 10): Fed {
   const g = new THREE.Group();
   g.name = `server_${guid.toString(16)}`;
   for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); g.add(p); }
   g.position.set(x, 1, 20);
-  return {
-    guid, setupId: 0x02000001, itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
-    wielderId: 0, placement: undefined, translucency: 0, physics: undefined, physicsState: 0,
+  const record = recordFromRoot(g);
+  let ps = 0;
+  const o = {
+    guid, setupId: 0x02000001, itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+    wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
   } as unknown as Fed;
+  // The host's applyVisibility writes the record's Hidden bit from the object's physics state; here the state is a property that does the same on every write.
+  Object.defineProperty(o, 'physicsState', { get: () => ps, set: (v: number) => { ps = v; record.hidden = (v & PhysicsState.Hidden) !== 0; }, enumerable: true });
+  return o;
 }
 
 /** A layer that only counts (the allocation test: a log array would be the test's own allocation). */
@@ -246,10 +253,10 @@ describe('a fade reaches acgl2 as part translucency', () => {
     const r = rig([a]);
     r.run(1);
     const h = r.feed.handleOf(a.guid);
-    applyViewerFade(a.mesh, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
+    applyViewerFade(a.record, a.mesh, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
     r.run(2);
     setObjectTranslucency(a.mesh, 0.5); r.run(2); // three draws the two alphas multiplied: 1 - 0.5 * 0.5
-    applyViewerFade(a.mesh, 0); r.run(2);
+    applyViewerFade(a.record, a.mesh, 0); r.run(2);
     const v = valuesOf(r.layer, 't', h);
     expect(v.length).toBe(3);
     expect(v[0]).toBeCloseTo(0.5, 12);
@@ -257,16 +264,18 @@ describe('a fade reaches acgl2 as part translucency', () => {
     expect(v[2]).toBeCloseTo(0.5, 12);
   });
 
-  it('a fully faded root (viewer fade 1, root.visible false as three leaves it) is not drawn: unfiled, back when the fade ends', () => {
+  it('a fully faded root (viewer fade 1) stays filed and is written as translucency 1 (not drawn, not picked, as the local player\'s is): back to opaque when the fade ends', () => {
     const a = creature(0x80000025);
     const r = rig([a]);
     r.run(1);
-    applyViewerFade(a.mesh, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
-    expect(a.mesh.visible).toBe(false);
-    expect(r.feed.isDrawn(a.guid)).toBe(false);
-    expect(r.drawn()).toEqual([]);
-    applyViewerFade(a.mesh, 0); r.run(2);
+    const h = r.feed.handleOf(a.guid);
+    applyViewerFade(a.record, a.mesh, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
+    expect(a.mesh.visible).toBe(false); // the three root's mirror (the scene-graph consumers), not what the feed reads
     expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([1]);
+    applyViewerFade(a.record, a.mesh, 0); r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([0]);
   });
 });
 
@@ -301,7 +310,7 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
     r.run(2);
     const h = r.feed.handleOf(a.guid);
     a.physicsState = PhysicsState.Hidden;
-    a.mesh.visible = visible; // the feed must not depend on it
+    a.record.drawn = visible; // the feed must not depend on it
     r.run(5);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(r.layer.posed.has(h)).toBe(true);
@@ -312,7 +321,7 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
     r.run(1);
     expect(r.feed.isDrawn(a.guid)).toBe(false);
     (a as { _culledByCell?: boolean })._culledByCell = false;
-    a.physicsState = 0; a.mesh.visible = true;
+    a.physicsState = 0; a.record.drawn = true;
     r.run(1);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
@@ -340,12 +349,12 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
     const hh = r.feed.handleOf(holder.guid);
     expect(r.layer.attached.size).toBe(1);
     holder.physicsState = PhysicsState.Hidden;
-    holder.mesh.visible = false; // three
+    holder.record.drawn = false; // the host's cell / offscreen rule
     r.run(3);
     expect(r.layer.posed.has(hh)).toBe(true);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
     expect(r.layer.attached.size).toBe(0); // the copy is out of acgl2
-    holder.physicsState = 0; holder.mesh.visible = true;
+    holder.physicsState = 0; holder.record.drawn = true;
     r.run(2);
     expect(r.layer.attached.size).toBe(1);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);

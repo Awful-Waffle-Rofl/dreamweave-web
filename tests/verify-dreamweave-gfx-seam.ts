@@ -28,19 +28,13 @@ import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
-import { createReflectablesSource } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { TerrainRenderer, terrainMaterialHooks, type TerrainMaterialInfo } from '../packages/renderer/src/terrain/TerrainRenderer.js';
-import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
-import type { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
-import type { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
-import type { TMTerrainDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import {
   GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
 } from '../packages/renderer/src/models/RetailLighting.js';
@@ -1270,7 +1264,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
-        .toEqual([['shadows'], [], [], ['scaffold', 'shadows']]);
+        .toEqual([[], [], [], ['scaffold', 'shadows']]); // the shadows feature is a frame hook only: acgl2 samples the map itself, no three shader step
     } finally {
       inst.uninstall(); // a failed assertion must not leak a phase's upstream hook into later tests
     }
@@ -1561,156 +1555,30 @@ describe('Water seam: rt.shader.retailOnly', () => {
   });
 });
 
-/** A 512^2 texture per terrain GID (every EoL terrain texture is 512^2). */
-function terrainTextures(): TextureManager {
-  return {
-    getTexture: () => new THREE.DataTexture(new Uint8Array(512 * 512 * 4), 512, 512, THREE.RGBAFormat),
-  } as unknown as TextureManager;
-}
-const terrainDescs = (types: number[]): TMTerrainDesc[] =>
-  types.map((terrainType, i) => ({ terrainType, terrainTex: { texGID: 0x05000100 + i, texTiling: 2 } })) as unknown as TMTerrainDesc[];
-
-/** TerrainRenderer's private material builders (the blend and coarse sites run only while blocks stream in). */
-interface TerrainRendererPrivates {
-  getMergedBlendMaterial(t: number, base: THREE.DataTexture, alphaGID: number, alpha: THREE.DataTexture): THREE.Material;
-  getCoarseTerrainMaterial(t: number): THREE.Material;
-  getCoarseBlendMaterial(t: number, base: THREE.DataTexture, alphaGID: number, alpha: THREE.DataTexture): THREE.Material;
-  getMergedRoadMaterial(alphaGID: number | null, alpha: THREE.DataTexture | null): THREE.Material;
-  getCoarseRoadMaterial(alphaGID: number | null, alpha: THREE.DataTexture | null): THREE.Material;
-}
-
-/** Build materials at all four creation sites (plus both road sites, which must not report): fine and coarse base for grass 0x01 and running water 0x10, a blend of each, twice over (the second call of each site is a cache hit). */
-function buildAllSites(): { tr: TerrainRenderer; made: THREE.Material[] } {
-  const tr = new TerrainRenderer(new THREE.Scene(), { getLoadedMeshes: () => new Map(), clear: () => {} } as unknown as TerrainManager);
-  tr.buildTerrainMaterials(terrainDescs([0x01, 0x10]), terrainTextures());
-  tr.buildTerrainMaterials(terrainDescs([0x01, 0x10]), terrainTextures()); // already built: no new material
-  const p = tr as unknown as TerrainRendererPrivates;
-  const base = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-  const alpha = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-  const made: THREE.Material[] = [];
-  for (let pass = 0; pass < 2; pass++) {
-    for (const t of [0x01, 0x10]) {
-      made.push(p.getMergedBlendMaterial(t, base, 0x05000201, alpha));
-      made.push(p.getCoarseTerrainMaterial(t));
-      made.push(p.getCoarseBlendMaterial(t, base, 0x05000201, alpha));
-    }
-    made.push(p.getMergedRoadMaterial(0x05000301, alpha), p.getCoarseRoadMaterial(0x05000301, alpha));
-  }
-  return { tr, made };
-}
-
-describe('Water seam: TerrainRenderer.terrainMaterialHooks', () => {
-  afterEach(() => { terrainMaterialHooks.created = null; });
-
-  it('is null by default', () => {
-    expect(terrainMaterialHooks.created).toBeNull();
-  });
-
-  it('reports each created base and blend material exactly once, fine and coarse, with its type and role; roads never', () => {
-    const calls: Array<[THREE.Material, TerrainMaterialInfo]> = [];
-    terrainMaterialHooks.created = (m, info) => { calls.push([m, { ...info }]); };
-    const { made } = buildAllSites();
-    expect(calls.map(([, i]) => i)).toEqual([
-      { terrainType: 0x01, role: 'base', coarse: false },
-      { terrainType: 0x10, role: 'base', coarse: false },
-      { terrainType: 0x01, role: 'blend', coarse: false },
-      { terrainType: 0x01, role: 'base', coarse: true },
-      { terrainType: 0x01, role: 'blend', coarse: true },
-      { terrainType: 0x10, role: 'blend', coarse: false },
-      { terrainType: 0x10, role: 'base', coarse: true },
-      { terrainType: 0x10, role: 'blend', coarse: true },
-    ]);
-    expect(new Set(calls.map(([m]) => m)).size).toBe(calls.length); // each material once
-    // The reported materials are the ones the sites hand out (the road materials are not among them).
-    const reported = new Set(calls.map(([m]) => m));
-    const roads = [made[6], made[7]];
-    for (const m of made) expect(reported.has(m)).toBe(!roads.includes(m));
-  });
-});
-
-describe('Water seam: pool meshes and the reflectables source', () => {
-  const LB = 0x7f7fffff, LB2 = 0x7f7effff;
-  /** A block: the western 4 vertex columns `water`, the rest grass (0x01). */
-  function block(id: number, water: number): LandblockMesh {
-    const terrain: number[] = [], heights: number[] = [];
-    for (let col = 0; col < 9; col++) for (let row = 0; row < 9; row++) { terrain.push((col < 4 ? water : 0x01) << 2); heights.push(0); }
-    return new LandblockMesh({ heights, terrain, landHeightTable: new Float32Array(256), landblockId: id });
-  }
-
-  it('poolMeshes is the base pool then the overlay pool; poolVersion moves only when the mesh set changes, a same-size swap included', () => {
-    const blocks = new Map([[LB, block(LB, 0x14)], [LB2, block(LB2, 0x10)]]);
-    let next: { loaded: number[]; unloaded: number[] } = { loaded: [LB], unloaded: [] };
-    const manager = {
-      clear: () => {}, getLoadedMeshes: () => new Map(),
-      update: () => { const r = next; next = { loaded: [], unloaded: [] }; return r; },
-      getMesh: (id: number) => blocks.get(id),
-    } as unknown as TerrainManager;
-    const tr = new TerrainRenderer(new THREE.Scene(), manager);
-    tr.buildTerrainMaterials(terrainDescs([0x01, 0x10, 0x14]), terrainTextures());
-    expect([tr.poolMeshes(), tr.poolVersion]).toEqual([[], 0]);
-    tr.update(0x7f * 192 + 1, 0x7f * 192 + 1);
-    const meshes = tr.poolMeshes();
-    expect(meshes).toEqual([...tr.baseTerrainPool.meshes, ...tr.overlayMergePool.meshes]);
-    expect(meshes.length).toBe(2); // grass and sea
-    const v1 = tr.poolVersion;
-    expect(v1).toBe(1);
-    expect(tr.poolVersion).toBe(v1); // nothing changed
-    // Swap the sea block for a river block: still two pool meshes (grass kept, sea gone, river new).
-    next = { loaded: [LB2], unloaded: [LB] };
-    tr.update(0x7f * 192 + 1, 0x7f * 192 + 1);
-    const swapped = tr.poolMeshes();
-    expect(swapped.length).toBe(2);
-    expect(swapped).not.toEqual(meshes);
-    expect(tr.poolVersion).toBe(v1 + 1);
-    tr.clear();
-    expect(tr.poolVersion).toBe(v1 + 2);
-  });
-
-  it('createReflectablesSource returns one object until a source moves, then a fresh one with the next version', () => {
-    const terrainList: THREE.Mesh[] = [new THREE.Mesh()];
-    const terrain = { poolMeshes: () => [...terrainList], poolVersion: 3 };
-    const set = new Set<THREE.Object3D>([new THREE.Object3D()]);
-    const buildings = { meshes: set, version: 0 };
-    const src = createReflectablesSource(terrain, buildings);
-    const a = src();
-    expect([a.version, a.terrain, a.buildings]).toEqual([1, terrainList, [...set]]);
-    expect(src()).toBe(a);
-    set.add(new THREE.Object3D()); buildings.version++;
-    const b = src();
-    expect([b.version, b.buildings.length]).toEqual([2, 2]);
-    terrainList.push(new THREE.Mesh()); terrain.poolVersion++;
-    const c = src();
-    expect([c.version, c.terrain.length]).toEqual([3, 2]);
-    expect(src()).toBe(c);
-  });
-});
-
 describe('Water seam: the world env sources', () => {
-  it('NULL_ENV: outdoors view, no ambient, no sky colours, no blocks, radius 0, nothing to reflect', () => {
+  it('NULL_ENV: outdoors view, no ambient, no sky colours, no blocks, radius 0', () => {
     expect([NULL_ENV.indoorView(), NULL_ENV.ambient(), NULL_ENV.skyColors(), NULL_ENV.terrainBlocks().size, NULL_ENV.terrainLoadRadius()])
       .toEqual([false, null, null, 0, 0]);
-    expect(NULL_ENV.reflectables()).toEqual({ version: 0, terrain: [], buildings: [] });
   });
 
-  it('createGfxWorldEnv forwards the indoor view, ambient, sky colours, terrain and reflectables live; absent sources read empty', () => {
+  it('createGfxWorldEnv forwards the indoor view, ambient, sky colours, terrain live; absent sources read empty', () => {
     const ambient = new THREE.AmbientLight();
     const horizon = new THREE.Color(0.2, 0.3, 0.4), zenith = new THREE.Color(0.1, 0.1, 0.3);
     const sky = { directionalLight: null, isSealedInterior: false, ambient, horizonColor: horizon, skyColor: zenith };
     let indoor: object | null = null;
     const blocks = new Map([[0x7f7fffff, { cellTerrainTypes: [], cellCornerTerrainTypes: [], geometry: { positions: new Float32Array(0) } }]]);
     let terrain: { getLoadedMeshes(): typeof blocks; getLoadRadius(): number } | null = null;
-    const refl = { version: 4, terrain: [], buildings: [] };
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
-    const env = createGfxWorldEnv({ ...base, skybox: sky, indoorView: () => indoor, terrain: () => terrain, reflectables: () => refl });
-    expect([env.indoorView(), env.ambient(), env.terrainBlocks().size, env.terrainLoadRadius(), env.reflectables()]).toEqual([false, ambient, 0, 0, refl]);
+    const env = createGfxWorldEnv({ ...base, skybox: sky, indoorView: () => indoor, terrain: () => terrain });
+    expect([env.indoorView(), env.ambient(), env.terrainBlocks().size, env.terrainLoadRadius()]).toEqual([false, ambient, 0, 0]);
     expect(env.skyColors()).toEqual({ horizon, zenith });
     expect(env.skyColors()!.horizon).toBe(horizon);
     indoor = {};
     terrain = { getLoadedMeshes: () => blocks, getLoadRadius: () => 8 };
     expect([env.indoorView(), env.terrainBlocks(), env.terrainLoadRadius()]).toEqual([true, blocks, 8]);
     const bare = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false } });
-    expect([bare.indoorView(), bare.ambient(), bare.skyColors(), bare.terrainBlocks().size, bare.terrainLoadRadius(), bare.reflectables().version])
-      .toEqual([false, null, null, 0, 0, 0]);
+    expect([bare.indoorView(), bare.ambient(), bare.skyColors(), bare.terrainBlocks().size, bare.terrainLoadRadius()])
+      .toEqual([false, null, null, 0, 0]);
   });
 });
 

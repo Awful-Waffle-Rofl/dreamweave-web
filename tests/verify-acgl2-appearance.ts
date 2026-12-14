@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
 import { ItemType } from '@ac/shared';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { hashPaletteColors, markPalettedImage } from '../packages/world-geom/src/index.js';
 import {
   Acgl2, AppearanceLib, ModelLib, OVERRIDE_GRACE_LIMIT, RECOMMENDED_DYNAMIC_PARTS, SurfaceRemap, REC_INTS, TextureArrays,
@@ -532,7 +533,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     const part = new THREE.Group(); part.name = 'part_0'; part.add(new THREE.Mesh()); mesh.add(part);
     mesh.position.set(60, 0, 40);
     return {
-      guid, setupId, itemType: ItemType.Creature, objectDescFlags: 0, mesh, basePalette: 0x04000001, subPalettes: [{ paletteId: 0x04000002, offset: 0, length: 4 }],
+      guid, setupId, record: recordFromRoot(mesh), itemType: ItemType.Creature, objectDescFlags: 0, mesh, basePalette: 0x04000001, subPalettes: [{ paletteId: 0x04000002, offset: 0, length: 4 }],
       textureChanges: [], animPartChanges: [], wielderId: 0, placement: undefined, translucency: 0,
     } as unknown as FeedObject;
   }
@@ -550,7 +551,8 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     expect(r.app.stats.objects).toBe(1);
     const first = feed.handleOf(o.guid);
     expect(first).toBeGreaterThanOrEqual(0);
-    const next = { ...o, mesh: obj(o.guid, o.setupId).mesh, subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }] } as FeedObject;
+    const fresh = obj(o.guid, o.setupId);
+    const next = { ...o, mesh: fresh.mesh, record: fresh.record, subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }] } as FeedObject;
     world.set(o.guid, next);
     for (let f = 4; f <= 6; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true });
     expect(feed.handleOf(o.guid)).not.toBe(first);

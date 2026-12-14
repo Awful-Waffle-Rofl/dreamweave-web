@@ -43,6 +43,10 @@ export interface CensusObject {
   live: boolean;
   /** The offscreen-objects decision holds the root suppressed. */
   offscreen: boolean;
+  /** The host's cell rule hides the object: its interior env cell is not drawn this frame (ServerObject._culledByCell, set by updateInteriorVisibility from the surface / dungeon cell answer). Absent = not captured. */
+  culledByCell?: boolean;
+  /** The surface cell record's drawn flag for the object's env cell at census time (acDebug.surfaceCellDrawn): false = the cell is really not drawn; true / undefined = not explained by the cell record. */
+  cellSlotVisible?: boolean;
   /** Low 16 bits of the object's env cell (0x100 and above = an interior cell): the host record's own `objCellId`, else the root's `userData.objCellId`; absent = unknown. */
   cell?: number;
   own: boolean;
@@ -57,6 +61,45 @@ export interface CensusCapture {
   camera: CensusCamera | null;
   acgl2Enabled: boolean | null;
   feed: { tracked: number; held: number; drawn: number; faults: number; declined: Record<string, number> } | null;
+}
+
+/** Whether the capture holds any object other than the own character (objectsTotal counts the own character too, so it is never 0 on a logged-in page). */
+export function hasNonOwnObjects(cap: Pick<CensusCapture, 'objects'>): boolean { return cap.objects.some((o) => !o.own); }
+
+/** Page task: advance a few frames (frame time 0) and return the feed's `not-live` decline count (null when there is no feed or game loop). No backtick may appear in this string. */
+export function notLiveProbeJs(frames = 3): string {
+  return `(() => {
+  const ac = window.__ac, T = window.__twin, h = ac && ac.acgl2, feed = h && typeof h.objectFeed === 'function' ? h.objectFeed() : null;
+  if (!T || typeof T.loop !== 'function' || !feed) return null;
+  const realRaf = window.requestAnimationFrame;
+  if (typeof feed.traceWhy === 'function') feed.traceWhy(true);
+  for (let i = 0; i < ${frames}; i++) { window.requestAnimationFrame = () => 0; try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; } }
+  const d = feed.counts && feed.counts.declined;
+  return d && typeof d[5] === 'number' ? d[5] : null;
+})()`;
+}
+
+export interface SettleResult { settled: boolean; count: number | null; waitedMs: number; polls: number }
+
+/**
+ * Poll the feed's not-live decline count until it has been unchanged for `stable` consecutive samples, bounded by `timeoutMs`. The indoor cell feed fills in over
+ * the first seconds, and objects it has not yet resolved are declined as not-live: sampling before it settles reads them as MISSING. A probe that returns null (no feed)
+ * ends the wait unsettled. `wait` and `now` are injected so a test runs it on a fake clock.
+ */
+export async function settleNotLive(probe: () => Promise<number | null>, wait: (ms: number) => Promise<void>, opts: { stable?: number; pollMs?: number; timeoutMs?: number; now?: () => number } = {}): Promise<SettleResult> {
+  const stable = opts.stable ?? 3, pollMs = opts.pollMs ?? 1000, timeoutMs = opts.timeoutMs ?? 15_000, now = opts.now ?? Date.now;
+  const t0 = now();
+  let last: number | null = null, streak = 0, polls = 0;
+  for (;;) {
+    const c = await probe();
+    polls++;
+    if (c === null) return { settled: false, count: null, waitedMs: now() - t0, polls };
+    streak = c === last ? streak + 1 : 1;
+    last = c;
+    if (streak >= stable) return { settled: true, count: c, waitedMs: now() - t0, polls };
+    if (now() - t0 >= timeoutMs) return { settled: false, count: c, waitedMs: now() - t0, polls };
+    await wait(pollMs);
+  }
 }
 
 /**
@@ -92,7 +135,8 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
       const stamp = root ? stampOf(root) : undefined;
       out.objects.push({ guid, wcid: num(o.weenieClassId), name: String(o.name || ''), setupId: num(o.setupId), kind, wielderId: o.wielderId || 0, physicsState: typeof o.physicsState === 'number' ? o.physicsState : 0,
         x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasMesh: !!root, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
-        live: !(o.lostCell === true || o.outOfWorld === true), offscreen: root ? suppressedBy(root) : false,
+        live: !(o.lostCell === true || o.outOfWorld === true), offscreen: root ? suppressedBy(root) : false, culledByCell: o._culledByCell === true,
+        cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (root && root.userData && typeof root.userData.objCellId === 'number' ? root.userData.objCellId : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
         cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (root && root.userData && typeof root.userData.objCellId === 'number' && root.userData.objCellId !== 0 ? (root.userData.objCellId & 0xffff) : undefined), own: own.has(guid) });
     }
     const pm = ac.playerModel;
@@ -159,6 +203,7 @@ export function judgeObject(o: CensusObject, zone: Zone): { status: Status; reas
   const interior = o.cell !== undefined && o.cell >= INTERIOR_CELL;
   // A cell decline excuses only an INTERIOR object (env cell 0x100 and above): an exterior object (a land cell, or a cell the record does not give) is never behind a cell wall, so a decline there is a missing draw.
   if (interior && (o.why === 'cell-not-held' || o.why === 'cell-unknown')) return { status: 'expected', reason: `culled by cell: the feed declines it (${o.why}) because its interior env cell is not held` };
+  if (o.why === 'not-live' && o.culledByCell === true && o.cellSlotVisible === false && interior) return { status: 'expected', reason: 'culled by cell: the host cell rule culls it and the surface cell record shows the cell undrawn at census time (a far building past its degrade level, or a doorway seen from its closed side)' };
   if (o.why === 'not-live' && o.offscreen && interior) return { status: 'expected', reason: 'culled by cell: the offscreen decision holds an interior root the cell flood does not reach' };
   const why = o.why !== null && KNOWN_FEED_WHY.has(o.why) ? o.why : (o.hasMesh ? 'no feed verdict' : 'no mesh');
   return { status: 'MISSING', reason: `in the frustum and live, but not drawn: ${why}${o.why === 'not-live' && o.offscreen ? ' (the offscreen decision holds an in-frustum land-cell root)' : ''}` };

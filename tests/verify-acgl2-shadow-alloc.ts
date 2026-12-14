@@ -10,8 +10,6 @@ import { addChain, addMesh, blockId, frame, matrix, rig } from './_harness/acgl2
 
 const LIMIT = 1; // bytes per frame
 const MAP = new Float64Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1]);
-const FB = { kind: 'framebuffer' } as unknown as WebGLFramebuffer;
-const TEX = { kind: 'texture' } as unknown as WebGLTexture;
 const SUN = new Float64Array([0.3, 0.9, 0.3]);
 
 describe('shadow per-frame allocation', () => {
@@ -29,10 +27,10 @@ describe('shadow per-frame allocation', () => {
     const f = frame([50, 50, -30]);
     const target = { framebuffer: null, width: 64, height: 64 };
     // One receiver record, reused every frame (the production host does the same).
-    const recv = { texture: TEX, map: MAP, sun: SUN, strength: 0.7, offset: 0.1, bias: 0.002 };
+    const recv = { map: MAP, sun: SUN, strength: 0.7, offset: 0.1, bias: 0.002 };
     const frameStep = (): void => {
       r.a.beginFrame(f);
-      r.a.drawShadowCasters(FB, 1024, MAP);
+      r.a.drawShadowCasters(1024, MAP);
       r.a.setShadowReceiver(recv);
       r.a.drawOpaque(target);
     };

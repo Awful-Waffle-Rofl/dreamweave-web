@@ -52,6 +52,7 @@ import {
   collectBuildingStabCells, collectWalkableCells, buildBuildingGates, collectDrawingPortalPolys,
   type SurfaceCellBlock, type BuildingGate, type Vec3 as ACVec3,
 } from './buildingCells.js';
+import { SurfaceCellRecord, type SurfaceBlockRecord, type SurfaceCellSlot } from '@ac/world-geom/records/cellVisibility.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { placementFrameOf, PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
@@ -101,8 +102,8 @@ export interface LandblockObjectStreamerDeps {
   addToScene(obj: THREE.Object3D): void;
   /** sceneManager.scene.remove. */
   removeFromScene(obj: THREE.Object3D): void;
-  /** terrainRenderer.setLandscapeVisible (the sealed-interior toggle). */
-  setTerrainVisible(visible: boolean): void;
+  /** Retired by C3-tr (the terrain meshes it toggled are gone; main.ts passes nothing). Kept optional for the tests that still pass one; C3-sc removes it with the pools. */
+  setTerrainVisible?(visible: boolean): void;
   instancer: {
     hasModel(objId: number): boolean;
     getWorldBBox(objId: number, worldMatrix: THREE.Matrix4): THREE.Box3 | null;
@@ -217,6 +218,10 @@ interface ObjectBlock {
   collisionKeys: CollisionKey[];
   /** Interior cells: render meshes built so far + stab set + doorway gates (null: no cells). */
   cells: SurfaceCellBlock<THREE.Object3D> | null;
+  /** The same cells as records (cellVisibility.ts): one slot per built mesh, the drawn flag the surface rule writes and the acgl2 cell feed reads; shares `cells`' stab set and gates. */
+  cellRecord: SurfaceBlockRecord | null;
+  /** Slots THIS streamer hid (ring or sealed interior), as `suppressed` does for meshes. */
+  suppressedSlots: Set<SurfaceCellSlot>;
   /**
    * DreamWeave perf (retail gap 7): buildings whose far-interior record could not be built because a streamed-DAT file
    * (a lower degrade level's GfxObj, the Setup) was not resident yet. Re-resolved when files arrive (retryFarInteriors).
@@ -379,6 +384,8 @@ export class LandblockObjectStreamer {
   readonly buildingShells: BuildingShell[] = [];
   /** CORE.14.b — blockKey → the SHOWN block's interior cells for the surface visibility rule. */
   readonly surfaceCellRegistry = new Map<number, SurfaceCellBlock<THREE.Object3D>>();
+  /** The SHOWN blocks' interior cells as records: what the surface rule writes and the cell feed reads (the three meshes stay in `surfaceCellRegistry` until they are retired). */
+  readonly surfaceCellRecord = new SurfaceCellRecord();
   private _surfaceCellGeneration = 0; // bumped when a block's cells join / leave the registry
   /** Landblock statics + buildings placed since startup (a load-time statistic only). */
   private _totalModelsPlaced = 0;
@@ -462,7 +469,7 @@ export class LandblockObjectStreamer {
   setLandscapeVisible(visible: boolean): void {
     if (this._landscapeVisible === visible) return;
     this._landscapeVisible = visible;
-    this.deps.setTerrainVisible(visible);
+    this.deps.setTerrainVisible?.(visible);
     // PERF.1 — pooled scenery/statics/buildings live outside the per-block lists.
     this.deps.sceneryPool.setVisible(visible);
     this.deps.staticsPool.setVisible(visible);
@@ -715,12 +722,14 @@ export class LandblockObjectStreamer {
         if (block.sceneryEntries) d.sceneryPool.addBlock(block.key, block.sceneryEntries);
         if (block.cells) {
           this.surfaceCellRegistry.set(block.key, block.cells);
+          if (block.cellRecord) this.surfaceCellRecord.blocks.set(block.key, block.cellRecord);
           this._surfaceCellGeneration++;
         }
       } else {
         d.staticsPool.removeBlock(block.key);
         d.buildingsPool.removeBlock(block.key);
         d.sceneryPool.removeBlock(block.key);
+        this.surfaceCellRecord.blocks.delete(block.key);
         if (this.surfaceCellRegistry.delete(block.key)) this._surfaceCellGeneration++;
       }
     }
@@ -732,7 +741,17 @@ export class LandblockObjectStreamer {
     if (block.shown && this._landscapeVisible) {
       for (const o of block.suppressed) o.visible = true;
       block.suppressed.clear();
+      for (const slot of block.suppressedSlots) slot.visible = true;
+      block.suppressedSlots.clear();
     } else {
+      if (block.cellRecord) {
+        for (const slot of block.cellRecord.meshes.values()) {
+          if (slot.visible) {
+            slot.visible = false;
+            block.suppressedSlots.add(slot);
+          }
+        }
+      }
       for (const o of block.objects) {
         if (o.visible) {
           o.visible = false;
@@ -785,6 +804,7 @@ export class LandblockObjectStreamer {
         const built = block.cells.meshes.get(idx);
         if (built && built === mesh) {
           block.cells.meshes.delete(idx);
+          this.dropCellSlot(block, idx);
           block.demandCells.delete(idx);
           this.dropObject(block, built);
           this.deleteCellCollision(block, idx);
@@ -808,6 +828,7 @@ export class LandblockObjectStreamer {
         const mesh = block.cells.meshes.get(idx);
         if (!mesh) continue;
         block.cells.meshes.delete(idx);
+        this.dropCellSlot(block, idx);
         this.dropObject(block, mesh);
         this.deleteCellCollision(block, idx);
         retired++;
@@ -815,6 +836,14 @@ export class LandblockObjectStreamer {
       block.demandCells.clear();
     }
     return retired;
+  }
+
+  /** Drop a retired cell's slot (and its suppression mark) from the record. */
+  private dropCellSlot(block: ObjectBlock, idx: number): void {
+    const slot = block.cellRecord?.meshes.get(idx);
+    if (!slot || !block.cellRecord) return;
+    block.cellRecord.meshes.delete(idx);
+    block.suppressedSlots.delete(slot);
   }
 
   /** Build + register one interior cell's render mesh (hidden until the surface rule shows it). */
@@ -831,6 +860,7 @@ export class LandblockObjectStreamer {
     block.objects.push(mesh);
     block.raycastMeshes.push(mesh);
     block.cells!.meshes.set(idx, mesh);
+    block.cellRecord!.meshes.set(idx, { visible: block.cells!.stabSet.has(idx) });
     this.setCellCollision(block, cellId, idx);
     this._cellMeshesBuilt++;
     return mesh;
@@ -924,7 +954,7 @@ export class LandblockObjectStreamer {
       key: blockKey, bx: blockX, by: blockY, shown: false,
       objects: [], suppressed: new Set(), raycastMeshes: [],
       staticEntries: [], buildingEntries: [], sceneryEntries: null,
-      collisionKeys: [], cells: null, demandCells: new Set(), numCells: 0, modelsPlaced: 0,
+      collisionKeys: [], cells: null, cellRecord: null, suppressedSlots: new Set(), demandCells: new Set(), numCells: 0, modelsPlaced: 0,
     };
 
     // A block without a LandblockInfo (CLandBlock::lbi_exists == 0) still
@@ -1147,6 +1177,7 @@ export class LandblockObjectStreamer {
         blockGates.push(...doorGates);
       }
       block.cells = { meshes: new Map(), stabSet, gates: blockGates };
+      block.cellRecord = { meshes: new Map(), stabSet, gates: blockGates };
 
       const envCache = new Map<number, Pick<EnvCell, 'staticObjects' | 'cellPortals'> | null>();
       const envOf = (idx: number): Pick<EnvCell, 'staticObjects' | 'cellPortals'> | null => {

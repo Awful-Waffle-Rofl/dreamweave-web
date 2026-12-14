@@ -18,6 +18,7 @@ import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { PART_HIDDEN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { ItemType } from '@ac/shared';
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
@@ -759,7 +760,7 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     root.name = 'server_80000a01';
     for (const i of [0, 2, 3]) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); root.add(p); }
     root.position.set(50, 1, 50);
-    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: THREE.Group };
+    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, record: recordFromRoot(root), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: THREE.Group };
     const objs = new Map<number, FeedObject>([[obj.guid, obj]]);
     const feed = new Acgl2ObjectFeed({ objects: () => objs, frames: () => null });
     feed.attach(w.so as unknown as Acgl2ObjectTarget);

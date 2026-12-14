@@ -22,6 +22,7 @@
 import { describe, expect, it, beforeAll, afterEach, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import {
   createCharacterPreview, type FrameScheduler, type PreviewAnimator, type PreviewRenderer,
 } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
@@ -235,7 +236,7 @@ describe.skipIf(!datPresent)('front door preview: the Empyrean eye glow sits whe
       // (PlayerFactory: DefaultScale = Scale / 100), then the world's PhysicsScriptPlayer plays the script on it.
       const worldScene = new THREE.Scene();
       const worldFigure = dat.builder.buildCharacterModel(9, gender, app) as THREE.Group;
-      dat.initLocalPlayerObject(worldFigure, { name: 'ref', setupId, objScale: scale / 100 });
+      dat.initLocalPlayerObject(worldFigure, { name: 'ref', setupId, objScale: scale / 100 }, new ObjectRecord());
       worldScene.add(worldFigure);
       const world = headLocalEmitters(worldScene, worldFigure, (s) => dat.createPreviewEffects(s, dat), setupId);
 

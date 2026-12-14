@@ -95,11 +95,10 @@ eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpe
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
 eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx:direct').preset, on(variantSpec('fx:direct').effects), variantSpec('fx:direct').debug], ['high', [], { forceDirect: true }]);
-eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:shadows-opaque', 'fx:skydetail-probe', 'fx:high-shed', 'fx:horizon-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off; alpha casters, the luminous ceiling and clear nights on; sky-detail and horizon probes off)', DEBUG_DEFAULTS, { forceRawLight: false, forceDirect: false, shadowAlphaCasters: true, skydetailProbe: false, horizonProbe: false, luminousClassicCeiling: true, clearNights: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:skydetail-probe', 'fx:high-shed', 'fx:horizon-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off; the luminous ceiling and clear nights on; sky-detail and horizon probes off)', DEBUG_DEFAULTS, { forceRawLight: false, forceDirect: false, skydetailProbe: false, horizonProbe: false, luminousClassicCeiling: true, clearNights: true });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+clearNights=0').preset, on(variantSpec('high+luminousClassicCeiling=0+clearNights=0').effects).length, variantSpec('high+luminousClassicCeiling=0+clearNights=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, clearNights: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+clearNights=1').debug, { forceRawLight: true, clearNights: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -108,8 +107,8 @@ eq('the harness switches are empty (a key there is set on EVERY capture, and non
 throws('a boolean switch with a fractional value', () => variantSpec('high+clearNights=0.5'));
 throws('a switch the renderer no longer registers is refused as a modifier', () => variantSpec('medium+waterNightBody=0.3'));
 throws('a modifier on an unknown capture', () => variantSpec('ultra+clearNights=0'));
-eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
-eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
+eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:smoothing']);
+eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:direct', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
 eq('fx:skydetail-probe: high, ONLY skydetail on, debug skydetailProbe on', [variantSpec('fx:skydetail-probe').preset, on(variantSpec('fx:skydetail-probe').effects), variantSpec('fx:skydetail-probe').debug], ['high', ['skydetail'], { skydetailProbe: true }]);
 eq('fx:horizon-probe: high, ONLY horizon on, debug horizonProbe on', [variantSpec('fx:horizon-probe').preset, on(variantSpec('fx:horizon-probe').effects), variantSpec('fx:horizon-probe').debug], ['high', ['horizon'], { horizonProbe: true }]);
 eq('the far table judges the ring: fx:horizon vs fx:horizon-probe and low vs medium differ on far-hill, floors from the live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:horizon-probe' || r.b === 'medium')).map((r) => [r.a, r.b, r.expect, r.minPctOver]), [['fx:horizon', 'fx:horizon-probe', 'differs', HORIZON_PROBE_MIN_PCT], ['low', 'medium', 'differs', MEDIUM_VS_LOW_MIN_PCT]]);
@@ -353,10 +352,10 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
 {
   const p = fakePage((c) => setDbg(c)); const calls = p.calls;
   p.run(variantJs(variantSpec('fx:direct')));
-  p.run(variantJs(variantSpec('fx:shadows-opaque')));
+  p.run(variantJs(variantSpec('fx:raw')));
   p.run(variantJs(variantSpec('classic')));
   eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; a plain variant sets no harness switch', calls,
-    ['set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:shadowAlphaCasters=false', 'preset:high', 'effects', 'set:shadowAlphaCasters=true', 'preset:classic', 'effects']);
+    ['set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:forceRawLight=true', 'preset:high', 'effects', 'set:forceRawLight=false', 'preset:classic', 'effects']);
   calls.length = 0;
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
   eq('the end-of-run reset sets nothing when nothing is left set', calls.filter((c) => c.startsWith('set:')), []);
@@ -375,8 +374,6 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   const calls: string[] = []; const p = fakePage({ forceRawLight: () => calls.push('raw') });
   throwsInPage('without gfxDebug.set a switch with no older function (forceDirect) throws', () => p.run(variantJs(variantSpec('fx:direct'))));
   eq('...and nothing was changed before it threw (no silent measurement of the wrong thing)', p.calls, []);
-  throwsInPage('without gfxDebug.set, shadowAlphaCasters throws', () => fakePage({}).run(variantJs(variantSpec('fx:shadows-opaque'))));
-  throwsInPage('shadowAlphaCasters with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:shadows-opaque'))));
   throwsInPage('fx:raw with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:raw'))));
   const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:direct'))); return ''; } catch (e) { return String((e as Error).message); } })();
   eq('the error names the missing switch', /forceDirect/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
@@ -391,7 +388,7 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   // The end of a capture task: a switch that fails to reset must not leave the page on High.
   const restore = (set: (n: string, on: boolean) => unknown) => {
     const calls: string[] = []; const state = { active: 'high' };
-    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { forceDirect: true, shadowAlphaCasters: true } as Record<string, boolean> };
+    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { forceDirect: true, forceRawLight: true } as Record<string, boolean> };
     const gfx = { setPreset: (p: string) => { calls.push(`preset:${p}`); state.active = p; }, setEffects: () => { calls.push('effects'); } };
     runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; try { throw 1; } catch (_) {} finally { ${RESTORE_CLASSIC_JS} }`, { window: win, gfx });
     return { calls, active: state.active, touched: Object.keys(win.__gfxabDebug) };
@@ -405,7 +402,7 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
 {
   const p = fakePage(setDbg([]));
   throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
-  const w = p.run(warmVariantJs(variantSpec('fx:shadows-opaque'))) as { active: string; warmMs: number };
+  const w = p.run(warmVariantJs(variantSpec('fx:direct'))) as { active: string; warmMs: number };
   eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
 }
 {

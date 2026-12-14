@@ -1,5 +1,5 @@
 /**
- * DreamWeave fork: the indoor backdrop clip's deployment kill switch, config.json `"backdropClip": false` (the default flip of PR #327, the shape of `"doorwayPlanes": false` and `"terrainCull": false`).
+ * DreamWeave fork: the indoor backdrop clip's deployment kill switch, config.json `"backdropClip": false` (the default flip of PR #327, the shape of `"doorwayPlanes": false`).
  * Off, the clip (dreamweave/world/backdropClip.ts) stands down for every player of that deployment with no rebuild; the rest of the doorway cull keeps running.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.

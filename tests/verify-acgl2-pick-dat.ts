@@ -84,6 +84,8 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     for (const d of recordedCreateObjects()) {
       const o = som.createObject(d);
       if (o?.position) blocks.add((o.position.landblock & 0xffff0000) >>> 0);
+      // No cell renderer is loaded here, so every object is filed outdoors (the frame loop's updateInteriorVisibility, which writes the live cell, never runs): the record starts at the wire's cell.
+      if (o?.record) o.record.cellId = 0;
     }
     for (const b of blocks) a.world!.addBlock(b);
     // Pose three's part nodes from the animation player's own frames, as `ServerObjectManager.update` does every frame (the nodes are at the rest placement until it runs, and the

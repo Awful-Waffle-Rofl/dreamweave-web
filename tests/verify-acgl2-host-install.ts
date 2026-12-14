@@ -6,7 +6,8 @@ import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
+import { Acgl2FeedHub, fileIdOfBlockKey, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -14,7 +15,11 @@ import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/rend
 import { threeOffFrameCount, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
-import type { MarkerAdopter, MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
+import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
+import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
+import { NavStepKind } from '../packages/renderer/src/dreamweave/nav/navWire.ts';
 import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
 import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
 import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
@@ -639,12 +644,27 @@ describe('acgl2 world feed', () => {
     expect(hub.counts.objects).toBe(0);
   });
 
-  it('the terrain observer unloads before it loads, so a reloaded id ends loaded', () => {
-    const hub = new Acgl2FeedHub();
+  it('the landblock events record unloads before it loads (as the streamer appends them), so a reloaded id ends loaded', () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
     const { calls, feed } = collect();
     hub.attach(feed);
-    landblockObserverFor(hub)([0x10, 0x20], [0x20, 0x30]);
+    events.pushUnloaded([0x20, 0x30]);
+    events.pushLoaded([0x10, 0x20]);
+    expect(calls).toEqual([]); // nothing reaches the world until the hub follows the record (install calls sync once per frame)
+    hub.sync();
     expect(calls).toEqual(['unload 20', 'unload 30', 'load 10 false', 'load 20 false']);
+    hub.sync();
+    expect(calls).toHaveLength(4); // drained: a second sync repeats nothing
+  });
+
+  it('attach follows the record first, so blocks loaded before acgl2 existed are replayed into the new target', () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
+    events.pushLoaded([0x10, 0x20]);
+    const { calls, feed } = collect();
+    hub.attach(feed);
+    expect(calls).toEqual(['load 10 false', 'load 20 false']);
   });
 
   it('install attaches the dats once, turns profiling on, and replays the loaded blocks into the instance', async () => {
@@ -665,6 +685,23 @@ describe('acgl2 world feed', () => {
     hub.objectsShown(0xa9b5ffff, true);
     hub.terrainUnloaded(0xa9b4ffff);
     expect(r.a.feedCalls.slice(2)).toEqual(['objects a9b5ffff true', 'unload a9b4ffff']);
+  });
+
+  it('a landblock the terrain streamer logged reaches the attached world on the next worldDrawHook frame (install drains the record once per frame)', async () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
+    const r = rig({ hub });
+    expect(await r.enable()).toBe(true);
+    r.frame(); // attach is done; the record is empty
+    expect(r.a.feedCalls).toEqual([]);
+    events.pushLoaded([0xa9b4ffff, 0xa9b5ffff]);
+    expect(r.a.feedCalls).toEqual([]); // nothing reaches the world until a frame runs
+    r.frame();
+    expect(r.a.feedCalls).toEqual(['load a9b4ffff false', 'load a9b5ffff false']);
+    events.pushUnloaded([0xa9b4ffff]);
+    r.frame();
+    expect(r.a.feedCalls.slice(2)).toEqual(['unload a9b4ffff']);
+    expect(events.pending).toBe(0);
   });
 
   it('no dats yet: logged once, the world is blank (the hook stays)', async () => {
@@ -886,6 +923,48 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(reads).toBe(0);
     drawAcgl2FrameThreeOff({ ...deps, renderer: { ...r.renderer, getRenderTarget: () => ({ width: 8, height: 8, samples: 0 }) } as never });
     expect(reads).toBe(1);
+  });
+
+  it('a Nav waypoint is acgl2\'s under threeOff: the real overlay and the real adopter hand the marker pass its beam, ring and label, and three draws nothing for it', async () => {
+    // What acgl2 RECEIVES (the items), not what the adopter keeps. A recording MarkerTarget: fresh default items, kept for the check.
+    class Rec implements MarkerTarget {
+      active = false;
+      items: MarkerItemShape[] = [];
+      defineMesh(): boolean { return true; }
+      removeMesh(): boolean { return true; }
+      defineTexture(): boolean { return true; }
+      removeTexture(): boolean { return true; }
+      begin(): void { this.items = []; }
+      next(): MarkerItemShape {
+        const it: MarkerItemShape = { mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 };
+        this.items.push(it);
+        return it;
+      }
+    }
+    const CELL = 0xa9b4001c;
+    const rec = new Rec();
+    const record = new MarkerRecord();
+    const nav = new NavWaypointOverlay(record, (text) => ({ width: 10 + text.length * 6, height: 16 }));
+    const adopter = new MarkerAdopter(record);
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true, markers: adopter, acgl2: fakeAcgl2({ markers: rec }) });
+    const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
+    const cam = { far: 6000, position: { x: base.x, y: base.y + 1.7, z: base.z } };
+    // A route 8 m away: the beam, the ground ring (within the ring range) and the label.
+    nav.update({ kind: 'route', indicator: 1, current: 0, steps: [{ kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 61, y: 68, z: base.y, realm: 1, distance: 8, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' }] }, { x: base.x, y: base.y + 1.7, z: base.z }, false, CELL, null, cam);
+    await r.enable();
+    r.renders.length = 0;
+    nav.emit(); // the overlay writes its items into the record, as main.ts does each frame before the frame
+    r.frame();
+    expect(rec.active).toBe(true);
+    expect(rec.items.length).toBe(3);
+    expect(rec.items.filter((i) => i.shade === 2).length).toBe(1); // the label: a sprite
+    expect(rec.items.filter((i) => i.blend === 1).length).toBe(2); // the beam and the ring: additive
+    // Mutation control: no waypoint, nothing for acgl2.
+    nav.clear();
+    nav.emit();
+    r.frame();
+    expect(rec.items.length).toBe(0);
+    expect(rec.active).toBe(false);
   });
 
   it('stopAfter and gpuProbe reach the threeOff frame: the bisect ends after sky 0 / opaque / sky 1, and the probe wraps the passes', async () => {

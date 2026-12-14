@@ -1,22 +1,14 @@
 /**
- * Golden harness for the terrain overlay buckets (the blend and road quads TerrainRenderer hands the OverlayMergePool).
+ * Golden harness for the terrain overlay layer plan (the blend and road quads the world draws over the base terrain).
  *
- * It drives the real TerrainRenderer.buildBlockVisuals path for one real landblock at one retail LOD and hashes
- * what the renderer pools: every bucket's key, layer, rank, name, quad count, array-merge hook, material class and its
- * vertex / uv / index data, in insertion order. The literal table in tests/verify-terrain-overlay-golden.ts holds hashes
- * captured from the ORIGINAL TerrainRenderer (before planCellLayers moved the layer planning into @ac/world-geom).
- *
- * Textures are stubs (1x1 pixels, every lookup succeeds), so the hash covers the full plan: no layer is dropped for a
- * missing texture. The data is real (portal.dat region description, cell.dat landblocks).
+ * It opens the real portal.dat region description and cell.dat landblocks and builds the per-cell view of one block at one retail LOD, the input of
+ * `planCellLayers` (@ac/world-geom). The literal table in tests/verify-terrain-overlay-golden.ts holds the QUAD COUNTS the original three.js
+ * TerrainRenderer pooled for those blocks (before planCellLayers moved the layer planning into @ac/world-geom); C3-tr deleted that renderer, so
+ * the bucket hashes went with it and the counts remain the pin on the plan. The data is real (portal.dat region description, cell.dat landblocks).
  */
-import { createHash } from 'node:crypto';
-import * as THREE from 'three';
-import { TerrainRenderer } from '@ac/renderer/terrain/TerrainRenderer.js';
-import { TerrainManager } from '@ac/renderer/terrain/TerrainManager.js';
 import { retailBlockLod, buildLandblockLod, type BlockLod } from '@ac/renderer/terrain/LandblockMesh.js';
+import { TerrainManager } from '@ac/renderer/terrain/TerrainManager.js';
 import type { CellView } from '@ac/world-geom/terrainLayers.js';
-import type { TextureManager } from '@ac/renderer/models/TextureManager.js';
-import type { PooledOverlayBucket } from '@ac/renderer/terrain/OverlayMergePool.js';
 import { RegionDesc, type TexMerge } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { CellLandblock } from '@ac/dat-parser/file-types/CellLandblock.js';
@@ -49,23 +41,8 @@ export const GOLDEN_LODS: ReadonlyArray<{ side: 8 | 4 | 2 | 1; dx: number; dy: n
 export interface GoldenWorld {
   texMerge: TexMerge;
   region: RegionDesc;
-  /** A fresh renderer with the overlay textures built from stubs and `id` loaded as its only block. */
-  renderer(id: number): TerrainRenderer;
-  /** The per-cell view of block `id` at `lod`, built the way TerrainRenderer.buildBlockVisuals builds it (retail, no stitch). */
+  /** The per-cell view of block `id` at `lod` (retail, no stitch): what the world's terrain plan reads. */
   view(id: number, lod: BlockLod): CellView;
-}
-
-/** A TextureManager whose every lookup succeeds with a 1x1 texture (the overlay builders only need that to exist). */
-export function stubTextureManager(): TextureManager {
-  const px = (): THREE.DataTexture => {
-    const t = new THREE.DataTexture(new Uint8Array([200, 200, 200, 255]), 1, 1, THREE.RGBAFormat);
-    t.needsUpdate = true;
-    return t;
-  };
-  return {
-    getTexture: () => px(),
-    getRGBA: () => ({ data: new Uint8Array([0, 0, 0, 0]), width: 1, height: 1 }),
-  } as unknown as TextureManager;
 }
 
 export function openGoldenWorld(): GoldenWorld {
@@ -97,51 +74,7 @@ export function openGoldenWorld(): GoldenWorld {
         cellCornerTerrainTypes: r.cellCornerTerrainTypes, cellCornerRoadBits: r.cellCornerRoadBits,
       };
     },
-    renderer(id: number): TerrainRenderer {
-      const tm = manager(id);
-      const tr = new TerrainRenderer(new THREE.Scene(), tm);
-      const textures = stubTextureManager();
-      tr.buildTerrainBlendOverlays(texMerge, textures);
-      tr.buildRoadOverlays(texMerge, textures);
-      return tr;
-    },
   };
-}
-
-export interface BucketSummary {
-  hash: string;
-  buckets: number;
-  quads: number;
-}
-
-/** Build one block at `lod` through the renderer's real path and summarise the buckets it pooled. */
-export function bucketSummary(tr: TerrainRenderer, id: number, lod: BlockLod): BucketSummary {
-  let captured: Map<string, PooledOverlayBucket> | null = null;
-  const pool = tr.overlayMergePool;
-  const add = pool.addBlock.bind(pool);
-  pool.addBlock = (blockId: number, b: Map<string, PooledOverlayBucket>) => { captured = b; add(blockId, b); };
-  const built = (tr as unknown as { buildBlockVisuals(id: number, lod: BlockLod): boolean }).buildBlockVisuals(id, lod);
-  pool.addBlock = add;
-  if (!built) throw new Error(`block 0x${id.toString(16)} did not build`);
-  return summarise(captured ?? new Map());
-}
-
-export function summarise(buckets: Map<string, PooledOverlayBucket>): BucketSummary {
-  const h = createHash('sha256');
-  let quads = 0;
-  for (const [key, b] of buckets) {
-    const m = b.material as THREE.MeshLambertMaterial;
-    h.update(JSON.stringify({
-      key, layer: b.layer, rank: b.rank, name: b.name, quadCount: b.quadCount,
-      hook: b.array ? b.array.hook : 'none',
-      material: { transparent: m.transparent, alpha: !!m.alphaMap, map: !!m.map, offset: m.polygonOffsetFactor },
-    }));
-    for (const arr of [new Float64Array(b.verts), new Float64Array(b.uvs), new Uint32Array(b.indices)]) {
-      h.update(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength));
-    }
-    quads += b.quadCount;
-  }
-  return { hash: h.digest('hex').slice(0, 16), buckets: buckets.size, quads };
 }
 
 /** The LOD at an offset from the viewer (retail scheme, the only one this golden pins). */

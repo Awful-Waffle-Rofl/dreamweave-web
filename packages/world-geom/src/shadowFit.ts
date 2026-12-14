@@ -1,0 +1,237 @@
+/**
+ * The near sun-shadow cascade's fit, three-free (the port of the host's old gfx/shadows/cascade.ts and the fit half of pass.ts, which drew three's own shadow map).
+ *
+ * acgl2 draws its own near-cascade depth map (packages/acgl2/src/draw/ShadowPass.ts); the host only has to say WHERE the map sits. That is pure math on what the frame already has:
+ * the view and projection of the FrameInput (f64 view with the CORE.18 mirror in it, plain perspective projection: dreamweave/acgl2/frameInput.ts), the camera position and
+ * the sun direction. Nothing here knows three.
+ *
+ * - The cascade bounds a slice of the view frustum (view depth camera.near .. SH_NEAR_SPLIT_M) with a sphere. Its radius depends only on the lens, so the map's world extent never
+ *   changes as the camera turns.
+ * - The light basis depends only on the QUANTIZED sun direction (SH_SUN_STEP_DEG in azimuth and elevation, with a hysteresis so a sun hovering on a step boundary does not flip
+ *   the basis every frame). The sphere centre is projected into it and snapped to whole texels, so a fixed world point keeps its fractional texel position as the camera moves:
+ *   shadow edges do not shimmer.
+ * - The map matrix is what three's DirectionalLightShadow.matrix was: world -> [0,1]^3, the ortho projection of the light's camera (looking from `eye` toward `center`, up = the basis'
+ *   `u`, near 0, far `depthRange`) with the 0.5 bias folded in. Depth included, so `clip = 2 * map.xyz - 1` is the light's clip space (acgl2 ShadowPass.build).
+ *
+ * Everything writes into preallocated Float64Arrays: no per-frame allocation.
+ */
+import type { ShadowRecord } from './records/shadow.js';
+
+/** View depth (m) where the near cascade ends (the far cascade this replaced is gone: acgl2 draws the near one only). */
+export const SH_NEAR_SPLIT_M = 18;
+/** View depth (m) where the old far cascade ended; the near split is capped by the camera's far plane, itself capped here. */
+export const SH_FAR_END_M = 120;
+/** How far (m) the depth range reaches toward the sun beyond the sphere, so tall casters outside the slice still cast. */
+export const SH_PULLBACK_M = 150;
+/** The near map's side in texels. */
+export const SH_NEAR_MAP_SIZE = 2048;
+/** The shadow basis follows the sun in steps of this many degrees (azimuth and elevation), so edges do not crawl. */
+export const SH_SUN_STEP_DEG = 0.25;
+/** The basis keeps its quantized sun until the sun has moved this far (degrees) from it, so a sun on a step boundary does not flip the basis frame after frame. */
+export const SH_SUN_KEY_HYSTERESIS_DEG = 0.4;
+
+/** How dark a fully shadowed surface's direct (sun) share gets: 0.72 removes 72% of it. */
+export const SH_STRENGTH = 0.72;
+/** The dusk fade: strength ramps with the sun's elevation (the y of its unit direction) over this range. */
+export const SH_SUN_Y_FADE: readonly [number, number] = [0.02, 0.15];
+/** The dusk fade while the sun is aimed at the disc (dreamweave/gfx/shadows/sunAim.ts): sin 5 deg to sin 15 deg of the disc's elevation. */
+export const SH_AIM_Y_FADE: readonly [number, number] = [Math.sin((5 * Math.PI) / 180), Math.sin((15 * Math.PI) / 180)];
+/** A strength below this counts as off (no map at all): the last minutes of dusk are not worth a caster pass. */
+export const SH_STRENGTH_FLOOR = 0.04;
+/** Sun intensity (DAT dir_bright) at and above which the strength is full. */
+export const SH_FULL_INTENSITY = 0.75;
+
+/** The receiver's normal offset toward the sun, in texels of the cascade. */
+export const SH_NORMAL_OFFSET_TEXELS = 1.5;
+/** The receiver's constant depth bias (m along the sun direction). */
+export const SH_DEPTH_BIAS_M = 0.03;
+
+/** A frustum slice's bounding sphere: its centre lies on the view axis `centerDepth` ahead of the camera. */
+export interface SliceSphere { centerDepth: number; radius: number }
+
+/**
+ * The smallest sphere holding the frustum slice between view depths `near` and `far` (a symmetric perspective frustum). A corner at depth z lies z*k from the view axis, with
+ * `k2` = k^2 = tan^2(fov/2) * (1 + aspect^2) (= 1/p5^2 + 1/p0^2 for a projection with elements p0 and p5). The centre equidistant from both caps' corners is
+ * c = (n + f)(1 + k^2) / 2; past the far cap it clamps to the far cap's centre, whose corner circle then holds the near cap too. Written to `out`.
+ */
+export function sliceSphere(k2: number, near: number, far: number, out: SliceSphere): SliceSphere {
+  let c = ((near + far) * (1 + k2)) / 2;
+  if (c > far) c = far;
+  const df = far - c;
+  out.centerDepth = c;
+  out.radius = Math.sqrt(df * df + far * far * k2);
+  return out;
+}
+
+/**
+ * The sun direction (unit, toward the sun) snapped to `stepDeg` in azimuth and elevation (x east, y up, z north). Written to `out`. Returns the step pair as one number (the
+ * basis changes when it does; no string per frame), or -1 for a zero vector (out is straight up).
+ */
+export function quantizeSunDir(x: number, y: number, z: number, stepDeg: number, out: { [i: number]: number }): number {
+  const len = Math.sqrt(x * x + y * y + z * z);
+  if (!(len > 0)) { out[0] = 0; out[1] = 1; out[2] = 0; return -1; }
+  const yy = Math.max(-1, Math.min(1, y / len));
+  const step = (stepDeg * Math.PI) / 180;
+  const ei = Math.round(Math.asin(yy) / step);
+  const ai = Math.round(Math.atan2(x, z) / step);
+  const el = ei * step, az = ai * step;
+  const c = Math.cos(el);
+  out[0] = Math.sin(az) * c; out[1] = Math.sin(el); out[2] = Math.cos(az) * c;
+  // |ai| and |ei| stay far below 2^20 for any step >= 0.001 degrees: the pair packs into one exact integer.
+  return (ai + 0x100000) * 0x200000 + (ei + 0x100000);
+}
+
+const smoothstep = (a: number, b: number, x: number): number => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The shadow strength: SH_STRENGTH, faded in with the sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night, and 0 below SH_STRENGTH_FLOOR
+ * (the gate is then off: no caster pass for an invisible shadow).
+ */
+export function shadowStrength(sunY: number, intensity: number, band: readonly [number, number] = SH_SUN_Y_FADE): number {
+  if (!(intensity > 0)) return 0;
+  const s = SH_STRENGTH * smoothstep(band[0], band[1], sunY) * Math.min(1, intensity / SH_FULL_INTENSITY);
+  return s < SH_STRENGTH_FLOOR ? 0 : s;
+}
+
+/** Whether shadows run this frame: the effect is on, the viewer is outdoors, and the strength is above 0. */
+export function shadowsActive(effectOn: boolean, sealedInterior: boolean, strength: number): boolean {
+  return effectOn && !sealedInterior && strength > 0;
+}
+
+/** The lens the fit reads off a projection matrix (column-major; the mirror's sign on element 0 does not matter): the squared corner slope and the near and far planes. */
+export interface ProjLens { k2: number; near: number; far: number }
+
+/**
+ * `proj` (a perspective projection: elements 0 = 1/(aspect*tan), 5 = 1/tan, 10 = -(f+n)/(f-n), 14 = -2fn/(f-n)) as the lens `sliceSphere` wants. An infinite far plane reads as
+ * Infinity. False (and `out` untouched) for a matrix that is not a usable perspective projection.
+ */
+export function readProjLens(proj: ArrayLike<number>, out: ProjLens): boolean {
+  const p0 = proj[0], p5 = proj[5], p10 = proj[10], p14 = proj[14];
+  if (!(p0 !== 0 && p5 !== 0) || !Number.isFinite(p0) || !Number.isFinite(p5)) return false;
+  const near = p14 / (p10 - 1);
+  if (!(near > 0)) return false;
+  const d = p10 + 1;
+  let far = d === 0 ? Infinity : p14 / d;
+  if (!(far > near)) far = Infinity;
+  out.k2 = 1 / (p5 * p5) + 1 / (p0 * p0);
+  out.near = near; out.far = far;
+  return true;
+}
+
+/**
+ * One frame's near cascade. Holds what survives from frame to frame (the quantized sun and its basis) and what this frame's fit produced; `publishVolume` and `publishMap`
+ * copy it into a ShadowRecord.
+ */
+export class NearCascadeFit {
+  /** The quantized sun direction the basis is built from. */
+  readonly sunQ = new Float64Array([0, 1, 0]);
+  /** The quantized step pair (NaN until the first fit). */
+  sunKey = Number.NaN;
+  /** How many times the quantized sun key changed. */
+  sunKeyChanges = 0;
+  /** The light basis: `z` toward the sun, `u` the shadow camera's up, `r` = u x z. */
+  readonly r = new Float64Array(3);
+  readonly u = new Float64Array(3);
+  readonly z = new Float64Array(3);
+  /** The snapped sphere centre (world) and the shadow camera's position (the centre moved toward the sun by radius + pullback). */
+  readonly center = new Float64Array(3);
+  readonly eye = new Float64Array(3);
+  radius = 0;
+  /** World size of one texel (2 * radius / size). */
+  texel = 0;
+  /** The shadow camera's depth range (near 0): 2 * radius + pullback. */
+  depthRange = 0;
+  /** The slice sphere's view depth. */
+  centerDepth = 0;
+  /** World -> [0,1]^3 (column-major). */
+  readonly map = new Float64Array(16);
+  private readonly lens: ProjLens = { k2: 0, near: 0, far: 0 };
+  private readonly sphere: SliceSphere = { centerDepth: 0, radius: 0 };
+  private readonly fwd = new Float64Array(3);
+
+  constructor(readonly size: number = SH_NEAR_MAP_SIZE) { this.basis(); }
+
+  /** The basis of `sunQ`: up is world +Y made perpendicular, or world +Z when the sun is near the zenith. */
+  private basis(): void {
+    const r = this.r, u = this.u, z = this.z, q = this.sunQ;
+    let l = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) || 1;
+    z[0] = q[0] / l; z[1] = q[1] / l; z[2] = q[2] / l;
+    if (Math.abs(z[1]) < 0.9) { u[0] = 0; u[1] = 1; u[2] = 0; } else { u[0] = 0; u[1] = 0; u[2] = 1; }
+    const d = u[0] * z[0] + u[1] * z[1] + u[2] * z[2];
+    u[0] -= d * z[0]; u[1] -= d * z[1]; u[2] -= d * z[2];
+    l = Math.sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) || 1;
+    u[0] /= l; u[1] /= l; u[2] /= l;
+    r[0] = u[1] * z[2] - u[2] * z[1]; r[1] = u[2] * z[0] - u[0] * z[2]; r[2] = u[0] * z[1] - u[1] * z[0];
+    l = Math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) || 1;
+    r[0] /= l; r[1] /= l; r[2] /= l;
+  }
+
+  /**
+   * Fit the cascade for this frame. `view` and `proj` are the FrameInput's (the mirror carried in the view, a plain perspective projection), `pos` the camera's world position
+   * and `sun` the unit direction toward the sun the shadow follows (the host's aimed or retail direction). False, with nothing changed but the sun key, when `proj` is not a usable
+   * perspective projection.
+   */
+  fit(view: ArrayLike<number>, proj: ArrayLike<number>, pos: ArrayLike<number>, sun: ArrayLike<number>): boolean {
+    const q = this.sunQ;
+    // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG.
+    if (Number.isNaN(this.sunKey) || sunAngle(sun, q) > (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180) {
+      const key = quantizeSunDir(sun[0], sun[1], sun[2], SH_SUN_STEP_DEG, q);
+      if (key !== this.sunKey) { this.sunKey = key; this.sunKeyChanges++; this.basis(); }
+    }
+    const lens = this.lens;
+    if (!readProjLens(proj, lens)) return false;
+    const farEnd = Math.min(SH_FAR_END_M, lens.far);
+    const sp = sliceSphere(lens.k2, lens.near, Math.min(SH_NEAR_SPLIT_M, farEnd), this.sphere);
+    this.centerDepth = sp.centerDepth;
+    // The camera looks down its local -Z: the world forward is minus row 2 of the view (the mirror only negates row 0).
+    const f = this.fwd;
+    const fl = Math.sqrt(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]) || 1;
+    f[0] = -view[2] / fl; f[1] = -view[6] / fl; f[2] = -view[10] / fl;
+    const cx = pos[0] + f[0] * sp.centerDepth, cy = pos[1] + f[1] * sp.centerDepth, cz = pos[2] + f[2] * sp.centerDepth;
+    const r = this.r, u = this.u, z = this.z;
+    const texel = (2 * sp.radius) / this.size;
+    const x = Math.round((cx * r[0] + cy * r[1] + cz * r[2]) / texel) * texel;
+    const y = Math.round((cx * u[0] + cy * u[1] + cz * u[2]) / texel) * texel;
+    const zz = cx * z[0] + cy * z[1] + cz * z[2];
+    const c = this.center, e = this.eye;
+    c[0] = r[0] * x + u[0] * y + z[0] * zz; c[1] = r[1] * x + u[1] * y + z[1] * zz; c[2] = r[2] * x + u[2] * y + z[2] * zz;
+    const back = sp.radius + SH_PULLBACK_M;
+    e[0] = c[0] + z[0] * back; e[1] = c[1] + z[1] * back; e[2] = c[2] + z[2] * back;
+    this.radius = sp.radius; this.texel = texel; this.depthRange = 2 * sp.radius + SH_PULLBACK_M;
+    // map = bias * ortho(-R, R, R, -R, 0, depthRange) * lookAt(eye -> center, up u): u' = 0.5 + (r.(p - eye)) / 2R, v' likewise with u, w' = -(z.(p - eye)) / depthRange.
+    const m = this.map, k = 1 / (2 * sp.radius), kd = 1 / this.depthRange;
+    const re = r[0] * e[0] + r[1] * e[1] + r[2] * e[2], ue = u[0] * e[0] + u[1] * e[1] + u[2] * e[2], ze = z[0] * e[0] + z[1] * e[1] + z[2] * e[2];
+    m[0] = r[0] * k; m[4] = r[1] * k; m[8] = r[2] * k; m[12] = 0.5 - re * k;
+    m[1] = u[0] * k; m[5] = u[1] * k; m[9] = u[2] * k; m[13] = 0.5 - ue * k;
+    m[2] = -z[0] * kd; m[6] = -z[1] * kd; m[10] = -z[2] * kd; m[14] = ze * kd;
+    m[3] = 0; m[7] = 0; m[11] = 0; m[15] = 1;
+    return true;
+  }
+
+  /** Publish this fit's near volume (the slice centre, radius, view depth, pullback and texel, with the sun it was fitted for) into `rec`. */
+  publishVolume(rec: ShadowRecord): void {
+    rec.cx = this.center[0]; rec.cy = this.center[1]; rec.cz = this.center[2];
+    rec.sx = this.z[0]; rec.sy = this.z[1]; rec.sz = this.z[2];
+    rec.radius = this.radius; rec.centerDepth = this.centerDepth; rec.pullback = SH_PULLBACK_M; rec.texel = this.texel;
+    rec.volumeValid = true;
+  }
+
+  /** Publish this fit's map and receiver state into `rec` and mark it valid for the frame. */
+  publishMap(rec: ShadowRecord, strength: number): void {
+    rec.map.set(this.map);
+    rec.sx = this.sunQ[0]; rec.sy = this.sunQ[1]; rec.sz = this.sunQ[2];
+    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = SH_DEPTH_BIAS_M / this.depthRange; rec.size = this.size;
+    rec.valid = true;
+  }
+}
+
+/** The angle (radians) between two directions, three's Vector3.angleTo (acos of the clamped cosine; pi/2 when either is zero). */
+function sunAngle(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const den = Math.sqrt((a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]));
+  if (den === 0) return Math.PI / 2;
+  const t = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / den;
+  return Math.acos(Math.max(-1, Math.min(1, t)));
+}

@@ -1,7 +1,7 @@
 /**
  * acgl2 M6 S1: shadow-caster classification (packages/acgl2/src/world/PartCaster.ts). Pure rule tables, then the World wiring on a hand-built store (no dats):
  * the part-level bits set when a row is made, the per-frame gates of the read-only `world.casters` query (posed, undrawn, faded), characters, wide parts.
- * The rule mirrored is the host's gfx/shadows/casters.ts; the cases here are written from that rule, not from acgl2's code.
+ * The rule mirrored was the host's old three caster rule (gfx/shadows/casters.ts, deleted with the three shadow pass in C7); the cases here are written from that rule, not from acgl2's code.
  */
 import { describe, expect, it } from 'vitest';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
@@ -198,6 +198,28 @@ describe('world.casters', () => {
     expect(r.w.casterFlags[o.first + 1]).toBe(0);
     r.w.dyn!.removeObject(h);
     expect(r.w.dyn!.setObjectCharacter(h, true)).toBe(false);
+  });
+
+  it('the local player (the feed\'s self handle: a character-marked object) appears in the near cursor part by part, at any part size, while opaque AND while faded, and not while its parts are undrawn', () => {
+    const r = casterRig();
+    r.w.addBlock(blockId(0, 0));
+    const body = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const hand = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.1 })]); // under the size rule: only the character mark lets it cast
+    const h = r.w.dyn!.addObject(makeRec(90, [body, hand]));
+    const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
+    expect(o.count).toBe(2);
+    expect(r.w.dyn!.setObjectCharacter(h, true)).toBe(true); // what the feed does for the self rec and what it holds (objectFeed markCharacter)
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50));
+    expect(collect(r, CASCADE_NEAR)).toEqual([{ row: o.first, flags: CASTER_NEAR }, { row: o.first + 1, flags: CASTER_NEAR }]);
+    expect(collect(r, CASCADE_FAR)).toEqual([]); // a character casts in the near cascade only
+    // The viewer fade of a close camera (retail's player translucency): the part is still listed, flagged FADED.
+    r.w.dyn!.setPartTranslucency(h, 0, 0.5);
+    expect(collect(r, CASCADE_NEAR).map((e) => [e.row, e.flags])).toEqual([[o.first, CASTER_NEAR | CASTER_FADED], [o.first + 1, CASTER_NEAR]]);
+    // PART_UNDRAWN (translucency 1): the part leaves, its sibling stays.
+    r.w.dyn!.setPartTranslucency(h, 0, 1);
+    expect(collect(r, CASCADE_NEAR).map((e) => e.row)).toEqual([o.first + 1]);
+    r.w.dyn!.setPartTranslucency(h, 0, 0);
+    expect(collect(r, CASCADE_NEAR).map((e) => e.row)).toEqual([o.first, o.first + 1]);
   });
 
   it('a wide part (#543) is a dynamic row like any other and is listed once posed', () => {

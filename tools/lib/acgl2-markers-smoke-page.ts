@@ -81,10 +81,11 @@ try {
   mirrorCameraX(camera);
 
   // The overlays, exactly as main.ts builds them (real canvas factories: this is a browser).
-  const quest = new QuestMarkerOverlay(scene);
-  const pins = new PinBeamOverlay(scene);
-  const nav = new NavWaypointOverlay(scene);
-  const patrol = new PatrolMarkerOverlay(scene);
+  const record = new MarkerRecord();
+  const quest = new QuestMarkerOverlay(record);
+  const pins = new PinBeamOverlay(record);
+  const nav = new NavWaypointOverlay(record);
+  const patrol = new PatrolMarkerOverlay(record);
 
   const core = new Acgl2({ gl });
   renderer.resetState();
@@ -92,10 +93,9 @@ try {
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
-  const record = new MarkerRecord();
   const navLines = new NavLinesOverlay(record);
   const tags = new NametagOverlay(record, nametagTextRaster);
-  const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
+  const adopter = new MarkerAdopter(record);
   const target = { framebuffer: null, width: W, height: H };
 
   // The viewer: a landblock-local spot (cell 0xa9b4001c), so the world coordinates are large like a real one.
@@ -125,12 +125,6 @@ try {
   occluder.visible = false;
 
   const setups: Record<string, () => void> = {
-    quest: () => {
-      look(0);
-      quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.0, dist: 8 }, { guid: 3, status: QuestStatus.InProgress, lift: 1.0, dist: 8 }], new Set([2]));
-      const places: Record<number, { x: number; y: number; z: number }> = { 1: at(-1.4, 0, 6), 2: at(0.2, 0, 4), 3: at(1.6, 0, 7) };
-      quest.follow((g) => places[g] ?? null, camera);
-    },
     pinNear: () => {
       look(-12);
       pins.update([pinEntry(1, -2, 14, 'Home'), pinEntry(2, 3, 30, 'Camp')], viewer, false, camera);
@@ -144,33 +138,15 @@ try {
       look(-10);
       nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(2, 24), navStep(5, 60)] }, viewer, false, CELL, null, camera);
     },
-    patrol: () => {
-      look(-35);
-      patrol.setPoints([at(-3, 0.1, 6), at(2, 0.1, 9), at(6, 0.1, 13)], 0);
-      const b = patrol.ribbonBuffers;
-      const xs = [-3, 2, 6, 7], zs = [6, 9, 13, 18];
-      for (let i = 0; i < 4; i++) {
-        const p = at(xs[i], 0.1, zs[i]);
-        b.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6);
-        const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8];
-        b.color.set([...c, ...c], i * 6);
-      }
-      patrol.showRibbon(8);
-    },
     mixed: () => {
       look(-12);
-      quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }], undefined);
-      quest.follow(() => at(-2, 0, 8), camera);
       pins.update([pinEntry(1, 2, 12, 'Pin')], viewer, false, camera);
       nav.update({ kind: 'route', indicator: 2, current: 0, steps: [navStep(-4, 16)] }, viewer, false, CELL, null, camera);
-      patrol.setPoints([at(0, 0.1, 5), at(1, 0.1, 9)], 0);
     },
     occluded: () => {
       look(0);
       pins.update([pinEntry(1, 0, 16, 'Behind')], viewer, false, camera);
-      quest.setMarkers([{ guid: 1, status: QuestStatus.TurnIn, lift: 1.0, dist: 8 }], undefined);
-      quest.follow(() => at(2.5, 0, 12), camera);
-      occluder.position.set(base.x, base.y + 3, base.z + 9); // a wall across the beam's lower half, left of the glyph's column
+      occluder.position.set(base.x, base.y + 3, base.z + 9); // a wall across the beam's lower half
       occluder.visible = true;
     },
   };
@@ -186,7 +162,7 @@ try {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
-    record.begin(); navLines.emit(); tags.emit(tagPos); // the record-native overlays write their items before the adopter's copy loop
+    record.begin(); navLines.emit(); quest.emit(); pins.emit(); nav.emit(); patrol.emit(); tags.emit(tagPos); // the record-native overlays write their items before the adopter's copy loop
     const taken = adopter.frame(core.markers);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -210,34 +186,33 @@ try {
   const results: Case[] = [];
   results.push({ name: 'the adopter and acgl2 constants agree (blend, shade, cull, quad id)', ok: Adopter.BLEND_NORMAL === Markers.MARKER_BLEND_NORMAL && Adopter.BLEND_ADDITIVE === Markers.MARKER_BLEND_ADDITIVE && Adopter.BLEND_OPAQUE === Markers.MARKER_BLEND_OPAQUE && Adopter.SHADE_COLOR === Markers.MARKER_SHADE_COLOR && Adopter.SHADE_MATCAP === Markers.MARKER_SHADE_MATCAP && Adopter.SHADE_SPRITE === Markers.MARKER_SHADE_SPRITE && Adopter.CULL_NONE === Markers.MARKER_CULL_NONE && Adopter.CULL_BACK === Markers.MARKER_CULL_BACK && Adopter.CULL_FRONT === Markers.MARKER_CULL_FRONT && Adopter.MARKER_QUAD === Markers.MARKER_QUAD });
 
-  // Tolerance: the matcap and the label textures differ by gamma-space against linear-light filtering at their edges, and a beam's alpha ramps by a level or two.
-  const minCover: Record<string, number> = { quest: 150, pinNear: 150, pinFar: 20, nav: 100, patrol: 300, mixed: 300, occluded: 150 };
+  // Pins and Nav (record-native: three no longer draws them, so this is acgl2-only). Each setup draws something, repeatably, and the same frame with the overlays cleared (the occluder kept) differs from it.
+  // The occluded setup is the depth test: the beam stands behind the occluder box, so the frame with the markers equals the frame without them (a marker bleeding through the box would differ).
+  const minCover: Record<string, number> = { pinNear: 150, pinFar: 20, nav: 100, mixed: 300, occluded: 150 };
   for (const name of Object.keys(setups)) {
     clearAll();
     setups[name]();
     err('setup ' + name);
-    const t1 = threeFrame(), t2 = threeFrame();
-    err('threeFrame ' + name);
     const a1 = acglFrame(), a2 = acglFrame();
     err(name);
-    const d = compare(t1, a1.px);
-    images[`${name}-three`] = png(t1); images[`${name}-acgl2`] = png(a1.px);
-    const n = W * H;
-    const ok = same(t1, t2) && same(a1.px, a2.px) && d.coveredA >= minCover[name] && a1.taken > 0 && d.over8 / n < 0.004 && d.meanAbs < 0.6;
+    pins.clear(); nav.clear();
+    const none = acglFrame();
+    const d = compare(a1.px, none.px);
+    images[`${name}-acgl2`] = png(a1.px);
     results.push({
-      name: `twin ${name}: acgl2 markers vs three markers`, ok,
-      metrics: { taken: a1.taken, covered: d.coveredA, coveredAcgl2: d.coveredB, differing: d.differing, over8: d.over8, max: d.max, meanAbs: r3(d.meanAbs), threeRepeatIdentical: same(t1, t2) ? 1 : 0, acgl2RepeatIdentical: same(a1.px, a2.px) ? 1 : 0 },
+      name: `${name}: acgl2 pin and nav markers draw, repeatably; none draws nothing`, ok: same(a1.px, a2.px) && (name === 'occluded' ? d.differing <= 10 : d.differing >= minCover[name]) && a1.taken > 0 && none.taken === 0,
+      metrics: { taken: a1.taken, differing: d.differing, takenWithout: none.taken, acgl2RepeatIdentical: same(a1.px, a2.px) ? 1 : 0 },
     });
   }
 
-  // Positive control: the same frame with the markers handed back to nobody (neither three nor acgl2 draws them) differs from the twin frame by a wide margin.
+  // Positive control: the same frame with the markers handed back to nobody (neither three nor acgl2 draws them) differs from the drawn frame by a wide margin.
   clearAll(); setups.mixed();
   const withM = acglFrame();
   const drawnBefore = adopter.adopted;
   clearAll(); // the overlays hidden: nothing is queued
   const without = acglFrame();
   const ctl = compare(withM.px, without.px);
-  results.push({ name: 'positive control: a frame with the markers hidden differs from the twin frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
+  results.push({ name: 'positive control: a frame with the markers hidden differs from the drawn frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
 
   // Nav Lines (record-native: three no longer draws them, so this is acgl2-only): a closed route of five points on the ground ahead of the viewer, drawn as ribbons.
   // Frame A has the route, frame B none: the lines cover pixels, in the route's magenta, and the frame is repeatable.
@@ -256,6 +231,57 @@ try {
     if (g > 200 && r < 200 && b < 150) green++;
   }
   results.push({ name: 'nav lines: a route draws ribbons (magenta, the current point green), repeatably; none draws nothing', ok: nl.differing > 150 && magenta > 100 && green > 20 && same(lines1.px, lines2.px) && noLines.taken === 0 && lines1.taken === 1, metrics: { differing: nl.differing, magenta, green, taken: lines1.taken } });
+
+  // Quest glyphs (record-native: three no longer draws them, so this is acgl2-only): an ask (available, yellow), a bang (turn-in, green) and an ask (in progress, grey) ahead of the viewer, each with
+  // its black outline shell. Frame A has the markers, frame B none: they cover pixels, in their colours, repeatably, and the hinted one is bigger.
+  clearAll(); look(0);
+  quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.0, dist: 8 }, { guid: 3, status: QuestStatus.InProgress, lift: 1.0, dist: 8 }], new Set([2]));
+  const qPlaces: Record<number, { x: number; y: number; z: number }> = { 1: at(-1.4, 0, 6), 2: at(0.2, 0, 4), 3: at(1.6, 0, 7) };
+  quest.follow((g) => qPlaces[g] ?? null, camera.position.x, camera.position.z);
+  const q1 = acglFrame(), q2 = acglFrame();
+  images['quest-acgl2'] = png(q1.px);
+  quest.clear();
+  const noQuest = acglFrame();
+  const qd = compare(q1.px, noQuest.px);
+  let yellow = 0, greenQ = 0, greyQ = 0, dark = 0;
+  // Handedness: collect the yellow ? pixels (x, row). A normal "?" carries its arc (most of its mass) in one half and the arc bulges to the RIGHT of the glyph's centre; a mirrored one bulges left.
+  const yx: number[] = [], yr: number[] = [];
+  for (let i = 0; i < q1.px.length; i += 4) {
+    const r = q1.px[i], g = q1.px[i + 1], b = q1.px[i + 2];
+    const px = (i >> 2) % W, row = Math.floor((i >> 2) / W);
+    if (r > 90 && g > 70 && r > b + 40 && g > b + 25 && r - g < 80) { yellow++; yx.push(px); yr.push(row); }
+    if (g > 110 && r < 110 && b < 130 && g > r + 40) greenQ++;
+    if (Math.abs(r - g) < 14 && Math.abs(g - b) < 14 && r > 70 && r < 190) greyQ++;
+    // The outline shell is neutral dark (linear 0x141414); the clear colour is bluish, so a neutral dark pixel is the outline.
+    if (r < 48 && Math.abs(r - g) < 5 && Math.abs(g - b) < 5) dark++;
+  }
+  let handed = 0, arcOffset = 0;
+  if (yx.length >= 12) {
+    const minX = Math.min(...yx), maxX = Math.max(...yx), minR = Math.min(...yr), maxR = Math.max(...yr);
+    const midR = (minR + maxR) / 2, midX = (minX + maxX) / 2;
+    let lo = 0, hi = 0, loX = 0, hiX = 0;
+    for (let k = 0; k < yx.length; k++) { if (yr[k] < midR) { lo++; loX += yx[k]; } else { hi++; hiX += yx[k]; } }
+    const arcX = lo >= hi ? loX / Math.max(1, lo) : hiX / Math.max(1, hi); // the heavier half is the arc
+    arcOffset = arcX - midX;
+    handed = arcOffset > 0.02 * (maxX - minX + 1) ? 1 : 0;
+  }
+  results.push({ name: 'quest glyphs: yellow ?, green !, grey ? with a dark outline draw, repeatably; none draws nothing', ok: qd.differing > 150 && yellow > 5 && greenQ > 15 && dark > 10 && handed === 1 && same(q1.px, q2.px) && noQuest.taken === 0 && q1.taken === 6, metrics: { differing: qd.differing, yellow, green: greenQ, grey: greyQ, dark, handed, arcOffset: r3(arcOffset), taken: q1.taken } });
+
+  // Patrol (record-native: three no longer draws it, so this is acgl2-only): three rings and the route ribbon on the ground ahead. Cyan rings and ribbon cover pixels, repeatably; none draws nothing.
+  clearAll(); look(-35);
+  patrol.setPoints([at(-3, 0.1, 6), at(2, 0.1, 9), at(6, 0.1, 13)], 0);
+  const pb = patrol.ribbonBuffers;
+  { const xs = [-3, 2, 6, 7], zs = [6, 9, 13, 18];
+    for (let i = 0; i < 4; i++) { const p = at(xs[i], 0.1, zs[i]); pb.position.set([p.x - 0.35, p.y, p.z, p.x + 0.35, p.y, p.z], i * 6); const c = i < 2 ? [0.5, 0.9, 1] : [0.2, 0.6, 0.8]; pb.color.set([...c, ...c], i * 6); } }
+  patrol.showRibbon(8);
+  const p1 = acglFrame(), p2 = acglFrame();
+  images['patrol-acgl2'] = png(p1.px);
+  patrol.clear();
+  const noPatrol = acglFrame();
+  const pd = compare(p1.px, noPatrol.px);
+  let cyan = 0;
+  for (let i = 0; i < p1.px.length; i += 4) { const r = p1.px[i], g = p1.px[i + 1], b = p1.px[i + 2]; if (b > 140 && g > 100 && r < g && b > r + 40) cyan++; }
+  results.push({ name: 'patrol: rings and ribbon draw (cyan), repeatably; none draws nothing', ok: pd.differing > 300 && cyan > 100 && same(p1.px, p2.px) && noPatrol.taken === 0 && p1.taken === 4, metrics: { differing: pd.differing, cyan, taken: p1.taken } });
 
   // Nametags (record-native: acgl2-only): two tags (red names, a green ticker under one) over objects ahead of the viewer draw, repeatably; none draws nothing. A wall between
   // the viewer and a tag hides it (depth test), and the same frame without the wall shows it (the control).

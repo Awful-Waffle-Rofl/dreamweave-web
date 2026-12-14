@@ -71,7 +71,7 @@ export const AUTO_ALPHA_REF_KEY = 'acAutoAlphaRef';
 /**
  * userData key on a material: its blend comes only from the surface's Translucent bit (no Alpha / InvAlpha /
  * Additive / Base1ClipMap, no particle fade) and its texture has no cut-out texels, so it draws a solid shape at
- * `opacity` = 1 - translucency. Enhanced shadows read it (shadows/casters.ts: such a surface casts at
+ * `opacity` = 1 - translucency. Enhanced shadows read it (acgl2 PartCaster, formerly shadows/casters.ts: such a surface casts at
  * SH_MIN_TRANSLUCENT_CASTER_OPACITY or more). A part fade (ObjectTranslucency) is checked there, not here.
  */
 export const TRANSLUCENT_SURFACE_KEY = 'acTranslucentSurface';

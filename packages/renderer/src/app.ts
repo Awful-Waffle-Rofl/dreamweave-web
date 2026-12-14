@@ -7,7 +7,7 @@
 
 export { LandblockMesh, LandblockGeometry } from './terrain/LandblockMesh.js';
 export { TerrainManager } from './terrain/TerrainManager.js';
-export { TerrainRenderer } from './terrain/TerrainRenderer.js';
+export { TerrainStreamer } from './terrain/TerrainStreamer.js';
 export { SceneManager } from './scene/SceneManager.js';
 export { CameraController } from './scene/CameraController.js';
 export { TextureManager } from './models/TextureManager.js';

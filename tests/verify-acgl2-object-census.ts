@@ -33,6 +33,8 @@ function capture(objects: CensusObject[], p: Partial<CensusCapture> = {}): Censu
 
 const OWN = (): CensusObject => obj({ own: true, kind: 'player', name: 'OwnCharacterName', guid: 0x50000001, x: 0, y: 0, z: -3 });
 
+import { hasNonOwnObjects, notLiveProbeJs, settleNotLive } from '../tools/lib/acgl2-object-census-lib.ts';
+
 describe('zoneOf: a plain frustum test from the world camera matrices', () => {
   const cam = camera();
   it('classifies in-frustum, edge, outside, behind and beyond-far', () => {
@@ -71,6 +73,9 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       ['behind', { z: 10 }, { z: -10 }],
       ['frustum edge', { x: 9.9 }, { x: 0 }],
       ['culled by cell (interior, cell not held)', { why: 'cell-not-held', cell: 0x105 }, { why: 'part-state', cell: 0x105 }],
+      ['culled by cell (interior, the host cell rule: _culledByCell)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: true, cell: 0x136 }],
+      ['culled by cell (interior, _culledByCell, a land-cell object)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x0021 }],
+      ['culled by cell (interior, _culledByCell, no record answer)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: undefined, cell: 0x136 }],
       ['culled by cell (interior, offscreen decision)', { why: 'not-live', offscreen: true, cell: 0x105 }, { why: 'not-live', offscreen: true, cell: 0x0021 }],
     ];
     for (const [name, excused, notExcused] of cases) {
@@ -199,5 +204,44 @@ describe('the page task', () => {
     expect(() => new Script(js)).not.toThrow();
     expect(js).toContain('serverObjectManager'); expect(js).toContain('matrixWorldInverse'); expect(js).toContain('o.objCellId'); // the cell comes from the host record first
     expect(js).not.toContain('renderBufferDirect'); // no three draw hook: the reference is the host's records
+  });
+});
+
+describe('hasNonOwnObjects: the retry and realm diagnostic gate (objectsTotal counts the own character, so it is never 0 on a logged-in page)', () => {
+  const obj = (own: boolean) => ({ own }) as any;
+  it('an own-only capture has none; any other object counts; an empty capture has none', () => {
+    expect(hasNonOwnObjects({ objects: [obj(true)] })).toBe(false);
+    expect(hasNonOwnObjects({ objects: [obj(true), obj(false)] })).toBe(true);
+    expect(hasNonOwnObjects({ objects: [] })).toBe(false);
+  });
+});
+
+describe('settleNotLive: wait for the feed\'s not-live decline count to hold still', () => {
+  const run = (counts: Array<number | null>, opts: { timeoutMs?: number } = {}) => {
+    let t = 0, i = 0;
+    const waits: number[] = [];
+    return settleNotLive(async () => counts[Math.min(i++, counts.length - 1)], async (ms) => { waits.push(ms); t += ms; }, { now: () => t, ...opts }).then((r) => ({ r, waits }));
+  };
+  it('settles once the count has been unchanged for 3 consecutive samples, and reports the count and the wait', async () => {
+    const { r } = await run([31, 25, 21, 21, 21, 40]);
+    expect(r).toEqual({ settled: true, count: 21, waitedMs: 4000, polls: 5 });
+  });
+  it('a count that keeps changing stops at the bound, unsettled, with the last count', async () => {
+    const { r } = await run([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], { timeoutMs: 6000 });
+    expect(r.settled).toBe(false);
+    expect(r.waitedMs).toBe(6000);
+  });
+  it('a probe with no feed (null) ends the wait at once, unsettled', async () => {
+    const { r, waits } = await run([null]);
+    expect(r).toEqual({ settled: false, count: null, waitedMs: 0, polls: 1 });
+    expect(waits).toEqual([]);
+  });
+  it('the probe page task steps frames and reads the not-live slot (index 5) of the feed\'s declined counts; no feed gives null', () => {
+    const mk = (feed: any) => { let loops = 0; const win: any = { __ac: { acgl2: feed === null ? undefined : { objectFeed: () => feed } }, __twin: { loop: () => { loops++; } }, requestAnimationFrame: () => 1 }; win.window = win; return { win, loops: () => loops }; };
+    const c = mk({ traceWhy: () => undefined, counts: { declined: [0, 0, 0, 0, 0, 7, 0] } });
+    expect(new Script(notLiveProbeJs(3)).runInNewContext(c.win)).toBe(7);
+    expect(c.loops()).toBe(3);
+    expect(new Script(notLiveProbeJs()).runInNewContext(mk(null).win)).toBeNull();
+    expect(notLiveProbeJs()).not.toContain('`');
   });
 });

@@ -67,7 +67,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
 
   it('the variant scan finds the variants (so an empty scan cannot pass vacuously)', () => {
     const names = variantNames();
-    expect(names).toEqual(expect.arrayContaining(['classic', 'fx:raw', 'fx:direct', 'fx:shadows-opaque']));
+    expect(names).toEqual(expect.arrayContaining(['classic', 'fx:raw', 'fx:direct']));
     for (const n of names) { try { variantSpec(n); } catch (e) { throw new Error(`variantSpec(${n}) threw: ${String(e)}`); } }
   });
 
