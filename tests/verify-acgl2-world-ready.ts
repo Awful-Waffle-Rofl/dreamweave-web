@@ -14,6 +14,7 @@ import { PartMatrices, SurfaceRecords } from '../packages/acgl2/src/gl/DataTextu
 import { Acgl2 } from '../packages/acgl2/src/index.js';
 import { isWorldReady, type WorldReadiness } from '../packages/acgl2/src/world/Readiness.js';
 import { WORLD_READY_CAP_MS, createWorldReadyGate, type WorldReadySource } from '../packages/renderer/src/dreamweave/acgl2/worldReady.js';
+import { milestones } from '../tools/lib/acgl2-hop-milestones.ts';
 import { FAKE_MINIMUMS, createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 const ID16 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -212,5 +213,22 @@ describe('the tunnel gate (worldReady.ts)', () => {
     g.arm(2);
     src = fakeSource({ programsReady: true, uploadDebt: 0, waitingBlocks: 1 }).src;
     expect(g.hold(3)).toBe(true);
+  });
+});
+
+describe('the portal-hop probe reads its milestones from the sampler rows', () => {
+  const row = (t: number, cover: boolean, armed: boolean, ready: { p: boolean; d: number; w: number } | null) => ({ t, state: 0, cover, hidden: cover, armed, ready });
+  it('up, armed, ready and down are the first rows showing each; the hold is down minus armed', () => {
+    const rows = [
+      row(0, false, false, null),
+      row(10, true, true, { p: true, d: 5, w: 0 }),
+      row(20, true, true, { p: true, d: 0, w: 1 }),
+      row(30, true, true, { p: true, d: 0, w: 0 }),
+      row(40, false, false, { p: true, d: 0, w: 0 }),
+    ];
+    expect(milestones(rows)).toEqual({ upAt: 10, downAt: 40, armedAt: 10, readyAt: 30, heldAfterArmMs: 30 });
+  });
+  it('no tunnel and no arm give nulls, never a made-up number', () => {
+    expect(milestones([row(0, false, false, null), row(5, false, false, null)])).toEqual({ upAt: null, downAt: null, armedAt: null, readyAt: null, heldAfterArmMs: null });
   });
 });

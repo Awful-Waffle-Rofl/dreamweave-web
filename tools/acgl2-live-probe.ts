@@ -80,7 +80,7 @@ const CAPTURE_CONSOLE_JS = `(() => {
 })()`;
 
 /** Page task: run `warm` frames of the game loop and return the last one as a PNG data URL (flipped to screen orientation). */
-const captureTask = (warm: number): string => `(() => {
+export const captureTask = (warm: number): string => `(() => {
   const T = window.__twin, sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
   if (!T || typeof T.loop !== 'function') return null;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, realRaf = window.requestAnimationFrame;
