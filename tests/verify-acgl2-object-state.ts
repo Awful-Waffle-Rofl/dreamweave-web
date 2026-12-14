@@ -28,7 +28,7 @@ import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2
 import {
   LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_END_COUNT, SELECTION_FLIP_TIME, SearchReason, SelectionLighting, lightingLevelsForMode, type LightingMode,
 } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { PHYSICS_NODRAW_MASK } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
@@ -830,5 +830,108 @@ describe('a dormant part that becomes a node is filed (ElidedParts)', () => {
     const root = new THREE.Group();
     elidePart(root, 1, { gfxObjId: 0x01000001, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), scale: null });
     expect(materializePart(root, 1)).not.toBeNull();
+  });
+});
+
+/**
+ * The host sites: an object built through the real ServerObjectManager is linked to its record, an appearance change re-files the new parts, and a delete cuts the old root off before
+ * the pooled record is handed to the next object. The writers above only see a record the test linked itself; these are the call sites that link it in production.
+ */
+describe('ServerObjectManager: the record follows the object\'s part nodes (build, appearance change, delete)', () => {
+  const data = (guid: number): never => ({
+    guid, name: 'Figure', weenieClassId: 1, itemType: 0, position: null, setupId: 0x02000abc,
+    motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
+    basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], containerId: 0,
+    wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0,
+    maxStackSize: 0, value: 0, burden: 0, uiEffects: 0, usable: 0, velocityX: 0, velocityY: 0,
+    velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
+    defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
+  }) as never;
+  const desc = (guid: number, seq: number): never => ({
+    guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq,
+  }) as never;
+  const group = (n: number): THREE.Group => {
+    const g = new THREE.Group();
+    for (let i = 0; i < n; i++) {
+      const part = new THREE.Group(); part.name = `part_${i}`;
+      part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ opacity: 1, transparent: false })));
+      g.add(part);
+    }
+    return g;
+  };
+  const makeSom = (parts: { n: number }): ServerObjectManager =>
+    new ServerObjectManager({ createSetupMeshWithOverrides: () => group(parts.n), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+  const partNodes = (root: THREE.Object3D): THREE.Object3D[] => root.children.filter((c) => /^part_\d+$/.test(c.name));
+  const qOfNode = (n: THREE.Object3D): number => (typeof n.userData[PART_TRANSLUCENCY_Q_KEY] === 'number' ? n.userData[PART_TRANSLUCENCY_Q_KEY] : 0);
+
+  it('a built object has one live slot per part node, a faded part carries its translucency, and an appearance change re-files the NEW mesh\'s parts', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const obj = som.createObject(data(0x50000001))!;
+    const rec = obj.record!;
+    expect(rec).toBeDefined();
+    const first = obj.mesh!;
+    expect(partNodes(first)).toHaveLength(3);
+    for (let i = 0; i < 3; i++) expect(rec.partLive[i]).toBe(1);
+    setPartTranslucency(first.getObjectByName('part_1')!, 0.5);
+    expect(rec.translucencyQ[1]).toBe(qOfNode(first.getObjectByName('part_1')!));
+    expect(rec.translucencyQ[1]).toBeGreaterThan(0);
+    // The appearance change builds a different mesh with MORE parts: the record's live slots are the new mesh's part nodes, not the old three.
+    parts.n = 5;
+    som.updateAppearance(desc(0x50000001, 1));
+    const next = obj.mesh!;
+    expect(next).not.toBe(first);
+    expect(obj.record).toBe(rec);
+    const nodes = partNodes(next);
+    expect(nodes).toHaveLength(5);
+    for (let i = 0; i < 5; i++) expect(rec.partLive[i], `slot ${i}`).toBe(1);
+    for (let i = 0; i < 5; i++) expect(rec.translucencyQ[i], `q ${i}`).toBe(qOfNode(nodes[i]));
+    // A fade written on the new mesh reaches the record; one written on the OLD (now unlinked) root does not.
+    setPartTranslucency(next.getObjectByName('part_1')!, 0.25);
+    const q = rec.translucencyQ[1];
+    expect(q).toBe(qOfNode(next.getObjectByName('part_1')!));
+    expect(q).toBeGreaterThan(0);
+    setPartTranslucency(first.getObjectByName('part_1')!, 0.9);
+    expect(rec.translucencyQ[1]).toBe(q);
+    // And the other way: an appearance change to FEWER parts leaves exactly the new count live.
+    parts.n = 2;
+    som.updateAppearance(desc(0x50000001, 2));
+    expect(partNodes(obj.mesh!)).toHaveLength(2);
+    expect(rec.partLive[0]).toBe(1); expect(rec.partLive[1]).toBe(1);
+    for (let i = 2; i < 5; i++) expect(rec.partLive[i] ?? 0, `slot ${i} after shrinking`).toBe(0);
+  });
+
+  it('a deleted object\'s old root writes nothing into the pooled record the next object re-acquires', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const a = som.createObject(data(0x50000011))!;
+    const recA = a.record!;
+    const stale = a.mesh!;
+    som.deleteObject(0x50000011);
+    expect(a.record).toBeUndefined();
+    const b = som.createObject(data(0x50000012))!;
+    expect(b.record).toBe(recA); // the pool handed the same record to the next object: this is what a stale write would corrupt
+    for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i]).toBe(0);
+    setPartTranslucency(stale.getObjectByName('part_1')!, 0.9); // e.g. a script that still holds the old anchor
+    drawAllParts(stale);
+    for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i], `slot ${i}`).toBe(0);
+    expect(recA.liveTranslucency).toSatisfy(Number.isNaN);
+    // The new object's own parts still file.
+    setPartTranslucency(b.mesh!.getObjectByName('part_1')!, 0.5);
+    expect(recA.translucencyQ[1]).toBeGreaterThan(0);
+  });
+
+  it('part names are parsed exactly: part_007 files slot 7; part_x, part_ and part_1x file nothing', () => {
+    const root = new THREE.Group();
+    const rec = new ObjectRecord();
+    linkPartRecord(root, rec);
+    const mk = (name: string): THREE.Group => { const g = new THREE.Group(); g.name = name; root.add(g); return g; };
+    const ok = mk('part_007'); mk('part_x'); mk('part_'); mk('part_1x'); mk('wielded_3'); mk('apart_2');
+    setPartTranslucency(ok, 0.5);
+    refreshRecord(root);
+    expect(rec.partLive[7]).toBe(1);
+    expect(rec.translucencyQ[7]).toBeGreaterThan(0);
+    let live = 0; for (let i = 0; i < rec.partCount; i++) live += rec.partLive[i];
+    expect(live).toBe(1);
   });
 });

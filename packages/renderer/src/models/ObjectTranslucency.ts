@@ -378,7 +378,18 @@ export function drawAllParts(root: THREE.Object3D): void {
   refreshRecord(root);
 }
 
-const PART_NAME_RE = /^part_(\d+)$/;
+/** The index of a `part_<digits>` node name, or -1 for any other name. A charCodeAt scan: no regex match array per call (this runs on every part write). */
+function partIndexOf(name: string): number {
+  const n = name.length;
+  if (n < 6 || n > 15 || name.charCodeAt(0) !== 112 || name.charCodeAt(1) !== 97 || name.charCodeAt(2) !== 114 || name.charCodeAt(3) !== 116 || name.charCodeAt(4) !== 95) return -1;
+  let v = 0;
+  for (let i = 5; i < n; i++) {
+    const d = name.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    v = v * 10 + d;
+  }
+  return v;
+}
 
 /**
  * Mirror one part's flags into its object's record (C1a-2): the part's translucency (millionths), its draw-state bit, whether one of its direct children is a mesh marked
@@ -391,8 +402,8 @@ export function recordPart(part: THREE.Object3D): void {
   if (parent === null) return;
   const rec = linkedRecord(parent);
   if (rec === undefined) return;
-  const m = PART_NAME_RE.exec(part.name);
-  if (m === null) return;
+  const index = partIndexOf(part.name);
+  if (index < 0) return;
   const ud = part.userData;
   const q = ud[PART_TRANSLUCENCY_Q_KEY];
   const sm = ud[PART_SCRIPT_MATERIAL_KEY] as { luminous?: number; diffuse?: number } | undefined;
@@ -401,7 +412,7 @@ export function recordPart(part: THREE.Object3D): void {
   for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true) { undrawn = true; break; }
   const lum = sm !== undefined && typeof sm.luminous === 'number' ? sm.luminous : NaN;
   const dif = sm !== undefined && typeof sm.diffuse === 'number' ? sm.diffuse : NaN;
-  rec.setPart(+m[1], typeof q === 'number' ? q : 0, ud[PART_HIDDEN_KEY] === true, undrawn, lum, dif);
+  rec.setPart(index, typeof q === 'number' ? q : 0, ud[PART_HIDDEN_KEY] === true, undrawn, lum, dif);
 }
 
 /**
