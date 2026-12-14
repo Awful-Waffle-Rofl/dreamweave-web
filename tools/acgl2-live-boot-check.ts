@@ -95,18 +95,6 @@ export async function main(argv: string[]): Promise<number> {
       }
       const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
-      // --sweep N: after the main capture, N more captures at yaws 2*pi*k/N (with --pitch, the sky all round), written as sweep-<k>.png next to boot.png.
-      const sweepIx = argv.indexOf('--sweep');
-      if (sweepIx >= 0) {
-        const n = Math.floor(Number(argv[sweepIx + 1]));
-        if (!Number.isFinite(n) || n < 1 || n > 16) { log('[boot-check] --sweep wants 1..16'); return 2; }
-        for (let k = 0; k < n; k++) {
-          await page.evaluate(`window.acDebug.setPlayerYaw(${(2 * Math.PI * k) / n})`);
-          await page.waitForTimeout(1500);
-          const sw = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null };
-          if (typeof sw.url === 'string' && sw.url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, `sweep-${k}.png`), Buffer.from(sw.url.slice(22), 'base64'));
-        }
-      }
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; info: { objects?: { drawn?: number } } | null; stats: { draws?: number } | null };
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
@@ -132,11 +120,28 @@ export async function main(argv: string[]): Promise<number> {
       const shadowsWant = presetEffects(scenario.preset).shadows;
       const shadowsOk = !shadowsWant || (shadows !== null && shadows.fitted === shadows.active && (!shadows.active || shadows.strength > 0));
       const shadowsWhy = shadowsOk ? '' : shadows === null ? 'no gfx shadows report' : shadows.active && !shadows.fitted ? 'the gate is open but no near cascade was fitted (takeover knob acgl2shadow=0, or not an acgl2 frame)' : !shadows.active && shadows.fitted ? 'a cascade was fitted with the gate shut' : 'the gate is open with a sun strength of 0';
-      const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk && horizonOk && shadowsOk;
-      const out = { scenario: scenarioName, sealed, switches: switchResults, clouds, sky, horizon, skyDetail, shadows, shadowsOk, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
+      // A preset that turns the skydetail effect on (Low and up) must have its record taken by the sky pass outside a sealed interior: `active` is what SkyDetailAdopter.frame set, and the gfx feature must have found
+      // sky objects to describe (domes + moons + suns > 0). `--hide detail` reports `active` false, so it fails this (exit 4).
+      const skyDetailWant = presetEffects(scenario.preset).skydetail;
+      const skyDetailFound = skyDetail?.gfx ? skyDetail.gfx.domes + skyDetail.gfx.moons + skyDetail.gfx.suns : 0;
+      const skyDetailOk = sealed || !skyDetailWant || (skyDetail !== null && skyDetail.active === true && skyDetailFound > 0);
+      const ok = built && reading.enabled === true && draws > 0 && hasPng && cloudsOk && horizonOk && shadowsOk && skyDetailOk;
+      const out = { scenario: scenarioName, sealed, switches: switchResults, clouds, sky, horizon, skyDetail, skyDetailOk, shadows, shadowsOk, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} veil=${sky ? (sky.veilOn ? 'on' : 'off') + '(' + sky.skyReason + ')' : 'n/a'} clearNights=${sky?.clearNights ? sky.clearNights.reason + ' scale=' + sky.clearNights.scale : 'n/a'} horizon=${horizon ? (horizon.active ? 'drawn' : 'off') + `(${horizon.stats.sectors} sectors, ${horizon.stats.drawnTriangles}/${horizon.stats.triangles} tris, ${horizon.stats.culledSectors} culled, gfx ${horizon.gfx?.reason ?? 'n/a'})` : 'n/a'} skydetail=${skyDetail ? (skyDetail.active ? 'taken' : 'off') + `(dome ${skyDetail.dome ? 'on' : 'off'}, ${skyDetail.gfx ? skyDetail.gfx.domes + ' domes ' + skyDetail.gfx.moons + ' moons ' + skyDetail.gfx.suns + ' suns, bakes ' + skyDetail.gfx.bakes.join(',') : 'no gfx report'})` : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
-      log(`[boot-check] sealed=${sealed} shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk}${shadowsWhy ? ` (${shadowsWhy})` : ''}`);
+      log(`[boot-check] sealed=${sealed} shadows=${JSON.stringify(shadows)} shadowsOk=${shadowsOk} skyDetailOk=${skyDetailOk}${shadowsWhy ? ` (${shadowsWhy})` : ''}`);
+      // --sweep N: after the main capture, N more captures at yaws 2*pi*k/N (with --pitch, the sky all round), written as sweep-<k>.png next to boot.png. It runs AFTER every state read above, so the report and the verdict are the --yaw view's, not the last sweep yaw's.
+      const sweepIx = argv.indexOf('--sweep');
+      if (sweepIx >= 0) {
+        const n = Math.floor(Number(argv[sweepIx + 1]));
+        if (!Number.isFinite(n) || n < 1 || n > 16) { log('[boot-check] --sweep wants 1..16'); return 2; }
+        for (let k = 0; k < n; k++) {
+          await page.evaluate(`window.acDebug.setPlayerYaw(${(2 * Math.PI * k) / n})`);
+          await page.waitForTimeout(1500);
+          const sw = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null };
+          if (typeof sw.url === 'string' && sw.url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, `sweep-${k}.png`), Buffer.from(sw.url.slice(22), 'base64'));
+        }
+      }
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

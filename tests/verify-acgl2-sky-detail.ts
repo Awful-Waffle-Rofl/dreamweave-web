@@ -35,7 +35,7 @@ interface Rig { a: Acgl2; lib: ModelLib; fake: ReturnType<typeof createFakeGl>; 
  * The moon: a disc quad (surface 0, vertices on x 2..4, y 6..8, z 1) and an additive halo quad (surface 1, a much larger one, so the whole-mesh centroid differs from the disc's), and the sun
  * (one quad). `textures` shrinks the texture arrays for the refusal test.
  */
-function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3] } = {}): Rig {
+function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; baseSky?: boolean } = {}): Rig {
   const fake = createFakeGl();
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
   expect(a.finishPrograms()).toBeNull();
@@ -60,15 +60,21 @@ function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3] }
     positions: new Float32Array(quad(-1, -1, 1, 1, 0)), normals: new Float32Array(12).map((_, i) => (i % 3 === 2 ? 1 : 0)), uvs: new Float32Array(8),
     indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0],
   }, [S_SUN]);
+  const BASE_GFX = 0x01000099;
+  const baseObj = opts.baseSky ? lib.addCellObject({
+    positions: new Float32Array(quad(-50, -50, 50, 50, 0)), normals: new Float32Array(12).map((_, i) => (i % 3 === 2 ? 1 : 0)), uvs: new Float32Array(8),
+    indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0],
+  }, [S_SUN]) : null;
   const rec = (gfxId: number, chain: number) => ({ objId: gfxId, parts: [{ gfxId, chain, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 });
   const recs = new Map<number, ReturnType<typeof rec>>([[MOON, rec(MOON, moon.chain)], [SUN, rec(SUN, sun.chain)]]);
+  if (baseObj) recs.set(BASE_GFX, rec(BASE_GFX, baseObj.chain));
   const host = lib as unknown as Record<string, unknown>;
   host.objectFor = (id: number) => recs.get(id) ?? null;
   host.retainObject = () => undefined; host.releaseObject = () => undefined;
   host.arcEdgeFadeSurfaces = () => [];
-  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] });
+  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: opts.baseSky ? [{ objectIndex: 2, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: 0, maxBright: 0 }] : [] });
   const so = (gfx: number) => ({ beginTime: 0.25, endTime: 0.75, beginAngle: 10, endAngle: 170, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: 0 });
-  const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: [so(MOON), so(SUN)], skyTime: [key(0), key(1)] } as unknown as DayGroup;
+  const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: opts.baseSky ? [so(MOON), so(SUN), { ...so(BASE_GFX), beginAngle: 0, endAngle: 0 }] : [so(MOON), so(SUN)], skyTime: [key(0), key(1)] } as unknown as DayGroup;
   const sky = new SkyPass(particleHostOf(a, lib), [group]);
   const m = lib.meshes[moon.mesh];
   const rows = (surfaceSlotOf: (r: number) => boolean): number[] => { const out: number[] = []; for (let r = m.batchStart; r < m.batchEnd; r++) if (surfaceSlotOf(r)) out.push(r); return out; };
@@ -242,6 +248,47 @@ function recordWith(opts: { on?: boolean; domeOn?: boolean; moons?: number[]; di
   for (const d of opts.discs ?? []) pushSkyDetailDisc(r, d);
   return r;
 }
+
+describe('SkyPass dome (the sky detail dome: B-spline sampling and the output dither on the base sky only)', () => {
+  /** Run `draw(0)` and read, at each draw, the last u_skyBase and u_skyDome the GL was given (-1 = never set). */
+  function drawFlags(r: Rig): { base: number; dome: number }[] {
+    const from = r.fake.log.length;
+    r.sky.draw(0);
+    const out: { base: number; dome: number }[] = [];
+    let base = -1, dome = -1;
+    for (const c of r.fake.since(from)) {
+      const name = (c.args[0] as { name?: string } | null)?.name;
+      if (c.name === 'uniform1f' && name === 'u_skyBase') base = c.args[1] as number;
+      else if (c.name === 'uniform1f' && name === 'u_skyDome') dome = c.args[1] as number;
+      else if (c.name === 'drawElements') out.push({ base, dome });
+    }
+    return out;
+  }
+
+  it('dome.active: a base-sky draw sets u_skyDome to 1 and every other object to 0; inactive, no draw has it on', () => {
+    const r = rig({ baseSky: true });
+    r.sky.dome.active = true;
+    r.sky.update(INPUT, CAM);
+    beginFrame(r);
+    const on = drawFlags(r);
+    expect(on.some((d) => d.base === 1)).toBe(true); // the base sky was drawn
+    expect(on.some((d) => d.base === 0)).toBe(true); // and the moon or sun too: the dome must not leak onto them
+    for (const d of on) expect(d.dome).toBe(d.base === 1 ? 1 : 0);
+    r.sky.dome.active = false;
+    beginFrame(r);
+    for (const d of drawFlags(r)) expect(d.dome === -1 || d.dome === 0).toBe(true);
+  });
+
+  it('the sky fragment source samples the base sky with skyBicubic(uv, s0.y, true) and dithers it, both only for the dome on the base sky', () => {
+    const r = rig({ baseSky: true });
+    const src = r.fake.shaderSources().filter((x) => x.includes('u_skyDome'));
+    expect(src.length).toBeGreaterThan(0);
+    for (const x of src) {
+      expect(x).toMatch(/else if \(u_skyDome > 0\.5 && u_skyBase > 0\.5\) \{\s*texel = skyBicubic\(uv, s0\.y, true\)/);
+      expect(x).toMatch(/if \(u_skyDome > 0\.5 && u_skyBase > 0\.5\) outc = skyDither\(outc\)/);
+    }
+  });
+});
 
 describe('SkyDetailAdopter copies the sky detail record', () => {
   it('off while the record says off; taken once it is on; the dome follows domeOn; hands back on a null target', () => {

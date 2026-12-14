@@ -41,7 +41,11 @@ function materialsOf(o: THREE.Object3D): THREE.Material[] {
  * whose skyGfxId is SUN_GFX_ID; its textured sub-mesh). Scanned once per sky build; every other call returns the
  * cached result without allocating.
  */
-export function materialOf(m: THREE.Mesh): MapMaterial | undefined { return materialsOf(m)[0] as MapMaterial | undefined; }
+export function materialOf(m: THREE.Mesh): MapMaterial | undefined {
+  if (!m.isMesh) return undefined;
+  const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+  return (Array.isArray(mat) ? mat[0] : mat) as MapMaterial | undefined; // no array built: this runs every frame
+}
 
 export function skyDetailTargets(group: THREE.Object3D | null | undefined): SkyTargets {
   if (!group) return EMPTY;

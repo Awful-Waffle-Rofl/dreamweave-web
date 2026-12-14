@@ -25,7 +25,7 @@ import { skyDetail as sharedRecord, clearSkyDetailRecord, pushSkyDetailDisc, pus
 import { fnv1a } from './moonBake.js';
 import type { SkyBakeSpec } from './skyBake.js';
 import { defaultMoonBakeDeps, runMoonBake, type MoonBakeDeps } from './moonBakeRunner.js';
-import { MOON_SCALE, SUN_GFX_ID, materialOf, skyDetailTargets } from './targets.js';
+import { MOON_SCALE, SUN_GFX_ID, materialOf, skyDetailTargets, type SkyMoon } from './targets.js';
 
 export { MOON_SCALE, SUN_GFX_ID, skyDetailTargets } from './targets.js';
 export type { SkyMoon, SkySun, SkyTargets } from './targets.js';
@@ -77,7 +77,9 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     let wanted = false;
     let lastError: string | null = null;
     let lastReason = 'off';
-    let found = { domes: 0, moons: 0, suns: 0 };
+    const found = { domes: 0, moons: 0, suns: 0 }; // written in place every frame
+    /** One bake spec per found moon (the scan's moon objects are stable until the sky is rebuilt), so a frame builds none. */
+    const moonSpecs = new WeakMap<SkyMoon, SkyBakeSpec>();
     /**
      * Bakes by CONTENT (gfxId, size, source-byte hash), so a TextureManager re-decode of the same disc (a new image object with the same bytes) reuses the bake instead of adding another
      * 1 MB; `byImage` is the per-frame fast path from an image (or, for a map without a usable image, the texture) to its entry.
@@ -141,7 +143,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       if (!wanted || !ctx.effects.skydetail) { lastReason = 'off'; return; }
       const group = ctx.env.skyObjects();
       const { domes, moons, suns } = skyDetailTargets(group);
-      found = { domes: domes.length, moons: moons.length, suns: suns.length };
+      found.domes = domes.length; found.moons = moons.length; found.suns = suns.length;
       if (domes.length + moons.length + suns.length === 0) { lastReason = group ? 'no-targets' : 'no-sky'; return; }
       const sealed = ctx.env.sealedInterior();
       record.on = true;
@@ -150,7 +152,9 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       for (let i = 0; i < moons.length; i++) {
         const moon = moons[i];
         pushSkyDetailMoon(record, moon.gfxId);
-        const d = discFor(moon.gfxId, 'moon', 'moon disc', { kind: 'moon', params: moon.params }, materialOf(moon.disc)?.map);
+        let spec = moonSpecs.get(moon);
+        if (!spec) { spec = { kind: 'moon', params: moon.params }; moonSpecs.set(moon, spec); }
+        const d = discFor(moon.gfxId, 'moon', 'moon disc', spec, materialOf(moon.disc)?.map);
         if (d) pushSkyDetailDisc(record, d);
       }
       for (let i = 0; i < suns.length; i++) {
