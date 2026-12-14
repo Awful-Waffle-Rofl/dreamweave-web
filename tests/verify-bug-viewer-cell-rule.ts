@@ -35,11 +35,14 @@ import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, viewerBeginsIndoors, viewerLand
 import { MAX_VIEWER_PATH, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { viewerLightActive, viewerLightForFrame, viewerLightOn, writeViewerLight } from '../packages/renderer/src/effects/ViewerLight.js';
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.js';
-import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
+import { outsidePortalPolygons as outsidePortalPolygonsAt, type OutsidePortalCellData } from '@ac/world-geom/portalFlood.js';
 import { GLSL_POINT_GUARD, patchLambertVertex } from '../packages/renderer/src/models/RetailLighting.js';
 import { type RetailLightingKind } from '@ac/world-geom/lightingMath.js';
 import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
 import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
+
+/** The outside portals as polygons of three vectors (this file's segment tests use Vector3 methods on the vertices). */
+const outsidePortalPolygons = (ids: Iterable<number>, data: (id: number) => OutsidePortalCellData | null) => outsidePortalPolygonsAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
 
 const R = DungeonCollision.VIEWER_SPHERE_RADIUS;
 

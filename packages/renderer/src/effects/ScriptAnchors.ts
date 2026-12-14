@@ -7,7 +7,7 @@ import { linkedRecord, linkedRoot } from '../models/PartRecordLink.js';
  *
  * Which record an object has:
  *  - a server object: its own (`ServerObject.record`); the local player: the store's `self` record; a DAT static or scenery anchor: the record `StaticAnchorRecords` links it to;
- *  - a held copy (`wielded_N`): the COPY's own record (`HeldRecords`), never its holder's;
+ *  - a held copy: the COPY's own record (`HeldRecords`; it has no node, C1b-3d-3), never its holder's;
  *  - anything else that still has only a three node (a sky object, the front door's preview figure, a probe): a LOOSE record from the private store below. It is linked to nothing,
  *    so nobody writes its pose and its emitters follow the node (`scriptAnchorNode`).
  *

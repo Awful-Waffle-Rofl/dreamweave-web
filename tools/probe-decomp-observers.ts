@@ -39,12 +39,12 @@ const coinVisibleAfter = coinB ? await onB(`const o = som.getObject(${coinB}); r
 results.W2 = `coin 0x${(coinB >>> 0).toString(16)} visible on B before=${coinVisibleBefore} after pickup=${coinVisibleAfter}`;
 
 // W8 — held item survives A's appearance rebuild
-const heldBefore = aGuidOnB ? await onB(`const o = som.getObject(${aGuidOnB}); let n = 0; o && o.mesh && o.mesh.traverse(c => { if (/^wielded_/.test(c.name)) n++; }); return n;`) : -1;
+const heldBefore = aGuidOnB ? await onB(`const o = som.getObject(${aGuidOnB}); let n = 0; o && o.record && (n = o.record.held.length); return n;`) : -1;
 await adminCommand(a, '@ci 45');
 await a.waitForTimeout(3000);
 const wielded = await a.evaluate(`window.acDebug.wieldByName('Leather Cap')`);
 await a.waitForTimeout(5000);
-const heldAfter = aGuidOnB ? await onB(`const o = som.getObject(${aGuidOnB}); let n = 0; o && o.mesh && o.mesh.traverse(c => { if (/^wielded_/.test(c.name)) n++; }); return n;`) : -1;
+const heldAfter = aGuidOnB ? await onB(`const o = som.getObject(${aGuidOnB}); let n = 0; o && o.record && (n = o.record.held.length); return n;`) : -1;
 results.W8 = `A's held items seen by B before=${heldBefore} after wielding a cap (sent=${wielded})=${heldAfter}`;
 
 // A3 — AFK cycle keeps looping on B's copy of A

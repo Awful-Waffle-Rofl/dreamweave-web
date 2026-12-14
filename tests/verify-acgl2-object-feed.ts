@@ -15,11 +15,11 @@ import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type Acgl2Dats, type FrameStats } from '../packages/acgl2/src/index.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
   ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, STORM_EVIDENCE_FRAMES, kindOf, recoloured,
@@ -31,13 +31,14 @@ import { applyViewerFade, withoutViewerFade } from '../packages/renderer/src/sce
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { createObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { dropHeldRecordsOf, setHeldCopyScale } from '../packages/renderer/src/models/HeldRecords.ts';
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
-import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
+import { copyRecord, hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -285,7 +286,7 @@ describe('the recorded session', () => {
   const held = objs.filter((o) => o.wielderId);
 
   // The fixture objects are shared by the tests of this block: whatever a test hung on them (a held-copy node, a per-part flag) goes in every case, pass or fail.
-  afterEach(() => { for (const o of objs) if (o.mesh) { const copies: THREE.Object3D[] = []; o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) copies.push(n); }); for (const c of copies) takeCopyOff(c); refreshRecord(o.mesh); } });
+  afterEach(() => { for (const o of objs) if (o.mesh) { if (o.record !== undefined) dropHeldRecordsOf(o.record); refreshRecord(o.mesh); } });
 
   it('the recording is what these tests assume', () => {
     expect(created.length).toBe(65);
@@ -437,7 +438,7 @@ describe('the recorded session', () => {
     const r = rig(objs);
     const holder = withMesh.find((o) => o.guid === held[0].wielderId)!;
     expect(holder).toBeTruthy();
-    const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData[WIELDED_PLACEMENT_KEY] = 3;
+    const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData.acWieldedPlacement = 3;
     hangCopy(holder.mesh.getObjectByName('part_2')!, copy);
     r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2, KNOBS({ recolour: true }));
     expect(r.errors).toEqual([]);
@@ -1311,7 +1312,7 @@ const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: ()
 function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const withLayer = opts.withLayer ?? true;
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
+  const camera = new THREE.PerspectiveCamera();
   const a = plain(0x80000001, 0x02000001, ItemType.Creature, 10), b = plain(0x80000002, 0x02000002, ItemType.Misc, 20);
   scene.add(a.mesh, b.mesh);
   const layer = new FakeLayer();
@@ -1326,14 +1327,14 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const gl = noopGl();
   const renders: string[] = [];
   const renderer = {
-    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
+    autoClear: true, info: { autoReset: true, reset() {} },
     render(s: THREE.Object3D) {
       if (s !== scene) { renders.push('empty'); return; }
       renders.push('main');
     },
-    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const world = new Map<number, FeedObject>([[a.guid, a], [b.guid, b]]);
   const errors: string[] = [];
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null }, (w, e) => { errors.push(`${w}: ${e instanceof Error ? e.message : String(e)}`); });
@@ -1347,7 +1348,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     load: () => Promise.resolve((init) => { factoryInits.push(init); return inst; }), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
   };
   const enable = async (): Promise<boolean> => { install.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return install.handle.enabled; };
   return { install, frame, enable, layer, calls, a, b, feed, world, renders, errors, factoryInits };
@@ -1445,6 +1446,34 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     expect(r.feed.handleOf(holder.guid)).toBe(h);
     expect(r.layer.scaleCalls).toEqual([[h, 3]]);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+
+  it('C1b-3d-3: a held copy whose scale a ScaleHook ramp rewrites is not rebuilt: the layer gets setScale for the COPY (its own handle) once per change, never for the holder, and none when it holds still', () => {
+    const holder = plain(0x80000112, 0x02000010, ItemType.Creature, 50, 1.5);
+    const item = plain(0x80000113, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const itemH = [...r.layer.attached.keys()][0];
+    expect(r.layer.attached.size).toBe(1);
+    const creates = r.layer.creates;
+    expect(r.layer.scaleCalls).toEqual([]); // the copy was created at its own scale: no call
+    const rec = copyRecord(copy)!;
+    r.run(2);
+    expect(r.layer.scaleCalls).toEqual([]);
+    setHeldCopyScale(rec, 2.5); // what recordScriptScale does for a held copy
+    r.run(3);
+    expect(r.layer.scaleCalls).toEqual([[itemH, 2.5]]);
+    expect(r.layer.creates).toBe(creates); // never rebuilt
+    expect(r.layer.removes).toEqual([]);
+    expect([...r.layer.attached.keys()]).toEqual([itemH]);
+    setHeldCopyScale(rec, 0.5);
+    r.run(2);
+    expect(r.layer.scaleCalls).toEqual([[itemH, 2.5], [itemH, 0.5]]);
+    r.run(3);
+    expect(r.layer.scaleCalls.length).toBe(2); // none per frame while it holds still
   });
 
   it('N8: the host\'s PhysicsState is passed at create (objects and held copies) and a later change calls setPhysicsState once; no change, no call', () => {

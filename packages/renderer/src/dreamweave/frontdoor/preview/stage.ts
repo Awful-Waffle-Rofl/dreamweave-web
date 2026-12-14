@@ -134,7 +134,6 @@ export function wrapInstance(
     instance: () => instance as never,
     wanted: () => !dead,
     contextLost: () => gl.isContextLost(),
-    resetState: () => undefined, // nothing else draws on this context
     presentCanvas: present ? (w, h) => { if (present.width !== w) present.width = w; if (present.height !== h) present.height = h; return present; } : undefined,
     log: (msg, err) => { console.warn(msg, err); },
   });

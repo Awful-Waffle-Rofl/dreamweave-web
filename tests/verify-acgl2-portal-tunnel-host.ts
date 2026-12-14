@@ -28,7 +28,7 @@ function hostRig() {
   const state = { wanted: true, lost: false, attached: false, size: { width: 800, height: 600 } as { width: number; height: number } | null };
   const made: FakeTunnel[] = [];
   const created: Array<{ x: number; y: number; width: number; height: number }> = [];
-  const calls = { reset: 0, invalidate: 0 };
+  const calls = { invalidate: 0 };
   const logs: string[] = [];
   const host = new PortalTunnelHost({
     instance: () => ({
@@ -37,7 +37,6 @@ function hostRig() {
     }),
     wanted: () => state.wanted,
     contextLost: () => state.lost,
-    resetState: () => { calls.reset++; },
     drawingBufferSize: () => state.size,
     log: (m) => { logs.push(m); },
   });
@@ -65,7 +64,6 @@ describe('PortalTunnelHost', () => {
     const t = r.made[0];
     expect(t.starts).toEqual([1000]);
     expect(t.renders).toEqual([{ nowMs: 1016, rollDeg: 12, viewDistanceRatio: 0.5, gameFovDeg: 80 }]);
-    expect(r.calls.reset).toBe(2); // before and after: acgl2 leaves raw GL state
     expect(r.calls.invalidate).toBe(1);
     expect(r.host.drawCount).toBe(1); // a draw that did not render (not open, dats missing, a throw) is not counted
     r.host.setView(1032, 13, null, undefined);
@@ -127,7 +125,7 @@ describe('PortalTunnelHost', () => {
     r.host.open(1);
     let asks = 0;
     const inst = { createPortalTunnel: () => { asks++; throw new Error('attachDats first'); }, invalidateGlState: () => {} };
-    const host = new PortalTunnelHost({ instance: () => inst, wanted: () => true, contextLost: () => false, resetState: () => {}, drawingBufferSize: () => ({ width: 8, height: 8 }), log: (m) => { r.logs.push(m); } });
+    const host = new PortalTunnelHost({ instance: () => inst, wanted: () => true, contextLost: () => false, drawingBufferSize: () => ({ width: 8, height: 8 }), log: (m) => { r.logs.push(m); } });
     host.open(1);
     for (let i = 0; i < 900; i++) host.draw();
     expect(asks).toBe(900);
@@ -147,15 +145,13 @@ describe('PortalTunnelHost', () => {
     expect(r.made).toHaveLength(0);
   });
 
-  it('a throw while drawing ends the tunnel for the session, logs once, and leaves the GL state reset', () => {
+  it('a throw while drawing ends the tunnel for the session, and logs once', () => {
     const r = hostRig();
     r.state.attached = true;
     r.host.open(1);
     r.host.draw();
     r.made[0].throwOnRender = true;
-    const resets = r.calls.reset;
     expect(r.host.draw()).toBe(false);
-    expect(r.calls.reset).toBe(resets + 2); // the reset before the draw and the one after the throw
     expect(r.logs).toHaveLength(1);
     expect(r.made[0].disposed).toBe(1);
     r.host.open(2);

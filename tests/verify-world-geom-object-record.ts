@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { ObjectRecord, ObjectRecordStore, RECORD_NONE, RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
-import { holdCopyRecord, dropHeldRecord, dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
+import { fileHeldCopy, dropHeldCopy, dropHeldRecordsOf, findHeldCopy, heldCopyInfo, heldRecordPoolSize, setHeldCopyScale } from '../packages/renderer/src/models/HeldRecords.ts';
 import { linkPartRecord, linkedRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 
 describe('ObjectRecord defaults', () => {
@@ -261,72 +261,70 @@ describe('held copy records (C1b-1; no scene root needed: a root is any object)'
     expect(r.heldPlacement).toBeNaN();
   });
 
-  it('holdCopyRecord links the copy root, lists the record on the holder and keeps it on a second call; a placement of NaN means none', () => {
-    const holder = new ObjectRecord(), copy = {};
-    const a = holdCopyRecord(holder, copy, 0x80000001, 3, NaN);
-    expect(linkedRecord(copy)).toBe(a);
+  it('fileHeldCopy lists a record of its own on the holder with the item guid, location and placement (NaN means none) and its Setup and scale', () => {
+    const holder = new ObjectRecord();
+    const a = fileHeldCopy(holder, 0x80000001, 3, NaN, { setupId: 0x02000005, objScale: 1.5 });
     expect(holder.held).toEqual([a]);
-    expect([a.heldGuid, a.heldLoc]).toEqual([0x80000001, 3]);
+    expect([a.heldGuid, a.heldLoc, a.objScale]).toEqual([0x80000001, 3, 1.5]);
     expect(a.heldPlacement).toBeNaN();
-    expect(holdCopyRecord(holder, copy, 0x80000001, 4, 9)).toBe(a);
-    expect(holder.held).toHaveLength(1);
-    expect([a.heldLoc, a.heldPlacement]).toEqual([4, 9]);
-    dropHeldRecord(copy);
+    expect(heldCopyInfo(a)).toEqual({ setupId: 0x02000005, objScale: 1.5 });
+    expect(findHeldCopy(holder, 0x80000001)).toBe(a);
+    // The same item again replaces its copy: a NEW record, so the feed sees a new copy; the old one is released first and its record is pooled.
+    const seen: number[] = [];
+    const b = fileHeldCopy(holder, 0x80000001, 4, 9, { setupId: 0x02000005, objScale: 1 }, (r) => seen.push(r.heldLoc));
+    expect(seen).toEqual([3]);
+    expect(holder.held).toEqual([b]);
+    expect([b.heldLoc, b.heldPlacement]).toEqual([4, 9]);
+    dropHeldRecordsOf(holder);
   });
 
-  it('dropHeldRecord resets the record, takes it off the list, unlinks the root and pools it; the next copy gets it back with a newer epoch', () => {
-    const holder = new ObjectRecord(), c1 = {}, c2 = {};
-    const a = holdCopyRecord(holder, c1, 1, 1, 0);
+  it('dropHeldCopy resets the record, takes it off the list and pools it; the next copy gets it back with a newer epoch', () => {
+    const holder = new ObjectRecord();
+    const a = fileHeldCopy(holder, 1, 1, 0, undefined);
     const e = a.epoch;
-    dropHeldRecord(c1);
+    dropHeldCopy(a);
     expect(holder.held).toHaveLength(0);
-    expect(linkedRecord(c1)).toBeUndefined();
     expect(a.heldGuid).toBe(0);
+    expect(heldCopyInfo(a)).toBeUndefined();
     const pooled = heldRecordPoolSize();
-    const b = holdCopyRecord(holder, c2, 2, 1, 0);
+    const b = fileHeldCopy(holder, 2, 1, 0, undefined);
     expect(b).toBe(a); // pooled and reused
     expect(b.epoch).toBeGreaterThan(e);
     expect(heldRecordPoolSize()).toBe(pooled - 1);
-    dropHeldRecord(c2);
-    dropHeldRecord(c2); // idempotent
+    dropHeldCopy(b);
+    dropHeldCopy(b); // idempotent
   });
 
-  it('an object\'s or the player\'s own record is never pooled by dropHeldRecord (it is no copy)', () => {
-    const self = new ObjectRecord(), root = {};
-    linkPartRecord(root, self);
+  it('an object\'s or the player\'s own record is never pooled by dropHeldCopy (it is no copy)', () => {
+    const self = new ObjectRecord();
     self.pos[0] = 3;
     const pooled = heldRecordPoolSize();
-    dropHeldRecord(root);
-    expect(linkedRecord(root)).toBe(self);
+    dropHeldCopy(self);
     expect(self.pos[0]).toBe(3);
     expect(heldRecordPoolSize()).toBe(pooled);
   });
 
-  it('a copy moved to another holder leaves the first list', () => {
-    const h1 = new ObjectRecord(), h2 = new ObjectRecord(), copy = {};
-    const a = holdCopyRecord(h1, copy, 9, 1, 0);
-    const b = holdCopyRecord(h2, copy, 9, 1, 0);
-    expect(h1.held).toHaveLength(0);
-    expect(h2.held).toEqual([b]);
-    void a;
-    dropHeldRecord(copy);
+  it('two copies at one location are siblings on the holder; dropHeldCopy hands back one and leaves the others; dropHeldRecordsOf hands back all', () => {
+    const holder = new ObjectRecord();
+    const r1 = fileHeldCopy(holder, 1, 1, 0, undefined);
+    const r2 = fileHeldCopy(holder, 2, 1, 0, undefined); // the atlatl and its dart: the same location, no nesting
+    const r3 = fileHeldCopy(holder, 3, 3, 0, undefined);
+    expect(holder.held).toEqual([r1, r2, r3]);
+    dropHeldCopy(r2);
+    expect(holder.held).toEqual([r1, r3]);
+    const seen: number[] = [];
+    dropHeldRecordsOf(holder, (r) => seen.push(r.heldGuid));
+    expect(seen.sort()).toEqual([1, 3]);
+    expect(holder.held).toHaveLength(0);
   });
 
-  it('dropHeldRecord hands back one copy and leaves the others; dropHeldRecordsOf hands back all, nested copies included', () => {
-    const holder = new ObjectRecord(), c1 = {}, c2 = {}, c3 = {}, nested = {};
-    const r1 = holdCopyRecord(holder, c1, 1, 1, 0);
-    holdCopyRecord(holder, c2, 2, 2, 0);
-    const r3 = holdCopyRecord(holder, c3, 3, 3, 0);
-    const rn = holdCopyRecord(r3, nested, 4, 1, 0); // a dart on the third copy
-    dropHeldRecord(c2);
-    expect(holder.held).toEqual([r1, r3]);
-    expect(linkedRecord(c2)).toBeUndefined();
+  it('a ScaleHook ramp rewrites the copy\'s scale (what its pose is composed from); a record that is no copy refuses', () => {
+    const holder = new ObjectRecord();
+    const c = fileHeldCopy(holder, 5, 1, 0, { setupId: 1, objScale: 1 });
+    expect(setHeldCopyScale(c, 2.5)).toBe(true);
+    expect([c.objScale, heldCopyInfo(c)!.objScale]).toEqual([2.5, 2.5]);
+    expect(setHeldCopyScale(holder, 2)).toBe(false);
+    expect(holder.objScale).toBe(1);
     dropHeldRecordsOf(holder);
-    expect(holder.held).toHaveLength(0);
-    expect(linkedRecord(c1)).toBeUndefined();
-    expect(linkedRecord(c3)).toBeUndefined();
-    expect(linkedRecord(nested)).toBeUndefined(); // the nested copy went with its holder copy
-    expect(r3.held).toHaveLength(0);
-    void rn;
   });
 });

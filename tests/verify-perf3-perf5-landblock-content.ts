@@ -26,7 +26,7 @@ import { openDats, makeCensusStreamer, landblockContentCensus } from '../tools/l
 import { collectBuildingStabCells } from '../packages/renderer/src/world/buildingCells.js';
 import { createLandblockSceneryBuilder } from '../packages/renderer/src/world/LandblockScenery.js';
 import { generateScenery, makeTerrainSampler, buildingCellMask } from '../packages/renderer/src/terrain/SceneryGenerator.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { sceneryPlacementPose } from '../packages/world-geom/src/sceneryPlacement.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 
 const HAS_DATS = existsSync('dat/client_cell_1.dat') && existsSync('dat/client_portal.dat');
@@ -107,7 +107,9 @@ describe.skipIf(!HAS_DATS)('PERF.3 / PERF.5 — landblock content over the real 
     expect(expected.length).toBeGreaterThan(0);
     expect(got.entries).toHaveLength(expected.length);
     expect(got.entries[0].objId).toBe(expected[0].objId);
-    expect(got.entries[0].matrix.equals(SceneryInstancer.placementMatrix(expected[0], 0xa9 * 192, 0xb3 * 192))).toBe(true);
+    const pose = new Float64Array(8);
+    sceneryPlacementPose(pose, expected[0], 0xa9 * 192, 0xb3 * 192);
+    expect(Array.from(got.entries[0].pose)).toEqual(Array.from(pose));
     expect(got.collisionKeys).toHaveLength(0); // no physics models resolved here
   });
 });

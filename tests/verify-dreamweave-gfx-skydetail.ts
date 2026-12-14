@@ -8,6 +8,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, GFX_FEATURES, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -355,7 +356,7 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   });
   const bag: Record<string, unknown> = {};
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
-  const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
+  const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as WorldCanvas;
   return {
     ctrl, inst, group, discs, dome, other, env, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,

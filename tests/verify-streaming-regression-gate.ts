@@ -8,7 +8,7 @@
  *  - armor drew flat / untextured: a texture decoded while its streamed
  *    palette was missing was cached for good (TextureManager);
  *  - the login gate prefetches every queued object's icon with its model;
- *  - held items built across a miss are found again for the re-attach.
+ *  (held items built across a miss: the held copy is a record the object feed re-dresses until complete, C1b-3d-3; pinned in verify-acgl2-object-feed.ts)
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
@@ -18,7 +18,6 @@ import { TextureManager } from '../packages/renderer/src/models/TextureManager.j
 import { iconRoots, queuedObjectRoots } from '../packages/renderer/src/dat/streaming/ArrivalEvents.js';
 import { DatStore, fileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
 import { MemoryObjectCache } from '../packages/renderer/src/dat/streaming/ObjectCache.js';
-import { WIELDED_BUILT_WITH_MISS_KEY, buildWieldedItemMesh, wieldedMeshesBuiltWithMiss } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { FakeBucket, buildManifest, buildPack } from './_harness/datSet.js';
 import { installDomGlobals, loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
 
@@ -137,26 +136,6 @@ describe('the login gate prefetches icons with models', () => {
     ]);
     for (const id of [0x02000001, 0x06001234, 0x06005678, 0x06009abc, 0x06000fef]) expect(roots).toContain(fileKey('portal', id));
     expect(iconRoots({ iconId: 0x06000001 }, [0x06000002, 0])).toEqual([fileKey('portal', 0x06000001), fileKey('portal', 0x06000002)]);
-  });
-});
-
-describe('held items built across a streamed miss', () => {
-  it('are marked with their placement and found under the wielder for the re-attach', () => {
-    const builder = {
-      createSetupMeshWithOverrides: () => { noteDatMiss(); return new THREE.Group(); },
-    };
-    const mesh = buildWieldedItemMesh(builder, { setupId: 0x02000155, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] }, 3, () => null)!;
-    expect(mesh.userData[WIELDED_BUILT_WITH_MISS_KEY]).toBe(true);
-    mesh.name = 'wielded_3';
-    mesh.userData.wieldedGuid = 0x8000bb5c;
-    const part = new THREE.Group();
-    part.add(mesh);
-    const wielder = new THREE.Group();
-    wielder.add(part);
-    expect(wieldedMeshesBuiltWithMiss(wielder)).toEqual([{ wieldedGuid: 0x8000bb5c, wielderGuid: undefined, parentLocation: 3, placement: 3 }]);
-    const clean = buildWieldedItemMesh({ createSetupMeshWithOverrides: () => new THREE.Group() },
-      { setupId: 0x02000155, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] }, 0, () => null)!;
-    expect(clean.userData[WIELDED_BUILT_WITH_MISS_KEY]).toBeUndefined();
   });
 });
 

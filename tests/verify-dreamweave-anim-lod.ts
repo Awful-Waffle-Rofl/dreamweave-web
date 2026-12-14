@@ -1,17 +1,15 @@
 /**
  * Animation LOD (dreamweave/perf/animLod.ts, `?animlod=<metres>`): a creature that is not engaged and is farther from the player than the lever
- * holds its pose (no sequence step) while its body keeps interpolating; looping DAT statics past the lever hold theirs.
+ * holds its pose (no sequence step) while its body keeps interpolating. (Looping DAT statics held theirs too until C3-z deleted the three meshes they animated.)
  *
  * Layers, each pinning what the runtime receives:
  *   1. the pure rules: the switch parser, the freeze rule with its hysteresis, the engaged test;
  *   2. the real ServerObjectManager.updateAnimations with a counting entity: the freeze edge, position-only movement, every exemption, the
  *      hysteresis, the thaw frame, the engaged hold, the off switch, the frame gauges;
- *   3. the real StaticAnimationDriver on a fake Animation: the same rule for looping statics.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
   animLodDisplaced, animLodMoving, installAnimLodExempt, newMoveAnchor, animLodStats, animLodThawDistance, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride,
@@ -25,10 +23,10 @@ import type { MotionTable, MotionData } from '@ac/dat-parser/file-types/MotionTa
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
-import { attachHeldChild, WIELDED_PLACEMENT_KEY, WIELDED_SCALE_KEY, WIELDED_SETUP_KEY } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { attachHeldChild } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: the ORACLE node here
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 
 const LB = 0xA9B40017;
@@ -132,7 +130,7 @@ function fakeEntity() {
     activeMotionTable: null, currentStyleId: STYLE, motionsPending: false, isHoldingForAnimation: false, isPlayingAction: false,
     motion: 0, animationPlayer: undefined, isDead: false, removeLinkAnimations: () => {}, setForwardMotion: () => true,
   };
-  const ent = { motionManager: mm, update: (dt: number) => { calls.push({ dt }); } };
+  const ent = { motionManager: mm, update: (dt: number) => { calls.push({ dt }); }, poseCurrent: () => {} };
   return { ent, mm, calls };
 }
 
@@ -201,6 +199,22 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(parts.length).toBe(2);
     expect(parts.every((p) => !p.matrixAutoUpdate), 'held while frozen').toBe(true);
     expect(r.obj.mesh!.matrixAutoUpdate, 'the root keeps its walk').toBe(true);
+    r.st.d = 10; r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
+  });
+
+  it('an appearance rebuild of a frozen creature holds the new part nodes, and a thaw gives them back', () => {
+    const r = rig(); r.st.d = 90; r.run(2);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    const before = r.obj.mesh!;
+    r.som.updateAppearance({ guid: GUID, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 5 } as never);
+    const after = r.obj.mesh!;
+    expect(after, 'the mesh was rebuilt').not.toBe(before);
+    expect(r.obj.animLod?.frozen, 'still frozen').toBe(true);
+    const parts = after.children.filter((c) => c.name.startsWith('part_'));
+    expect(parts.length).toBe(2);
+    expect(parts.every((p) => !p.matrixAutoUpdate), 'the new parts are held').toBe(true);
     r.st.d = 10; r.run(1);
     expect(r.obj.animLod?.frozen).toBe(false);
     expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
@@ -381,104 +395,7 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
   });
 });
 
-// ---- StaticAnimationDriver --------------------------------------------------------------------------------------------------------
-
-const ID = { w: 1, x: 0, y: 0, z: 0 };
-function fakeAnim(n = 4): Animation {
-  const partFrames = Array.from({ length: n }, (_, f) => ({
-    frames: [{ origin: { x: 0, y: 0, z: f }, orientation: ID }, { origin: { x: 2, y: 0, z: 0 }, orientation: ID }],
-    hooks: [],
-  }));
-  return { id: 0x03000001, flags: 0, numParts: 2, numFrames: n, posFrames: [], partFrames } as unknown as Animation;
-}
-
-function staticAt(x: number): THREE.Group {
-  const g = new THREE.Group();
-  for (let i = 0; i < 2; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; g.add(p); }
-  tagStaticDefaultAnimation(g, 0x02000493, 0x03000001);
-  g.position.set(x, 0, 0);
-  g.updateMatrixWorld(true);
-  return g;
-}
-
-describe('StaticAnimationDriver - the distance freeze', () => {
-  beforeEach(() => { setPoseBlend(false); });
-  afterEach(() => { setPoseBlend(true); setAnimLodOverride(null); });
-
-  function rigStatic(x: number, lever = 80) {
-    const view = { x: 0, y: 0, z: 0 };
-    let on = lever;
-    const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => on, viewer: () => view });
-    const node = staticAt(x);
-    driver.attach(node);
-    const step = () => driver.update(1 / 30 + 1e-6);
-    const frozen = (n: THREE.Object3D = node): boolean => { let f = false; driver.forEachRunning((x, fz) => { if (x === n) f = fz; }); return f; };
-    return { driver, node, view, step, frozen, setLever: (m: number) => { on = m; } };
-  }
-
-  it('near (79.9 m): loops as before; far (80.1 m): holds its pose (no step)', () => {
-    const near = rigStatic(79.9);
-    near.step(); near.step();
-    expect(near.node.children[0].position.y).toBe(2);
-    const far = rigStatic(80.1);
-    far.step();
-    const held = far.node.children[0].position.y;
-    far.step(); far.step();
-    expect(far.node.children[0].position.y).toBe(held);
-    expect(far.frozen()).toBe(true);
-    expect(animLodStats.frozenStatics).toBe(1);
-    expect(animLodStats.animatedStatics).toBe(0);
-  });
-
-  it('hysteresis and the thaw: resumes from the held frame, one step', () => {
-    const r = rigStatic(81);
-    r.step(); r.step();
-    expect(r.frozen()).toBe(true);
-    const held = r.node.children[0].position.y;
-    r.view.x = 4; r.step(); // 77 m: still frozen
-    expect(r.node.children[0].position.y).toBe(held);
-    r.view.x = 7; r.step(); // 74 m: thawed, one ordinary step
-    expect(r.frozen()).toBe(false);
-    expect(r.node.children[0].position.y).toBe((held + 1) % 4);
-    expect(animLodStats.animatedStatics).toBe(1);
-  });
-
-  it('lever 0 or no viewer never freezes, and turning the lever off thaws', () => {
-    const off = rigStatic(500, 0);
-    off.step(); off.step();
-    expect(off.frozen()).toBe(false);
-    const noView = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => 80, viewer: () => null });
-    const n = staticAt(500); noView.attach(n);
-    noView.update(1 / 30 + 1e-6);
-    let noViewFrozen = false; noView.forEachRunning((_x, fz) => { noViewFrozen = fz; });
-    expect(noViewFrozen).toBe(false);
-    const r = rigStatic(500);
-    r.step();
-    expect(r.frozen()).toBe(true);
-    r.setLever(0); r.step();
-    expect(r.frozen()).toBe(false);
-  });
-
-  it('an unknown position (matrixWorld never walked) never freezes; detach thaws', () => {
-    const view = { x: 1000, y: 0, z: 0 }; // far from the unwalked identity matrix, so only the unknown-position rule can keep it animating
-    const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => 80, viewer: () => view });
-    const g = new THREE.Group();
-    g.add(new THREE.Object3D(), new THREE.Object3D());
-    tagStaticDefaultAnimation(g, 1, 0x03000001);
-    g.position.set(500, 0, 0); // matrixWorld still identity: not walked yet
-    driver.attach(g);
-    const frozenNow = (): boolean => { let f = false; driver.forEachRunning((x, fz) => { if (x === g) f = fz; }); return f; };
-    driver.update(1 / 30 + 1e-6);
-    expect(frozenNow()).toBe(false);
-    g.updateMatrixWorld(true);
-    view.x = 0; // and once walked, 500 m from the viewer, it freezes
-    driver.update(1 / 30 + 1e-6);
-    expect(frozenNow()).toBe(true);
-    driver.detach(g);
-    let running = 0; driver.forEachRunning(() => { running++; });
-    expect(running).toBe(0); // detached: the driver holds nothing of it
-  });
-});
+// C3-z: the looping DAT statics' distance freeze is gone with the three meshes it froze (acgl2 steps them with retail's own pacing: no distance gate, StaticAnimations).
 
 describe('animLodDistance - the live lever', () => {
   afterEach(() => { setAnimLodOverride(null); });
@@ -942,10 +859,9 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     const item = new THREE.Group();
     ITEM_FRAMES.forEach((fr, i) => { const g = new THREE.Group(); g.name = `part_${i}`; pose(g, fr, i === 1 ? { x: 1, y: 2, z: 0.5 } : undefined); item.add(g); });
     item.scale.setScalar(1.3);
-    item.userData[WIELDED_PLACEMENT_KEY] = 0; item.userData[WIELDED_SETUP_KEY] = ITEM; item.userData[WIELDED_SCALE_KEY] = 1.3;
     pose(item, HOLD);
-    attachHeldChild(r.obj.mesh!, holderParts[1], item, 1, 0x80000099);
-    const copyRec = r.obj.record!.held[0];
+    attachHeldChild(r.obj.mesh!, holderParts[1], item, 1, 0x80000099); // only the ORACLE: what the old tree's node says
+    const copyRec = fileHeldCopy(r.obj.record!, 0x80000099, 1, 0, { setupId: ITEM, objScale: 1.3 }); // the copy: a record on the holder (C1b-3d-3)
     return { ...r, player, sources, item, copyRec, holderParts, draw, step: (n = 1) => { r.run(n); } };
   }
 
@@ -966,8 +882,8 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
   it('root and part emitters on a copy start where the old tree puts them, at the frame the holder was drawn with', () => {
     const w = world();
     w.step(2);
-    w.player.play(script(0xffffffff) as never, scriptAnchor(w.item));
-    w.player.play(script(1) as never, scriptAnchor(w.item));
+    w.player.play(script(0xffffffff) as never, w.copyRec);
+    w.player.play(script(1) as never, w.copyRec);
     expect(w.sources.length).toBe(2);
     expect((w.sources[0] as { kind?: string }).kind).toBe('record');
     expect((w.sources[1] as { kind?: string }).kind).toBe('record');
@@ -979,8 +895,8 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
   it('follows the frame drawn: through a distance freeze (no pose step) the holder\'s root moves it, and a thaw onto a new frame moves it again', () => {
     const w = world();
     w.step(2);
-    w.player.play(script(0xffffffff) as never, scriptAnchor(w.item));
-    w.player.play(script(1) as never, scriptAnchor(w.item));
+    w.player.play(script(0xffffffff) as never, w.copyRec);
+    w.player.play(script(1) as never, w.copyRec);
     w.calls.length = 0;
     // frozen: far away, not engaged: the entity is not stepped, its drawn frame is the last one
     w.st.d = 120;
@@ -1009,7 +925,7 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
   it('reads nothing from the copy tree: a copy node moved by hand moves no emitter', () => {
     const w = world();
     w.step(2);
-    w.player.play(script(0xffffffff) as never, scriptAnchor(w.item));
+    w.player.play(script(0xffffffff) as never, w.copyRec);
     const want = oracle(w.item);
     w.item.position.x += 40; // the old read would follow this
     w.item.updateWorldMatrix(true, false);

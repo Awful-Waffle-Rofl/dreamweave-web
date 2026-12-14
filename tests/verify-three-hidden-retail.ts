@@ -6,7 +6,7 @@
  *  - CPhysicsObj::UpdatePositionInternal @ 00512c30 skips CPartArray::Update (the sequence step) while 0x4000 is set.
  *  - CPhysicsPart::Draw @ 0050d7a0 skips a no-draw part, so the select pass cannot find it.
  * Everything here goes through the real ServerObjectManager and real THREE objects: what the runtime receives is the
- * mesh visibility, the held copies' visibility and the AnimatedEntity.update calls. (The pick result of a Hidden or NoDraw object was three's raycast, deleted with it
+ * mesh visibility, whether each held copy is drawn (`heldCopyShown`: a held item is a record on its holder, C1b-3d-3) and the AnimatedEntity.update calls. (The pick result of a Hidden or NoDraw object was three's raycast, deleted with it
  * (P5): acgl2's find answers from the parts it drew, and the object feed's draw verdict for Hidden and NoDraw is pinned in tests/verify-acgl2-object-feed.ts.)
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 
 const HOLDER = 0x50000001;
 const SWORD = 0x80000010;
@@ -54,12 +54,10 @@ function rig(physicsState = 0) {
   const holder = som.createObject(createData(HOLDER, physicsState))!;
   holder.mesh!.position.set(0, 0, 0);
   holder.mesh!.updateMatrixWorld(true);
-  /** Hang a held copy (a box `dz` above its parent part) on `part` of `root`, as main.ts attachWieldedToCreature does. */
-  const hold = (root: THREE.Object3D, part: THREE.Object3D, guid: number, dz: number): THREE.Group => {
-    const copy = setupMesh();
-    copy.position.set(0, 0, dz);
-    attachHeldChild(root, part, copy, 1, guid);
-    return copy;
+  /** File a held item (a copy record on the holder's record, as main.ts attachWieldedToCreature does) and answer the item as the object manager sees it. */
+  const hold = (guid: number): { guid: number; wielderId: number } => {
+    fileHeldCopy(holder.record!, guid, 1, 0, { setupId: 0x02000002, objScale: 1 });
+    return { guid, wielderId: HOLDER };
   };
   return { som, holder, hold };
 }
@@ -106,47 +104,45 @@ describe('a Hidden-only root is drawn', () => {
 });
 
 describe('a Hidden holder no-draws only its direct held copies (set_hidden @ 00514c60)', () => {
+  const shown = (som: ServerObjectManager, item: { guid: number; wielderId: number }): boolean => som.heldCopyShown(item as never);
+
   it('hides the held copy, keeps the holder\'s own part, and the copy returns when the bit clears', () => {
     const { som, holder, hold } = rig();
-    const part = holder.mesh!.getObjectByName('part_0')!;
-    const sword = hold(holder.mesh!, part, SWORD, 5);
-    som.updateInteriorVisibility(() => undefined);
-    expect(drawn(sword)).toBe(true);
+    const sword = hold(SWORD);
+    expect(shown(som, sword)).toBe(true);
 
     som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
-    expect(drawn(part)).toBe(true);
-    expect(drawn(sword)).toBe(false);
+    expect(drawn(holder.mesh!.getObjectByName('part_0')!)).toBe(true);
+    expect(shown(som, sword)).toBe(false);
 
     som.setPhysicsState(HOLDER, 0, 2);
-    expect(drawn(sword)).toBe(true);
+    expect(shown(som, sword)).toBe(true);
   });
 
-  it('a copy attached while the holder is Hidden is hidden by the next frame pass (set_parent @ 00515a90)', () => {
-    const { som, holder, hold } = rig(PhysicsState.Hidden);
-    const sword = hold(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, SWORD, 5);
-    expect(sword.visible).toBe(true);
-    som.updateInteriorVisibility(() => undefined);
-    expect(drawn(sword)).toBe(false);
+  it('a copy attached while the holder is Hidden is not drawn (set_parent @ 00515a90)', () => {
+    const { som, hold } = rig(PhysicsState.Hidden);
+    expect(shown(som, hold(SWORD))).toBe(false);
   });
 
-  it('a copy hidden for another reason is left alone by a holder that was never Hidden', () => {
-    const { som, holder, hold } = rig();
-    const sword = hold(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, SWORD, 5);
-    som.updateInteriorVisibility(() => undefined);
-    sword.visible = false; // e.g. a script's NoDraw hook
-    som.updateInteriorVisibility(() => undefined);
-    som.updateInteriorVisibility(() => undefined);
-    expect(sword.visible).toBe(false);
-  });
-
-  it('retail clears every child\'s no-draw when Hidden clears, whatever hid it (set_hidden(0) @ 00514c60)', () => {
-    const { som, holder, hold } = rig();
-    const sword = hold(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, SWORD, 5);
-    sword.visible = false; // hidden by something else first
+  it('every copy of the holder goes with it, and a copy of another holder is untouched', () => {
+    const { som, hold } = rig();
+    const sword = hold(SWORD), arrow = hold(ARROW);
+    const OTHER = 0x50000002;
+    const other = som.createObject(createData(OTHER, 0))!;
+    fileHeldCopy(other.record!, 0x80000012, 1, 0, { setupId: 0x02000002, objScale: 1 });
     som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
-    expect(sword.visible).toBe(false);
+    expect([shown(som, sword), shown(som, arrow)]).toEqual([false, false]);
+    expect(shown(som, { guid: 0x80000012, wielderId: OTHER })).toBe(true);
     som.setPhysicsState(HOLDER, 0, 2);
-    expect(sword.visible).toBe(true);
+    expect([shown(som, sword), shown(som, arrow)]).toEqual([true, true]);
+  });
+
+  it('a holder that is itself not drawn (NoDraw, culled) draws none of its copies', () => {
+    const { som, holder, hold } = rig();
+    const sword = hold(SWORD);
+    som.setPhysicsState(HOLDER, PhysicsState.NoDraw, 1);
+    expect(holder.mesh!.visible).toBe(false);
+    expect(shown(som, sword)).toBe(false);
   });
 });
 

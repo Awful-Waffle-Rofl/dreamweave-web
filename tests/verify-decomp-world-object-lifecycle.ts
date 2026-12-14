@@ -14,11 +14,12 @@
  *    same instance → update in place; older → dropped; newer / UpdateObject
  *    → rebuilt.
  */
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { parseCreateObject, PhysicsTimestamp, type CreateObjectData } from '@ac/network';
 import {
-  ServerObjectManager, takeHeldAttachments, restoreHeldAttachments,
+  ServerObjectManager,
 } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 // ─── helpers ───────────────────────────────────────────────────────────────
@@ -345,14 +346,11 @@ describe('DECOMP.invented-terrain-snap — server Z is used as sent', () => {
 // ─── DECOMP.objdesc-drops-held-item ───────────────────────────────────────
 
 describe('DECOMP.objdesc-drops-held-item — an ObjDesc rebuild keeps held objects', () => {
-  it('the wielded mesh moves onto the rebuilt holding part', () => {
+  it('the held copy keeps its record (instance and epoch) across the rebuild: it is a record on the holder, not a part of the mesh (C1b-3d-3)', () => {
     const { som, builds } = makeSOM();
     const npc = som.createObject(createData(0x7301, { itemType: 0x10 /* Creature */ }))!;
-    const sword = new THREE.Group();
-    sword.name = 'wielded_1';
-    sword.userData.wieldedGuid = 0x7302;
-    sword.position.set(0.1, 0.2, 0.3);
-    npc.mesh!.getObjectByName('part_1')!.add(sword);
+    const copy = fileHeldCopy(npc.record!, 0x7302, 1, NaN, { setupId: 0x02000002, objScale: 1 });
+    const epoch = copy.epoch;
 
     som.updateAppearance({
       guid: 0x7301, basePalette: 0, subPalettes: [], textureChanges: [],
@@ -361,26 +359,9 @@ describe('DECOMP.objdesc-drops-held-item — an ObjDesc rebuild keeps held objec
 
     expect(builds).toHaveLength(2);
     expect(npc.mesh).toBe(builds[1]);
-    const part = npc.mesh!.children.find(c => c.name === 'part_1')!;
-    expect(part.children).toContain(sword);
-    expect(sword.position.toArray()).toEqual([0.1, 0.2, 0.3]); // holding-location frame kept
+    expect(npc.record!.held).toEqual([copy]); // the list never lost it
+    expect(copy.epoch).toBe(epoch);
+    expect(copy.heldGuid).toBe(0x7302);
   });
 
-  it('take/restore only touch held objects and match parts by direct child name', () => {
-    const root = new THREE.Group();
-    const p0 = new THREE.Group(); p0.name = 'part_0'; root.add(p0);
-    const lod = new THREE.Mesh(); p0.add(lod);
-    const shield = new THREE.Group(); shield.name = 'wielded_3'; p0.add(shield);
-    // The held shield's own setup has a part_1 too — it must not be picked.
-    const inner = new THREE.Group(); inner.name = 'part_1'; shield.add(inner);
-    const held = takeHeldAttachments(root);
-    expect(held.map(h => h.partName)).toEqual(['part_0']);
-    expect(p0.children).toEqual([lod]);
-
-    const rebuilt = new THREE.Group();
-    const n0 = new THREE.Group(); n0.name = 'part_0'; rebuilt.add(n0);
-    expect(restoreHeldAttachments(rebuilt, held)).toEqual([]);
-    expect(n0.children).toEqual([shield]);
-    expect(restoreHeldAttachments(new THREE.Group(), takeHeldAttachments(rebuilt))).toHaveLength(1);
-  });
 });

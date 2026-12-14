@@ -31,7 +31,7 @@
  * ---- Held items ------------------------------------------------------------------------------------------------------------
  * The matrix of a held item is `@ac/world-geom` `heldItemMatrixInto` (C3.4): the holder part's world matrix (holder entry with ObjScale x the part's
  * current frame with its Setup scale) x the holding location frame x the item's own scale, with the scale chain divided back out (retail does not scale a
- * child by its holder; the three.js client hangs the copy under the scaled part node and cancels the chain, `cancelHolderScale`). The chain scale is
+ * child by its holder; the host files the copy as a record on the holder, and `heldItemMatrixInto` does the cancelling). The chain scale is
  * `holder ObjScale x the part's Setup scale`, in AC axes. The item's parts are then `heldRoot x the item part's placement frame`, which is exactly what
  * the band composes for an object posed with `entry = heldRoot`.
  *

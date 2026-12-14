@@ -4,34 +4,29 @@
  */
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { installAcgl2, type Acgl2HeldStatics, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
 
-/** A looping static as the streamer builds it: a Group at a place with part_N meshes and a DAT light riding it. */
-function staticGroup(setupId: number, x: number, y: number, z: number): { g: THREE.Group; meshes: THREE.Mesh[]; light: THREE.PointLight } {
+/** A looping static's stand-in: a Group at a place with part_N meshes and a DAT light riding it. */
+function staticGroup(_setupId: number, x: number, y: number, z: number): { g: THREE.Group; meshes: THREE.Mesh[]; light: THREE.PointLight } {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   const meshes = [new THREE.Mesh(), new THREE.Mesh()];
   meshes.forEach((m, i) => { m.name = `part_${i}`; g.add(m); });
   const light = new THREE.PointLight(); g.add(light);
-  tagStaticDefaultAnimation(g, setupId, 0x03000001);
   return { g, meshes, light };
 }
-
-/** A driver registry with these nodes "running" (the same call shape as StaticAnimationDriver.forEachRunning). */
-const running = (nodes: THREE.Object3D[]) => ({ forEachRunning: (visit: (n: THREE.Object3D, frozen: boolean) => void) => { for (const n of nodes) visit(n, false); } });
 
 const STATS: FrameStats = { draws: 1, glCalls: 1, programSwitches: 1, textureBinds: 1, triangles: 1, partsTested: 1, partsDrawn: 1, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 2688, blocksRefused: 0, blocksEvicted: 0 };
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
 function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
+  const camera = new THREE.PerspectiveCamera();
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
   const s = staticGroup(0x02000001, 10, 2, 30), other = staticGroup(0x02000002, 90, 2, 90);
@@ -40,11 +35,11 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
   const watch = [land, ...s.meshes, ...other.meshes, s.g];
   const gl = noopGl();
   const renderer = {
-    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
+    autoClear: true, info: { autoReset: true, reset() {} },
     render(sc: THREE.Object3D) { if (sc === scene) for (const o of watch) if (!o.visible) hiddenAtRender.push(o); },
-    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const calls: string[] = [];
   const held = { version: 1, holds: (id: number) => id === 0x02000001 };
   const a = {
@@ -66,7 +61,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
     log: (m) => { logs.push(m); }, now: (() => { let t = 0; return () => (t += 1500); })(),
   });
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
   };
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
   return { inst, a, frame, enable, hiddenAtRender, s, other, land, inits, logs };

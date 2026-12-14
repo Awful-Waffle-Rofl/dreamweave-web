@@ -31,22 +31,19 @@ const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(async () => {
   const h = som.getObject(${holderGuid}); if (!h || !h.mesh) return null;
   h.mesh.updateMatrixWorld(true);
   const out = [];
-  h.mesh.traverse((o) => {
-    if (!o.name || !o.name.startsWith('wielded_') || !o.userData || !o.userData.wieldedGuid) return;
-    const item = som.getObject(o.userData.wieldedGuid);
-    const ws = o.getWorldScale(new o.scale.constructor());
-    const rec = anchors.scriptAnchorIfAny(o);
+  for (const rec of h.record.held) { // C1b-3d-3: a held item is a copy RECORD on its holder (no node): its scale is the record's, its fade is the item's own translucency
+    const item = som.getObject(rec.heldGuid);
     const systems = [...(psp.objectSystems.get(rec) || []), ...((psp.emittersById.get(rec) || new Map()).values())];
     const irec = item && item.mesh ? anchors.scriptAnchorIfAny(item.mesh) : undefined;
     const ownSystems = irec ? [...(psp.objectSystems.get(irec) || []), ...((psp.emittersById.get(irec) || new Map()).values())] : [];
-    let minOpacity = 1; o.traverse((m) => { if (m.isMesh) for (const mat of [].concat(m.material)) minOpacity = Math.min(minOpacity, mat.opacity); });
+    const minOpacity = 1 - (item && item.translucency ? item.translucency : 0);
     out.push({
-      item: o.userData.wieldedGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,
-      worldScale: +ws.x.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.mesh.scale.x.toFixed(3),
+      item: rec.heldGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,
+      worldScale: +rec.objScale.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.mesh.scale.x.toFixed(3),
       emitters: systems.length, emittersVisible: systems.filter((s) => s.object3D.visible).length,
       ownMeshEmittersVisible: ownSystems.filter((s) => s.object3D.visible).length, minOpacity: +minOpacity.toFixed(3),
     });
-  });
+  }
   return out;
 })()`) as Promise<Array<{ item: number; name: string | null; wcid: number | null; worldScale: number; itemScale: number; holderScale: number; emitters: number; emittersVisible: number; ownMeshEmittersVisible: number; minOpacity: number }> | null>;
 

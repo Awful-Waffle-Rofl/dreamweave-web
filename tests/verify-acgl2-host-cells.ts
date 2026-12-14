@@ -23,7 +23,9 @@ import {
   type Acgl2CellFeed, type CellFrame, type CellFrameSources, type IndoorViewLike, type SurfaceBlockLike,
 } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import type { CellCamera, CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
-import { cellPortalGraph, floodIndoorClips, floodIndoorView, type CellPortalData, type ClipRect } from '../packages/renderer/src/scene/IndoorView.js';
+import { cellPortalGraph, type CellPortalData, type ClipRect } from '@ac/world-geom/portalFlood.js';
+import { floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
+import { cellArraysOf, floodFromCamera } from './_harness/indoorFlood.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
@@ -553,9 +555,9 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     expect(fake.last.pool).toEqual([B, C]);
   });
 
-  it('F1 indoor view through the REAL path: the clip rectangles are the CURRENT frame flood of the real indoor view context (no cellClip on it), arrive as full ids, and are what renderIndoorView would flood', () => {
-    // A real cell graph (cellPortalGraph over synthetic cell data) and the real IndoorView flood, from a real camera. The context is shaped like
-    // sceneManager.indoorView: blockKey, cells, viewerCell, portalGraph - and NO cellClip.
+  it('F1 indoor view through the REAL path: the clip rectangles are the CURRENT frame flood of the real indoor view context (no cellClip on it), arrive as full ids, and are what the portal flood answers', () => {
+    // A real cell graph (cellPortalGraph over synthetic cell data) and the real portal flood, from a real camera. The record is shaped like
+    // the indoor-view record: blockKey, cells, viewerCell, portalGraph - and NO cellClip.
     const quad = (x: number): { x: number; y: number; z: number }[] => [{ x, y: -1, z: 0 }, { x, y: 1, z: 0 }, { x, y: 1, z: 2 }, { x, y: -1, z: 2 }];
     const PORTALS: Record<number, { x: number; flags: number; other: number }[]> = {
       0x101: [{ x: 10, flags: 0, other: 0x102 }], 0x102: [{ x: 10, flags: 2, other: 0x101 }, { x: 20, flags: 0, other: 0x103 }], 0x103: [{ x: 20, flags: 2, other: 0x102 }],
@@ -591,13 +593,13 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     w.indoor = ctx;
     const own = new Map<number, ClipRect>();
     const src = w.sources();
-    src.indoorClip = () => floodIndoorClips(ctx, cam, own);          // the host's source: the flood renderIndoorView makes, now
+    src.indoorClip = () => floodIndoorClips(ctx, cellArraysOf(cam), own);          // the host's source: the flood on the camera arrays, now
 
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
     hub.update(src, CAMERA, 1);
-    const want = floodIndoorView(0x101, graph, cam, new Map());
+    const want = floodFromCamera(0x101, graph, cam, new Map());
     expect(want.size).toBe(3);                                       // the flood reaches all three cells from here
     expect(fake.last.mode).toBe(CELL_MODE_INDOOR_VIEW);
     expect(fake.last.rects.map((r) => r[0])).toEqual([full(BLOCK_A, 0x101), full(BLOCK_A, 0x102), full(BLOCK_A, 0x103)]);
@@ -619,7 +621,7 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     expect(fake.last.pool).toEqual([0x101, 0x102, 0x103].map((i) => full(BLOCK_A, i)));
     expect(fake.last.drawn).toEqual(threeVisible(w));
     // No portal data: the helper answers null and leaves `out` alone.
-    expect(floodIndoorClips({ portalGraph: undefined, viewerCell: 0x101 }, cam, own)).toBeNull();
+    expect(floodIndoorClips({ portalGraph: null, viewerCell: 0x101 }, cellArraysOf(cam), own)).toBeNull();
     // A frame with no indoor view drops the rects and the pool; the landscape flag follows the host.
     w.indoor = null; w.landscape = false;
     hub.update(w.sources(), CAMERA, 4);
@@ -748,7 +750,6 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
     const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
     const portalDb = openDat(DAT_PATHS.portal);
     const cellDb = openDat(DAT_PATHS.cell);

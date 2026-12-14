@@ -5,11 +5,11 @@
  */
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 
 const STATS: FrameStats = { draws: 1, glCalls: 1, programSwitches: 1, textureBinds: 1, triangles: 1, partsTested: 1, partsDrawn: 1, cullMs: 0, submitMs: 0, blocksLoaded: 0, blocksCapacity: 0, blocksRefused: 0, ...({} as object) } as FrameStats;
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
@@ -29,13 +29,12 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
   const gl = new Proxy({} as Record<string, unknown>, { get: () => () => undefined });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
-  mirrorCameraX(camera);
   const host: Acgl2SceneHost = {
     scene, camera, cameraRecord: recordOfCamera(camera), worldDrawHook: null,
     renderer: {
-      autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() {},
-      getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: canvas,
-    } as unknown as THREE.WebGLRenderer,
+      autoClear: true, info: { autoReset: true, reset() {} }, render() {},
+      getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: canvas,
+    } as unknown as WorldCanvas,
   };
   const seen: Array<'view' | 'refused'> = [];
   const inst = installAcgl2({

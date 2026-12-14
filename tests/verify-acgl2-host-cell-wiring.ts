@@ -5,13 +5,12 @@
  */
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { Acgl2CellFeedHub, type CellFrame, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.ts';
 import { viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
 import { retailLightRange } from '@ac/world-geom/lightingMath.js';
@@ -46,7 +45,7 @@ function cellGroup() {
   const geom = new THREE.Mesh(); geom.userData.cellGeometry = true;
   const pool = new THREE.Mesh(); pool.name = 'envfurninst';
   const plain = new THREE.Group(); const plainMesh = new THREE.Mesh(); const plainLight = new THREE.PointLight(); plain.add(plainMesh, plainLight);
-  const animated = new THREE.Group(); animated.userData[STATIC_ANIM_KEY] = 5; const animMesh = new THREE.Mesh(); animated.add(animMesh);
+  const animated = new THREE.Group(); const animMesh = new THREE.Mesh(); animated.add(animMesh);
   const anchor = new THREE.Object3D(); const anchorLight = new THREE.PointLight(); anchor.add(anchorLight);
   g.add(geom, pool, plain, animated, anchor);
   return { g, geom, pool, plain, plainMesh, plainLight, animated, animMesh, anchor, anchorLight };
@@ -55,7 +54,7 @@ function cellGroup() {
 const SECOND = 0x59500102;
 function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | null = null, second = false) {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
+  const camera = new THREE.PerspectiveCamera();
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
   const c = cellGroup(); scene.add(c.g);
@@ -66,16 +65,16 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const gl = noopGl();
   const hiddenAtRender: THREE.Object3D[] = [];
   const renderer = {
-    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
+    autoClear: true, info: { autoReset: true, reset() {} },
     render(s: THREE.Object3D) {
       if (s !== scene) { renders.push('empty'); return; }
       renders.push('main');
       hiddenAtRender.length = 0;
       for (const o of [c.geom, c.pool, c.plainMesh, c.animMesh, c2.geom, c2.pool, c2.plainMesh, c2.animMesh, land]) if (!o.visible) hiddenAtRender.push(o);
     },
-    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(withCells, viewer !== null, refuse, faults);
   const cellHub = new Acgl2CellFeedHub();
   const cellsMap = new Map<number, { visible: boolean }>([[0x59500101, { visible: true }]]);
@@ -97,7 +96,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     load: () => Promise.resolve(() => a), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
   };
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
   return { inst, a, frame, enable, renders, hiddenAtRender, cellHub, c, c2, land, state, refuse, faults, host, scene };

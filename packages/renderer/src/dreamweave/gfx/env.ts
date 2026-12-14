@@ -11,7 +11,6 @@ import { createSkyDiscRecord, type SkyDiscRecord } from '@ac/world-geom/records/
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
-import { backdropVisible, backdropVisibleMemo, type IndoorViewContext } from '../../scene/IndoorView.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -67,11 +66,11 @@ export interface GfxWorldEnv {
   absoluteDay(): number;
   /** Weather is drawn (SkyboxRenderer.isWeatherEnabled; off, every weather sky object is hidden). True before the sky exists. */
   weatherEnabled(): boolean;
-  /** The indoor-view multipass is drawing (SceneManager.indoorView is non-null), including its outside backdrop pass. */
+  /** The indoor view is in force (the indoor-view record is active: the camera stands in a surface cell that sees outside). */
   indoorView(): boolean;
   /**
    * False only while the indoor-view multipass is drawing and its landscape backdrop pass will not run this frame (retail's gate: no outside portal of the viewer's cells is
-   * in view and the near plane stays in the viewer's cell, scene/IndoorView.ts backdropVisible): then the frame draws the viewer's cells and what stands in them and nothing
+   * in view and the near plane stays in the viewer's cell, records/cellVisibility.ts backdropVisible): then the frame draws the viewer's cells and what stands in them and nothing
    * else, and the sun reaches none of it (`envcell` and `cellobject` are the no-sun kinds). True outdoors, in a sealed interior and whenever the backdrop draws. It reads this frame's
    * camera, so call it after the camera's matrices are current; it is not free (a portal frustum test, nine cell lookups), so ask once per frame.
    */
@@ -174,8 +173,13 @@ export interface GfxWorldEnvSources {
   serverObjects: () => { getAllObjects(): Map<number, ServerObject>; liveProjectileObjects?(): Iterable<ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
   equipment: () => { getAll(): ReadonlyArray<{ id: number; uiEffects?: number }> } | null | undefined;
-  /** SceneManager (its indoorView field). Absent: never indoors. */
+  /** The indoor-view record (IndoorViewRecord): non-null while the indoor view is in force. Absent: never indoors. */
   indoorView?: () => unknown;
+  /**
+   * Whether the indoor view's landscape backdrop draws this frame (records/cellVisibility.ts backdropVisible on the indoor-view record and this frame's camera arrays), or null with
+   * no indoor view. The camera's matrices must be current when it is called (the shadow gate updates them first). Absent: null.
+   */
+  indoorBackdrop?: () => boolean | null;
   /** TerrainManager. Absent: no blocks. */
   terrain?: () => {
     getLoadedMeshes(): ReadonlyMap<number, GfxTerrainBlock>; getLoadRadius(): number;
@@ -187,28 +191,11 @@ export interface GfxWorldEnvSources {
   fog?: SkyFogRecord;
   /** The scene manager's camera and map-view state (structural: env.ts never imports SceneManager). */
   sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly cameraRecord?: CameraRecord;
-    readonly isFogSystemDisabled: boolean;
-    /** The indoor view and the render counter: `outdoorSurfacesInView` reads them (`indoorBackdropOf` below). Absent: never indoors. */
-    readonly indoorView?: IndoorViewContext | null; readonly renderSerial?: number };
+    readonly isFogSystemDisabled: boolean };
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
   loadedDrawDistance?: () => number;
-}
-
-/**
- * Whether the indoor view the scene manager holds draws the landscape backdrop this frame, by the very test renderIndoorView applies (scene/IndoorView.ts backdropVisible, on the same
- * context and camera), or null with no indoor view. The env's `outdoorSurfacesInView` reads it off the `sceneManager` source main.ts already hands `createGfxWorldEnv`, so there is no
- * separate wiring line to lose. With the scene manager's render counter the answer is shared with renderIndoorView's own ask (backdropVisibleMemo), so the test runs once a frame. The
- * camera's matrices must be current when it is called (the shadow gate updates them first).
- */
-export function indoorBackdropOf(
-  sm: { readonly indoorView?: IndoorViewContext | null; readonly camera?: THREE.Camera | null; readonly renderSerial?: number } | null | undefined,
-): boolean | null {
-  if (!sm) return null;
-  const view = sm.indoorView, cam = sm.camera;
-  if (!view || !cam) return null;
-  return sm.renderSerial === undefined ? backdropVisible(cam, view) : backdropVisibleMemo(cam, view, sm.renderSerial);
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
@@ -248,7 +235,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     worldFogActive: () => src.skybox.worldFogActive ?? true,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
-    outdoorSurfacesInView: () => indoorBackdropOf(src.sceneManager) !== false,
+    outdoorSurfacesInView: () => src.indoorBackdrop?.() !== false,
     skyColors: () => (src.skybox.horizonColor && src.skybox.skyColor
       ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,

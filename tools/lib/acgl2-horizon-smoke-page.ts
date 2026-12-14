@@ -1,7 +1,7 @@
 /**
  * Browser half of tools/acgl2-horizon-gl-smoke.ts (M6, C4-hz): the horizon ring drawn by acgl2 from the three-free horizon record, on one real WebGL2 context (SwiftShader in headless
  * Chrome). Real sectors from `buildRingSector` over synthetic hills go into the record (`setHorizonSector`), `HorizonAdopter` mirrors it into `Acgl2.horizon`, and the host frame
- * (`drawAcgl2FrameThreeOff`: three draws nothing) draws it with the CORE.18 mirror camera, a sun, ambient and fog. Cases:
+ * (`drawAcgl2Frame`) draws it with the CORE.18 mirror camera, a sun, ambient and fog. Cases:
  *   - lit: fog far away (factor ~0), so the lit vertex-colour result is on screen, and a real share of the frame is ring;
  *   - fogged: a fog band across the ring (RANGE fog, per fragment);
  *   - noise control: every frame rendered twice (must be identical);
@@ -11,14 +11,15 @@
  * There is no three ring to compare with any more: three draws no ring. Writes JSON into <pre id="glsl-check-result">.
  */
 import * as THREE from 'three';
+import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
-import { drawAcgl2FrameThreeOff } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
+import { drawAcgl2Frame } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 import { clearHorizonRing, createHorizonRingRecord, setHorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
-import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 
@@ -99,18 +100,15 @@ try {
   result.renderer = gl0 ? String((gl0.getExtension('WEBGL_debug_renderer_info') ? gl0.getParameter(0x9246) : gl0.getParameter(gl0.RENDERER))) : 'no webgl2';
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, preserveDrawingBuffer: true });
+  const renderer = new WorldCanvas(canvas, false);
   renderer.setPixelRatio(1); renderer.setSize(W, H, false);
-  renderer.setClearColor(new THREE.Color().setRGB(10 / 255, 20 / 255, 30 / 255, THREE.SRGBColorSpace), 1);
-  installMirrorAwareCulling(renderer as unknown as Parameters<typeof installMirrorAwareCulling>[0]);
-  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const gl = renderer.getContext();
   const errors: string[] = [];
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
 
   const scene = new THREE.Scene();
   const lights = createSkyLightsRecord(); setSunDir(lights, 300, 500, 200); lights.sunColor.set([0.8, 0.72, 0.6]); lights.sunIntensity = 1; lights.ambientColor.set([0.3, 0.32, 0.38]); lights.ambientIntensity = 1;
   const fog = skyFog; fog.on = true; fog.color[0] = 0.55; fog.color[1] = 0.62; fog.color[2] = 0.72; fog.near = 1e6; fog.far = 2e6;
-  renderer.setClearColor(new THREE.Color().setRGB(0.55, 0.62, 0.72, THREE.SRGBColorSpace), 1); // three's clear must equal the three-off clear (the fog colour) for the twin comparison outside the ring
   const camera = new THREE.PerspectiveCamera(60, W / H, 1, 6000);
   mirrorCameraX(camera);
   // Block (127, 127) is the hole's centre: the camera sits above it, looking east-north-east across the ring.
@@ -135,7 +133,6 @@ try {
   scene.updateMatrixWorld(true);
 
   const core = new Acgl2({ gl });
-  renderer.resetState();
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
@@ -144,13 +141,12 @@ try {
   syncCam();
   const builder = new FrameInputBuilder({ camera: camRec, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   let adopter = new HorizonAdopter(rec);
-  const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-  /** One acgl2 frame: the adopter, then the three-off host frame (three draws nothing). */
+  /** One acgl2 frame: the adopter, then the host frame. */
   const acglFrame = (adopt: boolean): void => {
     if (adopt) adopter.frame(core.horizon); else adopter.frame(null);
-    drawAcgl2FrameThreeOff({
-      renderer, scene, camera, acgl2: core, sky: false,
-      input: (srgb) => { syncCam(); return builder.build(srgb); }, readFramebuffer: readFb, now: () => performance.now(),
+    drawAcgl2Frame({
+      world: renderer, background: null, acgl2: core, sky: false,
+      input: (srgb) => { syncCam(); return builder.build(srgb); }, now: () => performance.now(),
     });
   };
 
@@ -211,12 +207,11 @@ try {
   acglFrame(true);
   core.horizon!.setHaze(cube, 0.6, false);
   // `adopter.frame` runs inside acglFrame and hands the ring the plain fog colour; set the probe haze after, then draw again through the core directly.
-  renderer.resetState(); core.invalidateGlState();
+  core.invalidateGlState();
   syncCam();
   core.beginFrame(builder.build(true, false));
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(10 / 255, 20 / 255, 30 / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   core.drawOpaque({ framebuffer: null, width: W, height: H });
-  renderer.resetState();
   const hz = readCanvas(gl);
   err('haze');
   const fogRaw = [0.55, 0.62, 0.72];

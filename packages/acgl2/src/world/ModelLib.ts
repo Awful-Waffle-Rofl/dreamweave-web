@@ -9,7 +9,7 @@
  *    table tagged with its pipeline (opaque / clip / the alpha-list blend variants, from world-geom `surfaceDrawState`).
  *  - `chainFor(gfxId, building)` is retail's GfxObjDegradeInfo chain: per level the mesh to draw (-1 = INVALID, draws nothing).
  *  - `objectFor(objId)` flattens a Setup (or a bare GfxObj) into parts with their model-local f64 matrices (Resting placement frame,
- *    `acFrameMatrix`, the same frames the three.js SceneryInstancer composes).
+ *    `acFrameMatrix`, the frames the (deleted) three.js SceneryInstancer composed).
  *  - Surfaces become rows of the surface-record texture; their images become layers of the TextureArrays (gamma-space RGBA8 from
  *    world-geom's TextureDecoder; a surface with no texture is a 1x1 layer of its solid colour, as the three.js material takes its colour).
  *

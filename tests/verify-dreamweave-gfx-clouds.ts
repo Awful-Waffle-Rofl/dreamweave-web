@@ -4,6 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, GFX_FEATURES, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -110,7 +111,7 @@ function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
   });
   const bag: Record<string, unknown> = {};
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
-  const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
+  const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as WorldCanvas;
   return {
     ctrl, inst, group, cloud, other, env, camera: host.camera, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,

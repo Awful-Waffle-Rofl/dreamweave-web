@@ -38,7 +38,7 @@ export interface CensusObject {
   guid: number; wcid: number | null; name: string; setupId: number | null; kind: 'player' | 'creature' | 'item'; wielderId: number; physicsState: number;
   /** The record's position in render axes (the frame the camera matrices are in). Null when the record has none. */
   x: number | null; y: number | null; z: number | null;
-  hasMesh: boolean; drawn: boolean; why: string | null;
+  hasRecord: boolean; drawn: boolean; why: string | null;
   /** The host's own liveness: false when the record says lostCell or outOfWorld. */
   live: boolean;
   /** The host's cell rule hides the object: its interior env cell is not drawn this frame (ServerObject._culledByCell, set by updateInteriorVisibility from the surface / dungeon cell answer). Absent = not captured. */
@@ -47,7 +47,7 @@ export interface CensusObject {
   cellDrawn?: boolean;
   /** The surface cell record's drawn flag for the object's env cell at census time (acDebug.surfaceCellDrawn): false = the cell is really not drawn; true / undefined = not explained by the cell record. */
   cellSlotVisible?: boolean;
-  /** Low 16 bits of the object's env cell (0x100 and above = an interior cell): the host record's own `objCellId`, else the root's `userData.objCellId`; absent = unknown. */
+  /** Low 16 bits of the object's env cell (0x100 and above = an interior cell): the host object's own `objCellId`, else its record's `cellId`; absent = unknown. */
   cell?: number;
   own: boolean;
 }
@@ -132,17 +132,17 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
     const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     for (const [guid, o] of all) {
       if (out.objects.length >= ${maxObjects}) break;
-      const root = o.mesh || null;
+      const rc = o.record || null;
       const w = feed && typeof feed.whyOf === 'function' ? feed.whyOf(guid) : -1;
       const flags = typeof o.objectDescFlags === 'number' ? o.objectDescFlags : 0, it = typeof o.itemType === 'number' ? o.itemType : 0;
       const kind = (flags & ${c.descFlagPlayer}) !== 0 ? 'player' : ((it & ${c.itemTypeCreature}) !== 0 ? 'creature' : 'item');
       const stamp = stampOf(o.record);
       out.objects.push({ guid, wcid: num(o.weenieClassId), name: String(o.name || ''), setupId: num(o.setupId), kind, wielderId: o.wielderId || 0, physicsState: typeof o.physicsState === 'number' ? o.physicsState : 0,
-        x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasMesh: !!root, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
+        x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasRecord: !!rc, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
         live: !(o.lostCell === true || o.outOfWorld === true), culledByCell: o._culledByCell === true,
         cellDrawn: dungeonDrawn(o),
-        cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (root && root.userData && typeof root.userData.objCellId === 'number' ? root.userData.objCellId : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
-        cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (root && root.userData && typeof root.userData.objCellId === 'number' && root.userData.objCellId !== 0 ? (root.userData.objCellId & 0xffff) : undefined), own: own.has(guid) });
+        cellSlotVisible: (() => { const d = window.acDebug, id = typeof o.objCellId === 'number' && o.objCellId !== 0 ? o.objCellId : (rc && typeof rc.cellId === 'number' && rc.cellId !== 0 && rc.cellId !== -1 ? rc.cellId >>> 0 : 0); return d && typeof d.surfaceCellDrawn === 'function' && id !== 0 ? d.surfaceCellDrawn(id) : undefined; })(),
+        cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (rc && typeof rc.cellId === 'number' && rc.cellId !== 0 && rc.cellId !== -1 ? (rc.cellId & 0xffff) : undefined), own: own.has(guid) });
     }
     const anyCell = (Array.from(all.values()).map((o) => (typeof o.objCellId === 'number' ? o.objCellId : 0)).find((c) => (c & 0xffff) >= 0x100) || 0) >>> 0;
     out.drawnCells = [];
@@ -214,7 +214,7 @@ export function judgeObject(o: CensusObject, zone: Zone): { status: Status; reas
   if (zone === 'no-position') return { status: 'expected', reason: 'the record has no position' };
   if (zone === 'outside' || zone === 'behind' || zone === 'beyond-far') return { status: 'expected', reason: `outside the frustum (${zone}): centre not on screen` };
   if (zone === 'edge') return { status: 'expected', reason: 'on the frustum edge: its box may straddle the screen side (not judged)' };
-  const why = o.why !== null && KNOWN_FEED_WHY.has(o.why) ? o.why : (o.hasMesh ? 'no feed verdict' : 'no mesh');
+  const why = o.why !== null && KNOWN_FEED_WHY.has(o.why) ? o.why : (o.hasRecord ? 'no feed verdict' : 'no record');
   return { status: 'MISSING', reason: `in the frustum and live, but not drawn: ${why}` };
 }
 

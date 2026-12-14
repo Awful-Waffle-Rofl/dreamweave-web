@@ -148,18 +148,18 @@ async function captureLive(): Promise<void> {
   await page.waitForTimeout(800);
 
   // ── The candidates: every loaded object with a mesh, by horizontal distance ──
-  const objs = await ev<Array<Obj & { horiz: number; hasMesh: boolean; collisionRadius: number; useRadius: number; acPos: unknown }>>(page, `(() => {
+  const objs = await ev<Array<Obj & { horiz: number; hasGeometry: boolean; collisionRadius: number; useRadius: number; acPos: unknown }>>(page, `(() => {
     const dbg = window.acDebug; const cs = dbg.collisionState();
     return dbg.getObjects().filter((o) => o.pos).map((o) => {
       const p = dbg.objectAcPosition ? dbg.objectAcPosition(o.guid) : null;
       return { guid: o.guid, name: o.name, type: o.type, objectDescFlags: o.objectDescFlags, pos: { x: o.pos.x, y: o.pos.y, z: o.pos.z },
-        horiz: Math.hypot(o.pos.x - cs.x, o.pos.z - cs.z), hasMesh: p ? p.hasMesh : true, collisionRadius: p ? p.collisionRadius : -1, useRadius: p ? p.useRadius : -1, acPos: p ? p.position : null };
+        horiz: Math.hypot(o.pos.x - cs.x, o.pos.z - cs.z), hasGeometry: p ? p.hasGeometry : true, collisionRadius: p ? p.collisionRadius : -1, useRadius: p ? p.useRadius : -1, acPos: p ? p.position : null };
     }).sort((a, b) => a.horiz - b.horiz);
   })()`);
   console.log(`${TAG} ${objs.length} objects; nearest: ${objs.slice(0, 6).map((o) => `${o.name}(0x${o.guid.toString(16)}) ${o.horiz.toFixed(1)}m r=${o.collisionRadius}`).join(', ')}`);
 
   // ── Cell 1/2: the slumlord dialog on a real object within MaxLordDistance ──
-  const lord = objs.find((o) => o.hasMesh && o.collisionRadius > 0 && o.horiz > 1.5 && o.horiz < 7.5) ?? objs.find((o) => o.hasMesh && o.horiz < 8);
+  const lord = objs.find((o) => o.hasGeometry && o.collisionRadius > 0 && o.horiz > 1.5 && o.horiz < 7.5) ?? objs.find((o) => o.hasGeometry && o.horiz < 8);
   if (!lord) throw new Error('no world object within MaxLordDistance of the Holtburg telepoi spot');
   console.log(`${TAG} slumlord stand-in: ${lord.name} 0x${lord.guid.toString(16)} at ${lord.horiz.toFixed(2)} m (radius ${lord.collisionRadius})`);
   const t0 = Date.now();

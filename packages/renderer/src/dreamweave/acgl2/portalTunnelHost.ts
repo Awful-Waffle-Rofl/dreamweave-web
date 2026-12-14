@@ -26,8 +26,6 @@ export interface PortalTunnelHostDeps {
   instance(): { createPortalTunnel?(rect: { x: number; y: number; width: number; height: number }): PortalTunnelLike; invalidateGlState(): void } | null;
   wanted(): boolean;
   contextLost(): boolean;
-  /** `THREE.WebGLRenderer.resetState`. */
-  resetState(): void;
   /** The page canvas's drawing-buffer size in pixels. */
   drawingBufferSize(): { width: number; height: number } | null;
   log(msg: string, err?: unknown): void;
@@ -96,7 +94,6 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
     const a = d.instance();
     const size = d.drawingBufferSize();
     if (!a || !a.createPortalTunnel || !size || !(size.width > 0 && size.height > 0)) return false;
-    let ran = false;
     try {
       if (this.tunnel === null) {
         // Dats not attached yet: ask again next frame; after ~900 consecutive misses (15 s at 60 fps) say so once and ask only about once a second.
@@ -114,15 +111,11 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
         t.viewport.setRect({ x: 0, y: 0, width: size.width, height: size.height });
         this.rectW = size.width; this.rectH = size.height;
       }
-      d.resetState();
       a.invalidateGlState();
-      ran = true;
       t.render(this.target, this.frame);
-      d.resetState();
       this.draws++;
       return true;
     } catch (err) {
-      if (ran) { try { d.resetState(); } catch { /* the host is going away */ } }
       d.log('[acgl2] portal tunnel threw; no tunnel for this session', err);
       this.faulted = true;
       this.release();

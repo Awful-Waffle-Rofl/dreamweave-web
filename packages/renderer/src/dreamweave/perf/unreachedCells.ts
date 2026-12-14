@@ -1,7 +1,7 @@
 /**
  * DreamWeave perf (perf/indoor-unreached-hide): the portal flood from the CAMERA's cell, which decides what a dungeon draws. The dungeon draw shows every streamed env cell in the viewer
  * cell's PVS (DungeonRenderer.applyPortalVisibility), so a room full of NPCs behind a wall is submitted every frame. Retail draws a cell's contents only when the cell is REACHED
- * through portals that are on screen (PView::ConstructView (CEnvCell) @ 005a57b0), which is what scene/IndoorView.ts floodIndoorView already answers for surface-building interiors.
+ * through portals that are on screen (PView::ConstructView (CEnvCell) @ 005a57b0), which is what world-geom portalFlood.ts floodIndoorView already answers for surface-building interiors.
  *
  * This module answers it for a dungeon: the cells the flood from the CAMERA's cell reaches (retail's viewer is the camera, not the player: the third-person boom can stand in
  * another cell). Its consumers are dreamweave/perf/dungeonCellFlood.ts (the cell groups' drawn set, the objects' cull and the emitters' gate all read that one answer);

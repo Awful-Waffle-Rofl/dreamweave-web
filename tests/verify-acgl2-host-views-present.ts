@@ -45,7 +45,6 @@ function rig(withPresent: boolean): Rig {
     }),
     wanted: () => true,
     contextLost: () => state.contextLost,
-    resetState: () => { log.push('reset'); },
     presentCanvas: withPresent ? (w, h) => { sizes.push([w, h]); return state.presented ? glCanvas : null; } : undefined,
     log: () => undefined,
   };
@@ -69,11 +68,11 @@ function open(r: Rig) {
 }
 
 describe('a host with a presentCanvas draws straight into it and the 2D canvas takes it with drawImage', () => {
-  it('reset, invalidate, then the image-target render into the default framebuffer at the canvas size, reset, clear, drawImage: nothing is read back', () => {
+  it('invalidate, then the image-target render into the default framebuffer at the canvas size, clear, drawImage: nothing is read back', () => {
     const r = rig(true);
     const view = open(r);
     expect(view.draw(r.canvas(96, 64))).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'render fb=null image=true 96x64 t=0', 'reset', 'clear 0,0,96,64', 'drawImage gl 0,0']);
+    expect(r.log).toEqual(['invalidate', 'render fb=null image=true 96x64 t=0', 'clear 0,0,96,64', 'drawImage gl 0,0']);
     expect(r.sizes).toEqual([[96, 64]]);
     expect(r.log).not.toContain('offscreen');
     expect(r.log).not.toContain('read');
@@ -88,15 +87,15 @@ describe('a host with a presentCanvas draws straight into it and the 2D canvas t
     r.log.length = 0;
     expect(view.draw(r.canvas(192, 128))).toBe(true);
     expect(r.sizes).toEqual([[96, 64], [192, 128]]);
-    expect(r.log[2]).toBe('render fb=null image=true 192x128 t=0');
+    expect(r.log[1]).toBe('render fb=null image=true 192x128 t=0');
   });
 
-  it('a context lost during the render leaves the 2D canvas as it was (no clear, no drawImage) and still resets the host state', () => {
+  it('a context lost during the render leaves the 2D canvas as it was (no clear, no drawImage) ', () => {
     const r = rig(true);
     const view = open(r);
     r.state.lostAfterRender = true;
     expect(view.draw(r.canvas(96, 64))).toBe(false);
-    expect(r.log).toEqual(['reset', 'invalidate', 'render fb=null image=true 96x64 t=0', 'reset']);
+    expect(r.log).toEqual(['invalidate', 'render fb=null image=true 96x64 t=0']);
   });
 
   it('a host that answers no canvas (null) takes the offscreen path', () => {
@@ -104,14 +103,14 @@ describe('a host with a presentCanvas draws straight into it and the 2D canvas t
     const view = open(r);
     r.state.presented = false;
     expect(view.draw(r.canvas(96, 64))).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render fb=other image=undefined undefinedxundefined t=0', 'createImageData', 'read', 'reset', 'put']);
+    expect(r.log).toEqual(['invalidate', 'offscreen', 'render fb=other image=undefined undefinedxundefined t=0', 'createImageData', 'read', 'put']);
   });
 
   it('a host without presentCanvas (the in-game host) keeps the offscreen path and its readback', () => {
     const r = rig(false);
     const view = open(r);
     expect(view.draw(r.canvas(96, 64))).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render fb=other image=undefined undefinedxundefined t=0', 'createImageData', 'read', 'reset', 'put']);
+    expect(r.log).toEqual(['invalidate', 'offscreen', 'render fb=other image=undefined undefinedxundefined t=0', 'createImageData', 'read', 'put']);
     expect(r.log).not.toContain('drawImage gl 0,0');
   });
 });

@@ -77,7 +77,8 @@ export class SpellEffects {
       // World-frame emitters (ParticleEmitter::SetParenting) simulate their
       // particles in world coordinates against the live parent frame; the
       // system's node itself stays at the scene origin.
-      // BUG.bunker-terrain-over-stairs — the indoor view sorts it by its parent's position.
+      // BUG.bunker-terrain-over-stairs - the anchor's world position. The three indoor view that sorted these by their parent's cell is gone (C3-z); the only reader left is
+      // tools/lib/ablations.ts (the unreached-emitters rows), with tests/verify-bug-invented-portal-burst-and-spell-effects.ts pinning it.
       obj.userData.indoorAnchor = (out: THREE.Vector3) => system.anchorWorldPosition(out);
       this.scene.add(obj);
     } else {

@@ -17,6 +17,7 @@ import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitc
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FakeGL, makeRig } from './_harness/blackFrameRig.js';
+import { IndoorViewRecord } from '@ac/world-geom/records/cellVisibility.js';
 import { noteAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frameCount.js';
 
 const C = BLACK_FRAME_CONFIG;
@@ -157,22 +158,9 @@ describe('detection: what must fire', () => {
     expect(f.w.incidents()).toHaveLength(2);
   });
 
-  it('a "world draw skipped but renderer.render drew into the canvas" frame fires its own kind, only when the canvas is on screen', () => {
-    const f = feeder();
-    f.many(60, 0.4);
-    f.frame(0, 0, { drew: false, skip: SKIP.portalSpace, flags: FF.nonWorldRender });
-    expect(f.w.incidents().map((i) => i.kind)).toEqual(['skipped-draw-clear']);
-    const g = feeder();
-    g.many(60, 0.4);
-    g.frame(0, 0, { drew: false, skip: SKIP.portalSpace, flags: FF.nonWorldRender, visible: false });
-    expect(g.w.incidents()).toEqual([]);
-  });
-
-  it('a draw that threw, and a frame that ended with a render target still bound, are incidents', () => {
+  it('a draw that threw is an incident', () => {
     const a = feeder(); a.many(5, 0.4); a.frame(0, 0, { drew: false, skip: SKIP.threw });
     expect(a.w.incidents().map((i) => i.kind)).toEqual(['draw-threw']);
-    const b = feeder(); b.many(5, 0.4); b.frame(0.4, 0.4, { flags: FF.targetLeftBound });
-    expect(b.w.incidents().map((i) => i.kind)).toEqual(['target-left-bound']);
   });
 });
 
@@ -465,7 +453,6 @@ describe('off: nothing is installed', () => {
     wrapped.control.enable();
     for (let i = 0; i < 10; i++) { plain.frame(); wrapped.frame(); }
     expect(wrapped.renderer.renders).toBe(plain.renderer.renders);
-    expect(wrapped.renderer.info.render.frame).toBe(plain.renderer.info.render.frame);
     wrapped.renderer.throwOnRender = true;
     expect(() => wrapped.sm.render()).toThrow('shader exploded');
   });
@@ -553,21 +540,6 @@ describe('on: the page wiring on the real SceneManager', () => {
     expect(s.skips).toMatchObject({ drawn: 5, 'canvas-hidden': 1, 'portal-space': 1 });
   });
 
-  it('a frame where the world did not draw but renderer.render did (a warm pass, a clear) is an incident while the canvas is on screen', () => {
-    const rig = warmed(60);
-    rig.frame({ skip: 'warm' });
-    const [inc] = rig.control.incidents();
-    expect(inc.kind).toBe('skipped-draw-clear');
-    expect(inc.before[inc.before.length - 1].flags).toContain('NON_WORLD_RENDER');
-  });
-
-  it('...and is not one under the opaque portal tunnel (the warm-up runs there on purpose)', () => {
-    const rig = warmed(60);
-    rig.page.covering = true; rig.page.worldHidden = true;
-    rig.frame({ skip: 'warm' });
-    expect(rig.control.incidents()).toEqual([]);
-  });
-
   it('a throwing draw is an incident, and the exception still reaches the caller', () => {
     const rig = warmed(10);
     rig.renderer.throwOnRender = true;
@@ -604,6 +576,21 @@ describe('on: the page wiring on the real SceneManager', () => {
     const r = rig.control.recent(1)[0];
     expect(r.portalState).toBe(2);
     expect(r.flags).toContain('teleportBusy');
+  });
+
+  it('the indoor flag rides in every frame row while the indoor-view record is active (C3-z: the record, not SceneManager.indoorView, is the source), and clears when it is not', () => {
+    const rig = warmed(5);
+    // main.ts wires `indoorView: () => acgl2IndoorViewRecord.active`; updateIndoorView sets the record when the camera stands in a surface cell that sees outside, and clears it outdoors.
+    const record = new IndoorViewRecord();
+    rig.page.indoorView = () => record.active;
+    rig.frame();
+    expect(rig.control.recent(1)[0].flags).not.toContain('indoor'); // outdoors
+    record.set(0x7d64, new Set([0x105]), 0x105, null, null, () => 0x7d640105);
+    rig.frame();
+    expect(rig.control.recent(1)[0].flags).toContain('indoor'); // inside the cell
+    record.clear();
+    rig.frame();
+    expect(rig.control.recent(1)[0].flags).not.toContain('indoor'); // back outside
   });
 
   it('a Enhanced pipeline target (re)allocation this frame is flagged, and the sampling cost is recorded per frame', () => {
@@ -943,14 +930,24 @@ describe('review fixes (PR #340): enable() after disable() keeps the earlier inc
     expect(JSON.parse(rig.control.exportJson()).incidents).toHaveLength(2);
   });
 
-  it('acgl2 threeOff: a world frame acgl2 drew counts as drawn although three\'s own frame counter never moved, so a black one is still an incident', () => {
+  it('a world frame acgl2 drew counts as drawn (its frame count is the only sign of a draw), so a black one is an incident, and the facts carry its draw and triangle counts', () => {
     const rig = makeRig();
     rig.control.enable();
-    // three renders nothing under threeOff: the fake renderer's counter stays put and the page's own frame counter is the only sign of a draw.
-    rig.renderer.render = () => { rig.renderer.renders++; noteAcgl2Frame(); };
+    rig.renderer.render = () => { rig.renderer.renders++; noteAcgl2Frame(7, 321); };
     blackFrameOnce(rig);
     expect(rig.control.incidents()).toHaveLength(1);
-    expect(rig.renderer.info.render.frame).toBe(0);
+    expect(rig.control.recent(1)[0]).toMatchObject({ worldDrawn: true, calls: 7, triangles: 321 });
+  });
+
+  it('a frame where acgl2 did not draw (a skip) reads zero calls and triangles, and the texture delta comes from the world canvas counters', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    for (let i = 0; i < 10; i++) rig.frame();
+    rig.frame({ skip: 'portal' });
+    expect(rig.control.recent(1)[0]).toMatchObject({ worldDrawn: false, calls: 0, triangles: 0 });
+    rig.renderer.stats = { textures: 5 };
+    rig.frame();
+    expect(rig.control.recent(1)[0]).toMatchObject({ worldDrawn: true, texDelta: 5 });
   });
 
   it('the baseline never reaches back across a disable: black right after a re-enable is "startup black", not an incident', () => {

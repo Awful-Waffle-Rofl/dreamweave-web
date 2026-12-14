@@ -37,6 +37,7 @@
  * drawing-BSP portal polygons, resolveBuildingGatePolys), and the indoor flood.
  */
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import { cameraGateView } from '../packages/renderer/src/scene/cameraGateView.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
@@ -47,9 +48,14 @@ import { buildBuildingGates, gateOpen, type BuildingGate, type SurfaceView } fro
 import { resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { surfaceViewerCell } from '../packages/renderer/src/scene/ViewerBoom.js';
-import { cameraGateView, cellPortalGraph, floodIndoorView, type CellPortalView } from '../packages/renderer/src/scene/IndoorView.js';
+import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView } from '@ac/world-geom/portalFlood.js';
+import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { dataPath } from './_harness/dat.js';
+
+/** The portals with three vectors for the polygon vertices, as this file's centre / side tests use them. */
+type CellPortalView = WgCellPortalView<THREE.Vector3>;
+const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
 
 interface World {
   block: number;
@@ -122,7 +128,7 @@ interface Frame {
   playerCell: number; viewerCell: number; cameraInside: boolean;
   /** The opening's punch / stab cells drawn by the gate rule (now: camera alone; before: camera or player). */
   punch: boolean; punchBefore: boolean; closed: boolean;
-  /** The frame draws from a building cell (renderIndoorView); before the fix only with the player in one. */
+  /** The frame draws from a building cell (the indoor view, retired three path: acgl2 draws it); before the fix only with the player in one. */
   indoor: boolean; indoorBefore: boolean;
   reached: number[];
 }

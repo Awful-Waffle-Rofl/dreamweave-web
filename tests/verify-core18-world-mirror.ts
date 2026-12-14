@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
-  mirrorCameraX, isMirroredCamera, installMirrorAwareCulling, type MirrorCullingRenderer,
+  mirrorCameraX, installMirrorAwareCulling, type MirrorCullingRenderer,
 } from '../packages/renderer/src/scene/WorldMirror.js';
 import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 
@@ -29,8 +29,7 @@ function acToThree(east: number, north: number, up: number): THREE.Vector3 {
 /** A world camera at the origin, 1.6 m up, facing AC north (yaw π). */
 function northFacingWorldCamera(): { sm: SceneManager; cc: CameraController } {
   const sm = new SceneManager();
-  sm.camera.aspect = 16 / 9;
-  sm.camera.updateProjectionMatrix();
+  sm.resize(1600, 900); // the production lens writer: the camera record, fed onto the three camera (C13b: no updateProjectionMatrix shim re-mirrors a direct three call)
   const cc = new CameraController(sm.camera);
   cc.setPosition(0, 1.6, 0);
   cc.playerYaw = Math.PI;
@@ -51,7 +50,7 @@ function acForward(cc: CameraController): { east: number; north: number } {
 describe('CORE.18 — world camera projection is true-handed', () => {
   it('facing north, an object to the EAST draws right of centre and WEST draws left (retail Holtburg frame)', () => {
     const { sm } = northFacingWorldCamera();
-    expect(isMirroredCamera(sm.camera)).toBe(true);
+    expect(sm.cameraRecord.mirrored).toBe(true);
     // The Bind Stone (dEast +60.7) / Portal to Town Network (dEast −69.9)
     // arrangement from the A/B probe, scaled into view.
     const east = acToThree(+20, 30, 1.6);
@@ -70,11 +69,10 @@ describe('CORE.18 — world camera projection is true-handed', () => {
     expect(ndcX(plain, east)).toBeCloseTo(-ndcX(sm.camera, east), 6);
   });
 
-  it('the mirror survives resize / FOV changes (updateProjectionMatrix)', () => {
+  it('the mirror survives resize / FOV changes (SceneManager.resize and the game FOV, which feed the three camera from the record)', () => {
     const { sm } = northFacingWorldCamera();
     sm.resize(1600, 900);
-    sm.camera.fov = 70;
-    sm.camera.updateProjectionMatrix();
+    sm.setGameFov(70);
     sm.camera.updateMatrixWorld(true);
     expect(ndcX(sm.camera, acToThree(10, 30, 1.6))).toBeGreaterThan(0);
     // projectionMatrixInverse stays the exact inverse (unproject / picking)
@@ -166,7 +164,8 @@ describe('CORE.18 — front faces survive the mirror (culling hook + mesh windin
     };
     installMirrorAwareCulling(fake);
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    fake.renderBufferDirect(sm.camera, null, mesh.geometry, mesh.material as THREE.Material, mesh, null);
+    // The hook keys on the camera three is handed: the world camera no longer goes through a three renderer (C13b), so this is the preview kit's mirrored camera (mirrorCameraX), the hook's remaining user.
+    fake.renderBufferDirect(mirrorCameraX(new THREE.PerspectiveCamera()), null, mesh.geometry, mesh.material as THREE.Material, mesh, null);
     expect(seen).toEqual([true]);
   });
 

@@ -29,6 +29,7 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../packages/render
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { playScriptType, type PlayScriptSink } from '../packages/renderer/src/effects/PlayScriptResolve.js';
+import type { ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
 
 describe('set_hidden edge scripts (CPhysicsObj::set_state @ 00514dd0 → set_hidden @ 00514c60)', () => {
@@ -150,5 +151,34 @@ describe.skipIf(!hasDat)('DAT: the human table 0x34000004 carries the teleport e
     const stopped = unhide.filter((h) => h.hookType === AnimationHookType.StopParticle).map((h) => h.emitterId).sort();
     expect(stopped).toEqual(created.map((h) => h.emitterId).sort());
     expect(unhide.find((h) => h.hookType === AnimationHookType.Transparent)).toMatchObject({ start: 1, end: 0, time: 0.75 });
+  });
+});
+
+describe('a world-space particle system spawned by SpellEffects carries its parent\'s position', () => {
+  const vortexInfo = (): ParticleEmitterInfo => ({
+    id: 0x320002cd, emitterType: 1, particleType: 9, gfxObjId: 0, hwGfxObjId: 0x01002061,
+    birthrate: 0.5, maxParticles: 20, initialParticles: 0, totalParticles: 0, totalSeconds: 0,
+    lifespan: 10, lifespanRand: 0, offsetDir: { x: 0, y: 0, z: 1 }, minOffset: 0, maxOffset: 0,
+    a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0,
+    c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0, startScale: 1, finalScale: 1, scaleRand: 0,
+    startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, sortingSphereRadius: 1,
+  } as never);
+
+  it('the node stays at the origin and its indoor anchor is the parent frame (the reader of the anchor, three\'s indoor pass sort, is deleted: the anchor is read by tools/lib/ablations.ts only)', () => {
+    const scene = new THREE.Scene();
+    const effects = new SpellEffects(scene);
+    // The portal's frame in three axes (x, up, AC y): on the bunker room's floor.
+    const frameSource = {
+      getFrame: (pos: THREE.Vector3, quat: THREE.Quaternion) => { pos.set(32556, 73.6, 34624.4); quat.identity(); return true; },
+      offset: { x: 0, y: 0, z: 0 },
+    };
+    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource });
+    const node = system.object3D;
+    expect(node.parent).toBe(scene);
+    expect(node.position.toArray()).toEqual([0, 0, 0]);
+    const at = (node.userData.indoorAnchor as (o: THREE.Vector3) => THREE.Vector3 | null)(new THREE.Vector3());
+    expect(at!.x).toBeCloseTo(32556, 3);
+    expect(at!.y).toBeCloseTo(73.6, 3);
+    expect(at!.z).toBeCloseTo(34624.4, 3);
   });
 });

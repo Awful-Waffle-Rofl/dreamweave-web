@@ -180,7 +180,7 @@ export interface SurfaceView {
    * player as a second viewpoint opened a doorway's gate and punch from its
    * closed side while the camera trailed through it (the punch erased the
    * terrain's depth and road overlays seen out of the door). A camera inside
-   * a building cell is drawn from that cell instead (scene/IndoorView.ts).
+   * a building cell is drawn from that cell instead (the indoor view record, records/cellVisibility.ts).
    */
   viewpoints: Vec3[];
   /** frustum planes, inward normals: n·p + d >= 0 inside */

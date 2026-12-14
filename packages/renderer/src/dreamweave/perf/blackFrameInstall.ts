@@ -8,7 +8,7 @@
  * full-screen overlays. Nothing is patched in SceneManager, GfxPipeline or main.ts's frame loop, so with the switch off there is no
  * hook, no branch and no allocation: the code is not even running.
  *
- * Per frame (when on): the render wrapper notes whether the world draw ran (three's `info.render.frame` moved) and which skip
+ * Per frame (when on): the render wrapper notes whether the world draw ran (acgl2's frame count moved) and which skip
  * path was taken, then schedules ONE microtask. That microtask runs when the rAF callback has returned, after everything
  * else in the frame (dynamic resolution's pixel-ratio step included) and before the browser composites, so the canvas holds the
  * frame exactly as it would be presented. It records the facts and queues this frame's read (blackFrameSampler.ts). The finished
@@ -25,18 +25,18 @@
  */
 import { BlackFrameWatcher, FF, SKIP, newFrameFacts, incidentLines, type FrameFacts, type Incident, type FrameRow, type WatcherEvent, type WatcherOptions } from './blackFrameWatcher.js';
 import { PboRowSampler, type SamplerGL } from './blackFrameSampler.js';
-import { acgl2FrameCount } from '../acgl2/frameCount.js';
+import { acgl2FrameCount, acgl2LastFrameCalls, acgl2LastFrameTriangles } from '../acgl2/frameCount.js';
 import { OverlayWatcher, describeElement, type OverlayEnv } from './blackFrameOverlays.js';
 
-/** The renderer parts the wiring reads (structural: three's WebGLRenderer satisfies it). */
+/** The world canvas parts the wiring reads (structural: scene/WorldCanvas.ts satisfies it). */
 export interface BlackFrameRenderer {
   readonly domElement: { width: number; height: number; style?: { visibility?: string }; addEventListener(t: string, fn: () => void): void; removeEventListener(t: string, fn: () => void): void };
   getPixelRatio(): number;
   /** Observed (wrapped) while the watcher is on; always called straight through. */
   setPixelRatio(value: number): void;
-  getRenderTarget(): unknown;
   getContext(): SamplerGL;
-  readonly info: { readonly render: { readonly calls: number; readonly triangles: number; readonly frame: number }; readonly memory: { readonly textures: number } };
+  /** The world canvas's GL object counters (scene/WorldCanvas.ts `stats`); the texture count feeds `texDelta`. Absent in a fake that has none (reads 0). */
+  readonly stats?: { readonly textures: number };
 }
 
 /** The SceneManager parts the wiring shadows and reads. */
@@ -44,7 +44,6 @@ export interface BlackFrameSceneHost {
   render(): void;
   skipDraw(): void;
   readonly renderer: BlackFrameRenderer | null;
-  readonly indoorView: unknown;
   /** Read only (the counters and the current step); null until the first window is set. */
   readonly dynamicResolution?: {
     readonly changes: number; readonly sheds: number; readonly restores: number;
@@ -58,6 +57,8 @@ export interface BlackFramePage {
   portalSpaceCovering(): boolean;
   portalTunnelRevealPending(): boolean;
   teleportBusy(): boolean;
+  /** The indoor-view record is in force (the camera stands in a surface cell that sees outside): the `indoor` flag of every frame row. The record is the only state of the indoor view (C3-z: SceneManager.indoorView is gone). */
+  indoorView(): boolean;
   /** TeleportAnimState, or -1. */
   portalState(): number;
   /** The Enhanced Graphics controller once it exists (null before, or outside the DreamWeave edition). */
@@ -159,7 +160,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   const undo: Array<() => void> = [];
   const canvas = renderer.domElement;
   const gl = renderer.getContext();
-  const info = renderer.info;
+  const textures = (): number => renderer.stats?.textures ?? 0;
   const facts: FrameFacts = newFrameFacts();
 
   const warn = env.warn ?? ((line: string) => { console.warn(line); });
@@ -211,8 +212,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   let wBegin = 0, hBegin = 0;
   let wAfterDraw = -1, hAfterDraw = -1;
   let lastEndW = -1, lastEndH = -1;
-  let lastRenderFrame = info.render.frame;
-  let lastTextures = info.memory.textures;
+  let lastTextures = textures();
   let lastEpoch = page.gfxAllocEpoch();
   let lastDrChanges = host.dynamicResolution ? host.dynamicResolution.changes : 0;
   let prAfterDraw = false;
@@ -294,7 +294,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     }
     const w = canvas.width, h = canvas.height;
     let flags = 0;
-    if (host.indoorView) flags |= FF.indoor;
+    if (page.indoorView()) flags |= FF.indoor;
     if (lastEndW >= 0 && (wBegin !== lastEndW || hBegin !== lastEndH)) flags |= FF.resizedBeforeDraw;
     if (drew && wAfterDraw >= 0 && (w !== wAfterDraw || h !== hAfterDraw)) flags |= FF.resizedAfterDraw;
     const dr = host.dynamicResolution;
@@ -320,22 +320,17 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
       lastPortalBits = pb;
       lastPortalState = ps;
     }
-    const renderFrame = info.render.frame;
-    if (!drew && renderFrame !== lastRenderFrame) flags |= FF.nonWorldRender;
-    lastRenderFrame = renderFrame;
-    const bound = drew && renderer.getRenderTarget() !== null;
-    if (bound) flags |= FF.targetLeftBound;
     // On screen for the player: not hidden, and not under the opaque portal tunnel (the reveal-pending tunnel is not yet up).
     const covered = (pb & 1) !== 0 && (pb & 4) === 0;
     const shown = !hidden && !covered && canvas.style?.visibility !== 'hidden';
     if (shown) flags |= FF.canvasVisible;
-    const tex = info.memory.textures;
+    const tex = textures();
     facts.t = clock[0];
     facts.drew = drew;
     facts.skip = drew ? SKIP.none : (threw ? SKIP.threw : (lost ? SKIP.contextLost : skip));
     facts.flags = flags;
-    facts.calls = info.render.calls;
-    facts.triangles = info.render.triangles;
+    facts.calls = drew ? acgl2LastFrameCalls() : 0;
+    facts.triangles = drew ? acgl2LastFrameTriangles() : 0;
     facts.canvasW = w;
     facts.canvasH = h;
     facts.dpr = renderer.getPixelRatio();
@@ -351,7 +346,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     lastEndH = h;
     const frame = watcher.record(facts);
     // The read covers the real drawing buffer, which the browser may have clamped below the canvas attribute size.
-    if (drew && !bound && !lost) sampler.issue(frame, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    if (drew && !lost) sampler.issue(frame, gl.drawingBufferWidth, gl.drawingBufferHeight);
     watcher.setCost(frame, clock[2] + (env.now() - clock[1]) * 1000);
   };
 
@@ -363,7 +358,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   const hadSkip = Object.prototype.hasOwnProperty.call(h, 'skipDraw');
   const wrappedRender = (): void => {
     beginFrame();
-    const f0 = info.render.frame, g0 = acgl2FrameCount();
+    const g0 = acgl2FrameCount();
     inRender = true;
     skippedInRender = false;
     try {
@@ -374,7 +369,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     } finally {
       inRender = false;
     }
-    if (info.render.frame !== f0 || acgl2FrameCount() !== g0) { // an acgl2 world frame never bumps three's counter: acgl2's own frame count is the sign of a draw
+    if (acgl2FrameCount() !== g0) { // acgl2's own frame count is the sign of a draw (three draws nothing on the world canvas)
       drew = true;
       skip = SKIP.none;
       wAfterDraw = canvas.width;

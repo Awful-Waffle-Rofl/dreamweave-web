@@ -1,12 +1,10 @@
 import * as THREE from 'three';
-import { installMirrorAwareCulling, type MirrorCullingRenderer } from './WorldMirror.js';
+import { WorldCanvas } from './WorldCanvas.js';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { bindWorldCamera, feedThreeCamera, feedThreeLens } from './WorldCameraBridge.js';
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
-import { ProgramRetention, type RetainableProgram } from './ProgramRetention.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
-import type { IndoorViewContext } from './IndoorView.js';
 import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
@@ -31,10 +29,10 @@ export interface SceneManagerConfig {
 }
 
 /**
- * SceneManager — sets up and manages the Three.js scene, camera, and renderer.
+ * SceneManager - sets up and manages the scene graph, the world camera and the world canvas.
  *
- * The scene and camera are always available (they work without WebGL).
- * The WebGLRenderer is created only when a canvas is provided (browser context).
+ * The scene and camera are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
+ * draws on) is created only when a canvas is provided (browser context). The scene is a plain graph the object records hang on; three draws nothing from it.
  */
 export class SceneManager {
   readonly scene: THREE.Scene;
@@ -44,10 +42,9 @@ export class SceneManager {
    */
   readonly cameraRecord = new CameraRecord();
   readonly camera: THREE.PerspectiveCamera;
-  renderer: THREE.WebGLRenderer | null = null;
+  /** The world canvas and its GL context (three-free, scene/WorldCanvas.ts); null until `initRenderer`. */
+  renderer: WorldCanvas | null = null;
   readonly clearColor: number;
-  /** PERF.gpu-soak-frame-hitches-28a525da — every compiled program stays linked. */
-  readonly programRetention = new ProgramRetention(() => this.renderer?.info.programs as unknown as RetainableProgram[] | null);
 
   private aspect: number = 1;
   /**
@@ -149,15 +146,12 @@ export class SceneManager {
   }
 
   /**
-   * Initialize the WebGL renderer with a canvas element.
+   * Create the world canvas's WebGL2 context on `canvas` (stencil: building portal punches, world/PortalPunch.ts, mask the terrain).
    * This must be called in a browser context.
+   * PERF.render-adapt - a software-rendered context has no MSAA (RenderScale.ts).
    */
   initRenderer(canvas: HTMLCanvasElement): void {
-    // stencil: building portal punches (world/PortalPunch.ts) mask the terrain.
-    // PERF.render-adapt — a software-rendered context has no MSAA (RenderScale.ts).
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: contextAntialias(), stencil: true });
-    installMirrorAwareCulling(this.renderer as unknown as MirrorCullingRenderer);
-    this.renderer.setClearColor(this.clearColor);
+    this.renderer = new WorldCanvas(canvas, contextAntialias());
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.resize(canvas.clientWidth, canvas.clientHeight);
   }
@@ -343,29 +337,22 @@ export class SceneManager {
     for (const w of waiting) w(jpeg);
   }
 
-  /**
-   * BUG.bunker-terrain-over-stairs — set each frame while the camera is in a
-   * surface building cell that sees outside: render() then draws the
-   * landscape backdrop, clears depth and draws the viewer's cells over it
-   * (PView::DrawCells; scene/IndoorView.ts). Null: one ordinary pass.
-   */
-  indoorView: IndoorViewContext | null = null;
-
-  /** Counts drawn frames (render() past its hidden check): the key under which the indoor view's backdrop test is shared between the sun-shadow gate and renderIndoorView (backdropVisibleMemo). */
-  renderSerial = 0;
-
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
-  frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
+  frameHook: ((world: WorldCanvas, draw: () => void) => void) | null = null;
   /**
    * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then
-   * nothing is drawn). A frame acgl2 cannot draw is a clear, not a three draw: three.js never renders the world.
+   * nothing is drawn). A frame acgl2 cannot draw is a clear. The scene is what the hook reads its background colour from; the walk before it keeps
+   * the scene's world matrices current for the object feeds (what three's `render()` did for the page).
    */
-  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => void) | null = null;
+  worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null = null;
   private readonly drawWorld = (): void => {
-    if (this.worldDrawHook && this.renderer) this.worldDrawHook(this.renderer, this.scene, this.camera);
+    if (this.worldDrawHook && this.renderer) {
+      this.updateWorldMatrices();
+      this.worldDrawHook(this.renderer, this.scene);
+    }
   };
 
   private framePresented = false;
@@ -381,7 +368,6 @@ export class SceneManager {
       this.skipDraw();
       return;
     }
-    this.renderSerial++;
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;
@@ -390,8 +376,6 @@ export class SceneManager {
     if (this.matrixInvariant) this.matrixInvariant.check(this.scene);
     if (this.pendingCaptures.length) this.flushCaptures();
     if (this.pendingLuma) this.flushLuma();
-    // PERF.gpu-soak-frame-hitches-28a525da — no program is ever relinked.
-    this.programRetention.retainNew();
   }
 
   /**
@@ -410,10 +394,15 @@ export class SceneManager {
 
   /**
    * A frame with the world hidden (retail SmartBox::hidden — the portal-space
-   * tunnel covers it): no draw, but the world matrices three.js would update
-   * in render() stay current for code that reads them meanwhile.
+   * tunnel covers it): no draw, but the world matrices stay current for code
+   * that reads them meanwhile.
    */
   skipDraw(): void {
+    this.updateWorldMatrices();
+  }
+
+  /** The scene's world matrices, then the camera's (every drawn and every skipped frame: what the object feeds and the position readers read). */
+  private updateWorldMatrices(): void {
     if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
     if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
   }

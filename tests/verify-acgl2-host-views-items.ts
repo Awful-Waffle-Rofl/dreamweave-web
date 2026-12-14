@@ -42,7 +42,7 @@ function rig(): Rig {
       particles: state.hasParticles ? particles : null,
       invalidateGlState: () => undefined,
     }),
-    wanted: () => true, contextLost: () => false, resetState: () => undefined, log: () => undefined,
+    wanted: () => true, contextLost: () => false, log: () => undefined,
   };
   return { host: new CreatureViewsHost(deps), log, state };
 }

@@ -1,22 +1,19 @@
 /**
  * Browser half of tools/acgl2-host-gl-smoke.ts: the acgl2 HOST frame (dreamweave/acgl2/frame.ts) on a real WebGL2 context
- * (SwiftShader in headless Chrome), with the real three.js renderer, the real Acgl2 core constructed on the same context, and a
- * stand-in for the world model (M1-5, not merged): the stand-in's opaque and alpha passes are raw GL clears into the framebuffer
+ * (SwiftShader in headless Chrome), on the world canvas the app uses (WorldCanvas: a plain webgl2 context, no three), with the real Acgl2 core constructed on the same context, and a
+ * stand-in for the world model: the stand-in's opaque and alpha passes are raw GL clears into the framebuffer
  * they are handed, after which they DIRTY the GL state on purpose (cull, depth func NEVER, blend, colour mask, scissor, bound
  * framebuffer), the way a real acgl2 pass leaves it. Bundled to one IIFE by esbuild; writes JSON into <pre id="glsl-check-result">.
  *
- * The vitest suite drives a fake renderer: this is the check that the order, the render-target re-set and the reset calls do what
- * the fake says on a real driver. Scenarios (the pixel layout is in `expectLayout`):
- *   - canvas frame: the stand-in's opaque pass, then its alpha pass, and nothing from three; no GL error;
+ * The vitest suite drives a fake context: this is the check that the order and the clear do what the fake says on a real driver. Scenarios (the pixel layout is in `expectLayout`):
+ *   - canvas frame: the clear to the fog colour, the stand-in's opaque pass, then its alpha pass; no GL error;
  *   - a second frame is byte-identical (the dirtied state does not leak into the next frame);
- *   - the plain three frame after the toggle is byte-identical to the one drawn before acgl2 existed (off restores three exactly);
- *   - threeOff (M6 step 5): the frame is a clear to the fog colour, the stand-in's passes and NOTHING from three (the player and the sky quad are absent, the ported root is not hidden
- *     and not drawn, `renderer.render` is never called), with no GL error; an acgl2-less frame is the clear alone; and the plain three frame afterwards is byte-identical to the first;
- *   - the same into a plain RGBA8 render target, read back through three. (No multisampled target: an acgl2-only frame has no MSAA resolve, by design.)
+ *   - an acgl2-less frame is the clear alone (the whole frame is the fog colour).
+ * (C13b: three drew the plain frames these once compared against, and the render-target scenario, so both are gone with three's draw path.)
  */
-import * as THREE from 'three';
+import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
-import { drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
+import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
@@ -31,9 +28,9 @@ const near = (a: ArrayLike<number>, b: Rgb): boolean => b.every((v, i) => Math.a
 const px = (buf: Uint8Array | Uint8ClampedArray, x: number, y: number): number[] => { const i = (y * W + x) * 4; return [buf[i], buf[i + 1], buf[i + 2]]; };
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
-const RED: Rgb = [255, 0, 0], GREEN: Rgb = [0, 255, 0], BLUE: Rgb = [0, 0, 255], YELLOW: Rgb = [255, 255, 0], WHITE: Rgb = [255, 255, 255];
+const RED: Rgb = [255, 0, 0], GREEN: Rgb = [0, 255, 0];
 
-/** Where each pass lands (y = 0 is the bottom row). Bottom strip y < 16: alpha (green). Left half x < 32 above it: opaque (red). Yellow player at x 40..55, y 40..55. Rest: sky. */
+/** Where each pass lands (y = 0 is the bottom row). Bottom strip y < 16: alpha (green). Left half x < 32 above it: opaque (red).. Rest: the clear colour. */
 const expectLayout: Array<[string, number, number, Rgb]> = [
   ['opaque pass (left half)', 10, 40, RED],
   ['opaque pass, just above the alpha strip', 10, 20, RED],
@@ -43,38 +40,17 @@ const expectLayout: Array<[string, number, number, Rgb]> = [
 
 function check(name: string, buf: Uint8Array | Uint8ClampedArray, layout = expectLayout): Scenario {
   const samples: Sample[] = layout.map(([n, x, y, want]) => { const got = px(buf, x, y); return { name: n, x, y, got, want, ok: near(got, want) }; });
-  let whites = 0;
-  for (let i = 0; i < W * H; i++) if (buf[i * 4] > 250 && buf[i * 4 + 1] > 250 && buf[i * 4 + 2] > 250) whites++;
-  const noWhite = whites === 0;
-  return { name, ok: samples.every((s) => s.ok) && noWhite, samples, note: noWhite ? undefined : `${whites} white pixels: three drew` };
+  return { name, ok: samples.every((s) => s.ok), samples };
 }
 
 function build() {
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, preserveDrawingBuffer: true });
+  const renderer = new WorldCanvas(canvas, false);
   renderer.setPixelRatio(1);
   renderer.setSize(W, H, false);
-  renderer.setClearColor(0x000000, 1);
-  const scene = new THREE.Scene();
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
-  camera.position.set(0, 0, 5);
-  camera.updateMatrixWorld();
-  const quad = (name: string, color: number, x0: number, y0: number, x1: number, y1: number, z: number, order: number, depthWrite = true): THREE.Mesh => {
-    const g = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
-    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, depthWrite, depthTest: false, side: THREE.DoubleSide }));
-    m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z);
-    m.renderOrder = order;
-    m.name = name;
-    scene.add(m);
-    return m;
-  };
-  const sky = quad('sky', 0x0000ff, -1, -1, 1, 1, -50, -1000, false);
-  const ported = quad('terrain', 0xffffff, -1, -1, 1, 1, -10, -10);
-  // The player: NDC x 0.25..0.75, y 0.25..0.75 = pixels 40..55 on both axes.
-  const player = quad('player', 0xffff00, 0.25, 0.25, 0.75, 0.75, -5, 0);
   const lights = createSkyLightsRecord(); setSunDir(lights, 0, 200, 0); lights.sunColor.set([1, 1, 1]); lights.sunIntensity = 1; lights.ambientColor.set([1, 1, 1]); lights.ambientIntensity = 1;
-  return { renderer, scene, camera, sky, ported, player, lights };
+  return { renderer, lights };
 }
 
 function readCanvas(gl: WebGL2RenderingContext): Uint8Array {
@@ -113,19 +89,13 @@ try {
   const gl0 = document.createElement('canvas').getContext('webgl2');
   result.renderer = gl0 ? String((gl0.getExtension('WEBGL_debug_renderer_info') ? gl0.getParameter(0x9246) : gl0.getParameter(gl0.RENDERER))) : 'no webgl2';
   const w = build();
-  const { renderer, scene, camera } = w;
-  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const { renderer } = w;
+  const gl = renderer.getContext();
   const errors: string[] = [];
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
   const results: Scenario[] = [];
 
-  // A plain three frame before acgl2 exists: what "off" must reproduce exactly.
-  renderer.render(scene, camera);
-  const plainBefore = readCanvas(gl);
-  err('plain before');
-
   const core = new Acgl2({ gl });
-  renderer.resetState(); // the host contract: the constructor issued raw GL
   err('construct');
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
@@ -141,82 +111,38 @@ try {
   // The world camera record the host reads: this page's camera is not a world camera, so the record keeps its defaults (the stand-in core never reads the matrices).
   const camRec = new CameraRecord(); camRec.update();
   const builder = new FrameInputBuilder({ camera: camRec, lights: w.lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
-  const emptyScene = new THREE.Scene();
-  const frame = (): void => {
-    drawAcgl2FrameThreeOff({
-      renderer, scene, camera, acgl2: stand, sky: false,
-      input: (srgb) => builder.build(srgb), readFramebuffer: () => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null, now: () => performance.now(),
-    });
+  const frame = (a: Acgl2FrameApi | null = stand): void => {
+    drawAcgl2Frame({ world: renderer, background: null, acgl2: a, sky: false, input: (srgb) => builder.build(srgb), now: () => performance.now() });
   };
 
-  // 1. canvas frame, twice.
-  frame();
-  err('frame 1');
-  const first = readCanvas(gl);
-  results.push(check('canvas frame: opaque, alpha (three draws nothing)', first));
-  frame();
-  const second = readCanvas(gl);
-  err('frame 2');
-  results.push({ name: 'a second frame is byte-identical (dirtied state does not leak)', ok: same(first, second), samples: [] });
-
-  // 2. off: the plain three frame equals the one from before acgl2 existed, and nothing of the stand-in survives.
-  renderer.render(scene, camera);
-  const plainAfter = readCanvas(gl);
-  err('plain after');
-  results.push({ name: 'the plain three frame after acgl2 ran is byte-identical to the one before it existed', ok: same(plainBefore, plainAfter), samples: [] });
-
-  // 2b. threeOff: acgl2 draws the frame alone on this real context. Dirty GL state from the frames above must not shrink or mask the clear.
-  {
-    const fogRgb: Rgb = [51, 102, 153];
-    skyFog.on = true; skyFog.color[0] = 0.2; skyFog.color[1] = 0.4; skyFog.color[2] = 0.6; skyFog.near = 10; skyFog.far = 100;
-    let renderCalls = 0;
-    const realRender = renderer.render.bind(renderer);
-    renderer.render = ((...a: Parameters<typeof renderer.render>) => { renderCalls++; return realRender(...a); }) as typeof renderer.render;
-    const off = (a: Acgl2FrameApi | null): void => {
-      drawAcgl2FrameThreeOff({
-        renderer, scene, camera, acgl2: a, sky: false, input: (srgb) => builder.build(srgb),
-        readFramebuffer: () => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null, now: () => performance.now(),
-      });
-    };
-    try {
-      dirty(gl);
-      off(stand);
-      const o1 = readCanvas(gl);
-      err('threeoff 1');
-      const layout: Array<[string, number, number, Rgb]> = [
-        ['threeOff: the opaque pass lands on the clear (left half)', 10, 40, RED],
-        ['threeOff: the alpha pass lands last (bottom strip)', 50, 5, GREEN],
-        ['threeOff: cleared to the fog colour where acgl2 drew nothing', 50, 30, fogRgb],
-        ['threeOff: three drew no player', 48, 48, fogRgb],
-      ];
-      results.push(check('threeOff frame: clear to fog, opaque, alpha; no player, no sky quad, no ported root', o1, layout));
-      dirty(gl);
-      off(stand);
-      results.push({ name: 'threeOff: a second frame is byte-identical', ok: same(o1, readCanvas(gl)), samples: [] });
-      dirty(gl);
-      off(null);
-      const o3 = readCanvas(gl);
-      err('threeoff 3');
-      let fogOnly = true;
-      for (let i = 0; i < W * H; i++) if (!near([o3[i * 4], o3[i * 4 + 1], o3[i * 4 + 2]], fogRgb)) { fogOnly = false; break; }
-      results.push({ name: 'threeOff with no acgl2 to draw: the whole frame is the fog clear', ok: fogOnly, samples: [] });
-      results.push({ name: 'threeOff: renderer.render was never called, and nothing was hidden', ok: renderCalls === 0 && w.ported.visible && w.sky.visible && w.player.visible, samples: [], note: `render calls ${renderCalls}` });
-    } finally { renderer.render = realRender; skyFog.on = false; }
-    renderer.render(scene, camera);
-    err('plain after threeoff');
-    results.push({ name: 'the plain three frame after threeOff frames is byte-identical to the one before acgl2 existed', ok: same(plainBefore, readCanvas(gl)), samples: [] });
-  }
-
-  // 3. a plain RGBA8 render target, read back through three. (A multisampled target is not covered: an acgl2-only frame has no MSAA resolve by design, see frame.ts; the Enhanced pipeline target owns that.)
-  const rt2 = new THREE.WebGLRenderTarget(W, H, { samples: 0, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: true });
-  renderer.setRenderTarget(rt2);
-  renderer.clear(true, true, true);
-  frame();
-  const rt2Buf = new Uint8Array(W * H * 4);
-  renderer.readRenderTargetPixels(rt2, 0, 0, W, H, rt2Buf);
-  renderer.setRenderTarget(null);
-  err('render target 2');
-  results.push(check('plain RGBA8 target', rt2Buf));
+  // Distance fog on: the clear is the fog colour (what the old three-off frame cleared to).
+  const fogRgb: Rgb = [51, 102, 153];
+  skyFog.on = true; skyFog.color[0] = 0.2; skyFog.color[1] = 0.4; skyFog.color[2] = 0.6; skyFog.near = 10; skyFog.far = 100;
+  try {
+    const layout: Array<[string, number, number, Rgb]> = [
+      ...expectLayout,
+      ['cleared to the fog colour where acgl2 drew nothing', 50, 30, fogRgb],
+    ];
+    // 1. canvas frame, twice, each after the worst-case state a pass can leave.
+    dirty(gl);
+    frame();
+    err('frame 1');
+    const first = readCanvas(gl);
+    results.push(check('canvas frame: clear to fog, opaque, alpha', first, layout));
+    dirty(gl);
+    frame();
+    const second = readCanvas(gl);
+    err('frame 2');
+    results.push({ name: 'a second frame is byte-identical (dirtied state does not leak)', ok: same(first, second), samples: [] });
+    // 2. no acgl2 to draw: the frame is the clear alone.
+    dirty(gl);
+    frame(null);
+    const o3 = readCanvas(gl);
+    err('frame no acgl2');
+    let fogOnly = true;
+    for (let i = 0; i < W * H; i++) if (!near([o3[i * 4], o3[i * 4 + 1], o3[i * 4 + 2]], fogRgb)) { fogOnly = false; break; }
+    results.push({ name: 'with no acgl2 to draw: the whole frame is the fog clear', ok: fogOnly, samples: [] });
+  } finally { skyFog.on = false; }
 
   result.results = results;
   result.errors = errors;

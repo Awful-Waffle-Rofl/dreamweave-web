@@ -12,7 +12,8 @@
  *     death, Creature_Death.cs; a refreshed copy) was removed without freeing its geometry.
  *  3. A DAT static that only animated (a DefaultAnimation, no DefaultScript) was never stopped
  *     when its block unloaded: its SetOmega spin / UV scroll / ramps stayed in the script
- *     player, walked every frame, one more per reload.
+ *     player, walked every frame, one more per reload. (C3-z: such a static now runs on a
+ *     node-less record the driver releases with it; the test follows that shape.)
  *  4. A persistent emitter whose parent left the scene while it was degraded out (far from the
  *     viewer) froze its particles forever (birth reset every tick), so it never finished and was
  *     updated every frame for the rest of the page.
@@ -29,8 +30,10 @@ import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { attachHeldChild, destroyDrawnTree, heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
-import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
+import { destroyDrawnTree } from '../packages/renderer/src/models/DrawnTree.js';
+import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, findHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
+import { StaticAnimationDriver } from '../packages/renderer/src/world/StaticAnimationDriver.js';
+import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { StaticScriptDriver, tagStaticScriptAnchor } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { WorldReporter, type FirstMinuteEvent, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
@@ -40,7 +43,11 @@ import type { AnimationHook } from '../packages/dat-parser/src/file-types/Animat
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/file-types/PhysicsScript.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+
+/** A held copy as the host leaves it once it composed the pose (these tests run no host): a script on a copy with no pose has no place, and its hooks that need one are skipped. */
+const fileCopy: typeof fileHeldCopy = (...a) => { const c = fileHeldCopy(...a); c.partFrameStamp = 1; return c; };
 
 function emitterInfo(over: Partial<ParticleEmitterInfo> = {}): ParticleEmitterInfo {
   return {
@@ -111,44 +118,48 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     const r = rig();
     const player = model('player', 4);
     r.scene.add(player.root);
-    const wand = model('wand', 2);
-    attachHeldChild(player.root, player.root.children[1], wand.root, 1, 0x80001234);
+    const wand = model('wand', 2); // the wand's own parts: the feed draws it from its record now, so only its geometry is shared here
+    const holder = scriptAnchor(player.root);
+    const copy = fileCopy(holder, 0x80001234, 1, NaN, undefined);
     // InitDefaults on the held copy (main.ts heldCopyScripts.start) and on the model.
-    r.player.play(GLOW, scriptAnchor(wand.root));
-    r.player.play(GLOW, scriptAnchor(player.root));
+    r.player.play(GLOW, copy);
+    r.player.play(GLOW, holder);
     r.player.update(0.5);
-    return { scene: r.scene, effects: r.effects, psp: r.player, model: player.root, wand: wand.root, geos: [...player.geometries, ...wand.geometries] };
+    return { scene: r.scene, effects: r.effects, psp: r.player, model: player.root, holder, copy, geos: [...player.geometries, ...wand.geometries] };
   }
 
-  it('the old teardown (stopForAnchor on the model, then remove) left the wand\'s loop running on a tree nothing draws', () => {
-    const { psp, effects, model: player, wand } = playerWithWand();
+  it('the old teardown (stopForAnchor on the model, then remove) left the wand\'s loop running on a copy nothing draws', () => {
+    const { psp, effects, model: player, holder, copy } = playerWithWand();
     expect(effects.activeCount).toBe(2);
-    psp.stopForAnchor(scriptAnchor(player));
+    psp.stopForAnchor(holder);
     player.removeFromParent();
-    // The leak's signature, as the new first_minute fxDetached counter reports it.
-    expect(psp.detachedAnchorCount()).toBe(1);
-    expect(psp.queuedScripts(scriptAnchor(wand))).toHaveLength(1);
+    // The copy's record is still on the holder's list: its loop runs on, one script re-queuing itself.
+    expect(psp.queuedScripts(copy)).toHaveLength(1);
     for (let i = 0; i < 30; i++) psp.update(0.5); // the loop keeps re-queuing itself
-    expect(psp.queuedScripts(scriptAnchor(wand))).toHaveLength(1);
+    expect(psp.queuedScripts(copy)).toHaveLength(1);
     expect(psp.fxState().scripts).toBeGreaterThan(0);
   });
 
-  it('destroyDrawnTree stops every anchor in the tree, releases its lights, and frees every part\'s geometry', () => {
-    const { psp, effects, scene, model: player, wand, geos } = playerWithWand();
+  it('the teardown drops the held copies (scripts stopped while the record is theirs), then destroyDrawnTree stops the model and frees every part\'s geometry', () => {
+    const { psp, effects, scene, model: player, holder, copy, geos } = playerWithWand();
     const other = model('npc', 1);
     scene.add(other.root);
     psp.play(GLOW, scriptAnchor(other.root)); // a live object beside us keeps its effects
     expect(effects.activeCount).toBe(3);
     const disposed = disposedCount(geos);
     const releaseLights = vi.fn();
+    const stopped: Array<{ rec: unknown; held: number }> = [];
+    const release = (c: typeof copy): void => { stopped.push({ rec: c, held: c.heldGuid }); psp.stopForAnchor(c); };
+    dropHeldRecordsOf(holder, release);
     const stop = vi.fn((a: THREE.Object3D) => psp.stopForAnchor(scriptAnchor(a)));
     destroyDrawnTree(player, { stop, releaseLights });
     expect(player.parent).toBeNull();
-    expect(disposed()).toBe(geos.length); // 6: the +N geometries a relog leaked
+    expect(disposed()).toBe(4); // the model's parts: the +N geometries a relog leaked (the wand has no geometry of its own to free now)
     expect(releaseLights).toHaveBeenCalledWith(player);
-    expect(stop.mock.calls.map((c) => c[0])).toEqual([wand, player]);
-    expect(psp.queuedScripts(scriptAnchor(wand))).toHaveLength(0);
-    expect(psp.queuedScripts(scriptAnchor(player))).toHaveLength(0);
+    expect(stopped).toEqual([{ rec: copy, held: 0x80001234 }]); // stopped while it was still the copy's, once
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([player]);
+    expect(psp.queuedScripts(copy)).toHaveLength(0);
+    expect(psp.queuedScripts(holder)).toHaveLength(0);
     expect(psp.detachedAnchorCount()).toBe(0);
     expect(effects.activeCount).toBe(1); // only the NPC's glow
     for (let i = 0; i < 30; i++) psp.update(0.5);
@@ -162,11 +173,12 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     for (let relog = 0; relog < 4; relog++) {
       const p = model('player', 4);
       scene.add(p.root);
-      const wand = model('wand', 2);
-      attachHeldChild(p.root, p.root.children[1], wand.root, 1, 0x80001234);
-      psp.play(GLOW, scriptAnchor(wand.root));
+      const holder = scriptAnchor(p.root);
+      const copy = fileCopy(holder, 0x80001234, 1, NaN, undefined);
+      psp.play(GLOW, copy);
       for (let i = 0; i < 10; i++) { psp.update(0.5); effects.update(0.5); }
       counts.push(psp.fxState());
+      dropHeldRecordsOf(holder, (c) => psp.stopForAnchor(c));
       destroyDrawnTree(p.root, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
     }
     expect(counts.every((c) => c.emitters === counts[0].emitters && c.scripts === counts[0].scripts)).toBe(true);
@@ -175,51 +187,68 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
   });
 });
 
-describe('FX.relog-leak 2 — a held copy taken off its holder frees its geometry', () => {
-  it('a replaced copy (attachHeldChild\'s prior) and its nested copy are stopped and disposed', () => {
+describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts and goes back to the pool', () => {
+  it('a replaced copy is stopped before its record is pooled; its sibling (the dart beside the atlatl) is left running', () => {
     const { scene, effects, player: psp } = rig();
     const creature = model('drudge', 3);
     scene.add(creature.root);
-    const atlatl = model('atlatl', 2);
-    attachHeldChild(creature.root, creature.root.children[0], atlatl.root, 1, 0x800000aa);
-    const dart = model('dart', 1);
-    attachHeldChild(creature.root, atlatl.root.children[0], dart.root, 1, 0x800000bb);
-    psp.play(GLOW, scriptAnchor(atlatl.root));
-    psp.play(GLOW, scriptAnchor(dart.root));
+    const holder = scriptAnchor(creature.root);
+    const stop = (c: ObjectRecord): void => psp.stopForAnchor(c);
+    const atlatl = fileCopy(holder, 0x800000aa, 1, NaN, undefined);
+    const dart = fileCopy(holder, 0x800000bb, 1, NaN, undefined); // the dart is the atlatl's SIBLING on the holder (no nesting)
+    psp.play(GLOW, atlatl);
+    psp.play(GLOW, dart);
     expect(effects.activeCount).toBe(2);
-    const disposed = disposedCount([...atlatl.geometries, ...dart.geometries]);
-    const kept = disposedCount(creature.geometries);
-    // A refreshed copy of the atlatl replaces it (main.ts refreshHeldCopy → attachWieldedToCreature).
-    const fresh = model('atlatl2', 2);
-    const priors = attachHeldChild(creature.root, creature.root.children[0], fresh.root, 1, 0x800000aa);
-    expect(priors).toEqual([atlatl.root]);
-    for (const prior of priors) destroyDrawnTree(prior, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
-    expect(disposed()).toBe(3);
-    expect(kept()).toBe(0);
-    expect(effects.activeCount).toBe(0);
+    // A refreshed copy of the atlatl replaces it (main.ts fileWieldedCopy).
+    const atlatlEpoch = atlatl.epoch;
+    const fresh = fileCopy(holder, 0x800000aa, 1, NaN, undefined, stop);
+    expect(fresh.epoch).not.toBe(atlatlEpoch); // the old record went to the pool (LIFO: the new copy may be handed the same one) and is a new incarnation
+    expect(effects.activeCount).toBe(1); // the atlatl's glow stopped, the dart's runs on
+    expect(psp.queuedScripts(dart)).toHaveLength(1);
     expect(psp.detachedAnchorCount()).toBe(0);
-    expect(heldCopiesUnder(creature.root)).toEqual([fresh.root]);
+    expect(holder.held).toEqual([dart, fresh]);
+    expect(findHeldCopy(holder, 0x800000aa)).toBe(fresh);
+    dropHeldRecordsOf(holder, stop);
   });
 
-  it('a kill\'s Wielder = 0 drop (detach by guid) frees the weapon copy; the creature keeps its parts', () => {
+  it('telemetry: a copy on its holder\'s list is attached (detached 0) while its script runs; a copy dropped WITHOUT stopping its script is the leak shape (detached 1)', () => {
     const { scene, player: psp } = rig();
     const creature = model('drudge', 3);
     scene.add(creature.root);
-    const club = model('club', 2);
-    attachHeldChild(creature.root, creature.root.children[2], club.root, 1, 0x800000cc);
-    const disposed = disposedCount(club.geometries);
+    const holder = scriptAnchor(creature.root);
+    const club = fileCopy(holder, 0x800000dd, 1, NaN, undefined);
+    psp.play(GLOW, club);
+    psp.update(0.5);
+    expect(psp.detachedAnchorCount()).toBe(0); // a held copy has no node: it is attached while it is on its holder's list
+    dropHeldCopy(club); // no release callback: the script is left running on a record that is no copy
+    expect(psp.detachedAnchorCount()).toBe(1);
+    psp.stopForAnchor(club);
+    expect(psp.detachedAnchorCount()).toBe(0);
+  });
+
+  it('a kill\'s Wielder = 0 drop (detach by guid) stops the weapon copy; the creature keeps its parts and its own script', () => {
+    const { scene, effects, player: psp } = rig();
+    const creature = model('drudge', 3);
+    scene.add(creature.root);
+    const holder = scriptAnchor(creature.root);
+    const club = fileCopy(holder, 0x800000cc, 1, NaN, undefined);
+    psp.play(GLOW, club);
+    psp.play(GLOW, holder);
     const kept = disposedCount(creature.geometries);
-    for (const m of heldCopiesUnder(creature.root, 0x800000cc)) destroyDrawnTree(m, { stop: (a) => psp.stopForAnchor(scriptAnchor(a)) });
-    expect(disposed()).toBe(2);
+    const found = findHeldCopy(holder, 0x800000cc)!;
+    expect(found).toBe(club);
+    dropHeldCopy(found, (c) => psp.stopForAnchor(c));
     expect(kept()).toBe(0);
-    expect(heldCopiesUnder(creature.root)).toHaveLength(0);
+    expect(holder.held).toHaveLength(0);
+    expect(effects.activeCount).toBe(1);
+    expect(psp.queuedScripts(holder)).toHaveLength(1);
     expect(creature.root.parent).toBe(scene);
   });
 });
 
-describe('FX.relog-leak 3 — an animated-only DAT static is stopped when its tree unloads', () => {
+describe('FX.relog-leak 3 - an animated-only DAT static is stopped when its block unloads', () => {
   const ID = { w: 1, x: 0, y: 0, z: 0 };
-  /** A 1-part loop whose frame 0 carries the hooks (a spinning sign: SetOmega; a scrolling part: TextureVelocity). */
+  /** A 1-part loop whose frame 0 carries the hooks (a sound, a spin: SetOmega is acgl2's, the driver does not forward it). */
   function hookedAnim(hooks: object[]): Animation {
     const partFrames = Array.from({ length: 4 }, (_, f) => ({
       frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: ID }],
@@ -235,65 +264,66 @@ describe('FX.relog-leak 3 — an animated-only DAT static is stopped when its tr
     g.add(p);
     return g;
   }
+  const SOUND = { hookType: AnimationHookType.SoundTweaked, direction: 0, soundId: 1, priority: 1, probability: 1, volume: 1 };
   const SPIN = { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } };
-  const SCROLL = { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0 };
+  const POSE = [1, 2, 3, 0, 0, 0, 1, 1];
 
   function drivers(anim: Animation) {
     const r = rig();
-    const anims = new StaticAnimationDriver({ loadAnimation: () => anim, onHook: (h, a) => r.player.executeHook(h, scriptAnchor(a)) });
-    const stop = vi.fn((a: THREE.Object3D) => r.player.stopForAnchor(scriptAnchor(a)));
-    const scripts = new StaticScriptDriver({
-      play: (_id, a) => r.player.play(GLOW, scriptAnchor(a)), stop, setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(scriptAnchor(a), v),
+    const records = new StaticAnchorRecords();
+    const hooks: Array<[number, unknown]> = [];
+    const anims = new StaticAnimationDriver({
+      loadAnimation: () => anim,
+      onHook: (h, rec) => { hooks.push([h.hookType, rec]); r.player.executeHook(h, rec); },
+      acquirePlain: (pose, setup) => records.acquirePlain(pose, setup),
+      releasePlain: (rec) => { records.releasePlain(rec); },
     });
-    scripts.animations = anims;
-    return { ...r, anims, scripts, stop };
+    const stop = vi.fn((a: unknown) => r.player.stopForAnchor(scriptAnchor(a as THREE.Object3D)));
+    const scripts = new StaticScriptDriver({
+      play: (_id, a) => r.player.play(GLOW, scriptAnchor(a as THREE.Object3D)), stop,
+      setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(scriptAnchor(a as THREE.Object3D), v),
+    });
+    return { ...r, anims, scripts, stop, records, hooks };
   }
 
-  it('each unload / reload left one more spinning, scrolling anchor behind; now none', () => {
-    const { scene, player: psp, anims, scripts } = drivers(hookedAnim([SPIN, SCROLL]));
+  it('each unload / reload left one more looping anchor behind; now none (a node-less record is released with its static, SetOmega never reaches the player)', () => {
+    const { player: psp, anims, records, hooks } = drivers(hookedAnim([SOUND, SPIN]));
     for (let reload = 0; reload < 5; reload++) {
-      const obj = staticObj();
-      tagStaticDefaultAnimation(obj, 0x020004b0, 0x030006da);
-      scene.add(obj);
-      scripts.attach(obj);
+      const h = anims.add({ animId: 0x03000001, anchor: null, pose: POSE, setup: null });
+      expect(records.plainSize).toBe(1);
       anims.update(1 / 30);
-      expect(obj.userData.omega).toBeDefined();
-      expect(psp.gfxVelocityOf(obj.children[0])).not.toBeNull();
-      // LandblockObjectStreamer.dropObject: detach, remove, dispose.
-      scripts.detach(obj);
-      scene.remove(obj);
-      const q = obj.quaternion.clone();
-      psp.update(0.5);
-      expect(obj.quaternion.equals(q)).toBe(true); // no longer spun by the frame loop
-      expect(psp.gfxVelocityOf(obj.children[0])).toBeNull();
+      // LandblockObjectStreamer.unloadBlock: the block's animation hosts go.
+      anims.remove(h);
+      expect(records.plainSize).toBe(0);
+      expect(records.store.size).toBe(0);
       expect(psp.detachedAnchorCount()).toBe(0);
     }
+    expect(hooks.map((x) => x[0])).toEqual(Array(5).fill(AnimationHookType.SoundTweaked)); // the sound each time; no spin
   });
 
-  it('a static that both animates and runs a DefaultScript is stopped once; one still in the scene keeps spinning', () => {
-    const { scene, player: psp, effects, anims, scripts, stop } = drivers(hookedAnim([SPIN]));
+  it('a static that both animates and runs a DefaultScript is stopped once; one still loaded keeps looping', () => {
+    const { scene, effects, anims, scripts, stop } = drivers(hookedAnim([SOUND]));
     const both = staticObj();
-    tagStaticDefaultAnimation(both, 0x02000001, 0x03000001);
     tagStaticScriptAnchor(both, 0x02000001, GLOW_ID);
     const live = staticObj();
-    tagStaticDefaultAnimation(live, 0x02000002, 0x03000001);
     scene.add(both, live);
     scripts.attach(both);
-    scripts.attach(live);
+    const hBoth = anims.add({ animId: 0x03000001, anchor: scriptAnchor(both), pose: POSE, setup: null });
+    anims.add({ animId: 0x03000001, anchor: scriptAnchor(live), pose: POSE, setup: null });
     scripts.sync();
     anims.update(1 / 30);
     expect(effects.activeCount).toBe(1);
     scripts.detach(both);
+    anims.remove(hBoth);
     scene.remove(both);
     expect(stop.mock.calls.filter((c) => c[0] === both)).toHaveLength(1);
     expect(stop.mock.calls.filter((c) => c[0] === live)).toHaveLength(0);
     expect(effects.activeCount).toBe(0);
-    const q = live.quaternion.clone();
-    psp.update(0.5);
-    expect(live.quaternion.equals(q)).toBe(false); // the static still loaded is untouched
+    expect(anims.isAnimating(scriptAnchor(both))).toBe(false);
+    expect(anims.isAnimating(scriptAnchor(live))).toBe(true); // the static still loaded is untouched
   });
 
-  it('a tree with no animating or scripted statics stops nothing', () => {
+  it('a tree with no scripted statics stops nothing', () => {
     const { scripts, stop } = drivers(hookedAnim([SPIN]));
     scripts.detach(staticObj());
     expect(stop).not.toHaveBeenCalled();

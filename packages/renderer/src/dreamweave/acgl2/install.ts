@@ -1,9 +1,10 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
+import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { noteAcgl2Frame } from './frameCount.js';
-import { Acgl2FrameError, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
+import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
@@ -123,10 +124,11 @@ export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
 export interface Acgl2SceneHost {
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
-  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. `camera` above is the three camera still handed to the matrix walk and the overlay hook. */
+  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. `camera` above is the three camera the scene graph still carries. */
   readonly cameraRecord: CameraRecord;
-  readonly renderer: THREE.WebGLRenderer | null;
-  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => void) | null;
+  /** The world canvas and its GL context (SceneManager.renderer; three-free): acgl2 draws on it. */
+  readonly renderer: WorldCanvas | null;
+  worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null;
 }
 
 /** What main.ts supplies of the world's roots: the sky objects' pivots (the retail sky objects acgl2 draws). */
@@ -211,8 +213,6 @@ export interface Acgl2InstallDeps {
   load(): Promise<Acgl2Factory>;
   now?: () => number;
   log?: (msg: string, err?: unknown) => void;
-  /** Test seam: the framebuffer read (default: gl.getParameter(FRAMEBUFFER_BINDING)). */
-  readFramebuffer?: () => WebGLFramebuffer | null;
 }
 
 export interface Acgl2Installation {
@@ -270,7 +270,7 @@ export interface Acgl2Info {
 /** The slice of `CellLoaderStats` the census reads. */
 export interface Acgl2CellStats { cells: number; stabs: number; animatedHeld: number; animatedRest: number; animatedSeen: number; animatedSkipped: number; scriptedSkipped: number; refused: number; noData: number }
 /** The slice of `StaticAnimationStats` the census reads. */
-export interface Acgl2StaticStats { held: number; heldCells: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number }
+export interface Acgl2StaticStats { held: number; heldCells: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number; ramped?: number }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
 export interface Acgl2TextureSummary { budgetBytes: number; heldBytes: number; buckets: ReadonlyArray<{ w: number; h: number; wrap: string; live: number; capacity: number; maxLayers: number }> }
@@ -338,14 +338,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     instance: () => instance as unknown as ReturnType<CreatureViewHostDeps['instance']>, // the real `Acgl2.particles` is both the world's adoption slice and the views' emitter slice
     wanted: () => wanted,
     contextLost: () => contextLost,
-    resetState: () => { host.renderer?.resetState(); },
     log,
   });
   const sceneViews = new SceneViewsHost({
     instance: () => instance as unknown as { readonly viewports?: SceneViewportSetLike | null; invalidateGlState(): void } | null, // the real `Acgl2` satisfies both views' slices of its viewport set
     wanted: () => wanted,
     contextLost: () => contextLost,
-    resetState: () => { host.renderer?.resetState(); },
     log,
   });
 
@@ -354,10 +352,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     instance: () => instance,
     wanted: () => wanted,
     contextLost: () => contextLost,
-    resetState: () => { host.renderer?.resetState(); },
     drawingBufferSize: () => {
       const r = host.renderer;
-      if (!r || r.getRenderTarget()) return null; // the tunnel covers the page canvas, never an off-screen target
+      if (!r) return null;
       const c = r.domElement; // the drawing buffer's size is the canvas's width and height attributes
       bufferSize.width = c.width; bufferSize.height = c.height;
       return bufferSize;
@@ -445,7 +442,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);
       return false;
     }
-    renderer.resetState(); // the constructor issued raw GL (host contract)
     if (!a.health.ok) { fail(`unhealthy: ${a.health.reason ?? 'unknown'}`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
     // A blocking link wait, once, at first enable (a debug page): the first frame is then ready, and a failed link is known before it.
     const linkFail = a.finishPrograms();
@@ -468,7 +464,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.debugInstance = () => instance;
     handle.objectFeed = () => deps.objects?.feed ?? null;
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
-    renderer.resetState(); // the loader's uploads issued raw GL
     feedState = 'attached';
     const cellFeed = deps.cells ? cellFeedOf(a) : null;
     if (deps.cells && cellFeed) {
@@ -490,7 +485,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   /** Whether acgl2 draws the frame now (the hook's own test, minus the per-frame focus work): what the shadow takeover must agree with. */
   const drawsFrame = (): boolean =>
-    handle.enabled && instance !== null && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
+    handle.enabled && instance !== null && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors());
 
   // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host fits the near cascade into the shadow record (shadowHost.ts; the record's `takeover` is
   // this predicate). acgl2 owns the map and the casters (`Acgl2.drawShadowCasters`): there is no three map, target or pass.
@@ -518,38 +513,33 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     rec.drawn = true;
   };
 
-  const readFramebuffer = deps.readFramebuffer ?? ((): WebGLFramebuffer | null => {
-    const gl = host.renderer!.getContext();
-    return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-  });
-
   /**
    * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
    * is not an `Acgl2FrameError` (a throw from a cell hub update, the viewer light, a root list, `invalidateGlState`, a clear) fails the install like one, once: blank world and the notice.
    */
-  function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+  function hook(world: WorldCanvas, scene: THREE.Scene): void {
     try {
-      hookBody(renderer, scene, camera);
+      hookBody(world, scene);
     } catch (err) {
       // After the first failure every frame is a clear: a clear that keeps throwing must not rebuild the notice plate each frame, so only the first failure is reported.
       if (failure === null) fail(`hook threw: ${err instanceof Error ? err.message : String(err)}`, err);
     }
   }
 
-  function hookBody(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+  function hookBody(world: WorldCanvas, scene: THREE.Scene): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
     shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames
-    // A frame acgl2 cannot draw is the matrix walk and a clear: acgl2 is off or not built, the context is lost, the view has no feed (indoors without the cell feed), or the camera
-    // lacks the world mirror (acgl2's winding assumes it; every real camera has it, CORE.18). Nothing is handed to three.
-    if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
+    // A frame acgl2 cannot draw is a clear: acgl2 is off or not built, the context is lost, or the view has no feed (indoors without the cell feed).
+    const background = scene.background !== null && (scene.background as THREE.Color).isColor === true ? (scene.background as THREE.Color) : null;
+    if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors())) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       releaseAdopters(); // acgl2 draws nothing this frame: its copies go, and the next drawn frame adopts again
-      // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): the matrix walk and a clear, no three draw.
+      // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): a clear.
       try {
-        drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now, fog: deps.sources.fog });
+        drawAcgl2Frame({ world, background, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), now, fog: deps.sources.fog });
         noteAcgl2Frame();
       } catch (err) {
         // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
@@ -652,14 +642,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
-      const res = drawAcgl2FrameThreeOff({
-        renderer, scene, camera, acgl2: a, sky: skyOn,
-        input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now,
+      const res = drawAcgl2Frame({
+        world, background, acgl2: a, sky: skyOn,
+        input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
         shadow: () => shadowStep(a), fog: deps.sources.fog,
       });
-      noteAcgl2Frame();
+      noteAcgl2Frame(a.stats.draws, a.stats.triangles);
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);
       drewLastFrame = true;
@@ -720,7 +710,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       a.restoreContext();
       const linkFail = a.finishPrograms();
       if (linkFail) throw new Error(`program link failed after restore: ${linkFail}`);
-      host.renderer?.resetState();
       contextLost = false;
       if (failure === null) deps.notice?.(null); // the device is back and acgl2 draws again
     } catch (err) {
@@ -746,7 +735,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       settle: () => {
         const a = instance;
         if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
-        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); } finally { host.renderer?.resetState(); } // the uploads issued raw GL
+        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); }
       },
     },
     setEnabled,

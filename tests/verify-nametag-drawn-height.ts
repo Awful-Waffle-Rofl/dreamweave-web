@@ -22,7 +22,7 @@ import { PLACEMENT_RESTING } from '../packages/world-geom/src/SetupModelGroup.js
 import { chainNeverDraws } from '../packages/world-geom/src/degrade.js';
 import { buildGfxObjGeometry } from '../packages/world-geom/src/GfxObjMesh.js';
 import { ObjectRecord } from '../packages/world-geom/src/records/objectRecord.js';
-import { holdCopyRecord, dropHeldRecordsOf } from '../packages/renderer/src/models/HeldRecords.js';
+import { fileHeldCopy, dropHeldRecordsOf } from '../packages/renderer/src/models/HeldRecords.js';
 import { createFigureBoundsSource, type FigureBoundsSource } from '../packages/renderer/src/ui/ExamineFigureBounds.js';
 import { ExamineFigurePoser } from '../packages/renderer/src/ui/ExamineFigurePose.js';
 import { NametagHeights, NAMETAG_MIN_DRAWN_HEIGHT, heldFiguresOf, nametagDegrade } from '../packages/renderer/src/scene/NametagHeight.js';
@@ -120,9 +120,9 @@ describe('NametagHeights (synthetic)', () => {
     const item = setupOf([BODY], { [PLACEMENT_RESTING]: [frame(0, 0, 0)] });
     const holder = new ObjectRecord();
     expect(heldFiguresOf(holder, () => item)).toBeUndefined();
-    holdCopyRecord(holder, {}, 11, 3, NaN, { setupId: 0x02000011, objScale: 1.5 });
-    holdCopyRecord(holder, {}, 12, 4, 0x41, { setupId: 0x02000012, objScale: 1 });
-    holdCopyRecord(holder, {}, 13, 5, NaN); // filed without info
+    fileHeldCopy(holder, 11, 3, NaN, { setupId: 0x02000011, objScale: 1.5 });
+    fileHeldCopy(holder, 12, 4, 0x41, { setupId: 0x02000012, objScale: 1 });
+    fileHeldCopy(holder, 13, 5, NaN, undefined); // filed without info
     const got = heldFiguresOf(holder, (id) => (id === 0x02000011 || id === 0x02000012 ? item : null))!;
     expect(got.map((g) => [g.loc, g.objScale, g.placement])).toEqual([[3, 1.5, PLACEMENT_RESTING], [4, 1, 0x41]]);
     expect(heldFiguresOf(holder, () => null)).toBeUndefined();
