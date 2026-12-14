@@ -41,7 +41,7 @@ out vec3 v_pEye;
 void main() {
   vec3 rel;
   vec3 n = vec3(0.0, 0.0, 1.0);
-  if (u_mode.x > 1.5) {
+  if (u_mode.x > 1.5 && u_mode.x < 2.5) { // the sprite: a quad on the eye axes (the lit shade is a real mesh)
     rel = u_pos.xyz + u_vx * (a_pos.x * u_scale.x) + u_vy * (a_pos.y * u_scale.y);
     v_uv = vec2(a_pos.x + 0.5, 1.0 - a_pos.y);
   } else {

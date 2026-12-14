@@ -1,13 +1,13 @@
 /**
  * @ac/acgl2 scene viewports (C11): a viewport with a free look-at camera (`Viewport.setLookAt`) and its own marker pass (`Viewport.markers`), what the Dungeon 3D View draws with.
  * Expectations are derived by hand (the view matrix sends the target to straight ahead; the mirror negates clip x) or read off the GL log; no dats, no three. The real-pixel
- * counterpart is tools/acgl2-viewport-scene-gl-smoke.ts.
+ * counterpart is the "scene viewport" cases of tools/lib/acgl2-smoke-page.ts.
  */
 import { describe, expect, it } from 'vitest';
 import {
   MARKER_BLEND_NORMAL, MARKER_DEPTH_DEFAULT, MARKER_DEPTH_OFF, MARKER_DEPTH_WRITE, MARKER_SHADE_COLOR, MARKER_SHADE_LIT, lookAtPoseInto, type MarkerItem,
 } from '../packages/acgl2/src/index.js';
-import { markerFragment } from '../packages/acgl2/src/shaders/marker.ts';
+import { markerFragment, markerVertex } from '../packages/acgl2/src/shaders/marker.ts';
 import { viewportRig } from './_harness/acgl2ViewportRig.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -194,5 +194,12 @@ describe('the lit shade source', () => {
     expect(fs).toContain('u_sunColor.rgb');
     expect(fs).toContain('0.31830989');
     expect(fs).toContain('mix( u_litGround.rgb, u_litSky.rgb, 0.5 + 0.5 * n.y )');
+  });
+
+  it('the vertex stage lays a lit mesh out as a mesh, not as the sprite quad (the first live run drew every floor as a camera-facing square at the origin, which read as nothing)', () => {
+    const vs = markerVertex();
+    // the sprite branch is mode 2 only: a mode of 3 must take the mesh branch (position * scale, yaw about +Y)
+    expect(vs).toContain('if (u_mode.x > 1.5 && u_mode.x < 2.5)');
+    expect(vs).not.toMatch(/if \(u_mode\.x > 1\.5\) \{/);
   });
 });
