@@ -1,23 +1,17 @@
 /**
  * The OLD three side of the P1 goldens (acgl2 cutover prep): what three.js and the three-built models say for the held-copy
- * matrices and the nametag height. ONLY the golden generators (tools/wg-held-golden-gen.ts, tools/wg-nametag-golden-gen.ts) import
- * this file; no test does. It is the one three importer the P1 goldens add (it replaces the three import of
- * tests/verify-world-geom-held-item.ts, so the tests bucket of the three ratchet does not grow), and it is deleted with the
- * held-copy tree (3d-3) and the nametag Box3 (3f-2/3f-5), when the goldens can no longer be regenerated.
+ * matrices. ONLY the golden generator (tools/wg-held-golden-gen.ts) imports this file; no test does. It is the one three importer
+ * the P1 goldens add (it replaces the three import of tests/verify-world-geom-held-item.ts, so the tests bucket of the three ratchet
+ * does not grow), and it is deleted with the held-copy tree (3d-3), when the goldens can no longer be regenerated. Its nametag-height
+ * half went in C1b-3f-2 (the height is figureBoundsAc now; tests/verify-nametag-drawn-height.ts pins it against the frozen goldens).
  */
 import * as THREE from 'three';
 import type { DatDatabase } from '../../packages/dat-parser/src/DatDatabase.js';
-import { DegradeLod } from '../../packages/renderer/src/models/DegradeLod.js';
-import { MaterialFactory } from '../../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
-import { TextureManager } from '../../packages/renderer/src/models/TextureManager.js';
 import { itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { attachHeldChild, buildWieldedItemMesh } from '../../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3)
-import { PLACEMENT_RESTING, getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
-import { oneProgOn, elidePartsOn } from '../../packages/renderer/src/dreamweave/perf/perfSwitch.js';
-import { applyPartTransforms, collectPartObjects } from '../../packages/renderer/src/animation/AnimatedEntity.js';
-import { ExamineFigurePoser } from '../../packages/renderer/src/ui/ExamineFigurePose.js';
+import { getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
 import type { AcFrameVec3 } from '@ac/world-geom/acFrame.js';
 import type { HeldHoldFrame, HeldPartFrame } from '@ac/world-geom/heldItem.js';
 import { HOLDER_PARTS, ITEM_PARTS, SYNTH_HOLD_PART, scaleHolder, type PartSpec, type RealCase, type RootXform, type SynthCase } from './worldGeomHeldCases.js';
@@ -126,61 +120,4 @@ export function measureReal(r: SetupModelRenderer, c: RealCase): HeldMeasure {
   attachHeldChild(root, partMesh, item, c.location, 9000 + c.location);
   const itemParts = getPartPlacements(r.loadSetupModel(c.itemId)!, c.placement);
   return measure({ root, holdPart: loc.partId, item, itemParts });
-}
-
-// ------------------------------------------------------------------ nametag height (main.ts nametagMeshHeight, :22170)
-
-/**
- * placement: the frame the parts stand at (serverObjectPlacement; default Resting). held: a wielded item hung under the holder's holding-location part
- * (attachHeldChild, as main.ts does), the lowest holding location of the holder Setup.
- */
-export interface NametagCase { setupId: number; objScale: number; partChanges: Array<[number, number]>; motionTableId: number | null; frames: boolean; placement?: number; held?: { itemSetupId: number; itemObjScale: number } }
-export interface NametagMeasure { empty: boolean; minY: number; maxY: number; height: number }
-
-export interface NametagRig { smr: SetupModelRenderer; poser: ExamineFigurePoser }
-
-/** A world-mesh builder as main.ts wires it (a real ModelRenderer, a DegradeLod on the Setup renderer). */
-export function nametagRig(portal: DatDatabase): NametagRig {
-  const model = new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal)));
-  const smr = new SetupModelRenderer(portal, model);
-  smr.setDegradeLod(new DegradeLod(portal));
-  return { smr, poser: new ExamineFigurePoser(portal) };
-}
-
-/** Where the measured object stands: nametagMeshHeight takes the box top minus the object's world y, so a nonzero y is exercised. */
-export const NAMETAG_POS: [number, number, number] = [30, 7, -12];
-
-/**
- * main.ts nametagMeshHeight on a fresh world mesh (SOM.buildMesh's createSetupMeshWithOverrides call with the DreamWeave edition elide and
- * one-program defaults, root scale = ObjScale, standing in its motion table's default-state rest frame like the examine figure):
- * `Box3.setFromObject`, empty = 0, else `max(0.3, box.max.y - worldY)`.
- *
- * This is a REST-FRAME height, not the live value: the live nametagMeshHeight caches the first non-empty box per guid on the live mesh, in whatever
- * pose, serverObjectPlacement and held children it has at that moment. The `placement` and `held` cases measure those inputs.
- */
-export function measureNametag(rig: NametagRig, c: NametagCase): NametagMeasure {
-  const mesh = rig.smr.createSetupMeshWithOverrides(
-    c.setupId, c.placement ?? PLACEMENT_RESTING, c.partChanges.length > 0 ? new Map(c.partChanges) : undefined, undefined, undefined, false, oneProgOn(), elidePartsOn(),
-  );
-  if (!mesh) throw new Error(`no mesh for setup 0x${c.setupId.toString(16)}`);
-  mesh.scale.setScalar(c.objScale);
-  if (c.held) {
-    const holder = rig.smr.loadSetupModel(c.setupId)!;
-    const location = Math.min(...holder.holdingLocations.keys());
-    const loc = holder.holdingLocations.get(location)!;
-    const item = buildWieldedItemMesh(rig.smr, itemVisualDescOf({ setupId: c.held.itemSetupId, objScale: c.held.itemObjScale })!, PLACEMENT_RESTING, () => null)!;
-    item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-    item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-    attachHeldChild(mesh, mesh.getObjectByName(`part_${loc.partId}`)!, item, location, 9100);
-  }
-  if (c.frames && c.motionTableId) {
-    // The old ExamineFigurePoser.pose (removed in C1b-2b): the motion table's default-state rest frame written onto the part nodes.
-    const frames = rig.poser.restFrames(c.motionTableId);
-    if (frames) applyPartTransforms(collectPartObjects(mesh), frames);
-  }
-  mesh.position.set(...NAMETAG_POS);
-  mesh.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(mesh);
-  const empty = box.isEmpty();
-  return { empty, minY: box.min.y, maxY: box.max.y, height: empty ? 0 : Math.max(0.3, box.max.y - NAMETAG_POS[1]) };
 }

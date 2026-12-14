@@ -36,6 +36,7 @@
  * gate / punch (buildBuildingGates + gateOpen on the building's real
  * drawing-BSP portal polygons, resolveBuildingGatePolys), and the indoor flood.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
@@ -104,7 +105,7 @@ const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new THR
 
 /** The gate's view: main.ts's (cameraGateView, the camera alone), or the old one with the player added. */
 function gateView(cam: THREE.PerspectiveCamera, player?: THREE.Vector3): SurfaceView {
-  const v = cameraGateView(cam, { viewpoints: [], frustum: [] });
+  const v = cameraGateView(recordOfCamera(cam), { viewpoints: [], frustum: [] });
   if (player) v.viewpoints.push({ x: player.x, y: player.z, z: player.y });
   return v;
 }

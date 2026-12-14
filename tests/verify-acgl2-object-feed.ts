@@ -11,6 +11,7 @@
  *   - the per-kind knobs, the looks acgl2 cannot draw yet, a changed appearance, a hidden root, a cell acgl2 does not hold;
  *   - 1000 frames of 80 moving objects build, remove and refuse nothing and pose every object every frame (allocation is NOT pinned: see the note there).
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
@@ -1333,7 +1334,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     },
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const world = new Map<number, FeedObject>([[a.guid, a], [b.guid, b]]);
   const errors: string[] = [];
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null }, (w, e) => { errors.push(`${w}: ${e instanceof Error ? e.message : String(e)}`); });

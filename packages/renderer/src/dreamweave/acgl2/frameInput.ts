@@ -1,14 +1,13 @@
-import * as THREE from 'three';
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
-import { isMirroredCamera } from '../../scene/WorldMirror.js';
-import { readCameraFrame } from './cameraFrame.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** What the frame input reads from the world (the sun, ambient and object ambient scale are the sky lights record's, the fog the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
-  camera: THREE.Camera;
+  /** The world camera record (`records/camera`, written by SceneManager.publishCameraPose and applyGameFov). */
+  camera: CameraRecord;
   /** The sky fog record (`records/skyLight`). Absent: the shared one SkyboxRenderer and SceneManager write. */
   fog?: SkyFogRecord;
   /** The sky lights record (`records/skyLight`). Absent: the shared one SkyboxRenderer writes. */
@@ -39,13 +38,12 @@ export interface FrameInputSources extends Partial<OptionSources> {
   sky?(): SkyFrameInput;
 }
 
-/** The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. One instance, reused; valid until the next `write`. */
+/**
+ * The camera arrays on their own (no frame input): for the dungeon flood, whose answer the objects and emitters ask for before the cell feed's own frame runs. These are the
+ * camera record's own `cellCamera` arrays (acgl2's view, projection and position, derived by `CameraRecord.update`), so there is nothing to write: `write` hands them back.
+ */
 export class CellCameraArrays {
-  private readonly view = new Float64Array(16);
-  private readonly proj = new Float32Array(16);
-  private readonly pos = new Float64Array(3);
-  private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.pos };
-  write(camera: THREE.Camera): CellCamera { readCameraFrame(camera, this.view, this.proj, this.pos); return this.cam; }
+  write(camera: CameraRecord): CellCamera { return camera.cellCamera; }
 }
 
 /**
@@ -53,31 +51,31 @@ export class CellCameraArrays {
  * (beginFrame copies what it keeps). Every colour is RETAIL's raw gamma-space value, as acgl2's Frame block wants:
  *   - sun direction, colour * intensity, ambient colour * intensity and `objectAmbientScale` = the sky lights record (SkyboxRenderer writes dir_color and the level verbatim; the ambient is the LANDSCAPE value, `objectAmbientScale` the object factor);
  *   - fog = the sky fog record's raw display bytes, near and far, or null when the record says the fog is off (the DisableDistanceFog option, Map View).
- * `view` and `cameraPos` come from the camera's world matrix in f64 (a Float32 camera position loses metres far from the origin).
+ * `view`, `proj` and `cameraPos` are the camera record's `cellCamera` arrays: the f64 view from the camera's pose (a Float32 camera position loses metres far from the origin).
  *
- * THE MIRROR. The renderer draws through the CORE.18 world mirror: `camera.projectionMatrix` carries a clip-x reflection
- * (scene/WorldMirror.ts mirrorCameraX) so Dereth is not its own east-west mirror image. acgl2's contract is the other split: the f64
- * `view` carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective, and its meshes are wound for
- * that (back faces culled). This builder converts: view = diag(-1,1,1,1) * (camera view) (row 0 negated) and proj = the camera
- * projection with its clip reflection taken back out (row 0 negated again). proj * view is then the same clip transform three draws
- * with (exactly, for a symmetric frustum - the renderer sets no view offset), so placement and winding agree with three's frame.
- * A camera that does NOT carry the mirror has nothing to convert and `mirrored` is false: the host keeps such a frame on three.
+ * THE MIRROR. The renderer draws through the CORE.18 world mirror: the record's `projection` carries a clip-x reflection so Dereth is not its own east-west
+ * mirror image. acgl2's contract is the other split: the f64 `view` carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective,
+ * and its meshes are wound for that (back faces culled). `CameraRecord.update` converts: view = diag(-1,1,1,1) * (camera view) (row 0 negated) and proj = the
+ * projection with its clip reflection taken back out (row 0 negated again). proj * view is then the same clip transform three draws with (exactly, for a symmetric
+ * frustum - the renderer sets no view offset), so placement and winding agree with three's frame.
  */
 export class FrameInputBuilder {
-  private readonly view = new Float64Array(16);
-  private readonly proj = new Float32Array(16);
-  private readonly cameraPos = new Float64Array(3);
+  private readonly view: Float64Array;
+  private readonly proj: Float32Array;
+  private readonly cameraPos: Float64Array;
   private readonly sunDir = new Float32Array(3);
   private readonly sunColor = new Float32Array(3);
   private readonly ambient = new Float32Array(3);
   private readonly fogColor = new Float32Array(3);
   private readonly fogRec: SkyFogRecord;
   private readonly lightsRec: SkyLightsRecord;
-  private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.cameraPos };
+  private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
 
   constructor(private readonly src: FrameInputSources) {
+    this.cam = src.camera.cellCamera;
+    this.view = this.cam.view; this.proj = this.cam.proj; this.cameraPos = this.cam.cameraPos;
     this.fogRec = src.fog ?? sharedFog;
     this.lightsRec = src.lights ?? sharedLights;
     this.out = {
@@ -90,21 +88,18 @@ export class FrameInputBuilder {
     };
   }
 
-  /** True when the camera carries the CORE.18 mirror, i.e. `build` yields a frame that matches three's handedness. */
-  get mirrored(): boolean { return isMirroredCamera(this.src.camera); }
+  /** True when the camera carries the CORE.18 mirror, i.e. `build` yields a frame that matches three's handedness (the world camera record always does). */
+  get mirrored(): boolean { return this.src.camera.mirrored; }
 
   /**
-   * The camera half of `build`, on its own: writes `view`, `proj` and `cameraPos` (the buffers `build` fills, so they are the same arrays) from the world camera and returns them.
-   * The cell feed reads them before `build` runs in the frame (the cell sources need the camera arrays first); a second call in one frame writes the same values.
+   * The camera half of `build`, on its own: the `view`, `proj` and `cameraPos` arrays `build` hands acgl2 (the record's own, already current). The cell feed reads them before
+   * `build` runs in the frame (the cell sources need the camera arrays first).
    */
-  cameraArrays(): CellCamera { this.writeCamera(); return this.cam; }
-
-  private writeCamera(): void { readCameraFrame(this.src.camera, this.view, this.proj, this.cameraPos); }
+  cameraArrays(): CellCamera { return this.cam; }
 
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
     const lights = this.lightsRec;
-    this.writeCamera();
 
     this.sunDir[0] = lights.sunDir[0]; this.sunDir[1] = lights.sunDir[1]; this.sunDir[2] = lights.sunDir[2];
     const si = lights.sunIntensity, ai = lights.ambientIntensity;

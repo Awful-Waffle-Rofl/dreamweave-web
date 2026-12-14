@@ -2,6 +2,7 @@
  * acgl2 M6 lightweight sun shadow, host side: the knob (`?acgl2shadow=1` forces it on, `=0` off, no parameter is on; the tier gate is verify-acgl2-shadow-threeoff.ts), the near-cascade record the host's
  * fit publishes (world-geom records/shadow.ts, written by dreamweave/acgl2/shadowHost.ts), and the install's step after `beginFrame` that hands the map to acgl2 only on frames acgl2 draws.
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -50,8 +51,11 @@ function sun(): SkyLightsRecord {
   return s;
 }
 
+/** The world camera record the fit reads: the pose and lens the ctx's three camera used to carry. */
+const CTX_CAMERA = recordOfCamera(new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000));
+
 function ctx(frame = 1): GfxFrameContext {
-  return { renderer: {} as never, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame };
+  return { renderer: {} as never, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun(), cameraRecord: () => CTX_CAMERA }, frame };
 }
 
 describe('the near cascade record', () => {
@@ -114,7 +118,7 @@ function installRig(calls: string[], search = '') {
     autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() {},
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),

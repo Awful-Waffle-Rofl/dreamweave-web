@@ -90,6 +90,7 @@ import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, re
 import { releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
+import { NametagHeights, heldFiguresOf, nametagDegrade } from './scene/NametagHeight.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -179,7 +180,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, elidePartsOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -208,7 +209,7 @@ import { SkyVeilAdopter } from './dreamweave/acgl2/skyVeilAdopter.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
-  BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
+  BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride,
 } from './dreamweave/perf/particleCull.js';
 import { CellCameraArrays } from './dreamweave/acgl2/frameInput.js';
 import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, cullObjectsByFlood, dungeonCellFloodOn, dungeonCellFloodOverride, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
@@ -284,7 +285,7 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
-import type { CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
+import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
@@ -414,7 +415,6 @@ import { installCanvasViewport } from './scene/CanvasViewport.js';
 import { VividTargetIndicatorView, loadVtiImageDids, vtiFrameInViewport, vtiInContainer, vtiShowsSelection, type VtiCamera } from './ui/VividTargetIndicator.js';
 import { iconRgbaToDataURL } from './ui/ItemIconComposite.js';
 import { zLayer, ZLayer } from './ui/ZIndexRegistry.js';
-import { isMirroredCamera } from './scene/WorldMirror.js';
 import { ACFont } from '@ac/dat-parser/file-types/ACFont.js';
 import { PlayerState } from './player/PlayerState.js';
 import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer } from './player/containInLeavesPlayer.js';
@@ -2194,12 +2194,12 @@ async function main() {
    */
   const viewerDirScratch = new THREE.Vector3();
   const viewerHeading = (): number => {
-    sceneManager.camera.getWorldDirection(viewerDirScratch);
+    sceneManager.cameraRecord.directionInto(viewerDirScratch);
     return retailCompassHeading(viewerDirScratch.x, viewerDirScratch.z);
   };
   const soundListener = (): { x: number; y: number; z: number; heading: number } => {
-    const c = sceneManager.camera.position;
-    return { x: c.x, y: c.y, z: c.z, heading: viewerHeading() };
+    const c = sceneManager.cameraRecord.pos;
+    return { x: c[0], y: c[1], z: c[2], heading: viewerHeading() };
   };
   const playServerSound = (guid: number, soundType: number, volume: number): ServerSoundOutcome => {
     const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
@@ -2993,8 +2993,6 @@ async function main() {
   const spellEffects = new SpellEffects(sceneManager.scene);
   const particleView: import('./effects/ParticleSystem.js').ParticleView = { viewer: new THREE.Vector3() };
   spellEffects.setParticleView(particleView);
-  /** DreamWeave perf (dreamweave/perf/particleCull.ts): the world camera's frustum, refreshed each frame for the in-view half of ShouldDrawParticles. */
-  const particleViewFrustum = new THREE.Frustum();
   // DreamWeave perf (particle freeze): each landblock's own terrain z range for the in-view cell box (TerrainManager.readBlock reads without loading or caching a block).
   const particleBlockZ = new BlockZRanges({
     readBlock: (bx, by) => {
@@ -3160,9 +3158,7 @@ async function main() {
     // portal's stab cells draw only while its doorway polygon is on screen
     // and a viewpoint is on its enterable side. Gate data is in AC world
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
-    const cam = sceneManager.camera;
-    cam.updateMatrixWorld();
-    cameraGateView(cam, surfaceView);
+    cameraGateView(sceneManager.cameraRecord, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
     landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
@@ -3193,9 +3189,7 @@ async function main() {
     // BUG.doorway-pvs-over-terrain — the camera's cell, not the player's: a camera still in the
     // doorway as the player steps out draws from it (SmartBox::update_viewer; ViewerBoom.ts).
     if (!playerInDungeon && landblockObjects.landscapeVisible) {
-      const cam = sceneManager.camera;
-      cam.updateMatrixWorld();
-      cam.getWorldPosition(surfaceCamPos);
+      surfaceCamPos.fromArray(sceneManager.cameraRecord.pos);
       camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
@@ -3492,7 +3486,7 @@ async function main() {
   const cellFloodFrame = new CellFloodFrame((cam) => unreachedFlood.reachedCells(cam));
   // The camera arrays the dungeon flood runs on (C2-dg): written once per frame where `cellFloodFrame.beginFrame()` runs, read by the objects' and emitters' flood questions and the settle.
   const dungeonFrameCam = new CellCameraArrays();
-  let dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
+  let dungeonCamArrays = dungeonFrameCam.write(sceneManager.cameraRecord);
   const floodOncePerFrame = cellFloodFrame.raw;
   // DreamWeave perf (perf/dungeon-cell-flood, dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=0` off): the dungeon's cell groups draw only when the same flood reaches them
   // (retail PView::DrawCells), plus the player's own cell; a camera in a neighbouring cell draws the rooms it sees that the player's PVS lacks.
@@ -7314,22 +7308,17 @@ async function main() {
   const vtiEye = new THREE.Vector3();
   const vtiCenter = new THREE.Vector3();
   const vtiScratch = new THREE.Vector3();
-  const vtiFrustum = new THREE.Frustum();
-  const vtiProjScreen = new THREE.Matrix4();
-  const vtiSphere = new THREE.Sphere();
   const vtiCamera: VtiCamera = {
     position: vtiEye, right: vtiRight, up: vtiUp, forward: vtiForward,
     project(p) {
-      const cam = sceneManager.camera;
-      vtiScratch.set(p.x, p.y, p.z).applyMatrix4(cam.matrixWorldInverse);
+      const cam = sceneManager.cameraRecord;
+      worldToViewInto(vtiScratch, cam, p.x, p.y, p.z);
       if (vtiScratch.z >= -cam.near) return null;
-      vtiScratch.applyMatrix4(cam.projectionMatrix);
+      applyMatrix4Point(vtiScratch, cam.projection, vtiScratch.x, vtiScratch.y, vtiScratch.z);
       return { x: vtiScratch.x, y: vtiScratch.y };
     },
     sphereVisible(c, r) {
-      vtiSphere.center.set(c.x, c.y, c.z);
-      vtiSphere.radius = r;
-      return vtiFrustum.intersectsSphere(vtiSphere);
+      return sceneManager.cameraRecord.sphereInView(c.x, c.y, c.z, r);
     },
   };
   const vtiBlipInputs = { blipColor: 0, objectDescFlags: 0, itemType: 0, isFellow: false, isFellowshipLeader: false };
@@ -7357,16 +7346,14 @@ async function main() {
       vividTargetIndicator.update({ kind: 'hidden' }, RADAR_RGBA_DEFAULT);
       return;
     }
-    const cam = sceneManager.camera;
-    cam.updateMatrixWorld();
-    cam.getWorldPosition(vtiEye);
-    vtiRight.setFromMatrixColumn(cam.matrixWorld, 0).normalize();
-    // The world camera's projection is X-mirrored (CORE.18): screen-right is −X.
-    if (isMirroredCamera(cam)) vtiRight.negate();
-    vtiUp.setFromMatrixColumn(cam.matrixWorld, 1).normalize();
-    vtiForward.setFromMatrixColumn(cam.matrixWorld, 2).normalize().negate();
-    vtiProjScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    vtiFrustum.setFromProjectionMatrix(vtiProjScreen);
+    const cam = sceneManager.cameraRecord;
+    vtiEye.fromArray(cam.pos);
+    cam.axisInto(vtiRight, 0);
+    // The world camera's projection is X-mirrored (CORE.18): screen-right is -X.
+    vtiRight.negate();
+    cam.axisInto(vtiUp, 1);
+    cam.axisInto(vtiForward, 2);
+    vtiForward.negate();
     // CPartArray::GetSelectionSphere: the setup's selection sphere × scale in
     // the object's frame (AC x,y,z → the mesh's x,z,y); no setup → a 0.1 m
     // sphere at the origin (GetObjectBoundingBox's fallback).
@@ -8675,11 +8662,8 @@ async function main() {
   function isPlayerOutside(): boolean {
     return !playerInDungeon && (currentSurfaceCellId & 0xffff) < 0x100;
   }
-  const selectedViewFrustum = new THREE.Frustum();
-  const selectedViewProj = new THREE.Matrix4();
   const vtiHeldQuat = new THREE.Quaternion();
   const vtiHeldPos = new THREE.Vector3();
-  const selectedViewSphere = new THREE.Sphere();
   /**
    * SmartBox::is_selected_object_in_view @ 00451bb0 reads
    * CPhysicsPart::selected_object_in_view, the flag the draw pass raises when
@@ -8693,14 +8677,9 @@ async function main() {
     const heldAt = obj?.wielderId ? serverObjectManager!.drawnRecord(obj) : null;
     if (!obj || !(mesh || heldAt) || (heldAt ? !serverObjectManager!.heldCopyShown(obj) : !drawnInScene(mesh!))) return false;
     const at = heldAt ? rangeBodyScratch.set(heldAt.pos[0], heldAt.pos[1], heldAt.pos[2]) : mesh!.position;
-    const cam = sceneManager.camera;
-    selectedViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    selectedViewFrustum.setFromProjectionMatrix(selectedViewProj);
     const h = Math.max(obj.collisionHeight, 0.5);
     const r = Math.max(obj.collisionRadius, 0.25);
-    selectedViewSphere.center.set(at.x, at.y + h / 2, at.z);
-    selectedViewSphere.radius = Math.hypot(r, h / 2);
-    return selectedViewFrustum.intersectsSphere(selectedViewSphere);
+    return sceneManager.cameraRecord.sphereInView(at.x, at.y + h / 2, at.z, Math.hypot(r, h / 2));
   }
   /** Drawn: the node and every holder above it are visible (a held copy hides with its holder). */
   function drawnInScene(n: THREE.Object3D): boolean {
@@ -9108,7 +9087,7 @@ async function main() {
     requestLuma: (done) => sceneManager.requestLumaSample(done),
     indoorView: () => {
       if (!gameStarted) return null;
-      const cam = sceneManager.camera.getWorldPosition(new THREE.Vector3());
+      const cam = new THREE.Vector3().fromArray(sceneManager.cameraRecord.pos);
       if (playerInDungeon) {
         const dc = dungeonCollision;
         return {
@@ -17784,7 +17763,8 @@ async function main() {
       objectScreenPoint: (guid: number): { x: number; y: number; found: number } | null => {
         const obj = serverObjectManager?.getObject(guid);
         if (!obj?.mesh || !sceneManager.renderer) return null;
-        const c = new THREE.Box3().setFromObject(obj.mesh).getCenter(new THREE.Vector3()).project(sceneManager.camera);
+        const c = new THREE.Box3().setFromObject(obj.mesh).getCenter(new THREE.Vector3());
+        worldToNdcInto(c, sceneManager.cameraRecord, c.x, c.y, c.z);
         if (c.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
         const x = rect.left + (c.x + 1) / 2 * rect.width;
@@ -18112,7 +18092,7 @@ async function main() {
         // The own-body find as the mouse find makes it (acgl2's layer pick, then the retail own-body rule).
         if (!selfFindable() || !acgl2PickFeed || !aceCharGuid) return null;
         const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
-        const cam = sceneManager.camera.position;
+        const cam = new THREE.Vector3().fromArray(sceneManager.cameraRecord.pos);
         if (!aimHeld) {
           const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
           acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2DrewFrame(), ownPickHit);
@@ -18954,7 +18934,7 @@ async function main() {
         if (!(own || obj?.mesh) || !sceneManager.renderer) return null;
         const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
         if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
-        p.project(sceneManager.camera);
+        worldToNdcInto(p, sceneManager.cameraRecord, p.x, p.y, p.z);
         if (p.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
         return { x: rect.left + (p.x + 1) / 2 * rect.width, y: rect.top + (1 - p.y) / 2 * rect.height };
@@ -21972,21 +21952,19 @@ async function main() {
   const nametagAssess = new NametagAssessQueue();
   // The object's drawn height, measured once: the tag goes over whichever is higher, it or the physics height.
   // A Sparring Golem's physics cylinder is lower than its trunk, and the tag hung inside it, hidden (2026-10-12).
-  const nametagHeights = new Map<number, number>();
-  const nametagBox = new THREE.Box3();
-  const nametagMeshHeight = (guid: number, mesh: THREE.Object3D): number => {
-    let h = nametagHeights.get(guid);
-    if (h === undefined) {
-      nametagBox.setFromObject(mesh);
-      // Not drawn yet (its parts still loading): no height to keep; measured again next time.
-      if (nametagBox.isEmpty()) return 0;
-      serverObjectManager?.objectWorldPos(guid, nametagTmp);
-      h = Math.max(0.3, nametagBox.max.y - nametagTmp.y);
-      nametagHeights.set(guid, h);
-    }
-    return h;
-  };
+  // C1b-3f-2: from the figure itself (figureBoundsAc over the Setup, part changes and live part frames), no Box3 over a mesh; the first non-empty measure per guid is kept (scene/NametagHeight.ts).
+  const nametagHeights = new NametagHeights(createFigureBoundsSource({
+    loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
+    geometryOf: (id) => modelRenderer.getGeometry(id),
+    degrade: nametagDegrade(degradeLod, elidePartsOn), // C1b-3f-2 review: drawnOnly follows the elision switch, as the world mesh does
+  }));
+  const nametagMeshHeight = (guid: number, o: RadarServerObject): number => nametagHeights.heightOf(
+    guid, o.setupId, o.record?.objScale ?? o.physics?.scale ?? 1, o, () => serverObjectManager?.partFramesOf(guid) ?? null, o.placement ?? PLACEMENT_RESTING,
+    () => heldFiguresOf(o.record, (id) => setupModelRenderer.loadSetupModel(id)),
+  );
   let nametagsAt = 0;
+  /** Diagnostics only (`acDebug.nametagHeights()`): the last chosen-source list's drawn objects and the height the tag rule used for each (a live A/B of the nametag height reads it). */
+  let nametagSourcesDiag: Array<{ guid: number; name: string; base: string; height: number }> = [];
   /** Diagnostics only (`acDebug.nametagsProbe(true)`): UB's default settings with Nametags on, so a live run shows the tags without the plugin windows. */
   let nametagsProbe = false;
   /** Diagnostics only: synthetic tagged spots placed ahead of the camera by `acDebug.nametagsProbe(true, { ahead: [3, 25] })` (guid, name, world point); read by `objectWorldPos` and the source list below. */
@@ -22026,8 +22004,9 @@ async function main() {
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
         if (!base || !objectWorldPos(o.guid, nametagOut)) continue; // not drawn: no tag
         const p = nametagOut;
-        sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
+        sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
+      if (DW_DIAG_BUILD) nametagSourcesDiag = sources.map((x) => ({ guid: x.guid, name: x.name, base: x.base, height: x.height }));
       if (DW_DIAG_BUILD) for (const [guid, sp] of nametagProbeSpots) sources.push({ guid, name: sp.name, base: 'Npc', x: sp.x, y: sp.y, z: sp.z, height: 1.8, appraisal: null });
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
       const selfPos = { x: 0, y: 0, z: 0 };
@@ -22048,13 +22027,10 @@ async function main() {
   }
 
   /**
-   * The world camera's matrices for the screen-space overlays (the combat numbers, the quest direction marker): ONE place to retarget when the three camera object goes (C13a).
-   * The arrays are the camera's own, read in place; the caller keeps them current (the camera commit, or `updateMatrixWorld`).
+   * The world camera's matrices for the screen-space overlays (the combat numbers, the quest direction marker): the camera record's own `view` and `projection`, read in place;
+   * the frame's pose publish (`sceneManager.publishCameraPose`) keeps them current.
    */
-  const worldCameraMatrices: CameraMatrices = {
-    get view() { return sceneManager.camera.matrixWorldInverse.elements; },
-    get projection() { return sceneManager.camera.projectionMatrix.elements; },
-  };
+  const worldCameraMatrices: CameraMatrices = sceneManager.cameraRecord;
 
   // DreamWeave combat overlays (dreamweave/combat): damage numbers and debuff icons. Built only in the DreamWeave
   // edition, so the retail edition never constructs the wiring and every hook that calls it is skipped (isDreamWeave()).
@@ -22091,8 +22067,7 @@ async function main() {
           if (combatSelfModel !== playerModel || combatSelfRebuilds !== playerModelRebuilds || combatSelfHeight <= 0) {
             combatSelfModel = playerModel;
             combatSelfRebuilds = playerModelRebuilds;
-            nametagBox.setFromObject(playerModel);
-            combatSelfHeight = nametagBox.isEmpty() ? 0 : Math.max(0.3, nametagBox.max.y - objectRecords.self.pos[1]);
+            combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
           }
           const sp = objectRecords.self.pos;
           combatTmp.set(sp[0], sp[1], sp[2]); // the record's pose: where the body is drawn
@@ -22106,7 +22081,7 @@ async function main() {
           if (!o?.mesh || !o.record?.drawn) return false;
           serverObjectManager!.objectWorldPos(guid, combatTmp);
           physicsHeight = o.collisionHeight;
-          drawnHeight = nametagMeshHeight(guid, o.mesh);
+          drawnHeight = nametagMeshHeight(guid, o);
           heritage = agentAppraisals.get(guid >>> 0)?.int[188]; // PropertyInt.HeritageGroup, what nametagAppraisal reads; no object built per frame
         }
         const nametagStack = nametags.stackHeightOf(guid); // 0 with no tag shown (always, in DreamWeave: nametags need automation)
@@ -22174,7 +22149,7 @@ async function main() {
   }
   function updatePinProbe(): void {
     // The landblock with an OUTDOOR cell number: a building cell number would make the Nav step an indoor one (hidden while the viewer is outdoors).
-    const cell = (((currentSurfaceCellId & 0xffff0000) | 0x0001) >>> 0), cam = sceneManager.camera;
+    const cell = (((currentSurfaceCellId & 0xffff0000) | 0x0001) >>> 0), cam = sceneManager.cameraRecord;
     pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ;
     const at = (dx: number, dz: number) => pinLocalOf(cell, playerWorldX + dx, playerWorldZ + dz);
     if (pinProbe === 'pin') {
@@ -22218,13 +22193,13 @@ async function main() {
       pinViewer.x = pinViewerTmp.x; pinViewer.y = pinViewerTmp.y; pinViewer.z = pinViewerTmp.z;
     } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
     const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
-    pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.camera);
+    pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.cameraRecord);
     const viewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
-    pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.camera);
+    pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.cameraRecord);
     questDirectionTarget(questDirMarker, true, readQuestDirectionEnabled(), questPin, pinViewer, playerInDungeon, viewerCell);
     if (navOn) {
       navBeam.update(
-        navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.camera,
+        navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.cameraRecord,
       );
     } else navBeam.clear();
   }
@@ -22294,7 +22269,7 @@ async function main() {
   function updateQuestMarkers(now: number): void {
     if (DW_DIAG_BUILD && questProbe) {
       if (now - questMarkersAt >= 250) { questMarkersAt = now; questMarkers.setMarkers(questProbeChoices, questProbeHint); }
-      questMarkers.follow(questProbePos, sceneManager.camera.position.x, sceneManager.camera.position.z);
+      questMarkers.follow(questProbePos, sceneManager.cameraRecord.pos[0], sceneManager.cameraRecord.pos[2]);
       questMarkers.emit();
       return;
     }
@@ -22318,7 +22293,7 @@ async function main() {
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
         const nametagStack = nametags.stackHeightOf(guid);
         if (hintWcid !== null) hintable.push([guid, o.weenieClassId]);
-        objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
+        objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o)), nametagStack });
       }
       // The NPC hint: a visible object with the current step's wcid gets a marker even with no quest status of its own.
       if (hintWcid !== null) {
@@ -22329,15 +22304,15 @@ async function main() {
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
           const nametagStack = nametags.stackHeightOf(o.guid);
-          const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), nametagStack };
+          const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o)), nametagStack };
           hinted.set(o.guid, ob);
           hintable.push([o.guid, o.weenieClassId]);
         }
       }
       questMarkers.setMarkers(addHintMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()), hinted, me), npcHintGuids(hintWcid, hintable));
-      questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z);
+      questMarkers.follow(nametagPos, sceneManager.cameraRecord.pos[0], sceneManager.cameraRecord.pos[2]);
     }
-    if (questMarkersOn) { questMarkers.follow(nametagPos, sceneManager.camera.position.x, sceneManager.camera.position.z); questMarkers.emit(); }
+    if (questMarkersOn) { questMarkers.follow(nametagPos, sceneManager.cameraRecord.pos[0], sceneManager.cameraRecord.pos[2]); questMarkers.emit(); }
   }
 
   /**
@@ -23183,7 +23158,8 @@ async function main() {
         surfaceViewerPivot.copy(sought);
       }
       cameraRig.commit(camPos);
-      sceneManager.camera.quaternion.copy(cameraRig.soughtQuaternion);
+      // C13a: the frame's final viewer (the rig's clipped position and its quaternion) is published to the camera record, which every reader reads; the three camera is fed from it.
+      sceneManager.publishCameraPose(camPos.x, camPos.y, camPos.z, cameraRig.soughtQuaternion);
       playerFeetY = characterFeetY;
       // CORE.18.b.a — CameraSet::UpdateCamera: the player is fully translucent
       // in the head and fades as the (collision-clipped) viewer closes within
@@ -23240,14 +23216,14 @@ async function main() {
       // VISUAL.particles-oriented-quads — particles are world-size GfxObj
       // meshes laid out against Render::viewer_pos (the camera) and the
       // degrade preferences (billboards, the particle LOD cut).
-      sceneManager.camera.getWorldPosition(particleView.viewer);
+      particleView.viewer.fromArray(sceneManager.cameraRecord.pos);
       particleView.degradeDistance = degradeLod.effectiveDegradeDistance;
       particleView.bias = degradeLod.bias;
       particleView.particleDistance2dSq = degradeLod.controller.particleDistance2dSq;
       particleView.forceLevel = degradeLod.forceLevel;
       particleView.disabled = degradeLod.disabled;
       // DreamWeave perf (particle cull, `?particlefreeze=0` off): an outdoor emitter whose parent's land cell is outside this frustum takes retail's frozen path.
-      particleView.frustum = particleViewFreezeOn() ? updateViewFrustum(particleViewFrustum, sceneManager.camera) : undefined;
+      particleView.frustum = particleViewFreezeOn() ? sceneManager.cameraRecord.frustum : undefined;
       particleBlockZ.beginFrame();
       // ...and no CPhysics::UseTime (physics scripts, particle systems) either.
       if (!cellsBlocking) {
@@ -23553,7 +23529,7 @@ async function main() {
       // is the clock the wiring's own now() reads (workStart), not the rAF `now`. Its time lands in the hud phase.
       // The projection needs current camera matrices, and the render that normally refreshes them runs after this: refresh
       // them here (cheap, no allocation) rather than rely on an unrelated call (the particle viewer lookup) having done it.
-      if (draw && isDreamWeave() && combatOverlay?.active) { sceneManager.camera.updateMatrixWorld(); combatOverlay.frame(workStart); }
+      if (draw && isDreamWeave() && combatOverlay?.active) { combatOverlay.frame(workStart); }
 
       // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
       // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
@@ -23565,12 +23541,12 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
-    sceneManager.camera.getWorldPosition(lodViewerPos);
+    lodViewerPos.fromArray(sceneManager.cameraRecord.pos);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     // C2-ob: this frame's camera is final. The flood and the drawn-cell answer (feed, objects, emitters) are computed once per frame, first asked by the objects' cull below.
-    dungeonCamArrays = dungeonFrameCam.write(sceneManager.camera);
+    dungeonCamArrays = dungeonFrameCam.write(sceneManager.cameraRecord);
     // A dungeon object in a cell the camera's flood does not reach is not drawn (its record's `drawn`), as in the three era; the player's own cell is never judged.
     cullObjectsByFlood(cellFloodFrame, dungeonCamArrays, serverObjectManager, playerInDungeon, dungeonLandblockId);
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
@@ -23596,8 +23572,8 @@ async function main() {
       updateIndoorView(); // the indoor view's record and context for this frame, before the world draw
       // webac#23 — the landscape detail UVs are taken relative to the camera's landblock.
       if (detailTexturing.landscapeAvailable) {
-        const cp = sceneManager.camera.position;
-        detailTexturing.setLandscapeOrigin(cp.x, cp.z);
+        const cp = sceneManager.cameraRecord.pos;
+        detailTexturing.setLandscapeOrigin(cp[0], cp[2]);
       }
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
@@ -23647,7 +23623,6 @@ async function main() {
     }
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
-    sceneManager.camera.updateMatrixWorld();
     questDirectionPlace(questDirMarker, worldCameraMatrices, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
@@ -24068,20 +24043,25 @@ async function main() {
         nametagProbeSpots.clear();
         if (!on || !opts?.ahead) return null;
         // Synthetic tagged spots on the ground ahead of the camera (metres along its heading, alternating sides), so a live run has a tag in frame at known ranges.
-        const cam = sceneManager.camera;
-        cam.updateMatrixWorld();
-        const f = cam.getWorldDirection(new THREE.Vector3());
+        const cam = sceneManager.cameraRecord;
+        const f = cam.directionInto(new THREE.Vector3());
         const fl = Math.hypot(f.x, f.z) || 1, fx = f.x / fl, fz = f.z / fl, rx = -fz, rz = fx;
         const made: Array<{ guid: number; name: string; ahead: number }> = [];
         opts.ahead.forEach((d, i) => {
           const side = (i % 2 === 0 ? -1 : 1) * 0.8, guid = 0x7fff0001 + i, name = `Probe ${d} m`;
-          nametagProbeSpots.set(guid, { name, x: cam.position.x + fx * d + rx * side, y: playerFeetY, z: cam.position.z + fz * d + rz * side });
+          nametagProbeSpots.set(guid, { name, x: cam.pos[0] + fx * d + rx * side, y: playerFeetY, z: cam.pos[2] + fz * d + rz * side });
           made.push({ guid, name, ahead: d });
         });
         return made;
       };
       /** `acDebug.nametagsInfo()`: whether the tags are on and how many are chosen (what a live run reads back). */
       dbg.nametagsInfo = () => ({ on: nametagsOn, tags: nametags.count, probeSpots: nametagProbeSpots.size });
+      /** `acDebug.nametagHeights()`: every drawn tagged object's height as the tag rule took it at the last chooser pass (4 Hz, only while nametags are on), and the own character's drawn height measure now. */
+      dbg.nametagHeights = () => ({
+        on: nametagsOn,
+        sources: nametagSourcesDiag,
+        self: nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(aceCharGuid ?? myPlayerGuid ?? 0) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id))),
+      });
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**
        * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with

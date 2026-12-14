@@ -58,7 +58,7 @@ const pinEntry = (slot: number, dx: number, dz: number, label: string) => ({ slo
 const navStep = (dx: number, dz: number): NavStep => ({ kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realm: 1, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' });
 
 function world() {
-  const camera = { far: 6000, position: { x: viewer.x, y: viewer.y, z: viewer.z } };
+  const camera = { far: 6000, pos: [viewer.x, viewer.y, viewer.z] };
   const record = new MarkerRecord();
   const quest = new QuestMarkerOverlay(record, () => ({ width: 8, height: 8 }));
   const pins = new PinBeamOverlay(record, (text) => labelTexture(10 + text.length * 6, 16));
@@ -94,7 +94,7 @@ describe('acgl2 world markers: the host contract', () => {
     const w = world();
     w.quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1.0, dist: 8 }, { guid: 2, status: QuestStatus.TurnIn, lift: 1.5, dist: 8 }], new Set([2]));
     const places: Record<number, { x: number; y: number; z: number }> = { 1: { x: base.x - 1, y: base.y, z: base.z + 6 }, 2: { x: base.x + 2, y: base.y, z: base.z + 4 } };
-    w.quest.follow((g) => places[g] ?? null, w.camera.position.x, w.camera.position.z);
+    w.quest.follow((g) => places[g] ?? null, w.camera.pos[0], w.camera.pos[2]);
     w.quest.emit();
     expect(w.adopter.frame(w.target)).toBe(4);
     expect(w.target.active).toBe(true);
@@ -131,7 +131,7 @@ describe('acgl2 world markers: the host contract', () => {
   it('a quest marker follow() hid this frame is not queued', () => {
     const w = world();
     w.quest.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 1, dist: 5 }], undefined);
-    w.quest.follow(() => null, w.camera.position.x, w.camera.position.z);
+    w.quest.follow(() => null, w.camera.pos[0], w.camera.pos[2]);
     w.quest.emit();
     expect(w.adopter.frame(w.target)).toBe(0);
     expect(w.target.active).toBe(false);

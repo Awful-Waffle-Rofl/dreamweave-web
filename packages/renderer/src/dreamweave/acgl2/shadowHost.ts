@@ -8,7 +8,7 @@
  *     (below) does not hold the pass off. The High sun aim (gfx/shadows/sunAim.ts, owned by the lights unit) moves the sun the shadow follows to the visible disc: `aimed` is what that
  *     hook applies to the light, so the shading and the shadow agree.
  *   The fit (`frame`, the frame hook's `before`): only when the acgl2 install asks (`record.takeover`: the knob and acgl2 drawing this frame) and the gate is open. It reads the camera the way
- *     the FrameInput does (`readCameraFrame`: view, projection and position) and fits the near cascade (world-geom `NearCascadeFit`), publishes the near volume, runs the safety net
+ *     the FrameInput does (the camera record's `cellCamera`: view, projection and position) and fits the near cascade (world-geom `NearCascadeFit`), publishes the near volume, runs the safety net
  *     (`record.onFit`, before any object is posed into acgl2), then publishes the map. A frame that fits nothing leaves `record.valid` false: it is a frame without a shadow.
  *   The indoor skip (perf/indoor-shadow-skip): a frame whose indoor view draws no landscape backdrop has no receiver, so no map is fitted or drawn for it. The DreamWeave edition's default is ON
  *     (`?shadowindoorskip=0` off; `gfxDebug.set('shadowIndoorSkip', false)` for a live A/B; config.json `"shadowIndoorSkip": false` turns it off for a whole deployment).
@@ -24,7 +24,7 @@ import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import { addSunAimHook, blendAim, SUN_AIM_DEBUG_SWITCH, sunAimFor, type SunAimSource } from '../gfx/shadows/sunAim.js';
 import { shadowIndoorSkipConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
-import { readCameraFrame } from './cameraFrame.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 
 export const SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT = true;
 const shadowIndoorSkipPage = pagePerfSwitch('shadowindoorskip', SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT);
@@ -65,6 +65,8 @@ export interface ShadowHostOptions {
   record?: ShadowRecord;
   /** The page switch for the indoor skip (tests inject). Default: the page's `?shadowindoorskip=` / edition default. */
   indoorSkipPage?: () => boolean;
+  /** The world camera record the fit reads (tests inject). Default: the one the gfx env hands the frame (`env.cameraRecord()`); none, no shadow. */
+  camera?: () => CameraRecord | null;
 }
 
 export class ShadowHost implements SunAimSource {
@@ -77,6 +79,7 @@ export class ShadowHost implements SunAimSource {
   /** Frames the indoor skip turned an otherwise live gate off. */
   indoorSkipped = 0;
   private readonly indoorSkipPage: () => boolean;
+  private readonly cameraOf: ((ctx: GfxFrameContext) => CameraRecord | null);
   private readonly sunRaw = new THREE.Vector3();
   /** The fully aimed direction sunAimFor wrote this frame (blended into sunRaw by its weight). */
   private readonly aimDir = new THREE.Vector3();
@@ -85,15 +88,14 @@ export class ShadowHost implements SunAimSource {
   private gateOn = false;
   private strength = 0;
   private fitted = false;
-  private readonly view = new Float64Array(16);
-  private readonly proj = new Float32Array(16);
-  private readonly pos = new Float64Array(3);
   /** `sunRaw` as the array the world-geom fit reads (a three Vector3 has no indexed elements). */
   private readonly sunArr = new Float64Array(3);
 
   constructor(opts: ShadowHostOptions = {}) {
     this.record = opts.record ?? shadowRecord;
     this.indoorSkipPage = opts.indoorSkipPage ?? shadowIndoorSkipOn;
+    const injected = opts.camera;
+    this.cameraOf = injected ? () => injected() : (ctx) => ctx.env.cameraRecord?.() ?? null;
   }
 
   /** Whether the indoor skip is in force (the debug override, else the page switch). */
@@ -125,7 +127,8 @@ export class ShadowHost implements SunAimSource {
       }
     }
     this.aimOn = aimW > 0;
-    const persp = (ctx.camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
+    // The world camera record is always a perspective camera; with none (no world camera yet) there is nothing to fit against.
+    const persp = this.cameraOf(ctx) !== null;
     this.strength = strength;
     let on = persp && shadowsActive(ctx.effects.shadows, ctx.env.sealedInterior(), strength);
     // An indoor frame with no landscape in it has no receiver: the same state as the gate off, so no map is fitted or drawn.
@@ -134,9 +137,8 @@ export class ShadowHost implements SunAimSource {
     return on;
   }
 
-  /** env.outdoorSurfacesInView reads the camera's matrices: bring them current first. */
+  /** env.outdoorSurfacesInView reads the camera record, which the frame's pose publish keeps current. */
   private outdoorInView(ctx: GfxFrameContext): boolean {
-    (ctx.camera as THREE.PerspectiveCamera).updateMatrixWorld();
     return ctx.env.outdoorSurfacesInView();
   }
 
@@ -157,9 +159,11 @@ export class ShadowHost implements SunAimSource {
     if (rec.takeover?.() !== true) return;
     if (!this.gate(ctx)) return;
     ctx.env.playerRoot()?.updateWorldMatrix(true, true);
-    readCameraFrame(ctx.camera, this.view, this.proj, this.pos);
+    const cam = this.cameraOf(ctx);
+    if (cam === null) return;
+    const cc = cam.cellCamera;
     this.sunArr[0] = this.sunRaw.x; this.sunArr[1] = this.sunRaw.y; this.sunArr[2] = this.sunRaw.z;
-    if (!this.fit.fit(this.view, this.proj, this.pos, this.sunArr)) return;
+    if (!this.fit.fit(cc.view, cc.proj, cc.cameraPos, this.sunArr)) return;
     this.fit.publishVolume(rec);
     // The offscreen-objects safety net: it wakes a suppressed creature inside the volume just fitted, before the object feed poses anything into acgl2. A throwing listener is logged and dropped.
     const hook = rec.onFit;

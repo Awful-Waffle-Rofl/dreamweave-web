@@ -2,6 +2,7 @@
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
  * shape, the unhealthy / throwing / indoor / unmirrored / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -393,7 +394,9 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     render(s: THREE.Object3D) { renders.push(s === scene ? scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).length + ' meshes' : 'empty'); if (s !== scene) preKids.push(s.children.length); },
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const cameraRecord = recordOfCamera(camera);
+  cameraRecord.mirrored = !opts.unmirrored; // the record's mirror flag is what the host reads: a test of the winding refusal clears it
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
@@ -920,7 +923,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     const adopter = new MarkerAdopter(record);
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true, markers: adopter, acgl2: fakeAcgl2({ markers: rec }) });
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
-    const cam = { far: 6000, position: { x: base.x, y: base.y + 1.7, z: base.z } };
+    const cam = { far: 6000, pos: [base.x, base.y + 1.7, base.z] };
     // A route 8 m away: the beam, the ground ring (within the ring range) and the label.
     nav.update({ kind: 'route', indicator: 1, current: 0, steps: [{ kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 61, y: 68, z: base.y, realm: 1, distance: 8, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' }] }, { x: base.x, y: base.y + 1.7, z: base.z }, false, CELL, null, cam);
     await r.enable();
@@ -1125,8 +1128,7 @@ describe('acgl2 host: capacity refusals, focus, stats', () => {
     r.frame();
     expect(focuses()).toHaveLength(1); // unchanged: not repeated
     // camera at world x = 0xa9 * 192 + 10, z = 0xb4 * 192 + 5 (renderer space: x = east, z = AC y)
-    r.host.camera.position.set(0xa9 * 192 + 10, 50, 0xb4 * 192 + 5);
-    r.host.camera.updateMatrixWorld();
+    r.host.cameraRecord.setPose(0xa9 * 192 + 10, 50, 0xb4 * 192 + 5, 0, 0, 0, 1); r.host.cameraRecord.update();
     r.frame();
     expect(focuses().pop()).toBe('focus a9b4ffff');
     expect(focuses()).toHaveLength(2);

@@ -19,6 +19,7 @@ import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
+import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 
 const W = 64;
 const H = 64;
@@ -137,7 +138,9 @@ try {
     drawOpaque: (t) => stampRect(gl, t, [0, 16, 32, 48], RED),
     drawAlpha: (t) => stampRect(gl, t, [0, 0, 64, 16], GREEN),
   };
-  const builder = new FrameInputBuilder({ camera, lights: w.lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  // The world camera record the host reads: this page's camera is not a world camera, so the record keeps its defaults (the stand-in core never reads the matrices).
+  const camRec = new CameraRecord(); camRec.update();
+  const builder = new FrameInputBuilder({ camera: camRec, lights: w.lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const emptyScene = new THREE.Scene();
   const frame = (): void => {
     drawAcgl2FrameThreeOff({
