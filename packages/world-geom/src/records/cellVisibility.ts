@@ -192,7 +192,7 @@ function writeFrustum(m: Float64Array): void {
   raw[16] = m3 - m2; raw[17] = m7 - m6; raw[18] = m11 - m10; raw[19] = m15 - m14;
   for (let i = 0; i < 5; i++) {
     const x = raw[i * 4], y = raw[i * 4 + 1], z = raw[i * 4 + 2], d = raw[i * 4 + 3];
-    const inv = 1 / Math.hypot(x, y, z);
+    const inv = 1 / Math.sqrt(x * x + y * y + z * z); // three.js Plane.normalize; Math.hypot boxes its arguments (a heap allocation per call)
     planes[i * 4] = x * inv; planes[i * 4 + 1] = y * inv; planes[i * 4 + 2] = z * inv; planes[i * 4 + 3] = d * inv;
   }
 }
