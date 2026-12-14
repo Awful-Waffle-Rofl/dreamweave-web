@@ -1,21 +1,16 @@
 /**
  * gfx-ab expectation tables, combined. `base` is the rows every scene gets (the seam and the capture itself);
- * `waveb` is the Wave B acceptance: the base rows plus every phase's rows and scenes; `wavec` is
- * Wave B's tables plus Phase 4 (shadows), Phase 5 (smooth), the Veil night sky and the cut-out edges; `sky` is
- * the base rows plus the Veil's; `clouds` is the base rows plus cloud detail's; `skydetail` is the base rows plus sky detail's (moons and day dome); `portal` is the base rows plus every effect against Classic at four outdoor
- * portals and a bonfire (informational); `foliage` is the base rows plus the cut-out edges'; `skybright` is the base rows plus the daytime sky's brightness per preset; `far` is the base rows plus far haze's. `--expect identical`
+ * `waveb` is the base rows alone (its look, post and lights phases went with their effects); `wavec` is
+ * the base rows plus shadows and the Veil night sky; `sky` is
+ * the base rows plus the Veil's; `clouds` is the base rows plus cloud detail's; `skydetail` is the base rows plus sky detail's (moons and day dome); `portal` is the base rows plus the presets against Classic at four outdoor
+ * portals and a bonfire (informational); `skybright` is the base rows plus the daytime sky's brightness per preset; `far` is the base rows plus far haze's. `--expect identical`
  * (every preset equals Classic) is built in tools/lib/gfx-ab-lib.ts, not here.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import { BASE_TABLE } from './base.ts';
 import { CLOUDS_TABLE } from './clouds.ts';
-import { LIGHTS_TABLE } from './lights.ts';
-import { LOOK_TABLE } from './look.ts';
 import { PORTAL_TABLE } from './portal.ts';
-import { POST_TABLE } from './post.ts';
 import { SHADOWS_TABLE } from './shadows.ts';
-import { SMOOTH_TABLE } from './smooth.ts';
-import { FOLIAGE_TABLE } from './foliage.ts';
 import { FAR_TABLE } from './far.ts';
 import { SKY_TABLE } from './sky.ts';
 import { SKYBRIGHT_TABLE } from './skybright.ts';
@@ -26,13 +21,12 @@ export type { GfxCapture, GfxEffectName, GfxExpectation, GfxExpectRow, GfxExpect
 
 export const EXPECT_TABLES = {
   base: [BASE_TABLE],
-  waveb: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE],
-  wavec: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE, SHADOWS_TABLE, SMOOTH_TABLE, SKY_TABLE, FOLIAGE_TABLE],
+  waveb: [BASE_TABLE],
+  wavec: [BASE_TABLE, SHADOWS_TABLE, SKY_TABLE],
   sky: [BASE_TABLE, SKY_TABLE],
   clouds: [BASE_TABLE, CLOUDS_TABLE],
   skydetail: [BASE_TABLE, SKYDETAIL_TABLE],
   portal: [BASE_TABLE, PORTAL_TABLE],
-  foliage: [BASE_TABLE, FOLIAGE_TABLE],
   skybright: [BASE_TABLE, SKYBRIGHT_TABLE],
   far: [BASE_TABLE, FAR_TABLE],
 } as const satisfies Record<string, readonly GfxExpectTable[]>;

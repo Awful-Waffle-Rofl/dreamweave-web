@@ -32,7 +32,7 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 import { DOOR_CLOSE_AFTER_FRAMES } from '../../packages/renderer/src/dreamweave/world/doorwayDoors.ts';
-import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, fillerSkipEnabled, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
+import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
 import { mulberry32 } from '../../tools/lib/perf-stats.ts';
@@ -106,12 +106,6 @@ export interface WorldSpec {
   dpr?: number;
   /** The context has no WEBGL_debug_renderer_info extension (a masked renderer). */
   maskedGpu?: boolean;
-  /**
-   * Enhanced graphics' light report (`__ac.gfxDebug.info().lights`, packages/renderer/src/dreamweave/gfx/lights/index.ts): the weapon lights the tracker holds and the
-   * retail Setup lights the last budget pass enabled. Each reads 0 once its switch (`gfxDebug.set('weaponLights' | 'setupLights', false)`) is off, as the real ones do.
-   * Absent = no gfxDebug handle at all (a Classic page).
-   */
-  lights?: { weapons: number; setup: number };
   /**
    * perf/indoor-shadow-skip: the world is an indoor pose where the sun pass has no receiver. While the skip is on (`gfxDebug.set('shadowIndoorSkip', false)` turns it off; the
    * DreamWeave default is on) the frame hook draws no shadow pass and counts the frame in `info().shadows.indoorSkipped`; off, the pass draws as the spec says. Present (even
@@ -589,24 +583,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const sceneManager = new FakeSceneManager();
 
   setFillerSkipEnabled(true); // module state: every world starts on the shipped default
-  const lightSw = { weaponLights: true, setupLights: true };
   // perf/indoor-shadow-skip: the switch (on by default in DreamWeave) and the frames it held the sun pass off.
   let indoorSkipOn = true; let indoorSkipped = 0;
   const indoorSkipNow = (): boolean => spec.indoorShadowSkip === true && indoorSkipOn;
-  const gfxDebug = spec.lights || spec.indoorShadowSkip !== undefined ? {
+  const gfxDebug = spec.indoorShadowSkip !== undefined ? {
     set: (name: string, on: boolean | number): boolean => {
       if (name === 'shadowIndoorSkip' && spec.indoorShadowSkip !== undefined) { indoorSkipOn = !!on; return true; }
-      if (name === 'fillerSkip') { setFillerSkipEnabled(!!on); return true; }
-      if (!spec.lights || (name !== 'weaponLights' && name !== 'setupLights')) return false;
-      lightSw[name] = !!on; return true;
+      return false;
     },
     info: () => ({
-      ...(spec.lights ? {
-        lights: {
-          live: 3 + (lightSw.weaponLights ? spec.lights.weapons : 0), weapons: lightSw.weaponLights ? spec.lights.weapons : 0, setup: lightSw.setupLights ? spec.lights.setup : 0,
-          weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights, fillerSkipEnabled: fillerSkipEnabled(),
-        },
-      } : {}),
       ...(spec.indoorShadowSkip !== undefined ? { shadows: { indoorSkip: indoorSkipOn, indoorSkipped } } : {}),
     }),
   } : undefined;

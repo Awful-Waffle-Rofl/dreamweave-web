@@ -4,12 +4,14 @@
  * The names are read out of each ablation's page-side source (apply, revert, control), and each must be accepted by `gfxDebug.set` on a real
  * install of the shipped features (GFX_FEATURES) plus the switches install.ts registers itself.
  * The same holds for the gfx-ab harness: HARNESS_DEBUG and COST_HARNESS_DEBUG (applied to every capture, so one dead key fails them all),
- * DEBUG_DEFAULTS (what a reset restores) and the `debug` of every variant gfx-ab-lib knows.
+ * DEBUG_DEFAULTS (what a reset restores) and the `debug` of every variant gfx-ab-lib knows. Every row of every gfx-ab expectation table
+ * must name captures variantSpec accepts, and a `fx:<effect>` capture must name an effect an installed feature still implements.
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import { ABLATIONS } from '../tools/lib/ablations.ts';
+import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 import { COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -97,5 +99,33 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
     try {
       expect(Object.entries(DEBUG_DEFAULTS).filter(([k, v]) => !dbg.set(k, v)).map(([k]) => k)).toEqual([]);
     } finally { uninstall(); }
+  });
+
+  /**
+   * The effect flags a shipped feature still implements: shadows, sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows, sunAim,
+   * clouds, skydetail, sky, clearNights, horizon, haze). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
+   * The length pin forces a look here when a feature is added or removed.
+   */
+  const LIVE_EFFECTS = ['shadows', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
+
+  it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
+    expect(GFX_FEATURES.length).toBe(8);
+    const bad: string[] = [];
+    let rows = 0;
+    const seen = new Set<unknown>();
+    for (const tables of Object.values(EXPECT_TABLES)) for (const t of tables) {
+      if (seen.has(t)) continue;
+      seen.add(t);
+      for (const r of t.rows) {
+        rows++;
+        for (const c of [r.a ?? 'classic', r.b]) {
+          try { variantSpec(c); } catch (e) { bad.push(`${t.id}: ${c} does not resolve`); continue; }
+          const m = /^fx:([A-Za-z]+)/.exec(c);
+          if (m && m[1] in NO_EFFECTS && !LIVE_EFFECTS.includes(m[1])) bad.push(`${t.id}: ${c} names dropped effect ${m[1]}`);
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(20);
+    expect([...new Set(bad)]).toEqual([]);
   });
 });

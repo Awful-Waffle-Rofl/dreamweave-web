@@ -22,10 +22,7 @@ const PORTAL_YELLOW = '@teleloc 0x1FC2002D [134.7 101.9 82.5] -0.9998 0 0 -0.021
 // 7 m south of a bonfire weenie at 0x0B70 [87.2 108.1 90.0], facing north.
 const BONFIRE = '@teleloc 0x0B70001D [87.2 101.1 90.5] 1 0 0 0';
 
-const CAPTURES: readonly GfxCapture[] = [
-  'fx:bloom', 'fx:grade', 'fx:lights', 'fx:smoothing', 'low', 'medium', 'high',
-  'high+luminousClassicCeiling=0', 'fx:grade+luminousClassicCeiling=0',
-];
+const CAPTURES: readonly GfxCapture[] = ['low', 'medium', 'high', 'high+luminousClassicCeiling=0'];
 
 export const PORTAL_TABLE: GfxExpectTable = {
   id: 'portal',

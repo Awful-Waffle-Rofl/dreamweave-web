@@ -22,15 +22,10 @@ import {
   applyRetailLighting, RETAIL_LIGHT_LINE, setRetailShaderExtension, type RetailLightingKind,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { BASE_TABLE } from '../tools/lib/gfx-ab-expect/base.ts';
-import { LOOK_TABLE } from '../tools/lib/gfx-ab-expect/look.ts';
-import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
-import { LIGHTS_TABLE } from '../tools/lib/gfx-ab-expect/lights.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
-import { SMOOTH_TABLE } from '../tools/lib/gfx-ab-expect/smooth.ts';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
-import { FOLIAGE_TABLE } from '../tools/lib/gfx-ab-expect/foliage.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
@@ -874,7 +869,7 @@ describe('Wave B seam: the world env', () => {
 });
 
 describe('Wave B seam: gfx-ab expectation tables', () => {
-  it('base: every scene gets classic vs classic, fx:none, fx:raw, fx:direct and classic@end, all identical; waveb appends the phase tables', () => {
+  it('base: every scene gets classic vs classic, fx:none, fx:raw, fx:direct and classic@end, all identical; waveb is the base table alone', () => {
     expect(BASE_TABLE.rows.map((r) => [r.scene, r.a, r.b, r.expect])).toEqual([
       ['*', 'classic', 'classic', 'identical'],
       ['*', 'classic', 'fx:none', 'identical'],
@@ -882,11 +877,8 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
       ['*', 'classic', 'fx:direct', 'identical'],
       ['*', 'classic', 'classic@end', 'identical'],
     ]);
-    // waveb = base first, then each phase's own rows, each tagged with its table.
     const w = resolveExpect('waveb');
-    expect(w.rows.slice(0, 5).map((r) => r.table)).toEqual(['base', 'base', 'base', 'base', 'base']);
-    const phaseRows = [...LOOK_TABLE.rows, ...POST_TABLE.rows, ...LIGHTS_TABLE.rows].length;
-    expect(w.rows.length).toBe(5 + phaseRows);
+    expect(w.rows.map((r) => r.table)).toEqual(['base', 'base', 'base', 'base', 'base']);
   });
 
   it('the fx:raw debug handle forces the raw branch through updateScaffold, and install exposes it on the debug bag only', () => {
@@ -1284,10 +1276,10 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     }
   });
 
-  it('wavec is base + look + post + lights + shadows + smooth + sky + foliage; both Wave C tables carry rows', () => {
-    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'look', 'post', 'lights', 'shadows', 'smooth', 'sky', 'foliage']);
-    expect([SHADOWS_TABLE.rows.length > 0, SMOOTH_TABLE.rows.length > 0]).toEqual([true, true]);
-    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length + SMOOTH_TABLE.rows.length + SKY_TABLE.rows.length + FOLIAGE_TABLE.rows.length);
+  it('wavec is base + shadows + sky; both tables carry rows', () => {
+    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'shadows', 'sky']);
+    expect([SHADOWS_TABLE.rows.length > 0, SKY_TABLE.rows.length > 0]).toEqual([true, true]);
+    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length + SKY_TABLE.rows.length);
   });
 });
 
