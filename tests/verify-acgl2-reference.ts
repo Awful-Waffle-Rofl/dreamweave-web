@@ -43,7 +43,7 @@ function runChunk(js: string, withAcgl2: boolean): { out: Record<string, any>; c
   return { out, calls };
 }
 
-describe('the chunk task is the page's own frame, the same for the reference build and an acgl2 build', () => {
+describe('the chunk task is the own frame of the page, the same for the reference build and an acgl2 build', () => {
   it('runs on a page with no acgl2 handle and no switch (the pre-acgl2 reference build): the loop is the existing one, and nothing is asked of acgl2', () => {
     const r = runChunk(chunkTaskJs(ACGL2_ARM, 1, 2, { timedOnly: true }), false);
     expect(r.out.ok).toBe(true);
