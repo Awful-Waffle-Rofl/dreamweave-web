@@ -56,7 +56,9 @@ export const PARTICLES_JS = `(() => {
       claimedObjects++;
       for (let i = 0; i < rec.partFrameSet.length; i++) {
         if (rec.partFrameSet[i] === 0) continue;
-        const frames = som.partFramesOf(guid), f = frames && frames[i];
+        const frames = som.partFramesOf(guid);
+        if (!frames) continue; // an idle creature with no motion table has no animation: its record holds the rest frames and there is no posed frame to compare
+        const f = frames[i];
         if (!f) { partMissing++; continue; }
         rec.partWorldFrameInto(i, p, q);
         expectWorld(rec, f, e);

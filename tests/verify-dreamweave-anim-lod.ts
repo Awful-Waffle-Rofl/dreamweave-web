@@ -206,6 +206,22 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
   });
 
+  it('an appearance rebuild of a frozen creature holds the new part nodes, and a thaw gives them back', () => {
+    const r = rig(); r.st.d = 90; r.run(2);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    const before = r.obj.mesh!;
+    r.som.updateAppearance({ guid: GUID, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 5 } as never);
+    const after = r.obj.mesh!;
+    expect(after, 'the mesh was rebuilt').not.toBe(before);
+    expect(r.obj.animLod?.frozen, 'still frozen').toBe(true);
+    const parts = after.children.filter((c) => c.name.startsWith('part_'));
+    expect(parts.length).toBe(2);
+    expect(parts.every((p) => !p.matrixAutoUpdate), 'the new parts are held').toBe(true);
+    r.st.d = 10; r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
+  });
+
   it('frozen keeps its position: the body still updates every frame (a standing one with no offset), and the mesh follows it', () => {
     const r = rig(); r.st.d = 120; r.run(1); r.bodyUpdate.mockClear();
     r.run(30);
