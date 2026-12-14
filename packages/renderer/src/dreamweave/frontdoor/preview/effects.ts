@@ -8,122 +8,175 @@
  * (0x320009D0, the smoke the body trails off into) and the head (0x320009CE /
  * 0x320009CF, the eyes). Without it the doll ended at the waist.
  *
- * The same PhysicsScriptPlayer and SpellEffects the world uses, over the
- * preview's own resident DAT (the chargen set carries the script, its
- * emitters and their sprites: ChargenPrefetch roots the Setup, DatClosure
- * walks Setup DefaultScript -> 0x33 -> 0x32 -> HW GfxObj). Sound hooks are
- * silent: the front door has no audio.
+ * Three-free: the script's hooks run here (the PhysicsScript's own timing) and the
+ * emitters are acgl2's, started on the view's figure (`CreatureView.startEmitter`:
+ * a viewport object's emitters belong to the viewport's particle layer). Only the
+ * hooks a doll can show run: CreateParticle (and the blocking form), StopParticle,
+ * DestroyParticle and CallPES (the nested script, after its RollDice(0, pause)); the
+ * rest (sounds, scale, light, omega ...) change nothing the front door draws. The
+ * chargen set carries the script, its emitters and their sprites (ChargenPrefetch
+ * roots the Setup, DatClosure walks Setup DefaultScript -> 0x33 -> 0x32 -> HW GfxObj).
+ * Sound hooks are silent: the front door has no audio.
  */
-import type * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PhysicsScript } from '@ac/dat-parser/file-types/PhysicsScript.js';
-import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
-import { SpellEffects } from '../../../effects/SpellEffects.js';
-import { PhysicsScriptPlayer } from '../../../effects/PhysicsScriptPlayer.js';
-import { resolveEmitterSprite } from '../../../effects/EmitterSprite.js';
-import type { ParticleSpriteOptions } from '../../../effects/ParticleSystem.js';
-import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
-import { playCreationDefaultScript } from '../../../effects/PlayScriptResolve.js';
-import { scriptAnchor } from '../../../effects/ScriptAnchors.js';
-import type { SoundPlayer } from '../../../audio/SoundPlayer.js';
-import type { TextureManager } from '../../../models/TextureManager.js';
+import { AnimationHookType, type CallPESHookData, type CreateParticleHookData, type DestroyParticleHookData, type StopParticleHookData } from '@ac/dat-parser/file-types/AnimationHook.js';
+import type { CreatureView } from '../../acgl2/creatureViews.js';
+
+/** The slice of a creature view the effects drive. */
+export type EffectsView = Pick<CreatureView, 'startEmitter' | 'stopEmitter' | 'destroyEmitter' | 'emitterLive'>;
 
 /** What the kit drives: start a figure's default script, advance it, stop it. */
 export interface PreviewEffects {
-  /** Play Setup `setupId`'s DefaultScript on `figure` (no script: nothing). True when one started. */
-  attach(figure: THREE.Object3D, setupId: number): boolean;
-  /** Stop and remove everything `figure`'s scripts made. */
-  detach(figure: THREE.Object3D): void;
-  /** Advance by `dt` seconds. True while anything is live (the view must keep drawing). */
+  /** Play Setup `setupId`'s DefaultScript on the view's figure (no script: nothing). True when one started. */
+  attach(view: EffectsView, setupId: number): boolean;
+  /** Stop and remove everything the figure's scripts made. */
+  detach(): void;
+  /** The emitters the scripts started on the current figure, in order (the last 64): a probe's and a test's view of what the doll was given to draw. */
+  started(): readonly EmitterStart[];
+  /** Advance by `dt` seconds. True while anything is live (the view must keep drawing and stepping its particles). */
   update(dt: number): boolean;
-  /**
-   * The scene nodes the effects draw now. World-frame emitters (the Umbraen smoke) hang off the scene, not
-   * the figure, so the figure release (PreviewFigures.releaseExcept) must count these as live too, or it
-   * disposes their sprite textures under them.
-   */
-  liveRoots(): THREE.Object3D[];
   dispose(): void;
 }
+
+/** One CreateParticle the runner turned into a started emitter. */
+export interface EmitterStart { emitterInfoId: number; part: number; offset: { x: number; y: number; z: number } | null; handle: number }
 
 /** The DAT reads the effects make: the preview's resident store. */
 export interface PreviewEffectsSources {
   db: Pick<DatDatabase, 'getFileData'>;
-  textures: Pick<TextureManager, 'getTexture'>;
   /** A Setup's DefaultScript DID (0 / undefined: none). */
   setupDefaultScript(setupId: number): number | undefined;
-  /** The hooks' sound player (default: silent; the front door has no audio). */
-  soundPlayer?: SoundPlayer;
+  /** Random::RollDice(0, max) for a CallPES pause (default uniform; tests inject). */
+  rollDice?: (max: number) => number;
 }
 
-/**
- * No audio in the front door: Sound hooks play nothing. playPositionalSound resolves (the player chains
- * `.catch` onto it: returning undefined threw out of the hook).
- */
-export const PREVIEW_SILENT_SOUND = { playPositionalSound: () => Promise.resolve(), effectsVolume: 0 } as unknown as SoundPlayer;
+/** F_EPSILON (globals.tsv): a pause shorter than this plays the nested script at once. */
+const F_EPSILON = 0.0002;
+/** The most hooks one pass fires: a self-calling script with no pause must not spin (retail's loop is per frame). */
+const MAX_HOOKS_PER_PASS = 512;
+/** CreateParticleHook part_index meaning "the object itself" (0xFFFFFFFF). */
+const WHOLE_OBJECT = 0xffffffff;
 
-const TEXTURED = SurfaceType.Base1Image | SurfaceType.Base1ClipMap;
+interface Run { script: PhysicsScript; start: number; idx: number }
 
-/**
- * Whether a resolved emitter sprite draws as its DAT means it to. A null surface map is a solid-colour
- * surface (ParticleSurface.map), drawn as is; only a surface whose type EXPECTS a texture (Base1Image /
- * Base1ClipMap) with no map is a missing texture. No sprite at all (no HW GfxObj) is ParticleSystem's
- * untextured fallback square, as is a GfxObj-less sprite without its map.
- */
-function spriteDrawable(s: ParticleSpriteOptions | null): boolean {
-  if (!s) return false;
-  if (!s.gfx) return !!s.map;
-  return s.gfx.gfxObjs.every((subs) => subs.every((sub) => !!sub.surface.map || ((sub.surface.type ?? TEXTURED) & TEXTURED) === 0));
-}
-
-export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSources): PreviewEffects {
-  const spellEffects = new SpellEffects(scene);
-  const read = <T>(id: number, parse: (r: DatReader) => T): T | null => {
+export function createPreviewEffects(src: PreviewEffectsSources): PreviewEffects {
+  const loadScript = (id: number): PhysicsScript | null => {
     const data = src.db.getFileData(id);
     if (!data) return null;
-    try { return parse(new DatReader(data)); } catch { return null; }
+    try { return PhysicsScript.read(new DatReader(data)); } catch { return null; }
   };
-  const loadScript = (id: number): PhysicsScript | null => read(id, (r) => PhysicsScript.read(r));
-  // resolveEmitterSprite caches per DAT + texture source + HW GfxObj itself.
-  const sprite = (info: ParticleEmitterInfo) => resolveEmitterSprite(info, src.db, src.textures);
-  const player = new PhysicsScriptPlayer({
-    spellEffects,
-    soundPlayer: src.soundPlayer ?? PREVIEW_SILENT_SOUND,
-    // An emitter whose sprite lost a texture it needs draws solid squares over the figure (a texture the
-    // set lacks: resolveEmitterSprite still builds the GfxObj, the surface map-less). Left out instead.
-    loadEmitterInfo: (id) => {
-      const info = read(id, (r) => new ParticleEmitterInfo(r));
-      return info && spriteDrawable(sprite(info)) ? info : null;
-    },
-    getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-    loadScript,
-    resolveEmitterSprite: sprite,
-  });
+  const roll = src.rollDice ?? ((max: number) => Math.random() * max);
+  let view: EffectsView | null = null;
+  let clock = 0;
+  let runs: Run[] = [];
+  /** emitter_id -> acgl2 handle (a non-zero id replaces the emitter holding it). */
+  const byId = new Map<number, number>();
+  /** Emitters with no id (never addressed again): live until they finish. */
+  const anonymous: number[] = [];
+  const startedLog: EmitterStart[] = [];
+  let budget = MAX_HOOKS_PER_PASS;
   let disposed = false;
+
+  const destroyId = (id: number): void => {
+    const h = byId.get(id);
+    if (h === undefined) return;
+    byId.delete(id);
+    view?.destroyEmitter(h);
+  };
+
+  const fire = (hook: NonNullable<PhysicsScript['steps'][number]['hook']>): void => {
+    if (!view) return;
+    switch (hook.hookType) {
+      case AnimationHookType.CreateParticle:
+      case AnimationHookType.CreateBlockingParticle: {
+        const d = hook as CreateParticleHookData;
+        const id = (d.emitterId ?? 0) >>> 0;
+        if (id !== 0) destroyId(id);
+        const part = (d.partIndex >>> 0) === WHOLE_OBJECT ? -1 : d.partIndex;
+        const o = d.offset?.origin;
+        const offset = o ? { x: o.x, y: o.y, z: o.z } : null;
+        const h = view.startEmitter(d.emitterInfoId >>> 0, part, offset);
+        if (h > 0) { startedLog.push({ emitterInfoId: d.emitterInfoId >>> 0, part, offset, handle: h }); if (startedLog.length > 64) startedLog.shift(); }
+        if (h > 0) { if (id !== 0) byId.set(id, h); else anonymous.push(h); }
+        break;
+      }
+      case AnimationHookType.StopParticle: {
+        const h = byId.get((hook as StopParticleHookData).emitterId >>> 0);
+        if (h !== undefined) view.stopEmitter(h);
+        break;
+      }
+      case AnimationHookType.DestroyParticle:
+        destroyId((hook as DestroyParticleHookData).emitterId >>> 0);
+        break;
+      case AnimationHookType.CallPES: {
+        const d = hook as CallPESHookData;
+        const nested = loadScript(d.pes);
+        if (!nested) break;
+        // CallPESHook::Execute: the nested script plays after RollDice(0, pause); a pause under F_EPSILON plays it now.
+        const wait = d.pause >= F_EPSILON ? roll(d.pause) : 0;
+        runs.push({ script: nested, start: clock + wait, idx: 0 });
+        break;
+      }
+      default: break;
+    }
+  };
+
+  /** Fire every hook that is due at the clock, the scripts a hook just queued included. Iterative, never recursive. */
+  const pump = (): void => {
+    budget = MAX_HOOKS_PER_PASS;
+    for (let i = 0; i < runs.length && budget > 0; i++) {
+      const r = runs[i];
+      const steps = r.script.steps;
+      while (r.idx < steps.length && r.start + steps[r.idx].startTime <= clock && budget > 0) {
+        const s = steps[r.idx++];
+        budget--;
+        if (s.hook) fire(s.hook);
+      }
+    }
+    runs = runs.filter((r) => r.idx < r.script.steps.length);
+  };
+
   return {
-    attach(figure, setupId) {
+    attach(v, setupId) {
       if (disposed) return false;
-      // The world's own InitDefaults step (LocalPlayerObject initSetupDefaults).
-      // play runs the script's time-zero hooks at once, so its emitters are already live (liveRoots) when the
-      // controller releases what the old figure drew, right after showing this one.
-      return playCreationDefaultScript(scriptAnchor(figure), src.setupDefaultScript(setupId), loadScript, (script, a) => player.play(script, a)) !== undefined;
+      const id = src.setupDefaultScript(setupId);
+      if (!id) return false;
+      const script = loadScript(id);
+      if (!script) return false;
+      view = v;
+      clock = 0;
+      startedLog.length = 0;
+      // Hooks fire in the script's own order (startTime, then stored order): the data is sorted already, but a stable sort costs nothing.
+      const sorted = new PhysicsScript();
+      sorted.id = script.id;
+      sorted.steps = script.steps.map((s, i) => ({ s, i })).sort((a, b) => a.s.startTime - b.s.startTime || a.i - b.i).map((x) => x.s);
+      runs = [{ script: sorted, start: 0, idx: 0 }];
+      pump(); // the time-zero hooks run at once: its emitters are live when this returns
+      return true;
     },
-    detach(figure) {
-      player.stopForNode(figure);
+    detach() {
+      runs = [];
+      byId.clear();
+      anonymous.length = 0;
+      view = null; // the view's own figure drop destroys its emitters
     },
+    started: () => startedLog,
     update(dt) {
-      if (disposed) return false;
-      player.update(dt);
-      spellEffects.update(dt);
-      return spellEffects.activeCount > 0 || player.countActive(() => true) > 0;
-    },
-    liveRoots() {
-      return disposed ? [] : spellEffects.liveObjects();
+      if (disposed || !view) return false;
+      if (dt > 0) { clock += dt; pump(); }
+      let live = runs.length > 0;
+      for (const h of byId.values()) if (view.emitterLive(h)) { live = true; break; }
+      if (!live) for (let i = anonymous.length - 1; i >= 0; i--) { if (view.emitterLive(anonymous[i])) { live = true; break; } }
+      return live;
     },
     dispose() {
-      if (disposed) return;
       disposed = true;
-      spellEffects.dispose();
+      runs = [];
+      byId.clear();
+      anonymous.length = 0;
+      view = null;
     },
   };
 }

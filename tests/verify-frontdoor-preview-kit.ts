@@ -1,26 +1,34 @@
 /**
  * DreamWeave front door preview: the kit's DOM / GPU lifecycle through its
- * seams (renderer factory, frame scheduler, ResizeObserver, devicePixelRatio)
+ * seams (the acgl2 stage, frame scheduler, ResizeObserver, devicePixelRatio)
  * with no WebGL: listeners, the frame loop (a frame only when something
  * changes), context loss / restore, dispose, the resize echo guard and cap,
- * and the no-WebGL status. Nothing is fetched (no set calls are made).
+ * the no-WebGL status, and what the doll's view receives (figure, camera,
+ * light, pose, emitters, held items). Nothing is fetched (no set calls are made).
  */
 import { describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import {
-  ANIMATION_RETRY_MS, createCharacterPreview, createLookPreview, MAX_BUFFER_SIDE, type FrameScheduler, type PreviewAnimator, type PreviewRenderer,
+  ANIMATION_RETRY_MS, createCharacterPreview, createLookPreview, MAX_BUFFER_SIDE, type FrameScheduler, type PreviewAnimator,
 } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
 import { PreviewController, type PreviewStatus, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
+import type { PreviewStage, StageHooks } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.js';
+import type { CreatureFigure, CreatureView } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.js';
+import { appearanceZoomedInCamera, appearanceZoomedOutCamera, APPEARANCE_INITIAL_HEADING, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY } from '../packages/renderer/src/ui/ChargenAppearanceView.js';
 
-/** A canvas stand-in: an EventTarget that counts its live listeners. */
+/** A canvas stand-in: an EventTarget that counts its live listeners and records each size it is given. */
 class FakeCanvas extends EventTarget {
-  width = 300;
-  height = 150;
+  sizes: Array<[number, number]> = [];
+  private w = 300;
+  private h = 150;
   clientWidth = 300;
   clientHeight = 150;
   style: Record<string, string> = {};
   parentElement: { clientWidth: number; clientHeight: number } | null = null;
   readonly live = new Map<string, number>();
+  get width(): number { return this.w; }
+  set width(v: number) { this.w = v; }
+  get height(): number { return this.h; }
+  set height(v: number) { this.h = v; this.sizes.push([this.w, v]); }
   override addEventListener(type: string, fn: EventListenerOrEventListenerObject | null, opts?: AddEventListenerOptions | boolean): void {
     this.live.set(type, (this.live.get(type) ?? 0) + 1);
     super.addEventListener(type, fn, opts);
@@ -33,15 +41,44 @@ class FakeCanvas extends EventTarget {
   get listenerCount(): number { return [...this.live.values()].reduce((a, b) => a + b, 0); }
 }
 
-function fakeRenderer(canvas: FakeCanvas) {
-  const r = {
-    renders: 0, disposed: 0, sizes: [] as Array<[number, number]>,
-    setClearColor: vi.fn(),
-    setSize(w: number, h: number) { canvas.width = w; canvas.height = h; r.sizes.push([w, h]); },
-    render() { r.renders++; },
-    dispose() { r.disposed++; },
+/** The doll's view: records what the kit hands it. */
+class FakeView {
+  closed = false;
+  figures: CreatureFigure[] = [];
+  items: Array<{ item: CreatureFigure; location: number; placement?: number }> = [];
+  poses: Array<{ frames: unknown; heading: number }> = [];
+  cameras: Array<readonly number[]> = [];
+  lights: Array<{ dir: readonly number[]; intensity: number }> = [];
+  draws = 0;
+  steps: number[] = [];
+  emitters: Array<{ id: number; part: number; offset: unknown }> = [];
+  destroyed: number[] = [];
+  refuse = false;
+  /** Draws answer false (a lost context keeps the last frame). */
+  drawOk = true;
+  setFigure(f: CreatureFigure): boolean { if (this.refuse) return false; this.figures.push(f); return true; }
+  attachItem(item: CreatureFigure, location: number, placement?: number): boolean { this.items.push({ item, location, placement }); return true; }
+  setPose(frames: unknown, heading: number): boolean { this.poses.push({ frames, heading }); return true; }
+  setCamera(position: readonly number[]): void { this.cameras.push([...position]); }
+  setLight(dir: readonly number[], intensity: number): void { this.lights.push({ dir, intensity }); }
+  setPartLighting(): boolean { return true; }
+  draw(): boolean { if (this.drawOk) this.draws++; return this.drawOk; }
+  startEmitter(id: number, part: number, offset: unknown): number { this.emitters.push({ id, part, offset }); return this.emitters.length; }
+  stopEmitter(): boolean { return true; }
+  destroyEmitter(h: number): boolean { this.destroyed.push(h); return true; }
+  emitterLive(): boolean { return false; }
+  stepParticles(dt: number): void { this.steps.push(dt); }
+  close(): void { this.closed = true; }
+}
+
+function fakeStage() {
+  const st = { view: new FakeView(), disposed: 0, opens: 0, hooks: null as StageHooks | null, lost: false };
+  const stage: PreviewStage = {
+    open: () => { st.opens++; return st.view as unknown as CreatureView; },
+    get lost() { return st.lost; },
+    dispose: () => { st.disposed++; },
   };
-  return r;
+  return { st, factory: (_dats: unknown, hooks: StageHooks) => { st.hooks = hooks; return Promise.resolve(stage); } };
 }
 
 function fakeFrames() {
@@ -71,200 +108,34 @@ class FakeRO {
 
 const noTimers = { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false };
 
-function make(opts: { dpr?: number } = {}) {
+const FIGURE: CreatureFigure = { setupId: 0x02000001 };
+
+/** A kit with a fake stage; `showFigure` is how the controller hands it a built figure. */
+async function make(opts: { dpr?: number; animator?: ReturnType<typeof fakeAnimator>; timers?: ReturnType<typeof manualTimers> } = {}) {
   const canvas = new FakeCanvas();
-  const renderer = fakeRenderer(canvas);
+  const stage = fakeStage();
   const frames = fakeFrames();
+  const timers = opts.timers;
+  let show!: (f: ShownFigure) => unknown;
+  const animator = opts.animator ?? fakeAnimator();
   const fetch = vi.fn(async () => new Response('', { status: 500 }));
   const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
-    fetch, env: noTimers, frames: frames.sched, ResizeObserver: FakeRO as never, devicePixelRatio: () => opts.dpr ?? 1,
-    createRenderer: () => renderer as unknown as PreviewRenderer,
+    fetch, env: timers ? { ...timers, intentAllowed: () => false } : noTimers, frames: frames.sched, ResizeObserver: FakeRO as never, devicePixelRatio: () => opts.dpr ?? 1,
+    createStage: stage.factory as never,
+    createAnimator: () => animator as unknown as PreviewAnimator,
+    createController: (figures, s, env) => { show = s; return new PreviewController(figures, s, env); },
   });
-  return { canvas, renderer, frames, fetch, kit, ro: FakeRO.last! };
+  await kit.debug.ready;
+  const showFigure = (f: Partial<ShownFigure> = {}) => show({ figure: FIGURE, held: [], heritage: 1, gender: 1, kind: 'appearance', ...f });
+  return { canvas, stage, frames, fetch, kit, ro: FakeRO.last!, animator, showFigure, view: stage.st.view };
 }
-
-describe('front door preview kit input', () => {
-  const ptr = (type: string, x: number, id = 1): Event => Object.assign(new Event(type), { pointerId: id, clientX: x });
-
-  it('dragging right turns the figure counter-clockwise seen from above (negative heading), dragging left the other way; both views share the kit', () => {
-    const { canvas, kit } = make();
-    const h0 = kit.debug.heading();
-    canvas.dispatchEvent(ptr('pointerdown', 100));
-    canvas.dispatchEvent(ptr('pointermove', 150)); // 50 px right
-    const right = kit.debug.heading() - h0;
-    expect(right).toBeCloseTo(-50 * 0.01 * (180 / Math.PI), 6);
-    canvas.dispatchEvent(ptr('pointermove', 100)); // back to the start: net zero
-    expect(kit.debug.heading()).toBeCloseTo(h0, 6);
-    canvas.dispatchEvent(ptr('pointermove', 70)); // 30 px left of the start
-    expect(kit.debug.heading() - h0).toBeCloseTo(30 * 0.01 * (180 / Math.PI), 6);
-    canvas.dispatchEvent(ptr('pointerup', 70));
-    canvas.dispatchEvent(ptr('pointermove', 400)); // no drag in progress: no turn
-    expect(kit.debug.heading() - h0).toBeCloseTo(30 * 0.01 * (180 / Math.PI), 6);
-    kit.dispose();
-  });
-
-  it('the turn buttons\' rotate() is unchanged: positive is clockwise from above', () => {
-    const { kit } = make();
-    const h0 = kit.debug.heading();
-    kit.rotate(Math.PI / 8);
-    expect(kit.debug.heading() - h0).toBeCloseTo(22.5, 6);
-    kit.dispose();
-  });
-});
-
-describe('front door preview kit lifecycle', () => {
-  it('draws only when something changed, and idles the frame loop otherwise', () => {
-    const { renderer, frames, kit } = make();
-    expect(frames.pending.size).toBe(1); // the first draw
-    frames.step();
-    expect(renderer.renders).toBe(1);
-    expect(frames.pending.size).toBe(0); // nothing moves: no frame requested
-    kit.rotate(0.5);
-    expect(frames.pending.size).toBe(1);
-    frames.step();
-    expect(renderer.renders).toBe(2);
-    expect(frames.pending.size).toBe(0);
-    kit.rotate(0); // no change, no frame
-    expect(frames.pending.size).toBe(0);
-    kit.zoom(1); // the zoom eases in over several frames, then the loop idles again
-    let n = 0;
-    while (frames.pending.size && n < 200) { frames.step(); n++; }
-    expect(n).toBeGreaterThan(2);
-    expect(n).toBeLessThan(200);
-    kit.dispose();
-  });
-
-  it('context loss stops the loop; restore starts it again with a redraw', () => {
-    const { canvas, renderer, frames, kit } = make();
-    frames.step();
-    const lost = new Event('webglcontextlost', { cancelable: true });
-    canvas.dispatchEvent(lost);
-    expect(lost.defaultPrevented).toBe(true); // the browser may restore the context
-    kit.rotate(1);
-    expect(frames.pending.size).toBe(0);
-    canvas.dispatchEvent(new Event('webglcontextrestored'));
-    expect(frames.pending.size).toBe(1);
-    const before = renderer.renders;
-    frames.step();
-    expect(renderer.renders).toBe(before + 1);
-    kit.dispose();
-  });
-
-  it('dispose() removes every listener, disposes the renderer once, disconnects the observer, leaves no frame; twice is a no-op', () => {
-    const { canvas, renderer, frames, kit, ro } = make();
-    expect(canvas.listenerCount).toBeGreaterThan(0);
-    expect(ro.observed).toEqual([canvas]);
-    kit.rotate(1);
-    expect(frames.pending.size).toBe(1);
-    kit.dispose();
-    expect(canvas.listenerCount).toBe(0);
-    expect([...canvas.live.values()].every((v) => v === 0)).toBe(true);
-    expect(renderer.disposed).toBe(1);
-    expect(ro.disconnected).toBe(true);
-    expect(frames.pending.size).toBe(0);
-    kit.dispose();
-    expect(renderer.disposed).toBe(1);
-    kit.rotate(1); kit.zoom(1);
-    canvas.dispatchEvent(new Event('webglcontextrestored'));
-    expect(frames.pending.size).toBe(0);
-  });
-
-  it('the look entry has the same lifecycle', () => {
-    const canvas = new FakeCanvas();
-    const renderer = fakeRenderer(canvas);
-    const frames = fakeFrames();
-    const kit = createLookPreview(canvas as unknown as HTMLCanvasElement, {
-      fetch: vi.fn(), env: noTimers, frames: frames.sched, ResizeObserver: FakeRO as never, createRenderer: () => renderer as unknown as PreviewRenderer,
-    });
-    kit.dispose();
-    expect(canvas.listenerCount).toBe(0);
-    expect(renderer.disposed).toBe(1);
-    expect(FakeRO.last!.disconnected).toBe(true);
-  });
-});
-
-describe('front door preview kit sizing', () => {
-  it('sizes the buffer to CSS x devicePixelRatio and ignores the echo of an unsized canvas', () => {
-    const { canvas, renderer, ro, kit } = make({ dpr: 2 });
-    expect([canvas.width, canvas.height]).toEqual([600, 300]);
-    // An unsized canvas: its CSS box follows its own attributes. A ResizeObserver fires only when that box
-    // changes, so report it each time it differs from the last report (as the browser would).
-    let reported = [300, 150];
-    for (let i = 0; i < 6; i++) {
-      if (canvas.width === reported[0] && canvas.height === reported[1]) break;
-      reported = [canvas.width, canvas.height];
-      ro.fire(reported[0], reported[1]);
-    }
-    expect([canvas.width, canvas.height]).toEqual([600, 300]);
-    // A real layout change still resizes.
-    ro.fire(400, 200);
-    expect([canvas.width, canvas.height]).toEqual([800, 400]);
-    // Same size again: no setSize call at all.
-    const calls = renderer.sizes.length;
-    ro.fire(400, 200);
-    expect(renderer.sizes.length).toBe(calls);
-    kit.dispose();
-  });
-
-  it('honours a real resize to exactly devicePixelRatio x the buffer (only the callback right after our own resize can be an echo)', () => {
-    const { canvas, ro, kit } = make({ dpr: 2 });
-    expect([canvas.width, canvas.height]).toEqual([600, 300]);
-    ro.fire(300, 150); // the observer's first report: the real CSS box, not an echo
-    expect([canvas.width, canvas.height]).toEqual([600, 300]);
-    ro.fire(600, 300); // a layout change to exactly the old buffer size
-    expect([canvas.width, canvas.height]).toEqual([1200, 600]);
-    kit.dispose();
-  });
-
-  it('caps each side at MAX_BUFFER_SIDE', () => {
-    const { canvas, ro, kit } = make({ dpr: 3 });
-    ro.fire(5000, 100);
-    expect([canvas.width, canvas.height]).toEqual([MAX_BUFFER_SIDE, 300]);
-    kit.dispose();
-  });
-
-  it('falls back to the parent when the canvas has no box yet', () => {
-    const canvas = new FakeCanvas();
-    canvas.clientWidth = 0; canvas.clientHeight = 0;
-    canvas.parentElement = { clientWidth: 320, clientHeight: 480 };
-    const renderer = fakeRenderer(canvas);
-    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
-      fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null, devicePixelRatio: () => 1,
-      createRenderer: () => renderer as unknown as PreviewRenderer,
-    });
-    expect([canvas.width, canvas.height]).toEqual([320, 480]);
-    kit.dispose();
-  });
-});
-
-describe('front door preview kit without WebGL', () => {
-  it('reports unavailable to every subscriber, fetches nothing, and stays inert', async () => {
-    const canvas = new FakeCanvas();
-    const fetch = vi.fn();
-    const frames = fakeFrames();
-    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
-      fetch, env: noTimers, frames: frames.sched, ResizeObserver: FakeRO as never,
-      createRenderer: () => { throw new Error('Error creating WebGL context.'); },
-    });
-    const seen: PreviewStatus[] = [];
-    kit.onStatus((s) => seen.push(s));
-    expect(seen).toEqual([{ state: 'unavailable', reason: 'WebGL is not available (Error creating WebGL context.)' }]);
-    await kit.setAppearance(1, 1, {} as never);
-    kit.prefetchIntent({ shirtStyle: 1 });
-    kit.rotate(1);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(frames.pending.size).toBe(0);
-    expect(canvas.listenerCount).toBe(0);
-    expect(kit.debug.renderer).toBeNull();
-    kit.dispose();
-  });
-});
 
 /** An animator stand-in: `start` succeeds once `startable` is true; while playing, every update poses. */
 function fakeAnimator() {
   const a = {
-    startable: true, starts: 0, mode: null as 'idle' | 'rest' | null,
-    bind() { /* the clock survives a rebind */ },
+    startable: true, starts: 0, mode: null as 'idle' | 'rest' | null, heritages: [] as number[], frameList: [{ marker: 1 }] as unknown[],
+    bindHeritage(h: number) { a.heritages.push(h); },
+    frames() { return a.mode ? a.frameList : []; },
     start() { a.starts++; if (!a.startable) return false; a.mode = 'idle'; return true; },
     stop() { a.mode = 'rest'; return true; },
     update(dt: number) { return a.mode === 'idle' && dt > 0; },
@@ -286,34 +157,217 @@ function manualTimers() {
   };
 }
 
-/** A kit with a fake animator, and a handle on the controller's `show` (how a built figure reaches the view). */
-function makeWithFigure(animator = fakeAnimator()) {
-  const canvas = new FakeCanvas();
-  const renderer = fakeRenderer(canvas);
-  const frames = fakeFrames();
-  const t = manualTimers();
-  let show!: (f: ShownFigure) => void;
-  const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
-    fetch: vi.fn(), env: { ...t, intentAllowed: () => false }, frames: frames.sched, ResizeObserver: null, devicePixelRatio: () => 1,
-    createRenderer: () => renderer as unknown as PreviewRenderer,
-    createAnimator: () => animator as unknown as PreviewAnimator,
-    createController: (figures, s, env) => { show = s; return new PreviewController(figures, s, env); },
+describe('front door preview kit input', () => {
+  const ptr = (type: string, x: number, id = 1): Event => Object.assign(new Event(type), { pointerId: id, clientX: x });
+
+  it('dragging right turns the figure counter-clockwise seen from above (negative heading), dragging left the other way; both views share the kit', async () => {
+    const { canvas, kit } = await make();
+    const h0 = kit.debug.heading();
+    canvas.dispatchEvent(ptr('pointerdown', 100));
+    canvas.dispatchEvent(ptr('pointermove', 150)); // 50 px right
+    const right = kit.debug.heading() - h0;
+    expect(right).toBeCloseTo(-50 * 0.01 * (180 / Math.PI), 6);
+    canvas.dispatchEvent(ptr('pointermove', 100)); // back to the start: net zero
+    expect(kit.debug.heading()).toBeCloseTo(h0, 6);
+    canvas.dispatchEvent(ptr('pointermove', 70)); // 30 px left of the start
+    expect(kit.debug.heading() - h0).toBeCloseTo(30 * 0.01 * (180 / Math.PI), 6);
+    canvas.dispatchEvent(ptr('pointerup', 70));
+    canvas.dispatchEvent(ptr('pointermove', 400)); // no drag in progress: no turn
+    expect(kit.debug.heading() - h0).toBeCloseTo(30 * 0.01 * (180 / Math.PI), 6);
+    kit.dispose();
   });
-  frames.step(); // the first draw, then idle
-  const showFigure = () => show({ group: new THREE.Group(), heritage: 1, kind: 'appearance' });
-  return { canvas, renderer, frames, t, kit, animator, showFigure };
-}
+
+  it('the turn buttons\' rotate() is unchanged: positive is clockwise from above', async () => {
+    const { kit } = await make();
+    const h0 = kit.debug.heading();
+    kit.rotate(Math.PI / 8);
+    expect(kit.debug.heading() - h0).toBeCloseTo(22.5, 6);
+    kit.dispose();
+  });
+});
+
+describe('front door preview kit lifecycle', () => {
+  it('draws only when something changed, and idles the frame loop otherwise', async () => {
+    const { frames, kit, view, showFigure, animator } = await make();
+    animator.startable = false; // no idle loop: only changes move the doll
+    showFigure();
+    expect(frames.pending.size).toBe(1); // the first draw
+    frames.step();
+    expect(view.draws).toBe(1);
+    expect(frames.pending.size).toBe(0); // nothing moves: no frame requested
+    kit.rotate(0.5);
+    expect(frames.pending.size).toBe(1);
+    frames.step();
+    expect(view.draws).toBe(2);
+    expect(frames.pending.size).toBe(0);
+    kit.rotate(0); // no change, no frame
+    expect(frames.pending.size).toBe(0);
+    kit.zoom(1); // the zoom eases in over several frames, then the loop idles again
+    let n = 0;
+    while (frames.pending.size && n < 200) { frames.step(); n++; }
+    expect(n).toBeGreaterThan(2);
+    expect(n).toBeLessThan(200);
+    kit.dispose();
+  });
+
+  it('context loss stops the loop; restore starts it again with a redraw', async () => {
+    const { stage, frames, kit, view, showFigure, animator } = await make();
+    animator.startable = false;
+    showFigure();
+    frames.step();
+    stage.st.hooks!.onLost();
+    kit.rotate(1);
+    expect(frames.pending.size).toBe(0);
+    stage.st.hooks!.onRestored();
+    expect(frames.pending.size).toBe(1);
+    const before = view.draws;
+    frames.step();
+    expect(view.draws).toBe(before + 1);
+    kit.dispose();
+  });
+
+  it('dispose() removes every listener, closes the view and the stage once, disconnects the observer, leaves no frame; twice is a no-op', async () => {
+    const { canvas, stage, frames, kit, ro, view, showFigure } = await make();
+    showFigure();
+    expect(canvas.listenerCount).toBeGreaterThan(0);
+    expect(ro.observed).toEqual([canvas]);
+    kit.rotate(1);
+    expect(frames.pending.size).toBe(1);
+    kit.dispose();
+    expect(canvas.listenerCount).toBe(0);
+    expect([...canvas.live.values()].every((v) => v === 0)).toBe(true);
+    expect(stage.st.disposed).toBe(1);
+    expect(view.closed).toBe(true);
+    expect(ro.disconnected).toBe(true);
+    expect(frames.pending.size).toBe(0);
+    kit.dispose();
+    expect(stage.st.disposed).toBe(1);
+    kit.rotate(1); kit.zoom(1);
+    stage.st.hooks!.onRestored();
+    expect(frames.pending.size).toBe(0);
+  });
+
+  it('a stage that arrives after dispose() is disposed, never kept', async () => {
+    const canvas = new FakeCanvas();
+    let resolve!: (s: PreviewStage) => void;
+    const late = new Promise<PreviewStage>((r) => { resolve = r; });
+    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null, createStage: () => late,
+    });
+    kit.dispose();
+    const stage = fakeStage();
+    resolve({ open: () => null, lost: false, dispose: () => { stage.st.disposed++; } });
+    await kit.debug.ready;
+    expect(stage.st.disposed).toBe(1);
+  });
+
+  it('the look entry has the same lifecycle', async () => {
+    const canvas = new FakeCanvas();
+    const stage = fakeStage();
+    const frames = fakeFrames();
+    const kit = createLookPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch: vi.fn(), env: noTimers, frames: frames.sched, ResizeObserver: FakeRO as never, createStage: stage.factory as never,
+    });
+    await kit.debug.ready;
+    kit.dispose();
+    expect(canvas.listenerCount).toBe(0);
+    expect(stage.st.disposed).toBe(1);
+    expect(FakeRO.last!.disconnected).toBe(true);
+  });
+});
+
+describe('front door preview kit sizing', () => {
+  it('sizes the buffer to CSS x devicePixelRatio and ignores the echo of an unsized canvas', async () => {
+    const { canvas, ro, kit } = await make({ dpr: 2 });
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    // An unsized canvas: its CSS box follows its own attributes. A ResizeObserver fires only when that box
+    // changes, so report it each time it differs from the last report (as the browser would).
+    let reported = [300, 150];
+    for (let i = 0; i < 6; i++) {
+      if (canvas.width === reported[0] && canvas.height === reported[1]) break;
+      reported = [canvas.width, canvas.height];
+      ro.fire(reported[0], reported[1]);
+    }
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    // A real layout change still resizes.
+    ro.fire(400, 200);
+    expect([canvas.width, canvas.height]).toEqual([800, 400]);
+    // Same size again: no resize at all.
+    const calls = canvas.sizes.length;
+    ro.fire(400, 200);
+    expect(canvas.sizes.length).toBe(calls);
+    kit.dispose();
+  });
+
+  it('honours a real resize to exactly devicePixelRatio x the buffer (only the callback right after our own resize can be an echo)', async () => {
+    const { canvas, ro, kit } = await make({ dpr: 2 });
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    ro.fire(300, 150); // the observer's first report: the real CSS box, not an echo
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    ro.fire(600, 300); // a layout change to exactly the old buffer size
+    expect([canvas.width, canvas.height]).toEqual([1200, 600]);
+    kit.dispose();
+  });
+
+  it('caps each side at MAX_BUFFER_SIDE', async () => {
+    const { canvas, ro, kit } = await make({ dpr: 3 });
+    ro.fire(5000, 100);
+    expect([canvas.width, canvas.height]).toEqual([MAX_BUFFER_SIDE, 300]);
+    kit.dispose();
+  });
+
+  it('falls back to the parent when the canvas has no box yet', () => {
+    const canvas = new FakeCanvas();
+    canvas.clientWidth = 0; canvas.clientHeight = 0;
+    canvas.parentElement = { clientWidth: 320, clientHeight: 480 };
+    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null, devicePixelRatio: () => 1,
+      createStage: fakeStage().factory as never,
+    });
+    expect([canvas.width, canvas.height]).toEqual([320, 480]);
+    kit.dispose();
+  });
+});
+
+describe('front door preview kit without WebGL', () => {
+  it('reports unavailable to every subscriber (before and after the stage failed), fetches nothing, and stays inert', async () => {
+    const canvas = new FakeCanvas();
+    const fetch = vi.fn();
+    const frames = fakeFrames();
+    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch, env: noTimers, frames: frames.sched, ResizeObserver: FakeRO as never,
+      createStage: () => Promise.reject(new Error('Error creating WebGL context.')),
+    });
+    const early: PreviewStatus[] = [];
+    kit.onStatus((s) => early.push(s));
+    await kit.debug.ready;
+    const reason = 'WebGL is not available (Error creating WebGL context.)';
+    expect(early).toEqual([{ state: 'unavailable', reason }]);
+    const late: PreviewStatus[] = [];
+    kit.onStatus((s) => late.push(s));
+    expect(late).toEqual([{ state: 'unavailable', reason }]);
+    await kit.setAppearance(1, 1, {} as never);
+    kit.prefetchIntent({ shirtStyle: 1 });
+    kit.rotate(1);
+    await expect(kit.swatchColors(1, 1, [{ kind: 'hair', index: 0 }])).resolves.toEqual([null]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(frames.pending.size).toBe(0);
+    expect(kit.debug.stage()).toBeNull();
+    kit.dispose();
+  });
+});
 
 describe('front door preview kit animation', () => {
-  it('keeps requesting frames while the idle animation plays, and stops in the rest pose', () => {
-    const { renderer, frames, kit, showFigure } = makeWithFigure();
+  it('keeps requesting frames while the idle animation plays, and stops in the rest pose', async () => {
+    const { frames, kit, view, showFigure } = await make();
+    frames.step(); // the stage-ready frame: nothing to draw yet
     expect(frames.pending.size).toBe(0);
     showFigure();
     for (let i = 0; i < 30; i++) {
       expect(frames.pending.size, `frame ${i}`).toBe(1);
       frames.step();
     }
-    expect(renderer.renders).toBeGreaterThanOrEqual(30); // each idle frame is drawn
+    expect(view.draws).toBeGreaterThanOrEqual(30); // each idle frame is drawn
     kit.zoom(4); // past half zoom: the rest pose
     let n = 0;
     while (frames.pending.size && n < 200) { frames.step(); n++; }
@@ -326,10 +380,11 @@ describe('front door preview kit animation', () => {
     expect(frames.pending.size).toBe(0);
   });
 
-  it('an animation that cannot start yet is tried again on a timer until it plays', () => {
+  it('an animation that cannot start yet is tried again on a timer until it plays', async () => {
     const animator = fakeAnimator();
     animator.startable = false;
-    const { frames, t, kit, showFigure } = makeWithFigure(animator);
+    const t = manualTimers();
+    const { frames, kit, showFigure } = await make({ animator, timers: t });
     showFigure();
     frames.step();
     expect(frames.pending.size).toBe(0); // nothing plays, nothing moves
@@ -348,15 +403,106 @@ describe('front door preview kit animation', () => {
     expect(t.timers.size).toBe(0);
   });
 
-  it('dispose() cancels a pending animation retry', () => {
+  it('dispose() cancels a pending animation retry', async () => {
     const animator = fakeAnimator();
     animator.startable = false;
-    const { t, kit, showFigure } = makeWithFigure(animator);
+    const t = manualTimers();
+    const { kit, showFigure } = await make({ animator, timers: t });
     showFigure();
     expect([...t.timers.values()].length).toBeGreaterThan(0);
     const tried = animator.starts;
     kit.dispose();
     t.advance(10_000);
     expect(animator.starts).toBe(tried);
+  });
+});
+
+describe('front door preview kit: what the acgl2 view receives', () => {
+  it('the figure at the world ObjScale, the retail camera scaled with it, the one light, the animator frames and the heading', async () => {
+    const { frames, kit, view, showFigure, animator } = await make();
+    const r = showFigure({ heritage: 2, objScale: 1.2, figure: { setupId: 7, desc: { animPartChanges: [{ partIndex: 3, partId: 9 }] } } }) as { ok: boolean };
+    expect(r.ok).toBe(true);
+    expect(view.figures).toHaveLength(1);
+    expect(view.figures[0]).toMatchObject({ setupId: 7, objScale: 1.2, desc: { animPartChanges: [{ partIndex: 3, partId: 9 }] } });
+    expect(animator.heritages).toEqual([2]);
+    frames.step();
+    // Zoomed out: the table's full-body camera, scaled about the origin with the figure.
+    const out = appearanceZoomedOutCamera(2);
+    expect(view.cameras.at(-1)!.map((v, i) => v)).toEqual([out[0] * 1.2, out[1] * 1.2, out[2] * 1.2]);
+    expect(view.lights.at(-1)).toEqual({ dir: CHARGEN_VIEW_LIGHT_DIRECTION, intensity: CHARGEN_VIEW_LIGHT_INTENSITY });
+    expect(view.poses.at(-1)).toEqual({ frames: animator.frameList, heading: APPEARANCE_INITIAL_HEADING });
+    kit.rotate(Math.PI / 2);
+    frames.step();
+    expect(view.poses.at(-1)!.heading).toBeCloseTo(APPEARANCE_INITIAL_HEADING + 90, 6);
+    // Zoomed in: the face camera.
+    kit.zoom(4);
+    for (let i = 0; i < 400 && frames.pending.size; i++) frames.step();
+    const inn = appearanceZoomedInCamera(2);
+    expect(view.cameras.at(-1)!.map((v) => Math.round(v * 1e9) / 1e9)).toEqual([inn[0] * 1.2, inn[1] * 1.2, inn[2] * 1.2].map((v) => Math.round(v * 1e9) / 1e9));
+    kit.dispose();
+  });
+
+  it('no animation on the sequence poses the rest placement (null frames); particles step with the draw', async () => {
+    const { frames, kit, view, showFigure, animator } = await make();
+    animator.startable = false;
+    showFigure();
+    frames.step();
+    expect(view.poses.at(-1)!.frames).toBeNull();
+    expect(view.steps.length).toBeGreaterThanOrEqual(1);
+    kit.dispose();
+  });
+
+  it('the held items hang on the new figure, in order, with their location and placement', async () => {
+    const { kit, view, showFigure } = await make();
+    const sword: CreatureFigure = { setupId: 100 };
+    const shield: CreatureFigure = { setupId: 101 };
+    showFigure({ held: [{ figure: sword, location: 1, placement: 2 }, { figure: shield, location: 2, placement: 0 }] });
+    expect(view.items.map((i) => [i.item.setupId, i.location, i.placement])).toEqual([[100, 1, 2], [101, 2, 0]]);
+    kit.dispose();
+  });
+
+  it('a figure the view refuses is not shown: the answer is not ok and nothing is drawn', async () => {
+    const { frames, kit, view, showFigure } = await make();
+    view.refuse = true;
+    const r = showFigure() as { ok: boolean };
+    expect(r.ok).toBe(false);
+    frames.step();
+    expect(view.draws).toBe(0);
+    kit.dispose();
+  });
+
+  it('a view the instance closed leaves the doll absent: the canvas is blanked and every subscriber hears unavailable once', async () => {
+    const { frames, kit, view, showFigure } = await make();
+    const seen: PreviewStatus[] = [];
+    kit.onStatus((s) => seen.push(s));
+    showFigure();
+    frames.step();
+    expect(view.draws).toBe(1);
+    view.closed = true;
+    kit.rotate(1);
+    frames.step();
+    expect(seen).toEqual([{ state: 'unavailable', reason: 'The 3D view stopped working.' }]);
+    const draws = view.draws;
+    kit.rotate(1);
+    for (let i = 0; i < 3; i++) frames.step();
+    expect(view.draws).toBe(draws); // nothing is drawn any more
+    expect(frames.pending.size).toBe(0);
+    expect(seen).toHaveLength(1); // and nobody hears it twice
+    kit.dispose();
+  });
+
+  it('a draw that answers false (a lost context) keeps the last frame and does not stop the doll', async () => {
+    const { frames, kit, view, showFigure } = await make();
+    showFigure();
+    frames.step();
+    view.drawOk = false;
+    kit.rotate(1);
+    frames.step();
+    view.drawOk = true;
+    kit.rotate(1);
+    frames.step();
+    expect(view.draws).toBe(2);
+    expect(kit.debug.frames()).toBe(2);
+    kit.dispose();
   });
 });
