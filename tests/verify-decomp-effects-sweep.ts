@@ -395,6 +395,7 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
     const childScript = script(0x33000002, [{ t: 0, hook: sound(2) }]);
     // The held child is a record on the owner's record (C1b-3d-3); the host names the one held on a part from the owner's Setup (tests/verify-acgl2-held-script-hooks.ts).
     const child = fileHeldCopy(scriptAnchor(o.root), 0x80000002, 1, NaN, undefined);
+    child.partFrameStamp = 1; // the host has composed its pose (this test runs no host): a hook that needs a place is skipped on a copy with none
     const resolveDefaultScript = vi.fn((a: ObjectRecord) => (a === scriptAnchor(o.root) ? ownScript : a === child ? childScript : null));
     const { player, sounds } = makePlayer({ resolveDefaultScript, heldCopyOnPart: (a: ObjectRecord, i: number) => (a === scriptAnchor(o.root) && i === 0 ? child : undefined) });
     player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, scriptAnchor(o.root));

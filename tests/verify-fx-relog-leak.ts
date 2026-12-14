@@ -198,8 +198,9 @@ describe('FX.relog-leak 2 - a held copy taken off its holder stops its scripts a
     psp.play(GLOW, dart);
     expect(effects.activeCount).toBe(2);
     // A refreshed copy of the atlatl replaces it (main.ts fileWieldedCopy).
+    const atlatlEpoch = atlatl.epoch;
     const fresh = fileCopy(holder, 0x800000aa, 1, NaN, undefined, stop);
-    expect(fresh).not.toBe(atlatl);
+    expect(fresh.epoch).not.toBe(atlatlEpoch); // the old record went to the pool (LIFO: the new copy may be handed the same one) and is a new incarnation
     expect(effects.activeCount).toBe(1); // the atlatl's glow stopped, the dart's runs on
     expect(psp.queuedScripts(dart)).toHaveLength(1);
     expect(psp.detachedAnchorCount()).toBe(0);
