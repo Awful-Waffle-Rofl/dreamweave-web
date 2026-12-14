@@ -4,7 +4,7 @@
  * against the camera's view and projection matrices (the world camera the frame used, built from tools of @ac/world-geom cameraMatrices). Nothing here asks three what it drew,
  * so the census survives three's removal (acgl2 is the only renderer; the older census whose reference was three's draws was removed with the hybrid frame).
  *
- * Per object, in order: drawn stamp (the feed posed its root this frame) -> `drawn`; else a reason the host itself gives -> `expected` (NoDraw, no setup, not live, held item whose holder
+ * Per object, in order: drawn stamp (the feed posed its record this frame: `drawnFrame`) -> `drawn`; else a reason the host itself gives -> `expected` (NoDraw, no setup, not live, held item whose holder
  * is judged instead, outside or on the edge of the frustum, culled by cell); else `MISSING`. The page string and the verdict are pure, so tests/verify-acgl2-object-census.ts runs them
  * over fakes. Redaction for anything written to disk: a player object's guid and name become placeholders (`player#N`, `<player N>`), the own character is `<own-player>`.
  */
@@ -120,12 +120,14 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
     if (feed && typeof feed.traceWhy === 'function') feed.traceWhy(true);
     for (let i = 0; i < ${warm} + 3; i++) { window.requestAnimationFrame = () => 0; try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; } }
     const NAMES = ${JSON.stringify(['drawn', 'knob-kind', 'recolour', 'part-state', 'bare-translucent', 'not-live', 'backoff', 'dress-cap', 'create-refused', 'copies-incomplete', 'cell-unknown', 'cell-not-held', 'not-filed', 'faulted'])};
-    const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
+    const som = ac.serverObjectManager, all = som && som.getAllObjects ? som.getAllObjects() : new Map();
+    const selfRec = som && som.records ? som.records.self : null;
+    const stampOf = (rec) => (rec && typeof rec.drawnFrame === 'number' && rec.drawnFrame >= 0 ? rec.drawnFrame : undefined);
     let max = -1;
-    for (const root of sm.scene.children) { const v = stampOf(root); if (v !== undefined && v > max) max = v; }
+    for (const o of all.values()) { const v = stampOf(o.record); if (v !== undefined && v > max) max = v; }
+    { const v = stampOf(selfRec); if (v !== undefined && v > max) max = v; }
     const suppressedBy = (r) => { for (const sym of Object.getOwnPropertySymbols(r)) { if (String(sym.description) === 'dwOffscreenSuppressed') return r[sym] === true; } return false; };
     const dungeonDrawn = (o) => { const c = typeof o.objCellId === 'number' ? o.objCellId : 0; if ((c & 0xffff) < 0x100 || !window.acDebug || typeof window.acDebug.dungeonCellDrawn !== 'function') return undefined; const v = window.acDebug.dungeonCellDrawn(c >>> 0); return typeof v === 'boolean' ? v : undefined; };
-    const som = ac.serverObjectManager, all = som && som.getAllObjects ? som.getAllObjects() : new Map();
     const own = new Set(som && typeof som.ownGuids === 'function' ? Array.from(som.ownGuids()) : []);
     out.objectsTotal = all.size;
     const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -135,7 +137,7 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
       const w = feed && typeof feed.whyOf === 'function' ? feed.whyOf(guid) : -1;
       const flags = typeof o.objectDescFlags === 'number' ? o.objectDescFlags : 0, it = typeof o.itemType === 'number' ? o.itemType : 0;
       const kind = (flags & ${c.descFlagPlayer}) !== 0 ? 'player' : ((it & ${c.itemTypeCreature}) !== 0 ? 'creature' : 'item');
-      const stamp = root ? stampOf(root) : undefined;
+      const stamp = stampOf(o.record);
       out.objects.push({ guid, wcid: num(o.weenieClassId), name: String(o.name || ''), setupId: num(o.setupId), kind, wielderId: o.wielderId || 0, physicsState: typeof o.physicsState === 'number' ? o.physicsState : 0,
         x: num(o.worldX), y: num(o.worldY), z: num(o.worldZ), hasMesh: !!root, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null,
         live: !(o.lostCell === true || o.outOfWorld === true), offscreen: root ? suppressedBy(root) : false, culledByCell: o._culledByCell === true,
@@ -144,7 +146,7 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
         cell: typeof o.objCellId === 'number' && o.objCellId !== 0 ? (o.objCellId & 0xffff) : (root && root.userData && typeof root.userData.objCellId === 'number' && root.userData.objCellId !== 0 ? (root.userData.objCellId & 0xffff) : undefined), own: own.has(guid) });
     }
     const pm = ac.playerModel;
-    if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0 }; }
+    if (pm) { const s = stampOf(selfRec); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0 }; }
     const cam = sm.camera;
     if (cam && cam.projectionMatrix && cam.matrixWorldInverse) { cam.updateMatrixWorld(true); out.camera = { view: Array.from(cam.matrixWorldInverse.elements), proj: Array.from(cam.projectionMatrix.elements) }; }
     out.acgl2Enabled = h.enabled === true;

@@ -210,6 +210,38 @@ describe('the page task', () => {
   });
 });
 
+describe('the page task reads the drawn stamp from the object records', () => {
+  const LATEST = 12;
+  const run = (objs: Array<[number, Record<string, unknown>]>, selfStamp: number): { objects: Array<{ guid: number; drawn: boolean }>; player: { present: boolean; drawn: boolean } | null } => {
+    const win: Record<string, unknown> = {
+      __ac: {
+        sceneManager: { scene: { children: [] }, camera: null }, serverObjectManager: { getAllObjects: () => new Map(objs), ownGuids: () => [], records: { self: { drawnFrame: selfStamp } } },
+        playerModel: {}, acgl2: { enabled: true, objectFeed: () => null },
+      },
+      __twin: { loop: () => undefined }, requestAnimationFrame: () => 1,
+    };
+    win.window = win;
+    const out = new Script(objectCensusJs({ itemTypeCreature: 16, descFlagPlayer: 8 }, 1)).runInNewContext(win);
+    return JSON.parse(JSON.stringify(out));
+  };
+  const o = (record: unknown, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ weenieClassId: 1, name: 'x', setupId: 2, objectDescFlags: 0, itemType: 0, physicsState: 0, worldX: 0, worldY: 0, worldZ: 0, record, ...extra });
+  it('an object is drawn when its record\'s drawnFrame is the newest frame any record carries; an older stamp, a record never posed (-1) and no record at all are not', () => {
+    const res = run([[1, o({ drawnFrame: LATEST })], [2, o({ drawnFrame: LATEST - 3 })], [3, o({ drawnFrame: -1 })], [4, o(undefined, { mesh: { userData: {} } })]], LATEST);
+    const drawn = new Map(res.objects.map((x) => [x.guid, x.drawn]));
+    expect(drawn.get(1)).toBe(true);
+    expect(drawn.get(2)).toBe(false);
+    expect(drawn.get(3)).toBe(false);
+    expect(drawn.get(4)).toBe(false);
+    expect(res.player).toEqual({ present: true, drawn: true });
+  });
+  it('the old stamp on the three root is not read: a root carrying the newest stamp under the old symbol does not make a stale record drawn', () => {
+    const root: Record<symbol, number> = { [Symbol('acgl2DrawnFrame')]: LATEST };
+    const res = run([[1, o({ drawnFrame: LATEST })], [2, o({ drawnFrame: LATEST - 3 }, { mesh: root })]], LATEST - 5);
+    expect(res.objects.find((x) => x.guid === 2)!.drawn).toBe(false);
+    expect(res.player).toEqual({ present: true, drawn: false }); // the self record is judged by its own stamp
+  });
+});
+
 describe('hasNonOwnObjects: the retry and realm diagnostic gate (objectsTotal counts the own character, so it is never 0 on a logged-in page)', () => {
   const obj = (own: boolean) => ({ own }) as any;
   it('an own-only capture has none; any other object counts; an empty capture has none', () => {

@@ -73,7 +73,7 @@ export class SelfFeedSource {
   /** `record` is the local player's object record: the host writes its pose, scale and viewer fade; `read` writes its cell, drawn and hidden state. */
   constructor(private readonly record: ObjectRecord, private readonly deps: SelfSourceDeps) {
     this.obj = {
-      guid: 0, setupId: 0, itemType: 0, objectDescFlags: ObjectDescriptionFlag.Player, mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+      guid: 0, setupId: 0, itemType: 0, objectDescFlags: ObjectDescriptionFlag.Player, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, lostCell: false, outOfWorld: false, _culledByCell: false, lightLevels: undefined, physics: undefined, physicsState: 0,
     } as unknown as Mutable<FeedObject>;
     this.player = { guid: 0, obj: this.obj, record, frames: null, heldItem: this.heldItem };
@@ -102,7 +102,6 @@ export class SelfFeedSource {
     this.tick++;
     const o = this.obj;
     if (o.guid !== guid) o.guid = guid;
-    if (o.mesh !== model) o.mesh = model;
     const setup = d.setupId();
     if (o.setupId !== setup) o.setupId = setup;
     if (o.basePalette !== app.basePalette) o.basePalette = app.basePalette;
@@ -142,7 +141,7 @@ export class SelfFeedSource {
     if (e.visual !== visual || e.obj === null) {
       e.visual = visual;
       e.obj = {
-        guid, setupId: visual.setupId, itemType: 0, objectDescFlags: 0, mesh: null, basePalette: visual.basePalette, subPalettes: visual.subPalettes,
+        guid, setupId: visual.setupId, itemType: 0, objectDescFlags: 0, basePalette: visual.basePalette, subPalettes: visual.subPalettes,
         textureChanges: visual.textureChanges, animPartChanges: visual.animPartChanges, wielderId: this.player.guid, placement: visual.placement,
         translucency: visual.translucency ?? 0, lostCell: false, outOfWorld: false, _culledByCell: false, lightLevels: this.heldLevels.get(guid), physics: { scale: visual.objScale || 1 },
         physicsState: visual.physicsState ?? 0,
@@ -152,5 +151,5 @@ export class SelfFeedSource {
   };
 
   /** Logout: every slice goes. */
-  reset(): void { this.held.clear(); this.heldLevels.clear(); this.levelsNow = undefined; this.obj.lightLevels = undefined; this.obj.mesh = null; this.record.drawn = false; }
+  reset(): void { this.held.clear(); this.heldLevels.clear(); this.levelsNow = undefined; this.obj.lightLevels = undefined; this.record.drawn = false; }
 }
