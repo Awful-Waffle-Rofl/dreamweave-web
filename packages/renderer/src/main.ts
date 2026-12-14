@@ -59,7 +59,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -201,7 +201,7 @@ import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
-import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
+import { IndoorViewRecord, floodIndoorClips, backdropVisible as recordBackdropVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -371,9 +371,8 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
-import { setCellStencilClip } from './world/PortalPunch.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -3142,6 +3141,8 @@ async function main() {
   // whole under-terrain dungeon complexes (e.g. 0xACB5: 238 cells) —
   // rendered permanently while the player stood outdoors.
   const surfaceCellRegistry = landblockObjects.surfaceCellRegistry; // blockKey → cells (streamer-owned)
+  /** The same cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
+  const surfaceCellRecord = landblockObjects.surfaceCellRecord;
   let appliedSurfaceCellGeneration = -1;  // last generation the rule was applied to
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
   let currentSurfaceCellId = 0;           // full 32-bit cell id; 0 = outdoors
@@ -3151,7 +3152,6 @@ async function main() {
   // BUG.cell-floor-terrain-fight - building cells seen from outdoors draw only inside their punched
   // doorway (buildingCells.SurfaceCellClip); acDebug.setDoorwayClip is the A/B toggle.
   let surfaceCellClipEnabled = true;
-  const surfaceCellClip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
   // DreamWeave perf - clipped cell walls whose box misses every open punch skip their draw (dreamweave/world/doorwayRectCull.ts).
   const doorwayRectCull = new DoorwayRectCull();
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
@@ -3219,10 +3219,6 @@ async function main() {
       },
     }, surfaceCellRegistry, sceneManager.camera);
   }
-  /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
-  function releaseSurfaceCellClips(): void {
-    for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
-  }
   const surfaceCamPos = new THREE.Vector3();
   /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
   const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
@@ -3249,7 +3245,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) { releaseSurfaceCellClips(); return; }
+    if (!landblockObjects.landscapeVisible) return;
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3303,9 +3299,7 @@ async function main() {
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
-    surfaceCellClip.enabled = surfaceCellClipEnabled;
-    applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
-      surfacePortalGatingEnabled ? surfaceView : undefined, surfaceCellClip);
+    applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
   }
   // BUG.bunker-terrain-over-stairs — retail keys its indoor draw on the
   // VIEWER's cell (SmartBox::RenderNormalMode @ 00453aa0): with the camera in
@@ -3358,7 +3352,7 @@ async function main() {
     // ...and show them this frame (the surface rule ran from the player's cell): the flood picks
     // the ones the cell pass draws, the rest draw with the landscape, depth-tested.
     if (indoorViewPvs.size > 0) {
-      const meshes = surfaceCellRegistry.get(indoorViewCellId >>> 16)?.meshes;
+      const meshes = surfaceCellRecord.blocks.get(indoorViewCellId >>> 16)?.meshes;
       if (meshes) for (const c of indoorViewPvs) { const m = meshes.get(c); if (m) m.visible = true; }
     }
     if (indoorViewPvs.size > 0 && (!indoorViewPortals || !indoorViewGraph) && --indoorViewPortalRetry <= 0) {
@@ -3383,7 +3377,10 @@ async function main() {
     } : null;
     // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
     // The record set/clear below must stay next to the sceneManager.indoorView assignment above: they describe the same frame.
-    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
+    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
+      indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
+      (x, y, z) => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId),
+    );
     else acgl2IndoorViewRecord.clear();
   }
 
@@ -3670,7 +3667,7 @@ async function main() {
    */
   const dungeonCellDrawnForObjects = (cellId: number): boolean | undefined => cellDrawnWithFlood(dungeonRenderer.isCellDrawn(cellId), dungeonCellFlood.lastReached(cellId));
   const objectCellDrawnNow = (cellId: number): boolean | undefined =>
-    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRegistry);
+    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRecord.blocks);
   // DreamWeave perf (perf/cull-unreached-emitters, dreamweave/perf/unreachedEmitters.ts, `?unreachedemitters=0` off): an emitter draws only with its parent's cell (retail PView::DrawCells draws the
   // particle object with the cell it is in), so the emitters of a room the PVS or the camera flood does not draw are hidden for the world draw, as their objects already are.
   const unreachedEmitters = new UnreachedEmitters({
@@ -18402,7 +18399,7 @@ async function main() {
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
         let gateCount = 0, alwaysOpenGates = 0;
-        for (const block of surfaceCellRegistry.values()) {
+        for (const block of surfaceCellRecord.blocks.values()) {
           stabCells += block.stabSet.size;
           for (const mesh of block.meshes.values()) {
             if (mesh.visible) visibleCells++; else hiddenCells++;
@@ -18414,7 +18411,7 @@ async function main() {
         }
         return {
           currentCellId: currentSurfaceCellId,
-          blocks: surfaceCellRegistry.size,
+          blocks: surfaceCellRecord.blocks.size,
           visibleCells, hiddenCells, stabCells,
           // CORE.14.b.1 — per-portal doorway gates
           gateCount, alwaysOpenGates,
@@ -18452,8 +18449,8 @@ async function main() {
             const sign = p && !p.requirePositive ? -1 : 1;
             let drawn = 0, clipped = 0;
             for (const c of gate.cells) {
+              if (surfaceCellRecord.blocks.get(blockKey)?.meshes.get(c)?.visible) drawn++;
               const m = block.meshes.get(c);
-              if (m?.visible) drawn++;
               if (m && m.userData.portalPunchClip === true) clipped++;
             }
             out.push({
@@ -24510,7 +24507,7 @@ async function main() {
       cells: {
         hub: acgl2CellHub,
         sources: {
-          surface: () => landblockObjects.surfaceCellRegistry,
+          surface: () => surfaceCellRecord.blocks,
           indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
           indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
@@ -24519,7 +24516,7 @@ async function main() {
             drawnCells: () => dungeonCellFlood.drawnCells(sceneManager.camera),
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
-          landscape: () => (sceneManager.indoorView ? backdropVisible(sceneManager.camera, sceneManager.indoorView) : landblockObjects.landscapeVisible),
+          landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
