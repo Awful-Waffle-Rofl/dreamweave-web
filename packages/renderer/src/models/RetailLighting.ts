@@ -886,7 +886,7 @@ export function isCellDelayedVariant(material: THREE.Material): boolean {
  * The in-cell variant of a delayed-list Lambert material. Retail draws these after DrawCells restored the sun (drawsFromDelayedList), so they keep the `object` kind's light set
  * (sun and ambient, no pool lights). The variant is the same program but for the sun-shadow receiver: a clone patched with `cellDelayed`, which compiles out every step marked
  * `skipsCellDelayed`. Sun shadows are a DreamWeave extra (retail has no shadow maps) and a cell's shadow is the outdoor casters' (the building shell, a tree), so an object inside a cell
- * never takes one: it is unshadowed sun in every frame, whether the sun pass runs or is skipped (perf/indoor-shadow-skip, dreamweave/gfx/shadows/indoorSkip.ts). A material not patched
+ * never takes one: it is unshadowed sun in every frame, whether the sun pass runs or is skipped (perf/indoor-shadow-skip, dreamweave/acgl2/shadowHost.ts). A material not patched
  * as `object` (unlit, already a cell kind, landscape) comes back unchanged.
  */
 function cellDelayedVariantOf(mat: THREE.MeshLambertMaterial): THREE.Material {

@@ -109,7 +109,7 @@ export interface RuntimeConfig {
    */
   backdropClip?: false;
   /**
-   * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch (dreamweave/gfx/shadows/indoorSkip.ts, handed over by setEdition). The skip is on by default; config.json
+   * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch (dreamweave/acgl2/shadowHost.ts, handed over by setEdition). The skip is on by default; config.json
    * `"shadowIndoorSkip": false` turns it off for every player (the same as `?shadowindoorskip=0`, and not overridable by `?shadowindoorskip=1`). Present only when false.
    */
   shadowIndoorSkip?: false;
