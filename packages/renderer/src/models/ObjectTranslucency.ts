@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
 import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts, setPartMaterializedHook } from './ElidedParts.js';
-import { notePartState } from './PartStateWatch.js';
 import { linkedRecord } from './PartRecordLink.js';
+import { holdCopyRecord, pruneHeldRecords } from './HeldRecords.js';
+import { WIELDED_PLACEMENT_KEY, WIELDED_PREFIX } from './HeldKeys.js';
 
 /**
  * DECOMP.transparent-tween-clobbers — an object's translucency, the way
@@ -160,9 +161,8 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
   // object's parts keep whatever they show (the object's own translucency
   // value is still recorded by setObjectTranslucency).
   if (ownerCloaked(part)) return;
-  notePartState(part); // a held copy's part: the acgl2 object feed re-reads the copy's flags only when told
   writePartTranslucency(part, value);
-  recordPart(part); // an object's part: the record the feed reads
+  recordPart(part); // the part's record (an object's, a held copy's): the one the feed reads
 }
 
 function writePartTranslucency(part: THREE.Object3D, value: number): void {
@@ -288,7 +288,6 @@ function restoreAuthored(m: THREE.Material, a: AuthoredAlpha): void {
  */
 export function inheritPartTranslucency(part: THREE.Object3D, built: THREE.Object3D, siblings: readonly THREE.Object3D[]): void {
   const meshes = partMeshes(built);
-  notePartState(part);
   // A part hidden before it had meshes carries the bit on the part node (PART_HIDDEN_KEY).
   if (part.userData[PART_HIDDEN_KEY] === true || siblings.some(o => o.userData[PART_UNDRAWN_KEY] || hasUndrawnMesh(o))) {
     for (const mesh of meshes) { mesh.visible = false; mesh.userData[PART_UNDRAWN_KEY] = true; }
@@ -345,7 +344,7 @@ export function setServerTranslucency(root: THREE.Object3D, value: number): void
  */
 export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Material[] {
   const copies: THREE.Material[] = [];
-  drawAllParts(root); // also tells the acgl2 feed's watches (notePartState) of every node this traversal visits, so the deletes below need no note of their own
+  drawAllParts(root);
   root.traverse((o) => {
     delete o.userData[PART_TRANSLUCENCY_KEY];
     delete o.userData[PART_TRANSLUCENCY_Q_KEY];
@@ -369,7 +368,6 @@ export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Materia
  */
 export function drawAllParts(root: THREE.Object3D): void {
   root.traverse((o) => {
-    notePartState(o);
     delete o.userData[PART_HIDDEN_KEY];
     if (!o.userData[PART_UNDRAWN_KEY]) return;
     o.visible = true;
@@ -394,7 +392,7 @@ function partIndexOf(name: string): number {
 /**
  * Mirror one part's flags into its object's record (C1a-2): the part's translucency (millionths), its draw-state bit, whether one of its direct children is a mesh marked
  * not drawn (the feed's own test), and the luminosity / diffuse a script wrote on it. Reads what the writers above just left on the part, so it is the single place the
- * three flags and the record agree. A part of an unlinked root (a clone, a held copy's part, a preview figure) writes nothing; a part that is itself a root (a bare mesh:
+ * three flags and the record agree. A part of an unlinked root (a clone, a preview figure) writes nothing; a held copy's part writes the COPY's record (the copy root is linked to it, `HeldRecords`); a part that is itself a root (a bare mesh:
  * no `part_N` child, so no slots) neither. Allocates nothing.
  */
 export function recordPart(part: THREE.Object3D): void {
@@ -428,6 +426,47 @@ export function refreshRecord(root: THREE.Object3D): void {
   rec.liveTranslucency = typeof live === 'number' ? live : NaN;
   const kids = root.children;
   for (let i = 0; i < kids.length; i++) recordPart(kids[i]);
+  refreshHeld(root);
+}
+
+/** The ParentLocation of a `wielded_<n>` node name, or -1. */
+function wieldedLocOf(name: string): number {
+  let n = 0;
+  for (let i = WIELDED_PREFIX.length; i < name.length; i++) {
+    const d = name.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    n = n * 10 + d;
+  }
+  return name.length > WIELDED_PREFIX.length ? n : -1;
+}
+
+/**
+ * The held copies hung on `root`'s parts into the root's record (C1b-1): each `wielded_<n>` node (stamped with the item's guid) gets a record of its own, linked to it and
+ * listed on the root's record, with the copy's own parts filed (recursively: a dart on its atlatl); a record whose copy is no longer there is handed back. Makes the record's
+ * `held` list equal what hangs on the tree, whoever changed it, so the host calls it wherever a root is (re)built or a copy is attached, restored or dropped. Not per frame.
+ * A root with no link does nothing.
+ */
+export function refreshHeld(root: THREE.Object3D): void {
+  const rec = linkedRecord(root);
+  if (rec === undefined) return;
+  const found: THREE.Object3D[] = [];
+  const kids = root.children;
+  for (let p = 0; p < kids.length; p++) {
+    const sub = kids[p].children;
+    if (!kids[p].name.startsWith('part_')) continue;
+    for (let k = 0; k < sub.length; k++) {
+      const node = sub[k];
+      if (node.name.startsWith(WIELDED_PREFIX) && typeof node.userData.wieldedGuid === 'number' && wieldedLocOf(node.name) >= 0) found.push(node);
+    }
+  }
+  pruneHeldRecords(rec, found);
+  for (let i = 0; i < found.length; i++) {
+    const node = found[i];
+    const placement = node.userData[WIELDED_PLACEMENT_KEY];
+    const copy = holdCopyRecord(rec, node, node.userData.wieldedGuid as number, wieldedLocOf(node.name), typeof placement === 'number' ? placement : NaN);
+    void copy;
+    refreshRecord(node);
+  }
 }
 
 // A part that becomes a node after the build (a dormant part an emitter asked for) is filed like any other.

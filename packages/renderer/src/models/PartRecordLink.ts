@@ -5,7 +5,7 @@ import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
  * `ObjectRecord` when it builds the mesh; the part writers in ObjectTranslucency / PartMaterialState then write the same state to the record
  * (`recordPart`, `recordRoot`), which is what the acgl2 object feed reads. The link is by ROOT object, kept in a WeakMap (never on `userData`: `Object3D.clone`
  * serialises userData, and a clone - the paperdoll figure, the examine portrait - has no record and must write none). A part is linked through its PARENT: a
- * held copy's `part_N` hangs under a `wielded_<n>` node, which is never linked, so a write to the copy never reaches the holder's record.
+ * held copy's `part_N` hangs under a `wielded_<n>` node, which is linked to the COPY's own record (`HeldRecords`, C1b-1), so a write to the copy never reaches the holder's record.
  *
  * The host unlinks a root before its record goes back to the store's pool (`unlinkPartRecord`): a record is reused by the next object, so a stale root
  * (an old mesh a script still anchors on) must not write into it.
@@ -33,6 +33,9 @@ export function unlinkPartRecord(root: Root): void {
 
 /** The record `root` mirrors into, or undefined. */
 export function linkedRecord(root: Root): ObjectRecord | undefined { return links.get(root); }
+
+/** The root `rec` is linked from now, or undefined (a record nobody mirrors). */
+export function linkedRoot(rec: ObjectRecord): Root | undefined { return rootOf.get(rec); }
 
 /**
  * C5b: who writes a record's part frames. The host's animation step writes them for every record with `wantPartFrames` > 0; an emitter that starts riding a part asks for

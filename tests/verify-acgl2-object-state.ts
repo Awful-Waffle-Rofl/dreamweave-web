@@ -42,6 +42,8 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
+import { attachHeldChild, destroyDrawnTree, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { elidePart, materializePart } from '../packages/renderer/src/models/ElidedParts.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
@@ -187,7 +189,7 @@ describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
     const holder = creature(0x80000010), item = creature(0x80000011); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy);
+    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
     const r = rig([holder, item]);
     r.run(2);
     const hh = r.feed.handleOf(holder.guid);
@@ -346,7 +348,7 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
     const holder = creature(0x80000033), item = creature(0x80000034); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy);
+    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
     return { holder, item };
   }
 
@@ -940,5 +942,243 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     expect(rec.translucencyQ[7]).toBeGreaterThan(0);
     let live = 0; for (let i = 0; i < rec.partCount; i++) live += rec.partLive[i];
     expect(live).toBe(1);
+  });
+
+  // ---- held copies (C1b-1): each wielded_<n> copy has a record of its own, listed on its holder's record -----------------------------------------------------------------
+  const wield = (holder: { mesh: THREE.Group | null }, guid: number, loc = 3, partName = 'part_1', nParts = 2): THREE.Group => {
+    const item = group(nParts); item.userData[WIELDED_PLACEMENT_KEY] = 7;
+    attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName(partName)!, item, loc, guid);
+    return item;
+  };
+  const hooks = { stop: () => undefined };
+
+  it('a copy hung on a linked holder gets a record: guid, location, placement and its own parts; the holder\'s own slots are untouched by the copy\'s writes', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000021))!;
+    const copy = wield(obj, 0x80000031, 3);
+    const hrec = obj.record!;
+    expect(hrec.held).toHaveLength(1);
+    const crec = hrec.held[0];
+    expect([crec.heldGuid, crec.heldLoc, crec.heldPlacement]).toEqual([0x80000031, 3, 7]);
+    expect(crec.partCount).toBe(2);
+    expect([crec.partLive[0], crec.partLive[1]]).toEqual([1, 1]);
+    setPartTranslucency(copy.getObjectByName('part_0')!, 1);
+    setPartMaterialValue('luminous', copy.getObjectByName('part_1')!, 0.5);
+    expect([crec.partHidden[0], crec.partHidden[1]]).toEqual([1, 0]);
+    expect(crec.luminous[1]).toBeCloseTo(0.5, 6);
+    for (let i = 0; i < 3; i++) { expect(hrec.partHidden[i], `holder slot ${i}`).toBe(0); expect(hrec.luminous[i]).toSatisfy(Number.isNaN); }
+    expect(hrec.heldGuid).toBe(0); // the holder is no copy
+  });
+
+  it('the copy\'s own live translucency (a held item\'s server translucency) is its record\'s, not the holder\'s', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000022))!;
+    const item = group(2); item.userData[WIELDED_PLACEMENT_KEY] = 0;
+    setServerTranslucency(item, 0.5); // built before the attach, as buildWieldedItemMesh does: the link files it when the copy is hung
+    attachHeldChild(obj.mesh!, obj.mesh!.getObjectByName('part_1')!, item, 3, 0x80000032);
+    const crec = obj.record!.held[0];
+    expect(crec.liveTranslucency).toBeCloseTo(0.5, 6);
+    expect(obj.record!.liveTranslucency).toSatisfy(Number.isNaN);
+    expect(crec.translucencyQ[0]).toBeGreaterThan(0);
+  });
+
+  it('a second copy of the same item replaces the first: one entry, a new epoch, and the old copy writes nothing into the record the new one uses', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000023))!;
+    const first = wield(obj, 0x80000033);
+    const e1 = obj.record!.held[0].epoch;
+    const second = wield(obj, 0x80000033);
+    const hrec = obj.record!;
+    expect(hrec.held).toHaveLength(1);
+    expect(hrec.held[0].epoch).toBeGreaterThan(e1); // the feed takes the record for a NEW copy
+    setPartTranslucency(first.getObjectByName('part_0')!, 1); // the replaced copy (a script anchored on it) writes through a stale root
+    expect(hrec.held[0].partHidden[0]).toBe(0);
+    setPartTranslucency(second.getObjectByName('part_0')!, 1);
+    expect(hrec.held[0].partHidden[0]).toBe(1);
+  });
+
+  it('two items on two parts: each has its own record, in the order they were hung', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000024))!;
+    wield(obj, 0x80000034, 1, 'part_0');
+    wield(obj, 0x80000035, 2, 'part_2');
+    expect(obj.record!.held.map((r) => [r.heldGuid, r.heldLoc])).toEqual([[0x80000034, 1], [0x80000035, 2]]);
+    expect(obj.record!.held[0]).not.toBe(obj.record!.held[1]);
+  });
+
+  it('unwield: destroyDrawnTree on the copy hands its record back; the pool is the same size as before the wield', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000025))!;
+    const before = heldRecordPoolSize();
+    const copy = wield(obj, 0x80000036);
+    const crec = obj.record!.held[0];
+    expect(heldRecordPoolSize()).toBe(before === 0 ? 0 : before - 1);
+    destroyDrawnTree(copy, hooks);
+    expect(obj.record!.held).toHaveLength(0);
+    expect(heldRecordPoolSize()).toBe(before === 0 ? 1 : before);
+    expect(crec.heldGuid).toBe(0); // reset
+    setPartTranslucency(copy.getObjectByName('part_0') ?? new THREE.Group(), 1); // a script still on the destroyed copy: nothing lands anywhere
+    expect(crec.partHidden[0] ?? 0).toBe(0);
+  });
+
+  it('a destroyed holder (the local player\'s model on a relog) hands every copy back and its own record is NOT pooled or reset', () => {
+    const root = group(3);
+    const self = new ObjectRecord();
+    linkPartRecord(root, self); refreshRecord(root);
+    self.pos[0] = 5;
+    const dart = group(1), atlatl = wield({ mesh: root }, 0x80000037, 1, 'part_0');
+    attachHeldChild(root, atlatl.getObjectByName('part_0')!, dart, 1, 0x80000038); // a dart on its atlatl: only the outer copy hangs on the holder's own part
+    expect(self.held).toHaveLength(1);
+    const epoch = self.epoch;
+    destroyDrawnTree(root, hooks);
+    expect(self.held).toHaveLength(0);
+    expect(self.epoch).toBe(epoch);
+    expect(self.pos[0]).toBe(5);
+  });
+
+  it('a deleted holder hands its copies\' records back before its own is pooled; the copies\' stale roots write nothing', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000026))!;
+    const before = heldRecordPoolSize();
+    const copy = wield(obj, 0x80000039);
+    const crec = obj.record!.held[0];
+    som.deleteObject(0x50000026);
+    expect(heldRecordPoolSize()).toBe(before === 0 ? 1 : before);
+    setPartTranslucency(copy.getObjectByName('part_0')!, 1);
+    expect(crec.partHidden[0] ?? 0).toBe(0);
+    const next = som.createObject(data(0x50000027))!;
+    expect(next.record!.held).toHaveLength(0); // a pooled holder record never carries the last holder's list
+  });
+
+  it('an appearance change while the copy is faded: the copy is put back on the new parts, its state (its own nodes) carries over, and writes after the rebuild reach the new record', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const obj = som.createObject(data(0x50000028))!;
+    const copy = wield(obj, 0x8000003a, 3, 'part_1');
+    setPartTranslucency(copy.getObjectByName('part_1')!, 1); // faded before the change
+    setObjectTranslucency(obj.mesh!, 0.5);
+    som.updateAppearance(desc(0x50000028, 1));
+    const hrec = obj.record!;
+    expect(hrec.held).toHaveLength(1);
+    const crec = hrec.held[0];
+    expect(crec.heldGuid).toBe(0x8000003a);
+    expect(crec.partHidden[1]).toBe(1); // the copy's node kept its flag, the record was filed again from it
+    expect(crec.partHidden[0]).toBe(0);
+    setPartTranslucency(copy.getObjectByName('part_0')!, 1);
+    expect(crec.partHidden[0]).toBe(1);
+    expect(hrec.partHidden[0]).toBe(0); // the holder's own parts are the holder's
+  });
+
+  it('an appearance change that leaves a copy no part to hang on: its record goes back and it writes nothing', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const obj = som.createObject(data(0x50000029))!;
+    const copy = wield(obj, 0x8000003b, 3, 'part_2');
+    const before = heldRecordPoolSize();
+    const crec = obj.record!.held[0];
+    parts.n = 2; // no part_2 any more
+    som.updateAppearance(desc(0x50000029, 1));
+    expect(obj.record!.held).toHaveLength(0);
+    expect(heldRecordPoolSize()).toBeGreaterThanOrEqual(before + 1);
+    setPartTranslucency(copy.getObjectByName('part_0')!, 1);
+    expect(crec.partHidden[0] ?? 0).toBe(0);
+  });
+
+  it('a wield after the holder was faded: the holder\'s slots keep its fade, the copy starts at its own, and unwielding leaves the holder\'s fade alone', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000030))!;
+    setObjectTranslucency(obj.mesh!, 0.5);
+    const q = obj.record!.translucencyQ[0];
+    expect(q).toBeGreaterThan(0);
+    const copy = wield(obj, 0x8000003c);
+    const crec = obj.record!.held[0];
+    expect(crec.translucencyQ[0]).toBe(0);
+    setObjectTranslucency(obj.mesh!, 0.25); // the fade goes on: parts only, never the objects it holds
+    expect(crec.translucencyQ[0]).toBe(0);
+    expect(obj.record!.translucencyQ[0]).toBeGreaterThan(0);
+    destroyDrawnTree(copy, hooks);
+    expect(obj.record!.translucencyQ[0]).toBeGreaterThan(0);
+    expect(obj.record!.liveTranslucency).toBeCloseTo(0.25, 6);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- held copies in the feed (C1b-1)
+
+describe('the feed reads a held copy\'s record', () => {
+  function holderWith(copyParts: number) {
+    const holder = creature(0x80000050), item = creature(0x80000051); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    for (let i = 0; i < copyParts; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
+    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    return { holder, item, copy };
+  }
+  const attachedHandle = (r: ReturnType<typeof rig>): number => [...r.layer.attached][0];
+
+  it('a part hidden on the copy AFTER it was attached is written to that part of the copy alone; shown again, the copy\'s whole value returns; the holder is never written', () => {
+    const { holder, item, copy } = holderWith(3);
+    const r = rig([holder, item]);
+    r.run(3);
+    const ch = attachedHandle(r), hh = r.feed.handleOf(holder.guid);
+    r.layer.log.length = 0;
+    setPartTranslucency(copy.getObjectByName('part_1')!, 1);
+    r.run(2);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch)).toContainEqual(['t', ch, 1, 1]); // the first mixed frame writes every part; the hidden one at 1
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch && e[3] === 1).map((e) => e[2])).toEqual([1]); // and only that part is at 1
+    r.layer.log.length = 0;
+    setPartTranslucency(copy.getObjectByName('part_1')!, 0);
+    r.run(2);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch)).toContainEqual(['t', ch, -1, 0]);
+    expect(r.layer.log.filter((e) => e[1] === hh)).toEqual([]);
+  });
+
+  it('a held item with a server translucency (a copy with no part_N child keeps the item\'s own value; with parts, the copy\'s live value) is drawn at it', () => {
+    const { holder, item, copy } = holderWith(0);
+    (item as { translucency: number }).translucency = 0.5;
+    const r = rig([holder, item]);
+    r.run(3);
+    const ch = attachedHandle(r);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.5]);
+    copy.userData[TRANSLUCENCY_KEY] = 0.25; refreshRecord(holder.mesh);
+    r.run(3);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.25]);
+  });
+
+  it('the held item\'s OWN record (its mesh is out of the world and keeps a stale place and state) is never read for the copy: only the copy\'s record counts', () => {
+    const { holder, item } = holderWith(2);
+    const own = new ObjectRecord(); // what the item's ServerObject holds: stale, and it says everything is hidden and faded
+    own.pos[0] = 999; own.drawn = false; own.liveTranslucency = 1; own.setPartCount(2); own.partLive.fill(1, 0, 2); own.partHidden.fill(1, 0, 2); own.translucencyQ.fill(1000000, 0, 2); own.touchParts();
+    (item as { record: unknown }).record = own;
+    const r = rig([holder, item]);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(1);
+    const ch = attachedHandle(r);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch && e[3] !== 0)).toEqual([]); // the copy is drawn at its own value (0), never the stale 1
+    expect(own.pos[0]).toBe(999); // and the feed wrote nothing back into it
+  });
+
+  it('a copy replaced by a copy of the same item (a new record) is attached again; the old one leaves acgl2', () => {
+    const { holder, item, copy } = holderWith(2);
+    const r = rig([holder, item]);
+    r.run(3);
+    const first = attachedHandle(r);
+    expect(r.layer.attached.size).toBe(1);
+    const part = copy.parent!;
+    part.remove(copy);
+    const again = new THREE.Group(); again.name = 'wielded_3'; again.userData.wieldedGuid = item.guid;
+    part.add(again); refreshRecord(holder.mesh);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(1);
+    expect(attachedHandle(r)).not.toBe(first);
+    expect(r.layer.live.has(first)).toBe(false);
+  });
+
+  it('a copy whose record has no item guid is no copy of anything: nothing is attached and the holder is not kept back', () => {
+    const { holder } = holderWith(2);
+    holder.record.held.push(new ObjectRecord());
+    const r = rig([holder]);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(0);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
 });

@@ -23,6 +23,11 @@
  *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written).
  *   - `version`: a counter bumped when a part value or the part set changes (`setPart`, `ensurePart`, `setPartCount`, `touchParts`), so a reader can skip an unchanged record.
  *
+ * Held copies (C1b-1): a held item is drawn as a copy hung on its holder's part, and the copy has a record of its own (the same class: its part slots are the copy's parts).
+ *   - on the copy's record: `heldGuid` (the item's guid), `heldLoc` (the ParentLocation, -1 = none) and `heldPlacement` (the Placement the copy was built with, NaN = none).
+ *   - on the HOLDER's record: `held`, the records of the copies hanging on its parts, in the order the host attached them. A copy's record is not in the guid map of a
+ *     store: the host takes it from its own pool (`models/HeldRecords.ts`) and hands it back when the copy goes.
+ *
  * Writers of the part values (all in the renderer, through `models/ObjectTranslucency.ts` and `models/PartMaterialState.ts`, which find the record by the object's root):
  * a part's translucency (server value, a fade / cloak, a PhysicsScript PartTranslucency or Transparent hook), a part's draw state, a script's luminosity / diffusion, a streamed or
  * degrade-level mesh built after the part state was set, and a rebuilt part node that carries the old one's state. Readers: the acgl2 object feed.
@@ -52,6 +57,13 @@ export class ObjectRecord {
   noDegrade = false;
   viewerFadeQ = 0;
   liveTranslucency = RECORD_NONE;
+
+  /** A held copy's record: the item's guid (0 on any other record), the ParentLocation it hangs at (-1 = none) and the Placement it was built with (NaN = none). */
+  heldGuid = 0;
+  heldLoc = -1;
+  heldPlacement = NaN;
+  /** The records of the held copies hanging on this object's parts (C1b-1). Filled and emptied by the host (`models/HeldRecords.ts`); `reset` empties it. */
+  readonly held: ObjectRecord[] = [];
 
   /** How many parts are live (the Setup's part count). */
   partCount = 0;
@@ -198,6 +210,7 @@ export class ObjectRecord {
     this.objScale = 1; this.cellId = 0;
     this.drawn = false; this.hidden = false; this.noDegrade = false;
     this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE;
+    this.heldGuid = 0; this.heldLoc = -1; this.heldPlacement = NaN; this.held.length = 0;
     this.resetParts(0, this.partCount);
     this.partCount = 0;
     this.wantPartFrames = 0; this.partFrameStamp = 0; this.partFrameSet.fill(0);

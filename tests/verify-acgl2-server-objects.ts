@@ -763,7 +763,7 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     const objs = new Map<number, FeedObject>([[obj.guid, obj]]);
     const feed = new Acgl2ObjectFeed({ objects: () => objs, frames: () => null });
     feed.attach(w.so as unknown as Acgl2ObjectTarget);
-    const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: false };
+    const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, };
     let f = 0;
     feed.update(++f, knobs); feed.update(++f, knobs);
     const h = feed.handleOf(obj.guid);
