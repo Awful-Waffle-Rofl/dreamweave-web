@@ -2,13 +2,13 @@
  * Node draw census: how many draw calls the shipped world issues at a spot, per preset and per camera heading,
  * without a browser or a GPU (design: docs/superpowers/specs/2026-12-03-draw-census-design.md).
  *
- * The real SceneManager, the shipped builders (terrain, landblock objects, pools, cells, sky, Enhanced Graphics)
- * and a real THREE.WebGLRenderer on the recording stub context (tests/_harness/stubGl.ts) draw each frame; draws
- * are counted with DRAW_CENSUS_SRC, the census measure-perf runs in the page (tools/lib/scene-census.ts).
+ * The three.js mode (SceneManager plus a THREE.WebGLRenderer on the recording stub context) is RETIRED: three no longer
+ * draws the world. Only --acgl2 runs, counting what the @ac/acgl2 core draws on the recording fake context
+ * (tests/_harness/acgl2FakeGl.ts). Flag text below that mentions three.js, --calibrate or the flood-off baseline describes the retired mode.
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>] [--acgl2]
+ *       [--check | --update-baseline] [--label L] --acgl2
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -44,12 +44,12 @@
  *                      An entry granted at a gap over max(25% of its live, 10 draws), or whose live value the
  *                      run no longer matches within the bucket tolerance, is refused and fails the calibration
  *   --no-write         with --calibrate: verify only, never write the calibration record
- *   --acgl2            also run what @ac/acgl2 (the three-free renderer) draws for each row: after the three.js row is measured, its streamed landblocks are loaded into an Acgl2
- *                      over the recording fake context (tests/_harness/acgl2FakeGl.ts) and one frame is run per heading at the camera the three.js census used. Prints draws, GL calls,
- *                      program switches, texture binds, triangles, parts tested and drawn and the per-pipeline-kind draws next to the three.js draws, and writes
- *                      verification/perf/draw-census/<label>-acgl2.json. With --acgl2, --check and --update-baseline act on the acgl2 result ONLY, against
- *                      tests/fixtures/draw-census/baseline-<spot>-acgl2.json (the three.js baselines are untouched; check those with the plain --check). Excludes --calibrate.
- *                      The two are NOT like-for-like (three sums every pass, acgl2 is one scene pass and one record per batch; acgl2 places no server objects): the not-modeled list is printed with the run.
+ *   --acgl2            required: the three.js mode is retired (a run without it exits 2). Runs what @ac/acgl2 (the three-free renderer) draws for each row: the row's streamed landblocks are loaded into an Acgl2
+ *                      over the recording fake context (tests/_harness/acgl2FakeGl.ts) and one frame is run per heading at the row's camera pose. Prints draws, GL calls,
+ *                      program switches, texture binds, triangles, parts tested and drawn and the per-pipeline-kind draws, and writes
+ *                      verification/perf/draw-census/<label>-acgl2.json. With --acgl2, --check and --update-baseline act on the acgl2 result against
+ *                      tests/fixtures/draw-census/baseline-<spot>-acgl2.json (the three.js baselines are deleted). Excludes --calibrate.
+ *                      acgl2 is one scene pass and one record per batch and places no server objects: the not-modeled list is printed with the run.
  *                      Blocks load nearest-first; a row that requests more than the world's MAX_BLOCKS drops the farthest and is refused by --check / --update-baseline
  *   --label L          run output name: verification/perf/draw-census/<L>.json (default census-<sha8>)
  *
@@ -109,7 +109,7 @@ interface Args {
 
 function usage(msg: string): never {
   console.error(`[draw-census] ${msg}`);
-  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--no-doorway-flood] [--check|--update-baseline] [--label L] [--acgl2] [--calibrate live.json [--no-write]]');
+  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--check|--update-baseline] [--label L] --acgl2');
   process.exit(2);
 }
 
@@ -416,7 +416,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     for (const n of ACGL2_NOT_MODELED) log(`[draw-census] NOT MODELED ${n}`);
     const dropped = acgl2DroppedRows(acgl2Rows);
     for (const d of dropped) log(`[draw-census] WARNING TRUNCATED ${d}: the row is a partial world, its counts are not comparable`);
-    if (args.check || args.updateBaseline) log(`[draw-census] NOTE three.js baseline NOT checked/updated (--acgl2 acts on baseline-${fixtureBase(args.spot)}-acgl2.json only; run the plain --check for the three.js baseline)`);
+    if (args.check || args.updateBaseline) log(`[draw-census] NOTE --check/--update-baseline act on baseline-${fixtureBase(args.spot)}-acgl2.json only (the three.js mode is retired)`);
     if (args.updateBaseline && dropped.length) { console.error('[draw-census] refusing --update-baseline: a row dropped blocks (acgl2 MAX_BLOCKS), so its counts would pin a partial world'); return 6; }
     const a2Base = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}-acgl2.json`);
     if (args.updateBaseline) {
@@ -434,7 +434,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
       else log(`[draw-census] check --acgl2 FAILED: ${cmp.rises.length} rise(s)${cmp.mismatch.length ? ', setup mismatch' : ''}`);
       return acgl2CheckExitCode(cmp);
     }
-    // The three.js baselines are not touched by an --acgl2 run (check them with the plain --check).
+    // The three.js baselines are not touched by an --acgl2 run (they are deleted).
     return 0;
   }
 

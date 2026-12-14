@@ -45,7 +45,7 @@ cheapest tier that can see its cost, and live runs are the exception, not the cl
 
 **Tier 0 - every PR touching renderer, world, streaming or gfx code. Required, no live stack.**
 - `npx tsx tools/draw-census.ts --acgl2 --check`: what the @ac/acgl2 core draws (draws, triangles, GL calls,
-  texture binds) for the Holtburg row's streamed blocks and recorded camera poses, from the real DATs
+  texture binds) for the Holtburg rows (per preset): streamed blocks and camera poses at each heading, from the real DATs
   (Node only, local, deterministic), against `tests/fixtures/draw-census/baseline-a9b4-acgl2.json`. Exit 3
   means a count rose (or a row dropped blocks): fix it, or land the rise deliberately with
   `--update-baseline` and put the diff in the PR body. The three.js census (a run without `--acgl2`, its
