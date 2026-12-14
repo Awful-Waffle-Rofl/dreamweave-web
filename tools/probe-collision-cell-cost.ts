@@ -5,7 +5,9 @@
  *
  *   ACJS_DAT_DIR=<dir with client_portal.dat> npx tsx tools/probe-collision-cell-cost.ts
  */
-import { DAT_PATHS, openDat } from '../tests/_harness/dat.ts';
+import { join } from 'node:path';
+import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
+import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.ts';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.ts';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.ts';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.ts';
@@ -13,7 +15,8 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { EnvCellRenderer } from '../packages/renderer/src/world/EnvCellRenderer.ts';
 import { LandblockInfo, DatReader } from '@ac/dat-parser';
 
-const portalDb = openDat(DAT_PATHS.portal), cellDb = openDat(DAT_PATHS.cell);
+const dir = process.env.ACJS_DAT_DIR ?? '';
+const portalDb = new DatDatabase(new FileDatBytes(join(dir, 'client_portal.dat'))), cellDb = new DatDatabase(new FileDatBytes(join(dir, 'client_cell_1.dat')));
 
 function run(name: string, prefix: number, statics: boolean): void {
   const mf = new MaterialFactory(portalDb, new TextureManager(portalDb));
