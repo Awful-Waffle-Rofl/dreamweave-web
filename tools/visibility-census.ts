@@ -17,8 +17,7 @@
  *
  * Exit codes (the perf-lab convention): 0 done; 10 preflight skipped; 2 preflight could not decide; 64 bad arguments or unknown scenario;
  * 3 the teleport never landed, a pin did not hold, the page has no renderer or no WebGL2 queries, no animation frame came within the frame timeout (hidden
- * window), the capture's own bookkeeping failed, or no frame drew; 4 the census is not trustworthy (a built-in control failed, queries never answered, a sample with no draw call, or
- * --fail-on-false-cull with no tagged draw); 5 --fail-on-false-cull and a tagged draw had samples;
+ * window), the capture's own bookkeeping failed, or no frame drew; 4 the census is not trustworthy (a built-in control failed, queries never answered, a sample with no draw call);
  * 1 an unexpected failure; 75 another tool holds the account.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -33,7 +32,6 @@ import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from '
 import { liveRunner, preflightPorts, preflightPortsFlag } from './perf-ablate.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
 import { gotoScenarioTask, loadScenario, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
-import { PAGE_RULE_STATE_SRC, classifyFalseCulls, formatExcused, type FalseCullGate, type PageRuleState } from './lib/rule1-residual.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 /** 8 frames: the far shadow cascade runs only every few frames (SH_FAR_EVERY = 4), so fewer would see each far-cascade draw once and a single frame is not evidence. */
@@ -43,24 +41,21 @@ export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
 /** The census cannot be trusted: a control failed, or some queries never answered. */
 export const EXIT_UNTRUSTED = 4;
-/** --fail-on-false-cull: a draw tagged userData.dwWouldCull had samples. The file is written. */
-export const EXIT_FALSE_CULL = 5;
 /** How long the page waits for one animation frame before the capture gives up (a hidden or occluded window stops requestAnimationFrame). */
 export const FRAME_TIMEOUT_MS = 5000;
 /** How long the page polls for the queries' answers after the last recorded frame. */
 export const RESOLVE_TIMEOUT_MS = 5000;
 
-export interface CensusOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; failOnFalseCull: boolean; params: string[]; label: string | null }
+export interface CensusOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; params: string[]; label: string | null }
 
 export const USAGE = [
-  'usage: visibility-census --scenario <name> [--frames 3] [--param k=v]... [--label L] [--attach [endpoint]] [--attended] [--fail-on-false-cull] [--out-dir D] [--json] | --help',
+  'usage: visibility-census --scenario <name> [--frames 3] [--param k=v]... [--label L] [--attach [endpoint]] [--attended] [--out-dir D] [--json] | --help',
   '  --scenario   a perf-lab/scenarios name (the spot the census is taken at)',
   `  --frames     frames to record, 1 to ${MAX_FRAMES} (default ${DEFAULT_FRAMES})`,
   '  --param      URL parameter passed to the game page (repeatable), for example --param objbatch=0',
   '  --label      a name recorded in the JSON',
   '  --attach     attach to a running Edge (default: AC_ATTACH), like perf-ablate',
   '  --attended   the owner is at the machine: the preflight idle minimum is 0',
-  '  --fail-on-false-cull  exit 5 when a draw tagged userData.dwWouldCull (a cull candidate in dry-run mode) had a sample in a frame it was tagged in; a draw that also carries userData.dwWouldCullCasterKept (a shadow caster the real cull hands to the shadow pass) is excused its shadow-pass samples, never its main-pass ones. In the run where only rule 1 is dry (--param doorclosedry=1, rule 2 and the flood not dry) a main-pass env-cell false cull in the rule 1 allow-list (tools/lib/rule1-residual.ts) is excused too and printed under its own heading; every other run, scenario, subsystem and pass stays strict. The planes stage (on by default in DreamWeave) hides for real unless it is dry too: for its false culls add --param doorwayplanesdry=1 (DreamWeave default-on; upstream also needs --param doorwayplanes=1; both need URL overrides, a production build ignores =1; ?doorwayplanes=0, ?doorwaycull=0 and config "doorwayPlanes": false make it inert). The indoor backdrop clip (on by default in DreamWeave) hides landscape backdrop draws for real too, before this census samples them, and a live clip tags nothing: for its would-cull tags to be judged here add --param backdropclipdry=1 (needs URL overrides; ?backdropclip=0 and config "backdropClip": false make it inert), or use the visibility sweep (--doorway dry makes the clip dry as well)',
   '  --out-dir    where visibility-census-<utc>.json goes (default ~/perf-lab/probes)',
   '  --json       print the result JSON instead of the summary',
   'Any build with debug=1 works (the page exposes window.__ac.sceneManager); no counter build is needed.',
@@ -74,7 +69,7 @@ export function parseArgs(argv: string[]): CensusOptions {
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'attended', 'help', 'fail-on-false-cull'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'attended', 'help'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'frames', 'out-dir', 'param', 'label', 'attach', 'gpu', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') continue;
@@ -93,7 +88,7 @@ export function parseArgs(argv: string[]): CensusOptions {
   if (!Number.isInteger(frames) || frames < 1 || frames > MAX_FRAMES) throw new Error(`--frames must be an integer from 1 to ${MAX_FRAMES}, got '${String(raw)}'`);
   const label = flags.get('label');
   if (label !== undefined && (typeof label !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(label))) throw new Error(`--label must be 1-80 characters of A-Z a-z 0-9 . _ -, got '${String(label)}'`);
-  return { scenario, frames, outDir: typeof flags.get('out-dir') === 'string' ? resolve(flags.get('out-dir') as string) : DEFAULT_OUT_DIR, json: flags.get('json') === true, attended: flags.get('attended') === true, failOnFalseCull: flags.get('fail-on-false-cull') === true, params, label: typeof label === 'string' ? label : null };
+  return { scenario, frames, outDir: typeof flags.get('out-dir') === 'string' ? resolve(flags.get('out-dir') as string) : DEFAULT_OUT_DIR, json: flags.get('json') === true, attended: flags.get('attended') === true, params, label: typeof label === 'string' ? label : null };
 }
 
 /**
@@ -117,8 +112,6 @@ export function visibilityCensusTask(frames: number, opts: { frameTimeoutMs?: nu
   let buildId = 'unknown';
   try { buildId = (await (await fetch(new URL('build-id.txt', location.href).href, { cache: 'no-store' })).text()).trim() || 'unknown'; } catch (e) { /* keep unknown */ }
   rec.buildId = buildId;
-  // The rules' own report of their state (acDebug getters called with no argument: report-only), read in the same evaluate as the capture: the gate's scope comes from this, not from argv.
-  try { rec.ruleState = (${PAGE_RULE_STATE_SRC}); } catch (e) { rec.ruleState = null; }
   return rec;
 })()`;
 }
@@ -137,11 +130,8 @@ export interface CensusFile {
   subsystems: Record<string, string>;
   analysis: CensusAnalysis;
   /** The three doorway rules' state the live page reported at capture (null: not reported). The gate's scope is decided from it. */
-  ruleState?: PageRuleState | null;
-  /** How --fail-on-false-cull split the false culls (tools/lib/rule1-residual.ts); present only when the flag was given. */
-  falseCullGate?: FalseCullGate;
   /** The raw capture the analysis was computed from. */
-  record: CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
+  record: CensusRecord & { buildId?: string };
 }
 
 export const NOTES = [
@@ -153,7 +143,7 @@ export const NOTES = [
   'zero + stencil = zero-sample draws whose material writes stencil (stencilWrite, a non-zero write mask, a non-Keep op). A zero-sample draw runs no z-pass op, but its fail and z-fail ops still run on the failing fragments, so these rows need a look before they are culled.',
   'draws that never reach renderBufferDirect (frustum-culled, visible = false) are not in the census; the server-object section lists the scene roots that were not submitted.',
   'built-in controls, all drawn in a main pass in every frame: a mesh clipped off screen must read 0 and a full-screen quad samples (query plumbing); a depth-tested near-plane quad must read samples and a quad behind a depth-writing 4 x 4 pixel occluder must read 0 (depth test); a stencil-Never quad must read 0 (stencil test). The tool exits 4 when any fails. The shadow-map pass (a depth-only framebuffer) has no control of its own: its zeros rest on the same query mechanics.',
-  'exit 4 also when a draw had samples although three\'s draw-call counter said no call was made, and with --fail-on-false-cull when no draw carried dwWouldCull (a tag nobody drew would pass vacuously).',
+  'exit 4 also when a draw had samples although three\'s draw-call counter said no call was made.',
 ];
 
 /** `2026-12-05T10:11:12.345Z` -> `20261205T101112Z`. */
@@ -211,9 +201,9 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       if (!went.report.held) { deps.log(`[visibility-census] ${scenario.name}: a pin did not hold`); return EXIT_REFUSED; }
       const renderer = await readRenderer(session.page);
       deps.log(`[visibility-census] renderer ${formatRenderer(renderer)}; recording ${opts.frames} frames`);
-      let rec: CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
+      let rec: CensusRecord & { buildId?: string };
       try {
-        rec = (await session.page.evaluate(visibilityCensusTask(opts.frames))) as CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
+        rec = (await session.page.evaluate(visibilityCensusTask(opts.frames))) as CensusRecord & { buildId?: string };
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         if (msg.includes('NO_RENDERER')) { deps.log('[visibility-census] the page has no window.__ac.sceneManager.renderer: load it with debug=1'); return EXIT_REFUSED; }
@@ -234,8 +224,7 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
         return EXIT_REFUSED;
       }
       const at = deps.now();
-      const gate = opts.failOnFalseCull ? classifyFalseCulls(analysis.wouldCull.rows, scenario.name, opts.params, rec.ruleState ?? null) : null;
-      const file: CensusFile = { schema: 1, kind: 'visibility-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, label: opts.label, frames: opts.frames, buildId: rec.buildId ?? 'unknown', ruleState: rec.ruleState ?? null, renderer, notes: NOTES, subsystems: SUBSYSTEMS, analysis, ...(gate ? { falseCullGate: gate } : {}), record: rec };
+      const file: CensusFile = { schema: 1, kind: 'visibility-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, label: opts.label, frames: opts.frames, buildId: rec.buildId ?? 'unknown', renderer, notes: NOTES, subsystems: SUBSYSTEMS, analysis, record: rec };
       mkdirSync(opts.outDir, { recursive: true });
       const path = join(opts.outDir, `visibility-census-${utcStamp(at)}.json`);
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
@@ -244,21 +233,13 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       if (!analysis.controls.ok) { for (const p of analysis.controls.problems) deps.log(`[visibility-census] CONTROL FAILED: ${p}`); return EXIT_UNTRUSTED; }
       if (analysis.sampledNoCall > 0) { deps.log(`[visibility-census] ${analysis.sampledNoCall} draws had samples while three's draw-call counter said no call was made: the counter is lying, the census is not trustworthy`); return EXIT_UNTRUSTED; }
       if (analysis.unresolved > 0 || analysis.notQueried > 0) { deps.log(`[visibility-census] ${analysis.unresolved} queries never answered and ${analysis.notQueried} draws had no query: the census is not trustworthy`); return EXIT_UNTRUSTED; }
-      if (opts.failOnFalseCull && analysis.wouldCull.taggedDistinct === 0) { deps.log('[visibility-census] --fail-on-false-cull was set and no draw carried dwWouldCull (a tag set on an object that is not drawn, a misspelled key, or one set after the render): the gate would pass on nothing'); return EXIT_UNTRUSTED; }
-      if (gate) {
-        deps.log(`[visibility-census] dry-run gate: ${analysis.wouldCull.taggedDistinct} distinct tagged draws, ${analysis.wouldCull.falseCulls} false culls${gate.excused.length > 0 ? ` (${gate.excused.length} excused by the rule 1 allow-list, ${gate.failing.length} failing)` : ''}`);
-        // The excused rows are printed here and only here (the night script merges stderr and stdout, so a second print in main would repeat the heading); they are also in the file's falseCullGate.
-        for (const l of formatExcused(gate)) deps.log(l);
-        if (gate.scope === 'strict' && gate.failing.length > 0 && analysis.wouldCull.falseCulls > 0) deps.log(`[visibility-census] rule 1 allow-list not applied: ${gate.strictBecause}`);
-        if (gate.failing.length > 0) { deps.log(`[visibility-census] ${gate.failing.length} FALSE CULLS: draws tagged dwWouldCull had samples (${gate.failing.filter((r) => r.pass === 'main').length} in a main pass)`); return EXIT_FALSE_CULL; }
-      }
       return 0;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }
     }
   });
-  // A file exists for exit 0, 4 and 5 (written so the failure can be inspected); a skip (10), an error (2) or a refusal (3) never writes one.
-  const wrote = code === 0 || code === EXIT_UNTRUSTED || code === EXIT_FALSE_CULL;
+  // A file exists for exit 0 and 4 (written so the failure can be inspected); a skip (10), an error (2) or a refusal (3) never writes one.
+  const wrote = code === 0 || code === EXIT_UNTRUSTED;
   return { file: wrote ? out?.file ?? null : null, path: wrote ? out?.path ?? null : null, exitCode: code };
 }
 

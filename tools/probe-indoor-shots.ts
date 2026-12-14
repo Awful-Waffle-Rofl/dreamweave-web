@@ -29,7 +29,7 @@ import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
 import { resetLiveOpts } from './perf-world-reset.ts';
 import { COMPARE_JS, FINISH_INSTALL_JS, INJ_COUNT, INJ_MIN_PIXELS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
-import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './probe-doorway-rule1-shots.ts';
+import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './lib/probe-image-diff.ts';
 import { PNG } from 'pngjs';
 import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries } from './lib/perf-pixel-retry.ts';

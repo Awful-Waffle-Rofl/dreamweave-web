@@ -3,8 +3,7 @@ import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 /**
  * What is left of the host's sun-shadow state after the sun-shadow cutover (C7). The shadow state itself (the map, the near volume, `drawn`, the takeover predicate, the fit listener) is
  * the three-free record `@ac/world-geom/records/shadow.js`, written by dreamweave/acgl2/shadowHost.ts; three's shadow pass, its gate, its caster exclusion and its near-cascade record
- * are deleted. This module keeps only what other files still read: the cell-visibility code (doorwayRectCull, backdropClip: their casters are three meshes nothing draws into a map any
- * more, so the unit that deletes those files deletes these two lists with them) and the three-off gate (the dead-three sweep deletes it).
+ * are deleted. This module keeps only what other files still read: the three-off gate and the sun-shadow-live flag. (The cell-visibility code that once hid casters is deleted; its lists went with it.)
  */
 
 /**
@@ -14,11 +13,6 @@ import { shadowRecord } from '@ac/world-geom/records/shadow.js';
  */
 export const sunShadowsLive = { on: false };
 
-/**
- * The shadow casters the doorway cull (dreamweave/world/doorwayRectCull.ts) and the backdrop clip hid for THIS frame's world draw only. The reader that showed them again for three's caster
- * pass is gone (no three meshes are drawn into a map: acgl2 mirrors the caster rule on its own part rows), so the list only fills and empties; the cull unit deletes it. Meshes only need a writable `visible`.
- */
-export const cullHiddenCasters: { visible: boolean }[] = [];
 
 /**
  * the acgl2 three-off frame (dreamweave/acgl2/install.ts): the world frame is drawn by acgl2 alone and three.js renders nothing in it. Installed by the acgl2 host (null = three
