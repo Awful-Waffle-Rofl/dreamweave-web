@@ -137,7 +137,7 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:high-shed,
+                            fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:high-shed,
                             fx:horizon-probe; any may add +<switch>=0|1
                             (a debug switch, e.g. high+luminousClassicCeiling=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
@@ -299,7 +299,7 @@ export interface VariantSpec {
  * A numeric default marks a numeric debug value (`+<name>=<number>`); none is left since the water night look was dropped.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, horizonProbe: false,
+  forceRawLight: false, forceDirect: false, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, horizonProbe: false,
   luminousClassicCeiling: true, clearNights: true,
 });
 
@@ -321,7 +321,6 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  * 'high':
  *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
  *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
- *   fx:shadows-opaque  only shadows, debug shadowAlphaCasters off (alpha-tested casters render opaque)
  *   fx:sky-probe       only sky, debug veilProbe on (the Veil's sky sphere draws flat magenta: its output reaches the frame or not)
  *   fx:sky-probe-stars only sky, debug veilProbeStars on (every star fragment draws flat magenta: the stars reach the frame or not)
  *   fx:clouds-probe    only clouds, debug cloudsProbe on (every patched cloud fragment draws flat magenta: the patch reaches the frame or not)
@@ -355,7 +354,6 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
   if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
   if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
-  if (c === 'fx:shadows-opaque') return { preset: 'high', effects: { ...NO_EFFECTS, shadows: true }, debug: { shadowAlphaCasters: false } };
   if (c === 'fx:sky-probe') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbe: true } };
   if (c === 'fx:sky-probe-stars') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbeStars: true } };
   if (c === 'fx:clouds-probe') return { preset: 'high', effects: { ...NO_EFFECTS, clouds: true }, debug: { cloudsProbe: true } };
@@ -367,7 +365,7 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:high-shed, fx:horizon-probe or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:high-shed, fx:horizon-probe or classic@end)`);
 }
 
 /**

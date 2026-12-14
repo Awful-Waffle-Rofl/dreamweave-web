@@ -85,9 +85,6 @@ export class ShadowPass {
     this.cache.note(10);
   }
 
-  /** Context restored: the objects are gone (the program uniforms with them: a new ProgramSet follows). */
-  rebuild(): void { this.locs.clear(); this.lightLoc = null; this.lightLocFor = null; this.applied = -1; this.mapTex = null; this.mapFb = null; this.mapSide = 0; this.tex = null; this.makeObjects(); }
-
   /** The near map's side in texels (0 before the first `ensureMap`). */
   get mapSize(): number { return this.mapSide; }
   /** The map's framebuffer (depth attachment only), or null before the first `ensureMap`. */

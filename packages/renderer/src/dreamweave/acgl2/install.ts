@@ -24,6 +24,8 @@ import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copySta
 export const ACGL2_HANDLE_KEY = 'acgl2';
 
 /** What the player reads when acgl2 cannot draw the world (it cannot install, the device was lost, the context did not come back). The world is blank behind it: there is no three.js fallback. */
+/** Frames the shadow may stay off before acgl2's near map is freed (about 5 s at 60 fps; the three pass it replaces freed its map after 5 s). */
+export const SHADOW_IDLE_FRAMES = 300;
 export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the page to restore it.';
 
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
@@ -67,6 +69,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setWideParts?(on: boolean): void;
   /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
   drawShadowCasters?(size: number, map: ArrayLike<number>): number;
+  /** Free the near map after shadows have been idle (`SHADOW_IDLE_FRAMES`); the next `drawShadowCasters` allocates it again. */
+  releaseShadowMap?(): void;
   setShadowReceiver?(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
@@ -463,9 +467,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   // M6 sun shadow (`knobs.shadow`): the fit of this frame (the shadow record, valid only when the host fitted) is drawn and set as the receiver, in the frame's shadow step after `beginFrame`.
   const shSun = [0, 1, 0];
   const shRecv = { map: shadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
+  let shIdle = 0; // frames since the shadow last drew: the map is held for a while after the shadows turn off (a flip back is free), then freed
   const shadowStep = (a: Acgl2Instance): void => {
     const rec = shadowRecord;
-    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || !drawsFrame()) return;
+    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || !drawsFrame()) {
+      if (++shIdle === SHADOW_IDLE_FRAMES) a.releaseShadowMap?.();
+      return;
+    }
+    shIdle = 0;
     if (a.drawShadowCasters(rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;

@@ -549,6 +549,9 @@ export class Acgl2 {
   /** After it: the compare sampler leaves the shadow unit. */
   shadowLeave(): void { this.shadowPass?.leave(); }
 
+  /** Free the near cascade's map (its depth texture and framebuffer) once shadows have been off a while; the next `drawShadowCasters` allocates it again. A no-op when none is held. */
+  releaseShadowMap(): void { this.shadowPass?.freeMap(); }
+
   /** What the last `drawShadowCasters` did (diagnostics). */
   get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
 

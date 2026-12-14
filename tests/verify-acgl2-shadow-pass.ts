@@ -212,6 +212,27 @@ describe('acgl2 owns the near cascade map', () => {
     expect(after[after.length - 1].args[1]).toBe(null);
   });
 
+  it('releaseShadowMap deletes the depth texture and the framebuffer (nothing held, size 0); a second release is a no-op; the next caster draw allocates them again', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    expect(r.a.drawShadowCasters(512, MAP)).toBe(0);
+    const sp = (r.a as unknown as { shadowPass: { mapSize: number; mapFramebuffer: unknown; mapTexture: unknown } }).shadowPass;
+    expect(sp.mapSize).toBe(512);
+    const dels = (from: number, name: string): number => r.fake.since(from).filter((c) => c.name === name).length;
+    let from = r.fake.log.length;
+    r.a.releaseShadowMap();
+    expect([dels(from, 'deleteFramebuffer'), dels(from, 'deleteTexture')]).toEqual([1, 1]);
+    expect([sp.mapSize, sp.mapFramebuffer, sp.mapTexture]).toEqual([0, null, null]);
+    from = r.fake.log.length;
+    r.a.releaseShadowMap();
+    expect([dels(from, 'deleteFramebuffer'), dels(from, 'deleteTexture')]).toEqual([0, 0]);
+    r.a.beginFrame(frame([50, 50, -30]));
+    from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(512, MAP)).toBe(0);
+    expect([creates(r, from, 'createFramebuffer'), storages(r, from)]).toEqual([1, [[512, 512]]]);
+    expect(sp.mapSize).toBe(512);
+  });
+
   it('a different size reallocates the map and frees the old one; the receiver samples the new map', () => {
     const r = shadowRig();
     r.a.beginFrame(frame([50, 50, -30]));

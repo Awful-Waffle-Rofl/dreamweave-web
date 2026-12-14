@@ -649,13 +649,12 @@ describe('perf/indoor-shadow-skip: backdropVisible is asked once a frame, shared
 const wavecScenes = (): string[] => resolveExpect('wavec').scenes.map((x) => x.name);
 
 describe('Phase 4: gfx-ab rows', () => {
-  it('noon differs, midnight and dungeon identical, opaque-vs-shadows differs at noon; wavec carries them', () => {
+  it('noon differs, midnight and dungeon identical, the tree line differs at noon; wavec carries them', () => {
     const key = (r: { scene: string; a?: string; b: string }) => `${r.scene}|${r.a ?? 'classic'}|${r.b}`;
     const rows = new Map(SHADOWS_TABLE.rows.map((r) => [key(r), r.expect]));
     expect(rows.get('holtburg-noon|classic|fx:shadows')).toBe('differs');
     expect(rows.get('holtburg-midnight|classic|fx:shadows')).toBe('identical');
     expect(rows.get('dungeon|classic|fx:shadows')).toBe('identical');
-    expect(rows.get('holtburg-noon-trees|fx:shadows-opaque|fx:shadows')).toBe('differs');
     expect(rows.get('holtburg-noon-trees|classic|fx:shadows')).toBe('differs');
     expect(wavecScenes()).toContain('holtburg-noon-trees');
     const wavec = resolveExpect('wavec');

@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   NearCascadeFit, quantizeSunDir, readProjLens, SH_AIM_Y_FADE, SH_DEPTH_BIAS_M, SH_NEAR_SPLIT_M, SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_STRENGTH, SH_STRENGTH_FLOOR,
-  SH_SUN_STEP_DEG, SH_SUN_Y_FADE, shadowsActive, shadowStrength, sliceSphere,
+  SH_SUN_KEY_HYSTERESIS_DEG, SH_SUN_STEP_DEG, SH_SUN_Y_FADE, shadowsActive, shadowStrength, sliceSphere,
 } from '@ac/world-geom/shadowFit.js';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
 
@@ -87,6 +87,45 @@ describe('near cascade fit: the golden values of the old three code', () => {
 
   it('shadowStrength equals the old values (night, the dusk band, full sun, a weak sun, no sun)', () => {
     for (const [y, intensity, want] of GOLDEN_STRENGTH) expect([y, intensity, shadowStrength(y, intensity)]).toEqual([y, intensity, want]);
+  });
+});
+
+/** `v` (unit) turned by `deg` about the axis `v x up`, so the angle between the two is exactly `deg`. */
+function turned(v: ArrayLike<number>, deg: number): number[] {
+  const up = [0, 1, 0];
+  let ax = [v[1] * up[2] - v[2] * up[1], v[2] * up[0] - v[0] * up[2], v[0] * up[1] - v[1] * up[0]];
+  const al = Math.hypot(ax[0], ax[1], ax[2]); ax = ax.map((c) => c / al);
+  const c = Math.cos((deg * Math.PI) / 180), sn = Math.sin((deg * Math.PI) / 180);
+  const d = ax[0] * v[0] + ax[1] * v[1] + ax[2] * v[2];
+  const cr = [ax[1] * v[2] - ax[2] * v[1], ax[2] * v[0] - ax[0] * v[2], ax[0] * v[1] - ax[1] * v[0]];
+  return [0, 1, 2].map((i) => v[i] * c + cr[i] * sn + ax[i] * d * (1 - c));
+}
+
+describe('near cascade fit: the sun key holds until the sun leaves the held direction by SH_SUN_KEY_HYSTERESIS_DEG', () => {
+  const pose = { fov: 60, aspect: 1.6, near: 0.1, far: 4000, pos: [100, 12, -40], yaw: 0.7, pitch: -0.2 };
+  const { view, proj } = matrices(pose);
+
+  it('a sun that moves less than the threshold from the held direction keeps the key, the sun direction and the whole map; one that moves more requantizes', () => {
+    expect(SH_SUN_KEY_HYSTERESIS_DEG).toBe(0.4);
+    const fit = new NearCascadeFit();
+    const sun0 = [0.3, 0.8, 0.2]; const n0 = Math.hypot(sun0[0], sun0[1], sun0[2]);
+    fit.fit(view, proj, pose.pos, sun0.map((c) => c / n0));
+    const key = fit.sunKey, q = Array.from(fit.sunQ), map = Array.from(fit.map);
+    expect(fit.sunKeyChanges).toBe(1);
+    // Inside the threshold, on either side of the held direction: nothing changes (0.3 deg, then back through 0.39 deg the other way).
+    for (const deg of [0.3, -0.3, 0.39, -0.39]) {
+      fit.fit(view, proj, pose.pos, turned(q, deg));
+      expect(fit.sunKey).toBe(key);
+      expect(fit.sunKeyChanges).toBe(1);
+      near(fit.sunQ, q, 0);
+      near(fit.map, map, 0);
+    }
+    // Beyond it (0.5 deg): the key moves, the held direction is the new quantization, and the map follows.
+    fit.fit(view, proj, pose.pos, turned(q, 0.5));
+    expect(fit.sunKey).not.toBe(key);
+    expect(fit.sunKeyChanges).toBe(2);
+    expect(Math.max(...Array.from(fit.sunQ).map((v, i) => Math.abs(v - q[i])))).toBeGreaterThan(1e-4);
+    expect(Math.max(...Array.from(fit.map).map((v, i) => Math.abs(v - map[i])))).toBeGreaterThan(1e-6);
   });
 });
 
