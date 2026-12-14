@@ -103,9 +103,9 @@ async function main(): Promise<void> {
   // other objects' scripts play in between, so the last-played anchor is not it.
   let ownerGuid = 0;
   const emitterOnOwner = (id: number) => page.evaluate(`(() => {
-    const el = window.__el; const pre = 'server_' + (${ownerGuid} >>> 0).toString(16) + '_';
-    for (const [a, m] of el.psp.emittersById) if (a.name.startsWith(pre)) { const ps = m.get(${id}); return ps ? el.describe(ps) : null; }
-    return null;
+    const el = window.__el; const o = window.__ac.serverObjectManager.getObject(${ownerGuid} >>> 0); // the anchor is the object's record (C1b-3b)
+    const m = o && o.record ? el.psp.emittersById.get(o.record) : undefined; const ps = m && m.get(${id});
+    return ps ? el.describe(ps) : null;
   })()`) as Promise<Desc | null>;
 
   // ── 1. CreateBlockingParticle on a live id does nothing ──────────────────

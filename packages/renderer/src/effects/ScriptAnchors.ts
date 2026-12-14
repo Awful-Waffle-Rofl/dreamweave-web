@@ -13,7 +13,9 @@ import { linkedRecord, linkedRoot } from '../models/PartRecordLink.js';
  *
  * `scriptAnchor(node)` answers all of them from a node, for the callers that still hold one; a caller that has the record uses it. This module imports no three.
  */
-type Node = object;
+/** A three node (anything but a record): `ObjectRecord` has a numeric `epoch`, so a record is refused at compile time and a `scriptAnchor(record)` cannot silently mint a loose record. */
+export type AnchorNode = object & { readonly epoch?: never };
+type Node = AnchorNode;
 
 const loose = new ObjectRecordStore();
 const looseOf = new WeakMap<Node, ObjectRecord>();

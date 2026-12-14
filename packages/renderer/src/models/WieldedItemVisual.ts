@@ -212,17 +212,21 @@ export function buildWieldedItemMesh(
  * several children can share a holding location — so only an earlier copy
  * of the SAME item is replaced, anywhere under `root`. Keying by location
  * made the atlatl dart's ParentEvent (RightHand, as the atlatl) delete the
- * atlatl's mesh. Returns the copies removed (the caller frees their lights).
+ * atlatl's mesh. Returns the copies removed (the caller frees their lights). `release.stop` runs on each removed copy before its record goes back to the pool.
  */
 export function attachHeldChild(
   root: THREE.Object3D, part: THREE.Object3D, itemMesh: THREE.Object3D,
-  parentLocation: number, wieldedGuid: number,
+  parentLocation: number, wieldedGuid: number, release?: DrawnTreeRelease,
 ): THREE.Object3D[] {
   const prior: THREE.Object3D[] = [];
   root.traverse((o) => {
     if (o !== itemMesh && o.name?.startsWith('wielded_') && o.userData?.wieldedGuid === wieldedGuid) prior.push(o);
   });
-  for (const o of prior) o.parent?.remove(o); // their records go back with the refresh below (refreshHeld prunes what left the tree)
+  for (const o of prior) {
+    o.parent?.remove(o);
+    // Their records go back with the refresh below (refreshHeld prunes what left the tree), and a script is found by its node's record: stop the copy (and the copies on it) FIRST.
+    if (release !== undefined) { for (const h of heldCopiesUnder(o)) release.stop(h); release.stop(o); }
+  }
   itemMesh.name = `wielded_${parentLocation}`;
   itemMesh.userData.wieldedGuid = wieldedGuid;
   part.add(itemMesh);

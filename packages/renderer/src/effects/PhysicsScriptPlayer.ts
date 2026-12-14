@@ -27,8 +27,8 @@ import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
 import { partOrMaterialize } from '../models/ElidedParts.js';
 import { linkedRoot } from '../models/PartRecordLink.js';
-import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
@@ -851,7 +851,8 @@ export class PhysicsScriptPlayer {
    * `stopForAnchor` for a caller that holds only the three node (a static anchor, a held copy, a sky object, the front door's figure): the node's record, if it has one, stops,
    * and a loose record made for the node goes back.
    */
-  stopForNode(node: object): void {
+  stopForNode(node: AnchorNode): void {
+    if (node instanceof ObjectRecord) throw new Error('stopForNode takes a three node, not a record: use stopForAnchor');
     const rec = scriptAnchorIfAny(node);
     if (rec !== undefined) this.stopForAnchor(rec);
     releaseScriptAnchor(node);
@@ -1108,6 +1109,7 @@ export class PhysicsScriptPlayer {
    * initial particles (InitEnd @ 0051d400).
    */
   private createParticleEmitter(data: CreateParticleHookData, anchor: ObjectRecord, worldPos: THREE.Vector3, arrived = false): void {
+    this.fresh(anchor); // first: state left on a record that was reset and pooled goes before anything here reads or writes this anchor's tables
     const emitterId = (data.emitterId ?? 0) >>> 0;
     if (emitterId !== 0) this.destroyEmitter(anchor, emitterId);
     // Retail's DBObj::Get blocks until the file is local; a streamed emitter
@@ -1121,7 +1123,6 @@ export class PhysicsScriptPlayer {
         this.pendingEmitters.set(anchor, slots);
         slots.set(emitterId, slot);
       }
-      this.fresh(anchor);
       const born = anchor.epoch;
       const settle = (): void => {
         // FX.pending-emitter-orphaned-by-rebuild — the object may have been rebuilt meanwhile: the record is the same one, and its node now is the new mesh.

@@ -3680,7 +3680,7 @@ async function main() {
     // it on the ACE Wielder=Invalid broadcast / PickupEvent (the player's own
     // unwield sends no ObjectDelete). Only an earlier copy of the same item
     // is replaced — the atlatl and its dart share RightHand.
-    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid)) destroyDrawnTree(prior, heldCopyRelease);
+    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid, heldCopyRelease)) destroyDrawnTree(prior, heldCopyRelease);
     // CORE.17.q.b — the item joins the player's draw pass (cell or landscape).
     setCellLighting(itemMesh, playerInCellLighting, true);
     // BUG.server-object-setup-lights — a held torch is its own CPhysicsObj:
@@ -3960,7 +3960,7 @@ async function main() {
       -loc.frame.orientation.y,
       loc.frame.orientation.w,
     );
-    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid)) destroyDrawnTree(prior, heldCopyRelease);
+    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid, heldCopyRelease)) destroyDrawnTree(prior, heldCopyRelease);
     // CORE.17.q.b — the item joins the wielder's draw pass (its cell decides).
     setCellLighting(itemMesh, isInteriorCellIndex(creature.cellId), true);
     // BUG.server-object-setup-lights — the held item's own Setup lights.

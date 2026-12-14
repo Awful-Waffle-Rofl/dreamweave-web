@@ -416,9 +416,10 @@ export function recordPart(part: THREE.Object3D): void {
 /**
  * The object's whole part state into its record: every `part_N` child of `root` (the slots are cleared first, so a part that is gone leaves none) and the root's own
  * live translucency. For the host to call once a root is built and linked, and by the writers that change many parts' flags without `recordPart` (a drawAll, a morph).
- * A root with no link does nothing.
+ * `keepHeld` leaves the held-copy list alone (the caller has lifted the copies off the tree to put them back: a prune now would hand their records back and the restored copies
+ * would get new ones, a new epoch, and lose their scripts); the caller runs `refreshHeld` once they are back. A root with no link does nothing.
  */
-export function refreshRecord(root: THREE.Object3D): void {
+export function refreshRecord(root: THREE.Object3D, opts?: { readonly keepHeld?: boolean }): void {
   const rec = linkedRecord(root);
   if (rec === undefined) return;
   rec.clearParts();
@@ -426,7 +427,7 @@ export function refreshRecord(root: THREE.Object3D): void {
   rec.liveTranslucency = typeof live === 'number' ? live : NaN;
   const kids = root.children;
   for (let i = 0; i < kids.length; i++) recordPart(kids[i]);
-  refreshHeld(root);
+  if (opts?.keepHeld !== true) refreshHeld(root);
 }
 
 /** The ParentLocation of a `wielded_<n>` node name, or -1. */

@@ -9,6 +9,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
+import { holdCopyRecord } from '../packages/renderer/src/models/HeldRecords.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
 
@@ -92,5 +94,25 @@ describe('PhysicsScriptPlayer anchors are record instances', () => {
     expect(player.queuedScripts(holder)).toHaveLength(0);
     player.stopForAnchor(holder);
     expect(player.queuedScripts(copy)).toHaveLength(1);
+  });
+
+  it('a record is refused as a three node: at compile time (the type) and at run time (a throw), never a silent loose record', () => {
+    const { player } = rig();
+    const rec = new ObjectRecordStore().acquire(1);
+    // @ts-expect-error a record is the anchor, not a node
+    expect(() => scriptAnchor(rec)).toThrow(/not a record/);
+    // @ts-expect-error likewise for stopForNode
+    expect(() => player.stopForNode(rec)).toThrow(/not a record/);
+  });
+
+  it('holdCopyRecord is idempotent: the same copy on the same holder keeps its record instance and epoch', () => {
+    const holder = new ObjectRecordStore().acquire(1);
+    const copy = {};
+    const first = holdCopyRecord(holder, copy, 7, 1, NaN);
+    const epoch = first.epoch;
+    const again = holdCopyRecord(holder, copy, 7, 1, NaN);
+    expect(again).toBe(first);
+    expect(first.epoch).toBe(epoch);
+    expect(holder.held).toEqual([first]);
   });
 });
