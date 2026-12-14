@@ -23,7 +23,7 @@ import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { World, PART_BUILDING, PART_SCENERY, BLOCK_SIZE } from './World.js';
 import { StaticAnimations } from './StaticAnimations.js';
 import { doorwaySide } from './PunchSides.js';
-import { MISS_GIVE_UP_MS, missNow, readStruct, structuralMisses } from './MissGate.js';
+import { MISS_GIVE_UP_MS, missNow, readStruct, startMissRecord, structuralMisses, takeMissRecord } from './MissGate.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 
 interface V3 { x: number; y: number; z: number }
@@ -69,10 +69,14 @@ export class WorldLoader {
   private readonly punchGeoms: MeshGeometryInput[] = [];
   private readonly physicsCache = new Map<number, ObjPhys | null>();
   private readonly sceneCache = new Map<number, Scene | null>();
-  /** Blocks whose terrain file has not arrived yet (streaming): id -> whether objects were asked for, and when it was first missed. Retried by `retryOnArrival`. */
-  private readonly pendingBlocks = new Map<number, { objects: boolean; since: number }>();
-  /** Blocks whose objects were built while a file was still on its way (a model, a LandblockInfo, a Scene): id -> when. Their objects are rebuilt by `retryOnArrival`. */
-  private readonly incompleteBlocks = new Map<number, number>();
+  /** Blocks whose terrain file has not arrived yet (streaming): id -> whether objects were asked for. Retried by `retryOnArrival` (one read each), until the block unloads. */
+  private readonly pendingBlocks = new Map<number, { objects: boolean }>();
+  /**
+   * Blocks whose objects were built while a file was still on its way (a model, a LandblockInfo, a Scene). Their objects are rebuilt by `retryOnArrival`. `waits` = the ids of
+   * the files that missed in the last build, `progressAt` = when one of them last arrived (or the first miss). A block with no progress for `MISS_GIVE_UP_MS` is rebuilt by the
+   * slow poll only: a stuck file cannot cost a full rebuild per arrival signal, and a late one still completes the block.
+   */
+  private readonly incompleteBlocks = new Map<number, { waits: Set<number>; progressAt: number }>();
 
   /**
    * Default-animation statics (A4.3): present when the world has a dynamic band and `opts.animatedStatics` is not false. A landblock static or scenery whose Setup
@@ -171,7 +175,7 @@ export class WorldLoader {
     const data = readStruct(this.src.cell, id);
     if (!data) {
       // The terrain file is on its way (streaming): remember the request, `retryOnArrival` makes it. A file the dat lacks is not remembered.
-      if (structuralMisses() !== missed) this.pendingBlocks.set(id, { objects, since: this.pendingBlocks.get(id)?.since ?? missNow() });
+      if (structuralMisses() !== missed) this.pendingBlocks.set(id, { objects });
       return null;
     }
     let lb: CellLandblock;
@@ -194,6 +198,10 @@ export class WorldLoader {
     const want = this.pendingBlocks.get(uid);
     if (want) want.objects = false;
     this.incompleteBlocks.delete(uid);
+    this.clearBlockObjects(uid);
+  }
+
+  private clearBlockObjects(uid: number): void {
     const info = this.loaded.get(uid);
     if (!info) return;
     this.statics?.removeSlot(info.slot);
@@ -213,36 +221,40 @@ export class WorldLoader {
   }
 
   /**
-   * A streamed file arrived (the dat store's `onDatMissResolved`): ask again for the blocks whose terrain had not arrived, and rebuild the objects of the blocks that were
-   * built while a model was still on its way. Free when nothing waits (always, with a whole-file dat). A block still waiting `MISS_GIVE_UP_MS` after its first miss is let go.
-   * Returns how many blocks were made or rebuilt.
+   * A streamed file arrived (the dat store's `onDatMissResolved`), or the slow poll fired (`poll`, `MISS_POLL_MS`; it also covers an arrival signal that was lost): ask again for the
+   * blocks whose terrain had not arrived, and rebuild the objects of the blocks that were built while a model was still on its way. Free when nothing waits (always, with a whole-file
+   * dat). A signal skips a block that made no progress for `MISS_GIVE_UP_MS` (the poll does not): nothing is ever forgotten. Returns how many blocks were made or rebuilt.
    */
-  retryOnArrival(): number {
+  retryOnArrival(poll = false): number {
     if (this.pendingBlocks.size === 0 && this.incompleteBlocks.size === 0) return 0;
     const now = missNow();
     let n = 0;
-    for (const [id, want] of [...this.pendingBlocks]) {
-      if (now - want.since > MISS_GIVE_UP_MS) { this.pendingBlocks.delete(id); continue; }
-      if (this.loadBlock(id, want.objects) !== null) n++;
-    }
-    for (const [id, since] of [...this.incompleteBlocks]) {
-      if (now - since > MISS_GIVE_UP_MS) { this.incompleteBlocks.delete(id); continue; }
-      const info = this.loaded.get(id);
-      if (!info) { this.incompleteBlocks.delete(id); continue; }
-      this.unloadObjects(id); // clears the flag; loadObjects sets it again when a file is still on its way
-      this.loadObjects(id);
-      if (this.incompleteBlocks.has(id)) this.incompleteBlocks.set(id, since); else n++; // the give-up clock runs from the first miss, not from each rebuild
+    for (const [id, want] of [...this.pendingBlocks]) if (this.loadBlock(id, want.objects) !== null) n++;
+    for (const [id, prev] of [...this.incompleteBlocks]) {
+      if (!poll && now - prev.progressAt > MISS_GIVE_UP_MS) continue;
+      if (!this.loaded.has(id)) { this.incompleteBlocks.delete(id); continue; }
+      this.incompleteBlocks.delete(id);
+      this.clearBlockObjects(id); // loadObjects files the block again, and notes what is still on its way
+      this.loadObjects(id, prev);
+      if (!this.incompleteBlocks.has(id)) n++;
     }
     return n;
   }
 
-  /** Load the objects of an already loaded block (idempotent only if `unloadObjects` ran first). */
-  loadObjects(landblockId: number): void {
+  /** Load the objects of an already loaded block (idempotent only if `unloadObjects` ran first). `prev` = what a rebuild of the block was waiting on, to tell progress. */
+  loadObjects(landblockId: number, prev?: { waits: Set<number>; progressAt: number }): void {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     if (!this.loaded.has(id)) return;
     const missed = structuralMisses();
-    this.buildObjects(id);
-    if (structuralMisses() !== missed) { if (!this.incompleteBlocks.has(id)) this.incompleteBlocks.set(id, missNow()); } else this.incompleteBlocks.delete(id);
+    startMissRecord();
+    try { this.buildObjects(id); } finally {
+      const waits = takeMissRecord();
+      if (structuralMisses() !== missed) {
+        let progressAt = prev?.progressAt ?? missNow();
+        if (prev) for (const w of prev.waits) if (!waits.has(w)) { progressAt = missNow(); break; } // a file it waited on has arrived
+        this.incompleteBlocks.set(id, { waits, progressAt });
+      } else this.incompleteBlocks.delete(id);
+    }
   }
 
   private buildObjects(id: number): void {

@@ -193,6 +193,8 @@ export const OVERRIDE_GRACE_LIMIT = 64;
 /** Idle object records kept for reuse before the oldest are evicted (a block crossing reuses most of them). */
 export const IDLE_OBJECT_LIMIT = 256;
 const NO_BYTES = new Uint8Array(0);
+/** A refused override's first-miss time is forgotten after this long (nothing asked for it: its object is gone); a fresh miss then starts a new window. */
+const MISS_FIRST_KEEP_MS = 3_600_000;
 
 export interface ModelLibStats {
   meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number;
@@ -247,6 +249,15 @@ export class ModelLib {
       const d = readStruct(this.src.portal, id);
       return d ? Surface.read(new DatReader(d)) : null;
     } catch { return null; }
+  }
+
+  /**
+   * A decode that read a streamed file that is "not yet" resident answers null, even when it produced an image: `TextureDecoder.getRGBA` returns the texture in its default
+   * colours when its PALETTE is on its way (it only skips its own cache), and `acquire` would keep that layer under the full id for good. Null makes the caller wait for
+   * the file instead (`awaitSince`, `retryOnArrival`). A whole-file dat never moves the epoch, so this is the plain decode there.
+   */
+  private whole(decode: () => RgbaImage | null): () => RgbaImage | null {
+    return () => { const e = datMissEpoch(); const r = decode(); return r !== null && !noDatMissSince(e) ? null : r; };
   }
 
   /**
@@ -356,10 +367,10 @@ export class ModelLib {
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
         const seen = datMissEpoch();
-        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, true, isTranslucentOnlyType(s.type));
+        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type));
         if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
         else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
-        else if (!noDatMissSince(seen)) { degraded = true; awaitSince = missNow(); this.awaiting++; baseImageId = id; } // not decodable YET (streaming): the flat colour until the file arrives (`retryOnArrival`); a file the dat lacks falls to the colour for good
+        else if (!noDatMissSince(seen)) { degraded = true; awaitSince = this.startWaiting(); baseImageId = id; } // not decodable YET (streaming): the flat colour until the file arrives (`retryOnArrival`); a file the dat lacks falls to the colour for good
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
@@ -444,7 +455,7 @@ export class ModelLib {
    * cached, so once layers were freed (idle objects collected) each is tried again and, when its texture now fits, its surface record and
    * the batch rows that name its slot are rewritten in place. Returns how many were upgraded.
    */
-  private retryDegraded(arrival = false): number {
+  private retryDegraded(arrival = false, poll = false): number {
     let upgraded = 0;
     const keepReclaim = this.reclaim;
     const keep = this.pressure; // a retry refused again must not make the next load evict every idle object
@@ -455,7 +466,7 @@ export class ModelLib {
       // A binding waiting for a streamed texture is retried when a file arrives (`arrival`), not when a layer is freed.
       const waiting = b.awaitSince >= 0;
       if (!b.degraded || (waiting ? !arrival : b.triedAt === freed)) continue;
-      if (waiting && now - b.awaitSince > MISS_GIVE_UP_MS) { b.awaitSince = -1; this.awaiting--; b.degraded = false; continue; } // never arrived: it keeps its flat colour
+      if (waiting && !poll && now - b.awaitSince > MISS_GIVE_UP_MS) continue; // no progress for the whole window: left to the slow poll, not forgotten
       b.triedAt = freed;
       const surfaceId = Math.floor(b.key / 2), clamp = (b.key & 1) === 1;
       const s = surfaceId ? this.readSurface(surfaceId) : null;
@@ -466,9 +477,12 @@ export class ModelLib {
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
       const seen = datMissEpoch();
-      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, flat, isTranslucentOnlyType(s.type));
+      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type));
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
-      if (!r) { if (waiting && !noDatMissSince(seen)) continue; b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; } // still on its way: tried at the next arrival; undecodable: final, never retried
+      if (!r) {
+        if (!noDatMissSince(seen)) { if (!waiting) b.awaitSince = this.startWaiting(); continue; } // (its texture or palette) still on its way: tried at the next arrival
+        b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; // undecodable: final, never retried
+      }
       if (waiting) { b.awaitSince = -1; this.awaiting--; }
       const old = b.imageId;
       b.imageId = r.id ?? id; b.baseImageId = id; b.degraded = r.id !== undefined;
@@ -489,6 +503,10 @@ export class ModelLib {
 
   /** Bindings drawing a flat colour until a streamed texture arrives (`retryOnArrival` does nothing while this is 0). */
   private awaiting = 0;
+  /** `missNow()` of the newest wait begun (a binding's or an override's first miss): while it is within `MISS_GIVE_UP_MS`, an arrival signal bumps `retryStamp`. */
+  private newestWait = -Infinity;
+  /** A binding starts waiting for a streamed texture now: counted, and its first-miss time returned. */
+  private startWaiting(): number { const t = missNow(); this.awaiting++; if (t > this.newestWait) this.newestWait = t; return t; }
   /** Arrival signals handled; with `layersFreed` it is the stamp a refused override waits on (`retryStamp`). */
   private arrivals = 0;
 
@@ -497,22 +515,23 @@ export class ModelLib {
    * ones that find it are upgraded in place (their surface record and the batch rows that name the slot are rewritten, as `retryDegraded` does for a layer that was
    * full). Returns how many were upgraded. Free when nothing waits.
    */
-  retryOnArrival(): number {
-    this.arrivals++;
+  retryOnArrival(poll = false): number {
     if (this.awaiting === 0 && this.missFirst.size === 0) return 0;
+    // A refused override is asked again when this changes. A signal changes it only while some wait is within its window; the slow poll always does.
+    if (poll || missNow() - this.newestWait <= MISS_GIVE_UP_MS) this.arrivals++;
     this.sweepMissFirst();
-    return this.awaiting === 0 ? 0 : this.retryDegraded(true);
+    return this.awaiting === 0 ? 0 : this.retryDegraded(true, poll);
   }
 
   /** `layersFreed` plus the arrivals handled: it changes whenever a refused (array full, or texture not here yet) override may now succeed. */
   get retryStamp(): number { return this.textures.layersFreed + this.arrivals; }
 
-  /** Per override image: when its texture first read as "not yet", so a file that never arrives is given up on (`MISS_GIVE_UP_MS`) instead of refused forever. */
+  /** Per override image: when its texture first read as "not yet" (the window after which a signal no longer retries it; the slow poll always does). */
   private readonly missFirst = new Map<string, number>();
   private sweepMissFirst(): void {
     if (this.missFirst.size === 0) return;
     const now = missNow();
-    for (const [k, t] of this.missFirst) if (now - t > 2 * MISS_GIVE_UP_MS) this.missFirst.delete(k);
+    for (const [k, t] of this.missFirst) if (now - t > MISS_FIRST_KEEP_MS) this.missFirst.delete(k);
   }
 
   /**
@@ -595,15 +614,16 @@ export class ModelLib {
     };
     const scan = isTranslucentOnlyType(s.type);
     const seen = datMissEpoch();
-    let r = this.acquire(imageId, decode, clamp, scan);
-    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, clamp, scan);
+    const whole = this.whole(decode);
+    let r = this.acquire(imageId, whole, clamp, scan);
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, clamp, scan);
     if (r === REFUSED) return OVERRIDE_REFUSED;
     if (!r && !noDatMissSince(seen)) {
-      // The texture is not here YET (streaming): refused like a full array, so the object keeps what it draws and the caller retries once a file arrived (`retryStamp`);
-      // after MISS_GIVE_UP_MS it falls to the surface's colour below.
-      const first = this.missFirst.get(imageId) ?? missNow();
-      this.missFirst.set(imageId, first);
-      if (missNow() - first <= MISS_GIVE_UP_MS) return OVERRIDE_REFUSED;
+      // The texture (or its palette) is not here YET (streaming): refused like a full array, so the object keeps what it draws and the caller retries once a file arrived
+      // (`retryStamp`). Never settled on the surface's colour: past `MISS_GIVE_UP_MS` only the slow poll bumps the stamp, so a stuck one stays cheap and a late one is still bound.
+      let first = this.missFirst.get(imageId);
+      if (first === undefined) { first = missNow(); this.missFirst.set(imageId, first); if (first > this.newestWait) this.newestWait = first; }
+      return OVERRIDE_REFUSED;
     }
     this.missFirst.delete(imageId);
     let layer: LayerHandle, held: string, paletted = false, ocut = true;

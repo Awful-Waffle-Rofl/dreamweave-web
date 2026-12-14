@@ -146,13 +146,18 @@ export class CellLoader {
       if (part >= 0) { entry.parts++; entry.punchId = rec.punchId; }
     }
 
-    // Its stabs.
+    // Its stabs. A stab whose model (Setup, GfxObj, a mesh Surface) is still on its way (streaming) must not be dropped for the cell's lifetime: the cell is undone after the loop and
+    // refused, and the host's retry (`CELL_REFUSED_RETRY_FRAMES`) builds it again when the file is here. A model the dat does not hold at all moves no counter and stays a final noModel.
     const lights: number[] = [];
     const stabList = data.source.staticObjects;
+    const stats = this.stats, before = { stabs: stats.stabs, animatedSkipped: stats.animatedSkipped, scriptedSkipped: stats.scriptedSkipped, spilled: stats.spilled };
+    let stabMissed = false;
     for (let si = 0; si < stabList.length; si++) {
       const stab = stabList[si];
       if (!stab.id) continue;
+      let m = structuralMisses();
       const info = this.stabInfo(stab.id);
+      if (structuralMisses() !== m) stabMissed = true;
       if (!info) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       // A stab's DAT lights join the cell's pool whether or not acgl2 files the stab: an animated or scripted stab stays on three, but its LightInfo still counts in the
       // cell's light pool there (and a stab with no drawable geometry can still carry a light), so the bake and the objects must see it too.
@@ -168,7 +173,9 @@ export class CellLoader {
       }
       if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'animated' }); continue; }
       if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
+      m = structuralMisses();
       const orec = this.lib.objectFor(stab.id, false);
+      if (structuralMisses() !== m) stabMissed = true;
       if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       const spill = this.spillOf(id, stab, info, data);
       const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
@@ -176,6 +183,15 @@ export class CellLoader {
         entry.parts += n; entry.stabs++; this.stats.stabs++; entry.filed.push(si);
         if (spill.length > 0) this.stats.spilled++;
       } else entry.unfiled.push({ index: si, id: stab.id, reason: 'noGeometry' });
+    }
+    if (stabMissed) {
+      // Undo exactly what this call did (as `unloadCell` does for a held cell) and count nothing: the retry counts the stabs once.
+      this.world.removeCell(id);
+      this.cells.release(rec);
+      stats.stabs = before.stabs; stats.animatedSkipped = before.animatedSkipped; stats.scriptedSkipped = before.scriptedSkipped; stats.spilled = before.spilled;
+      stats.noData++;
+      this.dropBlockCaches(id);
+      return false;
     }
     this.lightStore?.set(id, lights.length > 0 ? Float64Array.from(lights) : null);
     this.loaded.set(id, entry);

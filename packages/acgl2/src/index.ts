@@ -42,6 +42,7 @@ import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerive
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import { MISS_POLL_MS } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
@@ -617,6 +618,7 @@ export class Acgl2 {
     this.particles?.dispose();
     this.sky?.dispose();
     this.offArrival?.();
+    this.stopPoll?.();
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -647,17 +649,24 @@ export class Acgl2 {
     // Local dat streaming (dreamweave/localDats): a file that read as "not yet" arrives later. The signal is coalesced by the store (one call per burst) and each retry below is
     // free while nothing waits, so a whole-file dat (which never misses, so never signals) and a settled streamed one pay nothing.
     this.offArrival = onDatMissResolved(() => this.retryAfterArrival());
+    // The slow poll: the signal can be lost (a hidden tab, a store that failed and recovered), and a wait that made no progress for a while is left out of the per-signal retry.
+    // Everything still waiting is asked again on this clock, so nothing is forgotten. Free while nothing waits.
+    const timer = setInterval(() => this.retryAfterArrival(true), MISS_POLL_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.stopPoll = () => { clearInterval(timer); this.stopPoll = null; };
     return this.loader!;
   }
   private offArrival: (() => void) | null = null;
+  private stopPoll: (() => void) | null = null;
 
   /**
    * A streamed dat file arrived: finish what was waiting for it. Texture bindings that fell to a flat colour take their texture, blocks whose terrain had not arrived are
-   * loaded, and blocks built while a model was on its way are rebuilt. Called by the dat store's arrival signal; public so a host (or a test) can drive it.
+   * loaded, and blocks built while a model was on its way are rebuilt. Called by the dat store's arrival signal (`poll` false) and by the slow poll (`poll` true: it also asks
+   * for what stopped getting per-signal retries); public so a host (or a test) can drive it.
    */
-  retryAfterArrival(): void {
-    this.lib?.retryOnArrival();
-    this.loader?.retryOnArrival();
+  retryAfterArrival(poll = false): void {
+    this.lib?.retryOnArrival(poll);
+    this.loader?.retryOnArrival(poll);
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
 
@@ -1336,6 +1345,7 @@ export class Acgl2 {
   dispose(): void {
     this.offArrival?.();
     this.offArrival = null;
+    this.stopPoll?.();
     this.viewports?.dispose();
     this.particles?.dispose();
     this.sky?.dispose();
