@@ -25,12 +25,16 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
     viewports: { create: () => vp },
   } as unknown as Acgl2Instance;
   const canvas = new EventTarget();
+  const gl = new Proxy({} as Record<string, unknown>, { get: () => () => undefined });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   mirrorCameraX(camera);
   const host: Acgl2SceneHost = {
     scene, camera, worldDrawHook: null,
-    renderer: { autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() {}, domElement: canvas } as unknown as THREE.WebGLRenderer,
+    renderer: {
+      autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() {},
+      getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: canvas,
+    } as unknown as THREE.WebGLRenderer,
   };
   const seen: Array<'view' | 'refused'> = [];
   const inst = installAcgl2({

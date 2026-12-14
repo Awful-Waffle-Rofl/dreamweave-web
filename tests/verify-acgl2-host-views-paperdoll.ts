@@ -196,7 +196,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
   it('the same for a refused selection-blink frame (the plain portrait before it goes too)', () => {
     const { r, ui, el, draw } = setup();
     draw();
-    r.state.complete = false;
+    r.state.readOk = false;
     draw({ parts: [1], levels: LIGHT_HIGH });
     expect(el.querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
     expect(ui.paperdollCanvasCache).toBeNull();
