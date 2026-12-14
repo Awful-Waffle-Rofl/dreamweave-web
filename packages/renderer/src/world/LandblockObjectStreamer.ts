@@ -33,10 +33,10 @@
  * reads them (DungeonCollision.setPhysicsMeshes is a no-op — the cell BSPs
  * carry collision).
  *
- * C3-z: this module imports no three DIRECTLY (its `createPortalPunch` import is PortalPunch.ts, a three mesh, which the C3-z cells unit deletes together with the doorway punch's
- * last caller here; until then the module is not three-free transitively). acgl2 draws every static, building and scenery piece from the dats; what the streamer still places in the host's scene are the
+ * C3-z: this module imports no three DIRECTLY, and no longer builds the doorway punch mesh (it took `createPortalPunch` from PortalPunch.ts, deleted with that call; `retailPortalPunchDrawn` now comes straight from the pure
+ * @ac/world-geom/portalPunch.js). Whether every OTHER import reaches no three transitively is not claimed here: the three-import ratchet counts direct importers only. acgl2 draws every static, building and scenery piece and the doorway punch from the dats; what the streamer still places in the host's scene are the
  * transform-only SCRIPT ANCHORS (a torch, a chimney, a snow pine: the key the script player's emitters ride), made by the host (`deps.scriptAnchors`) and handled here as
- * opaque `SceneNode`s, and a doorway's portal punch. A static's animation hooks run on records (`deps.animations`, world/StaticAnimationDriver), not on a mesh.
+ * opaque `SceneNode`s. A static's animation hooks run on records (`deps.animations`, world/StaticAnimationDriver), not on a mesh.
  */
 import { COLLISION_BUILDING, COLLISION_CELL, COLLISION_STATIC, collisionGroupKey, type CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 import type { CellCollisionParts } from './CollisionPartBuilder.js';
@@ -60,7 +60,7 @@ import { SurfaceCellRecord, type SurfaceBlockRecord, type SurfaceCellSlot } from
 import { placementFrameOf } from '@ac/world-geom/SetupModelGroup.js';
 import type { DegradeLod } from '../models/DegradeLod.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { createPortalPunch, retailPortalPunchDrawn } from './PortalPunch.js';
+import { retailPortalPunchDrawn } from '@ac/world-geom/portalPunch.js';
 import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { AnchorNode, StaticAnchorRecords } from './StaticAnchorRecords.js';
@@ -1141,16 +1141,8 @@ export class LandblockObjectStreamer {
         const interiorLod = farDeps && !resolved.allIncomplete
           ? resolveBuildingInteriorLod(building, worldOffsetX, worldOffsetZ, farDeps)
           : null;
-        const doorGates = buildingDoorGates(building, resolved, info.numCells, (_portalIndex, polys) => {
-          // VISUAL.landblock-statics-missing-vs-retail — the portal punch
-          // that keeps terrain off the doorway / pit opening (PortalPunch.ts).
-          const mesh = polys ? createPortalPunch(polys) : null;
-          if (mesh) {
-            d.addToScene(mesh);
-            block.objects.push(mesh);
-          }
-          return mesh;
-        });
+        // The doorway punch is no longer a mesh made here (acgl2 draws it from the dats): the gates carry no punch object.
+        const doorGates = buildingDoorGates(building, resolved, info.numCells, () => null);
         if (interiorLod) for (const gate of doorGates) gate.interiorLod = interiorLod;
         else if (farDeps && !resolved.allIncomplete && !noDatMissSince(missEpoch) && doorGates.length > 0) {
           // A file missed while the record was read (streamed DATs): try again when files land, instead of leaving the doorways unlimited for the block's life.

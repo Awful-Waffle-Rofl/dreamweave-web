@@ -15,8 +15,8 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_RENDER_ORDER, TERRAIN_RENDER_ORDER, PORTAL_PUNCH_D3D_Z,
-  retailPortalPunchDrawn, applyPortalPunchMask, createPortalPunch,
+  PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_D3D_Z,
+  retailPortalPunchDrawn, applyPortalPunchMask,
   portalPunchMarkMaterial, portalPunchEraseMaterial,
 } from '../packages/renderer/src/world/PortalPunch.js';
 import {
@@ -76,34 +76,6 @@ describe('portal punch passes', () => {
     expect(z).not.toBeNull();
     expect(Number(z![1])).toBeCloseTo(2 * 0.99999899 - 1, 7);
     expect(isSharedMaterial(m)).toBe(true);
-  });
-
-  it('builds the polygons as fans in three axes, ordered after the terrain, hidden, unpickable', () => {
-    // AC z-up quad + triangle → 2 + 1 fan triangles.
-    const punch = createPortalPunch([
-      [{ x: 10, y: 20, z: 18.2 }, { x: 14, y: 20, z: 18.2 }, { x: 14, y: 24, z: 18.2 }, { x: 10, y: 24, z: 18.2 }],
-      [{ x: 0, y: 0, z: 1 }, { x: 1, y: 0, z: 1 }, { x: 0, y: 1, z: 1 }],
-    ])!;
-    expect(punch.visible).toBe(false);
-    expect(punch.children).toHaveLength(2);
-    const [mark, erase] = punch.children as THREE.Mesh[];
-    expect(mark.material).toBe(portalPunchMarkMaterial());
-    expect(erase.material).toBe(portalPunchEraseMaterial());
-    expect(mark.renderOrder).toBeGreaterThan(TERRAIN_RENDER_ORDER);
-    expect(erase.renderOrder).toBeGreaterThan(mark.renderOrder);
-    expect(erase.renderOrder).toBeLessThan(0); // ahead of every default-order object
-    expect(PORTAL_PUNCH_RENDER_ORDER).toBe(mark.renderOrder);
-    const pos = (mark.geometry.getAttribute('position') as THREE.BufferAttribute);
-    expect(pos.count).toBe(9);
-    // first vertex: AC (10, 20, 18.2) → three (10, 18.2, 20)
-    expect([pos.getX(0), pos.getY(0), pos.getZ(0)].map(v => +v.toFixed(3))).toEqual([10, 18.2, 20]);
-    const hits: THREE.Intersection[] = [];
-    mark.raycast(new THREE.Raycaster(new THREE.Vector3(12, 30, 22), new THREE.Vector3(0, -1, 0)), hits);
-    expect(hits).toHaveLength(0);
-  });
-
-  it('builds nothing from degenerate polygons', () => {
-    expect(createPortalPunch([[{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }]])).toBeNull();
   });
 
   it('overlay masking: the stencil test skips pixels carrying the punch bit, writes nothing', () => {
