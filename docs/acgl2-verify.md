@@ -46,7 +46,9 @@ Columns, each the paired per-rep delta `candidate - parent` of the chunk means:
 
 Verdict statistics are the acgl2 verdict's own (`pairedDelta`, the one-sided 95% Student-t bound `mean + t * sd / sqrt(n)` via `verdictFor`). The three-vs-acgl2 rule asks "strictly faster"; this one asks "not slower beyond a tolerance", so two identical builds pass: a column passes when its `upper95 <= tolerance` (`--tolerance-ms`, default 0.2 ms; `--tolerance-cpu-ms`, `--tolerance-total-ms`, `--tolerance-gpu-ms` override one). Fewer than 6 paired reps, a missing arm or a non-finite timing is NOT JUDGED (exit 3), never a pass. Output: `<runs-dir>/<label>/verify-perf.json` (every chunk) and the table on stdout.
 
-### Pixels: identical frames
+### Pixels: identical frames (superseded: see section 3)
+
+Section 3 replaces the byte compare below with a per-pixel threshold, a share and a gallery; the text here describes the controls it kept.
 
 One account, one build after the other (two characters at one spot would see each other). For each scene and each of `--views` yaw angles (`acDebug.setPlayerYaw`, `--hold-ms` for the camera to settle) the page task renders ONE frozen frame of the `acgl2-threeoff` frame (clock and `Math.random` pinned, camera pinned; `chunkTaskJs` with `capture: true`) and reads the whole drawing buffer back. Before the first capture of every page the tool pins the world look (`pinWorldLook`: `freezeTimeOfDay(0.5)` twice, weather off, day group `Sunny`). Without the pin the first A/A demo (the same tree against itself) differed on 4 of 4 views, on the whole ground and on the lit player, because two logins get different times of day and weather. The tool compares parent and candidate byte for byte (any of the four bytes of a pixel counts it). Controls:
 
@@ -58,8 +60,7 @@ A view passes with at most `--max-diff-px` differing pixels (default 0). A faili
 ### Limits
 
 - A/A demo (the same tree against `origin/acgl2` at 95ea11c5, one machine, two accounts, eastham-square frozen). Perf at 24 reps (default then) FAILED an identical pair: cpu mean +0.121 ms, sd 0.340, upper95 +0.240 against the 0.2 tolerance; total upper95 +0.458; gpu +0.237. At 48 reps it passed: cpu +0.009 (sd 0.326, upper95 +0.088), total -0.043 (sd 0.733, upper95 +0.135), gpu -0.052 (sd 0.458, upper95 +0.059). The default is therefore 48 reps; the per-rep sd of 0.3 to 0.7 ms sets the smallest regression the tool can see (about 0.1 to 0.2 ms).
-- The pixel twin is NOT usable as byte equality across two logins. The same A/A differed on every view, before the world-look pin (4 of 4 views, 50k to 155k px) and after it (6 of 6 views, 89k to 152k px, max channel delta 149 to 176): speckle over every lit surface, the player's skin and the torch flames. The pin removed no difference the diff image shows. Cause not found (not time of day, weather or day group; candidates: texture mip or streaming state, shadow sampling, particle seeds). Until a cross-login-deterministic capture exists, treat `--mode pixels` as a gallery (the parent, candidate and diff PNGs) and do not read its verdict as a regression signal.
-
+- The first A/A pixel runs (the same tree against itself, two logins) differed on every view by byte equality: 89k to 152k pixels, max channel delta 149 to 176. Section 3 finds the sources and replaces byte equality with a threshold; read it before trusting any pixel verdict.
 - The two builds log in separately, so server-driven state (a wandering creature) can differ between them. The within-page determinism control cannot see that. An identical-build A/A run is the control for it: run parent against the same tree once on a scene before trusting a "differs" on that scene.
 - The pixel twin proves identical frames only for scenes and yaws that were captured; it is not a proof for every state.
 - The GPU column is a proxy. The cross-job drift on the shared sim machines (up to 27%, `docs/acgl2-frame-cost.md`) is why both builds run in ONE job, interleaved; nothing here makes two separate jobs comparable.
@@ -84,6 +85,53 @@ The camera matrices are read from the host camera (`sceneManager.camera`), which
 Redaction (anything written to disk): a player object's guid and name become `player#N` / `<player N>` (numbered by guid order), the own character `<own-player>`; no account name, no URL, no credential. `tests/verify-acgl2-object-census.ts` pins that none of those strings reach the saved JSON.
 
 Limits: the frustum test uses the record's origin, not the object's box, so an object whose origin is just off screen is `outside` although part of it shows (the missed-draw case is judged only for origins inside the NDC box less the edge margin: never a false MISSING, possibly a missed one). The census says whether acgl2 posed the root, not that the pixels are right; the pixel twin and the pixel checks of `acgl2-missing-census.md` cover that.
+
+## 3. Milestone comparison against the pinned three.js client (`--parent-driver three`)
+
+Regressions between cutover PRs are caught at milestones, by comparing an acgl2 build with the last three-rendered client: dreamweave-web `fdf0e334`, the last main commit merged into `acgl2` (same game code, three draws). The reference is a build, so it is served like any parent: `bash tools/acgl2-verify-stage.sh fdf0e334` writes `ab-parent.tgz` (it is a `git archive`, no three.js code of acgl2's is involved), and the job gets its own `npm ci` there.
+
+```
+sim submit --class batch --no-page --account simb01 --account simb02 --machine midrange1 --mem 5 --budget 80m \
+  --source worktree:<abs worktree path> --repo dreamweave-web --pull runs-acgl2 --label ref-eastham \
+  -- bash -c 'timeout -k 30 4800 bash tools/acgl2-verify-ab.sh -- --mode both --pin-clock --parent-driver three --scenario eastham-square --budget-min 55 --label ref-eastham; r=$?; echo V_EXIT=$r; exit $r'
+```
+
+A sim job on `--source worktree:` needs `node_modules` in that worktree (`npm ci` there first), and the worktree is synced when the job is granted: do not edit it while the job runs. `ACGL2_VERIFY_CANDIDATE_SHA=<sha>` in the command names the candidate commit in the output when the tree has no `.git`.
+
+### The per-build driver
+
+`--parent-driver three|acgl2` and `--candidate-driver` (default acgl2 for both) choose how each build's frame is timed and captured. An acgl2 driver is today's path (`acgl2-threeoff` arm, and a chunk whose `acgl2.enabled` is not true is refused). A three driver runs the chunk task's `three` arm: the existing three frame loop, no `acgl2` handle needed (the chunk task used to throw on a page without `acDebug.setAcgl2`; it now guards the call and an acgl2 arm on such a page is refused with a reason), the acgl2-enabled proof is skipped, and a build driven as the three reference that has acgl2 ON is refused. The page-open step requires the pre-acgl2 build to report `skipped` from the acgl2 prebuild (there is nothing to build) and refuses an acgl2 build driven as three. `tests/verify-acgl2-reference.ts` runs the real chunk string over a fake page in `node:vm` for these claims.
+
+### Perf: a milestone reference, not a verdict
+
+When the two drivers differ the perf output is a **milestone reference** table, never pass or fail: candidate minus reference per rep for CPU, CPU+sync and GPU (CPU+sync - CPU), the two arm means, and the two-sided 95% Student-t interval of the mean paired delta (`referenceReport`). Exit 0 when judged (6 or more paired reps, both arms present, finite timings), 3 otherwise. The crossover (builds swap pages after the first half) and the interleaving are unchanged. The perf gate is CPU AND GPU: read both columns. Two builds of one driver keep the not-worse verdict of section 1.
+
+### Pixels: a per-pixel threshold, a share, a gallery
+
+Byte equality is replaced for every pixel comparison. A pixel counts when its largest RGBA channel delta exceeds `--pixel-threshold` (default 16 of 255). Per view the output has the share of pixels over it, their count, the box, the largest delta and a count curve over 0, 4, 8, 16, 32, 64. A gallery is ALWAYS written to `<runs-dir>/<label>/`: for every view `pixels-<scene>-view<N>-{parent,candidate,diff}.png` (parent = the reference side; diff: red over the threshold, dim yellow for a smaller nonzero delta, the dimmed candidate elsewhere) and `index.html` with the three images and the numbers per view (relative links only; open it from the pulled artifacts). The positive control stays: the reference's first view captured again one yaw step further must differ, or the comparison is blind (exit 3).
+
+`--max-share F` turns the share into a verdict (a trusted view over F is exit 4); without it the share is reported only, which is the right reading for a cross-renderer pair (acgl2 and three do not shade identically). A view is untrusted when its determinism control fails: the two consecutive renders of one frozen state differ over the threshold in more than `--repeat-share` (default 0.05%) of the frame, counted in the page.
+
+### Where the A/A pixel noise comes from, and what is pinned
+
+`--mode noise` runs one login per build and reports pixel differences between captures of the SAME login (so no login difference is in them): in one task, the same frozen state rendered with the clock shifted by two minutes and with a different `Math.random` seed, and across captures at fixed gaps. Measured (sim, eastham-square, 1568x775, threshold 16):
+
+| comparison | three reference | acgl2 candidate |
+|---|---|---|
+| clock shifted, same task | 0 px | 0 px |
+| Math.random reseeded, same task | 0 px | 0 px |
+| first pair after login, 5 s apart (default pins) | 4677 over 16 (398914 differ at all, box = the whole frame) | 2381 (302328) |
+| settled pair, 5 s apart (35 s after the first) | 3550 (50284) | 1507 (16873) |
+| settled pair, clock and Date pinned | 3073 (49356) | 669 (10021) |
+
+So: (1) nothing in the frame reads the clock or `Math.random` at render time, so those pins change little; `--pin-clock` stays available (it pins `performance.now` and `Date.now` to constants in the capture task) and was used for the runs below. (2) The first captures after login differ over the whole frame, the signature of streaming (textures and models still arriving): the pixel path now waits `--settle-s` (default 30) after the world look is pinned and visits every yaw once (2 s each) before capturing. (3) What remains in the settled pairs is the player character: its skin shows as speckle with red outlines on the arms and the held item (the pose differs between captures; the ground, buildings and sky are static), plus, in the three reference only, a ground patch round the character's feet. The diff images of the probe show this (`noise-<build>-*-diff.png`). The pose is not pinned: no debug call freezes the player's animation, and hiding the player would drop the most important object from the comparison. The residual is measured instead.
+
+A/A residual with the pins (settle 30 s, preload, `--pin-clock`, threshold 16, two logins of the same tree): see "A/A residual" below (pending the live A/A runs when this section was first committed). Allowed share for a same-renderer comparison: max over the A/A views, rounded up (`--max-share`).
+
+
+## A/A residual and the first reference run
+
+Pending: the settled, pinned A/A (acgl2 against itself, two logins) and the first reference-vs-acgl2 run (eastham-square, perf and gallery) were queued on the sim when this was committed; their numbers are added to this section and to the PR description. The first settled A/A of the three reference, run with the code of this commit's parent, gave (threshold 16, two logins, six yaws): 0.212, 0.276, 0.232, 0.344, 0.042 and 0.430% of the frame over the threshold (512 to 5221 px), against 89k to 152k pixels differing by byte equality before the settle and the threshold. Two of those six views were marked untrusted by the old byte-strict determinism control, which is why the control is now threshold-based.
 
 ## Tests
 
