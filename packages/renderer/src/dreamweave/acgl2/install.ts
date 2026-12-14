@@ -15,7 +15,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle, type RendererChoice } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -114,15 +114,8 @@ export interface Acgl2Roots {
 
 export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
-  /** `location.search` (what `acgl2SearchFor` left of it): the knobs are read from here. Whether acgl2 is on is `choice`'s answer, never a URL read of its own. */
+  /** `location.search` (what `acgl2SearchFor` left of it): the knobs are read from here. acgl2 is always on: there is no URL spelling and no option that turns it off. */
   search: string;
-  /**
-   * The page's renderer decision (`rendererChoice`, main.ts): acgl2 turns itself on at install. `null`: the caller turns acgl2 on itself (`setEnabled`; tests and tools that build an
-   * install and drive it by hand). Never read from the URL here.
-   */
-  choice?: RendererChoice | null;
-  /** Turn acgl2 on at install. Default: whenever a `choice` of acgl2 is handed (the page always hands one). A test seam: false builds the install and handle but leaves the switch for `setEnabled`. */
-  startEnabled?: boolean;
   /**
    * The player's notice (main.ts: the boot notice plate with its Reload button). There is no three.js fallback: when acgl2 cannot install, loses the device or cannot restore the
    * context, the world is a clear and this is told the text to show. Called with `null` when the device came back and the world draws again (a lost context that restored).
@@ -603,7 +596,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.enabled = false;
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
-      if (host.worldDrawHook === hook) host.worldDrawHook = null;
+      host.worldDrawHook = hook; // no three.js path: a switched-off acgl2 is a blank world (the hook clears every frame)
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       releaseAdopters();
       releaseShadowTakeover();
@@ -657,7 +650,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   canvas?.addEventListener('webglcontextrestored', onRestored);
 
   // The module is imported on the FIRST enable, never at install: a page with the switch off pays nothing (no chunk fetch, no parse).
-  if (deps.startEnabled ?? deps.choice?.renderer === 'acgl2') setEnabled(true);
+  setEnabled(true);
 
   return {
     handle,

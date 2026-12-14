@@ -43,7 +43,7 @@ import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMa
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { noopGl, rigInstall } from './_harness/acgl2RigInstall.ts';
+import { noopGl } from './_harness/acgl2NoopGl.ts';
 
 (globalThis as { WebSocket?: unknown }).WebSocket ??= class { static readonly OPEN = 1; };
 
@@ -1389,7 +1389,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null }, (w, e) => { errors.push(`${w}: ${e instanceof Error ? e.message : String(e)}`); });
   const factoryInits: unknown[] = [];
   const install = installAcgl2({
-    host, search: opts.search ?? '', ...rigInstall(opts.search ?? ''), debugBag: () => ({}), hub: new Acgl2FeedHub(),
+    host, search: opts.search ?? '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
     sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,

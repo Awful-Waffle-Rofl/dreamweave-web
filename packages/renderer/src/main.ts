@@ -2763,7 +2763,7 @@ async function main() {
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
   // The renderer is acgl2 with three off in every build (`acgl2Renderer`); every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
-  const { search: acgl2Search, choice: acgl2Choice, page: acgl2Page } = acgl2Renderer;
+  const { search: acgl2Search, page: acgl2Page } = acgl2Renderer;
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
@@ -24485,7 +24485,7 @@ async function main() {
     acgl2Self = selfSource;
     let acgl2FailurePlate: BootNoticeHandle | null = null;
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: acgl2Search, choice: acgl2Choice,
+      host: sceneManager, search: acgl2Search,
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showPatchFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
@@ -24564,8 +24564,6 @@ async function main() {
     acgl2DrewFrame = () => acgl2Install.drewFrame();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg && acgl2DiagTools) {
-      /** Diagnostics only: `acDebug.setAcgl2(true|false)` starts and stops the acgl2 world draw live (the perf A/B tools flip it); returns whether it is on. Off removes acgl2's hook, so the plain three.js draw runs: not a player path. */
-      dbg.setAcgl2 = (on: boolean) => acgl2Install.setEnabled(on === true);
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
     }

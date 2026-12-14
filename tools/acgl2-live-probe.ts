@@ -35,7 +35,7 @@ function booksOf(info: unknown): unknown {
 
 interface Reading { enabled: boolean | null; threeOff: boolean | null; info: unknown; stats: unknown; threeLights?: unknown }
 
-const READ_JS = `(() => {
+export const READ_JS = `(() => {
   const d = window.acDebug, ac = window.__ac;
   return { enabled: ac && ac.acgl2 ? !!ac.acgl2.enabled : null,
     threeOff: ac && ac.acgl2 && ac.acgl2.knobs ? !!ac.acgl2.knobs.threeOff : null,
@@ -72,7 +72,7 @@ const WORLD_JS = `(() => {
     })() };
 })()`;
 
-const CAPTURE_CONSOLE_JS = `(() => {
+export const CAPTURE_CONSOLE_JS = `(() => {
   const m = window.__acgl2ProbeMsgs = [];
   for (const k of ['error', 'warn']) { const o = console[k].bind(console); console[k] = (...a) => { try { m.push({ type: k, text: a.map(String).join(' ').slice(0, 600) }); } catch (e) {} o(...a); }; }
   const l = console.log.bind(console); console.log = (...a) => { try { const t = a.map(String).join(' '); if (/acgl2/i.test(t)) m.push({ type: 'log', text: t.slice(0, 600) }); } catch (e) {} l(...a); };
@@ -81,7 +81,7 @@ const CAPTURE_CONSOLE_JS = `(() => {
 })()`;
 
 /** Page task: run `warm` frames of the game loop and return the last one as a PNG data URL (flipped to screen orientation). */
-const captureTask = (warm: number): string => `(() => {
+export const captureTask = (warm: number): string => `(() => {
   const T = window.__twin, sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
   if (!T || typeof T.loop !== 'function') return null;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, realRaf = window.requestAnimationFrame;

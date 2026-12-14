@@ -214,7 +214,7 @@ export interface LocalStreamPlanInput {
   sources: Readonly<Record<LocalDatRole, { readonly kind: string }>>;
   /** `isDreamWeave()`. */
   dreamweave: boolean;
-  /** acgl2 is requested for this boot (`acgl2Requested`). It treats a null dat read as a permanently absent file, so streaming never applies with it on. */
+  /** acgl2 draws the world (always, in a DreamWeave boot: `acgl2Page` in main.ts). It treats a null dat read as a permanently absent file, so streaming never applies with it on. */
   acgl2Enabled?: boolean;
   base?: boolean;
 }

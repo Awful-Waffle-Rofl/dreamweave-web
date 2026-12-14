@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, rendererChoice, type RendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, rendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
@@ -19,7 +19,6 @@ import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer
 import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
 import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyVeilAdopter, SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.ts';
-import { rigInstall } from './_harness/acgl2RigInstall.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -119,10 +118,9 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
 });
 
 describe('the install reads the renderer choice, never the URL (rendererChoice, switch.ts)', () => {
-  const ACGL2: RendererChoice = { renderer: 'acgl2' };
 
   it('a handed choice turns acgl2 on and starts the handle three-off, whatever the search says', async () => {
-    const r = rig({ search: '', choice: ACGL2 });
+    const r = rig({ search: '' });
     await r.settle();
     expect(r.inst.handle.knobs.threeOff).toBe(true);
     expect(r.loads.n).toBe(1);
@@ -130,7 +128,7 @@ describe('the install reads the renderer choice, never the URL (rendererChoice, 
   });
   it('the page choice is what decides, not a URL spelling in the search: no `?acgl2=1` is needed, and `?acgl2=0` or `?renderer=three` change nothing', async () => {
     for (const search of ['', '?acgl2=0', '?renderer=three', '?acgl2=off&renderer=three']) {
-      const r = rig({ search, choice: rendererChoice() });
+      const r = rig({ search });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       expect(r.inst.handle.knobs.threeOff).toBe(true);
@@ -138,7 +136,7 @@ describe('the install reads the renderer choice, never the URL (rendererChoice, 
   });
   it('no search spelling asks for three back: `?acgl2threeoff=0` starts the handle three-off like any other page', async () => {
     for (const search of ['?acgl2threeoff=0', '?acgl2threeoff=off&renderer=three']) {
-      const r = rig({ search, choice: rendererChoice() });
+      const r = rig({ search });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       expect(r.inst.handle.knobs.threeOff).toBe(true);
@@ -147,7 +145,6 @@ describe('the install reads the renderer choice, never the URL (rendererChoice, 
 });
 
 describe('acgl2 failure: a blank world and a notice, never a three.js frame', () => {
-  const ACGL2: RendererChoice = { renderer: 'acgl2' };
   afterEach(() => { threeOffGate.active = null; });
 
   it('the notice text is short and plain', () => {
@@ -171,9 +168,9 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     ['an unhealthy device', { health: { ok: false, reason: 'self-check failed' } as Acgl2Health }],
     ['a program link failure', { linkFail: 'fragment shader: link error' }],
   ])('%s: the world is blank and the player is told, on the player path', async (_name, opts) => {
-    for (const choice of [ACGL2]) {
+    for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
-      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2(opts) });
+      const r = rig({ search: '', notices, acgl2: fakeAcgl2(opts) });
       await r.settle();
       expectBlank(r, notices);
       expect(r.logs.join('\n')).toMatch(/\[acgl2\] failed/);
@@ -182,7 +179,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('a module that does not load: the world is blank and the player is told', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, loadFails: true });
+    const r = rig({ search: '', notices, loadFails: true });
     await r.settle();
     await r.settle();
     expectBlank(r, notices);
@@ -190,15 +187,15 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('missing client dats: the world is blank and the player is told', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, dats: null });
+    const r = rig({ search: '', notices, dats: null });
     await r.settle();
     expectBlank(r, notices);
   });
 
   it('a throw while drawing: the failed frame is not redrawn by three, every frame after is a clear, the player is told once', async () => {
-    for (const choice of [ACGL2]) {
+    for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
-      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+      const r = rig({ search: '', notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       r.renders.length = 0;
@@ -209,9 +206,9 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   });
 
   it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
-    for (const choice of [ACGL2]) {
+    for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
-      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ restoreThrows: true }) });
+      const r = rig({ search: '', notices, acgl2: fakeAcgl2({ restoreThrows: true }) });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       r.canvas.dispatchEvent(new Event('webglcontextlost'));
@@ -232,7 +229,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('a device that was lost and came back: the notice goes up, then is taken down, and acgl2 draws again', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices });
+    const r = rig({ search: '', notices });
     await r.settle();
     r.canvas.dispatchEvent(new Event('webglcontextlost'));
     expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
@@ -333,7 +330,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { choice?: RendererChoice; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPivotsFn?: () => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPivotsFn?: () => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -363,7 +360,7 @@ function rig(opts: { choice?: RendererChoice; notices?: Array<string | null>; ov
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
-    host, search: opts.search ?? '', ...(opts.choice ? { choice: opts.choice } : rigInstall(opts.search ?? '')), notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
+    host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { skyPivots: opts.skyPivotsFn ?? (() => (opts.skyPivots ? [pivot] : null)) },
     sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
