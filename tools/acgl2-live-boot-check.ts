@@ -44,12 +44,14 @@ export async function main(argv: string[]): Promise<number> {
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; info: { objects?: { drawn?: number } } | null; stats: { draws?: number } | null };
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'boot.png'), Buffer.from((url as string).slice(22), 'base64'));
+      // The cloud detail the sky pass drew with this frame: `active` is what SkyCloudAdopter.frame set on `taken` (C4-cl: the skyClouds record it mirrors).
+      const clouds = await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const c = i && i.sky && i.sky.cloud; return c ? { taken: c.active === true, hasNoise: c.hasNoise === true, uploads: c.uploads, strength: c.state[1], drift: [c.state[2], c.state[3]] } : null; })()`) as { taken: boolean } | null;
       const drawn = reading.info?.objects?.drawn ?? null;
       const draws = reading.stats?.draws ?? 0;
       const ok = built && reading.enabled === true && draws > 0 && hasPng;
-      const out = { scenario: scenarioName, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
+      const out = { scenario: scenarioName, clouds, built, enabled: reading.enabled, draws, objectsDrawn: drawn, png: hasPng, litFraction: cap.lit, ok, info: reading.info };
       writeFileSync(join(dir, 'boot-check.json'), JSON.stringify(out, null, 2) + '\n');
-      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} -> ${ok ? 'OK' : 'NOT OK'}`);
+      log(`[boot-check] acgl2 drew ${draws} draws, ${drawn ?? 'n/a'} objects; built=${built} enabled=${reading.enabled} png=${hasPng} clouds=${clouds ? (clouds.taken ? 'taken' : 'off') : 'n/a'} -> ${ok ? 'OK' : 'NOT OK'}`);
       return ok ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
