@@ -134,6 +134,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
   // C3-sc: the real record store the streamer links its script anchors into.
   const anchors = new StaticAnchorRecords();
   const cellMeshCalls: number[] = [];
+  const cellGroups = new Map<number, THREE.Object3D>(); // the anchor group each built cell handed the streamer (latest per cell)
   const sceneryCalls: number[] = [];
   const numCells = opts.numCells ?? 1;
   const attached: THREE.Object3D[] = [];
@@ -145,7 +146,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
     objectsShown: (k, on) => { shownLog.push(`${k.toString(16)} ${on}`); if (on) shown.add(k); else shown.delete(k); },
     anchorRecords: anchors,
     envCells: {
-      createCellAnchors: (cellId) => { cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; return g; },
+      createCellAnchors: (cellId) => { cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; cellGroups.set(cellId, g); return g; },
       getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
       loadEnvCell: (cellId) => ({
         staticObjects: [],
@@ -192,7 +193,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
   };
   const streamer = new LandblockObjectStreamer(deps);
   return {
-    streamer, scene, collision, shown, shownLog, anchors, cellKeys, cellMeshCalls, sceneryCalls, attached, detached,
+    streamer, scene, collision, shown, shownLog, anchors, cellKeys, cellMeshCalls, cellGroups, sceneryCalls, attached, detached,
     get dirty() { return collision.collisionParts.count; },
   };
 }
@@ -266,7 +267,7 @@ describe('LandblockObjectStreamer — sealed-interior landscape toggle', () => {
     const h = makeStreamer({ numCells: 1, portals: [{ otherCellId: 0x100 }], cellPortals: {} });
     h.streamer.loadNow(0x20, 0x30);
     // An invisible-by-design mesh (the surface rule hid the stab cell).
-    const cell = cellsOf(h, (0x20 << 8) | 0x30)!.get(0x100)!;
+    const cell = h.cellGroups.get(0x20300100)!;
     cell.visible = false;
     h.streamer.setLandscapeVisible(false);
     expect([...h.scene].every((o) => !o.visible)).toBe(true);
@@ -393,10 +394,10 @@ describe('PERF.3 — lazy interior cells', () => {
     const dirty0 = h.dirty;
     // Standing in 0x101, whose PVS is {0x100, 0x101, 0x102}.
     expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
-    const deeper = cellsOf(h, BK)!.get(0x102)!;
+    const deeper = h.cellGroups.get(id(0x102))!;
     expect(deeper).toBeDefined();
     expect(h.scene.has(deeper)).toBe(true);
-    expect(deeper.visible).toBe(false); // the surface rule decides; not a stab cell
+    expect(cellsOf(h, BK)!.get(0x102)!.visible).toBe(false); // the surface rule decides; not a stab cell
     expect(h.dirty).toBeGreaterThan(dirty0); // the camera ray's parts learn the cell
     // Idempotent; out-of-range indices are ignored.
     expect(h.streamer.ensureSurfaceCells(BK, [0x102, 0x0ff, 0x200])).toBe(0);
@@ -425,7 +426,7 @@ describe('PERF.3 — lazy interior cells', () => {
     h.streamer.loadNow(0x20, 0x30);
     missing = true; // the deeper room's Environment / textures aren't resident yet
     expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
-    const partial = cellsOf(h, BK)!.get(0x102)!;
+    const partial = h.cellGroups.get(id(0x102))!;
     const gen = h.streamer.surfaceCellGeneration;
     missing = false;
     settle();
@@ -436,7 +437,7 @@ describe('PERF.3 — lazy interior cells', () => {
     expect(h.streamer.surfaceCellGeneration).toBe(gen + 1);
     // …which builds it again from the resident files.
     expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
-    expect(cellsOf(h, BK)!.get(0x102)).not.toBe(partial);
+    expect(h.cellGroups.get(id(0x102))).not.toBe(partial);
   });
 
   it('a hidden (prefetch-ring) block builds nothing visible on demand and unload disposes demand cells', () => {
@@ -831,7 +832,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       extra: {
         setupModels: { createSetupMesh: (id) => (id === CF_FAILING_STATIC ? null : new THREE.Group()), loadSetupModel: () => null },
         envCells: {
-          createCellAnchors: (cellId) => { h.cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; return g; },
+          createCellAnchors: (cellId) => { h.cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; h.cellGroups.set(cellId, g); return g; },
           getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
           loadEnvCell: (cellId) => ({
             staticObjects: (cellId & 0xffff) === 0x101 ? [{ id: 0x01000055, frame: { origin: { x: 1, y: 2, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } }] as never : [],
