@@ -139,7 +139,7 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
     expect(Object.keys(mesh.parent!.userData)).toEqual([]);
   });
 
-  it('unhide never shows a base mesh a LOD level hid (the case verify-unhide-keeps-lod-base-hidden pinned): a 1 -> 0 fade leaves the LOD-hidden mesh hidden: hiding is the record's part bit, no mesh flag is written or restored', () => {
+  it('unhide never shows a base mesh a LOD level hid (the case verify-unhide-keeps-lod-base-hidden pinned): a 1 -> 0 fade leaves the LOD-hidden mesh hidden, since hiding is a part bit on the record and no mesh flag is written or restored', () => {
     const m = som();
     const root = m.getObject(GUID)!.mesh!;
     const part = root.children[0];
