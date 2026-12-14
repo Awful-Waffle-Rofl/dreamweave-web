@@ -530,7 +530,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
     const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
     const sourceEnv = (m: ReturnType<typeof sm>): GfxWorldEnv => ({
       ...env(), ...createGfxWorldEnv({
-        skybox: { directionalLight: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+        skybox: { lights: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
         // the one source main.ts hands the env (its scene manager): the backdrop question is read off it, with no separate wiring
         sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
       }),
