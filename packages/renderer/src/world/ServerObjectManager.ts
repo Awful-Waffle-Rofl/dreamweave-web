@@ -3559,12 +3559,13 @@ export class ServerObjectManager {
     let byPlacement = this.restFrameCache.get(setupId);
     const hit = byPlacement?.get(placement);
     if (hit !== undefined) return hit;
+    if (byPlacement === undefined) { byPlacement = new Map(); this.restFrameCache.set(setupId, byPlacement); }
+    const frames: Frame[] = []; // stays empty when the Setup does not load: cached all the same, so a failing Setup is not reloaded every frame
     let setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null = null;
     try { setup = this.setupModelRenderer.loadSetupModel(setupId); } catch { setup = null; }
-    if (!setup) return null;
-    const frames: Frame[] = [];
-    try { for (const p of getPartPlacements(setup, placement)) frames[p.partIndex] = p.frame; } catch { return null; } // a Setup without part data: no rest pose (the animation frames still publish)
-    if (byPlacement === undefined) { byPlacement = new Map(); this.restFrameCache.set(setupId, byPlacement); }
+    if (setup) {
+      try { for (const p of getPartPlacements(setup, placement)) frames[p.partIndex] = p.frame; } catch { frames.length = 0; } // a Setup without part data: no rest pose (the animation frames still publish)
+    }
     byPlacement.set(placement, frames);
     return frames;
   }

@@ -211,4 +211,16 @@ describe('30 Hz limb posing consumers (ServerObjectManager)', () => {
     expect(self.partFrameStamp).toBeGreaterThan(0);
     expect(self.partPos[0]).toBe(105); // the player is on the every-frame path: the live (blended) pose, x + 100
   });
+  it('part frames: a Setup that gives no rest pose is looked up once, not every frame (an empty sentinel is cached)', () => {
+    const som = rig();
+    const claimed = spawn(som, 0x80000c11);
+    som.getObject(0x80000c11)!.record!.wantPartFrames = 1;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const renderer = (som as any).setupModelRenderer as { loadSetupModel: (id: number) => unknown };
+    const real = renderer.loadSetupModel;
+    let calls = 0;
+    renderer.loadSetupModel = (id: number) => { calls++; return real(id); };
+    for (let i = 1; i <= 3; i++) { claimed.pose.x = i; som.updateAnimations(DT); }
+    expect(calls).toBe(1);
+  });
 });
