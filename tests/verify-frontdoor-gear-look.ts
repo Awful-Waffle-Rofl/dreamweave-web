@@ -110,10 +110,10 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-    const { FACE_SUBPALETTE_RANGES } = await import('../packages/renderer/src/models/AppearanceOverrides.js');
+    const { FACE_SUBPALETTE_RANGES } = await import('../packages/world-geom/src/appearance.js');
     const { CHARGEN_SPOT_SAMPLE, palSetSpotColor, paletteSpotColor } = await import('../packages/renderer/src/ui/ChargenColorWheel.js');
     const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
     const { GfxObj } = await import('../packages/dat-parser/src/file-types/GfxObj.js');
@@ -124,7 +124,7 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
     const models = new ModelRenderer(db, materials);
     const setups = new SetupModelRenderer(db, models);
     const appearance = new AppearanceManager(db);
-    const clothing = new ClothingRenderer(db, setups, models, materials);
+    const clothing = new ClothingTables(db);
     const builder = new CharacterModelBuilder(db, setups, clothing, appearance);
     // The PreviewFigures surface figureSwatchData reads, over the whole DAT (everything is "resident").
     const figures = {

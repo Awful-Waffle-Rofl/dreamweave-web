@@ -27,9 +27,9 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
 import {
   buildAppearanceOverrides, modifyPalette, FACE_SUBPALETTE_RANGES,
-} from '../packages/renderer/src/models/AppearanceOverrides.js';
+} from '../packages/world-geom/src/appearance.js';
 import { CharacterModelBuilder } from '../packages/renderer/src/models/CharacterModelBuilder.js';
-import { ClothingRenderer } from '../packages/renderer/src/models/ClothingRenderer.js';
+import { ClothingTables } from '../packages/renderer/src/models/ClothingTables.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { openDat } from './_harness/dat.js';
@@ -96,7 +96,7 @@ describe.skipIf(!existsSync(PORTAL_DAT))('real DAT: the preview and the world dr
     db = openDat(PORTAL_DAT);
     am = new AppearanceManager(db);
     tm = new TextureManager(db);
-    builder = new CharacterModelBuilder(db, null as never, new ClothingRenderer(db, null as never, null as never, null as never), am);
+    builder = new CharacterModelBuilder(db, null as never, new ClothingTables(db), am);
     sex = builder.getSexCG(Heritage.Aluvian, Gender.Male)!;
   });
 

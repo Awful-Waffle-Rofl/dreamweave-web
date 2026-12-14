@@ -15,7 +15,7 @@
  *                   bytes below 0x8000; 4 bytes above). Lossless bytes, but the 1999
  *                   sub-palette bytes are raw indices into 256-colour palettes where EoL's
  *                   are colours / 8 of 2048: the renderer rescales by the palette's size
- *                   (AppearanceOverrides.subPaletteScale).
+ *                   (world-geom appearance.subPaletteScale).
  *   PhysicsDesc 1999 release (reader 0x44c640) = EoL: u32 flags, u32 state, MOVEMENT
  *                   {u32 len, bytes, u32 autonomous} else ANIMFRAME u32, POSITION
  *                   {u32 cell, 3 f32 origin, 4 f32 quat w,x,y,z}, MTABLE, STABLE, PETABLE,

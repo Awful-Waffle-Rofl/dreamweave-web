@@ -100,7 +100,7 @@ describe('GameUI appearance page: the wheel per part (happy-dom)', () => {
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.renderChargenModelInto = () => {};
     ui.setUIHost({ 
-      characterModelBuilder: { getChargenClothingColors: () => null, buildCharacterModel: () => null },
+      characterModelBuilder: { getChargenClothingColors: () => null },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
     // The chargen opens on RandomizeCharacter (gmCharGenMainUI ctor); script it to first entries.
@@ -211,7 +211,7 @@ describe('the row style arrows (ListenToElementMessage 0x1000030a / 0x1000030b)'
     previews = [];
     ui.renderChargenModelInto = (_c: unknown, rebuild: boolean) => { if (rebuild) previews.push({ ...ui.wizard.appearance }); };
     ui.setUIHost({ 
-      characterModelBuilder: { getChargenClothingColors: (_h: number, _g: number, a: { shirtStyle: number }) => colours(a), buildCharacterModel: () => null },
+      characterModelBuilder: { getChargenClothingColors: (_h: number, _g: number, a: { shirtStyle: number }) => colours(a) },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
     // The chargen opens on RandomizeCharacter (gmCharGenMainUI ctor); script it to first entries.
@@ -310,13 +310,13 @@ describe.skipIf(!existsSync(PORTAL_DAT) || !existsSync(LANG_DAT))('real DAT: the
     const { CharacterGenerator } = await import('../packages/dat-parser/src/file-types/CharacterGenerator.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
     const { mountGameUI } = await import('./_harness/gameui.js');
     db = new dat.DatDatabase(new Uint8Array(readFileSync(PORTAL_DAT)).buffer);
     tm = new TextureManager(db);
     const am = new AppearanceManager(db);
-    const builder = new CharacterModelBuilder(db, null as never, new ClothingRenderer(db, null as never, null as never, null as never), am);
+    const builder = new CharacterModelBuilder(db, null as never, new ClothingTables(db), am);
     sexCG = builder.getSexCG(Heritage.Aluvian, Gender.Male);
     H = await mountGameUI();
     const ui = H.ui;

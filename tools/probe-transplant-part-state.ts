@@ -1,7 +1,7 @@
 /**
  * FX.player-transplant-kills-part-emitters live probe (end of retail): an
  * endless emitter rides our character's part 12; we unequip and re-wield a
- * worn item (each an own ObjDescEvent → AppearanceOverrides part transplant)
+ * worn item (each an own ObjDescEvent → PartTransplant part transplant)
  * and report whether the emitter is still alive and still follows part 12,
  * plus the player's translucency and part count.
  *

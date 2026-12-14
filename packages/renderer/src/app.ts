@@ -15,7 +15,7 @@ export { MaterialFactory } from './models/MaterialFactory.js';
 export { ModelRenderer } from './models/ModelRenderer.js';
 export { buildGfxObjGeometry } from './models/GfxObjMesh.js';
 export { SetupModelRenderer } from './models/SetupModelRenderer.js';
-export { ClothingRenderer } from './models/ClothingRenderer.js';
+export { ClothingTables } from './models/ClothingTables.js';
 export { AppearanceManager } from './models/AppearanceManager.js';
 export { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
 export { getPartPlacements } from './models/SetupModelGroup.js';
