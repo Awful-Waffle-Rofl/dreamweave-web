@@ -111,9 +111,9 @@ export interface FloodCullTarget { applyFloodCull(drawnCells: ReadonlySet<number
  * The per-frame step main.ts runs for the server objects' unreached-cell rule (C2-ob), as one function so its order and arguments are pinned by a test that runs it (a call written
  * inline in main.ts is not): start the frame (`beginFrame`: the flood and the rule's drawn-cell answer are taken fresh for THIS frame's camera), then judge every object by the
  * cells the consumers draw, with the player's own cell (`playerCellForFlood`) exempt. Call it once per frame after the camera is final and AFTER `updateInteriorVisibility`
- * (which resets each object's culled flag and record, so a cull written before it is erased). `objects` is undefined before the object manager exists; the frame still starts.
+ * (which resets each object's culled flag and record, so a cull written before it is erased). `objects` is null or undefined before the object manager exists; the frame still starts.
  */
-export function cullObjectsByFlood(frame: CellFloodFrame, camera: CellCamera, objects: FloodCullTarget | undefined, inDungeon: boolean, dungeonCellId: number): void {
+export function cullObjectsByFlood(frame: CellFloodFrame, camera: CellCamera, objects: FloodCullTarget | null | undefined, inDungeon: boolean, dungeonCellId: number): void {
   frame.beginFrame();
   objects?.applyFloodCull(frame.consumerCells(camera), playerCellForFlood(inDungeon, dungeonCellId));
 }
