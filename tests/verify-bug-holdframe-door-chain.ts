@@ -20,7 +20,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
@@ -74,12 +73,10 @@ function syntheticDoorTable(): MotionTable {
   } as unknown as MotionTable;
 }
 
-/** A door group (part_0..part_N) wrapped in the real AnimatedEntity, registered with a real ServerObjectManager. */
+/** A door's real AnimatedEntity (its part frames are what the object's record gets), registered with a real ServerObjectManager. */
 async function makeDoor(portalDb: unknown, parts: number, table?: MotionTable, anim?: Animation) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-  const group = new THREE.Group();
-  for (let i = 0; i < parts; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
   const door = new AnimatedEntity(portalDb as never);
   if (table) {
     door.motionManager.setMotionTable(table);
@@ -90,57 +87,57 @@ async function makeDoor(portalDb: unknown, parts: number, table?: MotionTable, a
   }
   som.registerAnimatedEntity(GUID, door);
   const tick = (seconds: number) => { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) som.updateAnimations(1 / 60); };
-  return { som, group, door, tick };
+  return { som, door, tick };
 }
 
 describe('BUG.holdframe-cycle-renders-frame-zero — door open/close chain (synthetic 0x09000016)', () => {
-  const x = (g: THREE.Group) => g.getObjectByName('part_0')!.position.x;
+  const x = (d: AnimatedEntity) => d.posedFrames()[0].origin.x;
 
   it('On: the Off→On link swings 0→31, then the On hold cycle keeps frame 31', async () => {
-    const { som, group, door, tick } = await makeDoor({ getFileData: () => null }, 1, syntheticDoorTable(), syntheticDoorAnim());
+    const { som, door, tick } = await makeDoor({ getFileData: () => null }, 1, syntheticDoorTable(), syntheticDoorAnim());
     tick(0.1);
-    expect(x(group)).toBe(0); // closed: Off holds frame 0
+    expect(x(door)).toBe(0); // closed: Off holds frame 0
     som.handleMovementEvent(doorEvent(ON) as never);
     tick(0.5);
-    expect(x(group)).toBeGreaterThan(5);
-    expect(x(group)).toBeLessThan(31);
+    expect(x(door)).toBeGreaterThan(5);
+    expect(x(door)).toBeLessThan(31);
     tick(1.0);
     expect(door.motionManager.stance).toBe(ON_KEY);
     expect(door.motionManager.animationPlayer.currentFrameIndex).toBe(31);
-    expect(x(group)).toBe(31);
+    expect(x(door)).toBe(31);
     tick(5);
-    expect(x(group)).toBe(31); // held, rate 0
+    expect(x(door)).toBe(31); // held, rate 0
   });
 
   it('Off after On: the On→Off link plays in reverse (31→0) instead of snapping shut, then Off holds frame 0', async () => {
-    const { som, group, door, tick } = await makeDoor({ getFileData: () => null }, 1, syntheticDoorTable(), syntheticDoorAnim());
+    const { som, door, tick } = await makeDoor({ getFileData: () => null }, 1, syntheticDoorTable(), syntheticDoorAnim());
     som.handleMovementEvent(doorEvent(ON) as never);
     tick(2);
-    expect(x(group)).toBe(31);
+    expect(x(door)).toBe(31);
     som.handleMovementEvent(doorEvent(OFF) as never);
     expect(door.motionManager.isPlayingAction).toBe(true);
     tick(1 / 60);
-    expect(x(group)).toBe(31); // reverse node starts at high + 1 − F_EPSILON
+    expect(x(door)).toBe(31); // reverse node starts at high + 1 − F_EPSILON
     tick(0.5);
-    expect(x(group)).toBeGreaterThan(0);
-    expect(x(group)).toBeLessThan(31);
+    expect(x(door)).toBeGreaterThan(0);
+    expect(x(door)).toBeLessThan(31);
     tick(1.0);
     expect(door.motionManager.stance).toBe(OFF_KEY);
-    expect(x(group)).toBe(0);
+    expect(x(door)).toBe(0);
     tick(5);
-    expect(x(group)).toBe(0);
+    expect(x(door)).toBe(0);
   });
 
   it('a re-sent On while open (same style, same substate) keeps the open pose — no replayed swing', async () => {
-    const { som, group, door, tick } = await makeDoor({ getFileData: () => null }, 1, syntheticDoorTable(), syntheticDoorAnim());
+    const { som, door, tick } = await makeDoor({ getFileData: () => null }, 1, syntheticDoorTable(), syntheticDoorAnim());
     som.handleMovementEvent(doorEvent(ON) as never);
     tick(2);
     som.handleMovementEvent(doorEvent(ON) as never);
     expect(door.motionManager.isPlayingAction).toBe(false);
     tick(1 / 60);
-    expect(x(group)).toBe(31);
+    expect(x(door)).toBe(31);
     tick(0.5);
-    expect(x(group)).toBe(31);
+    expect(x(door)).toBe(31);
   });
 });
 
@@ -155,11 +152,11 @@ describe.skipIf(!hasDat)('BUG.holdframe-cycle-renders-frame-zero — the real 0x
     anim = new AnimationFile(new DatReader(portalDb.getFileData(DOOR_ANIM)!));
   });
 
-  /** part_i's quaternion vs the animation's frame f (AnimatedEntity's Z-up → Y-up swap). */
-  const posedAt = (group: THREE.Group, f: number): boolean => anim.partFrames[f].frames.every((fr, i) => {
-    const q = group.getObjectByName(`part_${i}`)!.quaternion;
-    return Math.abs(q.w - fr.orientation.w) < 1e-6 && Math.abs(q.x + fr.orientation.x) < 1e-6
-      && Math.abs(q.y + fr.orientation.z) < 1e-6 && Math.abs(q.z + fr.orientation.y) < 1e-6;
+  /** part i's posed orientation vs the animation's frame f. */
+  const posedAt = (door: AnimatedEntity, f: number): boolean => anim.partFrames[f].frames.every((fr, i) => {
+    const q = door.posedFrames()[i].orientation;
+    return Math.abs(q.w - fr.orientation.w) < 1e-6 && Math.abs(q.x - fr.orientation.x) < 1e-6
+      && Math.abs(q.y - fr.orientation.y) < 1e-6 && Math.abs(q.z - fr.orientation.z) < 1e-6;
   });
 
   it('the table is what the chain assumes: On holds low 31 at rate 0, Off holds 0; the links run ±30', async () => {
@@ -176,17 +173,17 @@ describe.skipIf(!hasDat)('BUG.holdframe-cycle-renders-frame-zero — the real 0x
   });
 
   it('open settles on frame 31, close swings back and settles on frame 0', async () => {
-    const { som, group, tick } = await makeDoor(portalDb, anim.numParts);
+    const { som, door, tick } = await makeDoor(portalDb, anim.numParts);
     tick(0.1);
-    expect(posedAt(group, 0)).toBe(true);
+    expect(posedAt(door, 0)).toBe(true);
     som.handleMovementEvent(doorEvent(ON) as never);
     tick(2);
-    expect(posedAt(group, 31)).toBe(true);
+    expect(posedAt(door, 31)).toBe(true);
     som.handleMovementEvent(doorEvent(OFF) as never);
     tick(0.5);
-    expect(posedAt(group, 31)).toBe(false);
-    expect(posedAt(group, 0)).toBe(false);
+    expect(posedAt(door, 31)).toBe(false);
+    expect(posedAt(door, 0)).toBe(false);
     tick(1.5);
-    expect(posedAt(group, 0)).toBe(true);
+    expect(posedAt(door, 0)).toBe(true);
   });
 });
