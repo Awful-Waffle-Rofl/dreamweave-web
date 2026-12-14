@@ -234,7 +234,7 @@ export function attachHeldChild(
 
 /**
  * The wield step's record write (C1b-3d-1): `copy`, hung on `part` as the held item `wieldedGuid` at `parentLocation`, gets a record of its own, listed on the record of the
- * root `part` hangs under (the holder's, or an atlatl copy's for a dart); the copy's parts and live translucency are filed. The only writer of a holder's `held` list: no
+ * root `part` hangs under (the holder's; when the caller's `getObjectByName('part_N')` lands on a held copy's own part, that copy's record: a name collision, not a design, which slice 3d-3 removes with the copy tree); the copy's parts and live translucency are filed. The only writer of a holder's `held` list: no
  * tree walk finds copies, and a copy taken off the tree leaves the list where it is taken off (`dropHeldRecord`: destroyDrawnTree, a replaced copy, an orphan of an
  * appearance rebuild; `dropHeldRecordsOf`: a deleted holder). A holder with no record (a clone, a preview figure) writes nothing. Not per frame.
  */

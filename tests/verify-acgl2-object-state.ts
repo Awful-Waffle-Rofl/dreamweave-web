@@ -1029,7 +1029,7 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     expect(heldRecordPoolSize()).toBe(before);
   });
 
-  it('a dart hung on its atlatl is listed on the atlatl copy\'s record, not the holder\'s; replacing the atlatl hands the dart\'s record back with it', () => {
+  it('a copy hung on a part of another copy (what a depth-first getObjectByName(\'part_N\') collision does to a dart: not intended, 3d-3 removes it) is listed on that copy\'s record, not the holder\'s; replacing the outer copy hands the inner record back with it', () => {
     const som = makeSom({ n: 3 });
     const obj = som.createObject(data(0x50000044))!;
     const atlatl = wield(obj, 0x80000044, 1, 'part_0');
