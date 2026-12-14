@@ -22751,7 +22751,8 @@ async function main() {
       pinBeams.update([entry(1, a, 'Probe'), entry(2, b, 'Camp')], pinViewer, false, cam);
       navBeam.clear();
     } else {
-      const p = at(2, 24);
+      // 12 m ahead and 5 m to the side, on open ground: 24 m straight ahead is behind the Eastham square's building (the beam's lower part is hidden, its top is above the frame).
+      const p = at(-5, 12);
       const step = { kind: 0, flags: 0, cell, x: p.x, y: p.y, z: playerFeetY, realm: 0, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Probe waypoint' };
       navBeam.update({ kind: 'route', indicator: 2, current: 0, steps: [step] }, pinViewer, false, cell, null, cam);
       pinBeams.clear();
