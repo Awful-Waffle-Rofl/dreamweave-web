@@ -281,6 +281,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
         if (build === PARENT && scene === o.scenes[0] && o.views > 0) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${CONTROL_NUDGE_RAD})`);
           await page.waitForTimeout(o.holdMs);
+          if (threeHide) { const h = await page.evaluate(SKY_PROBES.skyemitters.three); hidden[build] = (hidden[build] ?? true) && threeEmittersHidden(h); } // the control capture too
           const nudged = await captureFrame(page, o.warm, { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           const first = shots.parent.find((s) => s.scene === scene && s.view === 0)!.capture;
           // Thresholded like the views: a byte-level diff of two same-login captures already differs by tens of thousands of pixels, so it saw a change in any frame and could never fail.
