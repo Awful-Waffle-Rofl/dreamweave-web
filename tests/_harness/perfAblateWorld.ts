@@ -77,8 +77,8 @@ export interface WorldSpec {
   pageFarInterior?: boolean; farInteriorCloses?: boolean;
   /** The page's ?backdropclip= state: the DreamWeave default is on (the row opens it with ?backdropclip=0, `pageFlagsFor`); the row's apply refuses on a page that has it on. */
   pageBackdropClip?: boolean;
-  /** perf/draw-merge: the page's ?overlayarray= and ?opaquesort= state (a perf-ablate row opens them with 0, `pageFlagsFor`). The fake's default is OFF (the shipped overlayarray default is ON, opaquesort OFF), so the terrain and program counts of every other test stay as they were. */
-  pageOverlayArray?: boolean; pageOpaqueSort?: boolean;
+  /** perf/draw-merge: the page's ?opaquesort= state (a perf-ablate row opens it with 0, `pageFlagsFor`). */
+  pageOpaqueSort?: boolean;
   /** ?backdropclipdry=1 on the page: the switch tags and acts on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
@@ -176,12 +176,7 @@ export interface FakeWorld {
   tick(): void;
   /** Mean drawn meshes per frame by scene-node name prefix, over the next `frames` frames (host-side, independent of the page tasks). */
   drawsByPrefix(prefix: string, frames: number): number;
-  /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
-  growTerrainPool(): THREE.Mesh;
-  /** Whether the page's terrain rebuild hook is installed. */
-  hasTerrainHook(): boolean;
   /** Install (or with null remove) the terrain rebuild hook, as applyTerrainCull does at boot. */
-  installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void;
 }
 
 const mesh = (name: string, instanced = false): THREE.Mesh => {
@@ -238,10 +233,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // A building fallback carries the land-cell tag (LandblockObjectStreamer.ts:1208); an interior EnvCell mesh does not (:818).
   if (spec.buildings > 0) { const f = mesh('building_fallback'); f.userData.acLandCell = true; add(f); buildingFallbacks.push(f); }
   for (let i = 0; i < (spec.cellMeshes ?? 0); i++) { const c = mesh(`envcell_${hex8(0xa8b40100 + i)}`); add(c); buildingFallbacks.push(c); }
-  const terrainMeshes: THREE.Mesh[] = [];
-  let terrainCullOn = false;
-  let terrainHook: ((m: THREE.Mesh) => void) | null = null;
-  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainMeshes.push(t); add(t); } // the fake is the page of the terrain.cull row, opened with ?terraincull=0 (culling is on by default in the game), so the pool meshes start with frustumCulled false
+  const terrainDraws: THREE.Mesh[] = [];
+  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainDraws.push(t); add(t); } // the fake is the page of the terrain.cull row, opened with ?terraincull=0 (culling is on by default in the game), so the pool meshes start with frustumCulled false
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
@@ -334,10 +327,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // acDebug.setBackdropSkips (main.ts, perf/indoor-backdrop-skip): both refinements are ON by default in DreamWeave; while the clip is live, every second indoor frame is an empty one (framesEmpty) and each frame drops one back portal (backPortalsSkipped).
   let skipEmptyOverride: boolean | null = null; let backPortalsOverride: boolean | null = null; let framesEmptyN = 0; let backPortalsN = 0;
   const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? true) && !clipDryNow;
-  // perf/draw-merge: acDebug.setOverlayArray / setOpaqueProgramSort. Live, the array merge folds the terrain pool's overlay draws (every pool mesh past the first, except each third, is not submitted: the merged
-  // groups), and the sort draws the world list ordered by (fake) program, which is the material id modulo 3, so the program changes between neighbours fall.
-  let overlayArrayOverride: boolean | null = null; let opaqueSortOverride: boolean | null = null;
-  const overlayArrayLive = (): boolean => overlayArrayOverride ?? spec.pageOverlayArray ?? false;
+  // perf/draw-merge: acDebug.setOpaqueProgramSort. The sort draws the world list ordered by (fake) program, which is the material id modulo 3, so the program changes between neighbours fall.
+  let opaqueSortOverride: boolean | null = null;
   const opaqueSortLive = (): boolean => opaqueSortOverride ?? spec.pageOpaqueSort ?? false;
   const fakeProgramOf = (m: unknown): number => ((m as { id?: number } | null)?.id ?? 0) % 3;
   let planesOverride: boolean | null = null; let planesDryNow = false;
@@ -537,10 +528,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       s.traverseVisible((o) => {
         if (!(o as THREE.Mesh).isMesh) return;
         // three's frustum test: a pool mesh with frustumCulled on and out of view (the fake: every other one) is not submitted.
-        if (o.frustumCulled && terrainMeshes.indexOf(o as THREE.Mesh) % 2 === 1) return;
-        if (clipLive() && terrainMeshes.indexOf(o as THREE.Mesh) % 4 === 0 && terrainMeshes.indexOf(o as THREE.Mesh) >= 0) return;
-        const ti = terrainMeshes.indexOf(o as THREE.Mesh);
-        if (overlayArrayLive() && ti > 0 && ti % 3 !== 0) return; // folded into a merged group
+        if (clipLive() && terrainDraws.indexOf(o as THREE.Mesh) % 4 === 0 && terrainDraws.indexOf(o as THREE.Mesh) >= 0) return;
         draws.push(o as THREE.Mesh);
       });
       if (opaqueSortLive()) draws.sort((a, b) => fakeProgramOf(a.material) - fakeProgramOf(b.material)); // Array.sort is stable: equal programs keep their order
@@ -628,10 +616,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         if (on !== undefined) unreachedEmittersOverride = on === null ? null : !!on;
         return { on: unreachedEmittersOverride ?? true, override: unreachedEmittersOverride, frames: 0, hidden: 0, hiddenLast: 0, examinedLast: 0, emitters: 0 };
       },
-      setOverlayArray: (on?: boolean | null) => {
-        if (on !== undefined) overlayArrayOverride = on === null ? null : !!on;
-        return { on: overlayArrayLive(), override: overlayArrayOverride, groups: overlayArrayLive() ? 3 : 0, arrays: 2, layers: 5 };
-      },
       setOpaqueProgramSort: (on?: boolean | null) => {
         if (on !== undefined) opaqueSortOverride = on === null ? null : !!on;
         return { on: opaqueSortLive(), override: opaqueSortOverride };
@@ -715,11 +699,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       ...(spec.acgl2 ? { acgl2: acgl2State } : {}),
       framePhases, sceneManager, datLightBudget, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
-      // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
-      terrainRenderer: {
-        poolMeshes: () => [...terrainMeshes],
-        setTerrainFrustumCull: (on: boolean, onRebuilt?: ((m: THREE.Mesh) => void) | null) => { terrainCullOn = on; if (onRebuilt !== undefined) terrainHook = onRebuilt; for (const m of terrainMeshes) m.frustumCulled = on; },
-      },
       skybox: { skyObject, skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
       contentSize: { sceneChildren: scene.children.length },
@@ -813,11 +792,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     page, scene, clock: () => clock, som, gameUI, sceneManager, renderer, tick,
     fight: { overlay: combatOverlay, spellEffects, disposed: () => disposed },
     longFrame(ms: number): void { for (const o of observers) o.queue.push({ entryType: o.type, duration: ms, blockingDuration: Math.max(0, ms - 50) }); },
-    /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
-    growTerrainPool(): THREE.Mesh { const t = mesh(''); t.frustumCulled = terrainCullOn; terrainMeshes.push(t); add(t); if (terrainCullOn) terrainHook?.(t); return t; },
-    /** Whether the page's terrain rebuild hook is installed (test only). */
-    hasTerrainHook: (): boolean => terrainHook !== null,
-    installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void { terrainHook = h; },
     drawsByPrefix(prefix: string, frames: number): number {
       let n = 0;
       const orig = renderer.renderBufferDirect;
@@ -832,11 +806,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOverlayArray' | 'pageOpaqueSort' | 'pageFarInterior'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOverlayArray?: boolean; pageOpaqueSort?: boolean; pageFarInterior?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOpaqueSort' | 'pageFarInterior'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOpaqueSort?: boolean; pageFarInterior?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'overlayarray') out.pageOverlayArray = on; else if (k === 'opaquesort') out.pageOpaqueSort = on; else if (k === 'farinterior') out.pageFarInterior = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'opaquesort') out.pageOpaqueSort = on; else if (k === 'farinterior') out.pageFarInterior = on;
   }
   return out;
 }

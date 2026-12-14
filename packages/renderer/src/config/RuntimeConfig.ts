@@ -98,11 +98,6 @@ export interface RuntimeConfig {
    */
   doorwayCull?: false;
   /**
-   * DreamWeave fork: the terrain frustum culling's deployment kill switch (dreamweave/perf/terrainCull.ts, handed over by setEdition). Culling is on by default; config.json
-   * `"terrainCull": false` turns it off for every player (the same as `?terraincull=0`, and not overridable by `?terraincull=1`). Present only when false.
-   */
-  terrainCull?: false;
-  /**
    * DreamWeave fork: the doorway cull's second stage's deployment kill switch (dreamweave/world/portalViews.ts, handed over by setEdition and read by
    * dreamweave/world/doorwayRectCull.ts). The stage is on by default; config.json `"doorwayPlanes": false` turns it off for every player (the same as `?doorwayplanes=0`, and not
    * overridable by `?doorwayplanes=1`) and leaves the rest of the doorway cull running. Present only when false.
@@ -235,7 +230,6 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     if (dreamweave && (file as Record<string, unknown>).telemetry === true) cfg.telemetry = true;
     if (dreamweave && (file as Record<string, unknown>).doorwayCull === false) cfg.doorwayCull = false;
-    if (dreamweave && (file as Record<string, unknown>).terrainCull === false) cfg.terrainCull = false;
     if (dreamweave && (file as Record<string, unknown>).doorwayPlanes === false) cfg.doorwayPlanes = false;
     if (dreamweave && (file as Record<string, unknown>).backdropClip === false) cfg.backdropClip = false;
     if (dreamweave && (file as Record<string, unknown>).shadowIndoorSkip === false) cfg.shadowIndoorSkip = false;

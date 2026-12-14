@@ -24,7 +24,7 @@ export interface OptionSources {
   mipBias(): number;
   /** Render.EnvironmentTextureDetail as a power-of-two shift (TextureSamplerPrefs.shiftFor('environment')). */
   environmentTextureShift(): number;
-  /** The far-terrain LOD scheme in force (the Distant Terrain Detail row through the Classic rule: TerrainRenderer.farLodSchemeInForce). */
+  /** The far-terrain LOD scheme in force (the Distant Terrain Detail row through the Classic rule: the landblock events record's `farLodScheme`, written by the far-terrain driver). */
   farLodScheme(): FarLodScheme;
   /**
    * The "Environment Detail Textures" option (`DetailTexturing.isEnabled`: Render.BuildingDetailTextures, `SmartBox::SetDetailTexturing @ 00451df0`, default on in

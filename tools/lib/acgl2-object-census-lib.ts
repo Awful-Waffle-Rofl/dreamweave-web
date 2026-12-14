@@ -63,6 +63,45 @@ export interface CensusCapture {
   feed: { tracked: number; held: number; drawn: number; faults: number; declined: Record<string, number> } | null;
 }
 
+/** Whether the capture holds any object other than the own character (objectsTotal counts the own character too, so it is never 0 on a logged-in page). */
+export function hasNonOwnObjects(cap: Pick<CensusCapture, 'objects'>): boolean { return cap.objects.some((o) => !o.own); }
+
+/** Page task: advance a few frames (frame time 0) and return the feed's `not-live` decline count (null when there is no feed or game loop). No backtick may appear in this string. */
+export function notLiveProbeJs(frames = 3): string {
+  return `(() => {
+  const ac = window.__ac, T = window.__twin, h = ac && ac.acgl2, feed = h && typeof h.objectFeed === 'function' ? h.objectFeed() : null;
+  if (!T || typeof T.loop !== 'function' || !feed) return null;
+  const realRaf = window.requestAnimationFrame;
+  if (typeof feed.traceWhy === 'function') feed.traceWhy(true);
+  for (let i = 0; i < ${frames}; i++) { window.requestAnimationFrame = () => 0; try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; } }
+  const d = feed.counts && feed.counts.declined;
+  return d && typeof d[5] === 'number' ? d[5] : null;
+})()`;
+}
+
+export interface SettleResult { settled: boolean; count: number | null; waitedMs: number; polls: number }
+
+/**
+ * Poll the feed's not-live decline count until it has been unchanged for `stable` consecutive samples, bounded by `timeoutMs`. The indoor cell feed fills in over
+ * the first seconds, and objects it has not yet resolved are declined as not-live: sampling before it settles reads them as MISSING. A probe that returns null (no feed)
+ * ends the wait unsettled. `wait` and `now` are injected so a test runs it on a fake clock.
+ */
+export async function settleNotLive(probe: () => Promise<number | null>, wait: (ms: number) => Promise<void>, opts: { stable?: number; pollMs?: number; timeoutMs?: number; now?: () => number } = {}): Promise<SettleResult> {
+  const stable = opts.stable ?? 3, pollMs = opts.pollMs ?? 1000, timeoutMs = opts.timeoutMs ?? 15_000, now = opts.now ?? Date.now;
+  const t0 = now();
+  let last: number | null = null, streak = 0, polls = 0;
+  for (;;) {
+    const c = await probe();
+    polls++;
+    if (c === null) return { settled: false, count: null, waitedMs: now() - t0, polls };
+    streak = c === last ? streak + 1 : 1;
+    last = c;
+    if (streak >= stable) return { settled: true, count: c, waitedMs: now() - t0, polls };
+    if (now() - t0 >= timeoutMs) return { settled: false, count: c, waitedMs: now() - t0, polls };
+    await wait(pollMs);
+  }
+}
+
 /**
  * The page task: run `warm` frames (frame time 0: nothing advances) (acgl2 is on), then read the host's object
  * records, the feed's verdicts and the camera matrices. No backtick may appear in this string.

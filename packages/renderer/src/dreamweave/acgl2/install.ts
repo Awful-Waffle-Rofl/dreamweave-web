@@ -534,6 +534,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   function hookBody(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
+    hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
     acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
     // A frame acgl2 cannot draw is the matrix walk and a clear: acgl2 is off or not built, the context is lost, the view has no feed (indoors without the cell feed), or the camera
     // lacks the world mirror (acgl2's winding assumes it; every real camera has it, CORE.18). Nothing is handed to three.

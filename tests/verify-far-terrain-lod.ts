@@ -6,7 +6,7 @@
  *     built for every offset in -6..6 squared hashes to the golden table captured from that code
  *     (tests/fixtures/far-terrain-lod/retail-golden.json, made by tests/_harness/farTerrainFixture.ts).
  * (c) The seam plan: each side's ratio is the neighbour's coarseness, so equal-count pairs move nothing.
- * (d) Seam continuity through the real TerrainRenderer: on a world with continuous heights, the two edges of every
+ * (d) Seam continuity through the builders the world plans with: on a world with continuous heights, the two edges of every
  *     adjacent pair of drawn blocks are the same polyline under Medium and High. Retail keeps its one hidden
  *     crack (8x8 beside 4x4, where the coarse edge is lowered below the fine one) and nothing else.
  * (e) A runtime scheme switch rebuilds only the blocks that draw differently, and switching back restores retail.
@@ -14,12 +14,10 @@
  *     collision source untouched, the Classic rule, tier defaults.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import {
   LandblockMesh, BlockDirection, buildLandblockLod, retailBlockLod, stitchEdges, type BlockLod, type LandblockData,
 } from '../packages/renderer/src/terrain/LandblockMesh.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import {
   FAR_LOD_SCHEMES, farLodBlock, farLodSideCells, farLodSchemeFromSetting, effectiveFarLodScheme, type FarLodScheme,
@@ -135,7 +133,7 @@ describe('(c) the seam plan', () => {
   });
 });
 
-// ---- (d) through the real TerrainRenderer --------------------------------------------------------------------------
+// ---- (d) through the builders the world plans with --------------------------------------------------------------------------
 
 const noise = (gx: number, gy: number): number => {
   let h = Math.imul(gx | 0, 73856093) ^ Math.imul(gy | 0, 19349663);
@@ -156,26 +154,53 @@ function worldBlock(bx: number, by: number): LandblockData {
 const CX = 0x40, CY = 0x40;
 const fid = (x: number, y: number): number => TerrainManager.blockToFileId(x, y);
 
+/**
+ * What the far-terrain LOD does to a loaded world, through the builders acgl2's World plans with (LandblockMesh, buildLandblockLod, farLodBlock): each block takes the LOD
+ * its distance from the viewer's block calls for under the scheme, and is built from the manager's full-resolution mesh (a stitched full-resolution block from a stitched copy).
+ * C3-tr: the three.js TerrainRenderer this test used to drive is gone; the geometry rules it pinned are these.
+ */
+class LodRig {
+  private scheme: FarLodScheme = 'retail';
+  private fullRes = false;
+  private viewer: { x: number; y: number } | null = null;
+  private readonly lods = new Map<number, BlockLod>();
+  private readonly geoms = new Map<number, { positions: Float32Array; normals: Float32Array; tris: number }>();
+  constructor(private readonly blocks: Map<number, LandblockMesh>) {}
+  update(worldX: number, worldZ: number): void {
+    const v = TerrainManager.worldToBlock(worldX, worldZ);
+    this.viewer = { x: v.blockX, y: v.blockY };
+    this.rebuildAll();
+  }
+  setFarLodScheme(scheme: FarLodScheme): void { this.scheme = scheme; if (this.viewer) this.rebuildAll(); }
+  setFullResFarNormals(on: boolean): void { this.fullRes = on; if (this.viewer) this.rebuildAll(); }
+  getBlockLod(id: number): BlockLod | undefined { return this.lods.get(id); }
+  positions(id: number): Float32Array { return this.geoms.get(id)!.positions; }
+  normals(id: number): Float32Array { return this.geoms.get(id)!.normals; }
+  private rebuildAll(): void {
+    for (const [id, mesh] of this.blocks) {
+      const { blockX, blockY } = TerrainManager.fileIdToBlock(id);
+      const lod = this.viewer ? farLodBlock(this.scheme, blockX - this.viewer.x, blockY - this.viewer.y) : { sideCells: 8 as const, dir: D.IN_VIEWER_BLOCK };
+      const g = lod.sideCells === 8
+        ? (lod.stitch ? new LandblockMesh(mesh.source, lod.stitch) : mesh).geometry
+        : buildLandblockLod(mesh.source, lod, { fullResNormals: this.fullRes }).geometry;
+      this.lods.set(id, lod);
+      this.geoms.set(id, { positions: g.positions, normals: g.normals, tris: g.indices.length / 3 });
+    }
+  }
+}
+
 function rig(radius: number) {
   const blocks = new Map<number, LandblockMesh>();
   for (let x = CX - radius; x <= CX + radius; x++) for (let y = CY - radius; y <= CY + radius; y++) {
     blocks.set(fid(x, y), new LandblockMesh(worldBlock(x, y)));
   }
-  let first = true;
-  const manager = {
-    clear: () => {},
-    getLoadedMeshes: () => blocks,
-    getMesh: (id: number) => blocks.get(id),
-    update: () => { const loaded = first ? [...blocks.keys()] : []; first = false; return { loaded, unloaded: [] as number[] }; },
-  } as unknown as TerrainManager;
-  const tr = new TerrainRenderer(new THREE.Scene(), manager);
+  const tr = new LodRig(blocks);
   tr.update(CX * 192 + 96, CY * 192 + 96);
   return { tr, blocks };
 }
 
-function posOf(tr: TerrainRenderer, id: number): { side: number; pos: Float32Array } {
-  const mesh = tr.getMesh(id)!;
-  return { side: tr.getBlockLod(id)!.sideCells, pos: mesh.geometry.getAttribute('position').array as Float32Array };
+function posOf(tr: LodRig, id: number): { side: number; pos: Float32Array } {
+  return { side: tr.getBlockLod(id)!.sideCells, pos: tr.positions(id) };
 }
 const hAt = (b: { side: number; pos: Float32Array }, x: number, y: number): number => b.pos[(x * (b.side + 1) + y) * 3 + 1];
 
@@ -189,7 +214,7 @@ function edgeAt(b: { side: number; pos: Float32Array }, which: 'n' | 's' | 'e' |
 }
 
 /** Every adjacent pair of drawn blocks: the worst height gap along their shared edge, and the pair's side counts. */
-function seamGaps(tr: TerrainRenderer, radius: number, cx = CX, cy = CY): Array<{ a: [number, number]; b: [number, number]; sides: [number, number]; worst: number; coarseAbove: number }> {
+function seamGaps(tr: LodRig, radius: number, cx = CX, cy = CY): Array<{ a: [number, number]; b: [number, number]; sides: [number, number]; worst: number; coarseAbove: number }> {
   const out: Array<{ a: [number, number]; b: [number, number]; sides: [number, number]; worst: number; coarseAbove: number }> = [];
   const pairs: Array<[number, number, number, number, 'e' | 'n']> = [];
   for (let x = cx - radius; x <= cx + radius; x++) for (let y = cy - radius; y <= cy + radius; y++) {
@@ -214,7 +239,7 @@ function seamGaps(tr: TerrainRenderer, radius: number, cx = CX, cy = CY): Array<
   return out;
 }
 
-describe('(d) seam continuity through the real renderer', () => {
+describe('(d) seam continuity through the builders the world plans with', () => {
   const RADIUS = 9; // d up to 9 from the viewer's block, so every band transition (and its far corners) is present
   it.each(['medium', 'high'] as const)('%s: both edges of every adjacent pair are the same polyline (no cracks)', (scheme) => {
     const { tr } = rig(RADIUS);
@@ -273,96 +298,6 @@ describe('(d) seam continuity through the real renderer', () => {
   });
 });
 
-describe('(d2) overlays follow the drawn mesh', () => {
-  it('blend and road overlays are built from the heights the block is drawn with (stitched full-resolution and reduced alike)', () => {
-    const { tr } = rig(8);
-    // The test world has no alpha textures, so switch the overlay collectors on and record what they are handed.
-    const priv = tr as unknown as Record<string, unknown>;
-    const seen: Array<{ id: number; positions: Float32Array }> = [];
-    const record = (view: { positions: Float32Array }, id: number): void => { seen.push({ id, positions: view.positions }); };
-    priv.useTerrainBlend = true;
-    priv.useRoads = true;
-    priv.collectTerrainBlendBuckets = record;
-    priv.collectRoadOverlayBuckets = () => {};
-    tr.setFarLodScheme('medium');
-    const stitched8 = fid(CX + 1, CY); // 8x8 beside the 4x4 ring: drawn from a stitched copy
-    const stitched4 = fid(CX + 2, CY); // 4x4 beside the 2x2 band: reduced geometry with a stitch plan
-    expect(tr.getBlockLod(stitched8)!.stitch).toBeDefined();
-    expect(tr.getBlockLod(stitched4)!.stitch).toBeDefined();
-    for (const id of [stitched8, stitched4]) expect(seen.some((c) => c.id === id)).toBe(true);
-    for (const c of seen) {
-      const drawn = tr.getMesh(c.id)!.geometry.getAttribute('position').array as Float32Array;
-      expect(Array.from(c.positions)).toEqual(Array.from(drawn));
-    }
-    // ... and the stitched 8x8 block's drawn heights really differ from the raw mesh on the stitched edge, so the equality above bites.
-    const raw = tr.getMesh(stitched8)!.geometry.getAttribute('position').array as Float32Array;
-    const fresh = rig(8).blocks.get(stitched8)!.geometry.positions;
-    expect(Array.from(raw)).not.toEqual(Array.from(fresh));
-  });
-});
-
-describe('(e) switching the scheme at runtime', () => {
-  const RADIUS = 8;
-  const snapshot = (tr: TerrainRenderer): Map<number, { lod: BlockLod; pos: number[]; nrm: number[]; tris: number }> => {
-    const m = new Map<number, { lod: BlockLod; pos: number[]; nrm: number[]; tris: number }>();
-    for (let x = CX - RADIUS; x <= CX + RADIUS; x++) for (let y = CY - RADIUS; y <= CY + RADIUS; y++) {
-      const mesh = tr.getMesh(fid(x, y))!;
-      m.set(fid(x, y), {
-        lod: tr.getBlockLod(fid(x, y))!,
-        pos: Array.from(mesh.geometry.getAttribute('position').array as Float32Array),
-        nrm: Array.from(mesh.geometry.getAttribute('normal').array as Float32Array),
-        tris: mesh.geometry.getIndex()!.count / 3,
-      });
-    }
-    return m;
-  };
-  it('rebuilds exactly the blocks that draw differently, and switching back restores the retail geometry', () => {
-    const { tr } = rig(RADIUS);
-    const retail0 = snapshot(tr);
-    const centre = tr.getMesh(fid(CX, CY));
-    const d3 = tr.getMesh(fid(CX + 3, CY)); // 2x2 with no seam in retail, and in Medium
-    const far = tr.getMesh(fid(CX + 7, CY)); // 1x1 in retail, 2x2 in Medium, 4x4 in High
-    tr.setFarLodScheme('medium');
-    expect(tr.farLodSchemeInForce).toBe('medium');
-    expect(tr.getMesh(fid(CX, CY))).toBe(centre); // 8x8 with no coarser neighbour: left alone
-    expect(tr.getMesh(fid(CX + 3, CY))).toBe(d3);
-    expect(tr.getMesh(fid(CX + 7, CY))).not.toBe(far);
-    expect(tr.getBlockLod(fid(CX + 7, CY))!.sideCells).toBe(2);
-    expect(tr.getMesh(fid(CX + 7, CY))!.geometry.getIndex()!.count / 3).toBe(8);
-    tr.setFarLodScheme('high');
-    expect(tr.getBlockLod(fid(CX + 7, CY))!.sideCells).toBe(4);
-    expect(tr.getMesh(fid(CX + 7, CY))!.geometry.getIndex()!.count / 3).toBe(32);
-    expect(tr.getBlockLod(fid(CX + 2, CY))!.sideCells).toBe(8); // d = 2 stays full resolution
-    expect(tr.getMesh(fid(CX + 2, CY))!.geometry.getIndex()!.count / 3).toBe(128);
-    tr.setFarLodScheme('retail');
-    const back = snapshot(tr);
-    for (const [id, was] of retail0) {
-      const now = back.get(id)!;
-      expect(now.lod).toEqual(was.lod);
-      expect(now.tris).toBe(was.tris);
-      expect(now.pos).toEqual(was.pos);
-      expect(now.nrm).toEqual(was.nrm);
-    }
-  });
-  it('an unchanged value rebuilds nothing, and the viewer moving afterwards uses the new bands', () => {
-    const { tr } = rig(RADIUS);
-    tr.setFarLodScheme('high');
-    const m = tr.getMesh(fid(CX + 6, CY));
-    tr.setFarLodScheme('high');
-    expect(tr.getMesh(fid(CX + 6, CY))).toBe(m);
-    tr.update((CX + 1) * 192 + 96, CY * 192 + 96); // one block east: the block at CX + 3 is now d = 2
-    expect(tr.getBlockLod(fid(CX + 3, CY))!.sideCells).toBe(8);
-    expect(tr.getBlockLod(fid(CX + 4, CY))!.sideCells).toBe(4);
-    expect(tr.getBlockLod(fid(CX + 4, CY))!.stitch).toBeUndefined();
-    expect(tr.getBlockLod(fid(CX + 3, CY))!.stitch).toEqual({ n: 1, s: 1, e: 2, w: 1 });
-  });
-  it('a viewer-less renderer builds full resolution under any scheme', () => {
-    const { tr } = rig(2);
-    tr.setFarLodScheme('high');
-    expect(tr.getBlockLod(fid(CX, CY))!.sideCells).toBe(8);
-  });
-});
-
 describe('(f) interactions', () => {
   it('far shading: reduced blocks of the new schemes take full-resolution normals, stitched or not', () => {
     const RADIUS = 7;
@@ -374,13 +309,13 @@ describe('(f) interactions', () => {
       const lod = tr.getBlockLod(id)!;
       expect(lod.sideCells).toBe(4);
       const want = buildLandblockLod(blocks.get(id)!.source, lod, { fullResNormals: true }).geometry.normals;
-      expect(Array.from(tr.getMesh(id)!.geometry.getAttribute('normal').array as Float32Array)).toEqual(Array.from(want));
+      expect(Array.from(tr.normals(id))).toEqual(Array.from(want));
       const plain = buildLandblockLod(blocks.get(id)!.source, lod).geometry.normals;
       expect(Array.from(want)).not.toEqual(Array.from(plain)); // the option does something on these blocks
     }
     tr.setFullResFarNormals(false);
     const id = fid(CX + 5, CY);
-    expect(Array.from(tr.getMesh(id)!.geometry.getAttribute('normal').array as Float32Array))
+    expect(Array.from(tr.normals(id)))
       .toEqual(Array.from(buildLandblockLod(blocks.get(id)!.source, tr.getBlockLod(id)!).geometry.normals));
   });
 

@@ -175,7 +175,7 @@ describe('planTransition', () => {
     expect(sceneKey(tent)).not.toBe(sceneKey(crowdA));
   });
   it('handleLeaks ignores the handles that change on their own; handleResetJs builds the setter call from the baseline, or null for an unknown handle', () => {
-    expect(handleLeaks({ a: '1', 'terrainPool.frustumCulled': 'on' }, { a: '1', 'terrainPool.frustumCulled': 'off' })).toEqual([]);
+    expect(handleLeaks({ a: '1', 'serverObjectManager.remoteTransitionWorld': 'on' }, { a: '1', 'serverObjectManager.remoteTransitionWorld': 'off' })).toEqual([]);
     expect(handleLeaks({ 'acDebug.unreachedObjects': 'null' }, { 'acDebug.unreachedObjects': 'false' })).toEqual(['acDebug.unreachedObjects: null -> false']);
     expect(handleResetJs('acDebug.unreachedObjects', 'null')).toContain('d.setUnreachedObjects(null)');
     expect(handleLeaks({ 'acDebug.unreachedEmitters': 'null' }, { 'acDebug.unreachedEmitters': 'false' })).toEqual(['acDebug.unreachedEmitters: null -> false']);
