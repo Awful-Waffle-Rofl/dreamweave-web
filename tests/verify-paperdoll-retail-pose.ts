@@ -9,7 +9,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import {
   ChargenAnimationEnum, PaperdollPoser, paperdollAnimationEnum, paperdollFrameIndex,
   HERITAGE_OLTHOI, HERITAGE_OLTHOI_ACID, CHARGEN_ANIMATION_DIDS,
@@ -22,19 +21,6 @@ import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = fs.existsSync(PORTAL);
 
-function figure(parts: number): THREE.Group {
-  const g = new THREE.Group();
-  for (let i = 0; i < parts; i++) {
-    const p = new THREE.Object3D();
-    p.name = `part_${i}`;
-    // a "combat stance": every part twisted and displaced
-    p.position.set(9, 9, 9);
-    p.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 1.2);
-    g.add(p);
-  }
-  return g;
-}
-
 describe('paperdoll animation choice (no DAT)', () => {
   it('humans and the other heritages use PaperDollAnimation; Olthoi use their own', () => {
     expect(paperdollAnimationEnum(1)).toBe(ChargenAnimationEnum.PaperDollAnimation);
@@ -46,10 +32,8 @@ describe('paperdoll animation choice (no DAT)', () => {
     expect(paperdollFrameIndex(30)).toBe(1);
     expect(paperdollFrameIndex(1)).toBe(0);
   });
-  it('without a portal DAT the poser leaves the figure alone', () => {
-    const g = figure(2);
-    expect(new PaperdollPoser(null).pose(g, 1)).toBe(false);
-    expect(g.children[0].position.x).toBe(9);
+  it('without a portal DAT the poser has no frames (the view is then not drawn)', () => {
+    expect(new PaperdollPoser(null).framesFor(1)).toBeNull();
   });
 });
 
@@ -61,18 +45,17 @@ describe.skipIf(!hasDat)('paperdoll pose from the DAT', () => {
     expect(new PaperdollPoser(db).animationDid(1)).toBe(CHARGEN_ANIMATION_DIDS[ChargenAnimationEnum.PaperDollAnimation]);
   });
 
-  it('overwrites a live combat pose with PaperDollAnimation frame 1', () => {
+  it('framesFor is PaperDollAnimation frame 1 (the held doll frame), not a live pose', () => {
     const did = new PaperdollPoser(db).animationDid(1);
     const anim = new Animation(new DatReader(db.getFileData(did)!));
-    const g = figure(anim.numParts);
-    expect(new PaperdollPoser(db).pose(g, 1)).toBe(true);
-    const f = anim.partFrames[paperdollFrameIndex(anim.numFrames)].frames[0];
-    const p0 = g.children[0];
-    // AC Z-up → three Y-up (AnimatedEntity.applyPartTransforms)
-    expect(p0.position.x).toBeCloseTo(f.origin.x, 5);
-    expect(p0.position.y).toBeCloseTo(f.origin.z, 5);
-    expect(p0.position.z).toBeCloseTo(f.origin.y, 5);
-    expect(p0.quaternion.w).toBeCloseTo(f.orientation.w, 5);
-    for (const c of g.children) expect(c.position.x).not.toBe(9);
+    const frames = new PaperdollPoser(db).framesFor(1);
+    expect(frames).not.toBeNull();
+    expect(frames).toBe(anim.partFrames[paperdollFrameIndex(anim.numFrames)].frames.length ? frames : null);
+    expect(frames!.length).toBe(anim.numParts);
+    const want = anim.partFrames[paperdollFrameIndex(anim.numFrames)].frames[0];
+    expect(frames![0].origin.x).toBeCloseTo(want.origin.x, 5);
+    expect(frames![0].origin.y).toBeCloseTo(want.origin.y, 5);
+    expect(frames![0].origin.z).toBeCloseTo(want.origin.z, 5);
+    expect(frames![0].orientation.w).toBeCloseTo(want.orientation.w, 5);
   });
 });

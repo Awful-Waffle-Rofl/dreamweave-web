@@ -10,7 +10,7 @@ import { prepareSurfaceMesh, surfaceRenderOrder, type MaterialFactory } from '..
 import { applyRetailLighting, cellObjectVariantOf, eraLightColor, retailLightRange, retailStaticLightDecay, setCellLighting, SURFACE_LUMINOSITY_KEY } from '../models/RetailLighting.js';
 import { recordAnchorParts, type SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import { surfaceIsTextured, type ModelRenderer } from '../models/ModelRenderer.js';
-import { buildCellGeometryData, HOLE_BOX_CAP, finishHoleBoxes } from '@ac/world-geom/cellGeometry.js';
+import { buildCellGeometryData, HOLE_BOX_CAP, finishHoleBoxes, type CellGeometryData } from '@ac/world-geom/cellGeometry.js';
 import type { SceneryInstancer, InstanceEntry } from '../terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../terrain/SceneryInstancePool.js';
 import type { DegradeLod } from '../models/DegradeLod.js';
@@ -19,6 +19,8 @@ import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
 import { landblockX, landblockY } from '@ac/shared';
 import { cellStaticSpill, type Box, type SpillSources } from './cellStaticSpill.js';
 import { placementFrameOf } from '../models/SetupModelGroup.js';
+import { CollisionPartBuilder, type CellCollisionParts } from './CollisionPartBuilder.js';
+import type { CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 
 /** One surface batch of a cell's geometry: the merged mesh, its group's material and index range. */
 export interface CellSurfaceBatch {
@@ -245,6 +247,41 @@ export class EnvCellRenderer {
     return this.spillSourcesCache;
   }
 
+  private collisionBuilderCache: CollisionPartBuilder | null = null;
+  /** The three-free builder of this world's collision parts (camera boom and wall-slide fallbacks, world/CollisionPartBuilder.ts). */
+  get collisionBuilder(): CollisionPartBuilder {
+    return this.collisionBuilderCache ??= new CollisionPartBuilder({
+      geometry: (id) => this.modelRenderer?.getGeometry(id) ?? null,
+      surfaces: (id) => this.modelRenderer?.loadGfxObj(id)?.surfaces ?? null,
+      textured: (surfaceId) => surfaceIsTextured(this.materialFactory.getSurface(surfaceId)),
+      setup: (id) => this.setupModelRenderer?.loadSetupModel(id) ?? null,
+    });
+  }
+
+  /**
+   * One cell's collision parts (its own geometry, and with `statics` the objects standing in it) at the frames createCellMesh places them, or null when the
+   * cell does not load. What DungeonCollision's camera ray reads in place of the cell's render meshes.
+   */
+  /** The geometry data createCellMesh just built, by cell, for createCellCollisionParts to take once (bounded: a cell nothing took ages out). */
+  private readonly recentCellData = new Map<number, CellGeometryData>();
+
+  createCellCollisionParts(cellId: number, statics: boolean): CellCollisionParts | null {
+    const envCell = this.loadEnvCell(cellId);
+    if (!envCell) return null;
+    const cellStruct = this.getCellStruct(envCell);
+    if (!cellStruct) return null;
+    const data = this.recentCellData.get(cellId);
+    this.recentCellData.delete(cellId);
+    return this.collisionBuilder.cellParts(cellId, envCell, cellStruct, (surfaceId) => surfaceIsTextured(this.materialFactory.getSurface(surfaceId)), statics, data);
+  }
+
+  /** A building's shell parts (the camera ray's land meshes) at its LandBlockInfo frame. */
+  createBuildingCollisionParts(
+    modelId: number, worldOffsetX: number, worldOffsetZ: number, origin: Frame['origin'], orientation: Frame['orientation'],
+  ): CollisionPart[] {
+    return this.collisionBuilder.buildingParts(modelId, worldOffsetX, worldOffsetZ, origin, orientation);
+  }
+
   /**
    * Load an Environment from portal.dat (cached).
    */
@@ -367,12 +404,13 @@ export class EnvCellRenderer {
    * Expands vertices by UV count (matching ACViewer's BuildUVLookup) so
    * polygons can reference specific UV sets via posUVIndices.
    */
-  buildCellGeometry(cellStruct: CellStruct, surfaces: number[], portalPolygonIds?: ReadonlySet<number>): THREE.Group {
+  buildCellGeometry(cellStruct: CellStruct, surfaces: number[], portalPolygonIds?: ReadonlySet<number>, onData?: (data: CellGeometryData) => void): THREE.Group {
     const group = new THREE.Group();
 
     // The three-free part (vertex buffer, surface batches, hole boxes) is @ac/world-geom's buildCellGeometryData,
     // shared with the acgl2 renderer; what stays here is material and mesh construction.
     const data = buildCellGeometryData(cellStruct, surfaces, (surfaceId) => surfaceIsTextured(this.materialFactory.getSurface(surfaceId)), portalPolygonIds);
+    onData?.(data);
 
     // PERF.cell-surface-merge (2026-11-16) — one Mesh per cell (per renderOrder
     // band) whose geometry carries one group per surface batch, instead of a
@@ -453,7 +491,12 @@ export class EnvCellRenderer {
     const cellStruct = this.getCellStruct(envCell);
     if (!cellStruct) return null;
 
-    const group = this.buildCellGeometry(cellStruct, envCell.surfaces, new Set(envCell.cellPortals.map((p) => p.polygonId)));
+    const group = this.buildCellGeometry(cellStruct, envCell.surfaces, new Set(envCell.cellPortals.map((p) => p.polygonId)), (data) => {
+      // The camera ray's parts for this cell are built next (the streamer's setCellCollision): hand them this geometry instead of building it twice.
+      this.recentCellData.delete(cellId);
+      this.recentCellData.set(cellId, data);
+      if (this.recentCellData.size > 128) this.recentCellData.delete(this.recentCellData.keys().next().value as number);
+    });
     group.name = `envcell_${cellId.toString(16).padStart(8, '0')}`;
     // BUG.bunker-camera-in-head — interior geometry for the camera sweep (DungeonCollision.setMeshes).
     group.userData.envCellId = cellId >>> 0;

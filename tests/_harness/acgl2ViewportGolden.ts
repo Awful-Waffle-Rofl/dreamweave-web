@@ -1,8 +1,8 @@
 /**
- * FROZEN values printed from the three.js portal tunnel (PortalSpaceRenderer's camera steps and PortalAnimClock) before the acgl2 viewport existed.
+ * FROZEN values printed from the three.js portal tunnel (its camera steps and PortalAnimClock) before the acgl2 viewport existed.
  * Printed at 1280x720; each camera case is (game FOV deg or undefined = the default, view-distance ratio, roll deg). Do not regenerate from acgl2.
- * Generator: `threeCamera` in tests/verify-acgl2-viewport-golden.ts (the three.js tunnel camera), run for the five keys 'd|null|0', 'd|1|33.5',
- * '110|2.5|180', 'd|120|301' and '90|1000|77'; the test asserts the table equals its live output bit for bit.
+ * Generator (deleted with the three.js tunnel in C9): the three.js tunnel camera, run for the five keys 'd|null|0', 'd|1|33.5',
+ * '110|2.5|180', 'd|120|301' and '90|1000|77'.
  */
 export interface GoldenCamera { key: string; gameFov: number | undefined; ratio: number | null; roll: number; fov: number; near: number; view: number[]; proj: number[] }
 export const GOLDEN_CAMERA: GoldenCamera[] = [
@@ -24,3 +24,222 @@ export const GOLDEN_CAMERA: GoldenCamera[] = [
 ];
 /** `PortalAnimClock.frame` at the given seconds after start (120 frames, 40 fps, looped). */
 export const GOLDEN_FRAMES: Record<string, number> = {"0": 0, "1": 40, "3": 0, "0.0249": 0, "0.025": 1, "2.999": 119, "3.025": 1, "61.3": 52};
+
+/**
+ * FROZEN (C9): the tunnel object's two part matrices, `[m00 m01 m02 tx, m10 m11 m12 ty, m20 m21 m22 tz]` row-major, at the animation clock readings (seconds) below, printed from the three.js
+ * tunnel (`SetupModelRenderer.createSetupMesh(0x02000306)` with `applyPartTransforms` of Animation 0x030005ac's frame, `matrixWorld`) on the real portal dat before that tunnel was deleted.
+ * Capture command (C9, sim vitest with the client dats found by tools/sim-vitest.sh): a throwaway test, `bash tools/sim-vitest.sh tests/verify-zz-c9-gen.ts` run on the parent of the C9 commit (git show of the three.js tunnel at that parent),
+ * that built the tunnel mesh above, called `PortalAnimClock.frame` at each reading and printed each part's `matrixWorld.elements` transposed to the rows above. To regenerate, check out the parent of the C9 commit and rebuild that test; the numbers are frozen.
+ */
+export const GOLDEN_PART_ROWS: Record<string, number[][]> = {
+ "0": [
+  [
+   7.514426080268422e-07,
+   -0.999999248557392,
+   0,
+   1.7456600289733615e-06,
+   0.9996567794925347,
+   7.514426080268422e-07,
+   -0.02616907201186569,
+   51,
+   0.02616907201186569,
+   0,
+   0.9996575309351429,
+   0
+  ],
+  [
+   7.525456450219181e-07,
+   -0.999999247454355,
+   0,
+   1.7456600289733615e-06,
+   -0.9996567805955717,
+   7.525456450219181e-07,
+   0.026168987725417647,
+   51,
+   -0.026168987725417647,
+   0,
+   -0.9996560280499267,
+   0
+  ]
+ ],
+ "0.0249": [
+  [
+   7.514426080268422e-07,
+   -0.999999248557392,
+   0,
+   1.7456600289733615e-06,
+   0.9996567794925347,
+   7.514426080268422e-07,
+   -0.02616907201186569,
+   51,
+   0.02616907201186569,
+   0,
+   0.9996575309351429,
+   0
+  ],
+  [
+   7.525456450219181e-07,
+   -0.999999247454355,
+   0,
+   1.7456600289733615e-06,
+   -0.9996567805955717,
+   7.525456450219181e-07,
+   0.026168987725417647,
+   51,
+   -0.026168987725417647,
+   0,
+   -0.9996560280499267,
+   0
+  ]
+ ],
+ "0.5": [
+  [
+   3.512824906515277e-07,
+   -0.9999996487175093,
+   0,
+   1.7456600289733615e-06,
+   0.8527187116562192,
+   3.512824906515277e-07,
+   -0.5223696930589483,
+   51,
+   0.5223696930589483,
+   0,
+   0.8527190629387098,
+   0
+  ],
+  [
+   3.512824906515277e-07,
+   -0.9999996487175093,
+   0,
+   1.7456600289733615e-06,
+   -0.8527187116562192,
+   3.512824906515277e-07,
+   0.5223696930589483,
+   51,
+   -0.5223696930589483,
+   0,
+   -0.8527183603737285,
+   0
+  ]
+ ],
+ "1.234": [
+  [
+   -1.772158087831599e-06,
+   -1.0000017721580878,
+   0,
+   1.7456600289733615e-06,
+   0.25911117600220557,
+   -1.772158087831599e-06,
+   -0.9658493375211634,
+   51,
+   0.9658493375211634,
+   0,
+   0.25910940384411774,
+   0
+  ],
+  [
+   -1.772158087831599e-06,
+   -1.0000017721580878,
+   0,
+   1.7456600289733615e-06,
+   -0.25911117600220557,
+   -1.772158087831599e-06,
+   0.9658493375211634,
+   51,
+   -0.9658493375211634,
+   0,
+   -0.2591129481602934,
+   0
+  ]
+ ],
+ "2.999": [
+  [
+   -6.401211385398398e-07,
+   -1.0000006401211385,
+   0,
+   1.7456600289733615e-06,
+   -1.0000006401211345,
+   -6.401211385398398e-07,
+   8.74227459342977e-08,
+   51,
+   -8.74227459342977e-08,
+   0,
+   -1.000001280242273,
+   0
+  ],
+  [
+   -6.401211365414383e-07,
+   -1.0000006401211365,
+   0,
+   1.7456600289733615e-06,
+   1.0000006401211365,
+   -6.401211365414383e-07,
+   -3.16798076761799e-15,
+   51,
+   3.16798076761799e-15,
+   0,
+   1,
+   0
+  ]
+ ],
+ "3.1": [
+  [
+   -8.121839210062376e-07,
+   -1.000000812183921,
+   0,
+   1.7456600289733615e-06,
+   0.9914507772262827,
+   -8.121839210062376e-07,
+   -0.13048747336775968,
+   51,
+   0.13048747336775968,
+   0,
+   0.9914499650423616,
+   0
+  ],
+  [
+   -8.121839210062376e-07,
+   -1.000000812183921,
+   0,
+   1.7456600289733615e-06,
+   -0.9914507772262827,
+   -8.121839210062376e-07,
+   0.13048747336775968,
+   51,
+   -0.13048747336775968,
+   0,
+   -0.9914515894102038,
+   0
+  ]
+ ],
+ "61.3": [
+  [
+   -7.001712791776527e-07,
+   -1.0000007001712792,
+   0,
+   1.7456600289733615e-06,
+   0.18254245450730444,
+   -7.001712791776527e-07,
+   -0.983198684216724,
+   51,
+   0.983198684216724,
+   0,
+   0.18254175433602526,
+   0
+  ],
+  [
+   -7.001712791776527e-07,
+   -1.0000007001712792,
+   0,
+   1.7456600289733615e-06,
+   -0.18254245450730444,
+   -7.001712791776527e-07,
+   0.983198684216724,
+   51,
+   -0.983198684216724,
+   0,
+   -0.18254315467858362,
+   0
+  ]
+ ]
+};

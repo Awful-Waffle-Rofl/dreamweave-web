@@ -126,6 +126,14 @@ interface HarnessOpts {
   extra?: Partial<LandblockObjectStreamerDeps>;
 }
 
+/** A one-triangle collision part tagged with the env cell it stands for (-1: a building). */
+function collisionPart(envCellId: number) {
+  return {
+    id: 0, world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: null,
+    side: 2, landMesh: envCellId < 0, envCellId,
+  };
+}
+
 function makeStreamer(opts: HarnessOpts = {}) {
   const scene = new Set<THREE.Object3D>();
   const collision = new DungeonCollision();
@@ -136,7 +144,6 @@ function makeStreamer(opts: HarnessOpts = {}) {
   vi.spyOn(collision, 'removeKey').mockImplementation((key) => { if (typeof key === 'number') cellKeys.delete(key); realRemove(key); });
   const pools = { scenery: new RecordingPool(), statics: new RecordingPool(), buildings: new RecordingPool() };
   let terrainVisible = true;
-  let dirty = 0;
   const cellMeshCalls: number[] = [];
   const sceneryCalls: number[] = [];
   const numCells = opts.numCells ?? 1;
@@ -189,7 +196,11 @@ function makeStreamer(opts: HarnessOpts = {}) {
       },
     } : {}),
     warn: { warn: (d) => { throw new Error(`unexpected streaming warning: ${d}`); } },
-    onCollisionMeshesChanged: () => { dirty++; },
+    // The camera ray's render geometry: one triangle per building and per cell, enough to see the streamer file and retire the groups.
+    collisionBuild: {
+      buildingParts: () => [collisionPart(-1)],
+      cellParts: (cellId) => ({ geometry: collisionPart(cellId), statics: [collisionPart(cellId)] }),
+    },
     loadRadius: opts.loadRadius ?? 1,
     budgetMs: 1e9,
     ...opts.extra,
@@ -197,7 +208,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
   const streamer = new LandblockObjectStreamer(deps);
   return {
     streamer, scene, collision, pools, cellKeys, cellMeshCalls, sceneryCalls, attached, detached,
-    get terrainVisible() { return terrainVisible; }, get dirty() { return dirty; },
+    get terrainVisible() { return terrainVisible; }, get dirty() { return collision.collisionParts.count; },
   };
 }
 
@@ -252,6 +263,7 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
     expect(h.streamer.surfaceCellRegistry.has(blockKey)).toBe(false);
     expect(h.streamer.surfaceCellGeneration).toBe(gen0 + 1);
     expect(h.streamer.loadedBuildingMeshes.has(blockKey)).toBe(false);
+    expect(h.collision.collisionParts.count).toBe(0); // the building and cell parts retire with the block
     expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
     h.streamer.loadNow(0x20, 0x30);
     expect(h.collision.cylinderCount).toBe(4);
@@ -413,7 +425,7 @@ describe('PERF.3 — lazy interior cells', () => {
     expect(deeper).toBeDefined();
     expect(h.scene.has(deeper)).toBe(true);
     expect(deeper.visible).toBe(false); // the surface rule decides; not a stab cell
-    expect(h.dirty).toBeGreaterThan(dirty0); // camera raycast list rebuilt
+    expect(h.dirty).toBeGreaterThan(dirty0); // the camera ray's parts learn the cell
     // Idempotent; out-of-range indices are ignored.
     expect(h.streamer.ensureSurfaceCells(BK, [0x102, 0x0ff, 0x200])).toBe(0);
     // Same block kept → nothing retires.
@@ -956,7 +968,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
       expect(new Set(h.streamer.loadedBuildingMeshes.get(BK))).toEqual(new Set([...h.scene].filter((o) => want.streamer.loadedBuildingMeshes.get(BK)!.some((w) => w.name === o.name))));
       expect(h.streamer.loadedBuildingMeshes.get(BK)!.length).toBe(want.streamer.loadedBuildingMeshes.get(BK)!.length);
-      expect(h.dirty).toBeGreaterThan(dirty0); // the camera raycast list learns the cell meshes
+      expect(h.dirty).toBeGreaterThan(dirty0); // the camera ray's parts learn the cells
       // The demand rule works again once shown.
       expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
     });

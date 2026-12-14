@@ -152,7 +152,7 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
       envCells: r.envCellRenderer, setupModels: r.setupModelRenderer, models: r.modelRenderer, degradeLod: r.degradeLod,
       collision, objectPhysics: () => null,
       buildScenery: createLandblockSceneryBuilder({ cellDb: r.cellDb, portalDb: r.portalDb, regionDesc, hasModel: (id) => r.sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),
-      warn, onCollisionMeshesChanged: noop, loadRadius: 8, budgetMs: 1e9,
+      warn,  loadRadius: 8, budgetMs: 1e9,
     } as never);
     const { scope } = store.scoped(() => {
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) streamer.loadNow(HX + dx, HY + dy);

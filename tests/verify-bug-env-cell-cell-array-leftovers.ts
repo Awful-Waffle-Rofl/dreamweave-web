@@ -33,6 +33,7 @@ import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/D
 import { RemotePhysicsObject, landCellAt, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 const haveEol = existsSync(DAT_PATHS.cell) && existsSync(DAT_PATHS.portal);
 const CLASSIC = {
@@ -173,13 +174,13 @@ describe.skipIf(!haveEol)('interior mode registers every cell: a villa\'s dangli
     const wall = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.MeshBasicMaterial());
     wall.position.set(0xd2 * 192 + 132, -3, 0xd4 * 192 + 186.6);
     root.add(wall);
-    dc.setMeshes([root]);
+    loadCollisionMeshes(dc, [root]);
     // The pivot on the villa's stairs down (0x0103, z −5.6 to −0.6).
     const pivot = new THREE.Vector3(0xd2 * 192 + 132, -3, 0xd4 * 192 + 185.6);
     expect(dc.findCellContaining(pivot.x, pivot.z, pivot.y, 0xd2d40103)).toBe(0xd2d40103);
     expect(dc.getCameraDistance(pivot, 0, 1, 3)).toBe(3);
     root.userData.envCellId = 0xd2d40103; // the same mesh in the body's own cell blocks the boom
-    dc.setMeshes([root]);
+    loadCollisionMeshes(dc, [root]);
     expect(dc.getCameraDistance(pivot, 0, 1, 3)).toBeLessThan(1);
   });
 });

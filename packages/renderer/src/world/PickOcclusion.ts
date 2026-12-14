@@ -1,19 +1,4 @@
-import type * as THREE from 'three';
-import { occluderNearer, selfWinsPick } from '@ac/world-geom/pickGeom.js';
-
-/**
- * Whether `occluder` (the player's own model) is hit nearer along the ray than
- * `target`. SmartBox's find takes the nearest object under the mouse, and our
- * own character is one of them — server objects behind it are not "under the
- * mouse" (the hover tooltip / blink must not find them).
- */
-export function occluderIsNearer(raycaster: THREE.Raycaster, occluder: THREE.Object3D | null | undefined, target: THREE.Object3D | null | undefined): boolean {
-  if (!occluder || !occluder.visible || !target) return false;
-  const self = raycaster.intersectObject(occluder, true)[0];
-  if (!self) return false;
-  const other = raycaster.intersectObject(target, true)[0];
-  return occluderNearer(self.distance, other?.distance);
-}
+import { nearestPartHit, selfWinsPick, type PickHit, type PickPart, type PickRay } from '@ac/world-geom/pickGeom.js';
 
 /**
  * SWEEP1006B.player-input.player-own-body-can-t — whether SmartBox's find
@@ -21,22 +6,18 @@ export function occluderIsNearer(raycaster: THREE.Raycaster, occluder: THREE.Obj
  * (CPhysicsPart::Draw @ 0050d7a0 → Render's hit test) checks every drawn
  * part with a physics id, the player's included, and keeps the nearest, so
  * the player is found when its model is hit and nearer than `target` (the
- * nearest server object's mesh; none = the player wins). The model is only
- * drawn in third person: an invisible model is never found.
+ * nearest server object's hit distance; none = the player wins). The model
+ * is only drawn in third person: the caller passes no parts for an invisible
+ * one, and an invisible model is never found.
+ *
+ * `selfParts` are the player's own parts (OwnBodyPick.ownBodyParts), each with
+ * the id a hit on it resolves to: a held copy's item guid, 0 for the body. The
+ * hit is the nearest part's (pickGeom.nearestPartHit), `id` naming what was found,
+ * as any holder's held copy finds the item (heldCopyGuidAt).
  */
-export function findsSelf(raycaster: THREE.Raycaster, playerModel: THREE.Object3D | null | undefined, target: THREE.Object3D | null | undefined): boolean {
-  const other = target ? raycaster.intersectObject(target, true)[0] : undefined;
-  return !!selfHitUnderRay(raycaster, playerModel, other?.distance);
-}
-
-/**
- * findsSelf against the nearest object's hit distance (none = the player
- * wins), returning the hit on the player's model: a hit on one of its held
- * copies finds that item (heldCopyGuidAt), as on any holder.
- */
-export function selfHitUnderRay(raycaster: THREE.Raycaster, playerModel: THREE.Object3D | null | undefined, targetDistance: number | undefined): THREE.Intersection | null {
-  if (!playerModel || !playerModel.visible) return null;
-  const self = raycaster.intersectObject(playerModel, true)[0];
+export function selfHitUnderRay(ray: PickRay, selfParts: ArrayLike<PickPart> | null | undefined, targetDistance: number | undefined): PickHit | null {
+  if (!selfParts || selfParts.length === 0) return null;
+  const self = nearestPartHit(ray, selfParts);
   if (!self) return null;
   return selfWinsPick(self.distance, targetDistance) ? self : null;
 }
