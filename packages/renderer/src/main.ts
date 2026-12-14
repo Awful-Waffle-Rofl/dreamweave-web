@@ -2906,7 +2906,7 @@ async function main() {
   };
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: o => { sceneManager.add(o); rendererWarmup?.noteAdded(o); },
+    addToScene: o => { sceneManager.add(o); },
     removeFromScene: o => { sceneManager.scene.remove(o); },
     setTerrainVisible: v => terrainRenderer.setLandscapeVisible(v),
     instancer: sceneryInstancer,

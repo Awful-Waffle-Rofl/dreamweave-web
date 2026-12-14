@@ -11,23 +11,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { CAPTURE_CONSOLE_JS, READ_JS } from './lib/acgl2-live-read.ts';
+import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS, READ_JS } from './lib/acgl2-live-read.ts';
 
-/** Page task: wait for up to `tries` animation frames and return the first canvas capture that is not (nearly) black as a PNG data URL; the last one when none is. The game loop runs on its own, so a frame the capture misses is just tried again. Needs no twin hook. */
-const CAPTURE_JS = (tries: number): string => `(async () => {
-  const gl = window.__ac.sceneManager.renderer.getContext(), c = gl.canvas;
-  const lit = () => { const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(4); let n = 0, t = 0;
-    for (let y = 2; y < h; y += Math.max(1, h >> 4)) for (let x = 2; x < w; x += Math.max(1, w >> 4)) { gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); t++; if (px[0] + px[1] + px[2] > 12) n++; }
-    return n / Math.max(1, t); };
-  let best = null, bestLit = -1;
-  for (let i = 0; i < ${tries}; i++) {
-    await new Promise((r) => requestAnimationFrame(() => r(null)));
-    const f = lit(); const url = c.toDataURL('image/png');
-    if (f > bestLit) { bestLit = f; best = url; }
-    if (f > 0.5) break;
-  }
-  return { url: best, lit: bestLit };
-})()`;
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
@@ -54,7 +39,7 @@ export async function main(argv: string[]): Promise<number> {
         if (!built) await page.waitForTimeout(1000);
       }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
-      const cap = await page.evaluate(CAPTURE_JS(30)) as { url: string | null; lit: number };
+      const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; info: { objects?: { drawn?: number } } | null; stats: { draws?: number } | null };
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');

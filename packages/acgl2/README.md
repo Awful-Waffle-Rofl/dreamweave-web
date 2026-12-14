@@ -458,7 +458,6 @@ The emitters of statics, scenery, server objects (creature, spell, item effects,
 - **Capacity and hand-back.** The world layer's staging buffer starts at `DEFAULT_INSTANCE_CAPACITY` (16384) instances and doubles on overflow up to `MAX_INSTANCE_CAPACITY` (262144; the GPU buffer is re-allocated at the next upload; `stats.grown`). A viewport or sky layer keeps its fixed size. Past the maximum an emitter is laid out ALL OR NOTHING: if its runs do not all fit, none stay, `stats.dropped` counts them and `Particles.wasDropped(h)` reads true for that frame. `WorldParticleAdopter` reads that before the next frame's layout: the system goes back to three (`setExternalDraw(false)`, acgl2's copy `drawn = false`), is retried only after `HANDBACK_FRAMES` (120) frames and only when `Particles.roomFor(n)` says its particles fit beside last frame's layout (so a full buffer is not discovered by dropping again), and the back-off doubles up to `MAX_BACKOFF` while the drops keep coming. A new adoption that does not fit starts handed back. The one frame in which an adopted emitter grows past the maximum is drawn by neither renderer (the drop is found by the layout, after the owner's word for that frame); everything past it is accounted exactly once (`tests/verify-acgl2-world-particles.ts`, "the instance buffer").
 - **Alpha merge cost.** `ParticleSplitter.split` answers a record with the same key and `from` as the last one from a memo (one emitter's records share a key; the record that ends a run is the first of the next), and a scan covers only `[from, last world record at least as far as the particle]` (found by bisection over the suffix maximum), with exactly `particleSplit`'s answers (`tests/verify-acgl2-particles.ts`, "F3"). `Acgl2.splitStats` (`scans`, `scanned`, `memoHits`) and the A/B rep lines (`draws`, `glCalls`, `split scans`, `particles ... culled`) report it.
 - **Allocation.** `tests/verify-acgl2-world-particles-alloc.ts`: the adopter's per-frame walk plus acgl2's layout of adopted emitters stay under the probe ceiling of 8 B per frame warm (the positive control reads far above it).
-- **A/B.** Arm `acgl2-noparticles` (`tools/lib/acgl2-ab-lib.ts`) is acgl2 with the knob off.
 
 ### Horizon ring (M6)
 
@@ -791,16 +790,7 @@ what empties it.
 
 **A three.js pass drawn after acgl2 must not clear.** `autoClear = false` is not enough: a Colour `scene.background` makes three clear colour AND
 depth for that render whatever `autoClear` says (WebGLBackground forces it), which erases everything drawn before it. The live Enhanced scene
-has one (the fog grey), so the host sets `scene.background = null` for its main pass and restores it afterwards (`drawAcgl2Frame`).
-
-**Keep the world scene's three.js state still between the passes.** Two things the host does (dreamweave-web `dreamweave/acgl2/frame.ts`,
-`install.ts`) exist because the extra passes were measured to cost more than acgl2 saved (+4.9 ms CPU at Eastham, High; `tools/acgl2-ab-uncapped.ts`).
-(1) The sky pre-pass renders a private `Scene` whose `children` hold the sky roots and the scene's lights (filled directly, never reparented), not the
-world scene with everything else hidden. three keeps one render state, and one `lights.state.version`, per scene; hiding the world for a render
-switched the object-light carriers off and on (their owners were hidden) and bumped the version twice a frame, which made three redo
-`getParameters` / `getProgram` for every material the main pass drew. (2) The sun shadow pass leaves the ported roots out of its maps while acgl2
-draws them (`casterExclusion` in `gfx/shadows/live.ts`): acgl2 draws no shadows outside the threeOff shadow takeover (on by default; `?acgl2shadow=0` turns it off), so those casters could only shade the server objects three still draws.
-`__ac.acgl2.knobs.legacyPrepass` and `.keepShadowCasters` put both back (the A/B arm `acgl2-legacy`).
+has one (the fog grey), so the host sets `scene.background = null` for its main pass and restores it afterwards.
 
 **The mirror.** `FrameInput.view` (f64) carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective; the
 meshes are wound for that and the executor's front face is fixed (CCW, back faces culled). A host whose camera carries the mirror in
