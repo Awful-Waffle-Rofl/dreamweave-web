@@ -27,6 +27,7 @@ import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/D
 import { dungeonViewerDistance } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -82,7 +83,7 @@ describe('synthetic dungeon: the camera boom meets a cell\'s static object and k
     const c = new DungeonCollision();
     const wall = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial());
     wall.position.set(0, 1.5, WALL_Z);
-    c.setMeshes([wall]);
+    loadCollisionMeshes(c, [wall]);
     if (opts.pilaster) {
       // AC (x, y north, z up) = THREE (x, z, y): the box centre (0, 4.75) wide 1.24 along x, 0.5 deep along y, floor 0, 3 m tall.
       c.addGfxObjCollision(collisionKey.cellStatic(0x8a020100, 0, 'p', 0), boxGfx(0.62, 0.25, 3), { x: 0, y: (WALL_Z + PILASTER_FRONT_Z) / 2, z: 0 }, IDQ, 0, 0);
@@ -129,7 +130,7 @@ describe('synthetic dungeon: the camera boom meets a cell\'s static object and k
     const wall = new THREE.Mesh(new THREE.PlaneGeometry(60, 40), new THREE.MeshBasicMaterial());
     wall.rotation.y = Math.PI / 2; // normal along x
     wall.position.set(3, 1.5, 20);
-    c.setMeshes([wall]);
+    loadCollisionMeshes(c, [wall]);
     c.addGfxObjCollision(collisionKey.cellStatic(0x8a020100, 1, 'p', 0), boxGfx(0.1, 30, 14), { x: 3.1, y: 20, z: -2 }, IDQ, 0, 0);
     const p = new THREE.Vector3(0, 1.5, 0);
     const angle = 20 * Math.PI / 180; // the boom's heading off the wall's line
@@ -191,7 +192,7 @@ describe('synthetic dungeon: the sphere stage is direction-aware at the pivot (B
     // With the cell's render mesh in too (the ray floors at 0.5): the nearer answer stands.
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial());
     plane.position.set(0, 1.5, 0.48);
-    c.setMeshes([plane]);
+    loadCollisionMeshes(c, [plane]);
     expect(dist(c)).toBeCloseTo(0.18 * PER_METRE, 2);
   });
 
@@ -329,8 +330,8 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     group = new THREE.Group();
     for (const id of cellIds) { const g = env.createCellMesh(id); if (g) group.add(g); }
     group.updateMatrixWorld(true);
-    col.setDungeonGroup(group);
-    colBare.setDungeonGroup(group);
+    loadCollisionMeshes(col, [group], 'group');
+    loadCollisionMeshes(colBare, [group], 'group');
 
     // The drawn wall surfaces, for a clearance measure that shares no code with the collision.
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();

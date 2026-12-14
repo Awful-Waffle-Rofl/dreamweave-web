@@ -3,9 +3,9 @@
  * hand-picked hex guess.
  *
  * AC_COLORS.loadingBg fills the portal-space transition overlay
- * (GameUI.showPortalSpace) behind the PortalSpaceRenderer 3D canvas --
+ * (GameUI.showPortalSpace) behind the tunnel (acgl2's second viewport) --
  * visible only briefly before that canvas mounts, or as a fallback if it
- * fails to load. PortalSpaceRenderer itself already establishes a pure
+ * fails to load. the tunnel viewport itself already establishes a pure
  * BLACK scene.background/clearColor for the void the tunnel recedes into
  * (DAT surface 0x050001B2 backing texture + era-correct EoL reference
  * video, see tests/verify-portal-space-funnel.ts), and the independently
@@ -39,7 +39,7 @@ describe('GAP.81: loadingBg color matches the established portal-space void', ()
     expect(AC_COLORS.loadingBg).not.toBe('#080e18');
   });
 
-  it('is pure black, matching PortalSpaceRenderer\'s own established void color', () => {
+  it('is pure black, matching the tunnel viewport\'s own established void color', () => {
     expect(AC_COLORS.loadingBg).toBe('#000000');
     expect(AC_COLORS.loadingBg).toBe(AC_COLORS.black);
   });

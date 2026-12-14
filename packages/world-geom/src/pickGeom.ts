@@ -270,6 +270,7 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
     const distance = Math.sqrt(ex * ex + ey * ey + ez * ez);
     if (distance < near || distance > far) continue;
     if (gateMin !== -Infinity && !(distance - gateRadius >= gateMin)) continue;
+    if (VISITOR !== null) VISITOR(distance, positions, ia, ib, ic, wx, wy, wz);
     if (retail !== null) { best = distance; break; } // retail: the first polygon in list order that the ray hits, not the nearest
     if (distance < best) best = distance;
   }
@@ -293,6 +294,25 @@ function grazing(p: ArrayLike<number>, ia: number, ib: number, ic: number): bool
 /** The grazing cut of the retail-rule test in flight, on the cosine of the unit local direction (see `grazing`). A Float64Array slot: a double stored in a
  * module `let` is a fresh heap number per store. */
 const GRAZE_CUT = new Float64Array(1);
+
+/**
+ * The hit visitor of `rayPartVisitHits` in flight: called for every triangle hit inside [near, far] with the hit distance, the part's position array and the
+ * triangle's three vertex offsets (xyz triples, index order), and the hit point in world space. null for every other caller.
+ */
+export type PickHitVisitor = (distance: number, positions: ArrayLike<number>, ia: number, ib: number, ic: number, wx: number, wy: number, wz: number) => void;
+let VISITOR: PickHitVisitor | null = null;
+
+/**
+ * Every triangle hit of `ray` on one part, in triangle order, handed to `visit` (three's Mesh.raycast intersections before its sort). The same ray, sphere
+ * gate, local transform, triangle test and world distance as `rayPartDistance`; what the caller wants of a hit beyond its distance (the face normal, the
+ * point) it reads from the arguments. DungeonCollision's render-mesh fallbacks (wall slide, floor height) use it.
+ */
+export function rayPartVisitHits(ray: PickRay, part: PickPart, visit: PickHitVisitor): void {
+  const o = ray.origin, d = ray.direction;
+  RAY[0] = o.x; RAY[1] = o.y; RAY[2] = o.z; RAY[3] = d.x; RAY[4] = d.y; RAY[5] = d.z; RAY[6] = ray.near; RAY[7] = ray.far;
+  VISITOR = visit;
+  try { rayPartCore(part, -Infinity, 0); } finally { VISITOR = null; }
+}
 
 /** Per-triangle sidedness of the retail-rule test in flight (`rayPartFirstHitBuf`), null for three's rule. */
 let RETAIL_BOTH: ArrayLike<number> | null = null;

@@ -29,6 +29,7 @@ import { surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/rend
 import { CAMERA_MIN_BOOM } from '../packages/renderer/src/scene/RetailCamera.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -114,7 +115,7 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
   it('a boom at a shallow angle to a shell wall keeps the eye a viewer radius off its plane (the ray left 0.3 * sin(angle))', () => {
     // A long wall along AC y at x = 53: a render mesh for the ray, a shell BSP for the sphere.
     const dc = new DungeonCollision();
-    dc.setMeshes([wallMeshAtX(53, 20, 60)]);
+    loadCollisionMeshes(dc, [wallMeshAtX(53, 20, 60)]);
     shell(dc, 53.1, 20, -2, 0.1, 30, 14);
     const angle = 20 * Math.PI / 180; // the boom's heading off the wall's line
     const b = { x: Math.sin(angle) * 2.75, y: 0.825, z: Math.cos(angle) * 2.75, len: 0 };
@@ -131,7 +132,7 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
     const dc = new DungeonCollision();
     const box = new THREE.Mesh(new THREE.BoxGeometry(6, 3, 1), new THREE.MeshBasicMaterial());
     box.position.set(47, 1.5, 22.5);
-    dc.setMeshes([box]);
+    loadCollisionMeshes(dc, [box]);
     shell(dc, 47, 22.5, 0, 3, 0.5, 3);
     const p = new THREE.Vector3(50.1, 1.5, 20);
     expect(dc.getCameraDistance(p, B.x, B.z, B.len, B.y)).toBeCloseTo(B.len, 6); // the ray misses the edge
@@ -171,7 +172,7 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
     const dc = new DungeonCollision();
     const wall = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial());
     wall.position.set(50, 1.5, 20.4);
-    dc.setMeshes([wall]);
+    loadCollisionMeshes(dc, [wall]);
     const d = dist(world(dc));
     expect(d).toBeLessThan(0.2);
     expect(d).toBeGreaterThanOrEqual(CAMERA_MIN_BOOM);
@@ -259,7 +260,7 @@ describe('surface: the cell rule (landFrom / beganIndoors / outside portal) hold
     const dc = new DungeonCollision();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     dc.addCell(CELL, room(), { origin: { x: 20, y: 20, z: 0 }, orientation: IDQ } as any, sealed ? [] : [1]);
-    dc.setMeshes([]);
+    loadCollisionMeshes(dc, []);
     return { dc, w: world(dc, terrainZ, !sealed) };
   }
   const west = boom(-1, 0);
@@ -391,7 +392,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
       const m = env.createCellMesh((prefix | i) >>> 0);
       if (m) objs.push(m);
     }
-    dc.setMeshes(objs);
+    loadCollisionMeshes(dc, objs);
     terrain = base.terrain as TerrainCollision;
     w = { collision: dc, terrain, seenOutside: (id) => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0 };
     // The buildings' shell triangles in world space (the independent measure of the eye's distance to a wall).

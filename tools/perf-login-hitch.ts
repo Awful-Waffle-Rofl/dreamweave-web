@@ -181,7 +181,7 @@ const lt = ltAll.filter((e) => e.start >= keepFrom);
 // driver can link in parallel. compileTrace keeps only the last 80 frames that were long (>= 250 ms) or created programs.
 const stall = await page.evaluate(STALL_PROBE_JS) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
 // window.__ac.portalTunnel.frames: the worker tunnel's frames (on by default in the DreamWeave edition); null when it is off.
-// To measure the main-thread tunnel, put portalworker=0 in AC_URL; an AC_URL without it measures the worker.
+// The tunnel is acgl2's, drawn on the main thread's canvas (C9): the page exposes no worker frames, so this is null.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 // PERF.p1-warm-timeline (additive; null on a build or page without debug globals): the warm-up timeline, content size, first-draw uploads.
 const warmDump = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | null;

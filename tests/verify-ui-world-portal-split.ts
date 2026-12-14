@@ -109,7 +109,7 @@ describe('chargen / paperdoll animation: the DidMapper from the UI portal, the a
     const poser = new PaperdollPoser(world as never, ui as never);
     const did = poser.animationDid(1);
     expect(did).toBe(CHARGEN_ANIMATION_DIDS[ChargenAnimationEnum.PaperDollAnimation]);
-    poser.pose({ children: [] } as never, 1);
+    poser.framesFor(1);
     expect(hex(ui.reads)).toEqual([`0x${CHARGEN_DID_MAPPER.toString(16)}`]);
     expect(hex(world.reads)).toEqual([`0x${did.toString(16)}`]);
   });
@@ -126,7 +126,7 @@ describe('chargen / paperdoll animation: the DidMapper from the UI portal, the a
 
   it('one portal: both from it', () => {
     const db = recordingDb('one');
-    new PaperdollPoser(db as never).pose({ children: [] } as never, 1);
+    new PaperdollPoser(db as never).framesFor(1);
     expect(prefixes(db.reads)).toEqual(new Set([0x25, 0x03]));
   });
 });
