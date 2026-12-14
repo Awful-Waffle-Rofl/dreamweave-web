@@ -4,8 +4,8 @@
  * The front door runs before login and before the game engine, so there is no world frame, no landscape and no cell file: the dats are resident (the chargen set, or the
  * player's own portal.dat layered over it) and nothing else. acgl2 attaches to exactly that: a hidden GL canvas of its own, a portal source that holds what is resident
  * (every other file arrives on demand), a cell source with no files and a stub region (no terrain textures, no sky groups), which is enough for a dynamic band and so for
- * viewports (tests/verify-acgl2-standalone-preview.ts pins it). The doll is one creature view on it (`CreatureViewsHost`, dreamweave/acgl2/creatureViews.ts): it draws offscreen
- * and reads back into the page's 2D canvas, as the in-game creature views do. No three.js anywhere: a stage that cannot start leaves the doll absent and the kit says so.
+ * viewports (tests/verify-acgl2-standalone-preview.ts pins it). The doll is one creature view on it (`CreatureViewsHost`, dreamweave/acgl2/creatureViews.ts): it draws into the hidden
+ * canvas's own multisampled framebuffer and the page's 2D canvas takes it with `drawImage` (the in-game creature views draw offscreen and read back). No three.js anywhere: a stage that cannot start leaves the doll absent and the kit says so.
  *
  * The acgl2 module is loaded lazily (the same dynamic import the world's switch uses), so the front door pays for it only when a doll is shown.
  */
@@ -59,7 +59,7 @@ export const createStandaloneStage: StageFactory = async (dats, hooks) => {
   if (typeof document === 'undefined') throw new Error('no document');
   const canvas = document.createElement('canvas');
   canvas.width = 1; canvas.height = 1;
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false /* the doll draws into an offscreen target, which multisamples itself (ViewportOffscreen) */, depth: true, premultipliedAlpha: true }) as WebGL2RenderingContext | null;
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: true /* the doll draws into the default framebuffer, which is the multisampled target the 2D canvas then takes with drawImage */, depth: true, premultipliedAlpha: true }) as WebGL2RenderingContext | null;
   if (!gl) throw new Error('WebGL2 is not available');
   const m = await import('@ac/acgl2');
   let a: Acgl2Like;
@@ -74,7 +74,7 @@ export const createStandaloneStage: StageFactory = async (dats, hooks) => {
     loseContext(gl);
     throw e;
   }
-  return wrapInstance(a, gl, canvas, hooks);
+  return wrapInstance(a, gl, canvas, hooks, canvas);
 };
 
 function loseContext(gl: WebGL2RenderingContext): void {
@@ -87,6 +87,8 @@ export function wrapInstance(
   gl: Pick<WebGL2RenderingContext, 'isContextLost'> & Partial<Pick<WebGL2RenderingContext, 'getExtension'>>,
   events: EventTarget,
   hooks: StageHooks,
+  /** The hidden GL canvas, when the doll may be drawn straight into it and taken by the 2D canvas with `drawImage` (no readback); absent = offscreen target and `readPixels`. */
+  present?: HTMLCanvasElement,
 ): PreviewStage {
   let instance: Acgl2Like | null = a;
   let dead = false;
@@ -96,6 +98,7 @@ export function wrapInstance(
     wanted: () => !dead,
     contextLost: () => gl.isContextLost(),
     resetState: () => undefined, // nothing else draws on this context
+    presentCanvas: present ? (w, h) => { if (present.width !== w) present.width = w; if (present.height !== h) present.height = h; return present; } : undefined,
     log: (msg, err) => { console.warn(msg, err); },
   });
   const onLost = (e: Event): void => { e.preventDefault(); hooks.onLost(); };

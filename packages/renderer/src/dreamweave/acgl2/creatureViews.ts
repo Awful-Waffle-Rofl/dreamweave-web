@@ -77,6 +77,14 @@ export interface CreatureViewHostDeps {
   contextLost(): boolean;
   /** `THREE.WebGLRenderer.resetState`. */
   resetState(): void;
+  /**
+   * OPTIONAL. A canvas of the instance's own (its GL context's, hidden), sized `width` x `height` with a premultiplied-alpha, multisampled default framebuffer, for a
+   * host that owns the context outright (the front door's standalone stage). A draw then renders the viewport into it as an image target
+   * (`{ framebuffer: null, image: true }`: display-encoded, cleared transparent, alpha = coverage, colour premultiplied, which is what a premultiplied canvas holds)
+   * and the 2D canvas takes it with `drawImage` in the same task: no `readPixels`, no CPU un-premultiply, the pixels stay on the GPU. Absent (the in-game host, whose
+   * GL canvas is the visible game canvas) = the offscreen target and its readback.
+   */
+  presentCanvas?(width: number, height: number): HTMLCanvasElement | null;
   log(msg: string, err?: unknown): void;
 }
 
@@ -330,6 +338,15 @@ class ViewImpl implements CreatureView {
       env.resetState();
       a.invalidateGlState();
       ran = true;
+      const gc = env.presentCanvas?.(w, h) ?? null;
+      if (gc !== null) {
+        this.vp.render({ framebuffer: null, image: true, width: w, height: h }, 0);
+        env.resetState();
+        if (env.contextLost()) return false; // lost during the render: the canvas keeps the last good frame
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(gc, 0, 0);
+        return true;
+      }
       if (this.off === null || this.offW !== w || this.offH !== h) { this.off = this.vp.offscreen(w, h); this.offW = w; this.offH = h; }
       this.vp.render(this.off.target, 0);
       if (this.image === null || this.imageCanvas !== canvas || this.image.width !== w || this.image.height !== h) { this.image = ctx.createImageData(w, h); this.imageCanvas = canvas; }

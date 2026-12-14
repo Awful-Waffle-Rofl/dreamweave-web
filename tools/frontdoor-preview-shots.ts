@@ -14,8 +14,9 @@
  *
  *   --probe    per pair (zoom 0): the emitters the figure's DefaultScript started (info id, part, offset), whether each is live after the settle, the resident-store misses
  *              taken after the first draw, and the GL renderer string. Needs the candidate's `debug.view()`; the parent has none and records only the misses.
- *   --timing   per pair (zoom 0): `view.draw` over 300 frames at 480x640 (device pixel ratio 1) and 960x1280 (2): total ms mean/p95/max, and the share spent in
- *              `readPixels` and `putImageData` (their prototypes are wrapped for the run). The doll canvas is resized for it, so it runs after the screenshots.
+ *   --timing   per pair (zoom 0): `view.draw` over 300 frames at 480x640 (device pixel ratio 1) and 960x1280 (2): total ms mean/p95/max, the share spent in
+ *              `readPixels` and `putImageData` (their prototypes are wrapped for the run) and `syncedFrameMs` (300 more draws ended by a one-pixel `getImageData`:
+ *              the frame cost with the GPU queue drained, which a path with no readback hides from the per-call figures). The doll canvas is resized for it, so it runs after the screenshots.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -84,7 +85,14 @@ const TIMING_JS = `(async () => {
       for (let i = 0; i < 300; i++) { const t = performance.now(); v.draw(canvas); ms.push(performance.now() - t); }
       ms.sort((a, b) => a - b);
       const sum = ms.reduce((a, b) => a + b, 0);
-      out[name] = { size: w + 'x' + h, frames: ms.length, meanMs: +(sum / ms.length).toFixed(3), p95Ms: +ms[Math.floor(ms.length * 0.95)].toFixed(3), maxMs: +ms[ms.length - 1].toFixed(3), readPixelsMeanMs: +(rp / ms.length).toFixed(3), putImageDataMeanMs: +(pu / ms.length).toFixed(3) };
+      // The per-call figures above are CPU time on the page: with no readback the GPU work is still queued when draw returns. The synced figure ends the batch with a
+      // one-pixel getImageData of the doll canvas (it waits for everything drawn into it), so it is the cost of a frame end to end, queue and all.
+      const ctx2d = canvas.getContext('2d');
+      const t0 = performance.now();
+      for (let i = 0; i < 300; i++) v.draw(canvas);
+      if (ctx2d) ctx2d.getImageData(0, 0, 1, 1);
+      const syncedMs = +((performance.now() - t0) / 300).toFixed(3);
+      out[name] = { size: w + 'x' + h, frames: ms.length, meanMs: +(sum / ms.length).toFixed(3), p95Ms: +ms[Math.floor(ms.length * 0.95)].toFixed(3), maxMs: +ms[ms.length - 1].toFixed(3), readPixelsMeanMs: +(rp / ms.length).toFixed(3), putImageDataMeanMs: +(pu / ms.length).toFixed(3), syncedFrameMs: syncedMs };
     }
   } finally { gp.readPixels = rpOrig; cp.putImageData = puOrig; }
   return out;

@@ -136,8 +136,9 @@ level for the swatches' body weights.
 The figure's data is derived over the kit's own `DatDatabase(DatResidentSource)` by `CharacterModelBuilder` (looks go
 through `buildAppearanceOverrides`), as a `CreatureFigure` for acgl2 (`ui/CharacterLookFigure.ts`). It is drawn on a standalone
 acgl2 instance (`stage.ts`: a hidden GL canvas, the resident DAT as the portal source, a cell source with no files and a stub
-region: tests/verify-acgl2-standalone-preview.ts pins that this is enough for a viewport), into an offscreen target that is read back
-into your page's 2D canvas (the same path as the in-game creature views). acgl2's viewport lays the doll out as gmCG3DView /
+region: tests/verify-acgl2-standalone-preview.ts pins that this is enough for a viewport), into the hidden canvas's own multisampled framebuffer, which
+your page's 2D canvas takes with `drawImage` in the same task (no readback; the in-game creature views draw offscreen and read back,
+because their GL canvas is the visible game canvas). acgl2's viewport lays the doll out as gmCG3DView /
 CreatureMode does:
 - CreatureMode ambient 0.3 and one distant light (`CHARGEN_VIEW_LIGHT_DIRECTION`, intensity 2.0);
 - the CreatureMode camera at the AC position `appearanceZoomedOutCamera` / `appearanceZoomedInCamera` give, lerped by the
@@ -153,7 +154,7 @@ CreatureMode does:
 - held items: each is a figure of its own, hung on the holder's part the holder Setup's HoldingLocations names
   (`view.attachItem(item, location, placement)`); an item whose figure has no such location is simply not hung.
 
-The offscreen target is multisampled (4x, `ViewportOffscreen`: a multisample renderbuffer pair resolved by a blit before the read; the canvas's own `antialias` attribute only reaches the default framebuffer, so the stage does not set it), with the old single-sample path where the context has no MSAA. acgl2's lighting is its own (the retail CreatureMode lights), not three's.
+The hidden canvas is created with `antialias: true` (a multisampled default framebuffer, resolved when the 2D canvas takes it) and `premultipliedAlpha: true`; the viewport renders into it as an image target (`{ framebuffer: null, image: true }`: display-encoded, cleared transparent, alpha = coverage, colour premultiplied, which is what a premultiplied canvas holds). A host whose GL canvas is not its own (the in-game views) keeps the offscreen target (4x multisampled, `ViewportOffscreen`) and its readback. The stage's `presentCanvas` is what selects the direct path, and a draw that finds the context lost after the render leaves the 2D canvas as it was. acgl2's lighting is its own (the retail CreatureMode lights), not three's.
 
 The kit also handles the rest of its own lifecycle:
 - It requests an animation frame only while something moves (the idle loop, a zoom easing in, live

@@ -156,3 +156,51 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('preview stage over the REAL stan
     }
   });
 });
+
+describe('preview stage: the hidden GL canvas the doll is drawn into', () => {
+  function presented(): { stage: ReturnType<typeof wrapInstance>; present: { width: number; height: number }; log: string[]; paint: { width: number; height: number; getContext: () => unknown } } {
+    const log: string[] = [];
+    const present = { width: 1, height: 1 };
+    const vp: Acgl2ViewportLike = {
+      objects: { create: () => 5, remove: () => true, setTranslucency: () => true, setLuminosity: () => true, setDiffuse: () => true },
+      setCamera: () => undefined, setLight: () => undefined, placeAtOrigin: () => true,
+      offscreen: () => { log.push('offscreen'); return { target: {}, read: () => true }; },
+      render: (t) => { const x = t as { framebuffer: unknown; image?: boolean; width?: number; height?: number }; log.push(`render ${x.framebuffer === null} ${x.image} ${x.width}x${x.height} gl=${present.width}x${present.height}`); return null; },
+      dispose: () => undefined,
+    };
+    const inst = {
+      health: { ok: true }, viewports: { create: () => vp }, appearance: null, particles: null,
+      finishPrograms: () => null, attachDats: () => undefined, restoreContext: () => undefined, invalidateGlState: () => undefined, dispose: () => undefined,
+    };
+    const gl = { isContextLost: () => false, getExtension: () => null } as never;
+    const stage = wrapInstance(inst as never, gl, new EventTarget(), { onLost: () => undefined, onRestored: () => undefined }, present as never);
+    const ctx = {
+      createImageData: () => { log.push('createImageData'); return { data: new Uint8ClampedArray(4) }; },
+      putImageData: () => { log.push('put'); },
+      clearRect: () => { log.push('clear'); },
+      drawImage: (src: unknown) => { log.push(`drawImage ${src === present}`); },
+    };
+    return { stage, present, log, paint: { width: 120, height: 80, getContext: () => ctx } };
+  }
+
+  it('the hidden canvas is sized to the doll canvas BEFORE the render, the viewport draws into its default framebuffer, and the doll canvas takes it with drawImage', () => {
+    const t = presented();
+    const view = t.stage.open()!;
+    expect(view.setFigure({ setupId: 0x02000001 })).toBe(true);
+    expect(view.draw(t.paint as never)).toBe(true);
+    expect(t.log).toEqual(['render true true 120x80 gl=120x80', 'clear', 'drawImage true']);
+    expect(t.present).toEqual({ width: 120, height: 80 });
+    t.paint.width = 240; t.paint.height = 160; // a dpr change
+    t.log.length = 0;
+    expect(view.draw(t.paint as never)).toBe(true);
+    expect(t.log[0]).toBe('render true true 240x160 gl=240x160');
+  });
+
+  it('without a hidden canvas (a test, or a host that cannot draw into it) the doll reads an offscreen target back', () => {
+    const r = rig();
+    const view = r.stage.open()!;
+    view.setFigure({ setupId: 0x02000001 });
+    expect(view.draw(r.canvas as never)).toBe(true);
+    expect(r.canvas.puts).toBe(1);
+  });
+});
