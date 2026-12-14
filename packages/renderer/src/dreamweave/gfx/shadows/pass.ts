@@ -308,7 +308,7 @@ export class ShadowFrame {
     this.uniforms.dwShOn.value = 0;
     acgl2ShadowRecord.valid = false;
     this.tickFree(ctx.effects.shadows);
-    // A frame acgl2 draws alone (knobs.threeOff): three renders nothing, so only the fit runs, and only when acgl2 draws its own shadow (see fitOnly).
+    // A frame acgl2 draws alone (the three-off frame): three renders nothing, so only the fit runs, and only when acgl2 draws its own shadow (see fitOnly).
     if (ctx.threeOff === true) { this.fitOnly(ctx); return; }
     const camera = this.fitNear(ctx);
     if (camera === null) { this.farAge = Infinity; return; }

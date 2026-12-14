@@ -1,5 +1,5 @@
 /**
- * Pixel proof for the offscreen-held verdict: at one scene (eastham-square High) with `knobs.threeOff` on, is the frame the same with the offscreen-objects feature on (the page default)
+ * Pixel proof for the offscreen-held verdict: at one scene (eastham-square High) in the three-off frame, is the frame the same with the offscreen-objects feature on (the page default)
  * and forced off? If the two frames differ, a server object the feature holds outside the frustum (or in a cell the flood does not reach) is a visible gap, not a no-pixel one.
  * Frames come from the game loop's own frame (so offscreen-objects' decide and draw run), one synchronous page task per capture, clock and Math.random held:
  *   A  offscreen on, B  offscreen forced off, A2  offscreen on again (the noise control: A and A2 must match, or the proof says nothing).

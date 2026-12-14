@@ -1,5 +1,5 @@
 /**
- * acgl2-frame-cost-probe: where the doorway cull's `update` and acgl2's cull and submit spend their time, under `knobs.threeOff` (M6 frame-cost recon).
+ * acgl2-frame-cost-probe: where the doorway cull's `update` and acgl2's cull and submit spend their time, under the three-off frame (M6 frame-cost recon).
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-frame-cost-probe.ts [--scenario eastham-square] [--label frame-cost] [--runs-dir runs-acgl2] [--frames 400]
  *

@@ -533,7 +533,7 @@ The knob is `?acgl2skyveil=0` to opt out (default on, forced on under threeOff).
 
 ### Three off (M6 step 5; the player path since the renderer selector)
 
-`knobs.threeOff` (default on for every page of every build; `?acgl2threeoff=` is read by nothing, so there is no URL spelling that puts three back; read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
+The three-off frame (always on, for every page of every build; `?acgl2threeoff=` is read by nothing, so there is no URL spelling that puts three back; read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
 two calls `SceneManager.skipDraw` makes for a hidden world), a clear of colour, depth and stencil to the fog colour (raw GL in the host: acgl2 forgets its GL state right after), then `beginFrame`, sky pass 0, `drawOpaque`,
 sky pass 1, `drawAlpha`, and an overlay hook (a no-op until M6 step 8). What acgl2 cannot draw is absent that frame and never handed back: no `plain()`, no hide lists, no sky pre-pass, no MSAA resolve render.
 

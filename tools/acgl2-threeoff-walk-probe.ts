@@ -1,5 +1,5 @@
 /**
- * acgl2-threeoff-walk-probe: what the host's per-frame matrix walk costs under `knobs.threeOff`, by top-level scene child (M6 step 9 recon).
+ * acgl2-threeoff-walk-probe: what the host's per-frame matrix walk costs under the three-off frame, by top-level scene child (M6 step 9 recon).
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-threeoff-walk-probe.ts [--scenario eastham-square] [--label walk-probe] [--runs-dir runs-acgl2]
  *

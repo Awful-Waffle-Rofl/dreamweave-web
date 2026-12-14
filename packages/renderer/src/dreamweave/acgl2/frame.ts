@@ -140,7 +140,7 @@ function clearTarget(gl: WebGL2RenderingContext | WebGLRenderingContext, framebu
 }
 
 /**
- * M6 step 5: one world frame drawn by acgl2 and NOTHING else (`knobs.threeOff`). three.js is never asked to render, so none of its per-frame work happens: no program or light-state setup, no
+ * M6 step 5: one world frame drawn by acgl2 and NOTHING else (the three-off frame). three.js is never asked to render, so none of its per-frame work happens: no program or light-state setup, no
  * onBeforeRender / onAfterRender, no shadow carrier, no MSAA resolve. What three's `render()` did that the rest of the page relies on is kept here by hand: the world matrices
  * (`scene.updateMatrixWorld`, the camera's, so `camera.matrixWorldInverse` is current; the same two calls `SceneManager.skipDraw` makes for a hidden world) and nothing else
  * (the recon is in the PR; every other duty of render() serves three's own programs).
