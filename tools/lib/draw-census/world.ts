@@ -30,7 +30,7 @@ import { AppearanceManager } from '../../../packages/renderer/src/models/Appeara
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
 import { TerrainStreamer } from '../../../packages/renderer/src/terrain/TerrainStreamer.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
-import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
+import { createSceneryModelGate } from '../../../packages/renderer/src/world/sceneryModelGate.js';
 import { EnvCellRenderer } from '../../../packages/renderer/src/world/EnvCellRenderer.js';
 import { DungeonCollision } from '../../../packages/renderer/src/world/DungeonCollision.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../../../packages/renderer/src/world/ObjectCollision.js';
@@ -38,7 +38,6 @@ import { LandblockObjectStreamer } from '../../../packages/renderer/src/world/La
 import { createLandblockSceneryBuilder } from '../../../packages/renderer/src/world/LandblockScenery.js';
 import { normalizeLandscapeDrawDistance } from '../../../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { SkyboxRenderer } from '../../../packages/renderer/src/effects/SkyboxRenderer.js';
-import { gfxStreamerDeps } from '../../../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxInstallation } from '../../../packages/renderer/src/dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
 import { createGfxSettings, presetEffects } from '../../../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -181,7 +180,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   }
 
   // The scenery builder's model check (the world's scenery, statics and buildings are acgl2's: no three pools).
-  const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
+  const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
 
   // main.ts:2570-2588 - per-object physics models (no streamed misses here: whole DATs).
   const objectPhysicsCache = new Map<number, ObjectPhysicsModel | null>();
@@ -210,8 +209,8 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // never draws). Unlimited budget (budgetMs) so a pump settles the ring at once, as landblock-content-census does.
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: (o) => { sceneManager.add(o); },
-    removeFromScene: (o) => { sceneManager.scene.remove(o); },
+    addToScene: (o) => { sceneManager.add(o as THREE.Object3D); },
+    removeFromScene: (o) => { sceneManager.scene.remove(o as THREE.Object3D); },
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
@@ -221,7 +220,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     ...(regionDesc.sceneInfo ? {
       buildScenery: createLandblockSceneryBuilder({
         cellDb, portalDb, regionDesc,
-        hasModel: (id) => sceneryInstancer.hasModel(id),
+        hasModel: sceneryHasModel,
         objectPhysics,
         collision: outdoorCollision,
         warn,
@@ -231,8 +230,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     
     loadRadius: ldd,
     budgetMs: 1e9,
-    // main.ts:2703 - the DreamWeave edition reports statics and unloads to the gfx hooks (Phase 3 lights).
-    ...gfxStreamerDeps(),
   });
 
   // main.ts:2747-2773 - sky, sun, ambient, viewer light, fog and background hand-over. The day group is pinned

@@ -2,8 +2,9 @@
  * C3-sc: a DAT static's or scenery's script anchor rides an ObjectRecord (world/StaticAnchorRecords), not a three node.
  *
  * - The frame an emitter on the anchor reads (root, then each part) is the one the OLD three read gave (`ANCHOR_CASES`: `matrixWorld.decompose` of a `part_N` node under a
- *   rotated, scaled anchor, from a scratch script outside tests/), whether the part frames come from the Setup's rest placement at `link` or from the anchor's `part_N`
- *   children at `sync` (a spinning or animated static).
+ *   rotated, scaled anchor, from a scratch script outside tests/), from the Setup's rest placement at `link`. (C3-z: the animated part frames are written by the
+ *   StaticAnimationDriver, tests/verify-static-animation-driver.ts; no `part_N` node is read.)
+ * - A node-less record (`acquirePlain`: a static that only animates) carries the pose and the rest frames and is handed back by `releasePlain`.
  * - Release: `unlink` ends an emitter riding the record (the epoch moves) and gives the record back; `clear` frees every record; the store is private, so the server objects'
  *   feed never sees an anchor.
  * - The per-frame `sync` allocates nothing (allocation probe with its positive control).
@@ -25,11 +26,10 @@ interface MutableNode extends AnchorNode {
   position: { x: number; y: number; z: number };
   quaternion: { x: number; y: number; z: number; w: number };
   scale: { x: number };
-  children: MutableNode[];
   name: string;
 }
 const node = (name: string, pos: number[], quat: number[], scale = 1): MutableNode => ({
-  name, position: { x: pos[0], y: pos[1], z: pos[2] }, quaternion: { x: quat[0], y: quat[1], z: quat[2], w: quat[3] }, scale: { x: scale }, children: [],
+  name, position: { x: pos[0], y: pos[1], z: pos[2] }, quaternion: { x: quat[0], y: quat[1], z: quat[2], w: quat[3] }, scale: { x: scale },
 });
 /** A Setup whose Resting placement is ANCHOR_REST (the one the goldens were computed from). */
 const SETUP = {
@@ -48,13 +48,6 @@ function expectSameRotation(a: { x: number; y: number; z: number; w: number }, b
 }
 function anchorFor(c: (typeof ANCHOR_CASES)[number]): MutableNode {
   return node('static_script_1', c.root.pos, c.root.quat, c.root.scale);
-}
-/** The anchor's `part_N` children as StaticAnimationDriver / applyPartTransforms leaves them (Y-up: position (x, z, y), orientation (-x, -z, -y, w)). */
-function addPartNodes(a: MutableNode): void {
-  ANCHOR_REST.forEach((f, i) => {
-    if (i === 0) return; // an identity rest frame has no node (recordAnchorParts elides it)
-    a.children.push(node(`part_${i}`, [f.origin.x, f.origin.z, f.origin.y], [-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w]));
-  });
 }
 function expectGolden(rec: NonNullable<ReturnType<StaticAnchorRecords['recordOf']>>, c: (typeof ANCHOR_CASES)[number], what: string, unwritten = -1): void {
   for (let i = 0; i < c.parts.length; i++) {
@@ -76,15 +69,6 @@ describe('an anchor record gives the frame the old node read gave', () => {
       expect(records.recordOf(a)).toBe(rec);
       expectGolden(rec, c, 'link');
     });
-    it(`sync: part frames from the anchor's part_N children (an emitter on a part), root ${c.root.pos[0]} scale ${c.root.scale}`, () => {
-      const records = new StaticAnchorRecords();
-      const a = anchorFor(c);
-      addPartNodes(a);
-      const rec = records.link(a, null); // no Setup frames: the nodes are the only source
-      rec.wantPartFrames = 1;
-      records.sync();
-      expectGolden(rec, c, 'sync', 0);
-    });
   }
 
   it('a root that moves after link (a looping static\'s spin, a ScaleHook) reaches the record at the next sync, and the part frames follow the new root', () => {
@@ -104,39 +88,62 @@ describe('an anchor record gives the frame the old node read gave', () => {
     near(p.y, c.root.pos[1] + 2 * ANCHOR_REST[1].origin.z, 'part 1 y');
   });
 
-  it('part frames are read off the nodes only while an emitter claims them (wantPartFrames), and a part with no node keeps its rest frame', () => {
-    const records = new StaticAnchorRecords();
-    const a = node('static_script_2', [0, 0, 0], [0, 0, 0, 1]);
-    addPartNodes(a);
-    const rec = records.link(a, SETUP);
-    a.children[0].position.y = 99; // part_1 moved by an animation step
-    records.sync();
-    const p = P(), q = Q();
-    rec.partWorldFrameInto(1, p, q);
-    near(p.y, ANCHOR_REST[1].origin.z, 'unclaimed: still the rest frame');
-    rec.wantPartFrames = 1;
-    records.sync();
-    rec.partWorldFrameInto(1, p, q);
-    near(p.y, 99, 'claimed: the animated frame');
-    rec.partWorldFrameInto(0, p, q); // identity rest part: no node, the rest frame
-    near(p.y, 0, 'part 0 on the root');
-  });
-
-  it('an emitter that starts on a part gets this frame\'s part frames at once, through the publisher (not one frame late)', () => {
+  it('an emitter that starts on a part reads the part\'s rest frame at once, through the publisher (the root pose current)', () => {
     const records = new StaticAnchorRecords();
     records.installPublisher();
     const a = node('static_script_3', [10, 20, 30], [0, 0, 0, 1]);
-    addPartNodes(a);
-    const rec = records.link(a, null);
-    expect(rec.partFrameSet[1] ?? 0).toBe(0);
+    const rec = records.link(a, SETUP);
+    a.position.x = 15; // moved since the last sync: the publisher brings the root current
     const src = makeRecordEmitterFrameSource(a, rec, { x: 0, y: 0, z: 0 }, 1);
     expect(rec.wantPartFrames).toBe(1);
     const p = P(), q = Q();
     expect(src.getFrame(p, q)).toBe(true);
-    near(p.x, 10 + ANCHOR_REST[1].origin.x, 'x');
+    near(p.x, 15 + ANCHOR_REST[1].origin.x, 'x');
     near(p.y, 20 + ANCHOR_REST[1].origin.z, 'y');
     src.release!();
     expect(rec.wantPartFrames).toBe(0);
+  });
+});
+
+describe('a node-less record (acquirePlain)', () => {
+  const POSE = [3, 4, 5, 0, 0, 0, 1, 2];
+  it('carries the pose, the scale and the Setup\'s rest frames, and is not an anchor entry', () => {
+    const records = new StaticAnchorRecords();
+    const rec = records.acquirePlain(POSE, SETUP);
+    expect([rec.pos[0], rec.pos[1], rec.pos[2], rec.objScale]).toEqual([3, 4, 5, 2]);
+    expect([rec.quat[0], rec.quat[1], rec.quat[2], rec.quat[3]]).toEqual([0, 0, 0, 1]);
+    const p = P(), q = Q();
+    expect(rec.partWorldFrameInto(1, p, q)).toBe(true);
+    near(p.x, 3 + 2 * ANCHOR_REST[1].origin.x, 'part 1 x');
+    near(p.y, 4 + 2 * ANCHOR_REST[1].origin.z, 'part 1 y');
+    expect(records.plainSize).toBe(1);
+    expect(records.size).toBe(0);
+    expect(records.store.size).toBe(1);
+  });
+  it('is private to the store, and without a Setup it carries the root only', () => {
+    const records = new StaticAnchorRecords();
+    const rec = records.acquirePlain(POSE, null);
+    expect(rec.partWorldFrameInto(1, P(), Q())).toBe(false);
+    expect(records.store.size).toBe(1);
+  });
+  it('releasePlain hands the record back (the epoch moves, an emitter on it ends); a second release or a foreign record is refused', () => {
+    const records = new StaticAnchorRecords();
+    const rec = records.acquirePlain(POSE, SETUP);
+    const src = makeRecordEmitterFrameSource(node('x', [0, 0, 0], [0, 0, 0, 1]), rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const p = P(), q = Q();
+    expect(src.getFrame(p, q)).toBe(true);
+    expect(records.releasePlain(rec)).toBe(true);
+    expect(src.getFrame(p, q)).toBe(false);
+    expect(records.plainSize).toBe(0);
+    expect(records.store.size).toBe(0);
+    expect(records.releasePlain(rec)).toBe(false);
+  });
+  it('clear frees plain records too', () => {
+    const records = new StaticAnchorRecords();
+    records.acquirePlain(POSE, SETUP); records.acquirePlain(POSE, null);
+    records.clear();
+    expect(records.plainSize).toBe(0);
+    expect(records.store.size).toBe(0);
   });
 });
 
@@ -195,11 +202,10 @@ describe('release', () => {
 });
 
 describe('the per-frame sync', () => {
-  it('allocates nothing, with a part emitter claiming frames on every anchor (allocation probe with its positive control)', () => {
+  it('allocates nothing, with a part emitter claiming frames on some anchors (allocation probe with its positive control)', () => {
     const records = new StaticAnchorRecords();
     for (let i = 0; i < 40; i++) {
       const a = node(`static_script_${i}`, [i, 0, 0], [0, 0, 0, 1]);
-      addPartNodes(a);
       records.link(a, SETUP).wantPartFrames = i % 2;
     }
     const r = allocPerFrame(() => records.sync(), {});

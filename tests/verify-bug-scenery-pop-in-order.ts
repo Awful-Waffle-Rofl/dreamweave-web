@@ -36,7 +36,6 @@ import * as THREE from 'three';
 import { LandblockLoadScheduler, blockLoadScore, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { LandblockObjectStreamer, MAX_PREFETCH_BLOCK_FETCHES, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { INVALID_DID } from '@ac/world-geom/degrade.js';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -105,8 +104,8 @@ function fakeNetStreamer() {
     cellDb: { getFileData: () => null },
     addToScene: () => {}, removeFromScene: () => {},
     envCells: { createCellAnchors: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
-    setupModels: { createSetupMesh: () => null, loadSetupModel: () => null },
-    models: { createMesh: () => null, loadGfxObj: () => null },
+    setupModels: { loadSetupModel: () => null },
+    models: { loadGfxObj: () => null },
     degradeLod: {},
     collision: new DungeonCollision(),
     objectPhysics: () => null,
