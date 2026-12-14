@@ -33,7 +33,7 @@ import { TerrainCollision, viewerTerrainStepCollides } from '../packages/shared/
 import { DungeonCollision, collisionKey, distanceToPortalPolygon, portalPlaneOnly, type OutsidePortalPlane } from '../packages/renderer/src/world/DungeonCollision.js';
 import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, viewerBeginsIndoors, viewerLandFrom } from '../packages/renderer/src/scene/RetailCamera.js';
 import { MAX_VIEWER_PATH, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
-import { viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/effects/ViewerLight.js';
+import { viewerLightActive, viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/effects/ViewerLight.js';
 import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
 import { GLSL_POINT_GUARD, patchLambertVertex, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
@@ -810,5 +810,16 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
     expect(unexplained).toEqual([]);
     expect(r.failures.length).toBeLessThanOrEqual(9);
     expect(r.stray).toBe(0);
+  });
+});
+
+describe('viewerLightActive (SmartBox::RenderNormalMode @ 00453aa0: useSunlightSet(1) outdoors, the pool lights only in an env cell)', () => {
+  it('a cell id whose low word is below 0x100 is outdoors (sun only); an env cell is active; 0 is outdoors', () => {
+    expect(viewerLightActive(0)).toBe(false);
+    expect(viewerLightActive(0xa9b40000)).toBe(false);   // landblock, no cell
+    expect(viewerLightActive(0xa9b400ff)).toBe(false);   // land cell 0xff
+    expect(viewerLightActive(0xa9b40100)).toBe(true);    // first env cell
+    expect(viewerLightActive(0x86020115)).toBe(true);    // Training Academy
+    expect(viewerLightActive(0x8602ffff)).toBe(true);
   });
 });

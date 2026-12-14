@@ -20,7 +20,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { acgl2FrameSources } from '../packages/renderer/src/dreamweave/acgl2/optionSources.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
-import { ac1999LightCaps } from '../packages/renderer/src/effects/DatLightBudget.js';
+import { ac1999LightCapsOf as ac1999LightCaps } from '../packages/world-geom/src/degrade.js';
 import { DetailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { TextureSamplerPrefs, SHARP_MIP_LOD_BIAS } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';

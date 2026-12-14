@@ -30,14 +30,12 @@ import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { isCellLoaded, NONVISIBLE_OBJECT_DESTRUCTION_TIME, type ViewerLoadPoint } from '../packages/renderer/src/world/ObjectMaint.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
-import { objectLightsOf, setObjectLightSink } from '../packages/renderer/src/effects/ObjectLights.js';
+import { objectLightsOf } from '../packages/renderer/src/effects/ObjectLights.js';
 import { playCreationDefaultScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/index.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 
-afterEach(() => setObjectLightSink(null));
 
 const HOLTBURG = 0xA9B4FFFF >>> 0;
 
@@ -117,11 +115,9 @@ function humScript(): PhysicsScript {
   return s as unknown as PhysicsScript;
 }
 
-/** The wiring main.ts does: SOM + the real script player + the real light pool. */
+/** The wiring main.ts does: SOM + the real script player (no light pool: acgl2 pools its own lights from the object records). */
 function rig() {
   const scene = new THREE.Scene();
-  const budget = new DatLightBudget(scene, { fixedLightCount: true });
-  setObjectLightSink(budget);
   const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ lights: new Map([[0, light()]]), defaultScript: 0x3300067A }) };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
@@ -143,12 +139,12 @@ function rig() {
   som.onObjectLeftWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(obj.mesh, true); };
   som.onObjectReenteredWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(obj.mesh, false); };
   som.onObjectDeleted = (obj) => { if (obj.mesh) player.stopForAnchor(obj.mesh); };
-  return { scene, budget, som, player, systems, sounds };
+  return { scene, som, player, systems, sounds };
 }
 
 describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, destroy after 25 s', () => {
   it('a teleport away hides + freezes the old area (no hum, no lights, no emitters) and deletes it 25 s later', () => {
-    const { scene, budget, som, player, systems, sounds } = rig();
+    const { scene, som, player, systems, sounds } = rig();
     const portal = som.createObject(createData(0x7A9B4001, 0xA9B40021) as never)!;
     const mesh = portal.mesh!;
     let v = viewer();
@@ -158,7 +154,6 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(systems.size).toBe(1);
     expect(sounds.length).toBe(1);
     expect(objectLightsOf(mesh)).toHaveLength(1);
-    budget.update(new THREE.Vector3(), 0);
 
     // Teleport into a dungeon (sealed): the landscape is released.
     v = viewer({ viewerCellId: 0x01D90108, sealed: true });
@@ -167,8 +162,6 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(som.lostObjectCount).toBe(1);
     expect(mesh.visible).toBe(false);
     expect([...systems].every((s) => s.object3D.visible === false)).toBe(true);
-    budget.update(new THREE.Vector3(), 10);
-    expect(objectLightsOf(mesh)[0].visible).toBe(false);
     // Frozen: 10 s pass, the 2.7 s hum never fires.
     player.update(10);
     expect(sounds.length).toBe(1);
@@ -184,7 +177,6 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(systems.size).toBe(0);
     expect(player.activeCount).toBe(0);
     expect(mesh.parent).toBeNull();
-    expect(scene.children.filter((c) => c.name === 'object-light-carrier')).toHaveLength(0);
   });
 
   it('coming back within 25 s: the object reappears and its scripts carry on', () => {

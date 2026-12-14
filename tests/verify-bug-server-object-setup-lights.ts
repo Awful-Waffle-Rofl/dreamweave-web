@@ -16,7 +16,7 @@
  *    (CObjCell::add_dynamic_lights @ 0052ad80 walks
  *    CEnvCell::visible_cell_table), capped at max_dynamic_lights (7 at
  *    deg_mul 0), nearest to the player first.
- * Ours: a PointLight per LightInfo registered with DatLightBudget on
+ * Ours: a PointLight per LightInfo registered with a light pool (the retired DatLightBudget) on
  * creation, the scene's point-light COUNT held constant (a filler gives up
  * its slot), so no lit program recompiles when the light appears.
  */
@@ -29,7 +29,6 @@ import {
   initObjectLights, syncObjectLights, destroyObjectLights, objectLightsOf, releaseObjectLightsIn,
   stripClonedObjectLights, setObjectLightSink, hasLightingOn,
 } from '../packages/renderer/src/effects/ObjectLights.js';
-import { DatLightBudget, RETAIL_STARTUP_LIGHT_CAPS, inLandCell } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { RETAIL_LIGHT_RANGE_ADJUST, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
@@ -123,82 +122,6 @@ describe('ObjectLights — CPartArray::InitLights / DestroyLights', () => {
     expect(live.size).toBe(0);
     expect(objectLightsOf(torch)).toHaveLength(0);
     destroyObjectLights(torch, sink); // no-op on a light-less root
-  });
-});
-
-describe('DatLightBudget — tracked object lights', () => {
-  function sceneWithBudget() {
-    const scene = new THREE.Scene();
-    const budget = new DatLightBudget(scene, { fixedLightCount: true });
-    return { scene, budget };
-  }
-
-  it('an object light joins the dynamic list on the next update (no 2 s gather wait) and the point-light count stays constant', () => {
-    const { scene, budget } = sceneWithBudget();
-    setObjectLightSink(budget);
-    const origin = new THREE.Vector3(0, 0, 0);
-    budget.update(origin, 0);
-    const before = visiblePointLights(scene);
-    expect(before).toBeGreaterThan(0); // caps + reserve worth of fillers
-    // A Flame Bolt appears 10 ms later, inside an env cell.
-    const bolt = new THREE.Group();
-    bolt.position.set(3, 1, 0);
-    scene.add(bolt);
-    setCellLighting(bolt, true);
-    const [pl] = initObjectLights(bolt, [light()], false);
-    expect(pl.visible).toBe(false);
-    budget.update(origin, 10);
-    expect(pl.visible).toBe(true);
-    expect(budget.census().dynamicActive).toBe(1);
-    expect(visiblePointLights(scene)).toBe(before); // a filler gave up its slot
-    // It leaves: the slot returns to a filler, the count is unchanged.
-    releaseObjectLightsIn(bolt);
-    scene.remove(bolt);
-    budget.update(origin, 20);
-    expect(budget.census().dynamicActive).toBe(0);
-    expect(visiblePointLights(scene)).toBe(before);
-  });
-
-  it('an object standing in a LAND cell lights nothing (only env cells feed the lists)', () => {
-    const { scene, budget } = sceneWithBudget();
-    setObjectLightSink(budget);
-    const torchBearer = new THREE.Group();
-    scene.add(torchBearer);
-    setCellLighting(torchBearer, false); // outdoor: landscape pass
-    const [pl] = initObjectLights(torchBearer, [light()], false);
-    expect(inLandCell(pl)).toBe(true);
-    budget.update(new THREE.Vector3(), 0);
-    expect(pl.visible).toBe(false);
-    setCellLighting(torchBearer, true); // walks into a building / dungeon cell
-    budget.update(new THREE.Vector3(), 10);
-    expect(pl.visible).toBe(true);
-  });
-
-  it('keeps the nearest max_dynamic_lights (7) object lights to the player (Render::insert_light)', () => {
-    const { scene, budget } = sceneWithBudget();
-    setObjectLightSink(budget);
-    const lights: THREE.PointLight[] = [];
-    for (let i = 0; i < 10; i++) {
-      const o = new THREE.Group();
-      o.position.set(i * 2 + 1, 0, 0);
-      scene.add(o);
-      setCellLighting(o, true);
-      lights.push(initObjectLights(o, [light({ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } as never })], false)[0]);
-    }
-    scene.updateMatrixWorld(true);
-    budget.update(new THREE.Vector3(0, 0, 0), 0);
-    expect(RETAIL_STARTUP_LIGHT_CAPS.maxDynamicLights).toBe(7);
-    expect(lights.map((l) => l.visible)).toEqual([true, true, true, true, true, true, true, false, false, false]);
-  });
-
-  it('adopts an object light built before the budget became the sink (gather)', () => {
-    const { scene, budget } = sceneWithBudget();
-    const o = new THREE.Group();
-    scene.add(o);
-    setCellLighting(o, true);
-    const [pl] = initObjectLights(o, [light()], false, null);
-    budget.update(new THREE.Vector3(), 0); // first update gathers
-    expect(pl.visible).toBe(true);
   });
 });
 

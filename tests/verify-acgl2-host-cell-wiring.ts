@@ -11,7 +11,8 @@ import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts'
 import { Acgl2CellFeedHub, type CellFrame, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
-import { createViewerLight, viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
+import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.ts';
+import { viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
 import { retailLightRange } from '../packages/renderer/src/models/RetailLighting.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
 
@@ -141,17 +142,17 @@ describe('acgl2 install with the cell feed', () => {
     expect(r.a.calls.filter((c) => c === 'clearCellFrame').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('viewerLightToAcgl2 reads the scene light into [x, y, z, r, g, b, intensity, falloff] and its visibility (the range is divided back by the 1.5 acgl2 applies)', () => {
-    const light = createViewerLight();
-    light.position.set(10, 22, 30);
-    light.visible = true;
+  it('viewerLightToAcgl2 reads the lights record into [x, y, z, r, g, b, intensity, falloff] and its on flag (the falloff is DAT-style: acgl2 applies the 1.5 range adjust)', () => {
+    const rec = createSkyLightsRecord();
+    rec.viewer.set([10, 22, 30, 1, 1, 1, VIEWER_LIGHT_INTENSITY, VIEWER_LIGHT_FALLOFF]);
+    rec.viewerOn = true;
     const out = new Float64Array(8);
-    expect(viewerLightToAcgl2(light, out)).toBe(true);
+    expect(viewerLightToAcgl2(rec, out)).toBe(true);
     expect(Array.from(out)).toEqual([10, 22, 30, 1, 1, 1, VIEWER_LIGHT_INTENSITY, VIEWER_LIGHT_FALLOFF]);
-    expect(out[7] * 1.5).toBeCloseTo(retailLightRange(VIEWER_LIGHT_FALLOFF), 9); // acgl2's range = falloff * 1.5 = three's distance
-    light.visible = false;
-    light.intensity = 1; light.distance = 6;
-    expect(viewerLightToAcgl2(light, out)).toBe(false);
+    expect(out[7] * 1.5).toBeCloseTo(retailLightRange(VIEWER_LIGHT_FALLOFF), 9); // acgl2's range = falloff * 1.5
+    rec.viewerOn = false;
+    rec.viewer[6] = 1; rec.viewer[7] = 4;
+    expect(viewerLightToAcgl2(rec, out)).toBe(false);
     expect([out[6], out[7]]).toEqual([1, 4]);
   });
 

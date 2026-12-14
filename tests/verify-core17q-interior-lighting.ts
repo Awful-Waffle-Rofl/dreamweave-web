@@ -29,9 +29,9 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { createSkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
+import { createSkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import {
-  createViewerLight,
-  updateViewerLight,
+  writeViewerLightPose,
   VIEWER_LIGHT_INTENSITY,
   VIEWER_LIGHT_FALLOFF,
   VIEWER_LIGHT_COLOR,
@@ -172,26 +172,21 @@ describe('CORE.17.q — the retail viewer light (SmartBox::viewer_light)', () =>
     expect(VIEWER_LIGHT_INTENSITY).toBe(2.25);
     expect(VIEWER_LIGHT_FALLOFF).toBe(10);
     expect(VIEWER_LIGHT_COLOR).toBe(0xffffff);
-    const light = createViewerLight();
-    expect(light).toBeInstanceOf(THREE.PointLight);
-    expect(light.color.getHex()).toBe(0xffffff);
-    expect(light.intensity).toBe(2.25);
-    expect(light.distance).toBe(15);
-    expect(light.decay).toBe(1);
-    expect(light.visible).toBe(true);
-    // not a DAT light: DatLightBudget must never toggle it
-    expect(light.userData.datLight).toBeUndefined();
-    expect(light.userData.viewerLight).toBe(true);
+    // the record's viewer light starts at those defaults: white, 2.25, falloff 10 (range 15 = falloff * 1.5, which acgl2 applies), off until the player is in a cell
+    const rec = createSkyLightsRecord();
+    expect(Array.from(rec.viewer.subarray(3))).toEqual([1, 1, 1, 2.25, 10]);
+    expect(rec.viewer[7] * 1.5).toBe(15);
+    expect(rec.viewerOn).toBe(false);
   });
 
   it('rides 2 m above the player origin, or on the bare viewer with no offset', () => {
-    const light = createViewerLight();
-    const viewer = new THREE.Vector3(1, 2, 3);
-    updateViewerLight(light, new THREE.Vector3(10, 20, 30), viewer);
-    expect(light.position.toArray()).toEqual([10, 20 + VIEWER_LIGHT_PLAYER_OFFSET_Z, 30]);
+    const rec = createSkyLightsRecord();
+    const viewer = { x: 1, y: 2, z: 3 };
+    writeViewerLightPose(rec, { x: 10, y: 20, z: 30 }, viewer);
+    expect(Array.from(rec.viewer.subarray(0, 3))).toEqual([10, 20 + VIEWER_LIGHT_PLAYER_OFFSET_Z, 30]);
     expect(VIEWER_LIGHT_PLAYER_OFFSET_Z).toBe(2);
-    updateViewerLight(light, null, viewer);
-    expect(light.position.toArray()).toEqual([1, 2, 3]);
+    writeViewerLightPose(rec, null, viewer);
+    expect(Array.from(rec.viewer.subarray(0, 3))).toEqual([1, 2, 3]);
   });
 });
 

@@ -86,7 +86,7 @@ import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterIn
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
-import { setObjectLightSink, syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
+import { syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { cloneForExamine } from './ui/examineFigureBase.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
@@ -173,7 +173,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
-import { skyFog } from '@ac/world-geom/records/skyLight.js';
+import { skyFog, skyLights } from '@ac/world-geom/records/skyLight.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -578,9 +578,8 @@ import { connectionLostText, characterErrorNotice, connectionFailureNotice, NET_
 import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndCause, type DisconnectedCause } from './session/RefusalRoute.js';
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
-import { DatLightBudget } from './effects/DatLightBudget.js';
-import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { setViewerLightLevel, writeViewerLightPose, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
+import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2932,13 +2931,10 @@ async function main() {
   // first TimeSync header (sent within seconds of connecting) replaces this
   // with the server's PortalYearTicks clock via skybox.syncGameClock().
   skybox.updateTimeOfDay(0.35);
-  sceneManager.scene.add(skybox.directionalLight);
-  sceneManager.scene.add(skybox.ambient);
   // CORE.17.q — the retail "player light" (SmartBox::viewer_light): white,
   // 2.25 intensity, 10 m falloff × 1.5 range, 2 m above the player origin,
-  // added to the dynamic light list every frame indoors and out.
-  const viewerLight = createViewerLight();
-  sceneManager.scene.add(viewerLight);
+  // added to the dynamic light list every frame indoors and out. Since C4-lt it is the viewer half of the
+  // three-free sky lights record (`skyLights`, which the sky's light tick also writes the sun and ambient into); there are no three light objects.
   if (sceneManager.scene.background instanceof THREE.Color) {
     skybox.setSceneBackground(sceneManager.scene.background);
   }
@@ -7528,7 +7524,7 @@ async function main() {
   // the selection blink's length.
   gameUI.onLandscapeMinAmbient = (level) => skybox.setLandscapeMinAmbient(level);
   // 1999: the brightness slider also sets the viewer light (EraWorldRules.viewerLightPerBrightness).
-  gameUI.onViewerLightLevel = (level) => setViewerLightLevel(viewerLight, level);
+  gameUI.onViewerLightLevel = (level) => setViewerLightLevel(skyLights, level);
   skybox.skyObjectsOnTick = eraRules.world.skyObjectsOnTick;
   selectionLighting.endCount = eraRules.world.selectionFlipEndCount;
   gameUI.setClientRules(eraRules);
@@ -22092,13 +22088,8 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  // BUG.server-object-setup-lights — the scene's light registry: physics objects' Setup lights (ObjectLights) register here as they are built and hang off a carrier under
-  // the scene root. No pool runs over it: acgl2 builds and pools its own lights from the cell and object records (the three point lights are never enabled, nothing reads them).
-  const datLightBudget = new DatLightBudget(sceneManager.scene);
-  // BUG.server-object-setup-lights — physics objects' Setup lights
-  // (ObjectLights) register here as they are built.
-  setObjectLightSink(datLightBudget);
-  const datLightViewerPos = new THREE.Vector3();
+  // BUG.server-object-setup-lights — physics objects' Setup lights (ObjectLights) hang off their objects as disabled three point lights: no pool runs over them (DatLightBudget was deleted in C4-lt), acgl2 builds and pools its own lights from the cell and object records.
+  const lodViewerPos = new THREE.Vector3();
   // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
 
@@ -23413,7 +23404,7 @@ async function main() {
       }
       // CORE.17.q — the retail viewer light rides the player everywhere
       // (SmartBox::set_viewer → Render::add_dynamic_light every frame).
-      updateViewerLight(viewerLight, playerModel ? playerModel.position : null, camPos);
+      writeViewerLightPose(skyLights, playerModel ? playerModel.position : null, camPos);
       // CORE.17.h.g.c.c.b — but it is only ACTIVE inside a cell: an outdoor
       // viewer draws under Render::useSunlightSet(1) with the sun as the
       // only hardware light (SmartBox::RenderNormalMode @ 00453aa0), so no
@@ -23423,7 +23414,7 @@ async function main() {
       // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
       // outdoors looking in through a doorway (PView::DrawPortal): never keyed on the camera's cell
       // (effects/ViewerLight.ts viewerLightOn).
-      viewerLight.visible = viewerLightForFrame(viewerLightOverride, playerInDungeon, currentSurfaceCellId);
+      skyLights.viewerOn = viewerLightForFrame(viewerLightOverride, playerInDungeon, currentSurfaceCellId);
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.
@@ -23757,7 +23748,7 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
-    sceneManager.camera.getWorldPosition(datLightViewerPos);
+    sceneManager.camera.getWorldPosition(lodViewerPos);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
@@ -23767,11 +23758,11 @@ async function main() {
     offscreenObjects.decide(sceneManager.camera);
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
-    degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
+    degradeLod.updateParts(lodViewerPos, sceneManager.scene);
     // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
-    envCellRenderer.updateFurnitureLod(datLightViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
+    envCellRenderer.updateFurnitureLod(lodViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
 
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
     // and scissored warm passes; during play, newly streamed subtrees get an
@@ -23993,7 +23984,7 @@ async function main() {
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
     audioManager, soundPlayer, musicPlayer, motionManager,
     envCellRenderer, dungeonRenderer, clothingRenderer, appearanceManager, characterModelBuilder,
-    viewerLight, datLightBudget,
+    skyLights,
     /** CORE.17.h.g.c.c.b — A/B hook for the viewer light's outdoor rule (null = retail). */
     get viewerLightOverride() { return viewerLightOverride; },
     set viewerLightOverride(v: boolean | null) { viewerLightOverride = v; },
@@ -24183,7 +24174,6 @@ async function main() {
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
       sources: {
         ...acgl2FrameSources({
-          sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
           farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
@@ -24212,7 +24202,7 @@ async function main() {
           landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
-        viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
+        viewerLight: (out) => viewerLightToAcgl2(skyLights, out),
       },
       // The server-object feed (M3, A3.3): creatures, NPCs, players, ground items and held items are posed into acgl2 from the objects three runs (the animation
       // player's own part frames, the root's place and cell), and only the ones acgl2 drew lose their part nodes in three's main pass. `serverObjectManager` is read

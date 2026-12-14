@@ -25,6 +25,7 @@ import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxRuntime } from '../runtime.js';
 import { skyDetailTargets } from '../skydetail/targets.js';
+import { setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The lowest elevation (degrees) the aimed light takes while retail's own light is at least this high. */
 export const SUN_AIM_FLOOR_DEG = 2;
@@ -127,13 +128,12 @@ export interface SunAimSource {
 }
 
 /**
- * The world-draw half: point the sun light along the aimed direction just before the draw (same distance from its
- * target), and put back exactly the position it had afterwards.
+ * The world-draw half: point the sun (the lights record's `sunDir`) along the aimed direction just before the draw,
+ * and put back exactly the direction it had afterwards.
  */
 export class SunAimHook {
-  private light: THREE.DirectionalLight | null = null;
-  private readonly saved = new THREE.Vector3();
-  private readonly offset = new THREE.Vector3();
+  private light: SkyLightsRecord | null = null;
+  private readonly saved = new Float64Array(3);
   /** How many frames were aimed (tests, debug). */
   aimedFrames = 0;
 
@@ -145,13 +145,9 @@ export class SunAimHook {
     if (!sun) return;
     const dir = this.source.aimed(ctx);
     if (!dir) return;
-    this.offset.subVectors(sun.position, sun.target.position);
-    const len = this.offset.length();
-    if (!(len > 0)) return;
     this.light = sun;
-    this.saved.copy(sun.position);
-    sun.position.copy(sun.target.position).addScaledVector(dir, len);
-    sun.updateMatrixWorld();
+    this.saved.set(sun.sunDir);
+    setSunDir(sun, dir.x, dir.y, dir.z);
     this.aimedFrames++;
   }
 
@@ -161,8 +157,7 @@ export class SunAimHook {
     const l = this.light;
     if (!l) return;
     this.light = null;
-    l.position.copy(this.saved);
-    l.updateMatrixWorld();
+    l.sunDir.set(this.saved);
   }
 }
 
