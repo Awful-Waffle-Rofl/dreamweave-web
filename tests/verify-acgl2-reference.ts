@@ -377,6 +377,8 @@ describe('the calibrated share applies only inside the conditions it was measure
     ['another scene', ['--pin-clock', '--scenarios', 'other'], /scenes other/],
     ['one scene in scope and one not', ['--pin-clock', '--scenarios', 'eastham-square,other'], /scenes other/],
     ['pixel threshold 8', ['--pin-clock', '--pixel-threshold', '8'], /pixel threshold 8/],
+    ['pixel threshold 24 (above the calibrated one)', ['--pin-clock', '--pixel-threshold', '24'], /pixel threshold 24/],
+    ['settle 29 (just under the calibrated 30)', ['--pin-clock', '--settle-s', '29'], /settle 29 s/],
     ['settle 0', ['--pin-clock', '--settle-s', '0'], /settle 0 s/],
     ['no --pin-clock', [], /--pin-clock is off/],
   ])('outside it (%s) there is no share gate and the note says why', (_n, argv, why) => {
@@ -393,6 +395,8 @@ describe('the calibrated share applies only inside the conditions it was measure
     const base = { scenarios: ['eastham-square'], pixelThreshold: 16, settleS: 30, pinClock: true };
     expect(calibrationMismatch({ ...base, frame: CALIBRATION_SCOPE.frame })).toEqual([]);
     expect(calibrationMismatch({ ...base, frame: { w: 800, h: 600 } })[0]).toMatch(/frame 800x600/);
+    expect(calibrationMismatch({ ...base, frame: { w: 1568, h: 600 } })[0]).toMatch(/frame 1568x600/); // one side off is enough
+    expect(calibrationMismatch({ ...base, frame: { w: 800, h: 775 } })[0]).toMatch(/frame 800x775/);
     expect(calibrationMismatch(base)).toEqual([]);
   });
 });
