@@ -239,6 +239,20 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     expect(r.renders).not.toContain('plain');
   });
 
+  it('a hook that keeps throwing after the first failure (an adopter release outside any try): the wrapper reports only the first, so still one notice and no throw', async () => {
+    const notices: Array<string | null> = [];
+    let broken = false;
+    const horizon = { frame: () => null, release: () => { if (broken) throw new Error('release broke'); } } as unknown as HorizonAdopter;
+    const r = rig({ search: '', choice: ACGL2, notices, horizon, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await r.settle();
+    r.frame(); // the draw throw: the first failure, the one notice
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    broken = true; // from here the clear branch throws before its own try, every frame
+    for (let i = 0; i < 5; i++) expect(() => r.frame()).not.toThrow();
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    expect(r.renders).not.toContain('plain');
+  });
+
   it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
     for (const choice of [ACGL2]) {
       const notices: Array<string | null> = [];
