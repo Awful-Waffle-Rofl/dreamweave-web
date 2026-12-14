@@ -40,7 +40,7 @@ export const TEX_UNIT_SKY_VEIL = 11;
 export const TEX_UNIT_MARKER = 13;
 
 /**
- * The per-part UV offset texture (RGBA32F, vertex stage of the `mesh` and `cell` programs): one texel (u, v, 0, 0) per part row, read only for a part whose texel-3 flag
- * says it scrolls (`gl/DataTextures.ts`, PART_UV_FLAG). Written by a PhysicsScript TextureVelocity hook's host (retail CPhysics::UpdateTexVelocity @ 00509820).
+ * The per-part UV velocity texture (RGBA32F, vertex stage of the `mesh` and `cell` programs): one texel (u, v, 0, 0) per part row, read only for a part whose texel-3 flag
+ * says it scrolls (`gl/DataTextures.ts`, PART_UV_FLAG). Written for a PhysicsScript TextureVelocity hook (retail CPhysics::AddGfxVelocity @ 00509b60).
  */
 export const TEX_UNIT_PART_UV = 14;

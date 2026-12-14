@@ -330,6 +330,9 @@ class ViewportBand implements ServerObjectBand {
   setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
   /** `DynamicParts.setObjectCharacter` (M6 S1): a viewport's objects cast no shadow, so there is nothing to mark; true for a live handle, like the call it stands in for. */
   setObjectCharacter(h: number, _on: boolean): boolean { return this.isLive(h); }
+  /** A viewport's rows never scroll (no shipped use: a paper doll or a preview has no script): accepted and dropped, so a `ServerObjects` over this band can be fed the same records as the world's. */
+  setPartUvVelocity(h: number, _part: number, _u: number, _v: number): boolean { return this.isLive(h); }
+
   /**
    * Part diffuse (A4.7), as `DynamicParts.setPartDiffuse`. Retail's paper doll uses it: `gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0` calls
    * `CPhysicsObj::SetPartLighting` (or `SetLighting` for the whole doll) on its `m_pInventoryObject` with a luminosity and a diffuse, the same
