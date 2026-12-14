@@ -544,7 +544,8 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
   it('every sky probe script of both renderer families parses as an expression', async () => {
     const { SKY_PROBES } = await import('../tools/lib/acgl2-verify-run.ts');
     for (const [name, fam] of Object.entries(SKY_PROBES)) for (const [f, js] of Object.entries(fam)) expect(() => new Function(`return ${js}`), `${name}/${f}`).not.toThrow();
-    expect(Object.keys(SKY_PROBES)).toContain('veildump');
+    expect(Object.keys(SKY_PROBES)).toEqual(expect.arrayContaining(['veildump', 'skystate', 'veilonly', 'skyemitters']));
+  });
   it('a probe name is validated while the arguments are parsed, before any browser opens', () => {
     for (const flag of ['--probe-parent', '--probe-candidate']) {
       for (const name of ['nope', 'constructor']) expect(() => parseVerifyArgs(['--mode', 'pixels', flag, name])).toThrow(/unknown sky probe/);
