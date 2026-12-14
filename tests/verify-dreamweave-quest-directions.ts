@@ -663,9 +663,9 @@ describe('the gray Nav-to marker is not fed a quest route', () => {
   });
   const setup = () => {
     const overlay = new NavWaypointOverlay(new MarkerRecord(), () => ({ width: 100, height: 50 }));
-    const camera = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+    const camera = { far: 4000, pos: [0, 0, 0] };
     const w = pinWorld({ cellId: GOLD_OUT, x: 100.5, y: 50.25, z: 12 });
-    camera.position.x = w.x - 340; camera.position.y = w.y; camera.position.z = w.z;
+    camera.pos[0] = w.x - 340; camera.pos[1] = w.y; camera.pos[2] = w.z;
     return { overlay, camera, v: { x: w.x - 340, y: w.y, z: w.z } };
   };
   it('NavWaypointOverlay draws nothing for a quest route but draws a player route', () => {

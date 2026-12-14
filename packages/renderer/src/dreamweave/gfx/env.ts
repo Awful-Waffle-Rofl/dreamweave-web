@@ -10,6 +10,7 @@ import { skyFog as sharedFog, type SkyFogRecord, type SkyLightsRecord } from '@a
 import { createSkyDiscRecord, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -82,6 +83,8 @@ export interface GfxWorldEnv {
   terrainLoadRadius(): number;
   /** The scene camera (SceneManager.camera), or null before it exists. */
   camera(): THREE.PerspectiveCamera | null;
+  /** The world camera record (`records/camera`: pose, lens and matrices, the camera every reader reads; SceneManager.cameraRecord), or null before it exists. Optional: an env without one has no shadow fit. */
+  cameraRecord?(): CameraRecord | null;
   /** The adapted landscape draw distance in landblocks (what main passes to terrainManager.setLoadRadius). */
   effectiveDrawDistance(): number;
   /**
@@ -144,6 +147,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   terrainBlocks: () => EMPTY_BLOCKS,
   terrainLoadRadius: () => 0,
   camera: () => null,
+  cameraRecord: () => null,
   effectiveDrawDistance: () => 8,
   loadedDrawDistance: () => Infinity,
   fogHost: () => null,
@@ -186,7 +190,7 @@ export interface GfxWorldEnvSources {
   /** The sky fog record (`records/skyLight`) whose `on` is `distanceFogEnabled`. Absent: the shared one. */
   fog?: SkyFogRecord;
   /** The scene manager's camera and map-view state (structural: env.ts never imports SceneManager). */
-  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined;
+  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly cameraRecord?: CameraRecord;
     readonly isFogSystemDisabled: boolean };
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
@@ -219,6 +223,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     absoluteDay: () => src.skybox.currentAbsoluteDay ?? 0,
     weatherEnabled: () => src.skybox.isWeatherEnabled ?? true,
     camera: () => src.sceneManager?.camera ?? null,
+    cameraRecord: () => src.sceneManager?.cameraRecord ?? null,
     effectiveDrawDistance: () => src.effectiveDrawDistance?.() ?? 8,
     loadedDrawDistance: () => src.loadedDrawDistance?.() ?? Infinity,
     fogHost: () => fogHost,

@@ -7,6 +7,7 @@
  *     input (camera outside the cells, data not loaded) answering null (= no flood answer, the PVS rule alone).
  *   - createDungeonCameraCell: the camera's cell, held for a few frames while the boom stands in a wall's thickness.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -18,7 +19,7 @@ import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 
 /** The camera arrays of a three camera (the conversion the page uses); one shared instance, overwritten by each call. */
 const camArrays = new CellCameraArrays();
-const arr = (c: THREE.Camera): CellCamera => camArrays.write(c);
+const arr = (c: THREE.Camera): CellCamera => camArrays.write(recordOfCamera(c as THREE.PerspectiveCamera));
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fixture: three cells in a row along AC +x, each portal a 2 x 2 quad (y -1..1, z 0..2): A (0x100) | x=10 | B (0x101) | x=20 | C (0x102).

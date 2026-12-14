@@ -3,6 +3,7 @@
  * `webglcontextrestored` handling: a listener registered earlier on the same canvas runs first, while `contextLost` is still true and every view refuses, so every view blanked
  * and nothing redrew them. `installAcgl2` calls `deps.onRestored` once the restore is done; this pins the order and what the views answer at that moment.
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -30,7 +31,7 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
   const camera = new THREE.PerspectiveCamera();
   mirrorCameraX(camera);
   const host: Acgl2SceneHost = {
-    scene, camera, worldDrawHook: null,
+    scene, camera, cameraRecord: recordOfCamera(camera), worldDrawHook: null,
     renderer: {
       autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() {},
       getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: canvas,

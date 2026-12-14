@@ -36,6 +36,7 @@
  * gate / punch (buildBuildingGates + gateOpen on the building's real
  * drawing-BSP portal polygons, resolveBuildingGatePolys), and the indoor flood.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
@@ -47,7 +48,7 @@ import { resolveBuildingGatePolys } from '../packages/renderer/src/world/Landblo
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { surfaceViewerCell } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView } from '@ac/world-geom/portalFlood.js';
-import { floodFromCamera as floodIndoorView, gateViewOf } from './_harness/indoorFlood.js';
+import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { dataPath } from './_harness/dat.js';
 
@@ -107,9 +108,9 @@ async function loadWorld(portal: string, cell: string, ac1999: boolean, block: n
 
 const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new THREE.Vector3()).multiplyScalar(1 / p.verts.length);
 
-/** The gate's view: main.ts's (writeGateView, the camera alone), or the old one with the player added. */
+/** The gate's view: main.ts's (cameraGateView, the camera alone), or the old one with the player added. */
 function gateView(cam: THREE.PerspectiveCamera, player?: THREE.Vector3): SurfaceView {
-  const v = gateViewOf(cam);
+  const v = cameraGateView(recordOfCamera(cam), { viewpoints: [], frustum: [] });
   if (player) v.viewpoints.push({ x: player.x, y: player.z, z: player.y });
   return v;
 }

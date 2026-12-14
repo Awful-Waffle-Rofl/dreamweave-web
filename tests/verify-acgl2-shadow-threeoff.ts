@@ -4,6 +4,7 @@
  * The hook is split: the near cascade FIT still runs and reaches acgl2's caster draw; three's pass, its caster render, its receiver and every render or compile call stay out.
  * (The knob, the record and the install step in a three frame are verify-acgl2-shadow-host.ts.)
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { createSkyLightsRecord, setSunDir } from '@ac/world-geom/records/skyLight.js';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -61,7 +62,7 @@ function installRig(calls: string[], search = '') {
     shadowMap: { enabled: false, render() { leaks.push('shadowMap.render'); } },
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
@@ -95,9 +96,10 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     setSunDir(r.sunLight, Math.sqrt(1 - 0.8 * 0.8), 0.8, 0); r.sunLight.sunIntensity = 1;
     r.camera.position.set(10, 3, -4);
     r.camera.updateMatrixWorld(true);
+    r.host.cameraRecord.setPose(10, 3, -4, 0, 0, 0, 1); r.host.cameraRecord.update();
     const gfx = installEnhancedGraphics({
       sceneManager: r.host as never, controller: tierController(tier), setShaderExtension: () => undefined,
-      features: [installShadows, installSunAim], env: { ...NULL_ENV, sun: () => r.sunLight },
+      features: [installShadows, installSunAim], env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord },
     });
     await r.enable();
     const frame = (): void => {
@@ -136,7 +138,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       expect(got.some((v, i) => i < 15 && v !== 0)).toBe(true);
       const twin = new ShadowRecord();
       twin.takeover = () => true;
-      new ShadowHost({ record: twin }).frame({ renderer: {} as never, scene: new THREE.Scene(), camera: r.camera, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => r.sunLight }, frame: 1 });
+      new ShadowHost({ record: twin }).frame({ renderer: {} as never, scene: new THREE.Scene(), camera: r.camera, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord }, frame: 1 });
       expect(got).toEqual(Array.from(twin.map));
       // The state the readers see between frames: acgl2 drew its casters.
       expect(shadowRecord.drawn).toBe(true);

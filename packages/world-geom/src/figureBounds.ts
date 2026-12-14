@@ -17,9 +17,10 @@
  */
 import type { Out } from './math/types.js';
 import { box3, mat4, quat } from './math/index.js';
-import { acFrameMatrixInto } from './acFrame.js';
+import { acFrameMatrixInto, type AcFrameVec3 } from './acFrame.js';
+import { heldItemMatrixInto, heldItemPartMatrixInto } from './heldItem.js';
 import { PLACEMENT_RESTING } from './SetupModelGroup.js';
-import { resolveSetupParts, type SetupPartsSource } from './setupParts.js';
+import { anchoredPartIndices, resolveSetupParts, type SetupPartsSource } from './setupParts.js';
 
 /** One part frame of an animation (AC axes), as the feeds carry it. */
 export interface FigureFrame {
@@ -42,7 +43,41 @@ export function gfxObjLocalBox(geometry: { readonly positions: ArrayLike<number>
 export type GfxObjBoxLookup = (gfxObjId: number, out: Out) => boolean;
 
 /** The degrade system as the box reads it (DegradeLod.chainFor): a GfxObj's chain of level GfxObj ids (0 = INVALID, draws nothing), or null when it has none. */
-export interface FigureDegrade { chainFor(gfxObjId: number): { readonly levelIds: readonly number[] } | null }
+export interface FigureDegrade {
+  chainFor(gfxObjId: number): { readonly levelIds: readonly number[] } | null;
+  /** DegradeLod.neverDrawn: a part built from this GfxObj can never draw (the human's 17 placeholder parts). Read only with `FigureBoundsOptions.drawnOnly`. */
+  neverDrawn?(gfxObjId: number): boolean;
+}
+
+/**
+ * An item held at one of the figure's holding locations (a copy hung on the holder's part: C1b-1 `ObjectRecord.held`). Its parts count in the box, composed as the old copy tree and
+ * `HeldCopyPoses` compose them: `heldItemMatrixInto` (holder part world x the holding frame x the item's ObjScale, the chain `holder ObjScale x part scale` divided out) and each
+ * item part at the item's placement frame. A held item of a held item (a dart on an atlatl) is not followed.
+ */
+export interface FigureHeld {
+  /** The item's Setup. */
+  setup: SetupPartsSource;
+  /** The item's own ObjScale. */
+  objScale: number;
+  /** The placement the copy was built with (`heldPlacement`; Resting when it had none). */
+  placement: number;
+  /** The holder's holding location the copy hangs at (`heldLoc`). */
+  loc: number;
+}
+
+/** What the box counts beyond the examine figure's rule. */
+export interface FigureBoundsOptions {
+  /**
+   * Count only the parts the object draws: the dormant placeholder parts (`FigureDegrade.neverDrawn`, never an anchored part: `anchoredPartIndices`) add nothing, as the live
+   * world mesh built with `elideParts` has no node for them (SetupModelRenderer, DreamWeave edition default). The nametag height reads this; the examine portrait counts them (retail
+   * `CPartArray::GetBoundingBox @ 00518ef0` boxes every part). Needs a `degrade` that carries `neverDrawn`; without one nothing is dropped.
+   */
+  drawnOnly?: boolean;
+  /** The placement key the parts stand at when `frames` has no frame for a part (an object's `serverObjectPlacement`); default Resting. */
+  placement?: number;
+  /** The items held on the figure's parts: their parts are counted too (the nametag height: the live mesh's held children were part of its Box3). */
+  held?: ReadonlyArray<FigureHeld>;
+}
 
 const rootM = new Float64Array(16);
 const partM = new Float64Array(16);
@@ -54,6 +89,9 @@ const local = new Float64Array(6);
 const local2 = new Float64Array(6);
 const part = new Float64Array(6);
 const acc = new Float64Array(6);
+const heldM = new Float64Array(16);
+const heldPartM = new Float64Array(16);
+const chain: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 };
 
 /** Box3.union into the accumulator. */
 function unite(b: Out): void {
@@ -75,6 +113,7 @@ export function figureBoundsAc(
   gfxBox: GfxObjBoxLookup,
   degrade: FigureDegrade | null | undefined,
   out: Out,
+  opts?: FigureBoundsOptions,
 ): boolean {
   // three: root.rotation.set(0, yaw, 0) -> quaternion; root.scale = objScale; root.position = 0.
   quat.setFromEuler(rootQ, 0, (headingDeg * Math.PI) / 180, 0);
@@ -82,7 +121,11 @@ export function figureBoundsAc(
   mat4.compose(rootM, zero3, rootQ, rootS);
   box3.makeEmpty(acc);
   let any = false;
-  for (const p of resolveSetupParts(setup, PLACEMENT_RESTING, { partChanges: partChanges ?? undefined })) {
+  const neverDrawn = opts?.drawnOnly ? degrade?.neverDrawn?.bind(degrade) : undefined;
+  const anchored = neverDrawn ? anchoredPartIndices(setup) : null;
+  const resolved = resolveSetupParts(setup, opts?.placement ?? PLACEMENT_RESTING, { partChanges: partChanges ?? undefined });
+  for (const p of resolved) {
+    if (neverDrawn && !anchored!.has(p.partIndex) && neverDrawn(p.gfxObjId)) continue; // dormant: no node in the world mesh
     // A part whose own GfxObj builds no mesh is no part at all: its degrade holder is never attached.
     if (!gfxBox(p.gfxObjId, local)) continue;
     const level0 = degrade?.chainFor(p.gfxObjId)?.levelIds[0] ?? 0;
@@ -94,9 +137,41 @@ export function figureBoundsAc(
     if (lod) { box3.applyMatrix4(part, local2, worldM); unite(part); }
     any = true;
   }
+  const held = opts?.held;
+  if (held) for (const h of held) uniteHeld(setup, resolved, frames, objScale, h, gfxBox, degrade);
   // AC axes, seeded at the origin (Box3 min/max with the origin point).
   out[0] = Math.min(acc[0], 0); out[1] = Math.min(acc[2], 0); out[2] = Math.min(acc[1], 0);
   out[3] = Math.max(acc[3], 0); out[4] = Math.max(acc[5], 0); out[5] = Math.max(acc[4], 0);
   return any;
 }
 
+
+/** Unite the parts of one held item (see `FigureHeld`) into the accumulator. `worldM` is clobbered; `rootM` is the figure's root matrix. */
+function uniteHeld(
+  setup: SetupPartsSource,
+  resolved: ReadonlyArray<{ partIndex: number; frame: FigureFrame; scale: AcFrameVec3 | undefined }>,
+  frames: ArrayLike<FigureFrame | null | undefined> | null | undefined,
+  objScale: number,
+  h: FigureHeld,
+  gfxBox: GfxObjBoxLookup,
+  degrade: FigureDegrade | null | undefined,
+): void {
+  const hold = setup.holdingLocations.get(h.loc);
+  if (!hold) return;
+  const hp = resolved.find((r) => r.partIndex === hold.partId);
+  if (!hp) return;
+  const f = frames?.[hp.partIndex] ?? hp.frame;
+  acFrameMatrixInto(partM, f.origin, f.orientation, hp.scale);
+  mat4.multiply(worldM, rootM, partM);
+  const ps = hp.scale;
+  chain.x = objScale * (ps ? ps.x : 1); chain.y = objScale * (ps ? ps.y : 1); chain.z = objScale * (ps ? ps.z : 1);
+  heldItemMatrixInto(heldM, worldM, hold.frame, h.objScale, chain);
+  for (const p of resolveSetupParts(h.setup, h.placement)) {
+    if (!gfxBox(p.gfxObjId, local)) continue;
+    const level0 = degrade?.chainFor(p.gfxObjId)?.levelIds[0] ?? 0;
+    const lod = level0 !== 0 && level0 !== p.gfxObjId && gfxBox(level0, local2);
+    heldItemPartMatrixInto(heldPartM, heldM, p.frame, p.scale);
+    box3.applyMatrix4(part, local, heldPartM); unite(part);
+    if (lod) { box3.applyMatrix4(part, local2, heldPartM); unite(part); }
+  }
+}

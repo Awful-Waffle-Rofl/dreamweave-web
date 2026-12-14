@@ -27,6 +27,8 @@ import { Acgl2FeedHub } from '../../packages/renderer/src/dreamweave/acgl2/feed.
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
+import { syncCameraRecord } from './cameraRecordSync.js';
 
 interface WorldData {
   index: Array<[number, number, number]>; b64: string; blocks: number[]; objectBlocks: number[]; center: [number, number];
@@ -115,6 +117,7 @@ async function main(): Promise<unknown> {
   camera.lookAt(target[0], target[1], target[2]);
   camera.updateMatrixWorld();
   camera.updateProjectionMatrix();
+  const camRec = syncCameraRecord(new CameraRecord(), camera);
 
   const scene = new THREE.Scene();
   skyFog.on = true; skyFog.color[0] = SKY[0]; skyFog.color[1] = SKY[1]; skyFog.color[2] = SKY[2]; skyFog.near = 300; skyFog.far = 1800;
@@ -164,7 +167,7 @@ async function main(): Promise<unknown> {
 
   // ---- the real host install ----------------------------------------------------------------------------------------------
   let core: Acgl2 | null = null;
-  const host = { scene, camera, renderer, worldDrawHook: null as null | ((r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) => void) };
+  const host = { scene, camera, cameraRecord: camRec, renderer, worldDrawHook: null as null | ((r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) => void) };
   const bag: Record<string, unknown> = {};
   const landblocks = new LandblockEvents();
   const hub = new Acgl2FeedHub((where, e) => errors.push(`feed ${where}: ${e instanceof Error ? e.message : String(e)}`), landblocks);
@@ -214,7 +217,7 @@ async function main(): Promise<unknown> {
   out.world = { liveParts: a.world!.liveParts, nodes: a.world!.nodeCount, meshes: a.lib!.meshes.length, blocks: data.blocks.length };
 
   // ---- matrices: the host's conversion against the world model's documented convention ----------------------------------------
-  const probe = new FrameInputBuilder({ camera, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 }).build(true);
+  const probe = new FrameInputBuilder({ camera: camRec, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 }).build(true);
   const handView = viewMatrix(eye, target), handProj = perspective(Math.PI / 3, W / H, 0.5, 2500);
   let dv = 0, dp = 0;
   for (let i = 0; i < 16; i++) { dv = Math.max(dv, Math.abs(probe.view[i] - handView[i])); dp = Math.max(dp, Math.abs(probe.proj[i] - handProj[i])); }

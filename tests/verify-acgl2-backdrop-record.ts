@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { IndoorViewRecord, backdropVisible, nearPlaneInsideCell, outsideViewVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { leastGrowth } from './_harness/heapGrowth.js';
 import { cameraArraysAt, type CameraPose } from './_harness/cellCameraArrays.js';
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 
 /** The room, in three world coordinates: X in [-5, 5], Y in [-1, 3], Z in [-8, 0]; one outside portal in its far wall (Z = -8, X in [-1, 1], Y in [0, 2]). */
 const CELL = 0x5a400101;
@@ -40,6 +41,29 @@ describe('backdrop record: the landscape test on the camera arrays equals the ol
   it('the combined test, through the record', () => {
     const r = rec();
     expect(bits((p) => backdropVisible(r, cameraArraysAt(p)))).toBe(GOLDEN.combined);
+  });
+  // The two behaviours the deleted three tests (verify-bug-indoor-backdrop-doors-and-cost, verify-perf-indoor-two-pass-cost) named, ported with the old assertions' values (C3-z).
+  const doorway = (z: number) => [{ x: -1, y: -1, z }, { x: 1, y: -1, z }, { x: 1, y: 2, z }, { x: -1, y: 2, z }];
+  it('a viewer standing in the doorway (the polygon across the near plane) still sees outside', () => {
+    const cam = cameraArraysAt({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }); // looking down -Z
+    expect(outsideViewVisible([doorway(0)], cam)).toBe(true);
+    expect(outsideViewVisible([doorway(-0.05)], cam)).toBe(true);
+    expect(outsideViewVisible([doorway(4)], cam)).toBe(false); // behind the camera
+    expect(outsideViewVisible([], cam)).toBe(false);
+    // Off to the side, beyond the field of view.
+    expect(outsideViewVisible([doorway(-4).map((v) => ({ x: v.x + 20, y: v.y, z: v.z }))], cam)).toBe(false);
+  });
+  it('in doubt it draws: a wall 0.15 m to the side cuts the near plane, so the backdrop draws with no portal in view', () => {
+    // The game camera: 90 degree FOV on a 2:1 window, znear 0.1 (near rectangle +-0.2 m wide), as a camera record's arrays.
+    const cam = recordOfCamera({ position: { x: 0, y: 0, z: 0 }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, fov: 90, aspect: 2, near: 0.1, far: 4000 }).cellCamera;
+    const room = (wallX: number): IndoorViewRecord => { const r = new IndoorViewRecord(); r.set(0x7d64, new Set([0x105]), 0x105, null, [doorway(4)], (x) => (x < wallX ? 0x7d640105 : 0)); return r; };
+    expect(nearPlaneInsideCell(cam, room(0.15).cellAt)).toBe(false);
+    expect(nearPlaneInsideCell(cam, room(1).cellAt)).toBe(true);
+    expect(backdropVisible(room(0.15), cam)).toBe(true);
+    expect(backdropVisible(room(1), cam)).toBe(false);
+    // An eye in no cell at all: draw.
+    const none = new IndoorViewRecord(); none.set(0x7d64, new Set([0x105]), 0x105, null, [doorway(4)], () => 0);
+    expect(backdropVisible(none, cam)).toBe(true);
   });
   it('no portal data (null) always draws the landscape; the answer varies across the poses otherwise', () => {
     const r = rec();
