@@ -11,6 +11,7 @@ import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { TextureArrays } from '../packages/acgl2/src/gl/TextureArrays.js';
 import { Acgl2, BLOCK_SIZE, CellLib, CellLoader, ModelLib, OVERRIDE_REFUSED, WorldLoader, type Acgl2Dats, type CellData, type FrameInput, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { MISS_GIVE_UP_MS, MISS_POLL_MS, NO_MISSES, readStruct, setMissClock, startMissRecord, structuralMisses, takeMissRecord } from '../packages/acgl2/src/world/MissGate.js';
+import { isWorldReady } from '../packages/acgl2/src/world/Readiness.js';
 import { POLL_REBUILDS_PER_TICK } from '../packages/acgl2/src/world/WorldLoader.js';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
 import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
@@ -458,6 +459,29 @@ describe('acgl2 landblock objects: a model that was on its way when the block wa
     vi.advanceTimersByTime(MISS_POLL_MS);
     expect(a.stats.blocksLoaded).toBe(1);
     a.dispose();
+  });
+
+  it('PIN: the world-ready gate is NOT ready while a block waits on its terrain file or on a model, and is once both have arrived', () => {
+    const settled = (a: Acgl2): boolean => isWorldReady({ ...a.readiness(), programsReady: true, uploadDebt: 0 }); // isolate the loader's part of the reading
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, landblockBytes(id, false));
+    const t = streamedWorld(cell);
+    expect(t.a.loadBlock(id, false)).toBe(false);
+    expect(t.a.readiness().waitingBlocks).toBe(1);
+    expect(settled(t.a)).toBe(false);
+    cell.arrive(id);
+    t.a.retryAfterArrival();
+    expect(t.a.readiness().waitingBlocks).toBe(0);
+    expect(settled(t.a)).toBe(true);
+    const m1 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const w = blockWith(new Map([[0x02000001, m1]]), 1);
+    expect(w.a.loadBlock(w.ids[0], true)).toBe(true);        // built, its model on its way
+    expect(w.a.readiness().waitingBlocks).toBe(1);
+    expect(settled(w.a)).toBe(false);
+    m1.arrive(0x02000001);
+    w.a.retryAfterArrival();
+    expect(w.a.readiness().waitingBlocks).toBe(0);
+    expect(settled(w.a)).toBe(true);
   });
 
   it('PIN: a pending block whose terrain file is not resident is not read again by the signal or the poll (no miss counted per tick)', () => {

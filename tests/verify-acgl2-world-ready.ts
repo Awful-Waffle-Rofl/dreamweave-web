@@ -140,9 +140,12 @@ describe('Acgl2.readiness / settleUploads on a stub world', () => {
     expect(order).toEqual(['arena', 'textures', 'parts', 'surfaces']);
   });
 
-  it('WorldLoader.waitingBlocks is the stub 0 today (TODO #587: it becomes pendingBlocks + incompleteBlocks; this pin must flip with that PR)', () => {
-    const loader = Object.create(WorldLoader.prototype) as WorldLoader;
+  it('WorldLoader.waitingBlocks is pendingBlocks + incompleteBlocks (0 with neither)', () => {
+    const loader = Object.create(WorldLoader.prototype) as WorldLoader & { pendingBlocks: Map<number, unknown>; incompleteBlocks: Map<number, unknown> };
+    loader.pendingBlocks = new Map(); loader.incompleteBlocks = new Map();
     expect(loader.waitingBlocks).toBe(0);
+    loader.pendingBlocks.set(1, {}); loader.pendingBlocks.set(2, {}); loader.incompleteBlocks.set(3, {});
+    expect(loader.waitingBlocks).toBe(3);
   });
 
   it('a world with no loader, arena or textures reads as debt-free and unwaiting (before attachDats)', () => {

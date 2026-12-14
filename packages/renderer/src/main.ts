@@ -24250,7 +24250,7 @@ async function main() {
     get gameFov() { return sceneManager.gameFov; },
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
     worldFramePresented: () => sceneManager.worldFramePresented,
-    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's uploads of what it was fed (programs are linked at build; waitingBlocks is 0 until #587), capped (WORLD_READY_CAP_MS).
+    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's uploads of what it was fed (programs are linked at build; waitingBlocks counts blocks still owed a file), capped (WORLD_READY_CAP_MS).
     portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || acgl2WorldReady.hold(performance.now()),
     setDegradePrefs,
     setDetailTexturing,
