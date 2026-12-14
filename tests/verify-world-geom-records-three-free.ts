@@ -7,11 +7,11 @@ import { repoRoot, threeImporters } from '../tools/three-import-count.ts';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom/records must not import three'); });
 
-import { RECORDS_PROBE } from '@ac/world-geom/records/probe.js';
+import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 
 describe('world-geom records: three-free', () => {
   it('a record resolves by deep path without three', () => {
-    expect(RECORDS_PROBE).toBe('world-geom-records');
+    expect(new ObjectRecordStore().acquire(7)).toBeInstanceOf(ObjectRecord);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {
     // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).

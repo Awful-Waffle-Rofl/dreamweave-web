@@ -60,7 +60,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *
  * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
- * subtree would break picking and every reader of the part matrices. `drawables` appends them for the host frame to hide for three's main pass.
+ * subtree would break picking and every reader of the part matrices.
  *
  * Allocation: measured in isolation by tests/verify-acgl2-object-feed-alloc.ts (80 objects, outdoor, indoor, animated, held copies: 0.04 to 0.09 B per
  * object per frame, pinned under 8 B), not proven zero. The maps are walked with member callbacks, the pose matrix and cell id are scratch buffers, the cell
@@ -440,8 +440,7 @@ export class Acgl2ObjectFeed {
   private gen = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
-  /** The records drawn this frame (posed and filed, in walk order): `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes would allocate it again). */
-  private readonly drawnRecs: ObjRec[] = [];
+  /** How many records were drawn this frame (posed and filed). */
   private drawnN = 0;
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
@@ -580,23 +579,6 @@ export class Acgl2ObjectFeed {
   }
 
   /**
-   * Append the `part_N` children of each object acgl2 drew this frame to `out`. No production code reads this since the three.js main pass stopped drawing the world (nothing is hidden
-   * from it any more); it stays as the observable of "which nodes acgl2 drew" for the tests and census probes, until the feed's three reads go (C1a).
-   */
-  drawables(out: THREE.Object3D[]): void {
-    const list = this.drawnRecs;
-    for (let i = 0; i < this.drawnN; i++) {
-      const mesh = list[i].mesh;
-      if (!mesh) continue;
-      const kids = mesh.children;
-      for (let k = 0; k < kids.length; k++) {
-        const c = kids[k];
-        if (c.visible && c.name.startsWith(PART_PREFIX)) out.push(c);
-      }
-    }
-  }
-
-  /**
    * Whether the last `update` filed and posed the object whose root is `root` (not the local player). Reads the stamp the pose wrote on the root, so it costs no map lookup; the object
    * census (tools/acgl2-object-census) reads the same stamp from the page to judge "drawn by acgl2".
    */
@@ -709,7 +691,7 @@ export class Acgl2ObjectFeed {
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch, mixed, mesh);
     rec.posed = true;
     (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
-    this.drawnRecs[this.drawnN++] = rec;
+    this.drawnN++;
     if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
   }
 
@@ -997,7 +979,6 @@ export class Acgl2ObjectFeed {
     this.selfRec = null;
     this.player = null;
     this.guidOfHandle.clear();
-    this.drawnRecs.length = 0;
     this.drawnN = 0;
   }
 
