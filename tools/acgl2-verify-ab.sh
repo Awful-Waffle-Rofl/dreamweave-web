@@ -5,6 +5,7 @@
 #
 # The parent tree, first match wins:
 #   --candidate-is-parent  serve the parent tree on the second port too (an A/A of the parent: both sides identical, for calibrating the pixel and perf noise)
+#   --parent-is-candidate  serve THIS tree on both ports (an A/A of the candidate tree; no parent tree is needed)
 #   --parent-dir <dir>   an existing tree of the parent with its package.json (its node_modules is used when present, else `npm ci` runs there)
 #   ab-parent.tgz        in this tree's root, staged by tools/acgl2-verify-stage.sh <rev> (with ab-parent.sha): the way a sim job on another PC gets it, because a synced tree has no .git
 #   --parent <rev>       `git archive` of the rev from this tree's .git (a sim job on the main PC runs in place, so .git is there)
@@ -18,16 +19,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 PARENT_REV=""
 PARENT_DIR=""
 CAND_IS_PARENT=0
+PARENT_IS_CAND=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --parent) PARENT_REV="${2:-}"; shift 2 ;;
     --parent-dir) PARENT_DIR="${2:-}"; shift 2 ;;
     --candidate-is-parent) CAND_IS_PARENT=1; shift ;;
+    --parent-is-candidate) PARENT_IS_CAND=1; shift ;;
     --) shift; break ;;
     *) echo "unknown wrapper argument: $1 (wrapper options come first, then -- and the tool's)"; exit 2 ;;
   esac
 done
-if [ -z "$PARENT_REV" ] && [ -z "$PARENT_DIR" ] && [ ! -f ab-parent.tgz ]; then echo "need --parent <rev>, --parent-dir <dir> or a staged ab-parent.tgz"; exit 2; fi
+if [ "$CAND_IS_PARENT" = 1 ] && [ "$PARENT_IS_CAND" = 1 ]; then echo "--candidate-is-parent and --parent-is-candidate exclude each other"; exit 2; fi
+if [ "$PARENT_IS_CAND" != 1 ] && [ -z "$PARENT_REV" ] && [ -z "$PARENT_DIR" ] && [ ! -f ab-parent.tgz ]; then echo "need --parent <rev>, --parent-dir <dir> or a staged ab-parent.tgz"; exit 2; fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/acgl2-verify.XXXXXX") || exit 2
 VP1=""; VP2=""; TP=""
 cleanup() {
@@ -40,7 +44,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' INT TERM
 PARENT_SHA="unknown"
-if [ -n "$PARENT_DIR" ]; then
+if [ "$PARENT_IS_CAND" = 1 ]; then
+  PTREE="."
+  PARENT_SHA="${ACGL2_VERIFY_CANDIDATE_SHA:-worktree}"
+elif [ -n "$PARENT_DIR" ]; then
   PTREE="$PARENT_DIR"
   [ -f "$PTREE/package.json" ] || { echo "--parent-dir has no package.json"; exit 2; }
   PARENT_SHA="${PARENT_REV:-dir}"

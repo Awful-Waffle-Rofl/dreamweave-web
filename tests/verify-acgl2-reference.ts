@@ -10,7 +10,7 @@ import {
   DEFAULT_PIXEL_THRESHOLD, PIXEL_CURVE, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
-import { captureFrame, measureChunk, runNoise, runPerf, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
 // ---- a page string run over a fake page --------------------------------------------------------------------------------------------------------------
@@ -270,5 +270,30 @@ describe('parseVerifyArgs: the reference options', () => {
     expect(parseVerifyArgs([])).toMatchObject({ parentDriver: 'acgl2', candidateDriver: 'acgl2', pixelThreshold: DEFAULT_PIXEL_THRESHOLD, maxShare: null, pinClock: false });
     expect(parseVerifyArgs(['--parent-driver', 'three', '--pixel-threshold', '24', '--max-share', '0.02', '--pin-clock', '--mode', 'noise'])).toMatchObject({ parentDriver: 'three', pixelThreshold: 24, maxShare: 0.02, pinClock: true, mode: 'noise' });
     for (const bad of [['--parent-driver', 'x'], ['--candidate-driver', 'x'], ['--max-share', '2'], ['--max-share', 'abc'], ['--pixel-threshold', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
+  });
+});
+
+describe('runPixels settle and preload', () => {
+  it('waits the settle time once per page and visits every yaw once before the captures; absent, it does neither', async () => {
+    const run = async (extra: { settleMs?: number; preloadMs?: number }): Promise<{ waits: number[]; yaws: number[] }> => {
+      const waits: number[] = [], yaws: number[] = [];
+      const open = async (): Promise<BuildPage> => ({
+        async evaluate(js: string) {
+          const m = /setPlayerYaw\(([-0-9.e]+)\)/.exec(js);
+          if (m) { yaws.push(Number(m[1])); return true; }
+          if (js.includes('freezeTimeOfDay')) return true;
+          return { ok: true, cpu: [1], total: [1], enabledSeen: true, capture: { w: 1, h: 1, same: true, b64: 'AAAAAA==' } };
+        },
+        async waitForTimeout(ms: number) { waits.push(ms); }, async close() { /* */ },
+      });
+      await runPixels(open, { scenes: ['s'], views: 2, warm: 0, holdMs: 0, sweepRad: Math.PI, maxDifferingPixels: 0, ...extra });
+      return { waits, yaws };
+    };
+    const plain = await run({});
+    expect(plain.waits.filter((w) => w === 30000)).toHaveLength(0);
+    const settled = await run({ settleMs: 30000, preloadMs: 2000 });
+    expect(settled.waits.filter((w) => w === 30000)).toHaveLength(2); // one per build page
+    expect(settled.waits.filter((w) => w === 2000)).toHaveLength(4); // 2 views x 2 pages
+    expect(settled.yaws.length).toBe(plain.yaws.length + 4);
   });
 });

@@ -85,7 +85,12 @@ export async function runPerf(
 
 // ---- pixels -------------------------------------------------------------------------------------------------------------------------------------------
 
-export interface PixelRunOptions { drivers?: Drivers; clockMs?: number; dateMs?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
+export interface PixelRunOptions {
+  /** Wait this long after the world look is pinned, before the first capture: textures and models stream in for a while after the scene loads, and a capture taken during that differs from one taken after it (the noise probe: the first pair after login differed by 4677 px over 16, a settled pair by 3550, of which the player alone is most). */
+  settleMs?: number;
+  /** Visit every yaw once, this long each, before the captures, so what each view looks at has streamed in when its capture is taken. */
+  preloadMs?: number;
+  drivers?: Drivers; clockMs?: number; dateMs?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
 export interface PixelRunResult { pairs: ViewPair[]; control: PixelDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]> }
 
 /**
@@ -125,6 +130,8 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
       const page = await open(build, scene);
       try {
         await pinWorldLook(page, o.holdMs);
+        if (o.settleMs) await page.waitForTimeout(o.settleMs);
+        if (o.preloadMs) for (let v = 0; v < o.views; v++) { await page.evaluate(`window.acDebug.setPlayerYaw(${step * v})`); await page.waitForTimeout(o.preloadMs); }
         for (let v = 0; v < o.views; v++) {
           const yaw = step * v;
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
