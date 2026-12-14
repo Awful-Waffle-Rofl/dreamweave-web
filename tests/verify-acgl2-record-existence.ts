@@ -311,6 +311,18 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect(m.scale.x).toBe(1.5);
   });
 
+  it('a rebuild for a kept record writes the object\'s own scale again (a stale record scale never survives a build)', () => {
+    const { made: { som }, ctl } = rig();
+    ctl.build = false;
+    const data = create(B);
+    const o = som.createObject(data)!;
+    o.record!.objScale = 7; // left on the record by something that is not the object's scale (a script ramp)
+    ctl.build = true;
+    som.rebuildMesh(B, data);
+    expect(o.record!.objScale).toBe(1);
+    expect((o.mesh as unknown as { scale: { x: number } }).scale.x).toBe(1);
+  });
+
   it('a record handed back and reused starts from the next object\'s own state, never the last holder\'s scale or rotation', () => {
     const { made: { som } } = rig();
     som.createObject(create(A, { objScale: 3, position: { landblock: CELL, x: 100, y: 120, z: 12, rw: 0.5, rx: 0.1, ry: 0.2, rz: 0.3 } }));
