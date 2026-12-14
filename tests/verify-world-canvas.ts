@@ -198,7 +198,7 @@ describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of t
     g.deleteProgram(p2); g.deleteProgram(again);
     g.deleteProgram(p1);
     expect(wc.stats.programList()).toEqual([]);
-    expect(wc.stats.programEvents.map((e) => `${e.op}${e.id}`)).toEqual(['+1', '-1']);
+    expect(wc.stats.programEvents.map((e) => `${e.op}${e.id}`)).toEqual(['+1', '+2', '+3', '-2', '-3', '-1']);
   });
 
   it('a context loss zeroes the live counts (the objects are gone) and keeps the created totals', () => {
