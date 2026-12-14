@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
 import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
-import { hasElidedParts } from './ElidedParts.js';
+import { hasElidedParts, setPartMaterializedHook } from './ElidedParts.js';
 import { notePartState } from './PartStateWatch.js';
 import { linkedRecord } from './PartRecordLink.js';
 
@@ -418,3 +418,6 @@ export function refreshRecord(root: THREE.Object3D): void {
   const kids = root.children;
   for (let i = 0; i < kids.length; i++) recordPart(kids[i]);
 }
+
+// A part that becomes a node after the build (a dormant part an emitter asked for) is filed like any other.
+setPartMaterializedHook(recordPart);
