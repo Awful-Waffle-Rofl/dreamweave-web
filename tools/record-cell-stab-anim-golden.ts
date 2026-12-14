@@ -60,7 +60,7 @@ const animOf = (id: number): Animation | null => {
   return a;
 };
 
-interface Found { cellId: number; index: number; stabId: number; frame: { origin: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } }; animId: number }
+interface Found { cellId: number; index: number; stabId: number; frame: { origin: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } }; animId: number; cellPos: [number, number, number] }
 const found: Found[] = [];
 let cells = 0;
 for (const id of cell.listFileIds()) {
@@ -77,7 +77,7 @@ for (const id of cell.listFileIds()) {
     if (((st.id >>> 24) & 0xff) !== 0x02) continue;
     const s = setupOf(st.id);
     if (!s || !s.defaultAnimation) continue;
-    found.push({ cellId: id >>> 0, index: i, stabId: st.id, frame: st.frame as Found['frame'], animId: s.defaultAnimation });
+    found.push({ cellId: id >>> 0, index: i, stabId: st.id, frame: st.frame as Found['frame'], animId: s.defaultAnimation, cellPos: [env.position.origin.x, env.position.origin.y, env.position.origin.z] });
   }
 }
 
@@ -101,7 +101,7 @@ if (scan) {
     needsHost: found.filter((f) => { const a = animOf(f.animId); return a ? animationNeedsHost(a) : false; }).length,
     noAnimation: found.filter((f) => { const a = animOf(f.animId); return !a || a.numFrames === 0; }).length,
     perSetup: rows,
-    block0007: found.filter((f) => f.cellId >>> 16 === 0x0007).map((f) => ({ cell: hex(f.cellId), index: f.index, setup: hex(f.stabId), pos: [f.frame.origin.x, f.frame.origin.y, f.frame.origin.z] })),
+    block0007: found.filter((f) => f.cellId >>> 16 === 0x0007).map((f) => ({ cell: hex(f.cellId), index: f.index, setup: hex(f.stabId), pos: [f.frame.origin.x, f.frame.origin.y, f.frame.origin.z], cellPos: f.cellPos })),
     blockCounts: [...perBlock].sort((p, q) => p[0] - q[0]).map(([b, n]) => `${hex(b)}:${n}`).join(' '),
   }, null, 1));
   process.exit(0);
