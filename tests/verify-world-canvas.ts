@@ -181,13 +181,21 @@ describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of t
     expect(b2).toBeTruthy();
   });
 
-  it('programList() has the shape of three\'s info.programs (id, name, key); the log carries each link and delete in order, with a name taken from the vertex source', () => {
+  it('programList() has the shape of three\'s info.programs (id, name, key); the log carries each link and delete in order, with a source-hash name', () => {
     const { wc, g, program } = glCanvas();
     const p1 = program('#version 300 es\nprecision highp float;\nvoid main(){ gl_Position = vec4(0); }', 'aaaa');
     g.linkProgram(p1);
     const list = wc.stats.programList();
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ id: 1, name: 'void main(){ gl_Position = vec4(0); }', key: expect.stringMatching(/^shaders:\d+\/\d+$/) });
+    expect(list[0]).toMatchObject({ id: 1, name: expect.stringMatching(/^glsl-[0-9a-f]{8}$/), key: 'shaders:76/4' });
+    const p2 = program('void main(){ gl_Position = vec4(1); }', 'aaaa');
+    g.linkProgram(p2);
+    const again = program('#version 300 es\nprecision highp float;\nvoid main(){ gl_Position = vec4(0); }', 'aaaa');
+    g.linkProgram(again);
+    const names = wc.stats.programList().map((x) => x.name);
+    expect(names[2]).toBe(names[0]); // the same sources, the same name (a stable hash, so two runs line up)
+    expect(names[1]).not.toBe(names[0]);
+    g.deleteProgram(p2); g.deleteProgram(again);
     g.deleteProgram(p1);
     expect(wc.stats.programList()).toEqual([]);
     expect(wc.stats.programEvents.map((e) => `${e.op}${e.id}`)).toEqual(['+1', '-1']);

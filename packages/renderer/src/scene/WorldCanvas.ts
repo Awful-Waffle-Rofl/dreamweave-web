@@ -58,7 +58,7 @@ export interface WorldCanvasElement {
   removeEventListener(type: string, fn: (e: { preventDefault(): void }) => void, opts?: boolean): void;
 }
 
-/** One entry of the program log: a program that finished linking (`+`) or was deleted (`-`). `name` and `key` are hints taken from the vertex source (a program has no name in GL). */
+/** One entry of the program log: a program that finished linking (`+`) or was deleted (`-`). `name` and `key` are hints made from the program's shader sources (a program has no name in GL; see `programHint`). */
 export interface WorldGlProgramEvent { readonly op: '+' | '-'; readonly id: number; readonly name: string; readonly key: string; readonly t: number }
 
 /** The most program events kept (programs are a few hundred at most; this only bounds a runaway). */
@@ -114,21 +114,26 @@ export class WorldGlStats {
 
 const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-/** A short hint for a program from its vertex shader: the first line that is not a `#version` / precision / blank line, and the source lengths. */
+/** FNV-1a over a string (32 bit, 8 hex digits). */
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+}
+
+/**
+ * A program has no name in GL, so the hint is made from its sources: `name` is `glsl-<hash of the vertex and fragment source>` (stable across runs and builds that
+ * link the same shaders, so two runs' program lists line up) and `key` carries the two source lengths. Read once per link, after linkProgram.
+ */
 function programHint(gl: WebGL2RenderingContext, program: WebGLProgram): { name: string; key: string } {
   try {
     const shaders = gl.getAttachedShaders(program) ?? [];
-    let name = '(no source)';
-    const lens: number[] = [];
+    let vs = '', fs = '';
     for (const sh of shaders) {
       const src = gl.getShaderSource(sh) ?? '';
-      lens.push(src.length);
-      if (gl.getShaderParameter(sh, gl.SHADER_TYPE) === gl.VERTEX_SHADER) {
-        const line = src.split('\n').map((l) => l.trim()).find((l) => l !== '' && !l.startsWith('#version') && !l.startsWith('precision'));
-        if (line) name = line.length > 60 ? line.slice(0, 60) : line;
-      }
+      if (gl.getShaderParameter(sh, gl.SHADER_TYPE) === gl.VERTEX_SHADER) vs = src; else fs = src;
     }
-    return { name, key: `shaders:${lens.join('/')}` };
+    return { name: `glsl-${fnv1a(`${vs}\u0000${fs}`)}`, key: `shaders:${vs.length}/${fs.length}` };
   } catch { return { name: '(unreadable)', key: 'shaders:?' }; }
 }
 

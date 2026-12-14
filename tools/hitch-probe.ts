@@ -312,7 +312,7 @@ await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__pha
   setInterval(() => { const c = window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState(); if (c) window.__pos.push({ phase: window.__phase, t: performance.now(), x: c.x, z: c.z }); }, 500);
   // Program churn: every WebGLProgram created or released on the world context, by phase. Source: the world canvas's own GL counters (sceneManager.renderer.stats.programList(), C13b:
   // the context is acgl2's, three draws nothing on it), else three's renderer.info.programs (the fdf0e334 baseline build). Both are normalised to { id, name, key }: the stats entry's
-  // key is the shader-source hint (name = first vertex line), three's key is its cacheKey (name = program name). Counts and timing compare across the two builds; names and keys do not.
+  // name is glsl-<hash of its shader sources> and key the two source lengths (stable across runs that link the same shaders), three's key is its cacheKey (name = program name). Counts and timing compare across the two builds; names and keys do not.
   window.__progs = []; let known = new Map();
   const programList = (r) => (r.stats && typeof r.stats.programList === 'function') ? r.stats.programList() : ((r.info && r.info.programs) || []).map((p) => ({ id: p.id, name: p.name, key: p.cacheKey }));
   const scan = () => { const r = window.__ac.sceneManager.renderer; const now = new Map(programList(r).map((p) => [p.id, p]));
