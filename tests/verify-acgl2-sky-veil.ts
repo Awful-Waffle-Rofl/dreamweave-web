@@ -11,6 +11,7 @@ import { Acgl2, ModelLib, RECOMMENDED_DYNAMIC_PARTS, SkyPass, SkyVeil, particleH
 import * as sh from '../packages/acgl2/src/shaders/skyVeil.js';
 import { SkyVeilAdopter, type SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.js';
 import * as K from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
+import { writeVeilFrame } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import { createSkyVeilRecord, setSkyVeilData, veilSphere, type SkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
@@ -223,6 +224,25 @@ describe('SkyVeilAdopter', () => {
     setSkyVeilData(r, r.faces!, r.cubeSize, r.stars!); // a rebuild: a new data version
     expect(ad.frame(t)).toBe('taken');
     expect([t.cubes, t.spheres, t.stars]).toEqual([2, 2, 2]);
+  });
+
+  it('hands the shader the column-major matrix fdf0e334 uploaded (golden from the three path), not the record\'s row-major array (C4-vl-n)', () => {
+    // Golden values: THREE.Matrix3().set(<veilMatrixElements(t) row-major>).elements as fdf0e334's createVeilObjects.update gave the ShaderMaterial uniform (Math.fround'd),
+    // computed from that code at fdf0e334's veilMatrix body (three 0.186). None of these matrices is symmetric: the earlier pin's [1,0,0,0,0,1,0,1,0] equals its own transpose and hid the bug.
+    const GOLD: Array<[number, number[]]> = [
+      [0.9533, [0.957258939743042, -0.19353418052196503, 0.21494148671627045, -0.21494148671627045, 0.02125345915555954, 0.9763956665992737, 0.19353418052196503, 0.9808632731437683, 0.02125345915555954]],
+      [0.25, [6.123234262925839e-17, 0.6691306233406067, -0.7431448101997375, 0.7431448101997375, 0.4972609579563141, 0.4477357566356659, -0.6691306233406067, 0.5522642135620117, 0.4972609579563141]],
+      [0.7, [-0.30901700258255005, -0.6363810300827026, 0.7067727446556091, -0.7067727446556091, 0.6509230136871338, 0.27707672119140625, 0.6363810300827026, 0.4139062762260437, 0.6509230136871338]],
+    ];
+    for (const [tod, want] of GOLD) {
+      const r = synthetic();
+      r.on = true;
+      writeVeilFrame(r, { timeOfDay: tod, opacity: 1, pixelRatio: 1, maxPointSize: 64 });
+      const t = fakeTarget();
+      expect(new SkyVeilAdopter(r).frame(t)).toBe('taken');
+      const got = t.state[0] as number[];
+      expect(got.map((v) => Math.fround(v))).toEqual(want.map((v) => Math.fround(v)));
+    }
   });
 
   it('is off while the record says the Veil does not stand in (sealed, no dome, fogged, building), and when the knob hands no target', () => {
