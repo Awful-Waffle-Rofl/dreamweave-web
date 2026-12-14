@@ -1,4 +1,4 @@
-/** The seven wcids of the ml-fight replay pack and their ObjDesc rows (shared by bench-creature-walk and cutout-census). */
+/** The seven wcids of the ml-fight replay pack and their ObjDesc rows (shared by cutout-census). */
 export const SUBPALETTES: Record<number, [number, number, number][]> = {
   1002840: [[67116819, 0, 16], [67113291, 16, 128], [67113291, 144, 112]],
   1003650: [[67116819, 0, 16], [67113291, 16, 128], [67113291, 144, 112]],
