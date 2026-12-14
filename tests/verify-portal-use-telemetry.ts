@@ -7,7 +7,7 @@
  */
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import {
   PortalUseReporter, PORTAL_REPLY_MS, PORTAL_MAX_WAIT_MS, PORTAL_RATE_MS, chatTemplate, isPortalObject, overlapsPortal, bodyTouchesPortal,
@@ -26,7 +26,6 @@ import { sanitizeClientPortal, sanitizeClientWorld } from '../services/ws-tcp-br
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { setupPhysicsSpheres, partArrayCylinder, type PhysicsSphere } from '../packages/renderer/src/world/CreatureCollision';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel';
 import { openDat, DAT_PATHS } from './_harness/dat';
 
@@ -250,14 +249,12 @@ describe('bodyTouchesPortal: the shapes the server collides', () => {
   });
 
   it('ServerObjectManager gives every part-array object its scaled Setup spheres', () => {
-    const smr = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: (id: number) => (id === 0x020001b3
+    const { som: m } = makeSom({
+      setup: (id: number) => (id === 0x020001b3
         ? { radius: 1.919, height: 2.714, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 1.42 }, radius: 1.357 }] }
         : null),
-    };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const m = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+      meshes: 'create', appearance: 'palette',
+    });
     const o = m.createObject({
       guid: 0x7a0000aa, name: 'Portal', weenieClassId: 22011, itemType: 0x10000,
       position: { landblock: 0xA9B40017, x: 100, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x020001b3, motionTableId: 0, iconId: 0,

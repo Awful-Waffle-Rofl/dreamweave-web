@@ -51,7 +51,6 @@ import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three';
 import type { CreateObjectData } from '@ac/network';
 import type { ObjDescEventData } from '../packages/renderer/src/network/ServerMessageHandler.js';
 
@@ -106,15 +105,8 @@ function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): Create
 
 describe('FAITHFUL.541 — ServerObjectManager.createObject() propagates value + burden', () => {
   async function makeSOM() {
-    const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const scene = { add: () => {}, remove: () => {} };
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => null,
-    };
-    const appearanceManager = { loadPaletteColors: () => null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    const { makeSom } = await import('./_harness/somFixture.js');
+    const { som } = makeSom({ setup: null, meshes: 'create', appearance: 'palette', scene: 'noop' });
     return som;
   }
 
@@ -141,8 +133,8 @@ describe('FAITHFUL.541 — ServerObjectManager.createObject() propagates value +
 
   it('an ObjDesc-triggered mesh rebuild leaves the object\'s value/burden untouched', async () => {
     const som = await makeSOM();
-    // setupId non-zero + the stub setupModelRenderer above returns a real
-    // THREE.Group, so obj.mesh is truthy and the rebuild branch inside
+    // setupId non-zero + the stub setupModelRenderer above returns a
+    // fake group, so obj.mesh is truthy and the rebuild branch inside
     // updateAppearance() actually executes (mesh-less objects skip it).
     const data = baseCreateObjectData({ guid: 0x80004444, setupId: 0x02000123, value: 777, burden: 42 });
     const obj = som.createObject(data);
