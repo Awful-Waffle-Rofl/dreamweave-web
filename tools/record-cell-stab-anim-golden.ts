@@ -102,6 +102,7 @@ if (scan) {
     noAnimation: found.filter((f) => { const a = animOf(f.animId); return !a || a.numFrames === 0; }).length,
     perSetup: rows,
     block0007: found.filter((f) => f.cellId >>> 16 === 0x0007).map((f) => ({ cell: hex(f.cellId), index: f.index, setup: hex(f.stabId), pos: [f.frame.origin.x, f.frame.origin.y, f.frame.origin.z], cellPos: f.cellPos })),
+    firstPerBlock: [...new Map(found.map((f) => [f.cellId >>> 16, f] as const)).values()].map((f) => ({ cell: hex(f.cellId), setup: hex(f.stabId), pos: [f.frame.origin.x, f.frame.origin.y, f.frame.origin.z], cellPos: f.cellPos, parts: setupOf(f.stabId)!.parts.length })),
     blockCounts: [...perBlock].sort((p, q) => p[0] - q[0]).map(([b, n]) => `${hex(b)}:${n}`).join(' '),
   }, null, 1));
   process.exit(0);
