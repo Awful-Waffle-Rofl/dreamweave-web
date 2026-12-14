@@ -18,11 +18,11 @@
  * still does nothing says what stands in its way.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType, boltLaunch, cylinderDistance, SPELL_PROJ_HEIGHT } from '@ac/shared';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
@@ -81,14 +81,14 @@ describe('boltLaunch: where ACE spawns a targeted bolt (WorldObject_Magic.Calcul
 describe('ServerObjectManager.lineOfFire: the bolt\'s own path, door and all', () => {
   const SKEL = 0x80000080, DOOR = 0x70145010, PILLAR = 0x70000002;
   const makeSOM = (): ServerObjectManager => {
-    const som = new ServerObjectManager({ loadSetupModel: (id: number) => (id === 0x02000059 ? { spheres: SKELETON_SPHERES, cylSpheres: [] } : null) } as never, {} as never, new THREE.Scene());
+    const som = makeSom({ setup: (id: number) => (id === 0x02000059 ? { spheres: SKELETON_SPHERES, cylSpheres: [] } : null) }).som;
     som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 0, radius: HUMAN.radius, height: HUMAN.height, physicsRadius: HUMAN.physicsRadius });
     som.missileEnvironmentSweep = () => null;
     return som;
   };
   const put = (som: ServerObjectManager, guid: number, y: number, over: Partial<ServerObject> = {}): void => {
     const o = {
-      guid, name: 'Skeleton Warrior', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), record: new ObjectRecord(), setupId: 0x02000059,
+      guid, name: 'Skeleton Warrior', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), record: new ObjectRecord(), setupId: 0x02000059,
       worldX: 100, worldZ: y, worldY: 0, collisionRadius: SKELETON.radius, collisionHeight: SKELETON.height, ...over,
     } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(guid, o);

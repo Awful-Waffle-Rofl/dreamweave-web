@@ -30,12 +30,12 @@
  *    distance is from.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType } from '@ac/shared';
 import { AgentApi, type AgentHostObject } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { RAISE_WORD, TOOL_BY_NAME, TOOL_CALLER, raiseWord, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
@@ -212,12 +212,12 @@ describe('4. "closing" counts only on your floor (Dread #8000f75b 11 m below, 20
 
 describe('5. the line of fire goes to where the server has the target (Dread #8000f372, 20:32:06–17Z)', () => {
   const makeSOM = (): ServerObjectManager => {
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+    const som = makeSom({ setup: null }).som;
     som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 0, radius: 0.5, height: 1.8 });
     return som;
   };
   const put = (som: ServerObjectManager, over: Partial<ServerObject>): void => {
-    const o = { guid: 0x8000f372, name: 'Dread Mu-miyah', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), worldX: 100, worldZ: 102, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.6, ...over } as unknown as ServerObject;
+    const o = { guid: 0x8000f372, name: 'Dread Mu-miyah', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), worldX: 100, worldZ: 102, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.6, ...over } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(o.guid, o);
   };
   // The floor of the room above, 4 m up: a bolt climbing through it dies there.

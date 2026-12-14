@@ -17,6 +17,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { HUGE_QUANTUM } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -44,7 +45,7 @@ function scriptPlayer() {
 
 describe('ServerObjectManager.updateAnimations — update_object\'s HUGE_QUANTUM skip', () => {
   it('a step over 2 s advances no sequence; a 2 s step and a normal frame do', () => {
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const { som } = makeSom({ scene: 'noop' });
     const update = vi.fn();
     som.registerAnimatedEntity(0x50000001, { update } as never);
     expect(HUGE_QUANTUM).toBe(2);

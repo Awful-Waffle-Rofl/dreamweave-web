@@ -19,11 +19,11 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType } from '@ac/shared';
 import { AgentApi, compassWord, parseOffset } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
@@ -60,7 +60,7 @@ describe.skipIf(!datPresent)('dungeon 0x0286: our bolt line of fire against ACE\
     } as unknown as ServerObject);
   };
   let dilloSetup: { radius: number; height: number };
-  const dilloMesh = new THREE.Group();
+  const dilloMesh = fakeGroup();
   dilloMesh.scale.setScalar(0.8); // Shore Armoredillo (wcid 2565): Setup 0x02000004, scale 0.8
 
   beforeAll(async () => {
@@ -86,7 +86,7 @@ describe.skipIf(!datPresent)('dungeon 0x0286: our bolt line of fire against ACE\
     const setup = (id: number) => new SetupModel(new DatReader(portal.getFileData(id)!));
     const dillo = setup(0x02000004), human = setup(0x02000001);
     dilloSetup = dillo;
-    som = new ServerObjectManager({ loadSetupModel: (id: number) => (id === 0x02000004 ? dillo : null) } as never, {} as never, new THREE.Scene());
+    som = makeSom({ setup: (id: number) => (id === 0x02000004 ? dillo : null) }).som;
     // main.ts's in-dungeon sweep: the dungeon cells, AC ↔ THREE axes.
     som.missileEnvironmentSweep = (from, to, r) => {
       const h = dc.sweepSphere({ x: from.x, y: from.z, z: from.y }, { x: to.x, y: to.z, z: to.y }, r);
@@ -142,12 +142,12 @@ describe.skipIf(!datPresent)('dungeon 0x0286: our bolt line of fire against ACE\
 describe('ServerObjectManager.openLineSpot (synthetic walls)', () => {
   const T = 0x80000002;
   const make = (wall: (from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }, r: number) => { t: number; normal: { x: number; y: number; z: number } } | null): ServerObjectManager => {
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+    const som = makeSom({ setup: null }).som;
     som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 0, radius: 0.68, height: 1.835, physicsRadius: 0.48 });
     som.missileObjectSweep = () => null;
     som.missileEnvironmentSweep = wall;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(T, {
-      guid: T, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), setupId: 0,
+      guid: T, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(), setupId: 0,
       worldX: 100, worldZ: 106, worldY: 0, collisionRadius: 0.5, collisionHeight: 1.5,
     } as unknown as ServerObject);
     return som;

@@ -26,11 +26,11 @@
  * All suites drive the shipped code — no source-text pins.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { parseCreateObject } from '../packages/network/src/MessageSerializer.js';
 import type { CreateObjectData } from '../packages/network/src/MessageSerializer.js';
 import { buildInventoryEntry } from '../packages/renderer/src/network/objectSubjectRouting.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 // ─── Wire writer mirroring BinaryReader semantics (same as
 //     verify-structure-maxstructure.ts) ───
@@ -180,9 +180,7 @@ describe('BUG.clothingpriority-never-lands — ServerObjectManager.createObject 
   function makeManager(): ServerObjectManager {
     // setupId=0 + position=null short-circuits every mesh/terrain path, so
     // the renderer collaborators are never touched.
-    return new ServerObjectManager(
-      null as never, null as never, new THREE.Scene(),
-    );
+    return makeSom().som;
   }
 
   it('copies data.clothingPriority onto the persisted ServerObject', () => {
