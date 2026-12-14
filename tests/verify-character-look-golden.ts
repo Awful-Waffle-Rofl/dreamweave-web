@@ -155,7 +155,7 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
         expect(group, `${heritage}/${gender}/${p.name}`).not.toBeNull();
         const a = captured as unknown as [number, number, Map<number, number> | undefined, Map<number, Map<number, number>> | undefined, number[] | undefined];
         expect(a[1]).toBe(PLACEMENT_RESTING);
-        out[`h${heritage}-g${gender}-${p.name}`] = { ...digestLook(a[0], a[2], a[3], a[4]), named: group.name === 'player_character' };
+        out[`h${heritage}-g${gender}-${p.name}`] = { ...digestLook(a[0], a[2], a[3], a[4]), named: group!.name === 'player_character' };
       }
     }
     return out;

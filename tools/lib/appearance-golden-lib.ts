@@ -48,14 +48,14 @@ export function computeAppearanceGolden(portal: DatDatabase): { counts: Record<s
   }
 
   interface SexLists {
-    hairStyleList: unknown[]; hairColorList: unknown[]; eyeStripList: unknown[]; eyeColorList: unknown[]; noseStripList: unknown[];
-    mouthStripList: unknown[]; headgearList: unknown[]; shirtList: unknown[]; pantsList: unknown[]; footwearList: unknown[];
+    hairStyleList: readonly unknown[]; hairColorList: readonly unknown[]; eyeStripList: readonly unknown[]; eyeColorList: readonly unknown[]; noseStripList: readonly unknown[];
+    mouthStripList: readonly unknown[]; headgearList: readonly unknown[]; shirtList: readonly unknown[]; pantsList: readonly unknown[]; footwearList: readonly unknown[];
   }
   /** The presets for one sex, sized from its own lists (every index in range, or deliberately -1 / out of range). */
   function presets(sex: SexLists): Array<{ name: string; appearance: AppearanceInfo }> {
-    const last = (l: unknown[]): number => Math.max(0, l.length - 1);
-    const mid = (l: unknown[]): number => Math.floor(l.length / 2);
-    const at = (l: unknown[], n: number): number => Math.min(n, last(l));
+    const last = (l: readonly unknown[]): number => Math.max(0, l.length - 1);
+    const mid = (l: readonly unknown[]): number => Math.floor(l.length / 2);
+    const at = (l: readonly unknown[], n: number): number => Math.min(n, last(l));
     return [
       { name: 'defaults', appearance: appearance() },
       { name: 'last-with-hues', appearance: appearance({
