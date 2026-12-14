@@ -6,9 +6,9 @@
  * Run it through the sim queue (it serves its own Vite page): see tools/acgl2-live-twin.sh, which sets AC_BASE:
  *   sim submit --class batch --no-page --account simb01 --mem 5 --budget 25m --source worktree:<path> --pull verification/acgl2-views --label c10-views-live \
  *     -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-views-live.ts
- * Needs an account with @-command access (@create, @barbershop). Usage: npx tsx tools/acgl2-views-live.ts [--out dir]
+ * Needs an account with @-command access (@create, @barbershop). Usage: npx tsx tools/acgl2-views-live.ts [--out dir] [--scenario eastham-square]
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Page } from 'playwright';
 import { adminCommand, enterWorld, gameUrl, sessionArgs, shot, withParams } from './lib/game-session.ts';
 
@@ -33,6 +33,12 @@ const views = (page: Page): Promise<unknown> => page.evaluate(`(() => { const v 
 async function world(): Promise<void> {
   const s = await enterWorld({ url: withParams(gameUrl({ cb: 'c10-views' }), [['acgl2', '1']]), settleMs: 6000, ...sessionArgs(), gpu: true });
   const page = s.page;
+  // `--scenario <name>`: stand where a perf-lab scenario stands (its `teleport`), so the creatures around are the scenario's.
+  const scIdx = process.argv.indexOf('--scenario');
+  if (scIdx >= 0) {
+    const sc = JSON.parse(readFileSync(`perf-lab/scenarios/${process.argv[scIdx + 1]}.json`, 'utf8')) as { teleport?: string };
+    if (sc.teleport) { await adminCommand(page, sc.teleport); await page.waitForTimeout(6000); results.scenario = process.argv[scIdx + 1]; }
+  }
   results.views = await views(page);
   await page.waitForTimeout(3000);
 
