@@ -44,25 +44,30 @@ describe('the Ethereal hook sets the object physics state (set_ethereal)', () =>
   it('open (1): the door stops blocking; close (0): it blocks again; the hook still reaches onAnimationHook', () => {
     const { som, door } = doorManager();
     const forwarded: number[] = [];
-    som.onAnimationHook = (guid) => { forwarded.push(guid); };
+    // C1b-3b: the hook reaches the owner on the object's own record (the script player's anchor).
+    const anchors: unknown[] = [];
+    som.onAnimationHook = (guid, _hook, anchor) => { forwarded.push(guid); anchors.push(anchor); };
     expect(blocksLocalPlayer(door, 0)).toBe(true);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).runObjectHook(door.guid, ethereal(1), new THREE.Group());
+    (som as any).runObjectHook(door.guid, ethereal(1));
     expect(door.physicsState).toBe(CLOSED_DOOR | PhysicsState.Ethereal);
     expect(blocksLocalPlayer(door, 0)).toBe(false);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).runObjectHook(door.guid, ethereal(0), new THREE.Group());
+    (som as any).runObjectHook(door.guid, ethereal(0));
     expect(door.physicsState).toBe(CLOSED_DOOR);
     expect(blocksLocalPlayer(door, 0)).toBe(true);
     expect(forwarded).toEqual([door.guid, door.guid]);
+    expect(door.record).toBeDefined();
+    expect(anchors[0]).toBe(door.record);
+    expect(anchors[1]).toBe(door.record);
   });
 
   it('other hooks leave the state alone', () => {
     const { som, door } = doorManager();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).runObjectHook(door.guid, { hookType: AnimationHookType.NoDraw, direction: 0, noDraw: 1 } as any, new THREE.Group());
+    (som as any).runObjectHook(door.guid, { hookType: AnimationHookType.NoDraw, direction: 0, noDraw: 1 } as any);
     expect(door.physicsState).toBe(CLOSED_DOOR);
   });
 });

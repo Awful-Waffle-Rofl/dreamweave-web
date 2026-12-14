@@ -1,5 +1,5 @@
 /**
- * BUG.physics-script-player-despawn-leak — PhysicsScriptPlayer.stopForAnchor()
+ * BUG.physics-script-player-despawn-leak — PhysicsScriptPlayer.stopForAnchor(scriptAnchor())
  * existed (packages/renderer/src/effects/PhysicsScriptPlayer.ts) but nothing
  * ever called it on object despawn. ServerObjectManager.deleteObject() /
  * forceDelete() disposed a ServerObject's mesh geometry/materials without
@@ -12,7 +12,7 @@
  * Fix: ServerObjectManager gained a new onObjectDeleted callback (mirroring
  * the existing onObjectCreated) invoked just before mesh disposal in both
  * deleteObject() and forceDelete(); main.ts wires it to
- * physicsScriptPlayer.stopForAnchor(obj.mesh). PhysicsScriptPlayer's CallPES
+ * physicsScriptPlayer.stopForAnchor(scriptAnchor(obj.mesh)). PhysicsScriptPlayer's CallPES
  * handler now tracks its setTimeout handle per-anchor so stopForAnchor()
  * can cancel a still-pending nested-script timer.
  *
@@ -24,6 +24,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { Group } from 'three';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 async function makeSOM() {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');

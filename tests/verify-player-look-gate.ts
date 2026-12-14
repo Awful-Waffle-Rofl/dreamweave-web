@@ -19,7 +19,6 @@ function fakeEnv(opts: { wholeDats?: boolean } = {}) {
   const env: GateEnv = {
     resident: (roots) => opts.wholeDats === true || roots.every((r) => resident.has(r)),
     ensure: (roots) => new Promise((resolve, reject) => { pendingFetches.push({ roots, resolve: () => { for (const r of roots) resident.add(r); resolve(undefined); }, reject: () => reject(new Error('fetch failed')) }); }),
-    now: () => t,
     setTimer: (fn, ms) => { const id = nextTimer++; timers.set(id, { at: t + ms, fn }); return id; },
     clearTimer: (h) => { timers.delete(h as number); },
   };
@@ -182,15 +181,16 @@ describe('createOwnLookApplier: the own ObjDescEvent path in main.ts order', () 
     expect(h.state.last).toBe(5);
   });
 
-  it('a look with files on the way is wanted at once but shown only when they land (the old look stays meanwhile)', async () => {
+  it('a look with files on the way is neither wanted nor shown until they land (the old look stays meanwhile, and so does the look a rebuild would draw)', async () => {
     const h = harness();
     h.apply({ visualDescSequence: 5, name: 'a' });
-    expect(h.log).toEqual(['wanted:a']);
+    expect(h.log).toEqual([]);
+    expect(h.state.wanted).toBeNull();
     await h.f.landed();
     expect(h.log).toEqual(['wanted:a', 'show:a:2000001:held']);
   });
 
-  it('an older or repeated sequence is dropped before anything is wanted (the retail timestamp rule); -1 accepts the first', () => {
+  it('an older or repeated sequence is dropped before anything is requested (the retail timestamp rule); -1 accepts the first', () => {
     const h = harness();
     h.f.resident.add(0x02000001); h.f.resident.add(5); h.f.resident.add(4);
     h.apply({ visualDescSequence: 5, name: 'a' });
@@ -214,7 +214,31 @@ describe('createOwnLookApplier: the own ObjDescEvent path in main.ts order', () 
     h.apply({ visualDescSequence: 5, name: 'a' });
     h.state.setup = 0x02000009;
     await h.f.landed();
-    expect(h.log).toEqual(['wanted:a']);
+    expect(h.log).toEqual([]);
+  });
+
+  it('a re-sent own CreateObject with the SAME Setup: main.ts cancels the gate, so the look held for the old model never lands over the new one', async () => {
+    const h = harness();
+    h.apply({ visualDescSequence: 5, name: 'a' });
+    expect(h.gate.holding).toBe(true);
+    // the own CreateObject path: same Setup, a fresh sequence baseline, and gate.cancel() beside it
+    h.state.last = -1;
+    h.gate.cancel();
+    await h.f.landed();
+    expect(h.log).toEqual([]);
+    expect(h.state.wanted).toBeNull();
+    // and the same sequence number on the new model is accepted again, and shows
+    h.f.resident.add(0x02000001); h.f.resident.add(5);
+    h.apply({ visualDescSequence: 5, name: 'a2' });
+    expect(h.log).toEqual(['wanted:a2', 'show:a2:2000001:now']);
+  });
+
+  it('without the cancel the SAME-Setup re-send would let the held look show (the discriminating control for the cancel above)', async () => {
+    const h = harness();
+    h.apply({ visualDescSequence: 5, name: 'a' });
+    h.state.last = -1; // the re-send resets the baseline, the Setup is unchanged, and nothing cancels
+    await h.f.landed();
+    expect(h.log).toEqual(['wanted:a', 'show:a:2000001:held']);
   });
 
   it('two looks in a row: the first is never shown, the second shows when its files land', async () => {
@@ -222,7 +246,7 @@ describe('createOwnLookApplier: the own ObjDescEvent path in main.ts order', () 
     h.apply({ visualDescSequence: 5, name: 'a' });
     h.apply({ visualDescSequence: 6, name: 'b' });
     await h.f.landed();
-    expect(h.log).toEqual(['wanted:a', 'wanted:b', 'show:b:2000001:held']);
+    expect(h.log).toEqual(['wanted:b', 'show:b:2000001:held']);
     expect(h.state.wanted?.name).toBe('b');
   });
 });

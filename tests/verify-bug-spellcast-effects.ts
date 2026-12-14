@@ -44,6 +44,7 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = fs.existsSync(PORTAL);
@@ -217,8 +218,8 @@ describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook p
       hookType: AnimationHookType.CreateParticle, direction: 1, emitterInfoId: 0x32000109, partIndex: 12,
       offset: { origin: { x: 0, y: 0, z: -0.1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 20,
     } as AnimationHook;
-    player.executeHook(hook, caster);
-    const sys = player.emittersFor(caster).get(20)!;
+    player.executeHook(hook, scriptAnchor(caster));
+    const sys = player.emittersFor(scriptAnchor(caster)).get(20)!;
     expect(sys.isWorldSpace).toBe(true);
     effects.update(1 / 60);
     hand.position.x += 0.5; // the hand sweeps
@@ -227,7 +228,7 @@ describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook p
     expect(Math.max(...xs)).toBeCloseTo(0.8, 5);
     // The lowering's StopParticle (direction Backward) stops it; SpellEffects
     // drops it once its last particle dies.
-    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: -1, emitterId: 20 } as AnimationHook, caster);
+    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: -1, emitterId: 20 } as AnimationHook, scriptAnchor(caster));
     expect(sys.isStopped).toBe(true);
     effects.update(3);
     expect(scene.children.includes(sys.object3D)).toBe(false);
@@ -334,7 +335,7 @@ describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion ta
     // The windup's lowering (played backwards) fired StopParticle for the
     // hand emitters it made (ids 19–22).
     expect(fired).toContain(AnimationHookType.StopParticle);
-    const hands = player.emittersFor(group);
+    const hands = player.emittersFor(scriptAnchor(group));
     expect(hands.get(19)?.isStopped ?? true).toBe(true);
   });
 });

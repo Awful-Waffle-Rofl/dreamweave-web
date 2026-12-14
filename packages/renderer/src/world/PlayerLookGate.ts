@@ -23,7 +23,6 @@ export interface GateEnv {
   resident(roots: readonly number[]): boolean;
   /** Start fetching the roots' closure (once per request); resolves when it is resident, rejects when a fetch fails. */
   ensure(roots: readonly number[]): Promise<unknown>;
-  now(): number;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
 }
@@ -100,7 +99,7 @@ export interface OwnLookHost<Look extends { visualDescSequence: number }> {
   lastSequence(): number;
   setLastSequence(seq: number): void;
   isNewer(seq: number, last: number): boolean;
-  /** The latest look wanted (the rebuild-on-arrival path builds from it). */
+  /** The look the model wears from now on (the rebuild-on-arrival path builds from it): set at the release, just before `show`, never while a look is held. */
   setWanted(look: Look): void;
   /** The files the look is made of for `setupId`. */
   rootsOf(setupId: number, look: Look): readonly number[];
@@ -109,8 +108,8 @@ export interface OwnLookHost<Look extends { visualDescSequence: number }> {
 }
 
 /**
- * The own ObjDescEvent path in order (BUG.own-objdescevent-dropped): the sequence gate (the retail timestamp rule), the wanted look, the residency gate, and the hand-over
- * once the files are there - only if the player still wears the same Setup (a relog or re-sent CreateObject between request and release drops it).
+ * The own ObjDescEvent path in order (BUG.own-objdescevent-dropped): the sequence gate (the retail timestamp rule), the residency gate, and at the release the wanted look and the
+ * hand-over - only if the player still wears the same Setup (a relog drops it; a re-sent own CreateObject keeps the Setup, so main.ts cancels the gate there).
  */
 export function createOwnLookApplier<Look extends { visualDescSequence: number }>(host: OwnLookHost<Look>, gate: PlayerLookGate): (look: Look) => void {
   return (look) => {
@@ -119,9 +118,11 @@ export function createOwnLookApplier<Look extends { visualDescSequence: number }
     const last = host.lastSequence();
     if (last !== -1 && !host.isNewer(look.visualDescSequence, last)) return;
     host.setLastSequence(look.visualDescSequence);
-    host.setWanted(look);
     gate.request(host.rootsOf(setupId, look), (sync) => {
       if (host.setupId() !== setupId) return;
+      // Wanted only when the look is shown: until then the model wears the OLD look, and an arrival rebuild of that old look (streamedPlayerBuild reads the wanted look) must
+      // rebuild the old look, not draw the held one early.
+      host.setWanted(look);
       host.show(look, setupId, !sync);
     });
   };

@@ -943,9 +943,9 @@ export class ServerObjectManager {
 
   /**
    * An animation-frame hook fired on a server object's animation (its
-   * CSequence) — main.ts executes the particle hooks on `anchor`.
+   * CSequence) — main.ts executes the particle hooks on `anchor`, the object's record (C1b-3b: the script player's anchor is the record).
    */
-  onAnimationHook: ((guid: number, hook: AnimationHook, anchor: THREE.Object3D) => void) | null = null;
+  onAnimationHook: ((guid: number, hook: AnimationHook, anchor: ObjectRecord) => void) | null = null;
 
   /**
    * CSequence::execute_hooks → CAnimHook::Execute on one object. The physics
@@ -960,7 +960,10 @@ export class ServerObjectManager {
    * BUG.door-collision-static-pose-no-hold: set_ethereal(0) keeps an object
    * that overlaps something Ethereal until it is clear (setEthereal).
    */
-  private runObjectHook(guid: number, hook: AnimationHook, anchor: THREE.Object3D): void {
+  private runObjectHook(guid: number, hook: AnimationHook): void {
+    // The record the hook runs on: the local player's own, or the object's (no record = no mesh built: nothing to run the hook on).
+    const anchor = guid === this.localPlayerGuid ? this.records.self : this.objects.get(guid)?.record;
+    if (anchor === undefined) return;
     if (hook.hookType === AnimationHookType.Ethereal) {
       const obj = this.objects.get(guid);
       if (obj) this.setEthereal(obj, (hook as EtherealHookData).ethereal !== 0);
@@ -2289,7 +2292,7 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
-          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below. The held copies' records are linked to their own roots and listed on this record (C1b-3d-1): a rebuild leaves them, so a copy keeps its record instance and epoch and its scripts live on
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
@@ -2326,9 +2329,11 @@ export class ServerObjectManager {
         } else if (obj.record !== undefined) {
           dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
           this.markMeshless(obj.record);
+          // (the copies' emitters are stopped by the born/epoch sweep in PhysicsScriptPlayer.update: the stop cannot run before this drop, the orphan loop below comes after)
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
+        // The drop runs before the orphan loop's release callback, so the copies' emitters are stopped by the epoch sweep in PhysicsScriptPlayer.update here.
         if (obj.record !== undefined) { dropHeldRecordsOf(obj.record); this.markMeshless(obj.record); }
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
@@ -2338,11 +2343,13 @@ export class ServerObjectManager {
       }
       // A failed rebuild has no part to hold them: they go with the old parts.
       for (const h of held) {
-        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
         releaseObjectLightsIn(h.child);
+        // ORDER MATTERS: the release callback stops the copy's script, which is found by the copy's record, so it runs BEFORE
+        // the record is dropped (a dropped record is pooled and handed to the next copy, and a script left on it would write there).
         if (this.onHeldCopyReleased) {
           try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }
         }
+        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
         disposeObjectTree(h.child);
       }
       // REND.appearance-rebuild-orphans-emitters — scripts/emitters anchored
@@ -2653,26 +2660,16 @@ export class ServerObjectManager {
     return true;
   }
 
-  /** The server object whose root mesh is `mesh` (a script / hook anchor), if any. */
-  objectForMesh(mesh: THREE.Object3D): ServerObject | undefined {
-    for (const obj of this.objects.values()) if (obj.mesh === mesh) return obj;
-    return undefined;
-  }
-
   /**
-   * The server object a PhysicsScript / anim-hook anchor stands for: an
-   * object's own mesh, an animated object's group (the local player's is
-   * not its `mesh`), or a wielded item's held copy (`userData.wieldedGuid`,
-   * the child on its wielder's part — DefaultScriptPart's target).
+   * The server object a PhysicsScript / anim-hook anchor stands for (C1b-3b: the anchor is a record). An object's own record answers with the object; the local
+   * player's own record with its ServerObject when it has one; a wielded item's held copy (`heldGuid`: the record of the child on its wielder's part,
+   * DefaultScriptPart's target) with the ITEM's object, never the holder's. A record that is none of these (a static, a loose anchor, a pooled one) has no object.
    */
-  objectForAnchor(anchor: THREE.Object3D): ServerObject | undefined {
-    const byMesh = this.objectForMesh(anchor);
-    if (byMesh) return byMesh;
-    for (const [guid, animated] of this.animatedObjects) {
-      if (animated.group === anchor) return this.objects.get(guid);
-    }
-    const wielded = anchor.userData.wieldedGuid as number | undefined;
-    return wielded !== undefined ? this.objects.get(wielded) : undefined;
+  objectForRecord(rec: ObjectRecord): ServerObject | undefined {
+    if (rec.heldGuid !== 0) return this.objects.get(rec.heldGuid);
+    if (rec === this.records.self) return this.localPlayerGuid !== 0 ? this.objects.get(this.localPlayerGuid) : undefined;
+    const obj = this.objects.get(rec.guid);
+    return obj !== undefined && obj.record === rec ? obj : undefined;
   }
 
   /** guid → the time (seconds) the lost object is destroyed (CObjectMaint's destruction queue). */
@@ -2996,12 +2993,13 @@ export class ServerObjectManager {
 
   /**
    * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws, the object's own, or
-   * the local player's when `anchor` is `selfRoot` (the player has no ServerObject). An anchor that is neither (a preview figure, a held copy) has no record: nothing to write.
+   * the local player's (the player has no ServerObject). An anchor that is neither (a held copy, a static, a loose anchor) is not drawn from a record of this store: nothing to write.
    */
-  recordScriptScale(anchor: THREE.Object3D, value: number, selfRoot: THREE.Object3D | null): void {
-    if (anchor === selfRoot) { this.records.self.objScale = value; return; }
-    const rec = this.objectForMesh(anchor)?.record;
-    if (rec !== undefined) rec.objScale = value;
+  recordScriptScale(anchor: ObjectRecord, value: number): void {
+    if (anchor === this.records.self) { anchor.objScale = value; return; }
+    if (anchor.heldGuid !== 0) return;
+    const obj = this.objects.get(anchor.guid);
+    if (obj !== undefined && obj.record === anchor) anchor.objScale = value;
   }
 
   /**
@@ -3601,13 +3599,13 @@ export class ServerObjectManager {
   }
 
   /** An emitter just started riding a part of `root`'s object: write its part frames for this frame now (the animation step has already run). */
-  private readonly publishFor = (root: object, rec: ObjectRecord): void => {
+  private readonly publishFor = (_root: object, rec: ObjectRecord): void => {
     if (rec === this.records.self) {
       const host = this.selfPartHost;
       if (host !== null && this.localPlayerGuid !== 0) this.publishFrames(rec, this.localPlayerGuid, host.setupId(), host.placement());
       return;
     }
-    const obj = this.objectForMesh(root as THREE.Object3D);
+    const obj = rec.heldGuid === 0 ? this.objects.get(rec.guid) : undefined;
     if (obj !== undefined && obj.record === rec) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
   };
 
@@ -4380,7 +4378,7 @@ export class ServerObjectManager {
     // InitDefaults: AnimData(default_anim_id, low 0, high -1, 30 fps), appended as the cyclic tail.
     player.play(anim, 0, -1, 30, 1.0, true);
     const guid = obj.guid;
-    player.onHook((hook) => { const m = this.objects.get(guid)?.mesh; if (m) this.runObjectHook(guid, hook, m); });
+    player.onHook((hook) => this.runObjectHook(guid, hook));
     const parts = collectPartObjects(obj.mesh);
     applyPartTransforms(parts, player.getPartTransforms());
     const entry = { player, mesh: obj.mesh, parts };
@@ -4422,7 +4420,7 @@ export class ServerObjectManager {
         // CSequence::execute_hooks → CAnimHook::Execute on this object; the
         // group is read at fire time (an appearance rebuild rebinds it).
         const guid = obj.guid;
-        animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook, animated.group));
+        animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook));
       } else {
         // The entity's constructor registered itself as the mesh's part host; it is discarded, so the host goes back to
         // the DefaultAnimation loop's (or none) instead of a dead sequence's.

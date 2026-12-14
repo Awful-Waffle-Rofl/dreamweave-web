@@ -22,6 +22,7 @@ import type * as THREE from 'three';
 import type { PhysicsScript } from '@ac/dat-parser';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { playCreationDefaultScript } from '../effects/PlayScriptResolve.js';
+import { scriptAnchor } from '../effects/ScriptAnchors.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { refreshRecord } from '../models/ObjectTranslucency.js';
@@ -31,7 +32,7 @@ export interface SetupDefaultsDeps {
   /** The Setup's DefaultScript DID (0 / undefined = none). */
   setupDefaultScript(setupId: number): number | undefined;
   loadScript(scriptId: number): PhysicsScript | null;
-  play(script: PhysicsScript, anchor: THREE.Object3D): void;
+  play(script: PhysicsScript, anchor: ObjectRecord): void;
 }
 
 /**
@@ -43,7 +44,8 @@ export interface SetupDefaultsDeps {
  */
 export function initSetupDefaults(anchor: THREE.Object3D, setupId: number, deps: SetupDefaultsDeps): number | undefined {
   anchor.userData.setupId = setupId;
-  return playCreationDefaultScript(anchor, deps.setupDefaultScript(setupId), deps.loadScript, deps.play);
+  // The script plays on the anchor's record (C1b-3b): a server object's own, a held copy's own, our character's self record.
+  return playCreationDefaultScript(scriptAnchor(anchor), deps.setupDefaultScript(setupId), deps.loadScript, deps.play);
 }
 
 /** What our own CreateObject says about the object (CreateObjectData's fields). */
