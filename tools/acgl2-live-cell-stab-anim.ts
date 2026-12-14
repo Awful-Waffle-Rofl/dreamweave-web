@@ -82,7 +82,7 @@ export async function main(argv: string[]): Promise<number> {
       if (okA) writeFileSync(join(dir, 'shot-a.png'), decode(a.url as string));
       if (okB) writeFileSync(join(dir, 'shot-b.png'), decode(b.url as string));
       const c = read2.cells, s1 = read1.statics, s2 = read2.statics;
-      const cellsOk = !!c && !!s2 && c.animatedHeld > 0 && c.animatedSkipped === 0 && s2.held >= c.animatedHeld;
+      const cellsOk = !!c && !!s2 && c.animatedHeld > 0 && c.animatedSkipped === 0 && s2.held > 0; // animatedHeld is cumulative (cells come and go); statics.held is what is held now
       log(`[cell-stab-anim] CELLS cells=${c?.cells} stabs=${c?.stabs} animatedHeld=${c?.animatedHeld} animatedRest=${c?.animatedRest} animatedSeen=${c?.animatedSeen} animatedSkipped=${c?.animatedSkipped} refused=${c?.refused} noData=${c?.noData} staticsHeld=${s2?.held} -> ${cellsOk ? 'OK' : 'NOT OK'}`);
       const stepped = s1 && s2 ? s2.stepped - s1.stepped : -1;
       const loopOk = stepped > 0;
