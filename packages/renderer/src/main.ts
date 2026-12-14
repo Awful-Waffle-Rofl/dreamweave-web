@@ -22476,6 +22476,8 @@ async function main() {
   const markerRecord = new MarkerRecord();
   const navLines = new NavLinesOverlay(markerRecord);
   let navLinesAt = 0;
+  /** Diagnostics only (`acDebug.navLinesProbe`): a square route round the player, drawn in place of the automation window's, so a live run can show the lines without the plugin windows. */
+  let navLinesProbe: { half: number; radius: number } | null = null;
   function updateNavLines(now: number): void {
     markerRecord.begin();
     if (now - navLinesAt >= 250) {
@@ -22485,6 +22487,14 @@ async function main() {
     navLines.emit();
   }
   function rebuildNavLines(): void {
+    if (navLinesProbe && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value && !playerInDungeon) {
+      const h = navLinesProbe.half, cx = playerWorldX, cz = playerWorldZ;
+      navLines.update(
+        { points: [{ x: cx - h, z: cz - h, y: null }, { x: cx + h, z: cz - h, y: null }, { x: cx + h, z: cz + h, y: null }, { x: cx - h, z: cz + h, y: null }], circular: true, current: 1, radius: navLinesProbe.radius, outdoor: true },
+        (x, z) => outdoorGroundSources.terrainHeight(x, z),
+      );
+      return;
+    }
     const want = gameUI.automationNavLines();
     if (!want || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { navLines.update(null, () => null); return; }
     const inDungeon = playerInDungeon;
@@ -24521,6 +24531,8 @@ async function main() {
     if (dbg && acgl2DiagTools) {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
+      /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
+      dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
     }
   }
 
