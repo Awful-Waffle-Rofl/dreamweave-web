@@ -297,6 +297,7 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
+import type { CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
@@ -22558,6 +22559,15 @@ async function main() {
     if (nametagsOn) nametags.follow(nametagPos);
   }
 
+  /**
+   * The world camera's matrices for the screen-space overlays (the combat numbers, the quest direction marker): ONE place to retarget when the three camera object goes (C13a).
+   * The arrays are the camera's own, read in place; the caller keeps them current (the camera commit, or `updateMatrixWorld`).
+   */
+  const worldCameraMatrices: CameraMatrices = {
+    get view() { return sceneManager.camera.matrixWorldInverse.elements; },
+    get projection() { return sceneManager.camera.projectionMatrix.elements; },
+  };
+
   // DreamWeave combat overlays (dreamweave/combat): damage numbers and debuff icons. Built only in the DreamWeave
   // edition, so the retail edition never constructs the wiring and every hook that calls it is skipped (isDreamWeave()).
   // The clock: one source for both sides. deps.now() stamps a number's birth and a debuff's expiry when an event arrives
@@ -22573,7 +22583,7 @@ async function main() {
     let combatSelfHeight = 0;
     combatOverlay = new CombatOverlayWiring({
       document,
-      camera: () => sceneManager.camera,
+      camera: () => worldCameraMatrices,
       viewport: () => canvasViewport,
       selfGuid: combatSelfGuid,
       selectedGuid: () => selectedObjectId(),
@@ -24109,7 +24119,8 @@ async function main() {
     }
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
-    questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
+    sceneManager.camera.updateMatrixWorld();
+    questDirectionPlace(questDirMarker, worldCameraMatrices, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
   // DreamWeave debug (dreamweave/perf/blackFrameInstall.ts): the black-frame watcher for the owner's irregular single black frame. The control is built only
