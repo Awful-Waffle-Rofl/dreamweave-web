@@ -1,5 +1,6 @@
 import type * as THREE from 'three';
-import { ObjectDescriptionFlag } from '@ac/shared';
+import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import type { FeedFrame, FeedObject, FeedPlayer } from './objectFeed.js';
 
@@ -59,7 +60,7 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 export class SelfFeedSource {
   private readonly obj: Mutable<FeedObject>;
-  private readonly player: { guid: number; obj: FeedObject; frames: ArrayLike<FeedFrame | null | undefined> | null; cell: number; heldItem: (guid: number) => FeedObject | undefined };
+  private readonly player: { guid: number; obj: FeedObject; record: ObjectRecord; frames: ArrayLike<FeedFrame | null | undefined> | null; heldItem: (guid: number) => FeedObject | undefined };
   private readonly held = new Map<number, HeldEntry>();
   /** Selection levels told in before the item's entry existed (a selection can come first). */
   private readonly heldLevels = new Map<number, LightingLevels | undefined>();
@@ -69,12 +70,13 @@ export class SelfFeedSource {
   /** Whether `read` last answered a player (a switch to null drops every held slice and level, so a logout needs no call from the host). */
   private live = false;
 
-  constructor(private readonly deps: SelfSourceDeps) {
+  /** `record` is the local player's object record: the host writes its pose, scale and viewer fade; `read` writes its cell, drawn and hidden state. */
+  constructor(private readonly record: ObjectRecord, private readonly deps: SelfSourceDeps) {
     this.obj = {
       guid: 0, setupId: 0, itemType: 0, objectDescFlags: ObjectDescriptionFlag.Player, mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, lostCell: false, outOfWorld: false, _culledByCell: false, lightLevels: undefined, physics: undefined, physicsState: 0,
     } as unknown as Mutable<FeedObject>;
-    this.player = { guid: 0, obj: this.obj, frames: null, cell: 0, heldItem: this.heldItem };
+    this.player = { guid: 0, obj: this.obj, record, frames: null, heldItem: this.heldItem };
   }
 
   /** The selection lighting of the player itself (`lightingLevelsForMode`: null = none). */
@@ -114,8 +116,14 @@ export class SelfFeedSource {
     const p = this.player;
     if (p.guid !== guid) p.guid = guid;
     p.frames = d.frames();
+    const rec = this.record;
+    // The env cell the player stands in as an int32: 0 outdoors, -1 = indoors with no env cell id (the feed then keeps the player out of acgl2).
     const cell = d.cell() | 0;
-    if (p.cell !== cell) p.cell = cell;
+    if (rec.cellId !== cell) rec.cellId = cell;
+    // The player is drawn whenever it has a model; the camera's fade is the record's `viewerFadeQ`, not a reason to unfile it.
+    if (!rec.drawn) rec.drawn = true;
+    const hidden = (ps & PhysicsState.Hidden) !== 0;
+    if (rec.hidden !== hidden) rec.hidden = hidden;
     return p;
   };
 
@@ -144,5 +152,5 @@ export class SelfFeedSource {
   };
 
   /** Logout: every slice goes. */
-  reset(): void { this.held.clear(); this.heldLevels.clear(); this.levelsNow = undefined; this.obj.lightLevels = undefined; this.obj.mesh = null; }
+  reset(): void { this.held.clear(); this.heldLevels.clear(); this.levelsNow = undefined; this.obj.lightLevels = undefined; this.obj.mesh = null; this.record.drawn = false; }
 }

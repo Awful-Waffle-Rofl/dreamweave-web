@@ -64,6 +64,7 @@ import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodI
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
+import { ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
 import { normalizeLandscapeDrawDistance, adaptedDrawDistance, adaptiveDrawDistanceSteps } from './world/LandscapeDrawDistance.js';
@@ -3566,6 +3567,8 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
+  /** The object records acgl2 reads (world-geom records/objectRecord.ts): every server object's, and the local player's `self`. The manager is handed this store when it is made. */
+  const objectRecords = new ObjectRecordStore();
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
@@ -10671,6 +10674,7 @@ async function main() {
     // ── Server message handling ──
     const serverMessageHandler = new ServerMessageHandler();
     serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager, sceneManager.scene);
+    serverObjectManager.records = objectRecords;
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);
@@ -16148,9 +16152,10 @@ async function main() {
       if (!serverObjectManager) return null;
       const obj = serverObjectManager.getObject(targetGuid);
       if (!obj?.mesh) return null;
-      const dx = obj.mesh.position.x - playerWorldX;
-      const dy = obj.mesh.position.y - playerFeetY;
-      const dz = obj.mesh.position.z - playerWorldZ;
+      const rp = obj.record!.pos;
+      const dx = rp[0] - playerWorldX;
+      const dy = rp[1] - playerFeetY;
+      const dz = rp[2] - playerWorldZ;
       // BUG.collision-radius-step-up-hardcoded-human — resolved per-heritage
       // radius/height from the active collision instance, not the Human-only
       // statics.
@@ -18013,7 +18018,7 @@ async function main() {
           result.push({
             guid, name: obj.name, type: obj.itemType,
             objectDescFlags: obj.objectDescFlags, radarColor: obj.radarColor,
-            pos: obj.mesh?.position,
+            pos: obj.record ? new THREE.Vector3().fromArray(obj.record.pos) : undefined,
           });
         });
         return result;
@@ -19421,7 +19426,7 @@ async function main() {
       screenPosOf: (guid: number) => {
         const obj = serverObjectManager?.getObject(guid);
         if (!obj?.mesh || !sceneManager.renderer) return null;
-        const p = obj.mesh.position.clone();
+        const p = new THREE.Vector3().fromArray(obj.record!.pos);
         p.y += Math.max(obj.collisionHeight, 1) * 0.6;
         p.project(sceneManager.camera);
         if (p.z > 1) return null;
@@ -21486,7 +21491,7 @@ async function main() {
                   // 005139d0 plays the Setup's DefaultScript — the Undead
                   // flaming skull, the Umbraen / Penumbraen smoke and crown,
                   // the Empyrean glow.
-                  localPlayerDefaults.built(playerModel, obj);
+                  localPlayerDefaults.built(playerModel, obj, objectRecords.self);
                   playerDefaultScript = { override: obj.defaultScript || 0, intensity: obj.defaultScriptIntensity ?? 0 };
                   playerSetupId = obj.setupId;
                   // BUG.own-objdescevent-dropped — fresh model, fresh
@@ -22167,7 +22172,7 @@ async function main() {
     selectLastAttacker: () => {
       if (lastAttackerGuid === null || !serverObjectManager) return;
       const obj = serverObjectManager.getObject(lastAttackerGuid);
-      if (obj && obj.mesh && obj.mesh.visible) selectTarget(obj);
+      if (obj && obj.mesh && obj.record?.drawn) selectTarget(obj);
     },
     giveSelected: () => runGiveDropCommand('give'),
     dropSelected: () => runGiveDropCommand('drop'),
@@ -22509,7 +22514,8 @@ async function main() {
       nametagBox.setFromObject(mesh);
       // Not drawn yet (its parts still loading): no height to keep; measured again next time.
       if (nametagBox.isEmpty()) return 0;
-      h = Math.max(0.3, nametagBox.max.y - mesh.getWorldPosition(nametagTmp).y);
+      serverObjectManager?.objectWorldPos(guid, nametagTmp);
+      h = Math.max(0.3, nametagBox.max.y - nametagTmp.y);
       nametagHeights.set(guid, h);
     }
     return h;
@@ -22520,8 +22526,8 @@ async function main() {
   // (a dungeon's group), so its .position is not where it is drawn (no tag showed in the training hall, 2026-10-12).
   const nametagTmp = new THREE.Vector3();
   const nametagPos = (guid: number): { x: number; y: number; z: number } | null => {
-    const m = serverObjectManager?.getObject(guid)?.mesh;
-    return m && m.visible ? m.getWorldPosition(nametagTmp) : null;
+    const o = serverObjectManager?.getObject(guid);
+    return o?.record?.drawn && serverObjectManager!.objectWorldPos(guid, nametagTmp) ? nametagTmp : null;
   };
   function updateNametags(now: number): void {
     if (now - nametagsAt >= 250) {
@@ -22532,16 +22538,15 @@ async function main() {
       if (!nametagsOn || !settings || !serverObjectManager) { nametags.clear(); if (!settings) nametagAssess.clear(); return; }
       const sources: NametagSource[] = [];
       for (const o of serverObjectManager.getAllObjects().values()) {
-        if (!o.mesh?.visible || o.wielderId) continue;
+        if (!o.mesh || !o.record?.drawn || o.wielderId) continue;
         const base = nametagBaseType(o.itemType, o.objectDescFlags, o.petOwner);
         if (!base) continue;
-        const p = o.mesh.getWorldPosition(nametagTmp);
-        sources.push({ guid: o.guid, name: o.name, base, x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
+        const p = o.record.pos;
+        sources.push({ guid: o.guid, name: o.name, base, x: p[0], y: p[1], z: p[2], height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), appraisal: nametagAppraisal(agentAppraisals.get(o.guid >>> 0)) });
       }
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
-      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
-      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
-      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const selfRec = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
+      const me = selfRec ? { x: selfRec.pos[0], y: selfRec.pos[1], z: selfRec.pos[2] } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const chosen = chooseNametags(sources, settings, me, aceCharGuid ?? myPlayerGuid ?? 0, nametagAllegiance(gameUI['allegianceInfo']));
       // UB's Assessor: what lacks a level or a destination is appraised quietly (no Examine window), paced per object.
       for (const e of chosen) {
@@ -22604,8 +22609,8 @@ async function main() {
           // NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its own, so
           // this is the gate (as the nametags' nametagPos and the quest markers do). A Hidden-only creature is drawn
           // (retail: CPhysicsObj::set_hidden @ 00514c60), so it gets its row and numbers.
-          if (!o?.mesh?.visible) return false;
-          o.mesh.getWorldPosition(combatTmp);
+          if (!o?.mesh || !o.record?.drawn) return false;
+          serverObjectManager!.objectWorldPos(guid, combatTmp);
           physicsHeight = o.collisionHeight;
           drawnHeight = nametagMeshHeight(guid, o.mesh);
           heritage = agentAppraisals.get(guid >>> 0)?.int[188]; // PropertyInt.HeritageGroup, what nametagAppraisal reads; no object built per frame
@@ -22624,9 +22629,8 @@ async function main() {
           out.x = playerModel.position.x; out.y = playerModel.position.y; out.z = playerModel.position.z;
           return true;
         }
-        const m = serverObjectManager?.getObject(guid)?.mesh;
-        if (!m) return false;
-        m.getWorldPosition(combatTmp);
+        if (!serverObjectManager?.getObject(guid)?.mesh) return false;
+        serverObjectManager.objectWorldPos(guid, combatTmp);
         out.x = combatTmp.x; out.y = combatTmp.y; out.z = combatTmp.z;
         return true;
       },
@@ -22640,9 +22644,9 @@ async function main() {
       namedObjects: function* () {
         if (!serverObjectManager) return;
         for (const o of serverObjectManager.getAllObjects().values()) {
-          if (!o.mesh?.visible || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
-          const p = o.mesh.getWorldPosition(combatTmp);
-          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p.x, y: p.y, z: p.z };
+          if (!o.mesh || !o.record?.drawn || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
+          const p = o.record.pos;
+          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p[0], y: p[1], z: p[2] };
         }
       },
       worldHidden: () => gameUI.worldHiddenByPortalSpace || teleportBusy.value,
@@ -22727,17 +22731,17 @@ async function main() {
       const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
       questMarkersOn = questMarkersActive({ isDreamWeave: isDreamWeave(), gameStarted, hasObjects: !!serverObjectManager, statusCount: questStatusStore.size, hintWcid, worldHiddenByPortalSpace: gameUI.worldHiddenByPortalSpace, teleportBusy: teleportBusy.value });
       if (!questMarkersOn || !serverObjectManager) { questMarkers.clear(); questMarkersOn = false; return; }
-      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
-      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
-      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const selfRec = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
+      const me = selfRec ? { x: selfRec.pos[0], y: selfRec.pos[1], z: selfRec.pos[2] } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const objects = new Map<number, QuestMarkerObject>();
       const r2 = QUEST_MARKER_RANGE * QUEST_MARKER_RANGE;
       const hintable: Array<[number, number]> = [];
       const hinted = new Map<number, QuestMarkerObject>();
       for (const guid of questStatusStore.guids()) {
         const o = serverObjectManager.getObject(guid);
-        if (!o?.mesh?.visible || o.wielderId) continue;
-        const p = o.mesh.getWorldPosition(nametagTmp);
+        if (!o?.mesh || !o.record?.drawn || o.wielderId) continue;
+        serverObjectManager.objectWorldPos(guid, nametagTmp);
+        const p = nametagTmp;
         const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
         if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
         const tag = nametags.spritesOf(guid);
@@ -22749,7 +22753,8 @@ async function main() {
       if (hintWcid !== null) {
         for (const o of hintCandidates(serverObjectManager.getAllObjects().values(), hintWcid)) {
           if (!o.mesh) continue;
-          const p = o.mesh.getWorldPosition(nametagTmp);
+          serverObjectManager.objectWorldPos(o.guid, nametagTmp);
+          const p = nametagTmp;
           const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
           if (dx * dx + dy * dy + dz * dz > r2) continue;
           const tag = nametags.spritesOf(o.guid);
@@ -23374,9 +23379,11 @@ async function main() {
           drawFeetY,
           playerDrawZ,
         );
+        objectRecords.self.pos[0] = playerDrawX; objectRecords.self.pos[1] = drawFeetY; objectRecords.self.pos[2] = playerDrawZ;
         // CORE.18.b.a — visibility is the camera's translucency, applied
         // below once the viewer position is known (applyViewerFade).
         playerModel.rotation.y = cameraController.playerYaw + Math.PI; // face player's direction, not camera
+        { const half = playerModel.rotation.y / 2, sq = objectRecords.self.quat; sq[0] = 0; sq[1] = Math.sin(half); sq[2] = 0; sq[3] = Math.cos(half); } // the same rotation, about Y, for the record
         // BUG.self-heritage-effects — a freshly built model, now placed, plays its Setup DefaultScript.
         localPlayerDefaults.placed(playerModel);
 
@@ -23534,11 +23541,11 @@ async function main() {
       const tracking = tracksCombatTarget(
         gameUI.optionsSettings.keepCombatTargetsInView === true,
         gameUI.hudState.combatMode,
-        trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.mesh?.visible } : null,
+        trackObj ? { itemType: trackObj.itemType, objectDescFlags: trackObj.objectDescFlags, petOwner: trackObj.petOwner, inWorld: !!trackObj.record?.drawn } : null,
         serverObjectManager?.playerDescFlags ?? 0,
       );
       const trackTarget = tracking && trackObj?.mesh
-        ? rigTrackTarget.set(trackObj.mesh.position.x, trackObj.mesh.position.y + TRACK_TARGET_OFFSET_Z, trackObj.mesh.position.z)
+        ? rigTrackTarget.set(trackObj.record!.pos[0], trackObj.record!.pos[1] + TRACK_TARGET_OFFSET_Z, trackObj.record!.pos[2])
         : null;
       cameraRig.update({
         pivot: rigPivot.set(playerDrawX, pivotY, playerDrawZ),
@@ -23630,7 +23637,7 @@ async function main() {
         const vdx = camPos.x - playerDrawX;
         const vdy = camPos.y - pivotY;
         const vdz = camPos.z - playerDrawZ;
-        applyViewerFade(playerModel, cameraPlayerTranslucency(
+        applyViewerFade(objectRecords.self, playerModel, cameraPlayerTranslucency(
           cameraController.isFirstPerson, Math.sqrt(vdx * vdx + vdy * vdy + vdz * vdz)));
       }
 
@@ -24172,7 +24179,7 @@ async function main() {
       // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
       const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
       return {
-        figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
+        figure: { setupId: obj.setupId, objScale: obj.record?.objScale ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
         frames,
       };
     },
@@ -24188,6 +24195,7 @@ async function main() {
       : undefined,
     appearanceManager,
     get playerModel() { return playerModel; },
+    playerRecord: objectRecords.self,
     cameraController,
     setGameFov: (deg: number) => sceneManager.setGameFov(deg),
     get gameFov() { return sceneManager.gameFov; },
@@ -24416,7 +24424,7 @@ async function main() {
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame (acgl2 alone, three renders nothing; a failure is a blank world and a notice) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
   {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
-    const selfSource = new SelfFeedSource(createSelfSourceDeps({
+    const selfSource = new SelfFeedSource(objectRecords.self, createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,
       playerModel: () => playerModel,
       playerSetupId: () => playerSetupId,

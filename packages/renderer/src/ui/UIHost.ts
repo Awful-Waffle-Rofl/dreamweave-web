@@ -11,6 +11,7 @@
  * prefs itself before the world is built).
  */
 import type * as THREE from 'three';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
@@ -63,6 +64,8 @@ export interface UIHost {
   paperdollFigure?(): PaperdollFigureSource | null;
   /** The player's live model, cloned into the paperdoll (CORE.17.m). */
   readonly playerModel?: THREE.Group | null;
+  /** The player's own object record (world-geom records/objectRecord.ts): its viewer fade is lifted while the paperdoll clones the model. */
+  readonly playerRecord?: ObjectRecord;
   /** The live camera controller the Config camera rows write (VISUAL3.69). */
   readonly cameraController?: UIHostCameraConfig | null;
   /** Retail m_fGameFOV → the main camera (VISUAL.72 / CORE.18.b). */

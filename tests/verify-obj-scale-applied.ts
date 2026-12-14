@@ -217,6 +217,8 @@ describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale o
     expect(obj!.mesh!.scale.x).toBeCloseTo(2.5);
     expect(obj!.mesh!.scale.y).toBeCloseTo(2.5);
     expect(obj!.mesh!.scale.z).toBeCloseTo(2.5);
+    expect(obj!.record!.objScale).toBeCloseTo(2.5); // the record is the feed's source; the mesh scale its mirror
+    expect(som.records.get(0x80008001)).toBe(obj!.record);
   });
 
   it('objScale=1.0 never calls setScalar — mesh stays at THREE\'s untouched default (1,1,1), not a redundant explicit set', async () => {
@@ -270,6 +272,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     som.setObjectScale(0x80008101, 1.75);
     expect(obj.mesh!.scale.x).toBeCloseTo(1.75);
     expect(obj.mesh!.scale.z).toBeCloseTo(1.75);
+    expect(obj.record!.objScale).toBeCloseTo(1.75);
   });
 
   it('ignores non-positive or NaN values', async () => {
@@ -279,6 +282,22 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     som.setObjectScale(0x80008102, -1);
     som.setObjectScale(0x80008102, Number.NaN);
     expect(obj.mesh!.scale.x).toBe(1);
+    expect(obj.record!.objScale).toBe(1);
+  });
+
+  it('objectWorldPos answers from the record (a missing guid is false and leaves `out` alone), and the record leaves with the object', async () => {
+    const som = await makeSOM();
+    const obj = som.createObject(create(0x80008104))!;
+    obj.record!.pos[0] = 3; obj.record!.pos[1] = 4; obj.record!.pos[2] = 5;
+    const out = { x: -1, y: -1, z: -1 };
+    expect(som.objectWorldPos(0x80008104, out)).toBe(true);
+    expect(out).toEqual({ x: 3, y: 4, z: 5 });
+    const none = { x: -1, y: -1, z: -1 };
+    expect(som.objectWorldPos(0x80008199, none)).toBe(false);
+    expect(none).toEqual({ x: -1, y: -1, z: -1 });
+    som.deleteObject(0x80008104);
+    expect(som.records.get(0x80008104)).toBeUndefined();
+    expect(obj.record).toBeUndefined();
   });
 
   it('rescales the part-array radius/height (CPhysicsObj::SetScaleInternal @ 00511bb0)', async () => {

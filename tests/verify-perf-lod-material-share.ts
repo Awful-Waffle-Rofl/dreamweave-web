@@ -17,7 +17,6 @@ import { disposeObjectTree, isSharedMaterial } from '../packages/renderer/src/mo
 import { cellObjectBaseOf, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.js';
 import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 
@@ -163,18 +162,6 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     expect(inherited.opacity).toBeCloseTo(0.5, 6);
     expect(shared.opacity).toBe(1);
     expect(matOf(holderMeshes(far, 0, 1)[0])).toBe(shared);
-  });
-
-  it('a viewer fade (clone) on one object leaves the shared level material alone', () => {
-    const { build, view } = world();
-    const a = build(palette(7), 0);
-    const b = build(palette(7), 10);
-    view(100);
-    const shared = matOf(holderMeshes(a, 1, 1)[0]);
-    applyViewerFade(a, 0.5);
-    expect(matOf(holderMeshes(a, 1, 1)[0])).not.toBe(shared);
-    expect(shared.opacity).toBe(1);
-    expect(matOf(holderMeshes(b, 1, 1)[0])).toBe(shared);
   });
 
   // Scope: ids follow part index for a family's FIRST reach of a level, whatever order its first object crossed its parts in. A set

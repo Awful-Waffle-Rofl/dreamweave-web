@@ -16297,7 +16297,7 @@ export class GameUI {
     // the player's CPhysicsObj at the origin with set_heading(191.3679):
     // square-on to the camera, turned 11.37° past it.
     // The camera's fade (first person hides the model) is the world view's, not the doll's.
-    const clone = withoutViewerFade(playerModel, () => playerModel.clone(true));
+    const clone = withoutViewerFade(this.uiHost!.playerRecord!, playerModel, () => playerModel.clone(true));
     // makeObject builds the doll from the Setup and ObjDesc alone, so the
     // live model's held weapon / shield / torch copies don't come along.
     stripHeldCopies(clone);

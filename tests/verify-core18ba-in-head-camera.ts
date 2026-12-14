@@ -14,6 +14,7 @@ import { CameraController } from '../packages/renderer/src/scene/CameraControlle
 import {
   CAMERA_IN_HEAD_Y, CAMERA_MIN_CHAR_DIST2, CAMERA_MIN_CHAR_TRANS_DIST, cameraPlayerTranslucency,
 } from '../packages/renderer/src/scene/RetailCamera.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { applyViewerFade, viewerFadeLevel, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.js';
 
@@ -57,71 +58,42 @@ describe('CORE.18.b.a in-head camera', () => {
 });
 
 describe('CORE.18.b.a applyViewerFade', () => {
-  function playerLike(): { root: THREE.Group; mesh: THREE.Mesh; shared: THREE.MeshBasicMaterial } {
-    const shared = new THREE.MeshBasicMaterial();
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), shared);
+  // The fade is state on the player's record (`viewerFadeQ`); the three root keeps `visible` and the no-draw mark for the scene-graph consumers. The per-mesh material clones this
+  // used to swap in (and their tests: never writing the shared material, restoring it at 0, scaling an already-translucent one) went with three's draw of the world.
+  function playerLike(): { root: THREE.Group; rec: ObjectRecord } {
     const root = new THREE.Group();
-    root.add(mesh);
-    return { root, mesh, shared };
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    return { root, rec: new ObjectRecord() };
   }
 
-  it('the paperdoll\'s clone of a first-person (hidden) or half-faded player is whole and opaque; the live model stays as it was', () => {
+  it('the paperdoll\'s clone of a first-person (hidden) or half-faded player is whole; the live model stays as it was', () => {
     for (const level of [1, 0.6]) {
-      const { root, mesh, shared } = playerLike();
-      applyViewerFade(root, level);
-      const clone = withoutViewerFade(root, () => root.clone(true));
+      const { root, rec } = playerLike();
+      applyViewerFade(rec, root, level);
+      const clone = withoutViewerFade(rec, root, () => root.clone(true));
       expect(clone.visible).toBe(true);
       expect(clone.userData.acNoDraw).toBeUndefined();
-      expect((clone.children[0] as THREE.Mesh).material).toBe(shared);
       // The world view keeps its fade.
-      expect(viewerFadeLevel(root)).toBe(level);
+      expect(viewerFadeLevel(rec)).toBe(level);
+      expect(rec.viewerFadeQ).toBe(Math.round(level * 1e6));
       expect(root.visible).toBe(level < 1);
-      if (level < 1) expect((mesh.material as THREE.Material).opacity).toBeCloseTo(1 - level, 6);
     }
     // Not faded: just the callback.
     const plain = playerLike();
-    expect(withoutViewerFade(plain.root, () => 7)).toBe(7);
+    expect(withoutViewerFade(plain.rec, plain.root, () => 7)).toBe(7);
   });
 
-  it('never writes to the shared (cached) material', () => {
-    const { root, mesh, shared } = playerLike();
-    applyViewerFade(root, 0.5);
-    expect(mesh.material).not.toBe(shared);
-    expect((mesh.material as THREE.Material).opacity).toBeCloseTo(0.5, 6);
-    expect((mesh.material as THREE.Material).transparent).toBe(true);
-    expect(shared.opacity).toBe(1);
-    expect(shared.transparent).toBe(false);
+  it('fully translucent hides the root and marks it no-draw; the next fade level brings it back', () => {
+    const { root, rec } = playerLike();
+    applyViewerFade(rec, root, 0.5);
     expect(root.visible).toBe(true);
-  });
-
-  it('restores the shared material at 0 and reuses its clone on the next fade', () => {
-    const { root, mesh, shared } = playerLike();
-    applyViewerFade(root, 0.3);
-    const clone = mesh.material;
-    applyViewerFade(root, 0);
-    expect(mesh.material).toBe(shared);
-    applyViewerFade(root, 0.6);
-    expect(mesh.material).toBe(clone);
-    expect((mesh.material as THREE.Material).opacity).toBeCloseTo(0.4, 6);
-    expect(viewerFadeLevel(root)).toBe(0.6);
-  });
-
-  it('fully translucent hides the model and puts the shared material back', () => {
-    const { root, mesh, shared } = playerLike();
-    applyViewerFade(root, 0.5);
-    applyViewerFade(root, 1);
+    applyViewerFade(rec, root, 1);
     expect(root.visible).toBe(false);
-    expect(mesh.material).toBe(shared);
-    applyViewerFade(root, 0);
+    expect(root.userData.acNoDraw).toBe(true);
+    applyViewerFade(rec, root, 0);
     expect(root.visible).toBe(true);
-  });
-
-  it('scales an already-translucent material from its own opacity', () => {
-    const { root, mesh, shared } = playerLike();
-    shared.transparent = true;
-    shared.opacity = 0.8;
-    applyViewerFade(root, 0.5);
-    expect((mesh.material as THREE.Material).opacity).toBeCloseTo(0.4, 6);
+    expect(root.userData.acNoDraw).toBeUndefined();
+    expect(rec.viewerFadeQ).toBe(0);
   });
 });
 

@@ -14,6 +14,7 @@ import { SURF_OPAQUE, partCasterBits } from '../packages/acgl2/src/world/PartCas
 import { Acgl2ObjectFeed, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { addChain, addMesh, blockId, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 
 const KNOBS = (): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true });
 
@@ -65,7 +66,7 @@ function creature(guid: number, flags = 0, itemType: number = ItemType.Creature)
   for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); mesh.add(p); }
   mesh.position.set(100, 1, 100);
   return {
-    guid, setupId: TINY_SETUP, itemType, objectDescFlags: flags, mesh, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], wielderId: 0,
+    guid, setupId: TINY_SETUP, itemType, objectDescFlags: flags, mesh, record: recordFromRoot(mesh), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], wielderId: 0,
     placement: undefined, translucency: 0, physics: undefined,
   } as unknown as FeedObject;
 }

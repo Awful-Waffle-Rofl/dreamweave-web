@@ -11,6 +11,7 @@
  */
 import * as THREE from 'three';
 import { drawnParts } from './_harness/drawnParts.ts';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { describe, expect, it } from 'vitest';
 import { ItemType } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
@@ -62,7 +63,7 @@ function makeWorld(): World {
     g.position.set(guid & 0xff, 1, 20);
     roots.push(g);
     map.set(guid, {
-      guid, setupId: 0x02000001, itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+      guid, setupId: 0x02000001, itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record: recordFromRoot(g), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, physics: undefined, physicsState: 0,
     } as unknown as FeedObject);
   }
