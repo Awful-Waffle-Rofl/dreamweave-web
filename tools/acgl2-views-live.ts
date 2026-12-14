@@ -70,6 +70,16 @@ async function world(): Promise<void> {
     await page.mouse.down({ button: 'right' });
     await page.mouse.up({ button: 'right' });
     await page.waitForTimeout(3500);
+    // The right-click can land on the own avatar (the creature is near it): examine the creature by selection and the E key when the window is not the creature's.
+    const cur = (): Promise<number | null> => page.evaluate(`window.__ac.gameUI.examineCurrentGuid ?? null`) as Promise<number | null>;
+    if ((await cur()) !== target.guid) {
+      await page.evaluate(`window.__ac.gameUI.hideExaminePanel && window.__ac.gameUI.hideExaminePanel()`);
+      await page.waitForTimeout(500);
+      await page.evaluate(`window.acDebug.select(${target.guid})`);
+      await page.keyboard.press('e');
+      await page.waitForTimeout(3500);
+    }
+    results.examineGuid = { cur: await cur(), target: target.guid };
     results.examineInk = await inkOf(page, 'canvas.ac-examine-preview');
     await shot(page, `${OUT}/2-examine.png`);
   }
@@ -116,11 +126,13 @@ async function main(): Promise<void> {
   console.log(JSON.stringify(results));
   const blank = ['paperdollInk', 'examineInk', 'selfExamineInk'].filter((k) => !Array.isArray(results[k]) || !(results[k] as number[]).some((n) => n > 0));
   const g = results.selfExamineGuid as { cur: number; self: number } | undefined;
+  const eg = results.examineGuid as { cur: number | null; target: number } | undefined;
+  const examineOk = !!eg && eg.cur === eg.target; // the creature examine really examined the creature, not the avatar
   const selfOk = !!g && g.self !== undefined && g.cur === g.self; // the self-examine really examined the local player
   const afterEquip = Array.isArray(results.selfExamineInkAfterEquip) && (results.selfExamineInkAfterEquip as number[]).some((n) => n > 0); // a closed window has no canvas: a blank read is a failure only when the window is still open
   const barberInk = Array.isArray(results.barberInk) && (results.barberInk as number[]).some((n) => n > 0);
-  if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk || !afterEquip) {
-    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target', afterEquip ? '' : 'self-examine-blank-after-equip');
+  if (blank.length > 0 || !results.barberOpen || !barberInk || !selfOk || !afterEquip || !examineOk) {
+    console.error('blank or missing:', blank.join(','), results.barberOpen ? '' : 'barber-closed', barberInk ? '' : 'barber-blank', selfOk ? '' : 'self-examine-target', afterEquip ? '' : 'self-examine-blank-after-equip', examineOk ? '' : 'examine-target');
     process.exit(4);
   }
 }
