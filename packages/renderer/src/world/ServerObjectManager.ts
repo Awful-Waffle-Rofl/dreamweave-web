@@ -51,6 +51,7 @@ import type { LightingLevels } from './SelectionLighting.js';
 import type { ObjectLightTint } from '../dreamweave/gfx/lights/spellLightTint.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
 import { setRecordServerTranslucency } from '../models/HeldCopyState.js';
+import { elidePartsOn } from '../dreamweave/perf/perfSwitch.js';
 import { setPartFramePublisher } from '../models/PartRecordLink.js';
 import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
@@ -1609,12 +1610,20 @@ export class ServerObjectManager {
    * The Setup's part indices at the object's placement, or null when the Setup is not resident or has no parts. Three-free: what the object has is its Setup's parts, and acgl2
    * draws each one when its GfxObj is resident (a part it cannot draw is absent that frame). An ObjDesc's part changes swap a part's GfxObj, never the part indices.
    */
-  private livePartIndices(data: CreateObjectData): number[] | null {
+  private livePartIndices(setupId: number, placement: number, animPartChanges: CreateObjectData['animPartChanges']): number[] | null {
     let setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null = null;
-    try { setup = this.setupModelRenderer.loadSetupModel(data.setupId); } catch { setup = null; }
+    try { setup = this.setupModelRenderer.loadSetupModel(setupId); } catch { setup = null; }
     if (!setup || setup.parts.length === 0) return null;
+    // `?elideparts=`: the parts that can never draw are not live on the record, as the node build left them dormant (the renderer decides: it holds the degrade system).
+    const smr = this.setupModelRenderer as Partial<Pick<SetupModelRenderer, 'livePartIndices'>>;
+    if (typeof smr.livePartIndices === 'function' && elidePartsOn()) {
+      const partChanges = new Map<number, number>();
+      for (const ap of animPartChanges) partChanges.set(ap.partIndex, ap.partId);
+      const idx = smr.livePartIndices.call(this.setupModelRenderer, setupId, placement, partChanges, true);
+      return idx !== null && idx.length > 0 ? idx : null;
+    }
     const out: number[] = [];
-    for (const p of getPartPlacements(setup, serverObjectPlacement(data))) out.push(p.partIndex);
+    for (const p of getPartPlacements(setup, placement)) out.push(p.partIndex);
     return out.length > 0 ? out : null;
   }
 
@@ -1638,7 +1647,7 @@ export class ServerObjectManager {
       this.scaleRoot(obj, data.objScale && data.objScale !== 1.0 ? data.objScale : 1);
       let parts: number[] | null = null;
       try {
-        parts = this.livePartIndices(data);
+        parts = this.livePartIndices(data.setupId, serverObjectPlacement(data), data.animPartChanges);
       } catch (err) {
         console.warn(`[AC] Failed to resolve the parts for guid=0x${data.guid.toString(16)} setupId=0x${data.setupId.toString(16)}:`, err);
         parts = null;
@@ -2119,6 +2128,9 @@ export class ServerObjectManager {
     // @ 00518580, and DoObjDescChanges keeps the object's translucency). acgl2's object feed sees the new palette / texture / part changes through the object's own fields (its `changed`
     // compares them), re-dresses the model, and the held copies on the record are untouched. An animated remote object shows its current pose under the new look.
     if (obj.setupId && obj.record?.geometry) {
+      // A part change can swap a never-drawn placeholder for a real part (or back): which slots are live follows the EFFECTIVE GfxObj (`?elideparts=`); the slots that stay keep their state.
+      const parts = this.livePartIndices(obj.setupId, obj.placement ?? 0, obj.animPartChanges);
+      if (parts !== null) obj.record.setLiveParts(parts);
       const animated = this.animatedObjects.get(obj.guid);
       if (animated && obj.guid !== this.localPlayerGuid) animated.poseCurrent();
       if (this.onAppearanceChanged) {

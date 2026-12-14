@@ -147,6 +147,19 @@ export class SetupModelRenderer {
     return group;
   }
 
+  /**
+   * The part indices a server object keeps live on its record (C1b-3f-5: no node is built, so this is what "built" means). Every placement part of the Setup at `placementKey`; with
+   * `elideNeverDrawn` (`?elideparts=`) the parts that can never draw (DegradeLod.neverDrawn on the EFFECTIVE GfxObj, never an anchored part) are left out, as the node build left them
+   * dormant. Three-free.
+   */
+  livePartIndices(setupId: number, placementKey: number, partChanges: Map<number, number> | undefined, elideNeverDrawn: boolean): number[] | null {
+    const setup = this.loadSetupModel(setupId);
+    if (!setup || setup.parts.length === 0) return null;
+    const out: number[] = [];
+    for (const p of resolveSetupParts(setup, placementKey, { partChanges }, this.degradeLod, elideNeverDrawn)) if (!p.elided) out.push(p.partIndex);
+    return out;
+  }
+
   private buildSetupMesh(
     setupId: number,
     placementKey: number,
