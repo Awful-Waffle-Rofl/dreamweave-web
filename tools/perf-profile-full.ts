@@ -12,7 +12,7 @@
  *                 into town, the draw-heaviest view; 0 looks out of it).
  *   --idle        stand still instead of running + turning.
  * Phase 0 variant of perf-profile.ts: same flow, but the JSON keeps the top 300 functions
- * with self ms and pct (perf-profile keeps 25, pct only), looks up syncFromPlayerState / pickAtScreenPos /
+ * with self ms and pct (perf-profile keeps 25, pct only), looks up syncFromPlayerState / acgl2FindUnderRay /
  * updateMatrixWorld by name, and reads per-process working set on Windows (tools/lib/win-playwright-rss.ps1,
  * limited to descendants of this node process) because perf-profile reads RSS through `ps`.
  * Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
@@ -68,7 +68,7 @@ for (const n of profile.nodes) {
 }
 const areas = Object.fromEntries([...byArea.entries()].sort((a, b) => b[1] - a[1]).map(([k, t]) => [k, +(100 * t / total).toFixed(1)]));
 const top = [...byFn.entries()].sort((a, b) => b[1] - a[1]).slice(0, 300).map(([k, t]) => ({ fn: k, selfMs: +(t / 1000).toFixed(1), pct: +(100 * t / total).toFixed(2) }));
-const named = Object.fromEntries(['syncFromPlayerState', 'pickAtScreenPos', 'updateMatrixWorld'].map((n) => {
+const named = Object.fromEntries(['syncFromPlayerState', 'acgl2FindUnderRay', 'updateMatrixWorld'].map((n) => {
   const hits = [...byFn.entries()].filter(([k]) => k.startsWith(n + ' ') || k.includes('.' + n + ' '));
   const sum = hits.reduce((a, [, t]) => a + t, 0);
   return [n, { selfMsTotal: +(sum / 1000).toFixed(1), pctTotal: +(100 * sum / total).toFixed(2), entries: hits.map(([k, t]) => ({ fn: k, selfMs: +(t / 1000).toFixed(1) })) }];
