@@ -20,7 +20,7 @@
  *   except that while `dwLumClassic` is 1 any luminous surface (emissive at least 0.001 in any channel: a flame, a
  *   portal swirl, lamp glass; emissive = the surface's luminosity) clamps at retail's 1.0. The test is binary on
  *   purpose: a ceiling blended by the emissive share left half-luminous layers between 1.0 and 1.15, and stacked,
- *   they landed under the composite's restore ramp (DW_SOURCE_RAMP), where nothing puts Classic back. So the HDR
+ *   they landed under the removed composite's light-source restore ramp, where nothing puts Classic back. So the HDR
  *   ceiling only lifts lit surfaces. Without it every stacked, blended layer of a portal or a flame came out up
  *   to 1.3x Classic and the layers summed far above 1 in the HalfFloat target (GPU, 2026-12-01, gfx-ab
  *   `--expect portal`, scene portal-orange-noon: 48% of the swirl's pixels brighter than Classic by more than

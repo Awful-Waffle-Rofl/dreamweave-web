@@ -96,8 +96,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     load: () => Promise.resolve(() => a), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    const plain = () => { renders.push('plain'); };
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera, plain); else plain();
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
   };
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
   return { inst, a, frame, enable, renders, hiddenAtRender, cellHub, c, c2, land, state, refuse, faults, host, scene };

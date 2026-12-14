@@ -112,7 +112,7 @@ export const RING_COLOR_ANCHOR = '#include <color_fragment>';
  * The ring's colour line: the vertex colour clamped to 0..1. The ring is the only landscape material whose albedo is an
  * unclamped varying; on MSAA sliver triangles along far ridges the varying is evaluated outside the triangle and overshoots
  * past 1 and below 0, the sRGB encode then multiplies the negatives by 12.92, and a channel past the composite's light-source
- * ramp trips its restore (GfxPipeline.ts DW_SOURCE_RAMP), which drew pure blue dots with a bloom halo (final review I1).
+ * ramp trips the (removed) composite's light-source restore, which drew pure blue dots with a bloom halo (final review I1).
  */
 export const RING_COLOR_CLAMP = 'diffuseColor.rgb *= clamp( vColor.rgb, 0.0, 1.0 );';
 /** Program cache key suffix for the clamp (the ring must never share a program with an unclamped landscape material). */

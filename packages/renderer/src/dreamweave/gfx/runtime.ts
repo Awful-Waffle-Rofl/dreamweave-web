@@ -23,7 +23,7 @@ export interface GfxRuntimeShader extends Pick<RetailShaderRegistry, 'add'> {
 export type GfxEffectsListener = (e: Readonly<GfxEffects>, env: GfxWorldEnv, chosen: Readonly<GfxEffects>) => void;
 
 export interface GfxRuntime {
-  readonly pipeline: Pick<GfxPipeline, 'addPass' | 'addFrameHook' | 'addCompositeStage'>;
+  readonly pipeline: Pick<GfxPipeline, 'addFrameHook'>;
   readonly shader: GfxRuntimeShader;
   readonly env: () => GfxWorldEnv;
   /** The controller's state now (the active preset moves with a shed without the effect flags changing). */

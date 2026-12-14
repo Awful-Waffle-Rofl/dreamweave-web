@@ -13,19 +13,8 @@
  */
 export const DW_LIGHT_CEILING_HDR = 1.3;
 
-/**
- * The composite's light-source ramp over the SCENE's brightest channel (smoothstep lo..hi): at and above
- * `hi` a pixel shows Classic's exact clipped colour. `lo` must exceed DW_LIGHT_CEILING_HDR, or lit
- * surfaces would be restored as if they were flames.
- */
-export const DW_SOURCE_RAMP = [1.32, 1.6] as const;
-
 /** Retail shader steps (shaderRegistry.ts), lowest first. */
 export const STEP_ORDER = { hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400, haze: 500 } as const;
-/** Post passes (GfxPipeline.addPass), lowest first. */
-export const PASS_ORDER = { ao: 100, bloom: 200 } as const;
-/** Composite stages (GfxPipeline.addCompositeStage), lowest first. */
-export const STAGE_ORDER = { grade: 100 } as const;
 
 /**
  * The scaffold uniforms' values when no step asks for anything: `dwRawLight` 0 takes the retail light line,

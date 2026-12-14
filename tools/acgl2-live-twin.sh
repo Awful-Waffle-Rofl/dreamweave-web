@@ -36,7 +36,7 @@ if [ $# -eq 0 ]; then
 fi
 PORT=3231
 while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT + 1)); done
-ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION=dreamweave NODE_OPTIONS=--max-old-space-size=2048 node node_modules/.bin/vite --port "$PORT" --strictPort >"$LOGDIR/vite.log" 2>&1 &
+ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION="${VITE_ACJS_EDITION:-dreamweave}" NODE_OPTIONS=--max-old-space-size=2048 node node_modules/.bin/vite --port "$PORT" --strictPort >"$LOGDIR/vite.log" 2>&1 &
 VP=$!
 up=0
 for _ in $(seq 1 60); do

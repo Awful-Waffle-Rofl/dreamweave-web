@@ -15,7 +15,6 @@ import { PboRowSampler, SAMPLE_COLS, SAMPLE_ROWS, SAMPLE_SLOTS, luma709 } from '
 import { OverlayWatcher, describeElement, type MutationRecordLike, type OverlayEnv } from '../packages/renderer/src/dreamweave/perf/blackFrameOverlays.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
-import { GfxPipeline } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FakeGL, makeRig } from './_harness/blackFrameRig.js';
 import { noteThreeOffFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
@@ -964,35 +963,6 @@ describe('review fixes (PR #340): enable() after disable() keeps the earlier inc
     rig.scene.color = [0, 0, 0, 255];
     for (let i = 0; i < 6; i++) rig.frame();
     expect(rig.control.incidents()).toEqual([]);
-  });
-});
-
-describe('GfxPipeline.allocEpoch (the watcher reads it; nothing in the pipeline does)', () => {
-  function fakeRenderer(w: number, h: number) {
-    return {
-      info: { autoReset: true, render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
-      autoClear: true, toneMapping: THREE.NoToneMapping as THREE.ToneMapping, target: null as THREE.WebGLRenderTarget | null, w, h,
-      getRenderTarget() { return this.target; }, setRenderTarget(t: THREE.WebGLRenderTarget | null) { this.target = t; },
-      clear() { /* none */ }, render() { this.info.render.frame++; },
-      getDrawingBufferSize(v: THREE.Vector2) { return v.set(this.w, this.h); },
-    };
-  }
-  it('moves when targets are allocated, on a size change and on dispose; stays put on a steady frame', () => {
-    const r = fakeRenderer(800, 600);
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: {} as never, chosenEffects: {} as never }) });
-    const draw = () => undefined;
-    expect(p.allocEpoch).toBe(0);
-    p.renderFrame(r as unknown as THREE.WebGLRenderer, draw);
-    const first = p.allocEpoch;
-    expect(first).toBeGreaterThan(0);
-    p.renderFrame(r as unknown as THREE.WebGLRenderer, draw);
-    expect(p.allocEpoch).toBe(first);
-    r.w = 640; r.h = 480;
-    p.renderFrame(r as unknown as THREE.WebGLRenderer, draw);
-    expect(p.allocEpoch).toBeGreaterThan(first);
-    const before = p.allocEpoch;
-    p.dispose();
-    expect(p.allocEpoch).toBeGreaterThan(before);
   });
 });
 

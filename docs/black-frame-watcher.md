@@ -35,7 +35,7 @@ sample, writes the export into the soak JSON as `blackFrames` and prints a summa
 Per drawn frame, in a ring of the last 240 (typed columns): frame index, time, dt, the sampled mean and peak
 luminance and mean alpha, whether the world draw ran and why not (`canvas-hidden`, `portal-space`, `no-draw`,
 `context-lost`, `threw`), draw calls and triangles, indoor view, canvas size and pixel ratio, texture-count delta, the
-Enhanced pipeline's target-allocation counter (`GfxPipeline.allocEpoch`), the gfx preset, context loss, document visibility,
+target-allocation counter (constant 0: the Enhanced pipeline owns no GPU targets under acgl2), the gfx preset, context loss, document visibility,
 the portal and teleport state, and flags (`RESIZED_AFTER_DRAW`, `NON_WORLD_RENDER`, `TARGET_LEFT_BOUND`, ...).
 Events (overlay mounted or unmounted or restyled, context lost or restored, resize, visibility, gfx and portal changes)
 go to a second ring of 128.
@@ -105,8 +105,7 @@ Verified in this tree (`path:line`):
    there is no overlay element, and the watcher logs the portal state.
 3. `SceneManager.render` skips a hidden canvas (`scene/SceneManager.ts:392`) and `main.ts:23642` skips the world while the
    portal covers it: the canvas keeps its last frame (not black unless it was resized, see 1).
-4. `GfxPipeline.renderFrame`: a throw in `draw()` (`dreamweave/gfx/GfxPipeline.ts:392`) skips the composite
-   (`GfxPipeline.ts:423`), so the canvas keeps its last frame. A hook `before` that throws is logged and the frame still draws.
+4. `GfxPipeline.renderFrame`: a throw in `draw()` still runs every entered hook's `after` and reaches the caller, so the canvas keeps its last frame (there is no composite step any more). A hook `before` that throws is logged and the frame still draws.
 5. (Retired in C0w: three's `scene/RendererWarmup.ts` warm-up passes drew into the canvas under the cover; acgl2's cover-time
    upload settle (`Acgl2.settleUploads`) issues buffer and texture uploads only, no draw.) The watcher's `NON_WORLD_RENDER` flag still
    catches a draw into the canvas without the world.
