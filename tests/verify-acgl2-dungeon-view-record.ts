@@ -292,7 +292,6 @@ describe.skipIf(!haveDat)('dungeon drawn set on the real dungeon 0x5950: equal t
     const mr = new ModelRenderer(portalDb, mf);
     const sr = new SetupModelRenderer(portalDb, mr);
     ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-    ecr.setInstancer(new SceneryInstancer(mr, sr));
     const dr = new DungeonRenderer(cellDb, ecr);
     const geo = ((0x5950 << 16) | 0xffff) >>> 0;
     dr.initStream(geo);

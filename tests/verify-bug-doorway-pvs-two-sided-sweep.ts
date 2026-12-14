@@ -35,6 +35,7 @@ import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 const REPO = resolve(__dirname, '..');
 const FULL = process.env.ACJS_SWEEP_FULL === '1';
@@ -82,7 +83,7 @@ async function loadBlock(portal: string, cell: string, ac1999: boolean, block: n
     if (e.flags & EnvCellFlags.SeenOutside) b.seenOutside.add(idx);
     const d = env.getCellCollisionData(id)!;
     b.collision.addCell(id, d.cellStruct, d.position, d.outsidePortalPolygonIds, d.neighborCellIds);
-    const m = env.createCellMesh(id)!;
+    const m = cellGeometryGroup(env, id)!;
     m.updateMatrixWorld(true);
     b.meshes.set(idx, m);
   }

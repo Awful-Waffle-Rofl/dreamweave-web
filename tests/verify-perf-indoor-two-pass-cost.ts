@@ -32,6 +32,7 @@ import {
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 const SHOP = 0x7d640105;
 const ctx = (over: Partial<IndoorViewContext> = {}): IndoorViewContext => ({
@@ -298,7 +299,7 @@ async function loadCellWorld(portal: string, cell: string, ac1999: boolean, view
   for (const id of ids) {
     const d = env.getCellCollisionData(id)!;
     collision.addCell(id, d.cellStruct, d.position, d.outsidePortalPolygonIds, d.neighborCellIds);
-    if (withMeshes) meshes.add(env.createCellMesh(id)!);
+    if (withMeshes) meshes.add(cellGeometryGroup(env, id)!);
   }
   meshes.updateMatrixWorld(true);
   return { polys, pvs, collision, meshes };

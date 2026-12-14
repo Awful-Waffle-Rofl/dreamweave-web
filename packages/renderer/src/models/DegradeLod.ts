@@ -397,7 +397,7 @@ class ObjectDistance {
  * The degrade system: loads chains, owns the preferences + controller, and
  * drives the per-object `part_N` groups SetupModelRenderer registers.
  * (Instanced scenery/statics/buildings run the same selection inside
- * SceneryInstancePool.updateLod, sharing `prefs`/`bias`/`chainFor`.)
+ * the (deleted) scenery pools' updateLod, sharing `prefs`/`bias`/`chainFor`.)
  */
 export class DegradeLod {
   /** Mark an object (e.g. the player's own model) so its parts never degrade. */

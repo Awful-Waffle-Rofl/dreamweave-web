@@ -327,7 +327,7 @@ export function indoorPassOf(obj: THREE.Object3D, ctx: IndoorViewContext): Indoo
 export function indoorCellOf(obj: THREE.Object3D, ctx: IndoorViewContext): number | 'both' {
   if ((obj as THREE.Light).isLight || obj.name === 'object-light-carrier') return 'both';
   const name = obj.name;
-  // EnvCellRenderer.createCellMesh tags its group; the name is the fallback.
+  // EnvCellRenderer.createCellAnchors tags its group; the name is the fallback.
   const envCellId = obj.userData?.envCellId as number | undefined;
   if (envCellId !== undefined) return envCellId >>> 0;
   const env = name.startsWith('envcell_') ? ENV_CELL.exec(name) : null;

@@ -2751,12 +2751,6 @@ async function main() {
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
-  // PERF.1 — cell static objects (furniture/torches) batch per cell through
-  // the same shared instancer (see EnvCellRenderer.createCellMesh).
-  envCellRenderer.setInstancer(sceneryInstancer);
-  // CORE.17.h.g.c.c.a — cell furniture (pooled batches + bare-GfxObj
-  // fallbacks) degrades through the same system as everything else.
-  envCellRenderer.setDegradeLod(degradeLod);
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to
    * build) — every one counted, at most one console line per 5 s, never chat.
@@ -2827,6 +2821,8 @@ async function main() {
     scriptPending: scriptId => worldStreamingDats?.pendingFor(() => loadPhysicsScript(scriptId), [fileKey('portal', scriptId)]) ?? null,
   });
   dungeonRenderer.staticScripts = staticScripts;
+  // C3-sc / C3-cl: a streamed dungeon cell's script anchors' emitters ride records too (world/StaticAnchorRecords), linked as the cell streams in.
+  dungeonRenderer.anchorRecords = staticAnchorRecords;
   // PERF.browser-memory-crash — the resource sweep (models/ResourceSweep.ts).
   let sweptUnloadCount = 0;
   let lastResourceSweep = 0;
@@ -3074,8 +3070,7 @@ async function main() {
   // every cell beyond a building portal's first room — deeper rooms and
   // whole under-terrain dungeon complexes (e.g. 0xACB5: 238 cells) —
   // rendered permanently while the player stood outdoors.
-  const surfaceCellRegistry = landblockObjects.surfaceCellRegistry; // blockKey → cells (streamer-owned)
-  /** The same cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
+  /** The shown blocks' interior cells as records (records/cellVisibility.ts): the surface rule writes their drawn flags; the acgl2 cell feed and the objects' cell test read them. */
   const surfaceCellRecord = landblockObjects.surfaceCellRecord;
   let appliedSurfaceCellGeneration = -1;  // last generation the rule was applied to
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
@@ -3164,6 +3159,7 @@ async function main() {
     cameraGateView(cam, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
+    landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
   }
   // BUG.bunker-terrain-over-stairs — retail keys its indoor draw on the
   // VIEWER's cell (SmartBox::RenderNormalMode @ 00453aa0): with the camera in
@@ -18292,13 +18288,13 @@ async function main() {
        */
       doorways: () => {
         const out: Array<{ block: number; x: number; y: number; z: number; nx: number; ny: number; nz: number; complete: boolean; polys: number; cells: number[]; drawn: number }> = [];
-        for (const [blockKey, block] of surfaceCellRegistry) {
+        for (const [blockKey, block] of surfaceCellRecord.blocks) {
           for (const gate of block.gates ?? []) {
             const p = gate.polys[0];
             const sign = p && !p.requirePositive ? -1 : 1;
             let drawn = 0;
             for (const c of gate.cells) {
-              if (surfaceCellRecord.blocks.get(blockKey)?.meshes.get(c)?.visible) drawn++;
+              if (block.meshes.get(c)?.visible) drawn++;
             }
             out.push({
               block: blockKey, x: p?.center.x ?? NaN, y: p?.center.y ?? NaN, z: p?.center.z ?? NaN,
@@ -19015,43 +19011,6 @@ async function main() {
         };
       },
       /**
-       * Inspect a cell's group: world position, quaternion, contained static-object
-       * parts, and per-part world Y. Pass the cell name as it appears in
-       * findClippingObjects (e.g. "envcell_a9b40158").
-       */
-      inspectCell: (cellName: string) => {
-        let cell: THREE.Object3D | null = null;
-        sceneManager.scene.traverse((o) => { if (o.name === cellName) cell = o; });
-        if (!cell) return null;
-        const c = cell as THREE.Object3D;
-        const wp = new THREE.Vector3();
-        c.getWorldPosition(wp);
-        const bbox = new THREE.Box3().setFromObject(c);
-        const children = c.children.map(child => {
-          const cwp = new THREE.Vector3();
-          child.getWorldPosition(cwp);
-          const cbbox = new THREE.Box3().setFromObject(child);
-          return {
-            name: child.name,
-            localY: +child.position.y.toFixed(3),
-            worldY: +cwp.y.toFixed(3),
-            bboxMinY: isFinite(cbbox.min.y) ? +cbbox.min.y.toFixed(3) : null,
-            bboxMaxY: isFinite(cbbox.max.y) ? +cbbox.max.y.toFixed(3) : null,
-          };
-        });
-        return {
-          worldPos: { x: +wp.x.toFixed(3), y: +wp.y.toFixed(3), z: +wp.z.toFixed(3) },
-          bboxMinY: +bbox.min.y.toFixed(3),
-          bboxMaxY: +bbox.max.y.toFixed(3),
-          children,
-        };
-      },
-      /**
-       * Find static objects within the given world-space radius of the player and
-       * report each object's mesh world Y compared with the floor under it.
-       * If meshY < floorY by more than ~0.2m the object is clipping through the floor.
-       */
-      /**
        * Heal the character to full health/stamina/mana via the @heal admin
        * command (AdminCommands.cs:3345). Useful between melee swings during
        * testing — `+TestChar` is a 5HP pure-mage build that can't survive
@@ -19219,42 +19178,6 @@ async function main() {
       // buildCharacterDelete/buildCharacterRestore for the ACE format).
       deleteCharacter: (guid: number) => sendCharacterDelete(guid),
       restoreCharacter: (guid: number) => sendCharacterRestore(guid),
-      findClippingObjects: (radius = 30) => {
-        const scene = sceneManager.scene;
-        const out: any[] = [];
-        scene.traverse((obj) => {
-          if (!obj.name || (!obj.name.startsWith('setup_') && !obj.name.startsWith('mesh_'))) return;
-          if (!obj.parent) return;
-          // Skip top-level building exteriors etc., we want ones inside an envcell group
-          const inEnvCell = obj.parent.name?.startsWith('envcell_');
-          if (!inEnvCell) return;
-          const wp = new THREE.Vector3();
-          obj.getWorldPosition(wp);
-          const dx = wp.x - playerWorldX;
-          const dz = wp.z - playerWorldZ;
-          const dist = Math.sqrt(dx*dx + dz*dz);
-          if (dist > radius) return;
-          // Get the bbox in world space
-          const bbox = new THREE.Box3().setFromObject(obj);
-          // Find cell floor at object XZ
-          const coll = playerInDungeon ? dungeonCollision : outdoorCollision;
-          const floorY = coll?.getFloorHeight(wp.x, wp.z, wp.y) ?? null;
-          out.push({
-            name: obj.name,
-            cell: obj.parent.name,
-            wpY: +wp.y.toFixed(2),
-            bboxMinY: +bbox.min.y.toFixed(2),
-            bboxMaxY: +bbox.max.y.toFixed(2),
-            floorAtObj: floorY !== null ? +floorY.toFixed(2) : null,
-            // negative = object base is BELOW floor (clipping through)
-            clipDelta: floorY !== null ? +(bbox.min.y - floorY).toFixed(2) : null,
-            dist: +dist.toFixed(1),
-          });
-        });
-        // Sort by clipping severity (most-clipping first)
-        out.sort((a, b) => (a.clipDelta ?? 0) - (b.clipDelta ?? 0));
-        return out.slice(0, 20);
-      },
     };
     if (acDebugEnabled) console.log('[AC] Debug: window.acDebug available (sendChat, sendTalk, attack, getTarget, getEntities, testAttack, testDeath)');
 
@@ -23729,10 +23652,6 @@ async function main() {
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
-    // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
-    // stream / portal-visibility pass above, so a cell that just reappeared
-    // is partitioned on the frame it shows).
-    envCellRenderer.updateFurnitureLod(datLightViewerPos, (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false);
 
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
     // and scissored warm passes; during play, newly streamed subtrees get an
@@ -24027,8 +23946,6 @@ async function main() {
     setDegradePrefs,
     degradeLod,
     lodCensus: () => ({
-      /** CORE.17.h.g.c.c.a — the per-cell furniture pools. */
-      cells: envCellRenderer.furnitureLodCensus(),
       parts: degradeLod.levelCensus(),
       partCount: degradeLod.partCount,
       prefs: { ...degradeLod.prefs },

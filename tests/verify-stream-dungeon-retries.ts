@@ -114,7 +114,7 @@ function fakeDungeon(opts: { cells: number; landblockInfo: boolean }) {
   };
   const env = {
     loadEnvCell: (id: number) => (resident.has(id) ? { position: { origin: { x: (id & 0xff) * 4, y: 0, z: 0 } }, visibleCells: [] } : null),
-    createCellMesh: (id: number) => {
+    createCellAnchors: (id: number) => {
       builds.push(id);
       if (missOnBuild.delete(id)) noteDatMiss();
       const g = new THREE.Group(); g.name = `envcell_${id.toString(16)}`; return g;

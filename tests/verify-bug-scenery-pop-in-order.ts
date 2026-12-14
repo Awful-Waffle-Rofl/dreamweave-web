@@ -37,7 +37,6 @@ import { LandblockLoadScheduler, blockLoadScore, type LoadViewer } from '../pack
 import { LandblockObjectStreamer, MAX_PREFETCH_BLOCK_FETCHES, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
@@ -104,7 +103,7 @@ function fakeNetStreamer() {
   const deps: LandblockObjectStreamerDeps = {
     cellDb: { getFileData: () => null },
     addToScene: () => {}, removeFromScene: () => {},
-    envCells: { createCellMesh: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
+    envCells: { createCellAnchors: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
     setupModels: { createSetupMesh: () => null, loadSetupModel: () => null },
     models: { createMesh: () => null, loadGfxObj: () => null },
     degradeLod: {},
@@ -228,44 +227,6 @@ const box = () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.
 const arrive = async () => { noteDatMissResolved(); await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 20)); };
 
 describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws once its files land', () => {
-  it('pooled scenery: the level-1 instances draw after the miss resolves (were hidden for the family\'s life)', async () => {
-    let l1Resident = false;
-    const createMesh = vi.fn((id: number) => {
-      if (id === PLANT_L1 && !l1Resident) { noteDatMiss(); return null; }
-      return box();
-    });
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    const inst = new SceneryInstancer({ createMesh }, { loadSetupModel: () => null });
-    const meshes = new Set<THREE.InstancedMesh>();
-    const pool = new SceneryInstancePool(inst, 'scn', (m) => meshes.add(m as THREE.InstancedMesh), (m) => meshes.delete(m as THREE.InstancedMesh), { lod, landCells: false });
-    pool.updateLod(new THREE.Vector3(0, 0, 0));
-    const at = (x: number): InstanceEntry => ({ objId: PLANT, matrix: new THREE.Matrix4().makeTranslation(x, 0, 0) });
-    pool.addBlock(1, [at(5), at(15)]); // 5 m → level 0, 15 m → level 1
-    const drawn = () => [...meshes].filter(m => m.visible).reduce((n, m) => n + m.count, 0);
-    expect(drawn()).toBe(1); // the level-1 plant is missing while its GfxObj is not resident
-    l1Resident = true;
-    await arrive();
-    pool.updateLod(new THREE.Vector3(0, 0, 0));
-    expect(drawn()).toBe(2);
-  });
-
-  it('whole DATs (no miss): a level with no meshes stays cached as none (no retry churn)', () => {
-    const createMesh = vi.fn((id: number) => (id === PLANT_L1 ? null : box()));
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    const inst = new SceneryInstancer({ createMesh }, { loadSetupModel: () => null });
-    const pool = new SceneryInstancePool(inst, 'scn', () => {}, () => {}, { lod, landCells: false });
-    pool.updateLod(new THREE.Vector3(0, 0, 0));
-    pool.addBlock(1, [{ objId: PLANT, matrix: new THREE.Matrix4().makeTranslation(15, 0, 0) }]);
-    const calls = createMesh.mock.calls.filter(([id]) => id === PLANT_L1).length;
-    pool.updateLod(new THREE.Vector3(0, 0, 0.1));
-    pool.updateLod(new THREE.Vector3(0, 0, 0.2));
-    expect(createMesh.mock.calls.filter(([id]) => id === PLANT_L1).length).toBe(calls);
-  });
-
   it('per-object parts (DegradeLod.holderFor): a missed level is built when its files land', async () => {
     let l1Resident = false;
     const lod = new DegradeLod(null);

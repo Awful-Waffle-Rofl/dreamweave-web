@@ -29,7 +29,7 @@ import { surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/rend
 import { CAMERA_MIN_BOOM } from '../packages/renderer/src/scene/RetailCamera.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
-import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -389,7 +389,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
       objs.push(g);
     }
     for (let i = 0x100; i < 0x100 + info.numCells; i++) {
-      const m = env.createCellMesh((prefix | i) >>> 0);
+      const m = cellGeometryGroup(env, (prefix | i) >>> 0);
       if (m) objs.push(m);
     }
     loadCollisionMeshes(dc, objs);
@@ -515,7 +515,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     process.stderr.write(`[holtburg-indoor] clips ${booms.length}, of every 5th: ${moved} differ from an outdoor start\n`);
     expect(booms.length).toBeGreaterThan(5000);
     expect(moved).toBeGreaterThan(20); // measured 45 of 23112 at base: the indoor start moves few clips, so this golden is a tripwire, not the only cover (the synthetic cell-rule tests above are the directed ones)
-    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7).
-    expect(st.checksum).toBe('55884f7e0bd753b7ac32001f0ea011a8547582ed');
+    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7: 55884f7e0bd753b7ac32001f0ea011a8547582ed). RE-PINNED by C3-cl, for ONE sample of 115560: the old per-sample
+    // distances (base with the three cell meshes) and these (this head) were dumped and diffed - 115559 are equal to 1e-9, and sample 73143 (cell 0xa9b40100, pivot 32540.95, 67.5, 34689.95)
+    // is 0.9655 old and 0.2376 new. The cells' furniture triangles are identical in the two builds (13638 world-space triangles over the 123 cells, none differing at 1e-3). The sample is a
+    // knife edge on a furniture panel's edge: moving the pivot by +1e-6 m in x gives 0.9655 and by -1e-6 gives 0.2376 on this build, so the ulp-level difference between three's transform
+    // composition (old) and the plain parts' (new) decides it. The furniture now comes from the plain collision parts the camera reads in production, and the harness rebuilds the cell group.
+    expect(st.checksum).toBe('d8e4af11866ac09fd131d78b1d1a7c25823f484f');
   }, 600_000);
 });

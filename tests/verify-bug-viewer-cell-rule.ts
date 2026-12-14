@@ -37,7 +37,7 @@ import { viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/eff
 import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
 import { GLSL_POINT_GUARD, patchLambertVertex, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
-import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 const R = DungeonCollision.VIEWER_SPHERE_RADIUS;
 
@@ -507,7 +507,7 @@ async function cameraWorld(BX: number, BY: number, dats: { portal: string; cell:
     objs.push(g);
   }
   for (let i = 0x100; i < 0x100 + info.numCells; i++) {
-    const m = env.createCellMesh((prefix | i) >>> 0);
+    const m = cellGeometryGroup(env, (prefix | i) >>> 0);
     if (m) objs.push(m);
   }
   loadCollisionMeshes(dc, objs);
