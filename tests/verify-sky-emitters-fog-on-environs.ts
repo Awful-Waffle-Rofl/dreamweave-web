@@ -60,45 +60,25 @@ function setup() {
   return { scene, effects, player, sky, ground };
 }
 
-const fogOf = (scene: THREE.Scene, name: string): boolean[] => {
-  const obj = scene.getObjectByName(name);
-  expect(obj).toBeTruthy();
-  const out: boolean[] = [];
-  obj!.traverse((o) => { if ((o as THREE.Mesh).isMesh) out.push(((o as THREE.Mesh).material as THREE.MeshLambertMaterial).fog); });
-  expect(out.length).toBeGreaterThan(0);
-  return out;
-};
-
-describe('sky emitters take the Environs fog override (GameSky::Draw @ 00506ff0)', () => {
-  it('unfogged normally; fogged while the override is up; unfogged again when it clears', () => {
-    const { scene, player, sky } = setup();
+describe('sky emitters and the Environs fog override (GameSky::Draw @ 00506ff0)', () => {
+  it('the override flag is kept; three builds no materials for it (C5a), so it changes no emitter', () => {
+    const { player, sky } = setup();
     player.play(script(0x32000455), sky);
     expect(player.skyEmitters.size).toBe(1);
-    expect(fogOf(scene, 'particles_32000455')).toEqual([false]);
-
+    expect(player.skyFogOverrideActive).toBe(false);
     player.setSkyFogOverride(true);
     expect(player.skyFogOverrideActive).toBe(true);
-    expect(fogOf(scene, 'particles_32000455')).toEqual([true]);
-
+    expect(player.skyEmitters.size).toBe(1);
     player.setSkyFogOverride(false);
-    expect(fogOf(scene, 'particles_32000455')).toEqual([false]);
+    expect(player.skyFogOverrideActive).toBe(false);
   });
 
-  it('a sky emitter born during the override starts fogged', () => {
-    const { scene, player, sky } = setup();
-    player.setSkyFogOverride(true);
-    player.play(script(0x32000456), sky);
-    expect(fogOf(scene, 'particles_32000456')).toEqual([true]);
-  });
-
-  it('world emitters are untouched by the sky override (they are always in the scene fog)', () => {
-    const { scene, player, ground } = setup();
+  it('world emitters are not sky emitters: the set holds only the sky cell\'s', () => {
+    const { player, ground } = setup();
     player.play(script(0x32000457), ground);
     expect(player.skyEmitters.size).toBe(0);
-    expect(fogOf(scene, 'particles_32000457')).toEqual([true]);
     player.setSkyFogOverride(true);
-    player.setSkyFogOverride(false);
-    expect(fogOf(scene, 'particles_32000457')).toEqual([true]);
+    expect(player.skyEmitters.size).toBe(0);
   });
 
   it('a stopped sky emitter leaves the set', () => {

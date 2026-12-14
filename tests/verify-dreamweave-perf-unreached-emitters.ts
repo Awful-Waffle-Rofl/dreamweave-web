@@ -6,7 +6,7 @@
  *
  * Each test pins what the draw RECEIVES, driving the shipped classes with no source reading: a real SpellEffects with real ParticleSystems riding real
  * makeEmitterFrameSource parents, the real UnreachedFlood over a synthetic portal graph (cellPortalGraph is the real builder), and a render callback that
- * counts, at render time, the emitter nodes and instanced draws the renderer would be handed. The real-DAT block at the end counts the same at the Drift
+ * counts, at render time, the emitter nodes the draw would be handed. The real-DAT block at the end counts the same at the Drift
  * hub (landblock 0x0007 cell 0x0133, the perf-lab `drift-hub-wall` pose) with one emitter per PVS cell, when the DATs are present.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -19,7 +19,6 @@ import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGf
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { UnreachedFlood, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
-import { setParticleDrawCullOverride } from '../packages/renderer/src/dreamweave/perf/particleCull.js';
 import { cellDrawnWithFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import {
   UnreachedEmitters, emitterCellHidden, setUnreachedEmittersOverride, unreachedEmittersOn,
@@ -70,38 +69,22 @@ function world(viewer: THREE.Vector3) {
 }
 
 /**
- * What the renderer is handed for the emitters: at render time, the emitter nodes whose whole parent chain is visible (`nodes`), the instanced draws under them
- * with at least one instance (`draws`), and of those the ones the draw-time frustum cull (particleCull.ts) would not skip for `camera` (`inView`: what is actually submitted).
+ * What the world draw is handed for the emitters: at render time, the emitter nodes (`particles_*`) that are visible. acgl2 draws an adopted system when its node is
+ * visible (worldParticles.ts `drawn`), so the node count is what the draw is handed; three builds no instanced meshes any more (C5a).
  */
-function drawCensus(scene: THREE.Scene, camera?: THREE.Camera): { nodes: number; draws: number; inView: number } {
-  let nodes = 0, draws = 0, inView = 0;
-  const frustum = new THREE.Frustum();
-  scene.updateMatrixWorld(true); // the draw-time cull sphere is carried by each mesh's matrixWorld
-  if (camera) {
-    camera.updateMatrixWorld(true);
-    frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices((camera as THREE.PerspectiveCamera).projectionMatrix, camera.matrixWorldInverse));
-  }
+function drawCensus(scene: THREE.Scene): { nodes: number } {
+  let nodes = 0;
   for (const c of scene.children) {
     if (!c.name.startsWith('particles_') || !c.visible) continue;
     nodes++;
-    c.traverse((o) => {
-      const m = o as THREE.InstancedMesh & { intersectsFrustum?: (f: THREE.Frustum) => boolean };
-      if (m.isInstancedMesh && m.count > 0) {
-        let chain = true;
-        for (let p: THREE.Object3D | null = m; p && chain; p = p.parent) if (!p.visible) chain = false;
-        if (!chain) return;
-        draws++;
-        if (!camera || !m.frustumCulled || !m.intersectsFrustum || m.intersectsFrustum(frustum)) inView++;
-      }
-    });
   }
-  return { nodes, draws, inView };
+  return { nodes };
 }
 
 /** The census taken inside the draw callback `gate.draw` wraps. */
-function censusDuring(gate: UnreachedEmitters, scene: THREE.Scene, camera: THREE.Camera, indoorView = false): { nodes: number; draws: number; inView: number } {
-  let seen = { nodes: -1, draws: -1, inView: -1 };
-  gate.draw(camera, indoorView, () => { seen = drawCensus(scene, camera); });
+function censusDuring(gate: UnreachedEmitters, scene: THREE.Scene, camera: THREE.Camera, indoorView = false): { nodes: number } {
+  let seen = { nodes: -1 };
+  gate.draw(camera, indoorView, () => { seen = drawCensus(scene); });
   return seen;
 }
 
@@ -166,12 +149,10 @@ function gateFor(w: { effects: SpellEffects }, o: GateOpts = {}): UnreachedEmitt
 beforeEach(() => {
   setUnreachedObjectsOverride(true);
   setUnreachedEmittersOverride(true);
-  setParticleDrawCullOverride(true); // the DreamWeave page default: the renderer skips a draw whose sphere is outside the frustum
 });
 afterEach(() => {
   setUnreachedObjectsOverride(null);
   setUnreachedEmittersOverride(null);
-  setParticleDrawCullOverride(null);
 });
 
 describe('emitterCellHidden (the rule)', () => {
@@ -215,8 +196,8 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     setUnreachedEmittersOverride(true);
     const gate = gateFor(w);
     const after = censusDuring(gate, w.scene, cam);
-    expect(before).toMatchObject({ nodes: 3, draws: 3 });
-    expect(after).toMatchObject({ nodes: 2, draws: 2 });
+    expect(before).toMatchObject({ nodes: 3 });
+    expect(after).toMatchObject({ nodes: 2 });
     expect(gate.stats.hiddenLast).toBe(1);
     expect(gate.stats.examinedLast).toBe(3);
   });
@@ -226,7 +207,7 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     const gate = gateFor(w);
     censusDuring(gate, w.scene, camera());
     expect(w.c.system.object3D.visible).toBe(true);
-    expect(drawCensus(w.scene)).toMatchObject({ nodes: 3, draws: 3 });
+    expect(drawCensus(w.scene)).toMatchObject({ nodes: 3 });
   });
 
   it('restores even when the render throws', () => {
@@ -252,14 +233,14 @@ describe('the draw census with a camera inside a cell (case a)', () => {
   it('the player\'s own cell is never hidden by the flood (the boom behind a wall still draws the player\'s room)', () => {
     const w = threeRooms();
     const gate = gateFor(w, { playerCell: PREFIX | C });
-    expect(censusDuring(gate, w.scene, camera())).toMatchObject({ nodes: 3, draws: 3 });
+    expect(censusDuring(gate, w.scene, camera())).toMatchObject({ nodes: 3 });
   });
 
   it('an emitter riding a part of its owner follows the owner\'s cell', () => {
     const w = world(new THREE.Vector3(5, 1, 0));
     w.add(new THREE.Vector3(7, 1, 0), PREFIX | A, true);
     w.add(new THREE.Vector3(25, 1, 0), PREFIX | C, true);
-    expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 1, draws: 1 });
+    expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 1 });
   });
 
   it('an emitter with no stamped cell (the player, a static) and an outdoor one are never hidden', () => {
@@ -267,7 +248,7 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     w.add(new THREE.Vector3(25, 1, 0)); // no emitterCellId
     w.add(new THREE.Vector3(26, 1, 0), 0x00070000 | 0x3f); // an outdoor land cell
     w.add(new THREE.Vector3(27, 1, 0), 0); // stamped, none
-    expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 3, draws: 3 });
+    expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 3 });
   });
 
   it('an emitter node somebody else already hid stays hidden after the draw', () => {
@@ -337,7 +318,7 @@ describe('the draw census with the camera in a wall gap (case b)', () => {
 
   it('no flood answer and no PVS verdict draws everything, as before (the frustum alone)', () => {
     const w = threeRooms();
-    expect(censusDuring(gateFor(w, { flood: null }), w.scene, camera())).toMatchObject({ nodes: 3, draws: 3 });
+    expect(censusDuring(gateFor(w, { flood: null }), w.scene, camera())).toMatchObject({ nodes: 3 });
   });
 });
 
@@ -457,10 +438,8 @@ describe.skipIf(!datPresent)('Drift hub 0x0007 cell 0x0133, real cell data: emit
       const expected = placed.filter((c) => reached!.has(c) || c === HUB_CELL).length;
       expect(before.nodes).toBe(placed.length);
       expect(after.nodes).toBe(expected);
-      expect(after.draws).toBeLessThanOrEqual(before.draws);
       if (after.nodes < before.nodes) anyDropped = true;
-      rows.push(`heading ${h * 45}: emitter nodes ${before.nodes} -> ${after.nodes}, instanced draws ${before.draws} -> ${after.draws}, of which in the frustum (submitted) ${before.inView} -> ${after.inView}; flood cells ${reached!.size}`);
-      expect(after.inView).toBeLessThanOrEqual(before.inView);
+      rows.push(`heading ${h * 45}: emitter nodes ${before.nodes} -> ${after.nodes}; flood cells ${reached!.size}`);
     }
     expect(anyDropped, 'at least one heading must have unreached PVS cells').toBe(true);
     console.log(`[census] Drift hub cell 0x${HUB_CELL.toString(16)}, one emitter per PVS cell (${placed.length} of ${pvs.length} PVS cells have data)\n${rows.join('\n')}`);

@@ -66,8 +66,8 @@ export const CENSUS_JS = `(() => {
     for (const ps of ac.spellEffects.activeParticleSystems) {
       const n = ps.parent, sy = ps.system; const V = cam.position.constructor; const anchor = n.userData && n.userData.indoorAnchor; const a = anchor && anchor(new V()); const w = a || n.getWorldPosition(new V());
       const c = dc && lb ? lowCell(dc.findCellContaining(w.x, w.z, w.y + 0.5, lb)) : 0;
-      let drawn = 0; try { drawn = sy.drawnCount; } catch (e) {}
-      ems.push({ name: n.name, ws: !!sy.isWorldSpace, anchored: !!a, drawn, drawRootVisible: sy.drawRoot ? sy.drawRoot.visible : null, cell: c, inFlood: flood.has(c), inPvs: pvs.has(c), inFrustum: inFrustum(w.x, w.y, w.z, 2.0), dist: Math.round(Math.hypot(w.x - cam.position.x, w.y - cam.position.y, w.z - cam.position.z)), pos: [Math.round(w.x), Math.round(w.y), Math.round(w.z)] });
+      const drawn = sy.isDegradedOut ? 0 : sy.activeCount; // acgl2 draws every live particle of a system that is not degraded out
+      ems.push({ name: n.name, ws: !!sy.isWorldSpace, anchored: !!a, drawn, drawRootVisible: !sy.isDegradedOut, cell: c, inFlood: flood.has(c), inPvs: pvs.has(c), inFrustum: inFrustum(w.x, w.y, w.z, 2.0), dist: Math.round(Math.hypot(w.x - cam.position.x, w.y - cam.position.y, w.z - cam.position.z)), pos: [Math.round(w.x), Math.round(w.y), Math.round(w.z)] });
     }
   } catch (e) { ems.push({ error: String(e) }); }
   const emNames = {}; for (const e of ems) { const k = (e.name || '?') + (e.anchored ? ' [anchored]' : ' [local]'); const b = emNames[k] || (emNames[k] = { n: 0, drawing: 0, drawnInstances: 0, inFrustum: 0, inFlood: 0 }); b.n++; if (e.drawRootVisible) b.drawing++; b.drawnInstances += e.drawn || 0; if (e.inFrustum) b.inFrustum++; if (e.inFlood) b.inFlood++; }

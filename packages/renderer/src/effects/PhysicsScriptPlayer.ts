@@ -864,11 +864,10 @@ export class PhysicsScriptPlayer {
    * BUG.sky-emitters-fog-on-environs — LScape::m_override_enabled changed
    * (the AdminEnvirons fog set / cleared): sky emitters draw fogged while it
    * is on (GameSky::Draw @ 00506ff0 → SetFFFogEnable(m_override_enabled)).
+   * Only the flag is kept here: the three.js emitter materials it used to switch are gone (C5a), and acgl2's sky particle layers do not read it yet.
    */
   setSkyFogOverride(active: boolean): void {
     this.skyFogOverride = active;
-    this.pruneSkySystems();
-    for (const s of this.skySystems) s.setFogEnabled?.(active);
   }
 
   /** Whether sky emitters currently draw fogged (probes / tests). */
@@ -1183,10 +1182,7 @@ export class PhysicsScriptPlayer {
           info, { x: 0, y: 0, z: 0 }, undefined, sprite, undefined, { frameSource },
         );
         if (system && skyPass) system.setSkyPass?.(skyPass);
-        // GameSky::Draw @ 00506ff0 draws the sky cell with D3D fog set to
-        // LScape::m_override_enabled — off unless an Environs fog is up.
         if (system) {
-          system.setFogEnabled?.(this.skyFogOverride);
           this.pruneSkySystems();
           this.skySystems.add(system);
         }
