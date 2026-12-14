@@ -194,6 +194,18 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(far.obj.animLod?.frozen).toBe(true);
   });
 
+  it('a frozen creature holds its part nodes (matrixAutoUpdate off, three skips recomposing them) and a thaw gives them back', () => {
+    const r = rig(); r.st.d = 90; r.run(2);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    const parts = r.obj.mesh!.children.filter((c) => c.name.startsWith('part_'));
+    expect(parts.length).toBe(2);
+    expect(parts.every((p) => !p.matrixAutoUpdate), 'held while frozen').toBe(true);
+    expect(r.obj.mesh!.matrixAutoUpdate, 'the root keeps its walk').toBe(true);
+    r.st.d = 10; r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
+  });
+
   it('frozen keeps its position: the body still updates every frame (a standing one with no offset), and the mesh follows it', () => {
     const r = rig(); r.st.d = 120; r.run(1); r.bodyUpdate.mockClear();
     r.run(30);

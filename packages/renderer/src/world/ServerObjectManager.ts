@@ -3738,7 +3738,7 @@ export class ServerObjectManager {
     if (engaged) r.engagedUntil = this.animationTime + ANIM_LOD_ENGAGED_HOLD_S;
     const frozen = r.engagedUntil <= this.animationTime && animLodFrozen(r.frozen, distSq, animLodDistance());
     if (frozen === r.frozen) return frozen;
-    if (frozen) { r.frozen = true; animLodStats.freezes++; }
+    if (frozen) { r.frozen = true; animLodStats.freezes++; this.holdPartNodes(r, obj.mesh); }
     else this.animLodThaw(r);
     return frozen;
   }
@@ -3765,6 +3765,24 @@ export class ServerObjectManager {
   private animLodThaw(r: AnimLodRecord): void {
     r.frozen = false;
     animLodStats.thaws++;
+    const held = this.frozenPartNodes.get(r);
+    if (held !== undefined) { for (let i = 0; i < held.length; i++) held[i].matrixAutoUpdate = true; this.frozenPartNodes.delete(r); }
+  }
+
+  /** The part nodes a frozen creature holds (`matrixAutoUpdate` off: three's walk then skips recomposing them), until it thaws. Nothing poses them any more (the pose is the record's), so this only saves the walk. */
+  private readonly frozenPartNodes = new WeakMap<AnimLodRecord, THREE.Object3D[]>();
+  private holdPartNodes(r: AnimLodRecord, root: THREE.Object3D | null | undefined): void {
+    if (!root || this.frozenPartNodes.has(r)) return;
+    const nodes: THREE.Object3D[] = [];
+    const kids = root.children;
+    for (let i = 0; i < kids.length; i++) {
+      const c = kids[i];
+      if (!c.matrixAutoUpdate || !c.name.startsWith('part_')) continue; // a held copy, an emitter, a light: not a part, keeps three's walk
+      c.updateMatrix();
+      c.matrixAutoUpdate = false;
+      nodes.push(c);
+    }
+    this.frozenPartNodes.set(r, nodes);
   }
 
   /**
