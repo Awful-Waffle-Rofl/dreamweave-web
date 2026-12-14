@@ -166,6 +166,9 @@ class Agent {
   pickUp = async (item: string) => { this.calls.push(`pickUp ${item}`); if (this.pickOk) this.onPickUp(item); return { ok: this.pickOk, text: this.pickOk ? 'in your pack' : 'refused' }; };
   autoplay = async () => ({ ok: true });
   loot = async () => ({ ok: true });
+  scene = async () => null;
+  equip = async () => ({ ok: true, text: 'wielded' });
+  characterSheet = async () => '';
 }
 
 function rig(): { w: World; agent: Agent; ports: ExecPorts } {
@@ -382,15 +385,17 @@ describe('strict budget, retries and extra setup', () => {
   });
 });
 
-describe('fight actions (step 6 fills them)', () => {
+describe('fight actions (step 6: tests/verify-playtest-fight.ts runs them)', () => {
   it.each([
     ['fight', { kind: 'fight', creature: 12698, count: 1 }],
     ['fightLoot', { kind: 'fightLoot', creature: 12698, item: 12709, cap: 3 }],
-  ] as const)('%s still fails as "not implemented" in the strict executor', async (_n, action) => {
-    const { ports } = rig();
+  ] as const)('%s with no creature name anywhere fails as guide-data, before Auto Fight starts', async (_n, action) => {
+    const { agent, ports } = rig();
     const rec = await runPlan(planOf([stepOf('s0', [action as Action])]), ports, { strict: true, retries: 0 });
     expect(rec.result).toBe('fail');
-    expect(rec.failure?.reason).toMatch(/not implemented/);
+    expect(rec.classification).toBe('guide-data');
+    expect(rec.failure?.reason).toMatch(/no name for the creature 12698/);
+    expect(agent.calls).toEqual([]);
   });
 });
 

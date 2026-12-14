@@ -63,6 +63,7 @@ import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from 
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
 import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
+import { decideKit, kitOptions, planHasFight } from './fight.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
@@ -397,6 +398,19 @@ async function main(): Promise<number> {
         }
       }
 
+      // Strict: the kit. Auto Fight fights with the weapon wielded when it starts and wields nothing, so a character needs one it is trained in: read the sheet, pick from the
+      // table (fight.ts KIT_TABLE), give it in every attempt's setup and equip it after. A session whose plans fight and that has no kit fails here, before any shard call.
+      const kits: Array<ReturnType<typeof kitOptions> | null> = opened.map(() => null);
+      if (args.strict) {
+        for (let i = 0; i < opened.length; i++) {
+          const read = await opened[i].session.agent.characterSheet().then((sheet) => ({ sheet }), (e: Error) => ({ error: e.message }));
+          const d = decideKit(read, specs[i].plans.some(planHasFight));
+          if (d.fail !== null) { console.error(mask(`${tag(specs[i].k)} cannot run its fights: ${d.fail}`)); return EXIT.SETUP; }
+          if (d.warn !== null) console.warn(mask(`${tag(specs[i].k)} WARNING: ${d.warn}`));
+          if (d.kit !== null) { kits[i] = kitOptions(d.kit); console.log(mask(`${tag(specs[i].k)} kit: ${d.kit.items.map((k) => `${k.name} (${k.wcid})`).join(', ')} for ${d.kit.skill}`)); }
+        }
+      }
+
       const stamp = stampReaders(pb, plans);
       const merged = n > 1
         ? new ParallelReport({ order: ids, ...(chainSpec !== null ? { chain: { total: args.repeat, sessions: n } } : {}), header, write })
@@ -418,7 +432,7 @@ async function main(): Promise<number> {
           ? (guides, pending, aborted) => write(buildReport(header, guides, aborted, pending))
           : (guides, pending, aborted) => merged.update(sp.k, guides, pending, aborted);
         const opts: BatchOptions = {
-          playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
+          playbookSha: pb.guidesSha, weenieName: (wcid) => pb.weenies[String(wcid)]?.name ?? null, ...(kits[i] ?? {}), allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
           resume: resume === null ? null : n > 1 ? resumeSlice(resume, ids, sp.k, n) : resume, retries: args.retries,
           ...(args.strict ? { strict: true } : {}), stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
           shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = header.guidesSha ?? sha; },

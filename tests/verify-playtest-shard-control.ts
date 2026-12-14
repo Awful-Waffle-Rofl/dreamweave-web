@@ -327,6 +327,9 @@ function fakeShard(o: { gate?: 'open' | 'closed' | 'silent'; useStampsTalk?: boo
     pickUp: async () => ({ ok: false, text: 'pickUp is not used by the gate' }),
     waitChat: async () => ({ ok: true, text: '' }),
     autoplay: async () => ({ ok: false, message: 'autoplay is not used by the gate' }),
+    scene: async () => null,
+    equip: async () => ({ ok: false, text: 'equip is not used by the gate' }),
+    characterSheet: async () => '',
     loot: async () => ({ ok: false, message: 'loot is not used by the gate' }),
   });
   return { st, serve, agent };

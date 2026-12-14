@@ -1,0 +1,628 @@
+/**
+ * Strict playtest step 6: the `fight` / `fightLoot` loop of the executor (tools/playtest/executor.ts runFight) and the kit the runner picks (tools/playtest/fight.ts),
+ * against a fake shard and a fake agent on a fake clock. No browser, no server, no daemon. Each test pins one rule of the loop: where the item drops, what the cap
+ * does, how a death and a missing weapon are classified, that Auto Fight is turned off on every way out, and that Auto Fight's kill count is summed across pauses.
+ */
+import { describe, expect, it } from 'vitest';
+import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
+import {
+  corpseName, decideKit, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_SCENE_WAIT_MS, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
+} from '../tools/playtest/fight.ts';
+import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
+import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
+import { sceneOf } from '../tools/playtest/session.ts';
+
+const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason, kv, lines: [] });
+
+const GOLEM = 12698;
+const ITEM = 12709;
+const GOLEM_NAME = 'Sparring Golem';
+const TOKEN_NAME = 'Academy Token';
+const NAMES: Record<number, string> = { [GOLEM]: GOLEM_NAME, [ITEM]: TOKEN_NAME };
+const weenieName = (w: number): string | null => NAMES[w] ?? null;
+
+class World {
+  now = 0;
+  sent: string[] = [];
+  done = new Set<string>();
+  inv = new Map<string, number>();
+  call = async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
+    this.sent.push([verb, ...args].join(' '));
+    const a = args.map(String);
+    switch (verb) {
+      case 'reset': this.done.clear(); return res('reset', 'OK');
+      case 'track': case 'goto': case 'navto': return res(verb, 'OK');
+      case 'give': this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1)); return res('give', 'OK');
+      case 'snapshot': return res('snapshot', 'OK', null, { stamps: '' });
+      case 'assert':
+        if (a[0] === 'step') return res('assert-step', this.done.has(a[2]) === (a[3] === 'done') ? 'PASS' : 'FAIL');
+        if (a[0] === 'guide') return res('assert-guide', this.done.has('s0') ? 'PASS' : 'FAIL');
+        if (a[0] === 'item') return res('assert-item', (this.inv.get(a[1]) ?? 0) >= Number(a[2].replace('>=', '')) ? 'PASS' : 'FAIL');
+        return res('assert', 'ERR', 'badargs');
+      default: return res('-', 'ERR', 'badargs');
+    }
+  };
+  until = async (verb: string, args: readonly (string | number)[], o: { timeoutMs?: number } = {}): Promise<ShardResult> => {
+    const start = this.now;
+    for (;;) {
+      const r = await this.call(verb, args);
+      if (r.status === 'PASS' || this.now - start >= (o.timeoutMs ?? 20_000)) return r;
+      this.now += 1500;
+    }
+  };
+  recentChat = (): string[] => [];
+}
+
+/** One corpse that appears in the scene at `at` ms; `drops` puts the quest item in the pack when it is looted; `visible: false` keeps it out of the scene (Auto Fight still counts the kill). */
+interface Kill { at: number; guid: number; drops?: boolean; visible?: boolean; /** The server credits the step when this kill is seen (a kill-quest stamp). */ credit?: boolean }
+
+class Agent {
+  calls: string[] = [];
+  autoplays: Array<{ attack: boolean; nav: boolean; questTarget?: Array<string | number> }> = [];
+  loots: Array<{ container: number; match: string }> = [];
+  equips: Array<{ item: string; slot?: string }> = [];
+  kills: Kill[] = [];
+  /** Corpses lying there before the fight starts. */
+  oldCorpses: Array<{ guid: number; name: string }> = [];
+  /** When the creature is first the selected target (null: never). */
+  targetFrom: number | null = 0;
+  deadAt: number | null = null;
+  noWeapon = false;
+  equipOk = true;
+  lootThrows = false;
+  sceneAnswer: 'ok' | 'null' | 'throw' = 'ok';
+  private running = false;
+  private startedAt = 0;
+  constructor(private readonly w: World) {}
+
+  /** Kills since Auto Fight was last started from off. */
+  private died(): number { return this.running ? this.kills.filter((k) => k.at > this.startedAt && k.at <= this.w.now).length : 0; }
+  private lastFinal = 0;
+
+  walkTo = async () => ({ ok: true, text: 'arrived' });
+  use = async () => ({ ok: true, text: 'done' });
+  give = async () => ({ ok: true, text: 'done' });
+  attack = async () => ({ ok: true, text: 'done' });
+  waitChat = async () => ({ ok: true, text: '' });
+  travel = async () => ({ ok: true, text: 'arrived', reason: null, elapsedMs: 1 });
+  pickUp = async () => ({ ok: true, text: 'ok' });
+  characterSheet = async () => '';
+  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }> => {
+    this.autoplays.push(o);
+    this.calls.push(`autoplay ${o.attack ? 'attack' : 'off'}${o.nav ? '+nav' : ''}`);
+    const on = o.attack || o.nav;
+    if (!on) {
+      const targetDied = this.died();
+      this.running = false;
+      this.lastFinal = targetDied;
+      return { ok: true, stopReason: this.deadAt !== null && this.w.now >= this.deadAt ? 'died' : 'player', targetDied };
+    }
+    if (this.noWeapon) return { ok: false, stopReason: 'no-weapon', message: 'no weapon' };
+    if (this.deadAt !== null && this.w.now >= this.deadAt) return { ok: false, stopReason: 'died', message: 'you died' };
+    if (!this.running) { this.running = true; this.startedAt = this.w.now; }
+    return { ok: true, targetDied: this.died() };
+  };
+  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => {
+    this.calls.push(`loot ${container} ${match}`);
+    this.loots.push({ container, match });
+    if (this.lootThrows) throw new Error('loot exploded');
+    const k = this.kills.find((x) => x.guid === container);
+    if (k?.drops) { this.w.inv.set(String(ITEM), 1); this.w.done.add('s0'); return { ok: true, taken: [999] }; }
+    return { ok: true, taken: [] };
+  };
+  scene = async (): Promise<FightScene | null> => {
+    if (this.sceneAnswer === 'throw') throw new Error('page gone');
+    if (this.sceneAnswer === 'null') return null;
+    const now = this.w.now;
+    if (this.kills.some((k) => k.credit && k.at <= now)) this.w.done.add('s0');
+    return {
+      dead: this.deadAt !== null && now >= this.deadAt,
+      targetName: this.targetFrom !== null && now >= this.targetFrom ? GOLEM_NAME : null,
+      corpses: [
+        ...this.oldCorpses,
+        ...this.kills.filter((k) => k.visible !== false && k.at <= now).map((k) => ({ guid: k.guid, name: corpseName(GOLEM_NAME) })),
+      ],
+    };
+  };
+  equip = async (item: string, slot?: string): Promise<{ ok: boolean; text: string }> => {
+    this.calls.push(`equip ${item}${slot ? ` ${slot}` : ''}`);
+    this.equips.push({ item, ...(slot !== undefined ? { slot } : {}) });
+    return this.equipOk ? { ok: true, text: 'wielded' } : { ok: false, text: 'cannot wield' };
+  };
+}
+
+function rig(): { w: World; agent: Agent; ports: ExecPorts } {
+  const w = new World();
+  const agent = new Agent(w);
+  const ports: ExecPorts = { control: w, agent, log: () => undefined, now: () => w.now, sleep: async (ms) => { w.now += ms; }, dumpFailure: async () => null };
+  return { w, agent, ports };
+}
+
+const shard = (verb: string): Action => ({ kind: 'shard', verb });
+const SETUP: Action[] = [shard('reset quests G'), shard('reset inv'), shard('track G'), shard('goto step G s0')];
+const stepOf = (id: string, actions: Action[]): PlannedStep => ({
+  id, idx: 0, mode: 'real', optional: false, actions,
+  pre: { kind: 'step', guideId: 'G', stepId: id, state: 'notdone' }, post: { kind: 'step', guideId: 'G', stepId: id, state: 'done' },
+});
+const planOf = (actions: Action[]): Plan => ({
+  guideId: 'G', tier: 'A', mode: 'full', notes: [], setup: SETUP, steps: [{ ...stepOf('s0', actions), idx: 0 }], final: { kind: 'guide', guideId: 'G', state: 'complete' },
+});
+const fightLoot = (cap: number): Action => ({ kind: 'fightLoot', creature: GOLEM, item: ITEM, cap });
+const fight = (count: number): Action => ({ kind: 'fight', creature: GOLEM, count });
+const OPTS: ExecOptions = { strict: true, retries: 0, weenieName };
+const lastAutoplay = (a: Agent) => a.autoplays[a.autoplays.length - 1];
+const afterSetup = (w: World): string[] => w.sent.slice(w.sent.indexOf('goto step G s0') + 1);
+
+// ------------------------------------------------------------------------------------------------------------------------------------ the loop
+
+describe('fightLoot', () => {
+  it('the item drops on the first kill: Auto Fight is paused for the loot, the exact name is matched, the shard confirms, and Auto Fight ends off', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'pass', classification: null, failure: null });
+    expect(agent.calls).toEqual(['autoplay attack', 'autoplay off', `loot ${0x80001} ^Academy Token$`, 'autoplay off']);
+    expect(agent.autoplays[0]).toEqual({ attack: true, nav: false, questTarget: [GOLEM] });
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+    expect(w.inv.get(String(ITEM))).toBe(1);
+    expect(afterSetup(w).filter((l) => /^(goto|give|spawn|stamp|kill|regen|reset|track) /.test(l))).toEqual([]);
+    expect(afterSetup(w)).toContain(`assert item ${ITEM} >=1`);
+  });
+
+  it('a 30% item that drops on the third kill: two empty corpses resume Auto Fight, the third is looted, one resume per empty corpse', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1 }, { at: 12_000, guid: 2 }, { at: 20_000, guid: 3, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(12)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.loots.map((l) => l.container)).toEqual([1, 2, 3]);
+    expect(agent.calls.filter((c) => c === 'autoplay attack')).toHaveLength(3); // the start and one resume after each empty corpse
+    expect(agent.calls.filter((c) => c === 'autoplay off')).toHaveLength(4); // a pause for each of the three loots, and the finally
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it('the cap exhausted without the item is strict:notdropped after exactly cap corpses were looted, and Auto Fight ends off', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1 }, { at: 12_000, guid: 2 }, { at: 20_000, guid: 3 }];
+    const rec = await runPlan(planOf([fightLoot(2)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^notdropped: 2 kill\(s\) of Sparring Golem \(cap 2\)/);
+    expect(agent.loots.map((l) => l.container)).toEqual([1, 2]);
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('death is content:died, and Auto Fight ends off', async () => {
+    const { agent, ports } = rig();
+    agent.deadAt = 6000;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'content' });
+    expect(rec.failure?.reason).toMatch(/^died: /);
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('death noticed by the pause that precedes a loot is content:died too', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1 }];
+    agent.targetFrom = null; // the death is read from Auto Fight's pause reply, not from the scene
+    agent.deadAt = 4000;
+    agent.scene = async () => ({ dead: false, targetName: null, corpses: [{ guid: 1, name: corpseName(GOLEM_NAME) }] });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'content' });
+    expect(rec.failure?.reason).toMatch(/^died: /);
+    expect(agent.loots).toEqual([]);
+  });
+
+  it('no-weapon is a setup failure, named as such', async () => {
+    const { agent, ports } = rig();
+    agent.noWeapon = true;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'setup' });
+    expect(rec.failure?.reason).toMatch(/^no-weapon: /);
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('nothing engaged: Attack only for 20 s, then Attack plus Nav, then nodropper (strict) after the 60 s escalation window', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^nodropper: no Sparring Golem found or engaged within 80 s/);
+    expect(agent.autoplays[0]).toEqual({ attack: true, nav: false, questTarget: [GOLEM] });
+    const firstNav = agent.autoplays.findIndex((o) => o.nav);
+    expect(firstNav).toBeGreaterThan(0);
+    expect(agent.autoplays.slice(0, firstNav).every((o) => o.attack && !o.nav)).toBe(true); // Attack only until the escalation (the 10 s status reads repeat the same options)
+    expect(agent.autoplays[firstNav]).toEqual({ attack: true, nav: true, questTarget: [GOLEM] });
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+    expect(w.now).toBeGreaterThanOrEqual(FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS);
+    expect(w.now).toBeLessThan(FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS + 30_000);
+  });
+
+  it('a creature engaged only after the escalation is fought and the item looted', async () => {
+    const { agent, ports } = rig();
+    agent.targetFrom = 30_000;
+    agent.kills = [{ at: 40_000, guid: 7, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.autoplays.some((o) => o.nav)).toBe(true);
+    expect(agent.autoplays[0].nav).toBe(false);
+  });
+
+  it('an item already in the pack is not fought for: no Auto Fight call at all, and the step says why', async () => {
+    const { w, agent, ports } = rig();
+    w.inv.set(String(ITEM), 1);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, stepMs: 3000 });
+    expect(agent.calls.filter((c) => c.startsWith('autoplay'))).toEqual([]);
+    expect(rec.steps[0].actions.join('\n')).toContain('skipped (already held)');
+  });
+
+  it('corpses already on the ground when the fight starts are not kills', async () => {
+    const { agent, ports } = rig();
+    agent.oldCorpses = [{ guid: 50, name: corpseName(GOLEM_NAME) }];
+    agent.kills = [{ at: 4000, guid: 51, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.loots.map((l) => l.container)).toEqual([51]);
+  });
+
+  it('a corpse of another creature is not a kill', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    agent.scene = async () => ({ dead: false, targetName: GOLEM_NAME, corpses: [{ guid: 1, name: 'Corpse of Carpenter Wasp' }] });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 120_000 });
+    expect(agent.loots).toEqual([]);
+    expect(rec.result).toBe('fail');
+  });
+
+  it('a scene that cannot be read is a missed poll, not a failure', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    let n = 0;
+    const real = agent.scene;
+    agent.scene = async () => (n++ >= 1 && n <= 3 ? null : real()); // the baseline read works, the next two polls miss
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+  });
+
+  it('the guide budget grows with a fight: engage windows once, 60 s per kill the cap allows', () => {
+    const plain = defaultGuideTimeoutMs(planOf([shard('ping')]), true);
+    const loot = defaultGuideTimeoutMs(planOf([fightLoot(12)]), true);
+    expect(loot - plain).toBe((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS + 12 * 60_000) - 0);
+  });
+});
+
+describe('fightLoot, more', () => {
+  it('the first scene read is retried while the page answers nothing: an old corpse it then shows is not looted', async () => {
+    const { agent, ports } = rig();
+    agent.oldCorpses = [{ guid: 50, name: corpseName(GOLEM_NAME) }];
+    agent.kills = [{ at: 12_000, guid: 51, drops: true }];
+    const real = agent.scene;
+    let n = 0;
+    agent.scene = async () => (n++ < 2 ? null : real());
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.loots.map((l) => l.container)).toEqual([51]);
+  });
+
+  it('a page that never answers fails runner:fight-no-scene after FIGHT_SCENE_WAIT_MS, before Auto Fight starts', async () => {
+    const { w, agent, ports } = rig();
+    agent.sceneAnswer = 'null';
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^fight-no-scene: /);
+    expect(agent.autoplays.filter((o) => o.attack)).toEqual([]);
+    expect(w.now).toBeGreaterThanOrEqual(FIGHT_SCENE_WAIT_MS);
+  });
+
+  it('a corpse that could not be opened is named, and the cap ends as runner:loot-failed, not strict:notdropped', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 0x10, drops: false }, { at: 12_000, guid: 0x11, drops: true }];
+    const real = agent.loot;
+    agent.loot = async (c, m) => (c === 0x11 ? (agent.loots.push({ container: c, match: m }), { ok: false, message: 'too far' }) : real(c, m));
+    const rec = await runPlan(planOf([fightLoot(2)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^loot-failed: 1 corpse\(s\) of Sparring Golem could not be opened \(#11\)/);
+    expect(agent.loots.filter((l) => l.container === 0x11)).toHaveLength(2); // both attempts
+  });
+
+  it('no-weapon is not retried (a fresh setup gives the same kit); a death is', async () => {
+    const a = rig();
+    a.agent.noWeapon = true;
+    const rec = await runPlan(planOf([fightLoot(3)]), a.ports, { ...OPTS, retries: 1 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'setup', attempt: 1 });
+    expect(a.agent.autoplays.filter((o) => o.attack)).toHaveLength(1);
+    const b = rig();
+    b.agent.deadAt = 6000;
+    const died = await runPlan(planOf([fightLoot(3)]), b.ports, { ...OPTS, retries: 1 });
+    expect(died).toMatchObject({ result: 'fail', classification: 'content', attempt: 2 });
+  });
+
+  it('the guide budget never grows past the cap, however many fights the plan has', () => {
+    const many = planOf(Array.from({ length: 8 }, () => fightLoot(12)));
+    expect(defaultGuideTimeoutMs(many, true)).toBe(TRAVEL_BUDGET_CAP_S * 1000);
+    expect(defaultGuideTimeoutMs(planOf([fightLoot(12)]), true)).toBeLessThan(TRAVEL_BUDGET_CAP_S * 1000);
+  });
+});
+
+describe('fight', () => {
+  it('count kills end it with no pause and no loot, Auto Fight ends off', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, credit: true }, { at: 12_000, guid: 2, credit: true }, { at: 20_000, guid: 3 }];
+    const rec = await runPlan(planOf([fight(2)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'pass', failure: null });
+    expect(agent.loots).toEqual([]);
+    // Attack on (repeated by the 10 s status reads, same options), no pause between kills, and one off: the finally.
+    expect(agent.calls.filter((c) => c !== 'autoplay attack')).toEqual(['autoplay off']);
+    expect(agent.calls[0]).toBe('autoplay attack');
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it('a creature with no name in the playbook or from the server fails as guide-data before Auto Fight starts', async () => {
+    const { agent, ports } = rig();
+    const rec = await runPlan(planOf([fight(1)]), ports, { strict: true, retries: 0 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data' });
+    expect(agent.calls).toEqual([]);
+  });
+});
+
+describe('Auto Fight is always off in the finally', () => {
+  it.each([
+    ['a guide deadline', (a: Agent) => { a.targetFrom = 0; }],
+    ['a scene read that loses the daemon mid-fight', (a: Agent) => { let n = 0; a.scene = async () => { if (n++ > 0) throw new Error('ECONNREFUSED'); return { dead: false, targetName: null, corpses: [] }; }; }],
+  ] as const)('%s', async (_name, setUp) => {
+    const { agent, ports } = rig();
+    setUp(agent);
+    let aborted = false;
+    try { await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 30_000 }); } catch { aborted = true; }
+    expect(aborted || agent.autoplays.length > 0).toBe(true);
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('a loot call that throws: the pause is off #1, the finally is off #2 and comes after the loot (the pause alone cannot satisfy this)', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1 }];
+    agent.lootThrows = true;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('fail');
+    expect(agent.calls.filter((c) => c === 'autoplay off')).toHaveLength(2);
+    expect(agent.calls.lastIndexOf('autoplay off')).toBeGreaterThan(agent.calls.findIndex((c) => c.startsWith('loot ')));
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it('a turn-off that throws every time does not hide the failure that brought us there, and is tried twice', async () => {
+    const { w, agent, ports } = rig();
+    agent.deadAt = 6000;
+    const real = agent.autoplay;
+    let offs = 0;
+    agent.autoplay = async (o) => { if (!o.attack && !o.nav) { offs++; throw new Error('off failed'); } return real(o); };
+    const t0 = w.now;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^died: /);
+    expect(offs).toBe(2);
+    expect(w.now - t0).toBeGreaterThanOrEqual(FIGHT_OFF_RETRY_MS);
+  });
+
+  it('a turn-off the page refuses (ok:false) is logged and tried once more; the second try can succeed', async () => {
+    const { agent, ports } = rig();
+    const logs: string[] = [];
+    ports.log = (l) => { logs.push(l); };
+    agent.deadAt = 6000;
+    const real = agent.autoplay;
+    let offs = 0;
+    agent.autoplay = async (o) => { if (!o.attack && !o.nav) { offs++; if (offs === 1) { agent.autoplays.push(o); return { ok: false, message: 'Auto Fight off failed: x' }; } } return real(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^died: /);
+    expect(offs).toBe(2);
+    expect(logs.some((l) => /Auto Fight off was refused \(try 1\).*off failed/.test(l))).toBe(true);
+    expect(logs.some((l) => /MAY STILL BE RUNNING/.test(l))).toBe(false);
+  });
+
+  it('an off refused both times says Auto Fight may still be running', async () => {
+    const { agent, ports } = rig();
+    const logs: string[] = [];
+    ports.log = (l) => { logs.push(l); };
+    agent.deadAt = 6000;
+    const real = agent.autoplay;
+    agent.autoplay = async (o) => (!o.attack && !o.nav ? { ok: false, message: 'nope' } : real(o));
+    await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(logs.some((l) => /AUTO FIGHT MAY STILL BE RUNNING/.test(l))).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ the tally
+
+describe('KillTally', () => {
+  it('Auto Fight restarts its count at every pause: the tally sums the runs', () => {
+    const t = new KillTally();
+    t.reading(0);
+    t.reading(1);
+    expect(t.kills).toBe(1);
+    t.paused(1); // paused: the run's final count joins the base
+    expect(t.kills).toBe(1);
+    t.reading(0); // resumed: restarts from zero
+    expect(t.kills).toBe(1);
+    t.reading(2);
+    expect(t.kills).toBe(3);
+    t.paused(2);
+    t.reading(1);
+    expect(t.kills).toBe(4);
+  });
+
+  it('a reading lower than the last one is a silent restart: what it had counted is kept', () => {
+    const t = new KillTally();
+    t.reading(2);
+    t.reading(0); // Auto Fight stopped by itself and the same-options call started it again
+    expect(t.kills).toBe(2);
+    t.reading(1);
+    expect(t.kills).toBe(3);
+    t.paused(1);
+    expect(t.kills).toBe(3);
+  });
+
+  it('a pause reply with no count keeps what the last reading said', () => {
+    const t = new KillTally();
+    t.reading(2);
+    t.paused(undefined);
+    t.reading(0);
+    expect(t.kills).toBe(2);
+  });
+
+  it('corpses count once each, the larger of corpses and Auto Fight wins, and old corpses are ignored', () => {
+    const t = new KillTally();
+    t.ignore([9]);
+    expect(t.newCorpses([9, 1, 2])).toEqual([1, 2]);
+    expect(t.newCorpses([9, 1, 2])).toEqual([]);
+    expect(t.kills).toBe(2);
+    t.reading(3);
+    expect(t.kills).toBe(3);
+    expect(t.corpses).toBe(2);
+  });
+
+  it('through the executor: kills only Auto Fight saw (no corpse in the scene) still reach the cap after a pause, as notdropped with the SUMMED count', async () => {
+    const { agent, ports } = rig();
+    // Kill 1 leaves a visible, empty corpse (so Auto Fight is paused: its count of 1 joins the base); kills 2 and 3 are counted by Auto Fight alone.
+    agent.kills = [{ at: 4000, guid: 1 }, { at: 12_000, guid: 2, visible: false }, { at: 20_000, guid: 3, visible: false }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.classification).toBe('strict');
+    expect(rec.failure?.reason).toMatch(/^notdropped: 3 kill\(s\)/);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ the kit
+
+const SHEET = [
+  'Claude Tester  level 5  Aluvian Male  NPK',
+  'XP 1,000 total, 20 unassigned, 300 to next level; 2 skill credits',
+  'Attributes: Strength 50, Endurance 60',
+  'Vitals: health 60/60',
+  'Specialized skills: Light Weapons 120 (base 100, from a spell) [+1: 1,660 xp, then 2,000], Melee Defense 90 [+1: 100 xp]',
+  'Trained skills: Missile Defense 40 [+1: 1,200 xp], War Magic 55 (base 50) [+1: 800 xp], Healing 30',
+  '[+1: N xp] is what one more raise costs.',
+  'Untrained skills (credits to train): Heavy Weapons [4 cr], Finesse Weapons 12 [6 cr]',
+].join('\n');
+
+describe('the kit', () => {
+  it('reads the trained and specialized skill names off the character sheet, dropping numbers, buff notes and raise costs; untrained skills are not read', () => {
+    expect(parseTrainedSkills(SHEET)).toEqual(['Light Weapons', 'Melee Defense', 'Missile Defense', 'War Magic', 'Healing']);
+    expect(parseTrainedSkills('')).toEqual([]);
+  });
+
+  it.each([
+    [['Heavy Weapons'], 'Heavy Weapons', [331]],
+    [['Light Weapons'], 'Light Weapons', [314]],
+    [['Finesse Weapons'], 'Finesse Weapons', [352]],
+    [['Missile Weapons'], 'Missile Weapons', [307, 300]],
+    [['War Magic'], 'War Magic', [2472]],
+    [['Light Weapons', 'Missile Weapons', 'War Magic'], 'Light Weapons', [314]],
+    [['Healing', 'Missile Weapons', 'War Magic'], 'Missile Weapons', [307, 300]],
+  ] as const)('trained %j gets the %s kit %j', (skills, skill, wcids) => {
+    const k = pickKit(skills);
+    expect(k?.skill).toBe(skill);
+    expect(k?.items.map((i) => i.wcid)).toEqual(wcids);
+  });
+
+  it('no trained skill the table covers: no kit', () => {
+    expect(pickKit(['Healing', 'Melee Defense', 'Two Handed Combat'])).toBeNull();
+    expect(pickKit([])).toBeNull();
+  });
+
+  it('the Simb sheet above picks Light Weapons (specialized wins by table order), the give verbs and equips follow the kit', () => {
+    const k = pickKit(parseTrainedSkills(SHEET))!;
+    expect(kitGiveVerbs(k)).toEqual(['give 314']);
+    const bow = pickKit(['Missile Weapons'])!;
+    expect(kitGiveVerbs(bow)).toEqual(['give 307', 'give 300 150']);
+    expect(kitOptions(bow).extraSetup).toEqual([{ kind: 'shard', verb: 'give 307' }, { kind: 'shard', verb: 'give 300 150' }]);
+    expect(kitOptions(bow).kitEquip).toEqual([{ wcid: 307, name: 'Shortbow' }, { wcid: 300, name: 'Arrow', count: 150, slot: 'ammo' }]);
+  });
+
+  it('every kit skill is unique and every item has a wcid and a name', () => {
+    expect(new Set(KIT_TABLE.map((k) => k.skill)).size).toBe(KIT_TABLE.length);
+    for (const k of KIT_TABLE) for (const i of k.items) { expect(i.wcid).toBeGreaterThan(0); expect(i.name).not.toBe(''); }
+  });
+
+  it('the kit is given in every attempt\'s setup before the goto and equipped after setup, before the first step; a refused equip is a setup failure', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    const kit = kitOptions(pickKit(['Missile Weapons'])!);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, ...kit });
+    expect(rec.result).toBe('pass');
+    expect(w.sent.indexOf('give 307')).toBeGreaterThan(w.sent.indexOf('reset inv'));
+    expect(w.sent.indexOf('give 307')).toBeLessThan(w.sent.indexOf('goto step G s0'));
+    expect(agent.equips).toEqual([{ item: 'Shortbow' }, { item: 'Arrow', slot: 'ammo' }]);
+    expect(agent.calls.indexOf('equip Shortbow')).toBeLessThan(agent.calls.indexOf('autoplay attack'));
+    const bad = rig();
+    bad.agent.equipOk = false;
+    const failed = await runPlan(planOf([fightLoot(3)]), bad.ports, { ...OPTS, ...kitOptions(pickKit(['Light Weapons'])!) });
+    expect(failed).toMatchObject({ result: 'fail', classification: 'setup' });
+    expect(failed.failure?.reason).toMatch(/^equip Dagger: /);
+    expect(bad.agent.autoplays).toEqual([]);
+  });
+
+  it('the item the server named on the give is what is equipped', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    const names = new Map([['331', 'Mace']]);
+    await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, names: new Map([['331', 'Heavy Mace']]), ...kitOptions(pickKit(['Heavy Weapons'])!) });
+    expect(agent.equips).toEqual([{ item: 'Heavy Mace' }]);
+    expect(names.size).toBe(1);
+  });
+});
+
+describe('the kit decision of a strict run', () => {
+  const fights = planOf([fightLoot(3)]);
+  const quiet = planOf([shard('ping')]);
+
+  it('knows which plans fight', () => {
+    expect(planHasFight(fights)).toBe(true);
+    expect(planHasFight(quiet)).toBe(false);
+  });
+
+  it('a sheet with a trained table skill gives the kit and no failure', () => {
+    const d = decideKit({ sheet: SHEET }, true);
+    expect(d).toMatchObject({ fail: null, warn: null });
+    expect(d.kit?.skill).toBe('Light Weapons');
+  });
+
+  it('a sheet read that failed fails a session that fights, naming the read error (not "no trained skill"); a session that never fights goes on', () => {
+    const d = decideKit({ error: 'page gone' }, true);
+    expect(d.fail).toMatch(/could not read the character sheet.*page gone/);
+    expect(d.fail).not.toMatch(/no trained skill/);
+    expect(decideKit({ error: 'page gone' }, false).fail).toBeNull();
+  });
+
+  it('no trained table skill fails a session that fights, naming what was read; one that never fights goes on with a note', () => {
+    const sheet = 'Trained skills: Healing 30, Melee Defense 40';
+    const d = decideKit({ sheet }, true);
+    expect(d.fail).toMatch(/no trained skill the kit table covers.*trained: Healing, Melee Defense/);
+    expect(d.fail).not.toMatch(/could not read/);
+    expect(decideKit({ sheet }, false)).toMatchObject({ fail: null, kit: null });
+    expect(decideKit({ sheet: '' }, true).fail).toMatch(/none read from the sheet/);
+  });
+
+  it('a magic-only character is let through (Auto Fight uses a pack wand), with a note', () => {
+    const d = decideKit({ sheet: 'Trained skills: Life Magic 60, Healing 30' }, true);
+    expect(d).toMatchObject({ kit: null, fail: null });
+    expect(d.warn).toMatch(/magic school is trained/);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ small helpers
+
+describe('helpers', () => {
+  it('the loot match is the exact item name, regex-safe', () => {
+    expect(itemMatch('Academy Token')).toBe('^Academy Token$');
+    expect(itemMatch(' Wasp Wing (rare) ')).toBe('^Wasp Wing \\(rare\\)$');
+    expect(new RegExp(itemMatch('Academy Token')).test('Academy Token')).toBe(true);
+    expect(new RegExp(itemMatch('Academy Token')).test('Academy Token Bag')).toBe(false);
+  });
+
+  it('the observe answer becomes a scene: corpses by kind, the target name, death; nothing without `me`', () => {
+    expect(sceneOf(null)).toBeNull();
+    expect(sceneOf({ me: null })).toBeNull();
+    expect(sceneOf({
+      me: { dead: true }, target: { name: 'Sparring Golem' },
+      nearby: [{ guid: 1, name: 'Corpse of Sparring Golem', kind: 'corpse' }, { guid: 2, name: 'Sparring Golem', kind: 'monster' }],
+    })).toEqual({ dead: true, targetName: 'Sparring Golem', corpses: [{ guid: 1, name: 'Corpse of Sparring Golem' }] });
+    expect(sceneOf({ me: {} })).toEqual({ dead: false, targetName: null, corpses: [] });
+  });
+
+  it('a corpse is named "Corpse of <name>"', () => { expect(corpseName('Carpenter Wasp')).toBe('Corpse of Carpenter Wasp'); });
+});
