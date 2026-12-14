@@ -6,8 +6,8 @@
  * three-free record `@ac/world-geom/records/skyClouds.js`, with the noise bytes once. Once per acgl2 frame this adopter reads that record and mirrors it into acgl2's `SkyCloudDetail`
  * (the noise bytes once per noise version, the state every frame). There is no second copy of the rules and no second clock.
  *
- * Verdicts, per frame: `off` (the record says the detail is off, or acgl2 does not draw the sky: acgl2 draws the layers plain, the retail sampling line), `taken` (acgl2 draws the layers
- * with the detail), `refused` (the record says on but has no noise acgl2 can take: the layer is absent this frame).
+ * Verdicts, per frame: `off` (the record says the detail is off, or acgl2 does not draw the sky: the layers draw plain, the retail sampling line), `taken` (acgl2 draws the layers
+ * with the detail), `refused` (the record says on but has no noise acgl2 can take: the detail is released and the layers draw plain this frame).
  */
 import { skyClouds as sharedRecord, type SkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
 

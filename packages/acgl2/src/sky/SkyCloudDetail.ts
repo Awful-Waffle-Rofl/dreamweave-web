@@ -1,11 +1,10 @@
 /**
  * The cloud detail of the sky (M6): DreamWeave's `clouds` effect (dreamweave/gfx/clouds) as acgl2 draws it, for the cloud layers of the sky objects (a scrolling object that is
- * not weather: three tags their pivots `skyCloud`). It is NOT retail. The gfx effect builds the state (the noise bytes, the sun term, the noise drift by the sky's own cloud clock) into the three-free
+ * not weather). It is NOT retail. The gfx effect builds the state (the noise bytes, the sun term, the noise drift by the sky's own cloud clock) into the three-free
  * `skyClouds` record each frame; the host (dreamweave/acgl2/skyCloudAdopter.ts) hands it over every frame, and `active` says whether `SkyPass.draw` draws the layers with it. The
  * fragment stage is `shaders/sky.ts`: B-spline sampling, noise-eroded alpha, a forward scatter toward the sun.
  *
- * Every GL call happens inside `ready` (which the sky pass runs inside `drawSky`); `setNoise` and `setState` only touch CPU memory. A noise texture the host replaces (the
- * three.js effect disposes and rebuilds its own on a toggle) is uploaded again; a lost context re-uploads the CPU copy.
+ * Every GL call happens inside `ready` (which the sky pass runs inside `drawSky`); `setNoise` and `setState` only touch CPU memory. A noise texture the host replaces (a new noise version in the record) is uploaded again; a lost context re-uploads the CPU copy.
  * Allocation: a frame allocates nothing; `setNoise` copies the bytes (rare: once per noise object).
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';

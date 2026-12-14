@@ -17,7 +17,7 @@
  *                `skyEdgeWindow` in world-geom: 1 inside 0.7 of the radius, smoothstep to 0 at the circle and beyond)
  *   u_skyBase    1 = the base sky: opaque output (alpha 1)
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
- *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the three.js `clouds` effect, dreamweave/gfx/clouds/shader.ts: smooth
+ *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the DreamWeave `clouds` effect's state in the `skyClouds` record: smooth
  *                B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun); y = the sun's strength (0..1); zw = the noise drift (noise-texture units)
  *   u_skyDome    1 draws the base sky box with the sky detail (M6, three's `skydetail` effect, dreamweave/gfx/skydetail/shader.ts: B-spline sampling, and three's output dither: material.dithering)
  *   u_skyCloudSun  xyz = the sun's world direction (the Frame's `u_sunDir`, the three.js light's position minus its target); the sun term of the scatter lobe
