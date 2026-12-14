@@ -18,7 +18,9 @@ import { FINISH_INSTALL_JS, INSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 
 interface Info { count: number; land: number; cells: number; gridCasts: number; linearCasts: number; player: { x: number; y: number; z: number }; nearest: Array<{ x: number; y: number; z: number; d: number; min: number[]; max: number[] }> }
 
-const BOOM_JS = `(() => { const cc = window.__ac.cameraController; return { boom: +cc.cameraDistance.toFixed(3), yaw: +cc.playerYaw.toFixed(3) }; })()`;
+/** The boom as the camera sits: the camera's horizontal distance from the player (cameraDistance is the REQUEST; the boom collision shortens where the camera stands). */
+const BOOM_JS = `(() => { const cc = window.__ac.cameraController, cam = window.__ac.sceneManager.camera, cs = window.acDebug.collisionState();
+  return { boom: +Math.hypot(cam.position.x - cs.x, cam.position.z - cs.z).toFixed(3), requested: +cc.cameraDistance.toFixed(3), yaw: +cc.playerYaw.toFixed(3) }; })()`;
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
@@ -68,6 +70,7 @@ export async function main(argv: string[]): Promise<number> {
       await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(tele)})`);
       await page.waitForTimeout(9000);
       out.after = await page.evaluate(`window.acDebug.collisionState()`);
+      log(`[collision-probe] teleport ${tele}; standing ${JSON.stringify(out.after).slice(0, 220)}`);
       const sweep: Array<Record<string, number>> = [];
       for (let i = 0; i < 12; i++) {
         await page.evaluate(`window.acDebug.setPlayerYaw(${(i * Math.PI * 2) / 12})`);
@@ -75,6 +78,7 @@ export async function main(argv: string[]): Promise<number> {
         sweep.push(await page.evaluate(BOOM_JS) as Record<string, number>);
       }
       out.sweep = sweep;
+      log(`[collision-probe] sweep ${JSON.stringify(sweep)}`);
       const booms = sweep.map((s) => s.boom!), max = Math.max(...booms), min = Math.min(...booms);
       const shortest = sweep[booms.indexOf(min)]!;
       await page.evaluate(`window.acDebug.setPlayerYaw(${shortest.yaw})`);
