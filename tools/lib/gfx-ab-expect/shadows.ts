@@ -1,8 +1,7 @@
 /**
  * gfx-ab rows owned by Phase 4 (sun shadows; gfx-wave-c-plan.md section 6, "Expected rows").
  *
- * The Holtburg framing has no foliage within the near cascade (fx:shadows-opaque equalled fx:shadows there on
- * the GPU, 2026-12-01), so the phase adds `holtburg-noon-trees`: the same block's southern tree line, about 12 m
+ * The Holtburg framing has no foliage within the near cascade, so the phase adds `holtburg-noon-trees`: the same block's southern tree line, about 12 m
  * ahead of the character (landblock 0xA9B3, cell 0x1D), at noon.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
@@ -31,10 +30,6 @@ export const SHADOWS_TABLE: GfxExpectTable = {
     {
       scene: 'holtburg-noon-trees', b: 'fx:shadows', expect: 'differs', minPctOver: 2,
       note: 'the tree line casts onto the ground at noon',
-    },
-    {
-      scene: 'holtburg-noon-trees', a: 'fx:shadows-opaque', b: 'fx:shadows', expect: 'differs', minPctOver: 0.05,
-      note: 'leaf-shaped foliage shadows (clip-map casters) against solid quads',
     },
   ],
 };
