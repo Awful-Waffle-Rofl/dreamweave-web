@@ -2,7 +2,7 @@
  * perf-lab PR1: the scenario library (tools/lib/perf-scenario.ts, tools/perf-scenario.ts, perf-lab/). No browser:
  * the page tasks run against a fake page, and applyPinsJs runs in a vm with a fake window (acDebug + __ac) that records its calls.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, waitForRealmArrival, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, waitForRealmArrival, REALM_ARRIVE_TIMEOUT_MS, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
@@ -1016,6 +1016,38 @@ describe('gotoScenarioTask: realm and prep', () => {
     expect(g.arrived).toBe(true);
     const out = sends(r.calls);
     expect(out.indexOf(realmScenario().teleport)).toBeGreaterThan(out.indexOf('@telerealm 0'));
+  });
+  it('a no-realm scenario on a page without gameUI (the chat tap cannot install) is left alone: no answer, no @telerealm, the teleport still goes', async () => {
+    const r = realmWorld({ start: 121 });
+    delete (r.w.win.__ac as any).gameUI;
+    const logs: string[] = [];
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: (m) => logs.push(m) });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+    expect(logs.join('\n')).toMatch(/cannot read @realm/);
+  });
+  it('a no-realm scenario on a non-local page sends no @realm and no @telerealm (never a command to a stage or prod page)', async () => {
+    const r = realmWorld({ start: 121, bridge: 'wss://stage.example.com/ws' });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+  });
+  it('a realm return whose position never reads back logs the miss and teleports anyway; the wait is capped at REALM_ARRIVE_TIMEOUT_MS', async () => {
+    expect(REALM_ARRIVE_TIMEOUT_MS).toBe(15_000);
+    const r = realmWorld({ start: 121 });
+    const logs: string[] = [];
+    let reads = 0;
+    // the 15 s wait runs on a fake Date that each waitForTimeout advances (no real time passes)
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const page = { evaluate: r.page.evaluate, waitForTimeout: async (ms: number) => { await r.page.waitForTimeout(ms); vi.setSystemTime(Date.now() + ms); } };
+    // the first position read (before the switch) is real; every later one reads null (loginComplete false)
+    const inner = page.evaluate;
+    page.evaluate = async (js: string) => { const out = await inner(js); if (js.includes('collisionState') && reads++ > 0 && out && typeof out === 'object') return { ...(out as object), position: null }; return out; };
+    let g;
+    try { g = await gotoScenarioTask(page, realmScenario(), { log: (m) => logs.push(m) }); } finally { vi.useRealTimers(); }
+    expect(logs.join('\n')).toMatch(/back in realm 0 but position did not read back; teleporting anyway/);
+    expect(sends(r.calls)).toContain(realmScenario().teleport);
+    expect(g.arrived).toBe(false); // the arrival check reads the same dead position, so the run is refused after the teleport
   });
   it('parseRealmLine reads ACE\'s RealmLine.Format and nothing else', () => {
     expect(parseRealmLine('[REALM] id=1 inst=0 eph=0 name=Weave')).toEqual({ id: 1, inst: 0, eph: false, name: 'Weave', line: '[REALM] id=1 inst=0 eph=0 name=Weave' });

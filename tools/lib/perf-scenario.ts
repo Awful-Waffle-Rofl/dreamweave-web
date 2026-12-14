@@ -725,6 +725,9 @@ export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
 /** Frames pass between the last write and the judging read. */
 export const GOTO_FRAMES_MS = 500;
 
+/** How long goto waits for the position to read back after returning the account to realm 0. */
+export const REALM_ARRIVE_TIMEOUT_MS = 15_000;
+
 /** After a realm switch (a teleport to the same coordinates): poll the server position until it is at `spot` again (the same arrival test goto uses), bounded by `timeoutMs`. Returns whether it arrived; a miss is not an error (the scenario's own teleport and arrival check follow). */
 export async function waitForRealmArrival(page: PerfPage, spot: NonNullable<PinState['position']>, timeoutMs: number, now: () => number = Date.now): Promise<boolean> {
   const target = `@teleloc 0x${(spot.cellId >>> 0).toString(16).padStart(8, '0')} [${spot.x} ${spot.y} 0] 1 0 0 0`;
@@ -907,12 +910,14 @@ async function gotoScenarioInner(
         (opts.log ?? console.log)(`[realm] account left in realm ${have.id}, returning it to realm 0`);
         const before = ((await page.evaluate(readPinsJs())) as PinState).position;
         await enterRealmTask(page, 0, opts.realm);
-        // `@telerealm 0` is a teleport to the CURRENT coordinates: wait for the server to report the character there again before the scenario's own @teleloc.
-        if (before) await waitForRealmArrival(page, before, opts.arriveTimeoutMs ?? GOTO_ARRIVE_TIMEOUT_MS);
+        // `@telerealm 0` is a teleport to the CURRENT coordinates: give the server up to REALM_ARRIVE_TIMEOUT_MS to report the character there again before the scenario's own @teleloc.
+        // A miss is not fatal (the scenario's teleport and its own arrival check follow), but it is logged.
+        if (before && !(await waitForRealmArrival(page, before, REALM_ARRIVE_TIMEOUT_MS))) (opts.log ?? console.log)('[realm] back in realm 0 but position did not read back; teleporting anyway');
       }
     } catch (e) {
       if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
-      if (!(e instanceof CrowdTargetError)) throw e;
+      // A page that cannot tap the chat (no gameUI) cannot answer `@realm`: no answer, leave the realm alone (the pre-realm behaviour).
+      { const msg = String((e as { message?: unknown } | null)?.message ?? ''); if (msg.includes('chat tap:')) (opts.log ?? console.log)(`[realm] cannot read @realm (${msg}); leaving the realm alone`); else if (!(e instanceof CrowdTargetError)) throw e; }
     }
   }
   await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);
