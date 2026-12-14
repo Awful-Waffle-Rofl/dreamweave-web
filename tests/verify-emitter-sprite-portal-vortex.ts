@@ -164,7 +164,7 @@ describe('SpellEffects — sprite plumbing + removeParticleSystem', () => {
 
   it('endless systems survive long update() spans until removeParticleSystem', () => {
     const scene = new Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const system = effects.spawnParticleEffect(emitterInfo, { x: 1, y: 2, z: 3 });
     expect(scene.children).toContain(system.object3D);
 

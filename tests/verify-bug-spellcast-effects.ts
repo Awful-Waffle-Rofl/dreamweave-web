@@ -62,8 +62,10 @@ function makeInfo(overrides: Partial<ParticleEmitterInfo>): ParticleEmitterInfo 
 }
 
 const positions = (sys: ParticleSystem) => {
-  return [...Array(sys.activeCount)].map((_, i) => sys.positionAt(i));
+  return [...Array(sys.activeCount)].map((_, i) => { const p = sys.positionAt(i); return new THREE.Vector3(p.x, p.y, p.z); });
 };
+/** Whether `effects` still holds `sys` (C5c: an emitter is no scene child any more; SpellEffects' own list is what a done emitter leaves). */
+const holds = (effects: SpellEffects, sys: ParticleSystem): boolean => { let h = false; effects.forEachSystem((s) => { if (s === sys) h = true; }); return h; };
 
 describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Particle::Init/Update)', () => {
   it('rotates the hook offset into the parent frame and starts particles there', () => {
@@ -206,7 +208,7 @@ describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook p
 
   it('executeHook spawns a world-frame emitter that follows the hand as it animates', () => {
     const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const player = new PhysicsScriptPlayer({
       spellEffects: effects, soundPlayer: {} as never, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
       loadEmitterInfo: () => makeInfo({ emitterType: 2, birthrate: 0.05, totalSeconds: 10, lifespan: 2 }),
@@ -231,7 +233,7 @@ describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook p
     player.executeHook({ hookType: AnimationHookType.StopParticle, direction: -1, emitterId: 20 } as AnimationHook, scriptAnchor(caster));
     expect(sys.isStopped).toBe(true);
     effects.update(3);
-    expect(scene.children.includes(sys.object3D)).toBe(false);
+    expect(holds(effects, sys)).toBe(false);
   });
 });
 
@@ -277,7 +279,7 @@ describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion ta
     expect(animated).toBeInstanceOf(AnimatedEntity);
     expect(animated.motionManager.setStanceFromId(0x80000049)).toBe(true);
 
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const spawned: Array<{ emitter: number; part: number | undefined; additive: boolean; blue: boolean }> = [];
     const textureManager = { getTexture: (id: number) => ({ id }) } as never;
     const spriteBlue = new Map<number, boolean>();
@@ -342,22 +344,22 @@ describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion ta
 
 describe('the cast path draws nothing of its own', () => {
   it('SpellEffects no longer offers the invented casting swirl', () => {
-    const effects = new SpellEffects(new THREE.Scene()) as unknown as Record<string, unknown>;
+    const effects = new SpellEffects() as unknown as Record<string, unknown>;
     expect(effects.createCastingSwirl).toBeUndefined();
   });
 
   it('a done emitter leaves SpellEffects the tick it is done', () => {
     const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const sys = effects.spawnParticleEffect(makeInfo({ initialParticles: 2, totalParticles: 2, lifespan: 0.2 }), { x: 0, y: 0, z: 0 });
     effects.update(0.1);
-    expect(scene.children.includes(sys.object3D)).toBe(true);
+    expect(holds(effects, sys)).toBe(true);
     effects.update(0.3);
-    expect(scene.children.includes(sys.object3D)).toBe(false);
+    expect(holds(effects, sys)).toBe(false);
   });
 
   it('SpellEffects hands the particle view to every live system and to new ones', () => {
-    const effects = new SpellEffects(new THREE.Scene());
+    const effects = new SpellEffects();
     const sys = effects.spawnParticleEffect(makeInfo({}), { x: 0, y: 0, z: 0 });
     const setView = vi.spyOn(sys, 'setView');
     const view = { viewer: new THREE.Vector3(0, 0, 10) };

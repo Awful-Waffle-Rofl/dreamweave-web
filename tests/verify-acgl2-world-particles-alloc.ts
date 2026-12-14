@@ -34,7 +34,7 @@ describe('WorldParticleAdopter.frame and the layout of adopted emitters allocate
     const rec = makeRec(HW, [addChain(r, [mesh])]);
     const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: () => rec, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
     const p = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });
-    const fx = new SpellEffects(new THREE.Scene());
+    const fx = new SpellEffects();
     fx.setParticleView({ viewer: new THREE.Vector3(38, 3, 50) });
     const adopter = new WorldParticleAdopter(fx);
     const src: ParticleFrameSource = {

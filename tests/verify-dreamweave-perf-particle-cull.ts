@@ -303,7 +303,7 @@ describe('retail in-view freeze', () => {
     expect(r.sys.activeCount, 'no time jump: the old particles did not age out').toBeGreaterThanOrEqual(before);
     // The first particle moved on by this update's 0.1 s (1 m/s), not by 100 s: its position changed by well under a metre.
     const after = r.sys.positionAt(0);
-    const moved = after.distanceTo(first);
+    const moved = Math.hypot(after.x - first.x, after.y - first.y, after.z - first.z);
     expect(moved).toBeLessThan(0.5);
     expect(moved).toBeGreaterThan(0);
   });

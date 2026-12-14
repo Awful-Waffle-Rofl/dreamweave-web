@@ -137,22 +137,21 @@ describe('a world-space particle system spawned by SpellEffects carries its pare
     startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, sortingSphereRadius: 1,
   } as never);
 
-  it('the node stays at the origin; its indoor anchor is the parent frame, and it draws with the parent\'s room', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+  it('the handle stays at the origin; the system answers its parent frame', () => {
+    const effects = new SpellEffects();
     // The portal's frame in three axes (x, up, AC y): on the bunker room's floor.
     const frameSource = {
-      getFrame: (pos: THREE.Vector3, quat: THREE.Quaternion) => { pos.set(32556, 73.6, 34624.4); quat.identity(); return true; },
+      getFrame: (pos: { x: number; y: number; z: number }, quat: { x: number; y: number; z: number; w: number }) => { pos.x = 32556; pos.y = 73.6; pos.z = 34624.4; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
+      cellOrigin: () => {},
       offset: { x: 0, y: 0, z: 0 },
     };
-    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource });
+    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: frameSource as never });
     const node = system.object3D;
-    expect(node.parent).toBe(scene);
-    expect(node.position.toArray()).toEqual([0, 0, 0]);
-    const at = (node.userData.indoorAnchor as (o: THREE.Vector3) => THREE.Vector3 | null)(new THREE.Vector3());
+    expect([node.position.x, node.position.y, node.position.z]).toEqual([0, 0, 0]);
+    // C5c: an emitter is no scene node (nothing for indoorPassOf to class); the parent frame is read from the system.
+    const at = system.anchorWorldPosition({ x: 0, y: 0, z: 0 });
     expect(at!.x).toBeCloseTo(32556, 3);
     expect(at!.y).toBeCloseTo(73.6, 3);
     expect(at!.z).toBeCloseTo(34624.4, 3);
-    expect(indoorPassOf(node, ctx({ cellAt: (_x, y, z) => (y < 34639 && z > 73.7 ? ROOM : 0) }))).toBe('inside');
   });
 });

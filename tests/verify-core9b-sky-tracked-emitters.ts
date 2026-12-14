@@ -155,54 +155,16 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
   });
 });
 
-describe('CORE.9.b: SpellEffects parent-attached particle systems', () => {
-  it('attaches under the given parent and the world position follows the parent', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
-    const skyGroup = new THREE.Group();
-    scene.add(skyGroup);
-    const anchor = new THREE.Group();
-    skyGroup.add(anchor);
-
-    const system = effects.spawnParticleEffect(
-      drifterEmitterInfo(), { x: 0, y: 250, z: 0 }, undefined, undefined, anchor,
-    );
-    const obj = system.object3D;
-    expect(obj.parent).toBe(anchor);
-
-    // The camera-follow mechanism: SkyboxRenderer copies the camera position
-    // onto the sky group each frame — the emitter must ride along.
-    skyGroup.position.set(32000, 40, 34000);
-    const world = obj.getWorldPosition(new THREE.Vector3());
-    expect(world.x).toBe(32000);
-    expect(world.y).toBe(290);
-    expect(world.z).toBe(34000);
-  });
-
-  it('removeParticleSystem detaches a parented system (not a scene.remove no-op)', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
-    const anchor = new THREE.Group();
-    scene.add(anchor);
-    const system = effects.spawnParticleEffect(
-      drifterEmitterInfo(), { x: 0, y: 250, z: 0 }, undefined, undefined, anchor,
-    );
-    expect(anchor.children).toHaveLength(1);
+describe('CORE.9.b: SpellEffects systems', () => {
+  // C5c: a system is a plain handle, not a scene node (acgl2 draws it from the system's own frame), so the three parenting tests (attach under a parent node, detach on removal, scene root)
+  // are retired with their subject; what stays is the list SpellEffects keeps.
+  it('removeParticleSystem drops a system from the live list and disposes it', () => {
+    const effects = new SpellEffects();
+    const system = effects.spawnParticleEffect(drifterEmitterInfo(), { x: 0, y: 250, z: 0 });
+    expect(effects.activeCount).toBe(1);
     effects.removeParticleSystem(system);
-    expect(anchor.children).toHaveLength(0);
-    expect(system.object3D.parent).toBeNull();
     expect(effects.activeCount).toBe(0);
-  });
-
-  it('without a parent the system still lands at the scene root (regression)', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
-    const system = effects.spawnParticleEffect(
-      drifterEmitterInfo(), { x: 5, y: 6, z: 7 },
-    );
-    expect(system.object3D.parent).toBe(scene);
-    effects.removeParticleSystem(system);
-    expect(system.object3D.parent).toBeNull();
+    expect(system.isDisposed).toBe(true);
   });
 });
 
@@ -228,10 +190,13 @@ describe('skyObjectFrame (GameSky::UpdatePosition @ 00506dd0)', () => {
   });
 });
 
+/** A particle position as [x, y, z]. */
+const at = (p: { x: number; y: number; z: number }): number[] => [p.x, p.y, p.z];
+
 describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
   function world() {
     const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const player = new PhysicsScriptPlayer({
       spellEffects: effects,
       soundPlayer: { playPositionalSound: vi.fn().mockResolvedValue(undefined) } as never,
@@ -258,18 +223,18 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
     expect(system.isWorldSpace).toBe(true);
     expect(system.activeCount).toBe(3);
     // Not on the camera: (0, 0, 250) of landblock 0xA9B4 (three: y up).
-    expect(system.positionAt(0).toArray()).toEqual([32448, 250, 34368]);
+    expect(at(system.positionAt(0))).toEqual([32448, 250, 34368]);
 
     // The viewer walks into the next landblock east: the live particles stay
     // in the landblock they were born in…
     sky.updateSkyObjectPositions(new THREE.Vector3(32700, 94, 34461));
     effects.update(1);
-    expect(system.positionAt(0).toArray()).toEqual([32448, 250, 34368]);
+    expect(at(system.positionAt(0))).toEqual([32448, 250, 34368]);
     // …and once they die, the re-emitted ones are born in the new one.
     for (let t = 0; t < 420; t += 10) effects.update(10);
     expect(system.activeCount).toBeGreaterThan(0);
     for (let i = 0; i < system.activeCount; i++) {
-      expect(system.positionAt(i).toArray()).toEqual([32640, 250, 34368]);
+      expect(at(system.positionAt(i))).toEqual([32640, 250, 34368]);
     }
   });
 

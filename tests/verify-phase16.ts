@@ -334,7 +334,7 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
     });
 
     it('runs a DAT emitter and removes it once it is done', () => {
-      const effects = new SpellEffects(scene);
+      const effects = new SpellEffects();
       const info = Object.assign(Object.create(ParticleEmitterInfo.prototype), {
         id: 0x32000001, emitterType: 1, particleType: 1, gfxObjId: 0, hwGfxObjId: 0,
         birthrate: 0, maxParticles: 4, initialParticles: 4, totalParticles: 4, totalSeconds: 0,

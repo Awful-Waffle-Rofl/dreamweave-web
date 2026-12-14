@@ -17,7 +17,7 @@ import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
-import { installHiddenSubtreeMatrixSkip, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { addObject, makeSom, newFrame } from './_harness/floodCullFixture.ts';
 import { CellFloodFrame, DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
@@ -496,7 +496,7 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     scene.updateMatrixWorld();
     const emit = new UnreachedEmitters({
       emitters: () => ({ forEachSystem: (visit) => { for (const s of systems) visit(s, s.node); } }),
-      floodCells: floodFor, cellDrawn: () => undefined, playerCell: () => playerCellForFlood(r.state.active, r.state.player), setVisibleQuiet,
+      floodCells: (rec) => (over.wireDrawn === false ? wiring.raw(camArrays.write(rec)) : wiring.consumerCells(camArrays.write(rec))), cellDrawn: () => undefined, playerCell: () => playerCellForFlood(r.state.active, r.state.player),
     });
     interface Seen { groups: number[]; objects: number[]; emitters: number[] }
     /** One page frame, in main.ts's order: tick, beginFrame, the objects' cull (before the group pass), then settle, the feed and the emitters' draw; what the draw sees. */
@@ -509,7 +509,7 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
       const a = arr(cam);
       r.rule.settle(a);
       buildFeed(r, a);
-      emit.draw(cam, false, () => {
+      emit.draw(recordOfCamera(cam as THREE.PerspectiveCamera), false, () => {
         const idsOf = (m: Map<number, THREE.Object3D>): number[] => [...m].filter(([, o]) => o.visible).map(([c]) => c).sort();
         // An object draws when its record says so (the object feed's rule): the manager's cull wrote it.
         const objects = [A, B, C, D].filter((c) => som.getObject(c)!.record!.drawn).sort();

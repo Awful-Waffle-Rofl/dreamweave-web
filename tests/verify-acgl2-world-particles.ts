@@ -63,7 +63,7 @@ function view(x = 38, y = 3, z = 50): ParticleView { return { viewer: new THREE.
 
 /** The emitters' systems as `SpellEffects` holds them, and the adopter over them. */
 function world(manager: WorldParticleManager | null = acgl2Side().p) {
-  const fx = new SpellEffects(new THREE.Scene());
+  const fx = new SpellEffects();
   fx.setParticleView(view());
   const adopter = new WorldParticleAdopter(fx);
   const step = (dt = 1 / 60): void => { fx.update(dt); adopter.frame(manager); };
@@ -92,7 +92,7 @@ describe('acgl2 lays out the particles the simulation holds', () => {
       const want: Array<{ pos: THREE.Vector3; scale: number; quat: THREE.Quaternion; alpha: number }> = [];
       for (let i = 0; i < sys.activeCount; i++) {
         if (sys.alphaAt(i) <= 0) continue;
-        want.push({ pos: sys.positionAt(i), scale: sys.scaleAt(i), quat: sys.orientationAt(i), alpha: sys.alphaAt(i) });
+        want.push({ pos: sys.positionAt(i) as THREE.Vector3, scale: sys.scaleAt(i), quat: sys.orientationAt(i) as THREE.Quaternion, alpha: sys.alphaAt(i) });
       }
       const n = want.length;
       expect(n).toBeGreaterThan(0);
