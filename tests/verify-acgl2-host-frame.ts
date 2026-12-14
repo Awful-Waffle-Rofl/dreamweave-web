@@ -7,7 +7,6 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type Acgl2ThreeOffDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
-import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { createSkyFogRecord, createSkyLightsRecord, setSunDir, skyLights } from '../packages/world-geom/src/records/skyLight.js';
 

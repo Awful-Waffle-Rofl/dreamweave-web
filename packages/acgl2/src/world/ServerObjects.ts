@@ -24,7 +24,11 @@
  *                         placement it was created with. The item is posed with its holder from then on (it cannot be posed by `setPose`), and at once when
  *                         the holder is already posed. Retail parents a child to the creature, never to another child, so an attached item cannot hold items.
  *   objects.detach(item)  the item is its own object again: it draws nothing until `setPose` places it.
- *   objects.hide(h)       unfile the object and the items it holds; the next `setPose` of the holder brings them back. An attached item is hidden by detaching it.
+ *   objects.hide(h, leaveWorld?)
+ *                         unfile the object and the items it holds; the next `setPose` of the holder brings them back. An attached item is hidden by detaching it.
+ *                         The object's Setup lights STAY where the last pose put them (retail `CPhysicsObj::set_hidden @ 00514c60` and `set_nodraw @ 0050fca0` only flip the state bit and
+ *                         the parts' no-draw, `CObjCell::hide_object @ 0052be30` only tells the voyeurs: nothing there touches the LIGHTLIST), unless `leaveWorld` is true
+ *                         (`CPhysicsObj::leave_cell @ 00510f50` -> `CPartArray::RemoveLightsFromCell @ 00517ef0`: the object is in no cell, so its lights are in none).
  *   objects.remove(h)     free the object. The items it holds are removed with it: each is the holder's own COPY of the item (the world object of a
  *                         wielded item stays with the host), and retail destroys a holder's children with it. Removing an attached item detaches it first.
  *
@@ -51,7 +55,7 @@
  * Allocation: `setPose` (with and without attached items) allocates nothing once the band's records are at their working size.
  */
 import {
-  PLACEMENT_RESTING, acFrameMatrixInto, heldItemMatrixInto, mul4Into, resolveSetupParts,
+  PLACEMENT_RESTING, acFrameMatrixInto, eraLightColor, heldItemMatrixInto, lightColourRule, mul4Into, resolveSetupParts,
   type AcFrameVec3, type HeldHoldFrame, type ResolvedSetupPart, type SetupPartsSource,
 } from '@ac/world-geom';
 import type { DynamicParts, PoseFrame } from './DynamicParts.js';
@@ -90,6 +94,11 @@ export interface ServerObjectInit {
    * (`CPhysicsPart::UpdateViewerDistance @ 0050e030` skips `get_degrade` when `physobj->id == player_iid`); the host decides which object that is. Default false.
    */
   noDegrade?: boolean;
+  /**
+   * The colour (r g b, 0..1) a WHITE Setup light takes (a spell projectile's glow takes its element's colour: DreamWeave `spellLightTint`); a coloured light keeps its own.
+   * Read once, at create (the lights are built there). Absent or null: the dat colours.
+   */
+  lightTint?: readonly [number, number, number] | null;
 }
 
 /** What the layer needs of the model library (`ModelLib` implements it; tests give a hand-built one). */
@@ -144,6 +153,11 @@ class ServerObj {
   physicsState = CTOR_PHYSICS_STATE;
   /** The Static bit as `CPartArray::InitLights` sampled it when the lights were built (retail keeps it until the next build). */
   lightsStatic = false;
+  /**
+   * The object's lights stand where the last pose put them (A3.4, C1b-3f-4). Set by a successful pose, kept by `hide` (retail set_hidden / set_nodraw leave the LIGHTLIST in its cell),
+   * cleared by `hide(h, true)`, `detach`, a failed pose and `remove`. `posed` is the DRAW state (filed in a cell list); this is the WORLD state (in a cell).
+   */
+  lightsAt = false;
   /** Index in `ServerObjects.lit` while the object has lights (LightingOn and a Setup with LightInfo), else -1. */
   litIdx = -1;
 }
@@ -197,7 +211,7 @@ export class ServerObjects {
     const o = new ServerObj();
     o.h = h; o.setupId = objId; o.setup = setup; o.placement = placement; o.desc = desc; o.resolved = resolved; o.rec = rec;
     o.scale = init.objScale !== undefined && Number.isFinite(init.objScale) && init.objScale > 0 ? init.objScale : 1;
-    o.lightDefs = setupLightDefs(setup);
+    o.lightDefs = setupLightDefs(setup, init.lightTint ?? null);
     // Retail order (ACCObjectMaint::CreateObject @ 00558870): makeObject builds the part array, and its lights, under the constructor's state (LightingOn set, Static
     // clear: CPartArray::SetSetupID @ 00519330 calls InitLights), THEN set_description applies the server's state through set_state @ 00514dd0. An object created with
     // no state is given none: it carries no light (the host that has the server's state passes it).
@@ -258,15 +272,15 @@ export class ServerObjects {
   /**
    * Add every light of every POSED, light-carrying object whose env cell is in the pool (`inPool`) to `statics` or `dynamics` (A3.4). A light sits at the object frame
    * moved by the LightInfo offset: the object's ObjScale does not enter (retail `Frame::combine` of the object's frame and the offset), its rotation does. It is ranked
-   * from the object's origin. A hidden, unposed or removed object adds nothing; an object with no env cell (outdoors) adds nothing, as in retail, where only the
+   * from the object's origin. An unposed, removed or left-the-world object adds nothing; a hidden one (`hide`) keeps its lights; an object with no env cell (outdoors) adds nothing, as in retail, where only the
    * visible env cells feed the world light lists. A held item is in its holder's cells. Allocation free once the lists have grown.
    */
   collectLights(inPool: { hasAt(ids: ArrayLike<number>, i: number): boolean }, statics: LightList, dynamics: LightList): void {
     const lit = this.lit;
     for (let n = 0; n < lit.length; n++) {
       const o = lit[n];
-      if (!o.posed) continue;
       const src = o.holder !== null ? o.holder : o;
+      if (!o.lightsAt || !src.lightsAt) continue; // in no cell now (never posed, left the world); a HIDDEN object is still in its cell
       const cells = src.lastCells;
       let inCell = false;
       if (cells !== null) for (let k = 0; k < src.lastN; k++) if (inPool.hasAt(cells, k)) { inCell = true; break; }
@@ -354,7 +368,7 @@ export class ServerObjects {
     }
     o.lastN = nc;
     const ok = this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc);
-    o.posed = ok;
+    o.posed = ok; o.lightsAt = ok;
     if (ok) for (let k = 0; k < o.held.length; k++) this.poseItem(o.held[k]);
     return ok;
   }
@@ -363,7 +377,7 @@ export class ServerObjects {
   private poseItem(it: ServerObj): void {
     const holder = it.holder!, hold = it.hold!;
     const part = holder.resolved[hold.partId];
-    if (part === undefined) { this.dyn.hideObject(it.h); it.posed = false; return; }
+    if (part === undefined) { this.dyn.hideObject(it.h); it.posed = false; it.lightsAt = false; return; }
     const f = holder.lastFrames ? holder.lastFrames[hold.partId] : null;
     const frame = f ? f : part.frame;
     acFrameMatrixInto(this.partLocal, frame.origin, frame.orientation, part.scale);
@@ -372,6 +386,7 @@ export class ServerObjects {
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
     heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
     it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
+    it.lightsAt = it.posed;
   }
 
   // ================================================================================================================ attachments
@@ -385,7 +400,7 @@ export class ServerObjects {
     item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
     holder.held.push(item);
     this.nAttached++;
-    if (holder.posed) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; }
+    if (holder.posed) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; item.lightsAt = false; }
     return true;
   }
 
@@ -394,7 +409,7 @@ export class ServerObjects {
     if (item === null || item.holder === null) return false;
     this.unlink(item);
     this.dyn.hideObject(item.h);
-    item.posed = false;
+    item.posed = false; item.lightsAt = false;
     return true;
   }
 
@@ -434,11 +449,12 @@ export class ServerObjects {
   }
 
   // ================================================================================================================== lifetime
-  hide(h: number): boolean {
+  hide(h: number, leaveWorld = false): boolean {
     const o = this.lookup(h);
     if (o === null || o.holder !== null) return false;
     this.dyn.hideObject(o.h); o.posed = false;
-    for (let k = 0; k < o.held.length; k++) { this.dyn.hideObject(o.held[k].h); o.held[k].posed = false; }
+    if (leaveWorld) o.lightsAt = false;
+    for (let k = 0; k < o.held.length; k++) { this.dyn.hideObject(o.held[k].h); o.held[k].posed = false; if (leaveWorld) o.held[k].lightsAt = false; }
     return true;
   }
 
@@ -502,7 +518,7 @@ function variantKeyOf(placement: number, changes: Map<number, number> | null): s
 }
 
 /** A Setup's LightInfo as `LIGHT_FLOATS` records [offset x, z, y (render axes), r, g, b (bytes / 255), intensity, falloff], or null when it has none (A3.4). */
-function setupLightDefs(setup: SetupPartsSource | null): Float64Array | null {
+function setupLightDefs(setup: SetupPartsSource | null, tint: readonly [number, number, number] | null): Float64Array | null {
   const map = setup?.lights;
   if (!map || map.size === 0) return null;
   const out = new Float64Array(map.size * LIGHT_FLOATS);
@@ -510,7 +526,9 @@ function setupLightDefs(setup: SetupPartsSource | null): Float64Array | null {
   for (const l of map.values()) {
     const o = l.viewerSpaceLocation.origin;
     out[k++] = o.x; out[k++] = o.z; out[k++] = o.y;
-    out[k++] = ((l.color >> 16) & 0xff) / 255; out[k++] = ((l.color >> 8) & 0xff) / 255; out[k++] = (l.color & 0xff) / 255;
+    // The era's light colour (`eraLightColor`: the bytes / 255, or white under 1999's intensity-only rule); a WHITE dat light takes the tint, under the colour rule only.
+    if (tint !== null && (l.color & 0xffffff) === 0xffffff && lightColourRule.value === 'rgb') { out[k++] = tint[0]; out[k++] = tint[1]; out[k++] = tint[2]; }
+    else { const c = eraLightColor(l.color); out[k++] = c[0]; out[k++] = c[1]; out[k++] = c[2]; }
     out[k++] = l.intensity; out[k++] = l.falloff;
   }
   return out;

@@ -88,7 +88,6 @@ import { scriptAnchor, scriptAnchorNode } from './effects/ScriptAnchors.js';
 import { disposeObjectTree } from './models/MaterialOwnership.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
-import { releaseObjectLightsIn } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
 import { createFigureBoundsSource } from './ui/ExamineFigureBounds.js';
 import { NametagHeights, heldFiguresOf, nametagDegrade } from './scene/NametagHeight.js';
@@ -7026,7 +7025,7 @@ async function main() {
       // script's login bubbles when a session ends before UnHide), and its
       // held items' own objects (a wand's looping DefaultScript); the model's
       // parts free their geometry (FX.relog-leak: +60 geometries a relog).
-      destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForNode(a), releaseLights: (r) => releaseObjectLightsIn(r) });
+      destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForNode(a) });
       dropHeldRecordsOf(objectRecords.self, heldCopyRelease); // its held items' own objects go with it (a wand's looping DefaultScript)
       playerModel = null;
       localPlayerDefaults.reset();
@@ -20939,7 +20938,7 @@ async function main() {
                 // copies go with it, and it leaves the scene (it used to stay,
                 // its DefaultScript emitters running, beside the new one).
                 if (priorModel && playerModel && priorModel !== playerModel) {
-                  destroyDrawnTree(priorModel, { stop: (a) => physicsScriptPlayer.stopForNode(a), releaseLights: (r) => releaseObjectLightsIn(r) });
+                  destroyDrawnTree(priorModel, { stop: (a) => physicsScriptPlayer.stopForNode(a) });
                   dropHeldRecordsOf(objectRecords.self, heldCopyRelease); // its held copies go with it; the equipment attach below files them again
                 }
 
@@ -21873,7 +21872,7 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  // BUG.server-object-setup-lights — physics objects' Setup lights (ObjectLights) hang off their objects as disabled three point lights: no pool runs over them (DatLightBudget was deleted in C4-lt), acgl2 builds and pools its own lights from the cell and object records.
+
   const lodViewerPos = new THREE.Vector3();
   // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
@@ -23996,6 +23995,7 @@ async function main() {
           cellHeld: (id) => acgl2CellHub.holds(id),
           cellVersion: () => acgl2CellHub.version,
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
+          lightTintOf: (obj) => serverObjectManager?.objectLightTint?.(obj as unknown as RadarServerObject) ?? null,
           player: selfSource.read,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },

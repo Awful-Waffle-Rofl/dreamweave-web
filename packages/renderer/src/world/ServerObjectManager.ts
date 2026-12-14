@@ -52,7 +52,7 @@ import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInterior
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
-import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, objectLightCarrierOf, type ObjectLightTint } from '../effects/ObjectLights.js';
+import type { ObjectLightTint } from '../dreamweave/gfx/lights/spellLightTint.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
@@ -200,8 +200,15 @@ export interface AnimLodRecord {
   deathSeen: boolean;
 }
 
+/** Retail keeps a LightingOn object's Setup lights in its cell whether or not the cell is drawn (`CPartArray::AddLightsToCell @ 00517ea0`): the flood cull does not take such an object. */
+export function carriesLights(obj: Pick<ServerObject, 'physicsState' | 'setupHasLights'>): boolean {
+  return obj.setupHasLights === true && (obj.physicsState & PhysicsState.LightingOn) !== 0;
+}
+
 export interface ServerObject {
   guid: number;
+  /** The object's Setup has at least one LightInfo (noted at create and on a mesh rebuild; the flood cull's light exemption, `carriesLights`). */
+  setupHasLights?: boolean;
   name: string;
   /** CORE.10.e — WeenieHeaderFlag.PluralName from the wire (''/undefined =
    *  not sent). Stack labels (toolbar strip, tooltips) of >=2 use this per
@@ -1691,9 +1698,8 @@ export class ServerObjectManager {
           this.scaleRoot(obj, data.objScale);
         }
 
-        // BUG.server-object-setup-lights — CPartArray::InitLights: the
-        // Setup's LightInfos, present while PhysicsState LightingOn is set.
-        this.syncLights(obj);
+        // BUG.server-object-setup-lights: the Setup's LightInfos are built by acgl2 from the object (the feed passes the PhysicsState), the host only notes whether it has any.
+        this.noteSetupLights(obj);
 
         // FAITHFUL.375 — Apply Translucency from the PhysicsDesc.
         // Pre-fix every mesh rendered fully opaque even when the
@@ -2240,9 +2246,8 @@ export class ServerObjectManager {
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
           obj.mesh.userData.setupId = obj.setupId;
-          // BUG.server-object-setup-lights — the physics object keeps its
-          // LIGHTLIST across an ObjDesc change; the new parts carry it.
-          this.syncLights(obj);
+          // The Setup does not change with an ObjDesc, but a rebuilt mesh re-notes it (cheap, once per rebuild).
+          this.noteSetupLights(obj);
           // BUG.physicsstate-nodraw-ignored — a rebuilt mesh defaults
           // visible; re-apply the current hide bits + cell culling so an
           // appearance update can't reveal a Hidden/NoDraw object.
@@ -2413,8 +2418,6 @@ export class ServerObjectManager {
    */
   private disposeMesh(obj: ServerObject): void {
     if (!obj.mesh) return;
-    // BUG.server-object-setup-lights — CPartArray::DestroyLights with the object.
-    releaseObjectLightsIn(obj.mesh);
     if (obj.lightingCopies) restoreObjectLighting(obj.lightingCopies);
     obj.lightingCopies = undefined;
     obj.lightLevels = undefined;
@@ -2455,9 +2458,8 @@ export class ServerObjectManager {
     if (obj.mesh) {
       this.applyVisibility(obj);
     }
-    // BUG.server-object-setup-lights — CPhysicsObj::set_state @ 00514dd0:
-    // a LightingOn (0x800) edge builds / destroys the Setup lights.
-    this.syncLights(obj);
+    // BUG.server-object-setup-lights - CPhysicsObj::set_state @ 00514dd0: a LightingOn (0x800) edge builds / destroys the Setup lights. acgl2's feed reads obj.physicsState every frame
+    // and calls setPhysicsState on a change, drawn or not, so the state stored above is all the host owes.
     // …and a Hidden (0x4000) edge runs set_hidden's Hidden / UnHide script.
     if (hiddenScript !== null) {
       this.onHiddenStateScript?.(guid, hiddenScript);
@@ -2500,21 +2502,19 @@ export class ServerObjectManager {
     // shown, or touch other nodes. So updateParts may leave a hidden object's parts at their last level:
     // UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
     if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
-    setObjectNoDraw(obj.mesh, noDraw && !culled);
   }
 
   /**
-   * BUG.server-object-setup-lights — the object's Setup lights exist exactly
-   * while its PhysicsState has LightingOn (CPartArray::InitLights /
-   * DestroyLights, see effects/ObjectLights). Idempotent.
+   * Whether the object's Setup has any LightInfo (a lit lamp, torch or projectile): the flood cull's light exemption reads it with PhysicsState LightingOn
+   * (`carriesLights`). The lights themselves live in acgl2 (ServerObjects.collectLights), built from the object's state.
    */
-  private syncLights(obj: ServerObject): void {
-    if (!obj.mesh || !obj.setupId) return;
+  private noteSetupLights(obj: ServerObject): void {
+    if (!obj.setupId) { obj.setupHasLights = false; return; }
     let lights;
     try { lights = this.setupModelRenderer.loadSetupModel(obj.setupId)?.lights; } catch { lights = undefined; }
-    const tintOf = this.objectLightTint;
-    syncObjectLights(obj.mesh, lights, obj.physicsState, undefined, tintOf ? () => tintOf(obj) : null);
+    obj.setupHasLights = !!lights && lights.size > 0;
   }
+
 
   /**
    * CORE.17.q.b — `PView::DrawCells` @ 005a4840 draws the objects in an env
@@ -2555,7 +2555,6 @@ export class ServerObjectManager {
         ? (missile.state | PhysicsState.LightingOn) >>> 0
         : (missile.state & ~PhysicsState.LightingOn) >>> 0;
     }
-    this.syncLights(obj);
     return true;
   }
 
@@ -2904,7 +2903,7 @@ export class ServerObjectManager {
       if (!mesh || rec === undefined || obj._culledByCell === true || !mesh.visible || mesh.parent !== this.scene) continue;
       const cell = objectFloodCell(((mesh.userData.objCellId as number | undefined) ?? 0) & 0xffff, playerCell) & 0xffff;
       if (cell < 0x100 || drawnCells.has(cell)) continue;
-      if (objectLightCarrierOf(mesh) !== undefined) continue;
+      if (carriesLights(obj)) continue;
       obj._culledByCell = true;
       rec.drawn = false;
     }

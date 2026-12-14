@@ -34,7 +34,6 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { dropHeldRecordsOf, setHeldCopyScale } from '../packages/renderer/src/models/HeldRecords.ts';
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
-import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
@@ -118,7 +117,7 @@ class FakeLayer implements Acgl2ObjectTarget {
   record = true;
   /** The `noDegrade` each object was created with (A5.4). */
   readonly noDegrade = new Map<number, boolean | undefined>();
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number; noDegrade?: boolean }): number {
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number; noDegrade?: boolean; lightTint?: readonly [number, number, number] | null }): number {
     if (this.throwCreate) throw new Error('create fault');
     if (this.refuseSetups.has(init.setupId)) return -1;
     const h = this.next++;
@@ -126,6 +125,7 @@ class FakeLayer implements Acgl2ObjectTarget {
     this.live.set(h, { setupId: init.setupId, scale: init.objScale, placement: init.placement, desc: init.desc ?? null });
     this.states.set(h, init.physicsState);
     this.noDegrade.set(h, init.noDegrade);
+    this.tints.set(h, init.lightTint);
     return h;
   }
   setPose(h: number, entry: ArrayLike<number>, frames?: unknown, cells?: ArrayLike<number> | null, nCells?: number): boolean {
@@ -150,7 +150,11 @@ class FakeLayer implements Acgl2ObjectTarget {
     for (const hit of this.rayHits) if ((this.isFiled(hit.handle) || this.attached.has(hit.handle)) && (best === null || hit.distance < best.distance)) best = hit;
     return best;
   }
-  hide(h: number): boolean { this.hides++; this.posed.delete(h); return this.live.has(h); }
+  /** Every `hide`: the handle and whether the object left the world (its lights go) or only stopped being drawn (its lights stay). */
+  hideCalls: Array<[number, boolean | undefined]> = [];
+  hide(h: number, leaveWorld?: boolean): boolean { this.hides++; this.hideCalls.push([h, leaveWorld]); this.posed.delete(h); return this.live.has(h); }
+  /** What `create` was given as `lightTint` per handle. */
+  readonly tints = new Map<number, readonly [number, number, number] | null | undefined>();
   remove(h: number): boolean {
     if (!this.live.has(h)) return false;
     this.removes.push(h);
@@ -211,7 +215,7 @@ interface Rig {
   parts(): THREE.Object3D[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null; lightTintOf?: ObjectFeedSources['lightTintOf'] } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -230,6 +234,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     cellVersion: () => r.cellVer ?? -1,
     appearanceOf: (o) => { const ov = buildAppearanceOverrides(o as never, () => PALETTE); return ov.perPartTextureOverrides || ov.paletteColors ? { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors } : null; },
     ...(opts.player ? { player: opts.player } : {}),
+    ...(opts.lightTintOf ? { lightTintOf: opts.lightTintOf } : {}),
   };
   r.feed = new Acgl2ObjectFeed(sources, (where, err) => { errors.push(`${where}: ${err instanceof Error ? err.message : String(err)}`); });
   r.feed.attach(r.layer, opts.dress === false ? null : r.dresser);
@@ -648,10 +653,9 @@ describe('held copies', () => {
     expect(r2.parts().length).toBe(0);
   });
 
-  it('a copy carrying a light and a translucent item are attached and the holder drawn (M6: nothing to fall back to); only the held opt-out leaves the holder on three', () => {
-    for (const how of ['light', 'translucent', 'skip'] as const) {
+  it('a translucent item is attached and the holder drawn (M6: nothing to fall back to); only the held opt-out leaves the holder on three', () => {
+    for (const how of ['translucent', 'skip'] as const) {
       const { holder, item, copy } = holderWithCopy();
-      if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
       if (how === 'translucent') (item as { translucency: number }).translucency = 0.5;
       const r = rig([holder, item]);
       r.run(2, KNOBS({ skipHeld: how === 'skip' }));
@@ -723,13 +727,6 @@ describe('held copies are re-evaluated every frame', () => {
     r.run(1, KNOBS({ skipHeld: true })); gone(r, holder);
     r.run(1, KNOBS());
     back(r, holder);
-  });
-  it('a light added to the copy after the attach: the copy stays attached and the holder stays drawn', () => {
-    const { holder, copy, r } = attached();
-    initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
-    r.run(2);
-    expect(r.layer.attached.size).toBe(1);
-    expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
   it('a recoloured held item is dressed and kept; the appearance kill switch flipped live takes it out, and back', () => {
     const { holder, item, r } = attached();
@@ -1988,11 +1985,10 @@ describe('the local player (A4.7b)', () => {
         expect(r.parts(), how).toEqual([]);
       }
       // the control: the same copy, plain, is drawn; so is the player holding a torch or a translucent item
-      for (const how of ['plain', 'light', 'translucent'] as const) {
+      for (const how of ['plain', 'translucent'] as const) {
         const { r, w } = selfRig();
         const copy = addCopy(w, 0x80000011);
-        if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
-        if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
+          if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
         r.run(2);
         expect(r.feed.isDrawn(GUID), how).toBe(true);
         expect(r.layer.attached.size, how).toBe(1);
@@ -2234,5 +2230,72 @@ describe('acgl2 object feed: the drawn stamp and the record gate (read by tools/
     const h2 = r.feed.handleOf(a.guid);
     expect(h2).toBeGreaterThan(0);
     expect(h2).not.toBe(h1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- Setup lights of an unfiled object (C1b-3f-4)
+describe('an unfiled object keeps its Setup lights unless it is in no cell (retail set_hidden @ 00514c60, set_nodraw @ 0050fca0, leave_cell @ 00510f50)', () => {
+  const LIT = PhysicsState.LightingOn;
+  const lamp = (guid = 0x80000300): Fed => { const o = plain(guid, 0x02000300, ItemType.Misc); (o as { physicsState: number }).physicsState = LIT; return o; };
+  const lastHide = (r: Rig, o: Fed): [number, boolean | undefined] | undefined => r.layer.hideCalls.filter((c) => c[0] === r.feed.handleOf(o.guid)).at(-1);
+
+  it('NoDraw, Hidden-with-drawn-false and a cell the host or the flood culled unfile the object but leave its lights (leaveWorld false)', () => {
+    for (const how of ['nodraw', 'drawn', 'culled'] as const) {
+      const o = lamp();
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      expect(r.layer.posed.has(h), how).toBe(true);
+      if (how === 'nodraw') (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+      if (how === 'drawn') o.record.drawn = false;
+      if (how === 'culled') { (o as { _culledByCell?: boolean })._culledByCell = true; o.record.drawn = false; }
+      r.run(2);
+      expect(r.layer.posed.has(h), how).toBe(false);
+      expect(r.layer.hideCalls.filter((c) => c[0] === h), how).toEqual([[h, false]]);
+    }
+  });
+
+  it('an object that lost its cell, left the world, is not taken (a kind knob) or is in a cell acgl2 does not hold is in no cell: its lights go (leaveWorld true)', () => {
+    for (const how of ['lost', 'out', 'knob', 'cellNotHeld'] as const) {
+      const o = lamp();
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      let knobs = KNOBS();
+      if (how === 'lost') (o as { lostCell?: boolean }).lostCell = true;
+      if (how === 'out') (o as { outOfWorld?: boolean }).outOfWorld = true;
+      if (how === 'knob') knobs = KNOBS({ skipItem: true });
+      if (how === 'cellNotHeld') { r.heldCells = new Set(); r.cellVer = 1; o.record.cellId = 0xa9b40151 | 0; }
+      r.run(2, knobs);
+      expect(lastHide(r, o), how).toEqual([h, true]);
+    }
+  });
+
+  it('a LightingOn edge still reaches the layer while the object is not drawn, once, and a change of the state is not repeated every frame', () => {
+    const o = lamp();
+    const r = rig([o]);
+    r.run(2);
+    const h = r.feed.handleOf(o.guid);
+    (o as { physicsState: number }).physicsState = PhysicsState.NoDraw; // lamp off AND not drawn, in one SetState
+    r.run(4);
+    expect(r.layer.stateCalls.filter((c) => c[0] === h)).toEqual([[h, PhysicsState.NoDraw]]);
+    expect(r.layer.states.get(h)).toBe(PhysicsState.NoDraw);
+    (o as { physicsState: number }).physicsState = PhysicsState.NoDraw | LIT; // lit again, still not drawn
+    r.run(2);
+    expect(r.layer.stateCalls.filter((c) => c[0] === h).at(-1)).toEqual([h, PhysicsState.NoDraw | LIT]);
+  });
+
+  it('the host\'s light tint reaches create once (a white Setup light takes it in acgl2); a host without one passes null', () => {
+    const tint = [0.9, 0.3, 0.1] as const;
+    const o = lamp();
+    let asked = 0;
+    const r = rig([o], undefined, { lightTintOf: (x) => { asked++; return x.guid === o.guid ? tint : null; } });
+    r.run(5);
+    expect(asked).toBe(1);
+    expect(r.layer.tints.get(r.feed.handleOf(o.guid))).toEqual(tint);
+    const p = lamp(0x80000301);
+    const r2 = rig([p]);
+    r2.run(2);
+    expect(r2.layer.tints.get(r2.feed.handleOf(p.guid))).toBeNull();
   });
 });

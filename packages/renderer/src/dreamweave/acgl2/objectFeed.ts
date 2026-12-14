@@ -29,7 +29,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *   with no `part_N` child that carries its own translucency are all drawn by acgl2, written through its per-part `setTranslucency` / `setLuminosity` /
  *   `setDiffuse` (`syncPartsOf`, retail `CPhysicsPart::SetTranslucency @ 0050e670`, `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`), so a creature mid
  *   fade, mid script or cloaked never goes missing under a frame that has no three fallback. A held copy that carries a light, a translucent item or per-part
- *   state is attached the same way (the light's carrier stays lit under the hidden part: the part is marked NO_DRAW, ObjectLights.ts).
+ *   state is attached the same way (its Setup lights are acgl2's and stay while the part is hidden).
  *   - every kind the knobs turned off.
  *
  * WHAT ACGL2 DRAWS WITH ITS OWN MATERIAL STATE (A4.7, retail-matched; the rules and addresses are in tests/verify-acgl2-object-state.ts):
@@ -52,7 +52,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *
  * Allocation: measured in isolation by tests/verify-acgl2-object-feed-alloc.ts (80 objects, outdoor, indoor, animated, held copies: 0.04 to 0.09 B per
  * object per frame, pinned under 8 B), not proven zero. The maps are walked with member callbacks, the pose matrix and cell id are scratch buffers, the cell
- * lookup is cached per object (`cellVersion`), `objectLightsOf` returns a shared empty array, and the drawn list is written by index.
+ * lookup is cached per object (`cellVersion`), and the drawn list is written by index.
  */
 
 /** Part rows to reserve in acgl2's dynamic band when the host feeds objects: `RECOMMENDED_DYNAMIC_PARTS` of @ac/acgl2 (a test pins them equal; this package cannot import it at runtime). */
@@ -93,11 +93,15 @@ export interface FeedDesc {
 export interface Acgl2ObjectTarget {
   /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
   /** `noDegrade` (A5.4): the object's parts never degrade (the local player's own model, `DegradeLod.NO_DEGRADE_KEY`: CPhysicsPart::UpdateViewerDistance @ 0050e030). */
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean }): number;
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean; lightTint?: readonly [number, number, number] | null }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;
   detach(item: number): boolean;
-  hide(h: number): boolean;
+  /**
+   * Unfile the object. Its Setup lights STAY (retail `set_hidden @ 00514c60` / `set_nodraw @ 0050fca0` leave the LIGHTLIST in its cell) unless `leaveWorld` is true: the
+   * object is in no cell (`leave_cell @ 00510f50` -> `RemoveLightsFromCell @ 00517ef0`), or acgl2 does not hold it. A target without the argument leaves the lights as it always did.
+   */
+  hide(h: number, leaveWorld?: boolean): boolean;
   remove(h: number): boolean;
   /** Whether the object is filed in any cell list now (see `DynamicParts.isFiled`). */
   isFiled(h: number): boolean;
@@ -153,6 +157,8 @@ export interface ObjectFeedSources {
   appearanceOf?(obj: FeedObject): FeedAppearance | null;
   /** The local player (A4.7b), or null (no character, logged out). Called once per frame; the answer is ONE object the host rewrites in place (nothing is allocated per call). Absent: three draws the player. */
   player?(): FeedPlayer | null;
+  /** The colour a white Setup light of this object takes (DreamWeave's spell projectile glow), or null for the dat's. Called once per create. Absent: the dat colours. */
+  lightTintOf?(obj: FeedObject): readonly [number, number, number] | null;
 }
 
 /** The local player as the host gives it to the feed (see ObjectFeedSources.player). */
@@ -576,7 +582,13 @@ export class Acgl2ObjectFeed {
     if (!take || !live) {
       // Not drawn by acgl2 this frame: whatever it holds is unfiled (three draws it, or nobody should).
       this.decline(!take ? this.wantWhy : FeedWhy.NotLive, guid);
-      if (rec) { rec.gen = this.gen; this.unfile(rec); }
+      if (rec) {
+        rec.gen = this.gen;
+        // The state still reaches the layer while the object is not drawn: a LightingOn edge on a NoDraw lamp changes its lights (`set_state @ 00514dd0`), drawn or not.
+        if (rec.h >= 0 && ps0 !== rec.physicsState) { rec.physicsState = ps0; try { t.setPhysicsState(rec.h, ps0); } catch (err) { this.faults++; this.onError('state', err); } }
+        // A NoDraw / Hidden / culled-by-cell object (taken, in the world) keeps its lights; one that lost its cell, left the world or is not taken is in no cell.
+        this.unfile(rec, !take || !!obj.lostCell || !!obj.outOfWorld);
+      }
       return;
     }
     if (!rec) {
@@ -737,7 +749,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: obj.setupId, objScale: rc.objScale, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rc.noDegrade });
+      h = t.create({ setupId: obj.setupId, objScale: rc.objScale, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rc.noDegrade, lightTint: this.sources.lightTintOf ? this.sources.lightTintOf(obj) : null });
     } catch (err) { this.faults++; this.onError('create', err); }
     const character = rec.self || kind !== 'item';
     if (h < 0) { this.refuse(rec, character, obj.setupId); return false; }
@@ -855,12 +867,16 @@ export class Acgl2ObjectFeed {
     this.refuse(rec, rec.self || rec.kind !== 'item', -1);
   }
 
-  /** Unfile the object (it draws nothing until its next pose) and let three keep its parts. */
-  private unfile(rec: ObjRec): void {
+  /**
+   * Unfile the object (it draws nothing until its next pose). Its Setup lights stay where its last pose put them unless `leaveWorld`: the retail NoDraw / Hidden bits and a cell the
+   * flood or the host culled leave the LIGHTLIST in its cell (`set_hidden @ 00514c60`, `set_nodraw @ 0050fca0`), while an object that left the world, lost its cell or that acgl2 cannot
+   * hold is in no cell (`leave_cell @ 00510f50`).
+   */
+  private unfile(rec: ObjRec, leaveWorld = true): void {
     if (!rec.posed) return;
     rec.posed = false;
     const t = this.target;
-    if (t && rec.h >= 0) { try { t.hide(rec.h); } catch (err) { this.faults++; this.onError('hide', err); this.fault(rec); } }
+    if (t && rec.h >= 0) { try { t.hide(rec.h, leaveWorld); } catch (err) { this.faults++; this.onError('hide', err); this.fault(rec); } }
   }
 
   private forgetAll(): void {

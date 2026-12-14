@@ -6,13 +6,12 @@
  * `_culledByCell`, never `visible`, so the cull moved to those: `ServerObjectManager.applyFloodCull`, run once per frame after the camera is final.
  *
  * What is pinned is what the consumer receives: the record the feed reads, and the feed's own verdict (filed in acgl2's layer or not) for plain-object roots, no three.
- * The exemptions the three era kept are pinned too: the player's own cell, a root holding a light, a root already hidden, a root not parented to the scene (a held item).
+ * The exemptions the three era kept are pinned too: the player's own cell, an object carrying lights (`carriesLights`), a root already hidden, a root not parented to the scene (a held item).
  */
 import { describe, expect, it } from 'vitest';
-import { ItemType } from '@ac/shared';
+import { ItemType, PhysicsState } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject, type ObjectFeedSources } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { OBJECT_LIGHT_CARRIER } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { CellFloodFrame, cullObjectsByFlood, objectFloodCell, playerCellForFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.ts';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { addObject, makeSom, newFrame } from './_harness/floodCullFixture.ts';
@@ -59,11 +58,22 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
     expect(objectFloodCell(B, cellId(B))).toBe(0);
   });
 
-  it('a root that holds a light stays drawn in an unreached cell (its carrier is the three era\'s light keep)', () => {
+  it('an object whose Setup has lights and whose PhysicsState has LightingOn stays drawn in an unreached cell (retail keeps its lights in the cell, so the cull does not take it); a lamp that is off, or a Setup with no lights, is culled', () => {
     const r = rig();
-    (r.inB.mesh as unknown as Record<symbol, unknown>)[OBJECT_LIGHT_CARRIER] = {};
+    const lit = (o: { physicsState: number; setupHasLights?: boolean }, state: number, has: boolean): void => { o.physicsState = state; o.setupHasLights = has; };
+    lit(r.inB, PhysicsState.LightingOn | PhysicsState.Static, true);
+    lit(r.inC, PhysicsState.Static, true); // lights in the Setup, LightingOn clear: nothing to keep
+    const noLights = addObject(r.som, r.scene, 6, cellId(C));
+    lit(noLights, PhysicsState.LightingOn, false); // LightingOn alone (the constructor default) with no LightInfo: nothing to keep
     r.som.applyFloodCull(new Set([A]), 0);
-    expect(drawn(r.inB, r.inC)).toEqual([true, false]);
+    expect(drawn(r.inB, r.inC, noLights)).toEqual([true, false, false]);
+    expect([r.inB, r.inC, noLights].map((o) => o._culledByCell === true)).toEqual([false, true, true]);
+    // The state is read every frame: the lamp going out puts it back under the cull on the next frame.
+    newFrame(r.som);
+    r.inB.physicsState = PhysicsState.Static;
+    r.inB.record!.drawn = true;
+    r.som.applyFloodCull(new Set([A]), 0);
+    expect(drawn(r.inB)).toEqual([false]);
   });
 
   it('a root that is already hidden, or hangs under something other than the scene (a held item), is left alone', () => {

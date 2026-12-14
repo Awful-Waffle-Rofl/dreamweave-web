@@ -7,7 +7,7 @@
  */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
-import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
+import { PLACEMENT_RESTING, acFrameMatrix, lightColourRule, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, ServerObjects, type ObjectRec, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { CellIdLookup, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches, pickObjectLights } from '../packages/acgl2/src/world/ObjectLights.js';
 import { addChain, addMesh, rig } from './_harness/acgl2WorldRig.ts';
@@ -204,21 +204,97 @@ describe('the lights of a server object (collectLights)', () => {
     expect(collect().d.count).toBe(0);
   });
 
-  // Retail CPhysicsObj::set_hidden keeps an object's Setup lights; the feed's unfile/hide takes them out (above). Tracked in slice C1b-3f-4.
-  it.todo('hidden object keeps its lights (retail set_hidden)');
-  it('hide takes the lights out until the next pose; remove takes them out for good; an unposed object has none', () => {
+  // C1b-3f-4. Retail `CPhysicsObj::set_hidden @ 00514c60` and `set_nodraw @ 0050fca0` flip the state bit and the parts' no-draw (and `CObjCell::hide_object @ 0052be30` tells
+  // the voyeurs): nothing there touches the LIGHTLIST, which `CPartArray::AddLightsToCell @ 00517ea0` filed in the object's cell. Only `CPhysicsObj::leave_cell @ 00510f50`
+  // (-> `CPartArray::RemoveLightsFromCell @ 00517ef0`) takes them out of it.
+  it('a hidden object keeps its lights where its last pose put them (retail set_hidden / set_nodraw); the pool still decides by the object\'s cells', () => {
+    const { so, pool, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(100, 5, 200), null, CELL, 1);
+    expect(so.hide(h)).toBe(true);
+    expect(so.isFiled(h)).toBe(false); // not drawn ...
+    const { d } = collect();
+    expect(d.count).toBe(2); // ... still lit
+    expect(Array.from(d.data.subarray(0, 3))).toEqual([101, 8, 202]); // at the pose it was hidden at
+    expect(Array.from(d.rank.subarray(0, 3))).toEqual([100, 5, 200]);
+    pool.ids.clear(); // its cell leaves the visible set: no light, as for a drawn object
+    expect(collect().d.count).toBe(0);
+    pool.ids.add(0xa9b40151);
+    expect(collect().d.count).toBe(2);
+    so.setPose(h, entry(1, 0, 0), null, CELL, 1); // drawn again: the same two lights, at the new pose
+    expect(collect().d.count).toBe(2);
+    expect(collect().d.data[0]).toBe(2);
+  });
+  it('hide(h, true) is leave_cell: the object is in no cell, its lights are in none, and only the next pose puts them back', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1);
+    so.hide(h, true);
+    expect(collect().d.count).toBe(0);
+    expect(so.litObjects).toBe(1); // the lights are still the object's (LightingOn), just in no cell
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1);
+    expect(collect().d.count).toBe(2);
+  });
+  it('created and never posed there are no lights; hide keeps them; remove takes them out for good', () => {
     const { so, collect } = lights();
     const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     expect(collect().d.count).toBe(0); // created, not posed
     so.setPose(h, entry(0, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
     so.hide(h);
-    expect(collect().d.count).toBe(0);
-    expect(so.litObjects).toBe(1); // still the object's lights, just not in the world
-    so.setPose(h, entry(1, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
     so.remove(h);
     expect([so.litObjects, collect().d.count]).toEqual([0, 0]);
+  });
+  it('LightingOn cleared on a hidden object destroys its lights (set_state), set again rebuilds them in the cell it was hidden in', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1);
+    so.hide(h);
+    so.setPhysicsState(h, 0);
+    expect(collect().d.count).toBe(0);
+    so.setPhysicsState(h, PHYSICS_LIGHTING_ON);
+    expect(collect().d.count).toBe(2);
+  });
+  it('a torch held by a hidden holder still lights, in the holder\'s cells (its child\'s lights stay, SetNoDrawInternal only no-draws the parts); detach takes the item\'s lights out', () => {
+    const { so, collect } = lights();
+    const holder = so.create({ setupId: HOLDER_ID, physicsState: 0 });
+    const torch = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(so.attach(holder, torch, 1)).toBe(true);
+    expect(collect().d.count).toBe(2);
+    so.hide(holder);
+    expect(collect().d.count).toBe(2); // holder not drawn, torch still in the holder's cell
+    so.hide(holder, true);
+    expect(collect().d.count).toBe(0); // the holder left the world: so did the torch
+    so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(collect().d.count).toBe(2);
+    so.detach(torch);
+    expect(collect().d.count).toBe(0);
+  });
+
+  it('a spell tint replaces a WHITE Setup light\'s colour and leaves a coloured one (rgb rule); 1999\'s intensity-only rule keeps every light white, tint or not', () => {
+    const { so, collect } = lights();
+    const tint = [0.9, 0.3, 0.1] as const;
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON, lightTint: tint });
+    const plain = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1); so.setPose(plain, entry(500, 0, 0), null, CELL, 1);
+    const d = collect().d;
+    // order: tinted object (red light, white light), then the untinted one
+    expect(Array.from(d.data.subarray(3, 6))).toEqual([1, 0, 0]);      // the red DAT light is not white: its own colour
+    expect(Array.from(d.data.subarray(11, 14))).toEqual([0.9, 0.3, 0.1]); // the white one takes the tint
+    expect(Array.from(d.data.subarray(19, 22))).toEqual([1, 0, 0]);
+    expect(Array.from(d.data.subarray(27, 30))).toEqual([1, 1, 1]);    // no tint: white stays white
+    const rule = lightColourRule.value;
+    try {
+      lightColourRule.value = 'intensityOnly';
+      const t = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON, lightTint: tint });
+      so.setPose(t, entry(900, 0, 0), null, CELL, 1);
+      const e = collect().d;
+      const last = e.count - 2;
+      expect(Array.from(e.data.subarray(last * 8 + 3, last * 8 + 6))).toEqual([1, 1, 1]); // the red light is white under 1999
+      expect(Array.from(e.data.subarray((last + 1) * 8 + 3, (last + 1) * 8 + 6))).toEqual([1, 1, 1]); // and the tint is not read
+    } finally { lightColourRule.value = rule; }
   });
 
   it('the lights follow the pose: a moved object moves its lights, with no allocation once the lists have grown', () => {

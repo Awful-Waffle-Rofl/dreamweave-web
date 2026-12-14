@@ -14,9 +14,8 @@ import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import * as fs from 'fs';
 import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager, carriesLights } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { objectLightsOf } from '../packages/renderer/src/effects/ObjectLights.js';
 import { setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { resolvePlayScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -76,29 +75,27 @@ const hookScript = (on: number) => ({
 describe('SetLight hook → CPhysicsObj::set_lights on the server object', () => {
   it('lights off: LightingOn cleared, the Setup lights destroyed; the material is untouched', () => {
     const { obj, player, mat } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
-    const [pl] = objectLightsOf(obj.mesh!);
-    expect(pl).toBeDefined();
+    expect(carriesLights(obj)).toBe(true);
     player.play(hookScript(0), scriptAnchor(obj.mesh!));
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(0);
     expect(obj.physicsState & PhysicsState.Missile).toBe(PhysicsState.Missile);
-    expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
-    expect(pl.parent).toBeNull();
+    expect(carriesLights(obj)).toBe(false); // acgl2's feed reads this state and takes the lights down on the edge (verify-acgl2-object-lights)
     expect(mat.emissiveIntensity).toBe(0.5);
   });
 
   it('lights on: LightingOn set and the lights built (InitLights)', () => {
     const { obj, player } = rig(0);
-    expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
+    expect(carriesLights(obj)).toBe(false);
     player.play(hookScript(1), scriptAnchor(obj.mesh!));
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(PhysicsState.LightingOn);
-    expect(objectLightsOf(obj.mesh!)).toHaveLength(1);
+    expect(carriesLights(obj)).toBe(true);
   });
 
   it('a later server SetState still decides (the hook is a local state change)', () => {
     const { som, obj, player } = rig(PhysicsState.LightingOn);
     player.play(hookScript(0), scriptAnchor(obj.mesh!));
     som.setPhysicsState(obj.guid, PhysicsState.LightingOn);
-    expect(objectLightsOf(obj.mesh!)).toHaveLength(1);
+    expect(carriesLights(obj)).toBe(true);
   });
 
   it('an anchor that is not a server object is left alone', () => {
@@ -130,10 +127,10 @@ describe.skipIf(!fs.existsSync(PORTAL_DAT))('DAT: ProjectileCollision → 0x3300
   it('played on a lit bolt, the real script hides it and destroys its light', () => {
     const script = PhysicsScript.read(new DatReader(portal.getFileData(0x33000109)!));
     const { obj, player } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
-    expect(objectLightsOf(obj.mesh!)).toHaveLength(1);
+    expect(carriesLights(obj)).toBe(true);
     player.play(script, scriptAnchor(obj.mesh!));
     expect(obj.mesh!.visible).toBe(false);
-    expect(objectLightsOf(obj.mesh!)).toHaveLength(0);
+    expect(carriesLights(obj)).toBe(false);
   });
 });
 
