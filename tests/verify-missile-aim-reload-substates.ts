@@ -146,11 +146,12 @@ describe('fileHeldCopy - CHILDLIST::add_child @ 0051b270 appends; only the same 
     expect(released).toEqual([]);
     expect(holder.held).toEqual([atlatl, dart1]); // two siblings on the HOLDER, the same location; the dart never nests on the atlatl (fdf0e334 did that only through a part_N name collision)
     expect(atlatl.held).toEqual([]);
+    const dart1Epoch = dart1.epoch;
     // The same dart parented again (the next reload) replaces its old copy only: the old one is released (scripts stopped) first, the atlatl stays.
     const dart2 = fileHeldCopy(holder, 0x80001462, 1, NaN, { setupId: 2, objScale: 1 }, (r) => released.push(r.heldGuid));
     expect(released).toEqual([0x80001462]);
     expect(holder.held).toEqual([atlatl, dart2]);
-    expect(dart2).not.toBe(dart1);
+    expect(dart2.epoch).not.toBe(dart1Epoch); // the old copy's record went back to the pool (LIFO: the new copy may be handed the same one) and is a new incarnation
     dropHeldRecordsOf(holder);
   });
 });

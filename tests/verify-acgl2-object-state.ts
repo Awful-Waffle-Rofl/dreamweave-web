@@ -1090,7 +1090,7 @@ describe('the feed reads a held copy\'s record', () => {
     r.run(3);
     const first = attachedHandle(r);
     expect(r.layer.attached.size).toBe(1);
-    const part = copy.parent!;
+    const part = holder.mesh.getObjectByName('part_1')!;
     takeCopyOff(copy);
     const again = new THREE.Group(); again.name = 'wielded_3'; again.userData.wieldedGuid = item.guid;
     hangCopy(part, again);
