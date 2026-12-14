@@ -92,7 +92,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     // (install.ts resets `hidden` the same way), not the adopter's, so the probe counts the pushes instead.
     const sink = { n: 0, push(_o: THREE.Object3D): number { return ++this.n; } };
     const list = sink as unknown as THREE.Object3D[];
-    const stepList = (): void => { sink.n = 0; adopter.frame(target, list); };
+    const stepList = (): void => { sink.n = adopter.frame(target); };
     for (let i = 0; i < 8; i++) stepList();
     expect(adopter.adopted).toBeGreaterThanOrEqual(8); // 2 quest markers (4 items), 2 pins (beam + pool + label each) and the patrol rings are all in
     expect(sink.n).toBeGreaterThanOrEqual(5); // quest roots, pin beams, pools and labels, the Nav beam and ring, the Patrol group
@@ -103,7 +103,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     // the positive control: the probe is sighted here (a closure and a fresh array per frame read far above the limit)
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; quest.forEachMarker(() => visit()); adopter.frame(target, [] as THREE.Object3D[]); }, { frames: 2000, warmup: 20000 });
+    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; quest.forEachMarker(() => visit()); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
     expect(leaky.bytesPerFrame, describeAlloc(leaky)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
 });

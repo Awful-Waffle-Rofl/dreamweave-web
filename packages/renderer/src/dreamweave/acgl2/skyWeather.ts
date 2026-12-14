@@ -13,7 +13,7 @@
  * `PhysicsScriptDeps.skyEmitterSink`, and three builds nothing for it. This class keeps each carrier's world matrix current for acgl2 and steps the two SKY layers.
  * STEP OWNER: this class steps only `target.skyParticles` (each layer once per frame, only while a carrier exists); it never calls the main manager's `update`, so the
  * world's particle feed stays the single owner of the world emitters' step and a later feed cannot double-step them.
- * When acgl2 is not drawing the sky at the moment an emitter is created (an Enhanced sky layer is on, `threeSky`, acgl2 off) the sink declines and three's own emitter is built.
+ * When acgl2 is not drawing the sky at the moment an emitter is created (acgl2 off) the sink declines and three's own emitter is built.
  */
 import type * as THREE from 'three';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';

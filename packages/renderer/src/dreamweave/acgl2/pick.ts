@@ -51,7 +51,7 @@ function drawnFilterOf(feed: Acgl2PickFeed): (guid: number) => boolean {
 }
 
 /**
- * `threeOff` (M6, `Acgl2Installation.threeDrawsNothing()`: `knobs.threeOff` while acgl2 is on): three draws nothing in the world frame, so an object acgl2 did not draw is absent and
+ * `threeOff` (M6, `Acgl2Installation.threeDrawsNothing()`: the hook being installed): three draws nothing in the world frame, so an object acgl2 did not draw is absent and
  * three's raycast over objects is NOT asked, whether or not the feed is attached. acgl2's own half then answers only when `drewFrame` is true (acgl2 drew the last frame to the
  * end): after a frame three drew alone, or a failure, the feed's last-frame pick data is stale and nothing is found. Once acgl2 is off `threeOff` is false and three picks
  * again. The local player's own hit (`selfHitUnderRay`, main.ts) is a separate raycast over three's player model and is kept either way.

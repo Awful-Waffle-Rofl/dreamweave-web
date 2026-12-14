@@ -8,7 +8,7 @@
 # `sim run` starts the command on ANOTHER machine, where an exported variable does not arrive: put the number in the command itself, for example
 #
 #   bash tools/crowd-spot-lock.sh -- timeout -k 30 <max-wait+budget+2m> sim run --class batch --max-wait 40m --budget 30m --mem 5 \
-#     --source worktree:<abs path> --repo dreamweave-web --label crowd-ab -- env CROWD_SPOT={spot} bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts --scenario crowd-ml-n40-day ...
+#     --source worktree:<abs path> --repo dreamweave-web --label crowd-ab -- env CROWD_SPOT={spot} bash tools/acgl2-live-twin.sh npx tsx tools/perf-ablate.ts --scenario crowd-ml-n40-day ...
 #
 # The lock files are $CROWD_SPOT_LOCK_DIR/crowd-spot-<n>.lock (default: ${TMPDIR:-/tmp}/crowd-spot-locks; every agent must use the SAME directory, so set it in the
 # environment you launch from). With no free spot it waits, polling every 5 s, up to --wait seconds (default 3600), then exits 75. It prints `[crowd-spot-lock] spot <n>`

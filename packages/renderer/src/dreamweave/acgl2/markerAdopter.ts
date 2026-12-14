@@ -4,9 +4,8 @@
  *
  * The overlay classes (QuestMarkerOverlay, PinBeamOverlay, NavWaypointOverlay, PatrolMarkerOverlay) keep ALL their logic: which marker exists, where, how big, which colour, which
  * label text. They keep building their three meshes and moving them every frame, exactly as when three draws them; only the DRAWING moves. Once per acgl2 frame this adopter reads
- * what those meshes say (position, scale, yaw, material colour and opacity, the label canvas) and queues it into acgl2 as plain numbers (`MarkerTarget.next()`), then hands the
- * three objects back to the frame to leave out of three's main pass, so nothing is drawn twice. The hand-back is per frame and total, as the horizon ring's: a frame this adopter
- * does not take (acgl2 off, a lost context, `?acgl2markers=0`, a marker whose geometry acgl2 cannot take) leaves `active` false / that marker visible to three.
+ * what those meshes say (position, scale, yaw, material colour and opacity, the label canvas) and queues it into acgl2 as plain numbers (`MarkerTarget.next()`). A frame this adopter
+ * does not take (acgl2 off, a lost context, a marker whose geometry acgl2 cannot take) leaves `active` false / that marker absent.
  *
  * What the conversion carries over from the three materials (and where it matters):
  *  - colour: `material.color` (LINEAR, as THREE.Color holds it) times the vertex colours, encoded once at the end (shaders/marker.ts). Opacity: `material.opacity`.
@@ -94,10 +93,9 @@ export class MarkerAdopter {
   get adopted(): number { return this.items; }
 
   /**
-   * Once per frame acgl2 draws, after the overlays moved their meshes (the frame loop) and before acgl2's `drawAlpha`. `target` null is `release()`. The three objects acgl2 now draws
-   * are pushed to `out` (the frame hides them from three's main pass). Returns how many items were queued.
+   * Once per frame acgl2 draws, after the overlays moved their meshes (the frame loop) and before acgl2's `drawAlpha`. `target` null is `release()`. Returns how many items were queued.
    */
-  frame(target: MarkerTarget | null, out: THREE.Object3D[]): number {
+  frame(target: MarkerTarget | null): number {
     if (target === null) { this.release(); return 0; }
     if (this.target !== target) {
       if (this.target) this.target.active = false;
@@ -107,16 +105,16 @@ export class MarkerAdopter {
     target.begin();
     let n = 0;
     const quest = this.src.quest(), pins = this.src.pins(), nav = this.src.nav(), patrol = this.src.patrol();
-    if (quest) n += this.quest(target, quest, out);
-    if (pins) n += this.pins(target, pins, out);
-    if (nav) n += this.nav(target, nav, out);
-    if (patrol) n += this.patrol(target, patrol, out);
+    if (quest) n += this.quest(target, quest);
+    if (pins) n += this.pins(target, pins);
+    if (nav) n += this.nav(target, nav);
+    if (patrol) n += this.patrol(target, patrol);
     target.active = n > 0;
     this.items = n;
     return n;
   }
 
-  /** Hand every marker back to three: acgl2 stops drawing them. Its copies stay (the next adopting frame checks each geometry and texture's version). */
+  /** acgl2 stops drawing the markers. Its copies stay (the next adopting frame checks each geometry and texture's version). */
   release(): void {
     if (this.target) this.target.active = false;
     this.target = null;
@@ -136,7 +134,7 @@ export class MarkerAdopter {
   private listenGeometry(geo: THREE.BufferGeometry): void {
     if (this.meshListened.has(geo)) return;
     this.meshListened.add(geo);
-    // Through `mirroredInto`, not `target`: acgl2 keeps its copy while the adopter is released (a frame three draws), and a dispose in that window must still free it.
+    // Through `mirroredInto`, not `target`: acgl2 keeps its copy while the adopter is released (a frame acgl2 does not draw), and a dispose in that window must still free it.
     geo.addEventListener('dispose', () => {
       const s = this.meshes.get(geo);
       this.meshes.delete(geo);
@@ -251,25 +249,25 @@ export class MarkerAdopter {
     return true;
   }
 
-  private beamPoolLabel(t: MarkerTarget, beam: THREE.Mesh | null, pool: THREE.Mesh | null, label: THREE.Sprite | null, out: THREE.Object3D[]): number {
+  private beamPoolLabel(t: MarkerTarget, beam: THREE.Mesh | null, pool: THREE.Mesh | null, label: THREE.Sprite | null): number {
     let n = 0;
-    if (beam && beam.visible && beam.parent !== null && this.colorMesh(t, beam, V_PLAIN)) { out.push(beam); n++; }
-    if (pool && pool.visible && pool.parent !== null && this.colorMesh(t, pool, V_PLAIN)) { out.push(pool); n++; }
-    if (label && label.visible && label.parent !== null && this.sprite(t, label)) { out.push(label); n++; }
+    if (beam && beam.visible && beam.parent !== null && this.colorMesh(t, beam, V_PLAIN)) { n++; }
+    if (pool && pool.visible && pool.parent !== null && this.colorMesh(t, pool, V_PLAIN)) { n++; }
+    if (label && label.visible && label.parent !== null && this.sprite(t, label)) { n++; }
     return n;
   }
 
-  private pins(t: MarkerTarget, o: PinBeamOverlay, out: THREE.Object3D[]): number {
+  private pins(t: MarkerTarget, o: PinBeamOverlay): number {
     let n = 0;
-    for (let slot = 1; slot <= PIN_SLOT_COUNT + 1; slot++) n += this.beamPoolLabel(t, o.beamOf(slot), o.poolOf(slot), o.labelOf(slot), out);
+    for (let slot = 1; slot <= PIN_SLOT_COUNT + 1; slot++) n += this.beamPoolLabel(t, o.beamOf(slot), o.poolOf(slot), o.labelOf(slot));
     return n;
   }
 
-  private nav(t: MarkerTarget, o: NavWaypointOverlay, out: THREE.Object3D[]): number {
-    return this.beamPoolLabel(t, o.beamMesh, o.ringMesh, o.labelSprite, out);
+  private nav(t: MarkerTarget, o: NavWaypointOverlay): number {
+    return this.beamPoolLabel(t, o.beamMesh, o.ringMesh, o.labelSprite);
   }
 
-  private patrol(t: MarkerTarget, o: PatrolMarkerOverlay, out: THREE.Object3D[]): number {
+  private patrol(t: MarkerTarget, o: PatrolMarkerOverlay): number {
     const group = o.group;
     if (!group.visible || group.parent === null) return 0;
     // Every visible child is checked before any is queued: a child acgl2 cannot take leaves the whole group to three (never half drawn twice, as the quest marker's two halves).
@@ -279,16 +277,14 @@ export class MarkerAdopter {
     let n = 0;
     if (o.ribbon.visible && this.colorMesh(t, o.ribbon, V_PLAIN, true)) n++;
     for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.colorMesh(t, rings[i], V_FLAT_X)) n++;
-    if (n > 0) out.push(group);
     return n;
   }
 
   /** The quest walk's per-frame inputs and result, read by `visitQuest` (one function made once: the walk allocates no closure per frame). */
   private questT: MarkerTarget | null = null;
-  private questOut: THREE.Object3D[] | null = null;
   private questN = 0;
   private readonly visitQuest = (m: QuestMarkerView): void => {
-    const t = this.questT!, out = this.questOut!;
+    const t = this.questT!;
     if (m.root.parent === null) return;
     // Both halves are checked before either is queued: a marker acgl2 cannot take whole stays three's, never half drawn twice.
     const bodyId = this.meshId(t, m.bodyGeometry, V_MIRROR_X), outlineId = this.meshId(t, m.outlineGeometry, V_MIRROR_X);
@@ -296,14 +292,13 @@ export class MarkerAdopter {
     if (bodyId < 0 || outlineId < 0 || bodyTex === -2 || outlineTex === -2) return;
     this.glyph(t, m, bodyId, m.bodyMaterial, bodyTex);
     this.glyph(t, m, outlineId, m.outlineMaterial, outlineTex);
-    out.push(m.root);
     this.questN += 2;
   };
 
-  private quest(t: MarkerTarget, o: QuestMarkerOverlay, out: THREE.Object3D[]): number {
-    this.questT = t; this.questOut = out; this.questN = 0;
+  private quest(t: MarkerTarget, o: QuestMarkerOverlay): number {
+    this.questT = t; this.questN = 0;
     o.forEachMarker(this.visitQuest);
-    this.questT = null; this.questOut = null;
+    this.questT = null;
     return this.questN;
   }
 

@@ -5,10 +5,9 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, rendererChoice, type RendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
-import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
@@ -17,11 +16,9 @@ import type { WorldParticleAdopter, WorldParticleManager } from '../packages/ren
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import type { MarkerAdopter, MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
 import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
-import type { SkyCloudAdopter, SkyCloudTarget, SkyCloudVerdict } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
-import type { SkyDetailAdopter, SkyDetailVerdict } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
+import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
+import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyVeilAdopter, SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.ts';
-import type { SkyLayersPorted } from '../packages/renderer/src/dreamweave/acgl2/skySource.ts';
-import { legacyInstall } from './_harness/acgl2LegacyInstall.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -59,16 +56,13 @@ describe('acgl2 executor switches (?acgl2exec)', () => {
 });
 
 describe('acgl2 pick predicates (M6 threeOff)', () => {
-  it('threeDrawsNothing is the knob while acgl2 is on, and false the moment it is off (three picks again)', async () => {
+  it('threeDrawsNothing is true from install on, and stays true when acgl2 is switched off (a blank world, never a three frame)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     expect(r.inst.threeDrawsNothing()).toBe(true); // the landed threeOff installs the hook with the switch: from then on every frame is acgl2's (a clear until it is built), so three is out of the find too
     await r.settle();
     expect(r.inst.threeDrawsNothing()).toBe(true);
     r.inst.setEnabled(false);
-    expect(r.inst.threeDrawsNothing()).toBe(false);
-    const noKnob = rig({ search: '?acgl2=1' });
-    await noKnob.settle();
-    expect(noKnob.inst.threeDrawsNothing()).toBe(false);
+    expect(r.inst.threeDrawsNothing()).toBe(true); // switched off is a blank world: the hook stays, three still draws nothing
   });
 
   it('under threeOff: a drawn frame sets drewFrame, a clear frame clears it, and a failure keeps three out of the find (the hook stays, every frame is a clear)', async () => {
@@ -120,36 +114,31 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
   });
 });
 
-describe('the install reads the renderer choice, never the URL (rendererChoice, switch.ts)', () => {
-  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true };
+describe('the install turns acgl2 on and never reads the URL for it (switch.ts)', () => {
 
-  it('a handed choice turns acgl2 on and starts the handle three-off, whatever the search says', async () => {
-    const r = rig({ search: '', choice: ACGL2 });
+  it('the install turns acgl2 on whatever the search says', async () => {
+    const r = rig({ search: '' });
     await r.settle();
-    expect(r.inst.handle.knobs.threeOff).toBe(true);
     expect(r.loads.n).toBe(1);
     expect(r.inst.handle.enabled).toBe(true);
   });
   it('the page choice is what decides, not a URL spelling in the search: no `?acgl2=1` is needed, and `?acgl2=0` or `?renderer=three` change nothing', async () => {
     for (const search of ['', '?acgl2=0', '?renderer=three', '?acgl2=off&renderer=three']) {
-      const r = rig({ search, choice: rendererChoice() });
+      const r = rig({ search });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
-      expect(r.inst.handle.knobs.threeOff).toBe(true);
     }
   });
   it('no search spelling asks for three back: `?acgl2threeoff=0` starts the handle three-off like any other page', async () => {
     for (const search of ['?acgl2threeoff=0', '?acgl2threeoff=off&renderer=three']) {
-      const r = rig({ search, choice: rendererChoice() });
+      const r = rig({ search });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
-      expect(r.inst.handle.knobs.threeOff).toBe(true);
     }
   });
 });
 
 describe('acgl2 failure: a blank world and a notice, never a three.js frame', () => {
-  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true };
   afterEach(() => { threeOffGate.active = null; });
 
   it('the notice text is short and plain', () => {
@@ -159,7 +148,6 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   /** After a failure: every frame is a clear (no plain three render), the handle is off, and the notice was given once. */
   const expectBlank = (r: ReturnType<typeof rig>, notices: Array<string | null>): void => {
     expect(r.inst.handle.enabled).toBe(false);
-    expect(r.inst.handle.knobs.threeOff).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
     r.renders.length = 0;
     r.frame();
@@ -173,9 +161,9 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     ['an unhealthy device', { health: { ok: false, reason: 'self-check failed' } as Acgl2Health }],
     ['a program link failure', { linkFail: 'fragment shader: link error' }],
   ])('%s: the world is blank and the player is told, on the player path', async (_name, opts) => {
-    for (const choice of [ACGL2]) {
+    for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
-      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2(opts) });
+      const r = rig({ search: '', notices, acgl2: fakeAcgl2(opts) });
       await r.settle();
       expectBlank(r, notices);
       expect(r.logs.join('\n')).toMatch(/\[acgl2\] failed/);
@@ -184,7 +172,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('a module that does not load: the world is blank and the player is told', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, loadFails: true });
+    const r = rig({ search: '', notices, loadFails: true });
     await r.settle();
     await r.settle();
     expectBlank(r, notices);
@@ -192,15 +180,15 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('missing client dats: the world is blank and the player is told', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, dats: null });
+    const r = rig({ search: '', notices, dats: null });
     await r.settle();
     expectBlank(r, notices);
   });
 
   it('a throw while drawing: the failed frame is not redrawn by three, every frame after is a clear, the player is told once', async () => {
-    for (const choice of [ACGL2]) {
+    for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
-      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+      const r = rig({ search: '', notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       r.renders.length = 0;
@@ -215,7 +203,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     ['a throw in the host before the frame (the sky root list)', { skyPivotsFn: () => { throw new Error('sky roots broke'); } }],
   ])('%s: one notice, a blank world, no three frame and no throw on any later frame', async (_name, extra) => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, ...extra });
+    const r = rig({ search: '', notices, ...extra });
     await r.settle();
     expect(r.inst.handle.enabled).toBe(true);
     expect(() => r.frame()).not.toThrow(); // the frame that threw is absorbed, not rethrown into the render loop
@@ -228,7 +216,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('a clear that keeps throwing after the first failure: still exactly one notice, no throw, no plate rebuilt per frame', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    const r = rig({ search: '', notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
     await r.settle();
     r.frame(); // the draw throw: the first failure, the one notice
     expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
@@ -243,7 +231,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     const notices: Array<string | null> = [];
     let broken = false;
     const horizon = { frame: () => null, release: () => { if (broken) throw new Error('release broke'); } } as unknown as HorizonAdopter;
-    const r = rig({ search: '', choice: ACGL2, notices, horizon, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    const r = rig({ search: '', notices, horizon, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
     await r.settle();
     r.frame(); // the draw throw: the first failure, the one notice
     expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
@@ -254,9 +242,9 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   });
 
   it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
-    for (const choice of [ACGL2]) {
+    for (const choice of ['acgl2']) {
       const notices: Array<string | null> = [];
-      const r = rig({ search: '', choice, notices, acgl2: fakeAcgl2({ restoreThrows: true }) });
+      const r = rig({ search: '', notices, acgl2: fakeAcgl2({ restoreThrows: true }) });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
       r.canvas.dispatchEvent(new Event('webglcontextlost'));
@@ -266,7 +254,6 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
       expect(r.renders).not.toContain('plain'); // a lost device is a clear, not a three frame
       r.canvas.dispatchEvent(new Event('webglcontextrestored'));
       expect(r.inst.handle.enabled).toBe(false);
-      expect(r.inst.handle.knobs.threeOff).toBe(true);
       expect(notices).toEqual([ACGL2_FAILURE_NOTICE, ACGL2_FAILURE_NOTICE]);
       r.renders.length = 0;
       r.frame();
@@ -277,7 +264,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it('a device that was lost and came back: the notice goes up, then is taken down, and acgl2 draws again', async () => {
     const notices: Array<string | null> = [];
-    const r = rig({ search: '', choice: ACGL2, notices });
+    const r = rig({ search: '', notices });
     await r.settle();
     r.canvas.dispatchEvent(new Event('webglcontextlost'));
     expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
@@ -289,20 +276,15 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
 describe('acgl2 in a release build', () => {
   it('a release page drops every URL knob, so the handle runs on the defaults: acgl2, three off', () => {
-    const search = '?acgl2=1&acgl2threeoff=0&acgl2particles=0&acgl2skip=creature&acgl2sky=0&acgl2skyveil=0&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
+    const search = '?acgl2=1&acgl2threeoff=0&acgl2skip=creature&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
     const rel = acgl2SearchFor(search, false);
     expect(rel).toBe('');
-    expect(rendererChoice()).toEqual({ renderer: 'acgl2', threeOff: true });
     expect(createAcgl2Handle(rel).knobs).toEqual(createAcgl2Handle().knobs);
     expect(acgl2ExecFromSearch(rel)).toEqual(ACGL2_EXEC_DEFAULT);
     expect(acgl2FilterSpace(rel)).toBe('gamma');
     expect(acgl2TextureBudgetBytes(rel)).toBeUndefined();
     // discriminates: the unfiltered search does carry the knobs
-    expect(createAcgl2Handle(search).knobs.particles).toBe(false);
-    expect(createAcgl2Handle(search).knobs.threeOff).toBe(true); // even the unfiltered search cannot turn three back on
-    // the sky layers' opt-outs are debug knobs too: a release page keeps them ON
-    expect(createAcgl2Handle(search).knobs).toMatchObject({ sky: false, skyVeil: false });
-    expect(createAcgl2Handle(rel).knobs).toMatchObject({ sky: true, skyClouds: true, skyDetail: true, skyVeil: true });
+    expect(createAcgl2Handle(search).knobs.objects.skipCreature).toBe(true);
   });
   it('the diagnostics build with its debug tools on passes the search through untouched', () => {
     expect(acgl2SearchFor('?acgl2=1&acgl2sky=1', true)).toBe('?acgl2=1&acgl2sky=1');
@@ -314,7 +296,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, markers: true, sky: true, skyClouds: true, skyDetail: true, skyVeil: true, shadow: null, threeOff: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -328,7 +310,7 @@ describe('__ac.acgl2 handle', () => {
 describe('the local player\'s kill switch (A4.7b)', () => {
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
-    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true });
+    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true });
     const both = createAcgl2Handle('?acgl2skip=Self, player').knobs.objects;
     expect(both.skipSelf).toBe(true);
     expect(both.skipPlayer).toBe(true);
@@ -382,7 +364,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { choice?: RendererChoice; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPivotsFn?: () => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -412,12 +394,11 @@ function rig(opts: { choice?: RendererChoice; notices?: Array<string | null>; ov
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
-    host, search: opts.search ?? '', ...(opts.choice ? { choice: opts.choice } : legacyInstall(opts.search ?? '')), notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
-    roots: { sky: () => [sky], ported: () => [land], skyPivots: opts.skyPivotsFn ?? (opts.skyPivots ? () => [pivot] : undefined), ...(opts.skyThreeLeft === undefined ? {} : { skyThreeLeft: () => opts.skyThreeLeft! }) },
+    host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
+    roots: { skyPivots: opts.skyPivotsFn ?? (() => (opts.skyPivots ? [pivot] : null)) },
     sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
-    setVisible: opts.setVisible,
     worldParticles: opts.worldParticles,
     horizon: opts.horizon,
     markers: opts.markers,
@@ -443,19 +424,6 @@ function rig(opts: { choice?: RendererChoice; notices?: Array<string | null>; ov
 }
 
 describe('acgl2 install / switch', () => {
-  it('is off by default: the handle exists and reads off, nothing is built, no hook, the frame is the plain one', async () => {
-    const r = rig();
-    await r.settle();
-    expect(r.bag.acgl2).toBe(r.inst.handle);
-    expect(r.inst.handle.enabled).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
-    expect(r.inst.info().built).toBe(false);
-    expect(r.loads.n).toBe(0); // the module is not even imported until the switch is first turned on
-    r.frame();
-    expect(r.renders).toEqual(['plain']);
-    expect(r.a.calls).toEqual([]);
-  });
-
   it('the instance is built with retail gamma-space texture filtering unless ?acgl2filter=linear asks for the measurement mode', async () => {
     const def = rig({ search: '?acgl2=1' });
     await def.settle();
@@ -472,41 +440,30 @@ describe('acgl2 install / switch', () => {
     expect(r.inst.handle.enabled).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
-    expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'invalidate', 'begin', 'opaque', 'invalidate', 'alpha']);
-    expect(r.inst.handle.frameMs).toBe(1.0); // two timed spans (beginFrame+drawOpaque, drawAlpha) of 0.5 ms each on the fake clock
+    expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'gl:clear', 'invalidate', 'begin', 'opaque', 'alpha']);
+    expect(r.inst.handle.frameMs).toBe(0.5); // one timed span (beginFrame through drawAlpha): two reads of the 0.5 ms fake clock
     expect(r.inst.handle.stats).toEqual(STATS);
     expect(r.inst.handle.stats).not.toBe(STATS); // a copy: the page holds this object
   });
 
-  it('setEnabled toggles live in both directions; off restores the plain frame and zeroes the handle', async () => {
+  it('setEnabled(false) is a blank world, never a three frame: the hook stays, the handle reads zero, and setEnabled(true) draws again', async () => {
     const r = rig();
     expect(await r.enable()).toBe(true);
     r.frame();
-    // the sky pre-pass renders the host's private scene (not `scene`, so it reads 'empty' here), then the main pass: sky and ported hidden, nothing else visible
-    expect(r.renders).toEqual(['empty', '0 meshes']);
+    expect(r.renders).toEqual([]);
     expect(r.inst.handle.stats.draws).toBe(41);
-    r.renders.length = 0;
     expect(r.inst.setEnabled(false)).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.host.worldDrawHook).not.toBeNull();
     expect(r.inst.handle.enabled).toBe(false);
     expect(r.inst.handle.frameMs).toBe(0);
     expect(r.inst.handle.stats.draws).toBe(0);
+    r.a.calls.length = 0;
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
+    expect(r.a.calls).not.toContain('begin');
     expect(r.inst.setEnabled(true)).toBe(true);
-    expect(r.host.worldDrawHook).not.toBeNull();
-  });
-
-  it('the legacyPrepass knob puts the old pre-pass back (the world scene rendered with everything else hidden), and clearing it returns to the private sky scene', async () => {
-    const r = rig();
-    await r.enable();
-    r.inst.handle.knobs.legacyPrepass = true;
     r.frame();
-    expect(r.renders).toEqual(['1 meshes', '0 meshes']); // pre-pass: only the sky visible in `scene`; main pass: neither sky nor ported
-    r.renders.length = 0;
-    r.inst.handle.knobs.legacyPrepass = false;
-    r.frame();
-    expect(r.renders).toEqual(['empty', '0 meshes']);
+    expect(r.a.calls).toContain('begin');
   });
 
   it('a toggle before the module loads is applied when it arrives', async () => {
@@ -546,7 +503,7 @@ describe('acgl2 install / switch', () => {
     expect(r.logs[0]).toContain('chunk 404');
   });
 
-  it('indoors / dungeon (outdoors() false): the WHOLE frame is three\'s plain pass and the handle reads zero for it', async () => {
+  it('indoors / dungeon (outdoors() false): the whole frame is a clear and the handle reads zero for it', async () => {
     const r = rig();
     await r.enable();
     r.frame();
@@ -554,8 +511,8 @@ describe('acgl2 install / switch', () => {
     r.a.calls.length = 0; r.renders.length = 0;
     r.state.outdoors = false;
     r.frame();
-    expect(r.renders).toEqual(['plain']);
-    expect(r.a.calls).toEqual([]);
+    expect(r.renders).toEqual([]);
+    expect(r.a.calls).not.toContain('begin');
     expect(r.inst.handle.enabled).toBe(true); // the switch is still on
     expect(r.inst.handle.frameMs).toBe(0);
     expect(r.inst.handle.stats.draws).toBe(0);
@@ -580,7 +537,7 @@ describe('acgl2 install / switch', () => {
     expect(r.inst.setEnabled(true)).toBe(false); // a failed session does not retry on its own
   });
 
-  it('acgl2 throwing in drawAlpha: three\'s main pass already drew, so it is NOT redrawn', async () => {
+  it('acgl2 throwing in drawAlpha: the frame is cleared and NOT redrawn by three', async () => {
     const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawAlpha' }) });
     await r.enable();
     r.frame();
@@ -719,7 +676,7 @@ describe('acgl2 world feed', () => {
     expect(r.a.calls).toContain('dispose');
   });
 
-  it('attachDats throwing: logged once, disposed, the page stays on three', async () => {
+  it('attachDats throwing: logged once, disposed, the page gets a blank world and the failure notice, never a three frame', async () => {
     const r = rig({ acgl2: fakeAcgl2({ attachThrows: true }) });
     expect(await r.enable()).toBe(false);
     expect(r.logs).toHaveLength(1);
@@ -730,11 +687,11 @@ describe('acgl2 world feed', () => {
 });
 
 describe('acgl2 camera mirror and context loss', () => {
-  it('a camera without the CORE.18 mirror is drawn entirely by three (acgl2\'s winding assumes the mirror)', async () => {
+  it('a camera without the CORE.18 mirror is a clear (acgl2\'s winding assumes the mirror)', async () => {
     const r = rig({ search: '?acgl2=1', unmirrored: true });
     await r.settle();
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
     expect(r.a.calls).not.toContain('begin');
     expect(r.inst.handle.stats.draws).toBe(0);
   });
@@ -821,57 +778,11 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
     r.inst.dispose();
     expect(fresh.acgl2).toBeUndefined();
   });
-
-  it('F6: the host frame hands the quiet setter to the frame, which restores every hide through it', async () => {
-    const calls: string[] = [];
-    const r = rig({ search: '?acgl2=1', setVisible: (o, v) => { calls.push(`${o === r.land ? 'land' : o === r.sky ? 'sky' : 'other'}:${v}`); o.visible = v; } });
-    await r.settle();
-    r.frame();
-    expect(calls).toContain('land:true');
-    expect(calls).toContain('sky:true');
-    expect(r.land.visible).toBe(true);
-  });
-});
-
-describe('acgl2 sky wiring through the install (roots.skyPivots, knobs.threeSky, FrameInput.sky)', () => {
-  const SKY_CALLS = /^(begin|sky0|opaque|sky1|alpha)$/;
-  it('with sky pivots from the roots acgl2 draws pass 0 before the opaque world and pass 1 before the alpha list, and gets the sky input', async () => {
-    const r = rig({ search: '?acgl2=1', skyPivots: true });
-    expect(await r.enable()).toBe(true);
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
-    expect(r.a.seenSky.at(-1)).toMatchObject({ dayGroup: 3, follow: false }) // what the rig's source returns; the host's own switch is tested in verify-acgl2-sky-host.ts;
-  });
-
-  it('knobs.threeSky hands the sky back to three: no sky pass, no sky input, the pivot stays in the pre-pass', async () => {
-    const r = rig({ search: '?acgl2=1', skyPivots: true });
-    await r.enable();
-    r.inst.handle.knobs.threeSky = true;
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'opaque', 'alpha']);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-  });
-
-  it('without sky pivots (an Enhanced sky layer is on) three draws the sky: no sky pass, no sky input', async () => {
-    const r = rig({ search: '?acgl2=1' });
-    await r.enable();
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'opaque', 'alpha']);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-  });
 });
 
 describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
   afterEach(() => { threeOffGate.active = null; });
-
-  it.each([
-    ['', true], ['?acgl2=1', true], ['?acgl2threeoff=', true], ['?acgl2threeoff=2', true], ['?acgl2threeoff=1', true], ['?acgl2=1&acgl2threeoff=TRUE', true],
-    ['?acgl2threeoff=0', true], ['?acgl2threeoff=off', true], ['?acgl2=1&acgl2threeoff=no', true], // no spelling turns it off
-  ])('%s -> knobs.threeOff %s (always on: the page handle has no off spelling)', (search, want) => { expect(createAcgl2Handle(search).knobs.threeOff).toBe(want); });
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
@@ -882,11 +793,9 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(r.renders).toEqual([]); // `renders` records every three render() and every plain() hand-back
     r.frame(); r.frame();
     expect(r.renders).toEqual([]);
-    // The control: the same rig without the knob renders with three (the pre-pass, the main pass, the resolve) so the empty list above is a measurement, not a dead recorder.
-    const ctl = rig({ search: '?acgl2=1', skyPivots: true });
-    await ctl.enable();
-    ctl.frame();
-    expect(ctl.renders.length).toBeGreaterThan(0);
+    // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
+    r.host.renderer!.render(r.host.scene, r.host.camera);
+    expect(r.renders.length).toBeGreaterThan(0);
   });
 
   it('clears colour, depth and stencil of the canvas framebuffer to the fog colour (the bytes acgl2 blends toward), before acgl2 draws', async () => {
@@ -998,7 +907,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(enables((await run('none', 'discard')).gl)).toBe(2); // the sky/opaque group and the alpha pass
   });
 
-  it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared; a hidden / three frame does not', async () => {
+  it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared (a switched-off frame is cleared)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
     const n0 = threeOffFrameCount();
@@ -1007,172 +916,25 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     r.state.outdoors = false;
     r.frame();
     expect(threeOffFrameCount()).toBe(n0 + 2);
-    const off = rig({ search: '?acgl2=1' });
-    await off.enable();
+    r.inst.setEnabled(false);
     const n1 = threeOffFrameCount();
-    off.frame();
-    expect(threeOffFrameCount()).toBe(n1);
+    r.frame(); // switched off: a cleared frame, counted like any other
+    expect(threeOffFrameCount()).toBe(n1 + 1);
   });
 
-  it('flipping knobs.threeOff live while enabled and back: three is handed nothing while on, every hidden root is visible, the batch is revealed again after, and the gate follows', async () => {
-    let reveals = 0;
-    const objects = { feed: { drewRoot: () => false, drawables: () => {} } as never, batchReveal: () => { reveals++; } };
-    const r = rig({ search: '?acgl2=1', skyPivots: true, objects });
-    await r.enable();
-    r.frame();
-    expect(r.renders.length).toBeGreaterThan(0); // three draws its part (the pre-pass and the main pass)
-    expect(reveals).toBeGreaterThan(0);
-    expect(r.land.visible && r.sky.visible).toBe(true);
-    expect(threeOffOn()).toBe(false);
-    const rendersOff = r.renders.length, revealsOff = reveals;
-    r.inst.handle.knobs.threeOff = true;
-    expect(threeOffOn()).toBe(true);
-    r.frame(); r.frame();
-    expect(r.renders.length).toBe(rendersOff); // no three render at all
-    expect(reveals).toBe(revealsOff);
-    expect(r.land.visible && r.sky.visible).toBe(true);
-    r.inst.handle.knobs.threeOff = false;
-    expect(threeOffOn()).toBe(false);
-    r.frame();
-    expect(r.renders.length).toBeGreaterThan(rendersOff);
-    expect(reveals).toBeGreaterThan(revealsOff);
-    expect(r.land.visible && r.sky.visible).toBe(true);
-  });
-
-  it('the object batch reveal (the detach bookkeeping) never runs in a threeOff frame; the control frame without the knob does call it', async () => {
-    let reveals = 0;
-    const objects = { feed: { drewRoot: () => false, drawables: () => {} } as never, batchReveal: () => { reveals++; } };
-    const off = rig({ search: '?acgl2=1&acgl2threeoff=1', objects });
-    await off.enable();
-    reveals = 0;
-    off.frame(); off.frame();
-    expect(reveals).toBe(0);
-    off.state.outdoors = false; // the cannot-draw branch (a clear) hands nothing back to three either
-    off.frame();
-    expect(reveals).toBe(0);
-    const on = rig({ search: '?acgl2=1', objects });
-    await on.enable();
-    reveals = 0;
-    on.frame(); on.frame();
-    expect(reveals).toBeGreaterThan(0);
-  });
-
-  it('asks the sky gate as if every Enhanced layer were acgl2\'s (a layer acgl2 does not draw is absent, the sky objects stay), and draws the sky', async () => {
-    const asked: Array<Readonly<SkyLayersPorted> | undefined> = [];
-    const pivot = new THREE.Mesh();
-    const mk = (search: string) => rig({ search, skyPivotsFn: (p) => { asked.push(p ? { ...p } : p); return [pivot]; } });
-    const on = mk('?acgl2=1&acgl2threeoff=1');
-    await on.enable();
-    on.a.calls.length = 0;
-    on.frame();
-    expect(asked.at(-1)).toEqual({ sky: true, clouds: true, skydetail: true });
-    expect(on.a.calls.filter((c) => /^sky[01]$/.test(c))).toEqual(['sky0', 'sky1']);
-    const off = mk('?acgl2=1');
-    await off.enable();
-    off.frame();
-    expect(asked.at(-1)).toEqual({ sky: false, clouds: false, skydetail: false });
-  });
-
-  it('the whole sky is acgl2\'s whatever the sky knobs say: the gradient and the three layer adopters get their targets under threeOff, and three\'s sky pre-pass does not run (M6 step 3)', async () => {
-    const GRAD = { active: false } as unknown as SkyGradientTarget;
-    const mk = () => {
-      const seen = { grad: [] as Array<unknown>, cloud: [] as Array<unknown>, veil: [] as Array<unknown>, detail: [] as Array<unknown> };
-      const mesh = new THREE.Mesh();
-      const grad = { frame: (t: unknown) => { seen.grad.push(t); return t === null ? null : mesh; }, release: () => {} } as unknown as SkyGradientAdopter;
-      const cloud = { frame: (t: unknown) => { seen.cloud.push(t); return t === null ? 'off' : 'taken'; }, release: () => {} } as unknown as SkyCloudAdopter;
-      const veil = { frame: (t: unknown) => { seen.veil.push(t); return t === null ? 'off' : 'taken'; }, release: () => {} } as unknown as SkyVeilAdopter;
-      const detail = { frame: (t: unknown) => { seen.detail.push(t); return t === null ? 'off' : 'taken'; }, release: () => {} } as unknown as SkyDetailAdopter;
-      return { seen, grad, cloud, veil, detail };
-    };
-    const sky = { cloud: {}, veil: {}, detail: {}, setDisc: () => true };
-    const OPT_OUT = '&acgl2sky=0&acgl2skyclouds=0&acgl2skydetail=0&acgl2skyveil=0';
-    const build = (search: string, m: ReturnType<typeof mk>) => {
-      const a = Object.assign(fakeAcgl2(), { skyGradient: GRAD, sky }) as ReturnType<typeof fakeAcgl2>;
-      return rig({ search, skyPivots: true, skyThreeLeft: false, skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail, acgl2: a });
-    };
-    const on = mk();
-    const r = build('?acgl2=1&acgl2threeoff=1' + OPT_OUT, on);
-    expect(r.inst.handle.knobs).toMatchObject({ sky: false, skyClouds: false, skyDetail: false, skyVeil: false }); // the opt-outs parsed: the forcing is the install's, not the parser's
-    await r.enable();
-    r.a.calls.length = 0;
-    r.frame();
-    expect(on.seen.grad).toEqual([GRAD]);
-    expect(on.seen.cloud).toEqual([sky.cloud]);
-    expect(on.seen.veil).toEqual([sky.veil]);
-    expect(on.seen.detail).toEqual([sky]);
-    expect(r.a.calls.filter((c) => /^sky[01]$/.test(c))).toEqual(['sky0', 'sky1']);
-    expect(r.renders).toEqual([]); // three is never asked to render: no pre-pass, no main pass
-    expect(r.preKids).toEqual([]);
-    // The control: on three's frame the opt-outs are honoured (no layer taken, the gradient stays in three's pre-pass).
-    const off = mk();
-    const c = build('?acgl2=1' + OPT_OUT, off);
-    await c.enable();
-    c.frame();
-    expect(off.seen.grad).toEqual([]);
-    expect(off.seen.cloud).toEqual([]);
-    expect(off.seen.veil).toEqual([]);
-    expect(off.seen.detail).toEqual([]);
-    expect(c.preKids.at(-1)).toBeGreaterThan(0); // three's pre-pass still holds the gradient
-    // And the default hybrid frame (no sky knob at all) is acgl2's: the gradient taken, the pre-pass a bare clear.
-    const dflt = mk();
-    const d = build('?acgl2=1', dflt);
-    await d.enable();
-    d.frame();
-    expect(dflt.seen.grad).toEqual([GRAD]);
-    expect(dflt.seen.cloud).toEqual([sky.cloud]);
-    expect(d.preKids.at(-1)).toBe(0);
-  });
-
-  it('the world markers are acgl2\'s whatever ?acgl2markers says, and nothing is left out of three\'s pass or kept between frames (three draws nothing)', async () => {
-    const TARGET = {} as MarkerTarget;
-    const mk = () => {
-      const obj = new THREE.Mesh();
-      const seen: Array<{ target: MarkerTarget | null; entry: number }> = [];
-      // Like the real adopter: nothing is queued or handed over for a null target; `entry` is the length of the list it is given BEFORE it pushes.
-      const ad = { frame: (t: MarkerTarget | null, out: unknown[]) => { seen.push({ target: t, entry: out.length }); if (t) out.push(obj); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
-      return { obj, seen, ad };
-    };
-    const off = mk();
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1&acgl2markers=0', skyPivots: true, markers: off.ad, acgl2: fakeAcgl2({ markers: TARGET }) });
-    r.host.scene.add(off.obj);
-    await r.enable();
-    off.seen.length = 0;
-    for (let i = 0; i < 6; i++) r.frame();
-    expect(off.seen.map((s) => s.target)).toEqual(Array(6).fill(TARGET)); // forced on under threeOff
-    expect(off.seen.map((s) => s.entry)).toEqual(Array(6).fill(0)); // a scratch list each frame: it never carries last frame's object (the main list would grow by one a frame)
-    expect(off.obj.visible).toBe(true); // nothing is hidden: three draws nothing
-    // The control: on three's frame the knob is honoured (null target, nothing hidden).
-    const ctl = mk();
-    const c = rig({ search: '?acgl2=1&acgl2markers=0', skyPivots: true, markers: ctl.ad, acgl2: fakeAcgl2({ markers: TARGET }) });
-    c.host.scene.add(ctl.obj);
-    await c.enable();
-    ctl.seen.length = 0;
-    c.frame();
-    expect(ctl.seen.map((s) => s.target)).toEqual([null]);
-    expect(c.renders[c.renders.length - 1]).toBe('1 meshes'); // three's main pass drew the object
-  });
-
-  it('an object the adopter hands over is left out of three\'s main pass and visible again after it; with the knob off it is drawn by three', async () => {
+  it('the world markers are acgl2\'s on every drawn frame, with nothing kept between frames (three draws nothing)', async () => {
     const TARGET = {} as MarkerTarget;
     const obj = new THREE.Mesh();
-    const ad = { frame: (t: MarkerTarget | null, out: unknown[]) => { if (t) out.push(obj); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
-    const r = rig({ search: '?acgl2=1', markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
+    const seen: Array<MarkerTarget | null> = [];
+    const ad = { frame: (t: MarkerTarget | null) => { seen.push(t); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
+    const r = rig({ search: '?acgl2=1', skyPivots: true, markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
     r.host.scene.add(obj);
     await r.enable();
-    r.frame();
-    expect(r.renders[r.renders.length - 1]).toBe('0 meshes'); // the sky, the ported land and the marker are all out of three's pass
-    expect(obj.visible).toBe(true); // restored after the call
-    r.frame();
-    expect(r.renders[r.renders.length - 1]).toBe('0 meshes'); // and again on the next frame (the list does not carry the object twice)
-    r.inst.handle.knobs.markers = false;
-    r.frame();
-    expect(r.renders[r.renders.length - 1]).toBe('1 meshes'); // the knob off: nothing handed over, three draws it
-    // A frame three draws alone (acgl2 switched off) draws it too.
-    r.inst.handle.knobs.markers = true;
-    r.inst.setEnabled(false);
-    r.frame();
-    expect(r.renders[r.renders.length - 1]).toBe('plain');
-    expect(obj.visible).toBe(true);
+    seen.length = 0;
+    for (let i = 0; i < 6; i++) r.frame();
+    expect(seen).toEqual(Array(6).fill(TARGET));
+    expect(obj.visible).toBe(true); // nothing is hidden: three draws nothing
+    expect(r.renders).toEqual([]);
   });
 
   it('an adopter refusing a layer does not take the sky back: the layer is absent, the sky passes still run', async () => {
@@ -1187,12 +949,6 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     r.frame();
     expect(r.a.calls.filter((c) => /^sky[01]$/.test(c))).toEqual(['sky0', 'sky1']);
     expect(r.renders).toEqual([]);
-    // The control: without threeOff a refusal hands the whole sky back to three (no sky pass).
-    const ctl = mkRig('?acgl2=1&acgl2skyveil=1');
-    await ctl.enable();
-    ctl.a.calls.length = 0;
-    ctl.frame();
-    expect(ctl.a.calls.filter((c) => /^sky[01]$/.test(c))).toEqual([]);
   });
 
   it.each([
@@ -1248,23 +1004,20 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(ctl.renders).not.toContain('plain');
   });
 
-  it('turning the switch off returns to three exactly (the hook goes, the gate reads off); dispose clears the gate', async () => {
+  it('turning the switch off keeps the hook and the gate (a blank world); dispose removes the hook and clears the gate', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
     expect(threeOffOn()).toBe(true);
     r.inst.setEnabled(false);
-    expect(threeOffOn()).toBe(false);
-    expect(r.host.worldDrawHook).toBeNull();
+    expect(threeOffOn()).toBe(true);
+    expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
     r.inst.setEnabled(true);
     expect(threeOffOn()).toBe(true);
     r.inst.dispose();
     expect(threeOffGate.active).toBeNull();
-    // The knob alone is not the gate: an installation without it never turns it on.
-    const plain = rig({ search: '?acgl2=1' });
-    await plain.enable();
-    expect(threeOffOn()).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
   });
 
   it('the overlay hook runs once per frame after the alpha pass; a throw is logged and costs the overlay only', async () => {
@@ -1280,37 +1033,6 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(r.logs.some((l) => l.includes('overlay threw'))).toBe(true);
     expect(r.inst.handle.enabled).toBe(true);
     expect(r.renders).toEqual([]);
-  });
-});
-
-describe('createAcgl2Roots (the main.ts hide-list wiring)', () => {
-  const mk = (name: string): THREE.Object3D => { const o = new THREE.Object3D(); o.name = name; return o; };
-  it('sky = the retail sky roots plus the Veil, in that order; the optional ones are skipped when absent', () => {
-    let veil: THREE.Object3D | null = mk('veil');
-    let group: THREE.Object3D | null = mk('group');
-    const roots = createAcgl2Roots({
-      skyObject: () => mk('sky'), skyObjectsGroup: () => group, veil: () => veil,
-      appendTerrainMeshes: () => {}, buildingMeshes: () => [], portedMeshes: () => [],
-    });
-    expect(roots.sky().map((o) => o.name)).toEqual(['sky', 'group', 'veil']);
-    group = null; veil = null;
-    expect(roots.sky().map((o) => o.name)).toEqual(['sky']);
-  });
-
-  it('ported = terrain pool meshes, then pooled buildings, then the tracked scenery / statics / punch roots, with no stale entries', () => {
-    const terrain = [mk('t1'), mk('t2')];
-    const buildings = new Set([mk('b1')]);
-    const tracked = new Set([mk('s1'), mk('punch')]);
-    const roots = createAcgl2Roots({
-      skyObject: () => mk('sky'), skyObjectsGroup: () => null, veil: () => null,
-      appendTerrainMeshes: (out) => { for (const m of terrain) out.push(m); },
-      buildingMeshes: () => buildings, portedMeshes: () => tracked,
-    });
-    expect(roots.ported().map((o) => o.name)).toEqual(['t1', 't2', 'b1', 's1', 'punch']);
-    terrain.pop(); tracked.clear();
-    const again = roots.ported();
-    expect(again.map((o) => o.name)).toEqual(['t1', 'b1']);
-    expect(roots.ported()).toBe(again); // the same array, reused
   });
 });
 
@@ -1381,17 +1103,7 @@ describe('acgl2 creature views on the installation (A4.8c.2)', () => {
     expect(r.inst.creatureViews.open('paperdoll')).not.toBeNull();
     const bare = rig();
     await bare.enable();
-    expect(bare.inst.creatureViews.open('paperdoll')).toBeNull(); // an instance with no viewports: three keeps every view
-  });
-
-  it('the views knob is read from ?acgl2views= and is on the handle', async () => {
-    const r = rig({ search: '?acgl2views=chargen', acgl2: fakeAcgl2({ viewports: true }) });
-    expect(r.inst.handle.knobs.views).toEqual({ paperdoll: false, examine: false, chargen: true, barber: false });
-    await r.enable();
-    expect(r.inst.creatureViews.open('paperdoll')).toBeNull();
-    expect(r.inst.creatureViews.open('chargen')).not.toBeNull();
-    r.inst.handle.knobs.views.paperdoll = true; // the live knob
-    expect(r.inst.creatureViews.open('paperdoll')).not.toBeNull();
+    expect(bare.inst.creatureViews.open('paperdoll')).toBeNull(); // an instance with no viewports: the view is declined (the caller keeps its own draw)
   });
 
   it('turning the switch off gives every open view back (its figure holds band rows the world feed shares), and open is null after', async () => {
@@ -1438,15 +1150,14 @@ describe('acgl2 world particles on the installation: every frame three draws alo
   }
   const last = (events: string[]): string => events[events.length - 1];
 
-  it('an acgl2 frame hands the adopter the manager; a frame with the knob off hands it null and the adopter releases', async () => {
+  it('an acgl2 frame hands the adopter the manager', async () => {
     const { ad, events } = adopterLog();
     const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
     await r.enable();
     r.frame();
     expect(events).toEqual(['frame mgr']);
-    r.inst.handle.knobs.particles = false;
     r.frame();
-    expect(last(events)).toBe('frame null'); // `frame(null)` is the adopter's release: the real adopter hands every system back
+    expect(events).toEqual(['frame mgr', 'frame mgr']); // every drawn frame adopts again: there is no knob that hands the emitters back
   });
 
   it('enabled off (setEnabled false) releases', async () => {
@@ -1508,7 +1219,7 @@ describe('acgl2 world particles on the installation: every frame three draws alo
     expect(events.slice(2)).toEqual(['frame mgr', 'release']);
   });
 
-  it('a frame acgl2 itself throws in (the switch turns itself off) releases, so three draws every emitter again', async () => {
+  it('a frame acgl2 itself throws in (the switch turns itself off) releases its emitter copies, and nothing is handed to three', async () => {
     const { ad, events } = adopterLog();
     const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ throwIn: 'drawOpaque', particles: MGR }) });
     await r.enable();
@@ -1518,31 +1229,26 @@ describe('acgl2 world particles on the installation: every frame three draws alo
   });
 });
 
-describe('acgl2 horizon ring on the installation: acgl2 draws it while it draws the frame, three on every other frame (M6)', () => {
+describe('acgl2 horizon ring on the installation: acgl2 draws it while it draws the frame (M6)', () => {
   const TARGET = { active: false } as unknown as HorizonRingTarget;
-  /** A recording stand-in for the adopter; `root` is what it tells the install to leave out of three's main pass. */
-  function adopterLog(root: THREE.Object3D | null, opts: { frameThrows?: boolean } = {}) {
+  /** A recording stand-in for the adopter. */
+  function adopterLog(_root: null, opts: { frameThrows?: boolean } = {}) {
     const events: string[] = [];
     const ad = {
-      frame: (t: HorizonRingTarget | null) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.frameThrows) throw new Error('horizon adopter broke'); return t === null ? null : root; },
+      frame: (t: HorizonRingTarget | null) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.frameThrows) throw new Error('horizon adopter broke'); },
       release: () => { events.push('release'); },
     } as unknown as HorizonAdopter;
     return { ad, events };
   }
 
-  it('hands the adopter the instance ring; the knob off hands it null; the root it returns is hidden from three\'s main pass only', async () => {
-    const ring = new THREE.Mesh(); ring.name = 'ring';
-    const { ad, events } = adopterLog(ring);
+  it('hands the adopter the instance ring on every drawn frame, and three is never asked to render', async () => {
+    const { ad, events } = adopterLog(null);
     const r = rig({ horizon: ad, acgl2: fakeAcgl2({ horizon: TARGET }) });
-    r.host.scene.add(ring);
     await r.enable();
     r.frame();
-    expect(events).toEqual(['frame target']);
-    expect(r.renders[r.renders.length - 1]).toBe('0 meshes'); // three's main pass left the ring out (and the sky, and the ported land)
-    expect(ring.visible).toBe(true); // restored after the call
-    r.inst.handle.knobs.horizon = false;
     r.frame();
-    expect(events[events.length - 1]).toBe('frame null');
+    expect(events).toEqual(['frame target', 'frame target']);
+    expect(r.renders).toEqual([]);
   });
 
   it('a frame three draws alone (acgl2 switched off) releases the ring; an adopter that throws is logged and released, the frame still draws', async () => {
@@ -1563,329 +1269,84 @@ describe('acgl2 horizon ring on the installation: acgl2 draws it while it draws 
   });
 });
 
-describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and the pre-pass a bare clear only while acgl2 draws the sky objects and three holds nothing else (M6)', () => {
-  const TARGET = { active: false } as unknown as SkyGradientTarget;
-  function gradLog(opts: { frameThrows?: boolean } = {}) {
-    const events: string[] = [];
-    const mesh = new THREE.Mesh();
-    const ad = {
-      frame: (t: SkyGradientTarget | null) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.frameThrows) throw new Error('gradient adopter broke'); return t === null ? null : mesh; },
-      release: () => { events.push('release'); },
-    } as unknown as SkyGradientAdopter;
-    return { ad, events };
-  }
-
-  it('takes the gradient and renders the pre-pass with no children while the sky objects are acgl2\'s and nothing else is three\'s', async () => {
-    const { ad, events } = gradLog();
-    const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
-    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
-    await r.enable();
-    expect(r.inst.handle.knobs.sky).toBe(true); // the default: no knob set here
-    r.frame();
-    expect(events).toEqual(['frame target']);
-    expect(r.preKids[r.preKids.length - 1]).toBe(0);
+describe('acgl2 Enhanced sky layers on the installation: each adopter gets its target, and a layer acgl2 cannot draw is absent', () => {
+  const sky = { cloud: { active: false }, veil: { active: false }, detail: { active: false }, setDisc: () => true };
+  const GRAD = { active: false } as unknown as SkyGradientTarget;
+  const mk = (opts: { throws?: boolean; verdict?: 'taken' | 'refused' } = {}) => {
+    const seen = { grad: [] as unknown[], cloud: [] as unknown[], veil: [] as unknown[], detail: [] as unknown[] };
+    const v = (k: 'cloud' | 'veil' | 'detail') => (t: unknown) => { seen[k].push(t); if (opts.throws) throw new Error(`${k} adopter broke`); return t === null ? 'off' : opts.verdict ?? 'taken'; };
+    const grad = { frame: (t: unknown) => { seen.grad.push(t); return t === null ? null : new THREE.Mesh(); }, release: () => {} } as unknown as SkyGradientAdopter;
+    const cloud = { frame: v('cloud'), release: () => {} } as unknown as SkyCloudAdopter;
+    const veil = { frame: v('veil'), release: () => {} } as unknown as SkyVeilAdopter;
+    const detail = { frame: v('detail'), release: () => {} } as unknown as SkyDetailAdopter;
+    return { seen, grad, cloud, veil, detail };
+  };
+  const build = (m: ReturnType<typeof mk>, withSky = true) => rig({
+    skyPivots: true, skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail,
+    acgl2: Object.assign(fakeAcgl2(), withSky ? { skyGradient: GRAD, sky } : {}) as ReturnType<typeof fakeAcgl2>,
   });
 
-  it('keeps three\'s pre-pass (and the gradient on three, the adopter never called) for the knob off, a three emitter or Veil left, an unknown roots answer, and Enhanced layers (no sky pivots)', async () => {
-    const cases: Array<{ name: string; opts: Parameters<typeof rig>[0]; knobOff?: boolean }> = [
-      { name: 'knob off (?acgl2sky=0)', opts: { skyPivots: true, skyThreeLeft: false }, knobOff: true },
-      { name: 'three left', opts: { skyPivots: true, skyThreeLeft: true } },
-      { name: 'unknown', opts: { skyPivots: true } },
-      { name: 'enhanced layers', opts: { skyThreeLeft: false } },
-    ];
-    for (const c of cases) {
-      const { ad, events } = gradLog();
-      const r = rig({ ...c.opts, skyGradient: ad, acgl2: fakeAcgl2() });
-      (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
-      await r.enable();
-      r.inst.handle.knobs.sky = c.knobOff !== true;
-      r.frame();
-      expect(events, c.name).toEqual([]); // nothing was adopted and the knob or the frame says no: the adopter is not even called (F3)
-      expect(r.a.skyGradient, c.name).toBe(TARGET);
-      expect(TARGET.active, c.name).toBe(false);
-      expect(r.preKids[r.preKids.length - 1], c.name).toBeGreaterThan(0);
-    }
-  });
-
-  it('a frame three draws alone releases the gradient, and an adopter that throws is logged and released with the pre-pass kept', async () => {
-    const { ad, events } = gradLog();
-    const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
+  it('the gradient and the three layer adopters get their targets, the sky passes run, and three is never asked to render', async () => {
+    const m = mk();
+    const r = build(m);
     await r.enable();
-    r.frame();
-    events.length = 0;
-    r.inst.setEnabled(false);
-    expect(events).toContain('release');
-    const t = gradLog({ frameThrows: true });
-    const r2 = rig({ skyGradient: t.ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
-    (r2.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
-    await r2.enable();
-    r2.inst.handle.knobs.sky = true;
-    r2.frame();
-    expect(t.events).toEqual(['frame target', 'release']);
-    expect(r2.logs.some((l) => l.includes('sky gradient threw'))).toBe(true);
-    expect(r2.preKids[r2.preKids.length - 1]).toBeGreaterThan(0);
-    expect(r2.inst.handle.enabled).toBe(true);
-  });
-
-  it('legacyPrepass with the knob on never takes the gradient (it would draw twice): the adopter gets nothing, the pre-pass keeps its roots, the target stays inactive (F1)', async () => {
-    const { ad, events } = gradLog();
-    const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
-    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
-    TARGET.active = false;
-    await r.enable();
-    r.inst.handle.knobs.sky = true;
-    r.inst.handle.knobs.legacyPrepass = true;
-    r.frame();
-    expect(events).toEqual([]);
-    expect(TARGET.active).toBe(false);
-    expect(r.preKids.length).toBe(0); // the legacy pre-pass renders the world scene itself, not the private sky scene (so no takeover, no private bare clear)
-    r.inst.handle.knobs.legacyPrepass = false;
-    r.frame();
-    expect(events).toEqual(['frame target']);
-    expect(r.preKids[r.preKids.length - 1]).toBe(0); // and the takeover is back with the legacy knob off
-  });
-
-  it('knob off with nothing adopted costs no adopter call per frame; a knob flipped off mid-session hands the gradient back once, then stops calling (F3)', async () => {
-    const { ad, events } = gradLog();
-    const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
-    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
-    await r.enable();
-    r.inst.handle.knobs.sky = false; // the opt-out (?acgl2sky=0); the default is on
-    for (let i = 0; i < 3; i++) r.frame();
-    expect(events).toEqual([]);
-    r.inst.handle.knobs.sky = true;
-    r.frame();
-    expect(events).toEqual(['frame target']);
-    r.inst.handle.knobs.sky = false;
-    r.frame(); r.frame(); r.frame();
-    expect(events).toEqual(['frame target', 'frame null']);
-  });
-
-  it('a mid-session Classic to High change (the Enhanced layers come on, so there are no sky pivots) hands the gradient back and puts three\'s pre-pass back (F4)', async () => {
-    const { ad, events } = gradLog();
-    let classic = true;
-    const pivot = new THREE.Mesh();
-    const r = rig({ skyGradient: ad, skyPivotsFn: () => (classic ? [pivot] : null), skyThreeLeft: false, acgl2: fakeAcgl2() });
-    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
-    await r.enable();
-    r.inst.handle.knobs.sky = true;
-    r.frame();
-    expect(events).toEqual(['frame target']);
-    expect(r.preKids[r.preKids.length - 1]).toBe(0);
-    classic = false; // gfx preset High: skyDrawnByAcgl2 is false
-    r.frame();
-    expect(events).toEqual(['frame target', 'frame null']);
-    expect(r.preKids[r.preKids.length - 1]).toBeGreaterThan(0);
-    r.frame();
-    expect(events.length).toBe(2);
-    classic = true; // and back to Classic: the takeover resumes
-    r.frame();
-    expect(events[events.length - 1]).toBe('frame target');
-    expect(r.preKids[r.preKids.length - 1]).toBe(0);
-  });
-});
-
-describe('acgl2 cloud detail on the installation: the `clouds` layer is acgl2\'s only behind its knob, and a layer acgl2 cannot mirror hands the whole sky back (M6)', () => {
-  const TARGET = { active: false } as unknown as SkyCloudTarget;
-  function cloudLog(verdict: () => SkyCloudVerdict, opts: { throws?: boolean } = {}) {
-    const events: string[] = [];
-    const ad = {
-      frame: (t: SkyCloudTarget | null) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.throws) throw new Error('cloud adopter broke'); return t === null ? 'off' : verdict(); },
-      release: () => { events.push('release'); },
-    } as unknown as SkyCloudAdopter;
-    return { ad, events };
-  }
-  /** The roots answer High has: the sky belongs to acgl2 only when the clouds layer is the one layer on and acgl2 draws it (a stand-in for skyDrawnByAcgl2 with {clouds: true}). */
-  const cloudsOnly = (pivot: THREE.Object3D, seen: Array<SkyLayersPorted>) => (p?: SkyLayersPorted) => { seen.push({ ...p! }); return p?.clouds ? [pivot] : null; };
-  const SKY = /^(begin|sky0|opaque|sky1|alpha)$/;
-
-  it('the knob off (?acgl2skyclouds=0): the ported layers say clouds false, three draws the sky, the adopter is never called', async () => {
-    const { ad, events } = cloudLog(() => 'taken');
-    const seen: SkyLayersPorted[] = [];
-    const r = rig({ search: '?acgl2=1&acgl2skyclouds=0', skyClouds: ad, skyPivotsFn: cloudsOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: { cloud: SkyCloudTarget } }).sky = { cloud: TARGET };
-    await r.enable();
-    r.frame();
-    expect(seen.at(-1)).toEqual({ sky: false, clouds: false, skydetail: false });
-    expect(events).toEqual([]);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-  });
-
-  it('the knob default (on, nothing set): the clouds layer is ported, the adopter takes the target, acgl2 draws the sky', async () => {
-    const { ad, events } = cloudLog(() => 'taken');
-    const seen: SkyLayersPorted[] = [];
-    const r = rig({ skyClouds: ad, skyPivotsFn: cloudsOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: { cloud: SkyCloudTarget } }).sky = { cloud: TARGET };
-    await r.enable();
-    expect(r.inst.handle.knobs.skyClouds).toBe(true); // the default: no knob set here
     r.a.calls.length = 0;
     r.frame();
-    expect(seen.at(-1)).toEqual({ sky: false, clouds: true, skydetail: false });
-    expect(events).toEqual(['frame target']);
-    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+    expect(m.seen.grad).toEqual([GRAD]);
+    expect(m.seen.cloud).toEqual([sky.cloud]);
+    expect(m.seen.veil).toEqual([sky.veil]);
+    expect(m.seen.detail).toEqual([sky]);
+    expect(r.a.calls.filter((c) => /^(begin|sky0|opaque|sky1|alpha)$/.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+    expect(r.renders).toEqual([]);
   });
 
-  it('a refused layer hands the whole sky back for that frame (no sky input, no sky pass), and the next frame the adopter takes again', async () => {
-    let v: SkyCloudVerdict = 'refused';
-    const { ad, events } = cloudLog(() => v);
-    const r = rig({ skyClouds: ad, skyPivotsFn: cloudsOnly(new THREE.Mesh(), []), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: { cloud: SkyCloudTarget } }).sky = { cloud: TARGET };
+  it('an instance without a layer\'s detail never calls that adopter; without sky pivots no sky pass runs and no adopter is called', async () => {
+    const m = mk();
+    const bare = build(m, false);
+    await bare.enable();
+    bare.frame();
+    expect(m.seen.cloud).toEqual([]);
+    expect(m.seen.veil).toEqual([]);
+    expect(m.seen.detail).toEqual([]);
+    const none = mk();
+    const r = rig({ skyGradient: none.grad, skyClouds: none.cloud, skyVeil: none.veil, skyDetail: none.detail, acgl2: Object.assign(fakeAcgl2(), { skyGradient: GRAD, sky }) as ReturnType<typeof fakeAcgl2> });
     await r.enable();
-    r.inst.handle.knobs.skyClouds = true;
     r.a.calls.length = 0;
     r.frame();
-    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'opaque', 'alpha']);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-    v = 'taken';
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY.test(c))).toContain('sky0');
-    expect(events).toEqual(['frame target', 'frame target']);
+    expect([none.seen.grad, none.seen.cloud, none.seen.veil, none.seen.detail]).toEqual([[], [], [], []]);
+    expect(r.a.calls.filter((c) => /^sky[01]$/.test(c))).toEqual([]);
   });
 
-  it('turning the knob off after a take hands the detail back once; an adopter that throws is logged and the sky goes to three', async () => {
-    const { ad, events } = cloudLog(() => 'taken');
-    const r = rig({ skyClouds: ad, skyPivotsFn: cloudsOnly(new THREE.Mesh(), []), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: { cloud: SkyCloudTarget } }).sky = { cloud: TARGET };
+  it('a layer an adopter refuses is absent but the sky passes still run; an adopter that throws is logged and released, and the frame still draws', async () => {
+    const refuse = mk({ verdict: 'refused' });
+    const r = build(refuse);
     await r.enable();
-    r.inst.handle.knobs.skyClouds = true;
+    r.a.calls.length = 0;
     r.frame();
-    r.inst.handle.knobs.skyClouds = false;
+    expect(r.a.calls.filter((c) => /^sky[01]$/.test(c))).toEqual(['sky0', 'sky1']);
+    const boom = mk({ throws: true });
+    const t = build(boom);
+    await t.enable();
+    t.frame();
+    expect(t.logs.some((l) => l.includes('sky cloud detail threw'))).toBe(true);
+    expect(t.logs.some((l) => l.includes('sky veil threw'))).toBe(true);
+    expect(t.inst.handle.enabled).toBe(true);
+    expect(t.a.calls).toContain('opaque');
+  });
+
+  it('a layer taken last frame is released once when the sky pivots go away, then not called again', async () => {
+    const m = mk();
+    let on = true;
+    const r = rig({
+      skyPivotsFn: () => (on ? [new THREE.Mesh()] : null), skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail,
+      acgl2: Object.assign(fakeAcgl2(), { skyGradient: GRAD, sky }) as ReturnType<typeof fakeAcgl2>,
+    });
+    await r.enable();
+    r.frame();
+    on = false;
     r.frame(); r.frame();
-    expect(events).toEqual(['frame target', 'frame null']);
-    const t2 = cloudLog(() => 'taken', { throws: true });
-    const r2 = rig({ skyClouds: t2.ad, skyPivotsFn: cloudsOnly(new THREE.Mesh(), []), acgl2: fakeAcgl2() });
-    (r2.a as unknown as { sky: { cloud: SkyCloudTarget } }).sky = { cloud: TARGET };
-    await r2.enable();
-    r2.inst.handle.knobs.skyClouds = true;
-    r2.a.calls.length = 0;
-    r2.frame();
-    expect(r2.logs.some((l) => l.includes('sky cloud detail threw'))).toBe(true);
-    expect(r2.a.seenSky.at(-1)).toBeUndefined();
-    expect(r2.inst.handle.enabled).toBe(true);
-  });
-});
-
-describe('acgl2 sky detail on the installation: the `skydetail` layer is acgl2\'s only behind its knob, and a baked disc acgl2 cannot hold hands the whole sky back (M6)', () => {
-  const TARGET = { dome: { active: false }, detail: { active: false }, setDisc: () => true, setScale: () => undefined };
-  function detailLog(verdict: () => SkyDetailVerdict, opts: { throws?: boolean } = {}) {
-    const events: string[] = [];
-    const ad = {
-      frame: (t: unknown) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.throws) throw new Error('detail adopter broke'); return t === null ? 'off' : verdict(); },
-      release: () => { events.push('release'); },
-    } as unknown as SkyDetailAdopter;
-    return { ad, events };
-  }
-  const detailOnly = (pivot: THREE.Object3D, seen: Array<SkyLayersPorted>) => (p?: SkyLayersPorted) => { seen.push({ ...p! }); return p?.skydetail ? [pivot] : null; };
-  const SKY = /^(begin|sky0|opaque|sky1|alpha)$/;
-
-  it('the knob off (?acgl2skydetail=0): the ported layers say skydetail false, three draws the sky, the adopter is never called', async () => {
-    const { ad, events } = detailLog(() => 'taken');
-    const seen: SkyLayersPorted[] = [];
-    const r = rig({ search: '?acgl2=1&acgl2skydetail=0', skyDetail: ad, skyPivotsFn: detailOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: unknown }).sky = TARGET;
-    await r.enable();
-    r.frame();
-    expect(seen.at(-1)).toEqual({ sky: false, clouds: false, skydetail: false });
-    expect(events).toEqual([]);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-  });
-
-  it('the knob default (on, nothing set): the layer is ported, the adopter takes the sky pass, acgl2 draws the sky; a refusal hands the sky back for that frame; turning the knob off hands the detail back once', async () => {
-    let v: SkyDetailVerdict = 'taken';
-    const { ad, events } = detailLog(() => v);
-    const seen: SkyLayersPorted[] = [];
-    const r = rig({ skyDetail: ad, skyPivotsFn: detailOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: unknown }).sky = TARGET;
-    await r.enable();
-    expect(r.inst.handle.knobs.skyDetail).toBe(true); // the default: no knob set here
-    r.a.calls.length = 0;
-    r.frame();
-    expect(seen.at(-1)).toEqual({ sky: false, clouds: false, skydetail: true });
-    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
-    v = 'refused';
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'opaque', 'alpha']);
-    v = 'taken';
-    r.frame();
-    r.inst.handle.knobs.skyDetail = false;
-    r.frame(); r.frame();
-    expect(events).toEqual(['frame target', 'frame target', 'frame target', 'frame null']);
-  });
-
-  it('an adopter that throws is logged and the sky goes to three', async () => {
-    const t = detailLog(() => 'taken', { throws: true });
-    const r = rig({ skyDetail: t.ad, skyPivotsFn: detailOnly(new THREE.Mesh(), []), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: unknown }).sky = TARGET;
-    await r.enable();
-    r.inst.handle.knobs.skyDetail = true;
-    r.frame();
-    expect(r.logs.some((l) => l.includes('sky detail threw'))).toBe(true);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-    expect(r.inst.handle.enabled).toBe(true);
-  });
-});
-
-describe('acgl2 Veil on the installation: the `sky` layer is acgl2\'s only behind its knob, and a Veil acgl2 cannot mirror hands the whole sky back (M6)', () => {
-  const TARGET = { veil: { active: false, domeGfx: [], hasCube: false, hasSphere: false, hasStars: false, setCube: () => true, setSphere: () => true, setStars: () => true, setState: () => undefined } satisfies SkyVeilTarget };
-  type Verdict = 'off' | 'taken' | 'refused';
-  function veilLog(verdict: () => Verdict, opts: { throws?: boolean } = {}) {
-    const events: string[] = [];
-    const ad = {
-      frame: (t: unknown) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.throws) throw new Error('veil adopter broke'); return t === null ? 'off' : verdict(); },
-      release: () => { events.push('release'); },
-    } as unknown as SkyVeilAdopter;
-    return { ad, events };
-  }
-  const veilOnly = (pivot: THREE.Object3D, seen: Array<SkyLayersPorted>) => (p?: SkyLayersPorted) => { seen.push({ ...p! }); return p?.sky ? [pivot] : null; };
-  const SKY = /^(begin|sky0|opaque|sky1|alpha)$/;
-
-  it('the knob off (?acgl2skyveil=0): the ported layers say sky false, three draws the sky, the adopter is never called', async () => {
-    const { ad, events } = veilLog(() => 'taken');
-    const seen: SkyLayersPorted[] = [];
-    const r = rig({ search: '?acgl2=1&acgl2skyveil=0', skyVeil: ad, skyPivotsFn: veilOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: unknown }).sky = TARGET;
-    await r.enable();
-    r.frame();
-    expect(seen.at(-1)).toEqual({ sky: false, clouds: false, skydetail: false });
-    expect(events).toEqual([]);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-  });
-
-  it('the knob default (on, nothing set): the layer is ported, the adopter takes the Veil, acgl2 draws the sky; a refusal hands the sky back for that frame; turning the knob off hands the Veil back once', async () => {
-    let v: Verdict = 'taken';
-    const { ad, events } = veilLog(() => v);
-    const seen: SkyLayersPorted[] = [];
-    const r = rig({ skyVeil: ad, skyPivotsFn: veilOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: unknown }).sky = TARGET;
-    await r.enable();
-    expect(r.inst.handle.knobs.skyVeil).toBe(true); // the default: no knob set here
-    r.a.calls.length = 0;
-    r.frame();
-    expect(seen.at(-1)).toEqual({ sky: true, clouds: false, skydetail: false });
-    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
-    v = 'refused';
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'opaque', 'alpha']);
-    v = 'taken';
-    r.frame();
-    r.inst.handle.knobs.skyVeil = false;
-    r.frame(); r.frame();
-    expect(events).toEqual(['frame target', 'frame target', 'frame target', 'frame null']);
-  });
-
-  it('an adopter that throws is logged and the sky goes to three', async () => {
-    const t = veilLog(() => 'taken', { throws: true });
-    const r = rig({ skyVeil: t.ad, skyPivotsFn: veilOnly(new THREE.Mesh(), []), acgl2: fakeAcgl2() });
-    (r.a as unknown as { sky: unknown }).sky = TARGET;
-    await r.enable();
-    r.inst.handle.knobs.skyVeil = true;
-    r.frame();
-    expect(r.logs.some((l) => l.includes('sky veil threw'))).toBe(true);
-    expect(r.a.seenSky.at(-1)).toBeUndefined();
-    expect(r.inst.handle.enabled).toBe(true);
+    expect(m.seen.cloud).toEqual([sky.cloud, null]);
+    expect(m.seen.grad).toEqual([GRAD, null]);
   });
 });
 
@@ -1895,6 +1356,7 @@ describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
   it('reports null while acgl2 is off, the core readiness while it draws, and null again once it is switched off', async () => {
     const r = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
     await r.settle();
+    r.inst.setEnabled(false); // the install turns acgl2 on at boot; the switch off is a blank world
     expect(r.inst.worldReady.readiness()).toBeNull();
     expect(await r.enable()).toBe(true);
     expect(r.inst.worldReady.readiness()).toEqual({ programsReady: true, uploadDebt: 3, waitingBlocks: 0 });
@@ -1914,6 +1376,8 @@ describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
   it('settle is a no-op while acgl2 is off, and a throwing settle is logged and never reaches the caller', async () => {
     const off = rig({ acgl2: fakeAcgl2({ ready: READY() }) });
     await off.settle();
+    off.inst.setEnabled(false);
+    off.a.calls.length = 0;
     off.inst.worldReady.settle();
     expect(off.a.calls).not.toContain('settle');
     const bad = rig({ acgl2: fakeAcgl2({ ready: { ...READY(), settleThrows: true } }) });

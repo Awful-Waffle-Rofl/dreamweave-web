@@ -11,7 +11,6 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, ModelLib, OVERRIDE_REFUSED, RECOMMENDED_DYNAMIC_PARTS, SkyPass, TextureArrays, particleHostOf, type OverrideBinding, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import { SkyDetailAdopter, type SkyDetailTarget } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.js';
-import { acgl2SkyDetailFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
 import { MOON_SCALE, SUN_GFX_ID, skyUniformsOf } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
@@ -352,13 +351,5 @@ describe('SkyDetailAdopter', () => {
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-  });
-});
-
-describe('the knob', () => {
-  it('?acgl2skydetail=0 (also off, false, no) turns the port off; the default is on', () => {
-    expect(acgl2SkyDetailFromSearch('')).toBe(true);
-    for (const v of ['0', 'off', 'False', 'no']) expect(acgl2SkyDetailFromSearch(`?acgl2skydetail=${v}`)).toBe(false);
-    for (const v of ['1', 'on', 'TRUE', 'yes']) expect(acgl2SkyDetailFromSearch(`?acgl2skydetail=${v}`)).toBe(true);
   });
 });
