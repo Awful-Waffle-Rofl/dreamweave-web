@@ -53,9 +53,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
   readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
   readonly textures?: { summary(): Acgl2TextureSummary } | null;
-  /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken). */
+  /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken; read from `statics.stats`). */
   readonly cellStats?: Readonly<Acgl2CellStats>;
-  readonly statics?: { readonly stats: Readonly<Acgl2StaticStats> } | null;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
@@ -111,6 +110,8 @@ export interface Acgl2HeldStatics {
   readonly version: number;
   /** Whether the static of Setup `setupId` at scene position (x, y, z) is drawn by acgl2. */
   holds(setupId: number, x: number, y: number, z: number): boolean;
+  /** The layer's counters (debug report only; optional: a fake has none): `held` counts landscape and cell statics looping (C3-an). */
+  readonly stats?: Readonly<Acgl2StaticStats>;
 }
 
 export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
@@ -756,7 +757,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       sceneViews: sceneViews.report(),
       markers: markerReading(),
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
-      statics: instance?.statics ? { ...instance.statics.stats } : null,
+      statics: instance?.statics?.stats ? { ...instance.statics.stats } : null,
     }),
     dispose() {
       setEnabled(false);
