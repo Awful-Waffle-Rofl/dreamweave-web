@@ -148,6 +148,8 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
 export interface PixelRunOptions {
   /** Named sky probes per build (SKY_PROBES); a probe that finds nothing to hide is logged. */
   probes?: Partial<Record<Build, string>>;
+  /** Under the pinned clock a three-driven page has its sky emitters hidden before every capture too (SKY_PROBES.skyemitters.three), so both sides are free of them; true leaves them showing (the old, one-sided behaviour). */
+  keepThreeSkyEmitters?: boolean;
   /** Wait this long after the world look is pinned, before the first capture: textures and models stream in for a while after the scene loads, and a capture taken during that differs from one taken after it (the noise probe: the first pair after login differed by 4677 px over 16, a settled pair by 3550, of which the player alone is most). */
   settleMs?: number;
   /** Visit every yaw once, this long each, before the captures, so what each view looks at has streamed in when its capture is taken. */
@@ -159,7 +161,7 @@ export interface PixelRunOptions {
   /** Which renderer drives each build (default both acgl2). Only an acgl2 page has sky emitters to hide. */
   drivers?: Drivers;
   clockMs?: number; dateMs?: number; repeatThreshold?: number; scenes: string[]; views: number; warm: number; holdMs: number; sweepRad: number; maxDifferingPixels: number }
-/** `skyParticlesHidden`: per build, whether the hide ran (null: not asked, or a three-driven build). `hideProblem`: why the pair is not comparable because of it, or null. */
+/** `skyParticlesHidden`: per build, whether the hide ran (null: not asked, or a three-driven build run with `keepThreeSkyEmitters`). `hideProblem`: why the pair is not comparable because of it, or null. */
 export interface PixelRunResult { pairs: ViewPair[]; control: ThresholdDiff | null; verdict: PixelVerdict; shots: Record<Build, ViewShot[]>; skyParticlesHidden: Record<Build, boolean | null>; hideProblem: string | null }
 
 /** The world look a pixel run pins in every page: the time of day (0..1) and the day group (a name, or an index). The default is the noon, Sunny look every comparison so far used. */
@@ -207,13 +209,13 @@ export const SKY_PARTICLES_HIDDEN_NOTE = 'sky particles hidden for determinism';
 export const HIDE_SKY_PARTICLES_JS = `(() => { const a = window.__ac && window.__ac.acgl2, i = a && a.debugInstance ? a.debugInstance() : null; if (!i || !i.skyParticles) return false; let n = 0; for (const l of i.skyParticles) { if (l && typeof l.draw === 'function') { l.draw = () => 0; n++; } } return n > 0; })()`;
 
 /**
- * What a run under the pinned clock says about the hide: `hidden` is what each build's page answered (null: not asked, a build driven by the three reference has no sky emitters to hide). An acgl2
+ * What a run under the pinned clock says about the hide: `hidden` is what each build's page answered (null: not asked, or a three-driven build whose emitters were kept with `--keep-three-sky-emitters`). An acgl2
  * side whose hide returned false has live emitters in its captures (and two acgl2 sides where one hid and one did not differ for that reason alone): the pair is not comparable, so the run is untrusted.
  */
 export function skyHideProblem(pinned: boolean, hidden: Record<Build, boolean | null>): string | null {
   if (!pinned) return null;
   const failed = (BUILD_ARMS as Build[]).filter((b) => hidden[b] === false);
-  if (failed.length > 0) return `the sky particles were not hidden on the ${failed.join(' and ')} page (no acgl2 instance or no skyParticles), so its captures hold live emitters`;
+  if (failed.length > 0) return `the sky particles were not hidden on the ${failed.join(' and ')} page (no acgl2 instance or no skyParticles, or on a three page no physicsScriptPlayer.skyEmitters), so its captures hold live emitters`;
   return null;
 }
 
@@ -253,6 +255,13 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
           await page.waitForTimeout(o.holdMs);
           if (probe === 'skyemitters') { const h = await page.evaluate(SKY_PROBES.skyemitters[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']); log(`[verify] ${build} view ${v}: skyemitters ${String(h)}`); }
+          if (pinned && (o.drivers ?? ACGL2_DRIVERS)[build] === 'three' && !o.keepThreeSkyEmitters) {
+            // the always-on sky spawner makes new emitters between captures: hide again before EACH capture (count of hidden emitters logged for the first view)
+            const h = await page.evaluate(SKY_PROBES.skyemitters.three);
+            const ok = typeof h === 'string' || h === true;
+            hidden[build] = (hidden[build] ?? true) && ok;
+            if (v === 0) log(ok ? `[verify] ${build}: three sky emitters hidden for determinism ${String(h)}` : `[verify] ${build}: the three sky emitters could NOT be hidden (the pair will be untrusted)`);
+          }
           const capture = await captureFrame(page, o.warm, { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           shots[build].push({ scene, view: v, yawRad: yaw, capture });
           log(`[verify] pixels ${build} ${scene} view ${v}: ${capture.w}x${capture.h}${capture.same ? '' : ' (two renders differ)'}`);
