@@ -22467,7 +22467,6 @@ async function main() {
   // PERF.external-light-registry — the one non-DAT point light, counted from the registry each frame.
   datLightBudget.registerExternalLight(viewerLight);
   indoorViewLights = (visit) => datLightBudget.forEachLight(visit);
-  datLightBudget.cellDrawn = (id) => !(playerInDungeon && activeDungeonGroup) || dungeonViewDrawn(id) !== false;
   const datLightViewerPos = new THREE.Vector3();
   // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): 0x43ffd0's caps, each
   // light ranked by its owner's origin from the player's current cell's frame (0x43f7b0).

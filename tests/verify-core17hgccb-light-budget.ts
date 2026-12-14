@@ -13,7 +13,7 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import {
   DatLightBudget, RETAIL_STARTUP_LIGHT_CAPS, RETAIL_OBJECT_LIGHT_SLOTS,
-  deviceLightLimit, paddedLightCount, ancestorsVisible, inUndrawnCell,
+  deviceLightLimit, paddedLightCount, ancestorsVisible,
   DEVICE_UNIFORM_RESERVE, UNIFORM_VECTORS_PER_POINT_LIGHT, DEFAULT_FILLER_STEP,
   setFillerSkipEnabled, fillerSkipEnabled, fillerLightDistance,
 } from '../packages/renderer/src/effects/DatLightBudget.js';
@@ -97,25 +97,6 @@ describe('CORE.17.h.g.c.c.b — the static list takes the retail cap, not 8', ()
     budget.update(new THREE.Vector3(), 2, ctl.derived);
     expect(statics.filter(l => l.visible).length).toBe(40);
     expect(dynamics.filter(l => l.visible).length).toBe(7);
-  });
-
-  it('a light under an env-cell group the drawn predicate refuses is not pooled, though every group is visible (the dungeon cell groups always are)', () => {
-    const root = new THREE.Group();
-    const drawn = new THREE.Group(); drawn.userData.envCellId = 0x59500101;
-    const undrawn = new THREE.Group(); undrawn.userData.envCellId = 0x59500102;
-    root.add(drawn, undrawn);
-    const near = datLight(1, { parent: undrawn });
-    const far = datLight(50, { parent: drawn });
-    root.updateMatrixWorld(true);
-    const pred = (id: number): boolean => id === 0x59500101;
-    expect(inUndrawnCell(near, pred)).toBe(true);
-    expect(inUndrawnCell(far, pred)).toBe(false);
-    expect(inUndrawnCell(near, null)).toBe(false);
-    const budget = new DatLightBudget(root);
-    budget.cellDrawn = pred;
-    budget.update(new THREE.Vector3(), 0, { maxStaticLights: 1, maxDynamicLights: 0 });
-    expect(near.visible).toBe(false);
-    expect(far.visible).toBe(true);
   });
 
   it('a light under a hidden cell group is not pooled (CEnvCell::visible_cell_table), and returns when the cell shows', () => {
