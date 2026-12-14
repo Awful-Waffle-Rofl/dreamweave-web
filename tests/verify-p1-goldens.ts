@@ -30,28 +30,30 @@ describe('P1a held-copy matrix goldens', () => {
 
 describe('P1b SOM.buildMesh override goldens', () => {
   const g = fixture('som-buildmesh-overrides-golden.json');
-  it('records its generation sha and holds the 10 cases', () => {
+  it('records its generation sha and holds the 11 cases', () => {
     expect(g.generationSha).toMatch(SHA);
     expect(g.source).toContain(g.generationSha);
-    expect(g.cases.length).toBe(10);
+    expect(g.cases.length).toBe(11);
   });
   it('every case carries its input, the part changes, the texture map and the palette (null = none)', () => {
     for (const c of g.cases) {
-      for (const k of ['label', 'data', 'setupId', 'placement', 'partChanges', 'textures', 'palette']) expect(c, String(c.label)).toHaveProperty(k);
+      for (const k of ['label', 'data', 'setupId', 'placement', 'partChanges', 'textures', 'palette', 'argCount', 'arg6', 'oneProg', 'elide']) expect(c, String(c.label)).toHaveProperty(k);
+      expect(c.argCount, String(c.label)).toBe(8);
+      expect(c.arg6, String(c.label)).toBe(false);
     }
     // The overrides the old code produced for the in-range case, and the documented in-bounds-part case.
     const palettes = g.cases.filter((c) => Array.isArray(c.palette));
-    expect(palettes.length).toBeGreaterThanOrEqual(6);
+    expect(palettes.length).toBeGreaterThanOrEqual(7);
     expect(g.cases.some((c) => c.palette === null && c.textures === null && c.partChanges === null)).toBe(true);
   });
 });
 
 describe('P1c nametag height goldens', () => {
   const g = fixture('nametag-height-golden.json');
-  it('records its generation sha and holds the 18 setups of the examine-figure box golden', () => {
+  it('records its generation sha and holds the 18 setups of the examine-figure box golden plus 3 placement / held-child cases', () => {
     expect(g.generationSha).toMatch(SHA);
     expect(g.source).toContain(g.generationSha);
-    expect(g.cases.length).toBe(18);
+    expect(g.cases.length).toBe(21);
   });
   it('every case has a finite height of at least 0.3, or 0 when the box is empty', () => {
     for (const c of g.cases) {

@@ -100,7 +100,11 @@ export function measureReal(r: SetupModelRenderer, c: RealCase): HeldMeasure {
 
 // ------------------------------------------------------------------ nametag height (main.ts nametagMeshHeight, :22170)
 
-export interface NametagCase { setupId: number; objScale: number; partChanges: Array<[number, number]>; motionTableId: number | null; frames: boolean }
+/**
+ * placement: the frame the parts stand at (serverObjectPlacement; default Resting). held: a wielded item hung under the holder's holding-location part
+ * (attachHeldChild, as main.ts does), the lowest holding location of the holder Setup.
+ */
+export interface NametagCase { setupId: number; objScale: number; partChanges: Array<[number, number]>; motionTableId: number | null; frames: boolean; placement?: number; held?: { itemSetupId: number; itemObjScale: number } }
 export interface NametagMeasure { empty: boolean; minY: number; maxY: number; height: number }
 
 export interface NametagRig { smr: SetupModelRenderer; poser: ExamineFigurePoser }
@@ -120,13 +124,25 @@ export const NAMETAG_POS: [number, number, number] = [30, 7, -12];
  * main.ts nametagMeshHeight on a fresh world mesh (SOM.buildMesh's createSetupMeshWithOverrides call with the live elide and
  * one-program defaults, root scale = ObjScale, standing in its motion table's default-state rest frame like the examine figure):
  * `Box3.setFromObject`, empty = 0, else `max(0.3, box.max.y - worldY)`.
+ *
+ * This is a REST-FRAME height, not the live value: the live nametagMeshHeight caches the first non-empty box per guid on the live mesh, in whatever
+ * pose, serverObjectPlacement and held children it has at that moment. The `placement` and `held` cases measure those inputs.
  */
 export function measureNametag(rig: NametagRig, c: NametagCase): NametagMeasure {
   const mesh = rig.smr.createSetupMeshWithOverrides(
-    c.setupId, PLACEMENT_RESTING, c.partChanges.length > 0 ? new Map(c.partChanges) : undefined, undefined, undefined, false, oneProgOn(), elidePartsOn(),
+    c.setupId, c.placement ?? PLACEMENT_RESTING, c.partChanges.length > 0 ? new Map(c.partChanges) : undefined, undefined, undefined, false, oneProgOn(), elidePartsOn(),
   );
   if (!mesh) throw new Error(`no mesh for setup 0x${c.setupId.toString(16)}`);
   mesh.scale.setScalar(c.objScale);
+  if (c.held) {
+    const holder = rig.smr.loadSetupModel(c.setupId)!;
+    const location = Math.min(...holder.holdingLocations.keys());
+    const loc = holder.holdingLocations.get(location)!;
+    const item = buildWieldedItemMesh(rig.smr, itemVisualDescOf({ setupId: c.held.itemSetupId, objScale: c.held.itemObjScale })!, PLACEMENT_RESTING, () => null)!;
+    item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
+    item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
+    attachHeldChild(mesh, mesh.getObjectByName(`part_${loc.partId}`)!, item, location, 9100);
+  }
   if (c.frames && c.motionTableId) rig.poser.pose(mesh, c.motionTableId);
   mesh.position.set(...NAMETAG_POS);
   mesh.updateMatrixWorld(true);
