@@ -2322,9 +2322,11 @@ export class ServerObjectManager {
           }
         } else if (obj.record !== undefined) {
           dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
+          // (the copies' emitters are stopped by the born/epoch sweep in PhysicsScriptPlayer.update: the stop cannot run before this drop, the orphan loop below comes after)
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
+        // The drop runs before the orphan loop's release callback, so the copies' emitters are stopped by the epoch sweep in PhysicsScriptPlayer.update here.
         if (obj.record !== undefined) dropHeldRecordsOf(obj.record);
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
@@ -2334,11 +2336,13 @@ export class ServerObjectManager {
       }
       // A failed rebuild has no part to hold them: they go with the old parts.
       for (const h of held) {
-        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
         releaseObjectLightsIn(h.child);
+        // ORDER MATTERS: the release callback stops the copy's script, which is found by the copy's record, so it runs BEFORE
+        // the record is dropped (a dropped record is pooled and handed to the next copy, and a script left on it would write there).
         if (this.onHeldCopyReleased) {
           try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }
         }
+        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
         disposeObjectTree(h.child);
       }
       // REND.appearance-rebuild-orphans-emitters — scripts/emitters anchored

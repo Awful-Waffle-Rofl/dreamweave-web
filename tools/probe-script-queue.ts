@@ -24,6 +24,8 @@ const OUT = arg('out') ?? 'verification/script-queue';
 
 const HOOK = `(async () => {
   const mod = await import('/src/effects/PhysicsScriptPlayer.ts');
+  const anchors = await import('/src/effects/ScriptAnchors.ts');
+  const som = window.__ac.serverObjectManager;
   const rec = window.__sq = { plays: [] };
   const P = mod.PhysicsScriptPlayer.prototype;
   const origPlay = P.play;
@@ -36,7 +38,7 @@ const HOOK = `(async () => {
     origPlay.call(this, script, anchor);
     const st2 = this.states.get(anchor);
     const mine = st2 ? st2.scripts.find((d) => d.script === script) : null;
-    rec.plays.push({ anchor: anchor.uuid, name: anchor.name || '', id: '0x' + (script.id >>> 0).toString(16),
+    rec.plays.push({ anchor: (anchors.scriptAnchorNode(anchor) || {}).uuid, name: (som.objectForRecord(anchor) || {}).name || '', id: '0x' + (script.id >>> 0).toString(16),
       clock: +clock.toFixed(3), queuedBefore, expect: +expect.toFixed(3),
       start: mine ? +mine.start.toFixed(3) : null, length: mine ? +mine.length.toFixed(3) : null });
   };

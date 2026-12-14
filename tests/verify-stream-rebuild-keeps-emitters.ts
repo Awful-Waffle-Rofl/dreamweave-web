@@ -273,9 +273,11 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
   } as any);
   function heldRig() {
     const scene = new THREE.Scene();
+    /** Set after the holder is built: the NEXT rebuild names its part differently, so no part matches the copy's part name. */
+    const rebuild = { renamePart: false };
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
+      { createSetupMeshWithOverrides: () => { const m = portalMesh(0); if (rebuild.renamePart) m.getObjectByName('part_0')!.name = 'part_other'; return m; }, loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { loadPaletteColors: () => null } as any, scene);
     const systems: ParticleSystem[] = [];
@@ -299,7 +301,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, copy, 1, HELD_GUID);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const tables = (): Map<unknown, Set<unknown>> => (player as any).objectSystems;
-    return { som, player, systems, holder, copy, tables };
+    return { som, player, systems, holder, copy, tables, rebuild };
   }
 
   it('F1: an ObjDesc rebuild of the holder keeps the copy\'s record (same instance, same epoch) and its looping emitter', () => {
@@ -342,5 +344,19 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     player.update(0.1);
     expect(tables().get(fresh)).toBeUndefined();
     expect(systems).toHaveLength(1); // nothing the old script did after the swap
+  });
+
+  it('N1: a copy orphaned by a rebuild (no part left to hold it) is stopped by onHeldCopyReleased BEFORE its record is dropped, so nothing is left in the player table', () => {
+    const { som, player, systems, holder, copy, tables, rebuild } = heldRig();
+    const rec = scriptAnchor(copy);
+    player.play(CREATION_SCRIPT as never, rec);
+    expect(tables().get(rec)?.size).toBe(1);
+    som.onHeldCopyReleased = (c) => player.stopForNode(c);
+    rebuild.renamePart = true;
+    som.updateAppearance(descEvent());
+    expect(holder.mesh!.getObjectByName('wielded_1')).toBeUndefined(); // the copy found no part and went with the old parts
+    expect(tables().get(rec)).toBeUndefined(); // no update ran: the stop came through the release callback, not a later sweep
+    expect(systems[0].isDisposed).toBe(true);
+    expect(holder.record!.held).toHaveLength(0);
   });
 });
