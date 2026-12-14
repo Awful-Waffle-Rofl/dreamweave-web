@@ -53,6 +53,13 @@ export async function main(argv: string[]): Promise<number> {
         if (!Number.isInteger(day) || day < 0) { log('[boot-check] --absolute-day wants a whole number'); return 2; }
         await page.evaluate(`(() => { const k = window.__ac && window.__ac.skybox; if (k) Object.defineProperty(k, 'currentAbsoluteDay', { get() { return ${day}; }, configurable: true }); })()`);
       }
+      // --day-group <name|index>: pin the sky's day group (the night scenario's own group carries weather, which clear nights leaves retail; a clear-night look wants a weather-free group such as Sunny).
+      const groupIx = argv.indexOf('--day-group');
+      if (groupIx >= 0) {
+        const g = argv[groupIx + 1] ?? '';
+        if (!/^[A-Za-z0-9_ -]+$/.test(g)) { log('[boot-check] --day-group wants a day group name or index'); return 2; }
+        await page.evaluate(`window.acDebug.pinDayGroup(${/^\d+$/.test(g) ? g : `'${g}'`})`);
+      }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
       const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const url = cap.url;
