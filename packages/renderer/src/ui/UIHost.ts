@@ -10,7 +10,6 @@
  * blank and the Config-tab setters do nothing (main.ts reads the persisted
  * prefs itself before the world is built).
  */
-import type * as THREE from 'three';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
@@ -68,8 +67,8 @@ export interface UIHost {
   loadSetup?(setupId: number): SetupPartsSource | null;
   /** The local player's figure for the paperdoll's acgl2 view (the player has no ServerObject: its setup, scale and drawn look come from the model). Null before the model is built. */
   paperdollFigure?(): PaperdollFigureSource | null;
-  /** The player's live model, cloned into the paperdoll (CORE.17.m). */
-  readonly playerModel?: THREE.Group | null;
+  /** The own figure's serial (C1b-3e-3: the player has no model): another number is another own object (a relog), 0 is none. The paperdoll tells a new figure by it. */
+  playerFigure?(): number;
   /** The live camera controller the Config camera rows write (VISUAL3.69). */
   readonly cameraController?: UIHostCameraConfig | null;
   /** Retail m_fGameFOV → the main camera (VISUAL.72 / CORE.18.b). */

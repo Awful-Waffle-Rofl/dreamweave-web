@@ -121,6 +121,8 @@ export interface PhysicsScriptDeps {
   setScale?: (anchor: ObjectRecord, value: number) => void;
   /** A held item's Setup part count (`SetupModel.parts.length`; 0 when its Setup is not resident): the slots a script's translucency, luminosity and diffusion write on a held copy's record (`models/HeldCopyState`). Absent: a copy keeps only its object translucency. */
   heldPartCount?: (setupId: number) => number;
+  /** The local player's PhysicsState has Cloaked set (C1b-3e-3): its part translucency writes are skipped, as CPhysicsPart::SetTranslucency skips them for a Cloaked owner. */
+  selfCloaked?: () => boolean;
   /** The held copy on `anchor`'s part `partIndex` (a DefaultScriptPart hook's child: the CHILDLIST entry whose holding location names that part), or undefined. C1b-3d-3: a held copy is a record, there is no part node to look under. */
   heldCopyOnPart?: (anchor: ObjectRecord, partIndex: number) => ObjectRecord | undefined;
   /**
@@ -420,14 +422,24 @@ export class PhysicsScriptPlayer {
     return holder === undefined ? undefined : this.nodeOf(holder);
   }
 
-  /** The scratch `HeldCopyShape` of a held copy (its Setup's part count and the item's own translucency), or undefined when `anchor` is no held copy (or was filed without its info). Reused: read it at once. */
+  /**
+   * The scratch `HeldCopyShape` of a record whose part state lives on the record, not on part nodes: a held copy (its Setup's part count and the item's own translucency), or the local player
+   * (C1b-3e-3: it has no part nodes; its slots are filed on the self record, and the Cloaked bit is the host's). Undefined for any other anchor (it has nodes), or a held copy filed without
+   * its info. Reused: read it at once.
+   */
   private heldShape(anchor: ObjectRecord): HeldCopyShape | undefined {
-    if (anchor.heldGuid === 0) return undefined;
+    if (anchor.heldGuid === 0) {
+      if (!anchor.self) return undefined;
+      const own = this.shapeScratch;
+      own.partCount = anchor.partCount; own.floor = 0; own.cloaked = this.deps.selfCloaked?.() ?? false;
+      return own;
+    }
     const info = heldCopyInfo(anchor);
     if (info === undefined) return undefined;
     const sh = this.shapeScratch;
     sh.partCount = this.deps.heldPartCount?.(info.setupId) ?? 0;
     sh.floor = info.translucency;
+    sh.cloaked = false;
     return sh;
   }
   private readonly shapeScratch: HeldCopyShape = { partCount: 0, floor: 0 };
@@ -1272,6 +1284,7 @@ export class PhysicsScriptPlayer {
    * any other anchor's is its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
    */
   private placeOf(anchor: ObjectRecord, node: THREE.Object3D | undefined): THREE.Vector3 | null {
+    if (anchor.self) return new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]); // the local player's place is its record's (it has no model to ask)
     if (anchor.heldGuid !== 0) {
       requestPartFrames(anchor, anchor);
       // The host could not compose the copy (no holding location, an unknown holder, no Setup yet): its record holds no pose, only the reset (0, 0, 0). A hook that needs a place is skipped, as

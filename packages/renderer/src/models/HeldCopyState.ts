@@ -27,6 +27,11 @@ export interface HeldCopyShape {
   partCount: number;
   /** The item's own PhysicsDesc Translucency, 0..1 (the object's `translucencyOriginal`). */
   floor: number;
+  /**
+   * The owner is Cloaked (the local player's PhysicsState bit; never a held copy): CPhysicsPart::SetTranslucency @ 0050e670 reads it and writes nothing to a part, so a part write
+   * is skipped (the object's own value is still recorded). Absent = false.
+   */
+  cloaked?: boolean;
 }
 
 function clamp01(v: number): number { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -51,6 +56,7 @@ export function setCopyObjectTranslucency(copy: ObjectRecord, value: number, sha
   const floor = shape.floor;
   const t = clamp01(value < floor ? floor : value);
   copy.liveTranslucency = t;
+  if (shape.cloaked === true) return t;
   ensureCopyParts(copy, shape);
   const q = Math.round(t * RECORD_Q_ONE);
   for (let i = 0; i < copy.partCount; i++) setPartTranslucencyQ(copy, i, t, q);
@@ -60,6 +66,7 @@ export function setCopyObjectTranslucency(copy: ObjectRecord, value: number, sha
 
 /** CPhysicsPart::SetTranslucency on part `part` of a copy (a PartTranslucency hook). A part the item does not have writes nothing. */
 export function setCopyPartTranslucency(copy: ObjectRecord, part: number, value: number, shape: HeldCopyShape): void {
+  if (shape.cloaked === true) return;
   ensureCopyParts(copy, shape);
   if (!(part >= 0 && part < copy.partCount) || copy.partLive[part] === 0) return;
   const t = clamp01(value);

@@ -7,7 +7,6 @@
  * options all come from real game data — nothing is hardcoded.
  */
 
-import * as THREE from 'three';
 // CORE.17.k.b.b.a.f — the attribute sliders' geometry lives in
 // ui/ChargenAttributeSliders.ts (p134 = value × 0.01 over the 0x100002ea
 // scrollbar's active width); ATTRIBUTE_MAX is no longer read here.
@@ -2350,13 +2349,13 @@ export class GameUI {
    * PERF.inventory-equip-rebuild - the worn armor / cloak and look of the last own ObjDescEvent the gate decided,
    * on the figure it was decided for (PaperdollRedrawGate: judged per event, not per draw). Null = none yet.
    */
-  private paperdollBasis: { model: object | null; state: PaperdollLookState } | null = null;
-  /** The figure (uiHost.playerModel) the portrait was last drawn from: another figure (a relog) is a new look. */
-  private paperdollDrawnModel: object | null = null;
+  private paperdollBasis: { model: number; state: PaperdollLookState } | null = null;
+  /** The figure (uiHost.playerFigure()) the portrait was last drawn from: another figure (a relog) is a new look. */
+  private paperdollDrawnModel: number = 0;
   /** The texture-sampling state the portrait was last drawn with (paperdollSamplingKey); null = never drawn. */
   private paperdollDrawnSampling: string | null = null;
   /** The last plain (no part blink) portrait canvas, shown again by a panel rebuild while the look is the same (showPaperdollPortrait). */
-  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: object; heritage: number; lookKey: string | null; sampling: string } | null = null;
+  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: number; heritage: number; lookKey: string | null; sampling: string } | null = null;
   /** The debounced check after an Enhanced Graphics change (checkPaperdollSampling). */
   private paperdollGfxTimer: ReturnType<typeof setTimeout> | null = null;
   /** The own figure's ObjDesc content key from its last ObjDescEvent (main.ts applyPlayerAppearance); null = not known. */
@@ -15991,7 +15990,7 @@ export class GameUI {
    * CORE.17.m - no 2D re-centering: retail places the figure with the camera alone (the 0.12 m lateral offset puts it left of centre, under the drag band 0x100001d6
    * centred at x=101 of 224). VISUAL.42's mass-centroid shift is superseded by the retail camera.
    */
-  private placePaperdollCanvas(container: HTMLElement, canvas: HTMLCanvasElement, width: number, height: number, playerModel: THREE.Group, blinking: boolean): void {
+  private placePaperdollCanvas(container: HTMLElement, canvas: HTMLCanvasElement, width: number, height: number, figure: number, blinking: boolean): void {
     // Display at 1x CSS size
     Object.assign(canvas.style, {
       position: 'absolute', left: '0', top: '0',
@@ -16007,15 +16006,15 @@ export class GameUI {
     else container.appendChild(canvas);
     // PERF.inventory-equip-rebuild - what the portrait now shows (onPlayerObjDescChanged's gate) and, for a
     // plain draw, the canvas a panel rebuild may show again (showPaperdollPortrait). A part-blink frame is not one.
-    if (this.paperdollDrawnModel !== playerModel) {
+    if (this.paperdollDrawnModel !== figure) {
       // Another figure (a relog): the last event's look key named the old one.
-      this.paperdollDrawnModel = playerModel;
+      this.paperdollDrawnModel = figure;
       this.playerLookKey = null;
     }
     const sampling = paperdollSamplingKey();
     this.paperdollDrawnSampling = sampling;
     this.paperdollCanvasCache = blinking ? null
-      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
+      : { canvas, model: figure, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
   }
 
   /**
@@ -16100,11 +16099,11 @@ export class GameUI {
     container: HTMLElement, width: number, height: number,
     partLighting?: { parts: number[] | null; levels: LightingLevels },
   ): void {
-    const playerModel = this.uiHost?.playerModel;
-    if (!playerModel) { this.dropPaperdollPortrait(container); return; }
+    const figure = this.uiHost?.playerFigure?.() ?? 0;
+    if (!figure) { this.dropPaperdollPortrait(container); return; }
     const viewCanvas = this.drawPaperdollWithAcgl2(width, height, partLighting);
     if (viewCanvas) {
-      this.placePaperdollCanvas(container, viewCanvas, width, height, playerModel, !!partLighting);
+      this.placePaperdollCanvas(container, viewCanvas, width, height, figure, !!partLighting);
       return;
     }
     this.dropPaperdollPortrait(container);
@@ -20326,12 +20325,12 @@ export class GameUI {
   /** The gate's basis for this figure (null on another figure: a relog draws the first event). */
   private paperdollBasisNow(): PaperdollLookState | null {
     const b = this.paperdollBasis;
-    return b && b.model === (this.uiHost?.playerModel ?? null) ? b.state : null;
+    return b && b.model === (this.uiHost?.playerFigure?.() ?? 0) ? b.state : null;
   }
 
   /** An ObjDescEvent's look decided: it becomes the next event's basis, and the look the portrait stands for. */
   private decidePaperdollLook(lookKey: string, equipped: readonly EquippedItem[]): void {
-    this.paperdollBasis = { model: this.uiHost?.playerModel ?? null, state: { ...wornLookSigs(equipped), lookKey } };
+    this.paperdollBasis = { model: this.uiHost?.playerFigure?.() ?? 0, state: { ...wornLookSigs(equipped), lookKey } };
     this.playerLookKey = lookKey;
   }
 
@@ -20396,7 +20395,7 @@ export class GameUI {
    */
   private showPaperdollPortrait(el: HTMLElement): void {
     const cache = this.paperdollCanvasCache;
-    const model = this.uiHost?.playerModel;
+    const model = this.uiHost?.playerFigure?.() ?? 0;
     if (cache && model && cache.model === model && cache.heritage === this.paperdollHeritage
       && cache.lookKey === this.playerLookKey && cache.sampling === paperdollSamplingKey() && !this.paperdollBlink) {
       el.appendChild(cache.canvas);
