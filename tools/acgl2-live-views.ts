@@ -2,7 +2,7 @@
  * acgl2-live-views: the live "records move what acgl2 draws" check (debug build). It boots a scenario, then reads the host's object records (`__ac.serverObjectManager.records`)
  * and captures acgl2's frame at four moments, printing one verdict line per stage:
  *
- *   CREATURES  other objects' records move or turn between two reads a few seconds apart (a creature or player walking and turning) and the feed drew them both times
+ *   CREATURES  creatures' and players' records are read twice a few seconds apart; they are fed, and none that moved or turned is missing from the feed (the moved and turned counts are printed)
  *   WALK       the local player's record moves while a forward key is held
  *   TURN       the local player's record turns while a turn key is held
  *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
@@ -11,7 +11,7 @@
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-views.ts --scenario eastham-square --label c1a1-views --runs-dir runs-acgl2
  *
  * Output: `<runs-dir>/<label>/views.json` and `views-*.png`. Exit 0 when every asserted stage passed, 4 when one failed, 3 when the page did not load or has no acgl2.
- * Keys and the wheel are sent as DOM events (the PerfPage seam has only `evaluate`). Never reads `location.search`.
+ * Keys and zoom go through `__ac.cameraController` (the PerfPage seam has only `evaluate`; the controller's own listeners are on document.body and a DOM event sent to the window never reaches them). Never reads `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -27,24 +27,21 @@ const RECORDS_JS = (max: number): string => `(() => {
   const others = [];
   for (const [guid, o] of som.getAllObjects()) {
     if (others.length >= ${max}) break;
-    if (!o.record || o.wielderId) continue;
+    if (!o.record || o.wielderId || (o.itemType & 16) === 0) continue; // creatures and players only
     others.push(Object.assign({ guid, fed: feed && typeof feed.isDrawn === 'function' ? !!feed.isDrawn(guid) : null }, fix(o.record)));
   }
   const pm = ac.playerModel;
   return { self: fix(som.records.self), selfModelVisible: pm ? pm.visible : null, others };
 })()`;
 
-/** Page task: send a key's down or up as a DOM event on the window and the focused element. */
-const KEY_JS = (code: string, key: string, down: boolean): string => `(() => {
-  const ev = () => new KeyboardEvent('${down ? 'keydown' : 'keyup'}', { code: '${code}', key: '${key}', bubbles: true, cancelable: true });
-  window.dispatchEvent(ev()); if (document.activeElement && document.activeElement !== document.body) document.activeElement.dispatchEvent(ev());
+/** Page task: a key's down or up through the camera controller (`__ac.cameraController`, the debug seam the agent API uses too), which owns the movement keys. */
+const KEY_JS = (code: string, _key: string, down: boolean): string => `(() => {
+  const c = window.__ac.cameraController;
+  if (${down}) c.simulateKeyDown('${code}'); else c.simulateKeyUp('${code}');
 })()`;
 
-/** Page task: `n` wheel steps on the game canvas (negative deltaY zooms in). */
-const WHEEL_JS = (deltaY: number, n: number): string => `(() => {
-  const c = window.__ac.sceneManager.renderer.getContext().canvas;
-  for (let i = 0; i < ${n}; i++) c.dispatchEvent(new WheelEvent('wheel', { deltaY: ${deltaY}, bubbles: true, cancelable: true, clientX: c.clientWidth / 2, clientY: c.clientHeight / 2 }));
-})()`;
+/** Page task: `n` zoom notches on the camera controller (negative zooms in, until the head view). */
+const WHEEL_JS = (notches: number): string => `(() => { window.__ac.cameraController.zoomBy(${notches}); })()`;
 
 interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number }
 interface Reading { self: Rec; selfModelVisible: boolean | null; others: Array<Rec & { guid: number; fed: boolean | null }> }
@@ -72,7 +69,7 @@ export async function main(argv: string[]): Promise<number> {
       return ok;
     };
     const read = async (): Promise<Reading> => {
-      const r = await page.evaluate(RECORDS_JS(16)) as Reading | null;
+      const r = await page.evaluate(RECORDS_JS(40)) as Reading | null;
       if (!r) throw new Error('the page has no object records (an old build?)');
       return r;
     };
@@ -102,15 +99,18 @@ export async function main(argv: string[]): Promise<number> {
       const b = await read();
       await shot('creatures-1');
       const byGuid = new Map(b.others.map((o) => [o.guid, o]));
-      let moved = 0, spun = 0, both = 0;
+      let moved = 0, spun = 0, both = 0, movedUnfed = 0;
       for (const o of a.others) {
         const n = byGuid.get(o.guid);
         if (!n) continue;
-        if (dist(o.pos, n.pos) > 0.05) moved++;
-        if (turned(o.quat, n.quat) > 0.02) spun++;
+        const mv = dist(o.pos, n.pos) > 0.05, tn = turned(o.quat, n.quat) > 0.02;
+        if (mv) moved++;
+        if (tn) spun++;
+        if ((mv || tn) && !(o.fed && n.fed)) movedUnfed++;
         if (o.fed && n.fed) both++;
       }
-      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && (moved > 0 || spun > 0), note: `others=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun}` };
+      // Whether any creature walks or turns in these 4 s depends on the scenario; the assertion is that creatures are fed and none that moved is left out of acgl2.
+      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} movedButNotFed=${movedUnfed}` };
 
       // WALK and TURN: the local player's own record.
       const w0 = await read();
@@ -127,11 +127,11 @@ export async function main(argv: string[]): Promise<number> {
 
       // FADE: into the head, then back out, then backing up (the boom shortens against a wall).
       const f0 = await read();
-      await page.evaluate(WHEEL_JS(-120, 60));
+      await page.evaluate(WHEEL_JS(-60));
       await page.waitForTimeout(1500);
       const fp = await read();
       await shot('firstperson');
-      await page.evaluate(WHEEL_JS(120, 60));
+      await page.evaluate(WHEEL_JS(60));
       await page.waitForTimeout(1500);
       const out = await read();
       await shot('thirdperson');
