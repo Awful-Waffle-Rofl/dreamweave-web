@@ -59,7 +59,7 @@ const SAMPLER_JS = `(() => {
   const tick = () => {
     const ui = window.__ac && window.__ac.gameUI;
     const pt = ui && ui.uiHost && ui.uiHost.portalTunnel;
-    rows.push({ t: Math.round(performance.now() * 10) / 10, state: ui ? ui.portalSpaceState : null, mounted: ui ? !!ui.tunnelMounted : null, open: pt ? !!pt.isOpen : null, draws: pt ? pt.drawCount : null });
+    rows.push({ t: Math.round(performance.now() * 10) / 10, state: ui ? ui.portalSpaceState : null, mounted: ui ? (ui.tunnelMounted !== undefined ? !!ui.tunnelMounted : !!ui.portalSpaceCovering) : null, open: pt ? !!pt.isOpen : null, draws: pt ? pt.drawCount : null });
     if (!window.__tun.stop) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -111,6 +111,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const from = flag('from', 'a9b4-census'), to = flag('to', 'eastham-square'), label = flag('label', 'acgl2-tunnel');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '6000')), hops = Number(flag('hops', '3'));
+  const baseMode = argv.includes('--base'); // measure a build that still has the worker tunnel (no portalTunnel seam): mounted = portalSpaceCovering, numbers only
   const deps = defaultDeps(log, { argv });
   const fromSc = deps.loadScenario(from), toSc = deps.loadScenario(to);
   for (const sc of [fromSc, toSc]) if (sc.population.spawn?.length || sc.population.fixed?.length || sc.realm !== undefined || sc.prep?.length) { log(`[acgl2-tunnel] ${sc.name}: refused (it spawns, sets a realm or sends prep commands)`); return 3; }
@@ -128,9 +129,9 @@ export async function main(argv: string[]): Promise<number> {
       for (let i = 0; i < 40; i++) { if (await page.evaluate(`!!(window.acDebug.acgl2Info && window.acDebug.acgl2Info().built)`)) break; await page.waitForTimeout(1000); }
       await page.waitForTimeout(settleMs);
       await page.evaluate(SAMPLER_JS);
-      if (!(await page.evaluate(SHOT_HOOK_JS))) { log('[acgl2-tunnel] no UIHost.portalTunnel on the page (acgl2 not installed)'); return 3; }
+      if (!baseMode && !(await page.evaluate(SHOT_HOOK_JS))) { log('[acgl2-tunnel] no UIHost.portalTunnel on the page (acgl2 not installed)'); return 3; }
       // Cold login: the session's own login ran a tunnel before this probe held the page, so the host's draw count already says whether acgl2 drew it (the canvas is hidden until the world starts: C9 un-hides it for the tunnel).
-      const loginDraws = await page.evaluate(`window.__ac.gameUI.uiHost.portalTunnel.drawCount`) as number;
+      const loginDraws = baseMode ? -1 : await page.evaluate(`window.__ac.gameUI.uiHost.portalTunnel.drawCount`) as number;
       log(`[acgl2-tunnel] cold login: the tunnel drew ${loginDraws} frames before the first hop`);
       const stats: HopStat[] = [];
       const shots: string[] = [];
@@ -143,7 +144,8 @@ export async function main(argv: string[]): Promise<number> {
         for (let i = 0; i < 300 && shot === null; i++) {
           const mountedAt = await page.evaluate(`(() => { const r = window.__tun.rows; for (let i = r.length - 1; i >= 0; i--) { if (r[i].t < ${hopFrom}) break; if (r[i].mounted) { let j = i; while (j > 0 && r[j - 1].mounted && r[j - 1].t >= ${hopFrom}) j--; return r[j].t; } } return null; })()`) as number | null;
           const now = await page.evaluate(`performance.now()`) as number;
-          if (mountedAt !== null && now - mountedAt >= SHOT_AFTER_MS) {
+          if (baseMode) { if (mountedAt !== null && now - mountedAt >= SHOT_AFTER_MS) break; await page.waitForTimeout(50); } // base build (worker tunnel): numbers only
+          else if (mountedAt !== null && now - mountedAt >= SHOT_AFTER_MS) {
             await page.evaluate(`window.__tunShot = null; window.__tunWant = true`);
             for (let k = 0; k < 40; k++) {
               const url = await page.evaluate(`window.__tunShot`) as string | null;
@@ -168,10 +170,10 @@ export async function main(argv: string[]): Promise<number> {
       }
       await page.evaluate(`window.__tun.stop = true`);
       const failures: string[] = [];
-      if (!(loginDraws > 0)) failures.push('cold login: acgl2 drew no tunnel frame during the login (the canvas may still be hidden)');
+      if (!baseMode && !(loginDraws > 0)) failures.push('cold login: acgl2 drew no tunnel frame during the login (the canvas may still be hidden)');
       for (const s of stats) {
         if (s.mountedAt === null) failures.push(`hop ${s.hop}: no tunnel was mounted`);
-        else if (!(s.drawsInWindow > 0)) failures.push(`hop ${s.hop}: acgl2 drew no tunnel frames in the first ${TUNNEL_WINDOW_MS} ms`);
+        else if (!baseMode && !(s.drawsInWindow > 0)) failures.push(`hop ${s.hop}: acgl2 drew no tunnel frames in the first ${TUNNEL_WINDOW_MS} ms`);
         else if (s.maxGapMs > HITCH_MS) failures.push(`hop ${s.hop}: longest frame gap ${s.maxGapMs} ms in the tunnel's first ${TUNNEL_WINDOW_MS} ms (limit ${HITCH_MS})`);
       }
       const out = { from, to, hops, loginDraws, windowMs: TUNNEL_WINDOW_MS, hitchMs: HITCH_MS, stats, shots, failures };
