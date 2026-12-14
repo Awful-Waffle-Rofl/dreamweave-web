@@ -127,6 +127,7 @@ export interface StaticAnimationStats {
 }
 
 export class StaticAnimations {
+  private readonly clockBuf = new Float64Array(1);
   readonly stats: StaticAnimationStats = { held: 0, heldCells: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
   /** Bumped whenever the held set changes: a host that caches "is this object held" re-asks when it moves. */
   version = 0;
@@ -264,6 +265,17 @@ export class StaticAnimations {
    * `now` is a clock in seconds that only has to be monotonic (retail's `Timer::cur_time`). Allocates nothing once warm.
    */
   update(now: number): void {
+    this.clockBuf[0] = now;
+    this.updateFrom(this.clockBuf, 0);
+  }
+
+  /**
+   * `update` with the clock read from a typed-array slot (`buf[i]`): a per-frame caller passes the clock this way because a double argument to a call V8 did not
+   * inline is boxed (16 B a frame, measured by `tests/verify-acgl2-cell-stab-anim.ts`: 16.02 B a frame through `Acgl2.updateStatics(nowSec)`, 0 B through this), the same
+   * rule as `dtBuf`. Allocates nothing once warm.
+   */
+  updateFrom(buf: Float64Array, i: number): void {
+    const now = buf[i];
     const dyn = this.dyn, st = this.stats, floor = this.minQuantum > 0 ? STATIC_EPSILON : 0, quantum = this.minQuantum;
     for (let k = 0, n = this.n; k < n; k++) {
       const last = this.upd[k];

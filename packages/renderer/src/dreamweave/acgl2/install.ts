@@ -87,6 +87,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
    * before `beginFrame`) and `statics` answers which one is held (drawn by acgl2).
    */
   updateStatics?(nowSec: number): void;
+  /** `updateStatics` with the clock in a typed-array slot (no boxed double per frame); preferred when the core has it. */
+  updateStaticsFrom?(buf: Float64Array, i: number): void;
   readonly statics?: Acgl2HeldStatics | null;
   /** The world particle manager (A4.4c; optional: an older core lacks `adopt`: no world emitter is drawn): see worldParticles.ts. */
   readonly particles?: WorldParticleManager | null;
@@ -325,6 +327,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let cellState: Acgl2Info['cellFeed'] = 'none';
   let objectState: Acgl2Info['objectFeed'] = 'none';
   let objectFrameNo = 0;
+  const staticsClock = new Float64Array(1);
   let cellFrameNo = 0;
   const viewerOut = new Float64Array(8);
   let disposed = false;
@@ -585,9 +588,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
-    if (held && a.updateStatics) {
+    if (held && (a.updateStaticsFrom || a.updateStatics)) {
       // A throw leaves the band at its last pose, and acgl2 still draws every held object from it.
-      try { a.updateStatics(now() * 0.001); } catch (err) { log('[acgl2] updateStatics threw', err); }
+      try {
+        staticsClock[0] = now() * 0.001; // a typed-array slot, not an argument: a double passed to a call V8 did not inline is boxed (16 B a frame)
+        if (a.updateStaticsFrom) a.updateStaticsFrom(staticsClock, 0); else a.updateStatics!(staticsClock[0]);
+      } catch (err) { log('[acgl2] updateStatics threw', err); }
     }
     // The world emitters: three stepped its systems already (the frame loop); acgl2 draws them from here on.
     if (deps.worldParticles) {
