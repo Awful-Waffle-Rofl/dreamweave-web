@@ -30,7 +30,9 @@ import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS, READ_JS } from './lib/acgl2-live-re
 const RECORDS_JS = (max: number): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager, feed = ac && ac.acgl2 && typeof ac.acgl2.objectFeed === 'function' ? ac.acgl2.objectFeed() : null;
   if (!som || !som.records) return null;
-  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ });
+  // parts: a checksum of the record's part slots (C1b-3c: the animation writes them, acgl2 draws from them), so two reads tell whether the creature's pose moved.
+  const sig = (r) => { let t = 0; for (let i = 0, n = r.partCount * 3; i < n; i++) t += r.partPos[i] * (1 + (i % 7)); for (let i = 0, n = r.partCount * 4; i < n; i++) t += r.partQuat[i] * (2 + (i % 5)); return Math.round(t * 1e6) / 1e6; };
+  const fix = (r) => ({ pos: [r.pos[0], r.pos[1], r.pos[2]], quat: [r.quat[0], r.quat[1], r.quat[2], r.quat[3]], drawn: r.drawn, fadeQ: r.viewerFadeQ, parts: sig(r) });
   const others = [];
   for (const [guid, o] of som.getAllObjects()) {
     if (others.length >= ${max}) break;
@@ -105,7 +107,7 @@ const WHEEL_JS = (notches: number): string => `(() => { window.__ac.cameraContro
 /** Page task: the First Person Camera action (CameraManager::OnAction 0x3a); zooming out (WHEEL_JS) leaves the head again. */
 const ENTER_HEAD_JS = `(() => { window.__ac.cameraController.enterHead(); })()`;
 
-interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number }
+interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number; parts: number }
 interface Reading { self: Rec; selfModelVisible: boolean | null; others: Array<Rec & { guid: number; fed: boolean | null }> }
 
 const dist = (a: number[], b: number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
@@ -178,18 +180,19 @@ export async function main(argv: string[]): Promise<number> {
       const b = await read();
       await shot('creatures-1');
       const byGuid = new Map(b.others.map((o) => [o.guid, o]));
-      let moved = 0, spun = 0, both = 0, movedUnfed = 0;
+      let moved = 0, spun = 0, both = 0, movedUnfed = 0, posed = 0;
       for (const o of a.others) {
         const n = byGuid.get(o.guid);
         if (!n) continue;
         const mv = dist(o.pos, n.pos) > 0.05, tn = turned(o.quat, n.quat) > 0.02;
         if (mv) moved++;
+        if (o.parts !== n.parts) posed++; // the animation wrote new part frames into the record between the two reads
         if (tn) spun++;
         if ((mv || tn) && !(o.fed && n.fed)) movedUnfed++;
         if (o.fed && n.fed) both++;
       }
       // Whether any creature walks or turns in these 4 s depends on the scenario; the assertion is that creatures are fed and none that moved is left out of acgl2.
-      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} movedButNotFed=${movedUnfed}` };
+      verdicts.CREATURES = { ok: a.others.length > 0 && both > 0 && movedUnfed === 0, note: `creatures=${a.others.length} fedBothReads=${both} moved=${moved} turned=${spun} partsAnimated=${posed} movedButNotFed=${movedUnfed}` };
 
       // WALK and TURN: the local player's own record.
       const w0 = await read();
