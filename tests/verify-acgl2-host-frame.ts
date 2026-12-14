@@ -1,183 +1,15 @@
 /**
- * acgl2 host bridge (dreamweave/acgl2/frame.ts): the frame order, the clears, the render-target re-set after every resetState, the
- * hide / autoClear restore when acgl2 throws, and the FrameInput the builder produces. A fake renderer and a fake Acgl2 record
- * every call together with the scene state each one saw, so the assertions are about what each pass SAW, not about call counts.
+ * acgl2 host bridge (dreamweave/acgl2/frame.ts + frameInput.ts): which render targets are display-encoded, and the FrameInput the builder produces.
+ * The frame order itself (clear, sky pass 0, opaque, sky pass 1, alpha) is pinned by verify-acgl2-host-install.ts and the threeoff frame tests.
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { Acgl2FrameError, drawAcgl2Frame, targetIsDisplayEncoded, type Acgl2FrameApi, type FrameRenderer } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type Acgl2ThreeOffDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 
-type Ev = string;
-
-function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame' | 'drawOpaque' | 'drawAlpha' | null; fb?: object | null } = {}) {
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xc3d0dc); // the live Enhanced scene has a Colour background (the fog grey)
-  const camera = new THREE.PerspectiveCamera();
-  const mk = (name: string) => { const m = new THREE.Mesh(); m.name = name; scene.add(m); return m; };
-  const sky = mk('sky'), skyGroup = mk('skyGroup'), terrain = mk('terrain'), building = mk('building'), punch = mk('punch');
-  const player = mk('player'), tree = mk('tree');
-  const sun = new THREE.DirectionalLight(); sun.name = 'sun'; scene.add(sun);
-  const skyScene = new THREE.Scene();
-  const log: Ev[] = [];
-  let currentRt: THREE.WebGLRenderTarget | null = opts.rt ?? null;
-  let autoClearNow = true;
-  const state = () => scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).map((c) => c.name).sort().join(',');
-  const renderer: FrameRenderer & { renders: Array<{ visible: string; autoClear: boolean; rt: boolean; bg: boolean }> } = {
-    renders: [],
-    get autoClear() { return autoClearNow; }, set autoClear(v: boolean) { autoClearNow = v; },
-    info: { autoReset: true, reset: () => { log.push('info.reset'); } },
-    resetState: () => { currentRt = null; log.push('resetState'); },
-    getRenderTarget: () => currentRt,
-    setRenderTarget: (rt) => { currentRt = rt; log.push(rt ? 'setRenderTarget(rt)' : 'setRenderTarget(canvas)'); },
-    render: (s) => {
-      if (s === skyScene) {
-        // the sky pre-pass through the private scene: what it holds, and that the WORLD scene's own flags are untouched while it draws
-        log.push(`render(skyScene:${s.children.map((c) => c.name).join(',')} world=${state()} autoClear=${autoClearNow} rt=${currentRt ? 1 : 0})`);
-        renderer.renders.push({ visible: s.children.map((c) => c.name).join(','), autoClear: autoClearNow, rt: currentRt !== null, bg: (s as THREE.Scene).background !== null });
-        return;
-      }
-      if (s !== scene) { log.push(`render(empty autoClear=${autoClearNow})`); renderer.renders.push({ visible: '', autoClear: autoClearNow, rt: currentRt !== null, bg: (s as THREE.Scene).background !== null }); return; }
-      log.push(`render(${state()} autoClear=${autoClearNow} rt=${currentRt ? 1 : 0})`);
-      renderer.renders.push({ visible: state(), autoClear: autoClearNow, rt: currentRt !== null, bg: scene.background !== null });
-    },
-    getDrawingBufferSize: (t) => t.set(800, 600),
-    getContext: () => ({ RASTERIZER_DISCARD: 0x8c89, SCISSOR_TEST: 0x0c11, enable: (c: number) => log.push(`gl.enable(${c})`), disable: (c: number) => log.push(`gl.disable(${c})`), scissor: (x: number, y: number, w: number, h: number) => log.push(`gl.scissor(${x},${y},${w},${h})`) }) as unknown as WebGL2RenderingContext,
-  };
-  const acgl2: Acgl2FrameApi = {
-    beginFrame: (f) => { log.push(`beginFrame(srgb=${f.outputSrgb})`); if (opts.throwIn === 'beginFrame') throw new Error('boom beginFrame'); },
-    drawOpaque: (t) => { log.push(`drawOpaque(${t.width}x${t.height} fb=${t.framebuffer ? 'rt' : 'null'} visible=${state()} autoClear=${autoClearNow})`); if (opts.throwIn === 'drawOpaque') throw new Error('boom drawOpaque'); },
-    drawAlpha: (t) => { log.push(`drawAlpha(${t.width}x${t.height} fb=${t.framebuffer ? 'rt' : 'null'} visible=${state()})`); if (opts.throwIn === 'drawAlpha') throw new Error('boom drawAlpha'); },
-    invalidateGlState: () => { log.push('invalidateGlState'); },
-  };
-  const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1 });
-  const run = (o: { skyScene?: boolean; gpuProbe?: 'none' | 'discard' | 'scissor' } = {}) => drawAcgl2Frame({
-    ...(o.gpuProbe ? { gpuProbe: o.gpuProbe } : {}),
-    renderer, scene, camera, acgl2,
-    sky: [sky, skyGroup], ported: [terrain, building, punch], skyScene: o.skyScene ? skyScene : null,
-    input: (srgb) => builder.build(srgb),
-    readFramebuffer: () => { log.push('readFramebuffer'); return (opts.fb ?? null) as WebGLFramebuffer | null; },
-    emptyScene: new THREE.Scene(), now: () => 0,
-  });
-  const all = [sky, skyGroup, terrain, building, punch, player, tree];
-  return { scene, camera, renderer, acgl2, log, run, all, state, autoClear: () => autoClearNow, currentRt: () => currentRt, sky, terrain, skyScene, sun };
-}
-
-const CANVAS_FRAME = [
-  'readFramebuffer',
-  'info.reset',
-  'render(sky,skyGroup autoClear=true rt=0)',
-  'resetState', 'setRenderTarget(canvas)', 'invalidateGlState', 'beginFrame(srgb=true)',
-  'drawOpaque(800x600 fb=null visible=building,player,punch,sky,skyGroup,terrain,tree autoClear=true)',
-  'resetState', 'setRenderTarget(canvas)',
-  'render(player,tree autoClear=false rt=0)',
-  'resetState', 'setRenderTarget(canvas)', 'invalidateGlState',
-  'drawAlpha(800x600 fb=null visible=building,player,punch,sky,skyGroup,terrain,tree)',
-  'resetState', 'setRenderTarget(canvas)',
-];
-
-describe('acgl2 host frame order', () => {
-  it('gpuProbe discard wraps acgl2\'s opaque and alpha draws (and only those) in RASTERIZER_DISCARD; scissor in a 1x1 scissor; none touches no GL state', () => {
-    const d = rig(); d.run({ gpuProbe: 'discard' });
-    const at = (log: string[], k: string): number => log.findIndex((x) => x.startsWith(k));
-    expect(d.log.filter((x) => x.startsWith('gl.'))).toEqual(['gl.enable(35977)', 'gl.disable(35977)', 'gl.enable(35977)', 'gl.disable(35977)']);
-    expect(at(d.log, 'gl.enable') < at(d.log, 'drawOpaque') && at(d.log, 'drawOpaque') < at(d.log, 'gl.disable')).toBe(true);
-    const a = d.log.indexOf(d.log.filter((x) => x.startsWith('drawAlpha'))[0]);
-    expect(d.log.indexOf('gl.enable(35977)', at(d.log, 'gl.disable') + 1) < a && a < d.log.lastIndexOf('gl.disable(35977)')).toBe(true);
-    const s = rig(); s.run({ gpuProbe: 'scissor' });
-    expect(s.log.filter((x) => x.startsWith('gl.'))).toEqual(['gl.enable(3089)', 'gl.scissor(0,0,1,1)', 'gl.disable(3089)', 'gl.enable(3089)', 'gl.scissor(0,0,1,1)', 'gl.disable(3089)']);
-    const n = rig(); n.run({ gpuProbe: 'none' });
-    expect(n.log.some((x) => x.startsWith('gl.'))).toBe(false);
-  });
-
-  it('gpuProbe is turned back off when the probed draw throws', () => {
-    const r = rig({ throwIn: 'drawOpaque' });
-    expect(() => r.run({ gpuProbe: 'discard' })).toThrow();
-    expect(r.log.filter((x) => x.startsWith('gl.'))).toEqual(['gl.enable(35977)', 'gl.disable(35977)']);
-  });
-
-  it('draws sky -> acgl2 opaque -> three main (autoClear off, sky and ported hidden) -> acgl2 alpha, resetting state and the target between', () => {
-    const r = rig();
-    r.run();
-    expect(r.log).toEqual(CANVAS_FRAME);
-  });
-
-  it('the pre-pass sees only the sky (and lights); the main pass sees neither the sky nor a ported root nor anything else of the ported set', () => {
-    const r = rig();
-    r.run();
-    expect(r.renderer.renders[0].visible).toBe('sky,skyGroup');
-    expect(r.renderer.renders[1].visible).toBe('player,tree');
-    expect(r.renderer.renders[0].autoClear).toBe(true); // the pre-pass is the clearing pass
-    expect(r.renderer.renders[1].autoClear).toBe(false);
-  });
-
-  it('three\'s main pass runs with NO scene.background (a Colour background forces three to clear colour and depth, erasing the sky and acgl2\'s pass); the pre-pass keeps it; it is restored', () => {
-    const r = rig();
-    const bg = r.scene.background;
-    r.run();
-    expect(r.renderer.renders[0].bg).toBe(true); // the pre-pass is the clearing pass: the background is part of it
-    expect(r.renderer.renders[1].bg).toBe(false); // the main pass
-    expect(r.scene.background).toBe(bg);
-    // and it is restored when the main pass itself throws
-    const r2 = rig();
-    const bg2 = r2.scene.background;
-    const real = r2.renderer.render;
-    let n = 0;
-    r2.renderer.render = (s, c) => { if (s === r2.scene && ++n === 2) throw new Error('three main pass boom'); return real(s, c); };
-    expect(() => r2.run()).toThrow('three main pass boom');
-    expect(r2.scene.background).toBe(bg2);
-  });
-
-  it('restores every hide, autoClear and info flag after a good frame', () => {
-    const r = rig();
-    r.renderer.autoClear = true;
-    r.run();
-    expect(r.state()).toBe('building,player,punch,sky,skyGroup,terrain,tree');
-    expect(r.autoClear()).toBe(true);
-    expect(r.renderer.info.autoReset).toBe(true);
-    // and a caller that had autoClear OFF gets it back OFF (the Enhanced pipeline path may)
-    const r2 = rig();
-    r2.renderer.autoClear = false;
-    r2.run();
-    expect(r2.autoClear()).toBe(false);
-    expect(r2.renderer.renders[0].autoClear).toBe(false); // the pre-pass keeps the caller's value, it never forces a clear
-  });
-
-  it('keeps an object that was already hidden hidden, and does not un-hide it', () => {
-    const r = rig();
-    r.terrain.visible = false;
-    r.sky.visible = false;
-    r.run();
-    expect(r.terrain.visible).toBe(false);
-    expect(r.sky.visible).toBe(false);
-  });
-
-  it('draws into a render target: reads its framebuffer once, passes its size, re-sets the target after every resetState', () => {
-    const rt = new THREE.WebGLRenderTarget(640, 360);
-    const fb = {};
-    const r = rig({ rt, fb });
-    r.run();
-    expect(r.log.filter((e) => e === 'readFramebuffer')).toHaveLength(1);
-    expect(r.log.filter((e) => e.startsWith('drawOpaque'))[0]).toContain('640x360 fb=rt');
-    expect(r.log.filter((e) => e.startsWith('drawAlpha'))[0]).toContain('640x360 fb=rt');
-    // every resetState is followed directly by setRenderTarget(rt)
-    r.log.forEach((e, i) => { if (e === 'resetState') expect(r.log[i + 1]).toBe('setRenderTarget(rt)'); });
-    expect(r.currentRt()).toBe(rt);
-  });
-
-  it('a multisampled target gets an empty three render at the end so three resolves what acgl2 drew; the canvas and a plain target do not', () => {
-    const ms = new THREE.WebGLRenderTarget(64, 64, { samples: 4 });
-    const a = rig({ rt: ms });
-    a.run();
-    expect(a.log.slice(-3)).toEqual(['resetState', 'setRenderTarget(rt)', 'render(empty autoClear=false)']);
-    expect(a.autoClear()).toBe(true);
-    const b = rig({ rt: new THREE.WebGLRenderTarget(64, 64) });
-    b.run();
-    expect(b.log.some((e) => e.startsWith('render(empty'))).toBe(false);
-  });
-
+describe('acgl2 host frame: which targets are display-encoded', () => {
   it('outputSrgb follows three\'s own output encode: the canvas and the sRGB-tagged XR scene target (8-bit or HalfFloat) are display-encoded, an ordinary target is linear', () => {
     const xr = (type: THREE.TextureDataType): THREE.WebGLRenderTarget => {
       const rt = new THREE.WebGLRenderTarget(4, 4, { type });
@@ -192,156 +24,6 @@ describe('acgl2 host frame order', () => {
     expect(targetIsDisplayEncoded(new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }))).toBe(false);
     const tagged = new THREE.WebGLRenderTarget(4, 4); tagged.texture.colorSpace = THREE.SRGBColorSpace; // sRGB tag without the XR flag: three does not encode
     expect(targetIsDisplayEncoded(tagged)).toBe(false);
-    const hdr = rig({ rt: xr(THREE.HalfFloatType) });
-    hdr.run();
-    expect(hdr.log).toContain('beginFrame(srgb=true)');
-    const linear = rig({ rt: new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType }) });
-    linear.run();
-    expect(linear.log).toContain('beginFrame(srgb=false)');
-  });
-
-  it.each(['beginFrame', 'drawOpaque', 'drawAlpha'] as const)('restores every hide, autoClear and info flag, resets three and re-sets the target when %s throws', (where) => {
-    const r = rig({ throwIn: where });
-    let err: unknown;
-    try { r.run(); } catch (e) { err = e; }
-    expect(err).toBeInstanceOf(Acgl2FrameError);
-    const fe = err as Acgl2FrameError;
-    expect(fe.phase).toBe(where);
-    expect(fe.mainPassDone).toBe(where === 'drawAlpha');
-    expect(r.state()).toBe('building,player,punch,sky,skyGroup,terrain,tree');
-    expect(r.autoClear()).toBe(true);
-    expect(r.renderer.info.autoReset).toBe(true);
-    expect(r.log.slice(-2)).toEqual(['resetState', 'setRenderTarget(canvas)']);
-    // a throw in the opaque phase never reaches three's main pass
-    if (where !== 'drawAlpha') expect(r.renderer.renders).toHaveLength(1);
-  });
-
-  it('restores everything when three itself throws in the main pass (the hides and autoClear are in finally blocks, not after the render)', () => {
-    const r = rig();
-    const real = r.renderer.render;
-    let n = 0;
-    r.renderer.render = (s, c) => { if (++n === 2) throw new Error('three died'); real(s, c); };
-    expect(() => r.run()).toThrow('three died');
-    expect(r.state()).toBe('building,player,punch,sky,skyGroup,terrain,tree');
-    expect(r.autoClear()).toBe(true);
-    expect(r.renderer.info.autoReset).toBe(true);
-  });
-
-  it('accumulates three\'s info over both passes (autoReset off for the frame, reset once)', () => {
-    const r = rig();
-    const seen: boolean[] = [];
-    const real = r.renderer.render;
-    r.renderer.render = (s, c) => { seen.push(r.renderer.info.autoReset); real(s, c); };
-    r.run();
-    expect(seen).toEqual([false, false]);
-    expect(r.log.filter((e) => e === 'info.reset')).toHaveLength(1);
-  });
-});
-
-describe('acgl2 host frame: the sky pre-pass through a private scene', () => {
-  const WORLD = 'building,player,punch,sky,skyGroup,terrain,tree';
-  it('renders the lights and the sky roots in a private scene while the world scene is left exactly as it was (nothing hidden, nothing walked)', () => {
-    const r = rig();
-    r.run({ skyScene: true });
-    expect(r.log[2]).toBe('render(skyScene:sun,sky,skyGroup world=' + WORLD + ' autoClear=true rt=0)');
-    // the rest of the frame is the legacy frame: opaque, then the main pass without the sky and the ported roots, then alpha
-    expect(r.log.slice(0, 2)).toEqual(CANVAS_FRAME.slice(0, 2));
-    expect(r.log.slice(3)).toEqual(CANVAS_FRAME.slice(3));
-    expect(r.renderer.renders[1].visible).toBe('player,tree');
-  });
-
-  it('never reparents: every sky root keeps the world scene as its parent, and the private scene is empty again afterwards', () => {
-    const r = rig();
-    const seen: Array<{ parentsOk: boolean }> = [];
-    const real = r.renderer.render;
-    r.renderer.render = (s, c) => { if (s === r.skyScene) seen.push({ parentsOk: r.skyScene.children.every((k) => (k === r.sun ? k.parent === r.scene : k.parent === r.scene)) }); return real(s, c); };
-    r.run({ skyScene: true });
-    expect(seen).toEqual([{ parentsOk: true }]);
-    expect(r.skyScene.children).toHaveLength(0);
-    expect(r.all.every((o) => o.parent === r.scene)).toBe(true);
-    expect(r.state()).toBe(WORLD);
-  });
-
-  it('the pre-pass keeps what the clear and the programs read from the world scene: background, fog, environment (so the sky draws and clears as before)', () => {
-    const r = rig();
-    r.scene.fog = new THREE.Fog(0x445566, 10, 100);
-    r.scene.environment = new THREE.Texture();
-    let seen: { bg: unknown; fog: unknown; env: unknown } | null = null;
-    const real = r.renderer.render;
-    r.renderer.render = (s, c) => { if (s === r.skyScene) seen = { bg: r.skyScene.background, fog: r.skyScene.fog, env: r.skyScene.environment }; return real(s, c); };
-    r.run({ skyScene: true });
-    expect(seen).toEqual({ bg: r.scene.background, fog: r.scene.fog, env: r.scene.environment });
-    expect(r.renderer.renders[0].bg).toBe(true);
-    expect(r.renderer.renders[1].bg).toBe(false); // the main pass still runs without the background
-  });
-
-  it('empties the private scene and restores everything when the pre-pass render throws', () => {
-    const r = rig();
-    const real = r.renderer.render;
-    r.renderer.render = (s, c) => { if (s === r.skyScene) throw new Error('sky boom'); return real(s, c); };
-    expect(() => r.run({ skyScene: true })).toThrow('sky boom');
-    expect(r.skyScene.children).toHaveLength(0);
-    expect(r.state()).toBe(WORLD);
-    expect(r.autoClear()).toBe(true);
-    expect(r.renderer.info.autoReset).toBe(true);
-  });
-
-  it('a stopAfter of sky returns right after the private pre-pass', () => {
-    const r = rig();
-    const f = drawAcgl2Frame({
-      renderer: r.renderer, scene: r.scene, camera: r.camera, acgl2: r.acgl2, sky: [r.sky], ported: [], skyScene: r.skyScene, stopAfter: 'sky',
-      input: () => ({}) as never, readFramebuffer: () => null, emptyScene: new THREE.Scene(), now: () => 0,
-    });
-    expect(f.frameMs).toBe(0);
-    expect(r.log.filter((e) => e.startsWith('render('))).toHaveLength(1);
-    expect(r.log.some((e) => e.startsWith('beginFrame'))).toBe(false);
-  });
-
-  // The cost this change removes: three keeps ONE lights state per scene, and its version moves whenever the set of lit lights moves. A no-GL
-  // model of that: render() does what three's render does first (scene.updateMatrixWorld, which is where an ObjectLightCarrier syncs its
-  // visibility from its owner), then counts the lights it can reach through visible nodes and bumps that scene's version when the count changed.
-  // The REAL ObjectLightCarrier is used, so a carrier whose owner is hidden during a pass really does switch off.
-  function litVersions(skyScene: boolean) {
-    const r = rig();
-    const owner = r.all.find((o) => o.name === 'player')!; // not ported, not sky: drawn by three's main pass, hidden by the legacy pre-pass
-    const carrier = new ObjectLightCarrier(owner);
-    carrier.add(new THREE.PointLight());
-    r.scene.add(carrier);
-    const version = new Map<THREE.Object3D, { n: number; v: number }>();
-    const lit = (o: THREE.Object3D): number => (o.visible ? ((o as THREE.Light).isLight ? 1 : 0) + o.children.reduce((a, c) => a + lit(c), 0) : 0);
-    const real = r.renderer.render;
-    r.renderer.render = (s, c) => {
-      s.updateMatrixWorld();
-      const n = lit(s);
-      const prev = version.get(s);
-      version.set(s, { n, v: prev ? prev.v + (prev.n === n ? 0 : 1) : 0 });
-      return real(s, c);
-    };
-    const v = () => ({ world: version.get(r.scene)?.v ?? 0, sky: version.get(r.skyScene)?.v ?? 0 });
-    return { r, v, frame: () => r.run({ skyScene }) };
-  }
-
-  it('the world scene\'s light-state version stays put across the pre-pass: the carrier of a three-drawn object is not switched off and on again every frame', () => {
-    const m = litVersions(true);
-    m.frame(); // frame 0 settles the carrier
-    const after0 = m.v();
-    for (let i = 0; i < 4; i++) m.frame();
-    expect(m.v()).toEqual(after0);
-    expect(after0.sky).toBe(0); // the private scene sees the same lights every frame too
-  });
-
-  it('control: the legacy pre-pass moves the world scene\'s light-state version twice every frame (the model sees the cost this change removes)', () => {
-    const m = litVersions(false);
-    m.frame();
-    const after0 = m.v().world;
-    for (let i = 0; i < 4; i++) m.frame();
-    expect(m.v().world - after0).toBe(8);
-  });
-
-  it('legacy: with no private scene the pre-pass is the old hide-everything render of the world scene', () => {
-    const r = rig();
-    r.run();
-    expect(r.log[2]).toBe('render(sky,skyGroup autoClear=true rt=0)');
   });
 });
 
@@ -459,5 +141,104 @@ describe('FrameInputBuilder', () => {
     const second = b.build(false);
     expect(second.outputSrgb).toBe(false);
     expect(second.frameNo).toBe(2);
+  });
+});
+
+// ---- drawAcgl2FrameThreeOff: the diagnostics knobs (gpuProbe, stopAfter) against a recording GL ---------------------------------------------------------------------------------------
+describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
+  const RASTERIZER_DISCARD = 0x8c89;
+  const SCISSOR_TEST = 0x0c11;
+  /** One log for GL calls and acgl2 calls, in order: `gl:enable <cap>`, `gl:disable <cap>`, `gl:scissor`, `gl:clear`, then `begin`, `sky0`, `opaque`, `sky1`, `alpha`. */
+  function rig(opts: { throwIn?: 'drawOpaque' | 'drawAlpha' } = {}) {
+    const log: string[] = [];
+    const gl = new Proxy({ RASTERIZER_DISCARD, SCISSOR_TEST, FRAMEBUFFER: 0x8d40, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, STENCIL_BUFFER_BIT: 0x400 } as Record<string, unknown>, {
+      get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { if (k === 'enable' || k === 'disable' || k === 'scissor' || k === 'clear') log.push(k === 'clear' ? 'gl:clear' : `gl:${k} ${args.join(',')}`); }),
+    });
+    const renderer = {
+      info: { reset: () => undefined }, resetState: () => undefined, getRenderTarget: () => null, setRenderTarget: () => undefined,
+      getDrawingBufferSize: (v: THREE.Vector2) => v.set(64, 32), getContext: () => gl as unknown as WebGL2RenderingContext,
+    };
+    let skyPass = 0;
+    const acgl2 = {
+      invalidateGlState: () => undefined,
+      beginFrame: () => { log.push('begin'); },
+      drawSky: () => { log.push(skyPass++ === 0 ? 'sky0' : 'sky1'); },
+      drawOpaque: () => { log.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('boom opaque'); },
+      drawAlpha: () => { log.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('boom alpha'); },
+    };
+    const draw = (extra: Partial<Acgl2ThreeOffDeps> = {}) => drawAcgl2FrameThreeOff({
+      renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), acgl2: acgl2 as unknown as Acgl2ThreeOffDeps['acgl2'], sky: true,
+      input: () => ({}) as never, readFramebuffer: () => null, now: () => 0, ...extra,
+    });
+    return { log, draw };
+  }
+  const cap = (name: 'enable' | 'disable', c: number) => `gl:${name} ${c}`;
+  /** The GL calls between two acgl2 markers, in order. */
+  const between = (log: string[], from: string, to: string): string[] => log.slice(log.indexOf(from) + 1, log.indexOf(to));
+
+  it('no probe: not one enable or discard-flag call around the passes (a probe off costs no GL call)', () => {
+    const r = rig();
+    r.draw();
+    expect(r.log.filter((c) => c === cap('enable', RASTERIZER_DISCARD))).toEqual([]);
+    expect(r.log.filter((c) => c.startsWith('gl:enable'))).toEqual([]);
+    expect(r.log.filter((c) => !c.startsWith('gl:'))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+  });
+
+  it('gpuProbe discard: RASTERIZER_DISCARD is enabled before the sky/opaque group and disabled after it, then again around the alpha pass only', () => {
+    const r = rig();
+    r.draw({ gpuProbe: 'discard' });
+    expect(between(r.log, 'begin', 'sky0')).toEqual([cap('enable', RASTERIZER_DISCARD)]);
+    expect(between(r.log, 'opaque', 'sky1')).toEqual([cap('disable', RASTERIZER_DISCARD)]);
+    expect(between(r.log, 'sky1', 'alpha')).toEqual([cap('enable', RASTERIZER_DISCARD)]);
+    expect(r.log[r.log.length - 1]).toBe(cap('disable', RASTERIZER_DISCARD));
+    // the clear came first and was not under the probe
+    expect(r.log.indexOf('gl:clear')).toBeGreaterThan(-1);
+    expect(r.log.indexOf('gl:clear')).toBeLessThan(r.log.indexOf(cap('enable', RASTERIZER_DISCARD)));
+  });
+
+  it('gpuProbe scissor: a 1x1 scissor test is enabled around the passes and disabled after, never discard', () => {
+    const r = rig();
+    r.draw({ gpuProbe: 'scissor' });
+    expect(r.log).toContain(cap('enable', SCISSOR_TEST));
+    expect(r.log).toContain('gl:scissor 0,0,1,1');
+    expect(r.log).not.toContain(cap('enable', RASTERIZER_DISCARD));
+    expect(r.log.filter((c) => c === cap('enable', SCISSOR_TEST))).toHaveLength(2); // sky/opaque group and the alpha pass
+    expect(r.log[r.log.length - 1]).toBe(cap('disable', SCISSOR_TEST));
+  });
+
+  it('a draw that throws under gpuProbe discard still turns the probe off (a leftover RASTERIZER_DISCARD would blank the next frame), and the frame is cleared again', () => {
+    const r = rig({ throwIn: 'drawOpaque' });
+    expect(() => r.draw({ gpuProbe: 'discard' })).toThrow(Acgl2FrameError);
+    const enable = r.log.indexOf(cap('enable', RASTERIZER_DISCARD)), opaque = r.log.indexOf('opaque');
+    expect(enable).toBeGreaterThan(-1);
+    expect(r.log.indexOf(cap('disable', RASTERIZER_DISCARD), opaque)).toBeGreaterThan(opaque); // disabled after the throwing draw
+    expect(r.log.slice(opaque + 1).filter((c) => c === 'gl:clear')).toHaveLength(1); // the cleanup clear of the half-drawn frame
+    expect(r.log).not.toContain('alpha'); // nothing after the throw ran
+  });
+
+  it('control: the same throw with the probe off leaves no GL enable behind, and still throws Acgl2FrameError naming the pass', () => {
+    const r = rig({ throwIn: 'drawOpaque' });
+    let err: unknown = null;
+    try { r.draw(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(Acgl2FrameError);
+    expect((err as Acgl2FrameError).phase).toBe('drawOpaque');
+    expect(r.log.filter((c) => c.startsWith('gl:enable'))).toEqual([]);
+  });
+
+  it.each([
+    ['sky', ['begin', 'sky0']],
+    ['opaque', ['begin', 'sky0', 'opaque']],
+    ['main', ['begin', 'sky0', 'opaque', 'sky1']],
+    ['none', ['begin', 'sky0', 'opaque', 'sky1', 'alpha']],
+  ] as const)('stopAfter %s: the frame ends after the named pass and was cleared first (and the probe is off again if one ran)', (stop, want) => {
+    const r = rig();
+    const res = r.draw({ stopAfter: stop, gpuProbe: 'discard' });
+    expect(res).toEqual({ frameMs: 0 });
+    expect(r.log.filter((c) => !c.startsWith('gl:'))).toEqual(want);
+    expect(r.log.indexOf('gl:clear')).toBeGreaterThan(-1);
+    expect(r.log.indexOf('gl:clear')).toBeLessThan(r.log.indexOf('begin')); // the clear comes before any acgl2 call
+    const on = r.log.filter((c) => c === cap('enable', RASTERIZER_DISCARD)).length, off = r.log.filter((c) => c === cap('disable', RASTERIZER_DISCARD)).length;
+    expect(off).toBeGreaterThanOrEqual(on); // never left enabled (the clear's own disable adds one more)
+    expect(r.log.lastIndexOf(cap('disable', RASTERIZER_DISCARD))).toBeGreaterThan(r.log.lastIndexOf(cap('enable', RASTERIZER_DISCARD)));
   });
 });

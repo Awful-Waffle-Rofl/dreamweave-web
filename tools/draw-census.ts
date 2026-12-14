@@ -8,7 +8,7 @@
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--object-batch] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>] [--acgl2]
+ *       [--no-server-objects] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>] [--acgl2]
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -40,9 +40,6 @@
  *                      the baseline by design: it excludes --check and --update-baseline (exit 2)
  *   --far-lod          apply each tier's far-terrain LOD scheme (TIER_ROWS farTerrainDetail: Medium and High draw more terrain pools than Retail's bands; Classic and Low stay retail).
  *                      Off by default so the committed baselines stay the retail-bands counts; it changes the counts by design: it excludes --check and --update-baseline (exit 2)
- *   --object-batch     install the object batch (dreamweave/perf/objectBatch, on by default in the DreamWeave edition) on the replayed server objects,
- *                      to count the draws it would save. Counts differ from the baseline by design: it excludes --check,
- *                      --update-baseline and --calibrate (exit 2)
  *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json (baseline-<spot>-floodoff.json with --no-doorway-flood); exit 3 on any rise
  *   --update-baseline  write the run as that baseline (the flood-off path writes baseline-<spot>-floodoff.json)
  *   --calibrate F      replay a live recording (tools/draw-census-live.ts) at its recorded camera poses and
@@ -98,8 +95,6 @@ const SETTLE_FRAMES = 60;
 const FRAME_MS = 1000 / 60;
 /** performance.now for the tool's own wall-time report, saved before the virtual clock replaces it. */
 const realNow = performance.now.bind(performance);
-/** `--object-batch`: set by run() before the rows. */
-let censusObjectBatch = false;
 /** The flood's state for the rows (the default is on; `--no-doorway-flood` and a plain `--calibrate` turn it off): set by run() before the rows. */
 let censusDoorwayFlood = true;
 let censusTerrainCull = true;
@@ -117,7 +112,7 @@ export type { LiveRecording } from './lib/draw-census-lib.js';
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
   pos: { x: number; y: number } | null;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null; farInterior: boolean | null; acgl2: boolean;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null; farInterior: boolean | null; acgl2: boolean;
 }
 
 function usage(msg: string): never {
@@ -127,7 +122,7 @@ function usage(msg: string): never {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null, acgl2: false };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null, acgl2: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -138,7 +133,6 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--ldd') { a.ldd = Number(val()); if (!Number.isInteger(a.ldd) || a.ldd < 1 || a.ldd > 25) usage('--ldd must be 1..25'); }
     else if (k === '--no-server-objects') a.serverObjects = false;
     else if (k === '--pos') { const m = /^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(val()); if (!m || Number(m[1]) >= 192 || Number(m[2]) >= 192) usage('--pos must be X,Y landblock-local metres (0..192), e.g. 132,180'); a.pos = { x: Number(m[1]), y: Number(m[2]) }; }
-    else if (k === '--object-batch') a.objectBatch = true;
     else if (k === '--far-lod') a.farLod = true;
     else if (k === '--doorway-flood') a.doorwayFlood = true;
     else if (k === '--no-doorway-flood') a.doorwayFlood = false;
@@ -163,7 +157,6 @@ export function parseArgs(argv: string[]): Args {
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
   if (a.acgl2 && a.calibrate) usage('--acgl2 has no live recording to calibrate against: it cannot be combined with --calibrate');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
-  if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
   if (a.farLod && (a.check || a.updateBaseline)) usage('--far-lod changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.terrainCull === false && (a.check || a.updateBaseline)) usage('--no-terrain-cull changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.overlayArray === false && (a.check || a.updateBaseline)) usage('--no-overlay-array changes the counts by design: it cannot be combined with --check or --update-baseline');
@@ -286,12 +279,6 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
       som = m;
     }
     gfx = installCensusGfx(world, spec.preset, () => som);
-    if (censusObjectBatch && som) {
-      // The spike's hook, as main.ts installs it (DreamWeave default on): runs in SceneManager.render before the frame hook.
-      const { installObjectBatch } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/index.js');
-      const objects = som;
-      installObjectBatch(world.sceneManager, () => objects.getAllObjects().values());
-    }
     const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som, ...(censusDoorwayFlood ? { doorwayFlood: 'on' as const } : { doorwayFlood: 'off' as const }), doorwayPlanes: censusDoorwayPlanes ? 'on' as const : 'off' as const, farInterior: censusFarInterior };
     const first = recorded?.[0];
     placeCamera(world, first ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: first.matrixWorld, projectionMatrix: first.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw: 0 }, feetY);
@@ -345,7 +332,6 @@ async function main(): Promise<number> {
 }
 
 async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> {
-  censusObjectBatch = args.objectBatch;
   censusFarLod = args.farLod;
   censusAcgl2 = args.acgl2;
   // An unset flood follows the edition's default (on); a calibration run defaults it off, the committed recording being of a page that predates the default.

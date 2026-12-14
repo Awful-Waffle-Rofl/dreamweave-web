@@ -12,8 +12,8 @@ Note the probe ran on a different machine than the profile (which is why the wal
 
 ## Method
 
-- Profile: `tools/acgl2-ab-uncapped.ts --arms acgl2-threeoff --profile acgl2-threeoff --profile-chunks 8 --time live`, run as a sim job under `tools/acgl2-live-twin.sh`, scenarios `eastham-square` and `inn-a9b4` (both High). 960 profiled game frames per scenario, 100 us sampling.
-- The profile arm now sets `ChunkOptions.timedOnly` (see `tools/lib/acgl2-ab-lib.ts`): the chunk returns after the timed frames, so the stacks are game frames alone. Before this the profile was dominated by the tool's own pixel proofs (`readPixels`, `toDataURL`, `fnv`, extra `sm.render` shots), which made every per-frame figure read about twice too high.
+- Profile (historical: `tools/acgl2-ab-uncapped.ts` was removed in cutover C0): `tools/acgl2-ab-uncapped.ts --arms acgl2-threeoff --profile acgl2-threeoff --profile-chunks 8 --time live`, run as a sim job under `tools/acgl2-live-twin.sh`, scenarios `eastham-square` and `inn-a9b4` (both High). 960 profiled game frames per scenario, 100 us sampling.
+- The profile arm now sets `ChunkOptions.timedOnly` (in `tools/lib/acgl2-ab-lib.ts`, now trimmed to the chunk task and its statistics): the chunk returns after the timed frames, so the stacks are game frames alone. Before this the profile was dominated by the tool's own pixel proofs (`readPixels`, `toDataURL`, `fnv`, extra `sm.render` shots), which made every per-frame figure read about twice too high.
 - Profile output keeps 120 self and 300 inclusive rows (was 60 and 80).
 - Per-child cost of the matrix walk: `tools/acgl2-threeoff-walk-probe.ts` (read-only; times `child.updateMatrixWorld()` per top-level scene child, 200 calls each).
 - All figures are ms per game frame on one sim machine (arm CPU mean there: 8.0 ms eastham, 5.6 ms inn; the profile's animate total matches it, so the sampling overhead is small). They are not the 3.6 ms the earlier recall quotes, which came from a faster machine; use the ratios, not the absolutes.

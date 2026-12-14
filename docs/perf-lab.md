@@ -185,4 +185,4 @@ Each browser is judged only against its own floor and verdict. The table prints 
 
 ## 10. Three-free acgl2 verification (`tools/acgl2-verify-ab.ts`, `tools/acgl2-object-census.ts`)
 
-A parent commit against a candidate commit in one sim job (CPU, CPU+sync, GPU deltas and a not-worse-than-parent verdict, plus a pixel twin of identical frames), and an object census whose reference is the host's own object records instead of three's draws. Both run with `knobs.threeOff` on. Method, commands and limits: `docs/acgl2-verify.md`.
+A parent commit against a candidate commit in one sim job (CPU, CPU+sync, GPU deltas and a not-worse-than-parent verdict, plus a pixel twin of identical frames), and an object census whose reference is the host's own object records instead of three's draws. Both run acgl2 alone (it is the only renderer). Method, commands and limits: `docs/acgl2-verify.md`.

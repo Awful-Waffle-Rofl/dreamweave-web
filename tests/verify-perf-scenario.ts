@@ -44,7 +44,7 @@ const PARTICLE_SWEEP = sweepNames();
 const REALM_SCENES_FILES = ['crowd-npcs', 'autoplay-fight', 'crowd-exc-n20', 'crowd-exc-n40', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat'].map((n) => `${n}-realm`).concat('realm-reload');
 /** The two night twins of the High sky scenes (the Veil stands in at night only; the acgl2 sky A/B and frozen twin use them). */
 const SKY_NIGHT = ['eastham-square-night', 'inn-a9b4-night'];
-/** The two owner-reported acgl2 bug spots (2026-12-13): a doorway and an archway seen from outdoors, run by name by tools/acgl2-owner-bugs-probe.ts. */
+/** The two owner-reported acgl2 bug spots (2026-12-13): a doorway and an archway seen from outdoors. */
 const OWNER_BUGS = ['owner-bug-cottage-doorway', 'owner-bug-seethrough'];
 const ALL = [...SEEDS, ...SKY_NIGHT, ...OWNER_BUGS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;

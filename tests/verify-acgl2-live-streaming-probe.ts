@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { judgeProbe, type ProbeReport } from '../tools/lib/acgl2-live-streaming-lib.ts';
 
 const base = (over: Partial<ProbeReport> = {}): ProbeReport => ({
-  haveInstance: true, haveCellLoader: true, unresolved: 0, storeSeen: true, storeFailed: false, misses: 40, arrivalNotices: 12, knobs: { threeOff: true },
+  haveInstance: true, haveCellLoader: true, unresolved: 0, storeSeen: true, storeFailed: false, misses: 40, arrivalNotices: 12,
   cells: [{ id: 0x86020115, filed: 3, unfiled: { animated: 1, scripted: 0, noModel: 0, noGeometry: 0 } }],
   totals: { cells: 1, filed: 3, unfiled: { animated: 1, scripted: 0, noModel: 0, noGeometry: 0 }, cellParts: 4 },
   loaderStats: { noData: 2, refused: 0, stabs: 3, cells: 1 },
