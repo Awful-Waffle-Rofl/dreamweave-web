@@ -490,8 +490,7 @@ describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
     expect(rec.liveTranslucency).toBe(1);
     expect(rec.partHidden[0]).toBe(1);
     const fig = get()!;
-    expect(fig.translucency).toBeUndefined();
-    expect('translucency' in fig).toBe(false);
+    expect(Object.keys(fig).sort()).toEqual(['appearance', 'desc', 'objScale', 'setupId']);
   });
 
   it('a model rebuilt in place under the same look (streamed files landed) gets its appearance made again', () => {

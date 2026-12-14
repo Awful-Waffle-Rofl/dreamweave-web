@@ -27,7 +27,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { syncHeldCopiesForHidden } from '../packages/renderer/src/world/HiddenDraw.js';
 import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { runStateSequence, GUID, type StepSnap } from './_harness/stateSequence.js';
 
@@ -140,7 +139,7 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
     expect(Object.keys(mesh.parent!.userData)).toEqual([]);
   });
 
-  it('unhide never shows a base mesh a LOD level hid (the case verify-unhide-keeps-lod-base-hidden pinned): a 1 -> 0 fade and a Hidden -> unhidden copy sync leave the LOD-hidden meshes alone', () => {
+  it('unhide never shows a base mesh a LOD level hid (the case verify-unhide-keeps-lod-base-hidden pinned): a 1 -> 0 fade leaves the LOD-hidden mesh hidden: hiding is the record's part bit, no mesh flag is written or restored', () => {
     const m = som();
     const root = m.getObject(GUID)!.mesh!;
     const part = root.children[0];
@@ -150,14 +149,6 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
     setObjectTranslucency(root, 1);
     expect(lodHidden.visible).toBe(false);
     setObjectTranslucency(root, 0);
-    expect(lodHidden.visible).toBe(false);
-    // a held copy on the part is the one thing HiddenDraw shows and hides; the holder's own meshes are not touched
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80000099;
-    part.add(copy);
-    syncHeldCopiesForHidden(root, true);
-    expect(copy.visible).toBe(false);
-    syncHeldCopiesForHidden(root, false);
-    expect(copy.visible).toBe(true);
     expect(lodHidden.visible).toBe(false);
   });
 
