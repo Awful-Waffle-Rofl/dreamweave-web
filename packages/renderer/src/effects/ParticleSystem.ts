@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
 import { landCellViewerDistanceInto, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom/degrade.js';
@@ -14,7 +13,7 @@ export interface ParticleSpriteOptions {
    */
   gfx?: ParticleGfx | null;
   /** Level-0 surface texture (also the fallback square's texture). */
-  map?: THREE.Texture | null;
+  map?: object | null;
   /** Level-0 surface Additive bit (0x10000) — additive blending. */
   additive?: boolean;
   /** The HW GfxObj's largest axis extent (m) — the fallback square's size. */
@@ -26,8 +25,8 @@ export interface ParticleSpriteOptions {
  * the degrade preferences GfxObjDegradeInfo::get_degrade reads.
  */
 export interface ParticleView {
-  /** Render::viewer_pos (the camera), three.js world space. */
-  viewer: THREE.Vector3;
+  /** Render::viewer_pos (the camera), world space (the renderer's Y-up frame). */
+  viewer: { x: number; y: number; z: number };
   /** Render::s_rDegradeDistance (Config "Degrade Distance", default 50). */
   degradeDistance?: number;
   /** deg_mul / s_rUserSuppliedDegradeBias (default 0). */
@@ -60,11 +59,11 @@ export interface ParticleView {
  */
 export interface ParticleFrameSource {
   /**
-   * Write the parent frame's CURRENT world position + orientation (THREE
-   * axes); return false once the parent is gone (the emitter then stops).
+   * Write the parent frame's CURRENT world position + orientation (the
+   * renderer's Y-up axes); return false once the parent is gone (the emitter then stops).
    */
   getFrame(outPos: { x: number; y: number; z: number }, outQuat: { x: number; y: number; z: number; w: number }): boolean;
-  /** 'record' for a source that reads an object record (C5b); absent for one that follows a node. Diagnostics: the live census counts them. */
+  /** 'record' for a source that reads an object record (C5b); absent for one that follows a node (the front door preview's figure). Diagnostics: the live census counts them. */
   readonly kind?: 'record';
   /** The emitter is disposed: a source that holds a claim on its parent (a part-frame request on an object record, C5b) gives it up. Called once. */
   release?(): void;
@@ -99,7 +98,7 @@ export interface ParticleFrameSource {
    * heading) is in the parent's CURRENT cell. Absent: frames are world
    * frames and nothing is stamped.
    */
-  cellOrigin?(out: THREE.Vector3): void;
+  cellOrigin?(out: { x: number; y: number; z: number }): void;
   /**
    * The parent object's mesh was rebuilt (an ObjDesc change, or a streamed
    * GfxObj arriving after the first build): follow the matching node under
@@ -161,6 +160,24 @@ export interface ParticleSkyPass {
 export const particleStats = { whiteFallback: 0 };
 (globalThis as { __acParticleStats?: typeof particleStats }).__acParticleStats = particleStats;
 
+/**
+ * A system's handle (C5c: it replaces the empty three `Group` every system used to hang in the scene; nothing is added to a scene graph any more). `visible` is the owner's
+ * hide flag (a hidden static, a suspended object, the unreached-cell gate's draw-only hide), which acgl2's adopter reads as `drawn`; `userData.frozenBy` is the census tag
+ * (`PARTICLE_CENSUS_JS`); `position` is a bare system's origin (a system with no parent frame, which only a test builds).
+ */
+export class ParticleNode {
+  name = '';
+  visible = true;
+  readonly userData: { frozenBy?: 'distance' | 'view'; [key: string]: unknown } = {};
+  readonly position = { x: 0, y: 0, z: 0 };
+}
+
+/** Vector3.distanceTo's arithmetic (sqrt of the sum of the squared differences). */
+function distance3(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
+  const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 export class ParticleSystem {
   /**
    * The emitter's simulation (@ac/world-geom particleKinematics - shared with the acgl2 renderer): the counters, the live
@@ -170,15 +187,15 @@ export class ParticleSystem {
   private disposed = false;
   /** The emitter's DAT info (what acgl2 builds its draw model from, `adoptionSource`). */
   private readonly info: ParticleEmitterInfo;
-  /** The system's scene node: the owner's hide flag (`visible`), `userData` and the parent link live on it. It has no children and draws nothing. */
-  private readonly root = new THREE.Group();
+  /** The system's handle: the owner's hide flag (`visible`) and the census tags live on it. It is no scene node (C5c): nothing in a scene graph holds a system, and it draws nothing. */
+  private readonly root = new ParticleNode();
   /** ShouldDrawParticles said no on the last update (beyond the degrade distance, or a persistent emitter whose land cell is out of view). */
   private degradedOut = false;
   private readonly maxDegradeDistance: number;
   private view: ParticleView | null = null;
   private frameSource: ParticleFrameSource | null;
-  /** The frame source's getFrame target; copied into the simulation's parent frame (AC-axes origin there, THREE quaternion). */
-  private readonly frameQuat = new THREE.Quaternion();
+  /** The frame source's getFrame target; copied into the simulation's parent frame (AC-axes origin there, the renderer's Y-up quaternion). */
+  private readonly frameQuat = { x: 0, y: 0, z: 0, w: 1 };
   /** GameSky::Draw's sky pass for a sky object's emitter (null = the world pass). A sky-pass system is never adopted. */
   private skyPass: ParticleSkyPass | null = null;
 
@@ -206,8 +223,8 @@ export class ParticleSystem {
     this.sim.updateOutputs();
   }
 
-  /** The system's scene node (an empty Group: the owner's visibility flag and bookkeeping). */
-  get object3D(): THREE.Object3D {
+  /** The system's handle (the owner's visibility flag and the census tags; historical name, it is no three object). */
+  get object3D(): ParticleNode {
     return this.root;
   }
 
@@ -229,9 +246,11 @@ export class ParticleSystem {
     return this.frameSource?.ownerCell?.() ?? 0;
   }
 
-  /** Live particle `i`'s position (three.js axes; world for a parented emitter, else system-local). */
-  positionAt(i: number, out = new THREE.Vector3()): THREE.Vector3 {
-    return out.fromArray(this.sim.positions, i * 3);
+  /** Live particle `i`'s position (the renderer's Y-up axes; world for a parented emitter, else system-local). */
+  positionAt(i: number, out: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }): { x: number; y: number; z: number } {
+    const a = this.sim.positions, o = i * 3;
+    out.x = a[o]; out.y = a[o + 1]; out.z = a[o + 2];
+    return out;
   }
 
   /** Live particle `i`'s gfxobj_scale (Particle::Update's lerped scale). */
@@ -244,9 +263,11 @@ export class ParticleSystem {
     return this.sim.alphas[i];
   }
 
-  /** Live particle `i`'s part-frame orientation before calc_draw_frame (three.js). */
-  orientationAt(i: number, out = new THREE.Quaternion()): THREE.Quaternion {
-    return out.fromArray(this.sim.quats, i * 4);
+  /** Live particle `i`'s part-frame orientation before calc_draw_frame (x, y, z, w; the renderer's Y-up axes). */
+  orientationAt(i: number, out: { x: number; y: number; z: number; w: number } = { x: 0, y: 0, z: 0, w: 1 }): { x: number; y: number; z: number; w: number } {
+    const a = this.sim.quats, o = i * 4;
+    out.x = a[o]; out.y = a[o + 1]; out.z = a[o + 2]; out.w = a[o + 3];
+    return out;
   }
 
   get activeCount(): number {
@@ -273,7 +294,7 @@ export class ParticleSystem {
     return this.sim.isDone;
   }
 
-  /** Where the parent frame comes from, for the live census: an object record, a three node, or none (a bare frame). */
+  /** Where the parent frame comes from, for the live census: an object record, a node (the front door preview's figure), or none (a bare frame). */
   get parentKind(): 'record' | 'node' | 'none' {
     return this.frameSource === null ? 'none' : this.frameSource.kind === 'record' ? 'record' : 'node';
   }
@@ -284,7 +305,7 @@ export class ParticleSystem {
   }
 
   /** The parent object's mesh `from` was rebuilt as `to` (ParticleFrameSource.rebind). */
-  rebindParent(from: THREE.Object3D, to: THREE.Object3D): void {
+  rebindParent(from: object, to: object): void {
     this.frameSource?.rebind?.(from, to);
   }
 
@@ -324,19 +345,21 @@ export class ParticleSystem {
 
   /**
    * BUG.bunker-terrain-over-stairs - a world-space system's parent frame origin in world
-   * coordinates (three.js axes), or null before its first frame: the node itself stays at the
-   * scene origin, so the indoor view sorts the system by where its parent is (scene/IndoorView.ts).
+   * coordinates (the renderer's Y-up axes), or null before its first frame. The system has no scene node (C5c), so this is where a probe or a
+   * tool asks where the emitter stands (tools/lib/ablations.ts).
    */
-  anchorWorldPosition(out: THREE.Vector3): THREE.Vector3 | null {
+  anchorWorldPosition<T extends { x: number; y: number; z: number }>(out: T): T | null {
     if (!this.frameSource || !this.sim.frameValid) return null;
     const x = this.sim.frameOrigin.x + this.sim.frameCell.x, y = this.sim.frameOrigin.y + this.sim.frameCell.y, z = this.sim.frameOrigin.z + this.sim.frameCell.z;
-    return out.set(x, z, y); // AC (z-up) -> three (y-up)
+    out.x = x; out.y = z; out.z = y; // AC (z-up) -> Y-up
+    return out;
   }
 
   /** Emitter origin (AC axes) = parent frame ∘ hook offset, in the parent's current cell. */
-  private emitterOrigin(out: THREE.Vector3): THREE.Vector3 {
+  private emitterOrigin(out: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
     const o = this.sim.emitterOriginInto(ParticleSystem.tmpEmitAc);
-    return out.set(o.x, o.y, o.z);
+    out.x = o.x; out.y = o.y; out.z = o.z;
+    return out;
   }
 
   /** Refresh the parent frame; a vanished parent stops the emitter. */
@@ -347,7 +370,7 @@ export class ParticleSystem {
     const ok = src.getFrame(pos, this.frameQuat);
     this.sim.setFrameQuat(this.frameQuat.x, this.frameQuat.y, this.frameQuat.z, this.frameQuat.w);
     if (ok) {
-      // THREE (y-up) -> AC (z-up): the simulation swaps y/z.
+      // Y-up -> AC (z-up): the simulation swaps y/z.
       this.sim.setFrameOrigin(pos.x, pos.y, pos.z);
       if (src.cellOrigin) {
         src.cellOrigin(pos);
@@ -422,31 +445,28 @@ export class ParticleSystem {
   }
 
   private static readonly tmpEmitAc = { x: 0, y: 0, z: 0 };
-  private static readonly tmpFramePos = new THREE.Vector3();
-  private static readonly tmpInverse = new THREE.Matrix4();
-  private static readonly tmpViewer = new THREE.Vector3();
-  private static readonly tmpEmitter = new THREE.Vector3();
-  private static readonly tmpHeadingSrc = new THREE.Vector3();
+  private static readonly tmpFramePos = { x: 0, y: 0, z: 0 };
+  private static readonly tmpViewer = { x: 0, y: 0, z: 0 };
+  private static readonly tmpEmitter = { x: 0, y: 0, z: 0 };
+  private static readonly tmpHeadingSrc = { x: 0, y: 0, z: 0 };
 
-  /** The viewer in system space (a bare/anchored system is local to its node); null without a view. */
-  private viewerInSystem(): THREE.Vector3 | null {
+  /** The viewer in system space (a bare system is local to its handle's `position`); null without a view. */
+  private viewerInSystem(): { x: number; y: number; z: number } | null {
     if (!this.view) return null;
-    const viewer = ParticleSystem.tmpViewer.copy(this.view.viewer);
-    if (!this.frameSource) {
-      this.root.updateWorldMatrix(true, false);
-      viewer.applyMatrix4(ParticleSystem.tmpInverse.copy(this.root.matrixWorld).invert());
-    }
+    const viewer = ParticleSystem.tmpViewer, v = this.view.viewer;
+    viewer.x = v.x; viewer.y = v.y; viewer.z = v.z;
+    if (!this.frameSource) { const p = this.root.position; viewer.x -= p.x; viewer.y -= p.y; viewer.z -= p.z; }
     return viewer;
   }
 
-  /** The particle object's position (three.js): the emitter origin (parent ∘ offset). */
-  private emitterPosition(): THREE.Vector3 {
+  /** The particle object's position (the renderer's Y-up axes): the emitter origin (parent ∘ offset). */
+  private emitterPosition(): { x: number; y: number; z: number } {
     const emitter = ParticleSystem.tmpEmitter;
     if (this.frameSource) {
       this.emitterOrigin(emitter);
-      emitter.set(emitter.x, emitter.z, emitter.y);
+      const y = emitter.y; emitter.y = emitter.z; emitter.z = y;
     } else {
-      emitter.set(0, 0, 0);
+      emitter.x = 0; emitter.y = 0; emitter.z = 0;
     }
     return emitter;
   }
@@ -462,7 +482,7 @@ export class ParticleSystem {
     const emitter = this.emitterPosition();
     const landCell = this.frameSource?.inLandCell?.() === true;
     const cellDist = landCell ? landCellViewerDistanceInto(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
-    const cyPt = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : emitter.distanceTo(viewer);
+    const cyPt = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : distance3(emitter, viewer);
     if (cyPt > this.maxDegradeDistance) return 'distance';
     // Only a persistent emitter freezes for the view: a bounded one (spell hit, sparkle) keeps being created, so turning around within its
     // lifespan still shows it (particleCull.ts, the retail deviation). The distance half above is retail's, for both kinds.
@@ -478,7 +498,7 @@ export class ParticleSystem {
     const frustum = this.view?.frustum;
     if (!frustum || !this.sim.frameValid || !particleViewFreezeOn()) return true;
     const o = this.sim.frameOrigin, c = this.sim.frameCell;
-    // AC axes (x, y, z up) -> three.js world (x, up, z).
+    // AC axes (x, y, z up) -> the renderer's Y-up world (x, up, z).
     const x = o.x + c.x, y = o.z + c.z, z = o.y + c.y;
     return landCellInView(frustum, x, y, z, this.view?.blockZRange?.(Math.floor(x / BLOCK_M), Math.floor(z / BLOCK_M)) ?? null);
   }

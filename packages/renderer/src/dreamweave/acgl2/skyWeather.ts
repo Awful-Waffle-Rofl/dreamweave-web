@@ -17,10 +17,9 @@
  * emitter waits, with its anchor, info and offset, and `frame` starts it the first frame acgl2 draws the sky (a carrier starts its scripts once per window, so a declined
  * emitter would never come back, and three draws no particles). A `release` puts the emitters acgl2 held back to waiting the same way.
  */
-import type * as THREE from 'three';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { skyObjectFrameRaw, type SkyObjectFrameRaw } from '@ac/world-geom';
-import type { ParticleSystem } from '../../effects/ParticleSystem.js';
+import { ParticleNode, type ParticleSystem } from '../../effects/ParticleSystem.js';
 
 /** The slice of the acgl2 instance this reads (checked by shape: the instance comes from a dynamic import). */
 export interface SkyWeatherTarget {
@@ -30,12 +29,18 @@ export interface SkyWeatherTarget {
   readonly skyParticles?: readonly { update(dt: number): void }[] | null;
 }
 
-interface Carrier { anchor: THREE.Object3D; matrix: Float64Array; props: number; handles: number[] }
+/**
+ * The sky object a carrier follows (the script player's anchor node for a SETUP sky object): what this file reads of it is its `userData.skyProps` and whether it is still in the sky group
+ * (`parent`). Structural, so this module imports no three (SkyboxRenderer's anchor is a three group and satisfies it).
+ */
+export interface SkyAnchorNode { readonly parent: object | null; readonly userData: Record<string, unknown> }
+
+interface Carrier { anchor: SkyAnchorNode; matrix: Float64Array; props: number; handles: number[] }
 
 /** What the script player holds for a sky emitter: acgl2's handle `h` (0 while the emitter waits for acgl2), and what restarts it. */
 interface SkyHandle {
   h: number;
-  readonly anchor: THREE.Object3D;
+  readonly anchor: SkyAnchorNode;
   readonly info: ParticleEmitterInfo;
   readonly offset: { x: number; y: number; z: number };
   carrier: Carrier | null;
@@ -51,7 +56,7 @@ export class SkyWeatherEmitters {
   private active = false;
   private lastNowMs = -1;
   /** The sink's lookup by anchor; `list` is what `frame` walks (by index, so a frame allocates nothing). */
-  private readonly byAnchor = new Map<THREE.Object3D, Carrier>();
+  private readonly byAnchor = new Map<SkyAnchorNode, Carrier>();
   private readonly list: Carrier[] = [];
 
   /** The emitters waiting for acgl2 (see the header): started by `frame` when acgl2 draws the sky. */
@@ -60,7 +65,7 @@ export class SkyWeatherEmitters {
   private readonly byHandle = new Map<number, SkyHandle>();
 
   /** The script player's `skyEmitterSink`: the emitter goes to acgl2 now, or waits for it; null only when acgl2 builds nothing for it (three's emitter is no better off). */
-  readonly sink = (anchor: THREE.Object3D, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }): ParticleSystem | null => {
+  readonly sink = (anchor: SkyAnchorNode, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }): ParticleSystem | null => {
     const sh: SkyHandle = { h: 0, anchor, info, offset: { x: offset.x, y: offset.y, z: offset.z }, carrier: null, ended: false, disposed: false };
     if (this.canStart()) {
       if (!this.start(sh)) return null;
@@ -148,7 +153,7 @@ export class SkyWeatherEmitters {
 
   private handleFor(sh: SkyHandle): ParticleSystem {
     const owner = this;
-    const object3D = { visible: true, parent: null as unknown };
+    const object3D = new ParticleNode();
     const handle = {
       get acgl2Handle(): number { return sh.h; },
       stop(): void {

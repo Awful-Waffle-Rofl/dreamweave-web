@@ -19,7 +19,7 @@ const pool: ObjectRecord[] = [];
 const holderOf = new WeakMap<ObjectRecord, ObjectRecord>();
 
 /** What the pose of a copy is composed from besides its record (C1b-3d-2): the item's Setup and its own ObjScale (the copy's `heldGuid`, `heldLoc` and `heldPlacement` are on the record). A script's ScaleHook ramp rewrites `objScale` (`setHeldCopyScale`). */
-export interface HeldCopyInfo { setupId: number; objScale: number }
+export interface HeldCopyInfo { setupId: number; objScale: number; /** The item's own PhysicsDesc Translucency (the floor a script's translucency clamps to, C5c); 0 when it has none. */ translucency: number }
 const infoOf = new WeakMap<ObjectRecord, HeldCopyInfo>();
 
 /** The Setup and ObjScale the copy `rec` was filed with, or undefined (not a copy, or filed without them: it then has no composed pose). */
@@ -46,7 +46,7 @@ export function findHeldCopy(holder: ObjectRecord, guid: number): ObjectRecord |
  * gets a record of its own, appended to the list. Returns it. Not per frame.
  */
 export function fileHeldCopy(
-  holder: ObjectRecord, guid: number, loc: number, placement: number, info: HeldCopyInfo | undefined, release?: (copy: ObjectRecord) => void,
+  holder: ObjectRecord, guid: number, loc: number, placement: number, info: (Omit<HeldCopyInfo, 'translucency'> & { translucency?: number }) | undefined, release?: (copy: ObjectRecord) => void,
 ): ObjectRecord {
   for (let prior = findHeldCopy(holder, guid); prior !== undefined; prior = findHeldCopy(holder, guid)) dropHeldCopy(prior, release);
   const r = pool.pop() ?? new ObjectRecord();
@@ -54,7 +54,7 @@ export function fileHeldCopy(
   holderOf.set(r, holder);
   r.heldGuid = guid; r.heldLoc = loc; r.heldPlacement = placement;
   r.objScale = info !== undefined && info.objScale > 0 ? info.objScale : 1;
-  if (info !== undefined) infoOf.set(r, { setupId: info.setupId, objScale: r.objScale }); // filed without them (a test fixture): the copy has no composed pose
+  if (info !== undefined) infoOf.set(r, { setupId: info.setupId, objScale: r.objScale, translucency: info.translucency !== undefined && info.translucency > 0 ? Math.min(1, info.translucency) : 0 }); // filed without them (a test fixture): the copy has no composed pose
   return r;
 }
 

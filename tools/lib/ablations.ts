@@ -438,17 +438,17 @@ const renderNull: Ablation = {
 };
 
 /**
- * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in. Three builds no particle meshes
+ * The emitter census, as a page expression: how many live emitters (the handles of `ac.spellEffects.forEachSystem`, effects/SpellEffects.ts) there are and what state each is in. Three builds no particle meshes
  * any more (C5a), so the per-emitter state is the root's own: `rootHidden` counts hidden roots (hidden or suspended owners), `frozen` the visible roots on the frozen path (degraded out
  * beyond the degrade distance, or - in a build that has the in-view rule - their cell out of view; `userData.frozenBy`), `frozenView` those tagged 'view', and `drawing` the visible,
  * unfrozen ones (acgl2 lays these out; an emitter with no live particle yet is counted too). `instances` and `draws` are acgl2's own books for the world emitters (`debugInstance().particles.stats`
  * `instances` and `records`), 0 when the page has no instance. Counts are context, never cost.
  */
 export const PARTICLE_CENSUS_JS = `(() => {
-  const ac = window.__ac, scene = ac.sceneManager.scene;
+  const ac = window.__ac;
   const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, rootHidden: 0, instances: 0, draws: 0 };
-  scene.traverse((o) => {
-    if (!/^particles_/.test(o.name)) return;
+  // C5c: an emitter is no scene node; SpellEffects.forEachSystem hands each system's handle (the same \`visible\` and \`userData.frozenBy\` the scene nodes carried).
+  if (ac.spellEffects) ac.spellEffects.forEachSystem((s, o) => {
     c.total++;
     if (!o.visible) { c.rootHidden++; return; }
     const by = o.userData && o.userData.frozenBy;
@@ -1082,7 +1082,7 @@ const UNREACHED_PRELUDE = `
     const unreachedEmitters = () => {
       const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = cam.position.constructor;
       for (const ps of ac.spellEffects.activeParticleSystems) {
-        const n = ps.parent; const anchor = n.userData && n.userData.indoorAnchor; const w = (anchor && anchor(new V())) || n.getWorldPosition(new V());
+        const w = ps.system.anchorWorldPosition(new V()); if (!w) continue; // C5c: an emitter is no scene node; its parent frame answers where it stands
         const c = low(dc.findCellContaining(w.x, w.z, w.y + 0.5, lb)); if (c < 0x100 || flood.has(c)) continue;
         out.push(ps);
       }

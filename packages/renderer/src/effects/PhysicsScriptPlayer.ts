@@ -19,6 +19,7 @@ import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmit
 import type { SpellEffects } from './SpellEffects.js';
 import type { SoundPlayer } from '../audio/SoundPlayer.js';
 import type { ParticleFrameSource, ParticleSkyPass, ParticleSpriteOptions, ParticleSystem } from './ParticleSystem.js';
+import type { SkyAnchorNode } from '../dreamweave/acgl2/skyWeather.js';
 import type { SkyObjectFrame } from './SkyboxRenderer.js';
 import { ownMeshMaterials } from '../models/MaterialOwnership.js';
 import { setObjectNoDraw } from './ObjectLights.js';
@@ -30,7 +31,8 @@ import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
-import { holderRecordOf } from '../models/HeldRecords.js';
+import { heldCopyInfo, holderRecordOf } from '../models/HeldRecords.js';
+import { setCopyObjectTranslucency, setCopyPartMaterial, setCopyPartTranslucency, type HeldCopyShape } from '../models/HeldCopyState.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
@@ -99,7 +101,7 @@ export interface PhysicsScriptDeps {
    * emitter and returns a handle shaped like a ParticleSystem (`stop`, `isDone`, `isDisposed`, `object3D`, `rebindParent`, and `releaseAcgl2` which the player
    * calls instead of SpellEffects.removeParticleSystem); null = not taken (the owner builds none), and the player builds its own simulation-only emitter, which nothing draws. Asked once per emitter, at creation: an owner that cannot start it yet keeps it waiting itself.
    */
-  skyEmitterSink?: (anchor: THREE.Object3D, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
+  skyEmitterSink?: (anchor: SkyAnchorNode, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
   /**
    * SoundTableHook::Execute — play `soundType` from the anchor's own
    * SoundTable (CPhysicsObj::play_sound → its sound table) at `pos`.
@@ -119,6 +121,8 @@ export interface PhysicsScriptDeps {
    * root is written.
    */
   setScale?: (anchor: ObjectRecord, value: number) => void;
+  /** A held item's Setup part count (`SetupModel.parts.length`; 0 when its Setup is not resident): the slots a script's translucency, luminosity and diffusion write on a held copy's record (`models/HeldCopyState`). Absent: a copy keeps only its object translucency. */
+  heldPartCount?: (setupId: number) => number;
   /** The held copy on `anchor`'s part `partIndex` (a DefaultScriptPart hook's child: the CHILDLIST entry whose holding location names that part), or undefined. C1b-3d-3: a held copy is a record, there is no part node to look under. */
   heldCopyOnPart?: (anchor: ObjectRecord, partIndex: number) => ObjectRecord | undefined;
   /**
@@ -195,7 +199,9 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       if (!wasInScene) wasInScene = inScene();
       else if (!inScene()) return false;
       node.updateWorldMatrix(true, false);
-      node.matrixWorld.decompose(outPos as THREE.Vector3, outQuat as THREE.Quaternion, EMITTER_SCALE_SCRATCH); // ParticleSystem hands the node path its three scratch
+      node.matrixWorld.decompose(EMITTER_POS_SCRATCH, EMITTER_QUAT_SCRATCH, EMITTER_SCALE_SCRATCH);
+      outPos.x = EMITTER_POS_SCRATCH.x; outPos.y = EMITTER_POS_SCRATCH.y; outPos.z = EMITTER_POS_SCRATCH.z;
+      outQuat.x = EMITTER_QUAT_SCRATCH.x; outQuat.y = EMITTER_QUAT_SCRATCH.y; outQuat.z = EMITTER_QUAT_SCRATCH.z; outQuat.w = EMITTER_QUAT_SCRATCH.w;
       return true;
     },
     // VISUAL.particle-surfaces-unlit — the particle object is drawn in its
@@ -228,6 +234,8 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
     },
   };
 }
+const EMITTER_POS_SCRATCH = new THREE.Vector3();
+const EMITTER_QUAT_SCRATCH = new THREE.Quaternion();
 const EMITTER_SCALE_SCRATCH = new THREE.Vector3();
 
 /**
@@ -254,7 +262,7 @@ export function makeSkyEmitterFrameSource(anchor: THREE.Object3D, frame: SkyObje
       return true;
     },
     cellOrigin(out) {
-      out.copy(frame.cell);
+      out.x = frame.cell.x; out.y = frame.cell.y; out.z = frame.cell.z;
     },
     // The sky cells are env cells (CEnvCell::GetViewerDistance is 0, so the
     // per-object distance applies), drawn in the sky pass, not a cell pass.
@@ -418,6 +426,18 @@ export class PhysicsScriptPlayer {
     const holder = holderRecordOf(anchor);
     return holder === undefined ? undefined : this.nodeOf(holder);
   }
+
+  /** The scratch `HeldCopyShape` of a held copy (its Setup's part count and the item's own translucency), or undefined when `anchor` is no held copy (or was filed without its info). Reused: read it at once. */
+  private heldShape(anchor: ObjectRecord): HeldCopyShape | undefined {
+    if (anchor.heldGuid === 0) return undefined;
+    const info = heldCopyInfo(anchor);
+    if (info === undefined) return undefined;
+    const sh = this.shapeScratch;
+    sh.partCount = this.deps.heldPartCount?.(info.setupId) ?? 0;
+    sh.floor = info.translucency;
+    return sh;
+  }
+  private readonly shapeScratch: HeldCopyShape = { partCount: 0, floor: 0 };
 
   /**
    * `anchor` is held for by the player from now on: remembers the incarnation of its record, and first stops whatever an earlier incarnation of the same (pooled) record left.
@@ -594,8 +614,17 @@ export class PhysicsScriptPlayer {
   private processFpHook(anchor: ObjectRecord, h: FPHook, value: number): void {
     switch (h.kind) {
       case 'scale': this.nodeOf(anchor)?.scale.setScalar(value); this.deps.setScale?.(anchor, value); break;
-      case 'translucency': { const node = this.nodeOf(anchor); if (node) setObjectTranslucency(node, value); break; }
+      case 'translucency': {
+        // A held copy has no node (C1b-3d-3): its translucency is written on its own record, which the feed reads (models/HeldCopyState).
+        const shape = this.heldShape(anchor);
+        if (shape !== undefined) { setCopyObjectTranslucency(anchor, value, shape); break; }
+        const node = this.nodeOf(anchor);
+        if (node) setObjectTranslucency(node, value);
+        break;
+      }
       case 'partTranslucency': {
+        const shape = this.heldShape(anchor);
+        if (shape !== undefined) { setCopyPartTranslucency(anchor, h.part, value, shape); break; }
         const node = this.nodeOf(anchor);
         const part = node ? objectPart(node, h.part) : null;
         if (part) setPartTranslucency(part, value);
@@ -761,6 +790,8 @@ export class PhysicsScriptPlayer {
    * with `partIdx`, to that one DIRECT part (never a wielded item's part).
    */
   private applyMaterialValue(kind: 'luminous' | 'diffuse', rec: ObjectRecord, value: number, partIdx?: number): void {
+    const shape = this.heldShape(rec);
+    if (shape !== undefined) { setCopyPartMaterial(rec, kind, value, partIdx, shape); return; } // a held copy: its own record (models/HeldCopyState)
     const anchor = this.nodeOf(rec);
     if (!anchor) return;
     let parts: THREE.Object3D[];
@@ -944,7 +975,7 @@ export class PhysicsScriptPlayer {
 
   private pruneSkySystems(): void {
     for (const s of this.skySystems) {
-      if (s.isDone || !s.object3D?.parent) this.skySystems.delete(s);
+      if (s.isDone || s.isDisposed) this.skySystems.delete(s);
     }
   }
 
@@ -1415,6 +1446,7 @@ export class PhysicsScriptPlayer {
       case AnimationHookType.Ethereal: {
         // EtherealHook::Execute @ 00526bc0 → CPhysicsObj::set_ethereal: the
         // flag rides on userData for collision queries against this anchor.
+        // A held copy has no node and nothing reads the flag of a copy (models/HeldCopyState: not ported).
         const data = hook as EtherealHookData;
         if (node) node.userData.ethereal = data.ethereal !== 0;
         break;

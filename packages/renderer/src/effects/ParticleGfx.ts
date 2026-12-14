@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import type { GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 
@@ -35,8 +34,8 @@ import type { GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 
 /** The surface a particle submesh draws with (the GfxObj's level-0 surface). */
 export interface ParticleSurface {
-  /** Surface texture (null: a solid-colour surface). */
-  map: THREE.Texture | null;
+  /** Surface texture (null: a solid-colour surface). Opaque here: this module only asks whether there is one (the white-fallback census); acgl2 resolves the real texture from the DAT. */
+  map: object | null;
   /** Surface Additive bit (0x10000). */
   additive: boolean;
   /** Surface colorValue (RGB) for an untextured surface; white otherwise. */
@@ -62,10 +61,14 @@ export interface ParticleSurface {
   luminosity: number;
 }
 
-/** The polygons of one GfxObj that share one surface, as three.js geometry (AC → three axes). */
+/**
+ * The drawable polygons of one GfxObj that share one surface. C5c: the three geometry this used to carry is gone (acgl2 builds its own draw model from the DAT, `adoptionSource`);
+ * what is left is what the simulation reads: the surface (the white-fallback census) and how many triangles it has (a degrade level with none is the INVALID level).
+ */
 export interface ParticleSubmesh {
-  geometry: THREE.BufferGeometry;
   surface: ParticleSurface;
+  /** Triangles in the fan-triangulation of the polygons that drew into this surface. */
+  triangles: number;
 }
 
 /** Everything a ParticleSystem needs to draw its particles the retail way. */
@@ -97,50 +100,28 @@ export function particleMaxDegradeDistance(degrades: readonly GfxObjLOD[]): numb
 }
 
 /**
- * Triangulate a GfxObj's drawing polygons into per-surface geometries in
- * three.js axes (AC x, y, z → x, z, y; fan winding reversed for the
- * reflection, as GfxObjMesh does). Every polygon's UV comes from its own
- * posUVIndices and every vertex its own normal (VISUAL.particle-surfaces-
- * unlit: the fixed-function pipeline lights particles through the GfxObj's
- * vertex normals, FVF 0x252). `surfaces[i]` is the surface for GfxObj surface slot i —
- * retail draws every degrade level through the level-0 surface array
- * (CPhysicsPart::SetGfxObjArray @ 0050e2e0).
+ * The drawable surfaces of a GfxObj, in surface-slot order: a polygon draws when it has at least three vertices, its surface slot resolved (`surfaces[slot]`) and every one of its
+ * vertices exists (the rule the three geometry builder followed). `surfaces[i]` is the surface for GfxObj surface slot i: retail draws every degrade level through the level-0
+ * surface array (CPhysicsPart::SetGfxObjArray @ 0050e2e0). An empty result is a level that draws nothing.
  */
 export function buildParticleSubmeshes(gfxObj: GfxObj, surfaces: readonly ParticleSurface[]): ParticleSubmesh[] {
   const va = gfxObj.vertexArray;
   if (!va) return [];
-  const bySurface = new Map<number, { pos: number[]; nrm: number[]; uv: number[]; idx: number[] }>();
+  const triangles = new Map<number, number>();
   for (const poly of gfxObj.polygons) {
     const n = poly.vertexIndices.length;
     if (n < 3) continue;
     const slot = poly.posSurface;
     if (!surfaces[slot]) continue;
-    let b = bySurface.get(slot);
-    if (!b) { b = { pos: [], nrm: [], uv: [], idx: [] }; bySurface.set(slot, b); }
-    const base = b.pos.length / 3;
-    let ok = 0;
-    for (let i = 0; i < n; i++) {
-      const v = va.vertices.get(poly.vertexIndices[i] & 0xffff);
-      if (!v) break;
-      const uvI = i < poly.posUVIndices.length ? poly.posUVIndices[i] : 0;
-      const uv = v.uvs[uvI] ?? v.uvs[0] ?? { u: 0, v: 0 };
-      b.pos.push(v.origin.x, v.origin.z, v.origin.y);
-      b.nrm.push(v.normal.x, v.normal.z, v.normal.y);
-      b.uv.push(uv.u, uv.v);
-      ok++;
-    }
-    if (ok !== n) { b.pos.length = base * 3; b.nrm.length = base * 3; b.uv.length = base * 2; continue; }
-    for (let i = 2; i < n; i++) b.idx.push(base, base + i, base + i - 1);
+    let ok = true;
+    for (let i = 0; i < n; i++) if (!va.vertices.get(poly.vertexIndices[i] & 0xffff)) { ok = false; break; }
+    if (!ok) continue;
+    triangles.set(slot, (triangles.get(slot) ?? 0) + (n - 2));
   }
   const out: ParticleSubmesh[] = [];
-  for (const [slot, b] of [...bySurface.entries()].sort((x, y) => x[0] - y[0])) {
-    if (b.idx.length === 0) continue;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
-    g.setIndex(b.idx);
-    out.push({ geometry: g, surface: surfaces[slot] });
+  for (const [slot, count] of [...triangles.entries()].sort((x, y) => x[0] - y[0])) {
+    if (count === 0) continue;
+    out.push({ surface: surfaces[slot], triangles: count });
   }
   return out;
 }
@@ -150,26 +131,19 @@ const FLT_MAX = 3.4028234663852886e38;
 
 /**
  * A particle without DAT sprite data (a synthetic burst, or a sprite that
- * failed to resolve): one `extent`-metre square in the AC XZ plane with the
- * given texture, always billboarded (mode 2) and never degraded — what the
- * old camera-facing point sprites drew, now as a world-size quad.
+ * failed to resolve): one billboarded (mode 2) square with the given texture,
+ * never degraded. C5c: the geometry is gone with three's draw; this is the
+ * simulation's view of it (its one surface and its degrade level).
  */
 export function fallbackParticleGfx(
   extent: number,
-  map: THREE.Texture | null = null,
+  map: object | null = null,
   additive = false,
 ): ParticleGfx {
-  const h = extent / 2;
-  const g = new THREE.BufferGeometry();
-  // AC (x, 0, z) → three (x, z, 0); UV v = 0 at the top (AC +z), as the DAT quads.
-  g.setAttribute('position', new THREE.Float32BufferAttribute([-h, h, 0, h, h, 0, h, -h, 0, -h, -h, 0], 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
-  // The textured face looks along AC −Y (the billboard's viewer side) → three −Z.
-  g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1], 3));
-  g.setIndex([0, 2, 1, 0, 3, 2]);
+  void extent; // the square's size: acgl2 sizes its own billboard from the DAT
   return {
     // Luminosity 1: saturated full-bright, as the DAT's glow surfaces are.
-    gfxObjs: [[{ geometry: g, surface: { map, additive, color: 0xffffff, opacity: 1, alphaTest: 0, luminosity: 1 } }]],
+    gfxObjs: [[{ surface: { map, additive, color: 0xffffff, opacity: 1, alphaTest: 0, luminosity: 1 }, triangles: 2 }]],
     degrades: [{ gfxObjId: 1, degradeMode: 2, minDist: FLT_MAX, idealDist: FLT_MAX, maxDist: FLT_MAX }],
     levelGfx: [0],
     sortCenter: { x: 0, y: 0, z: 0 },

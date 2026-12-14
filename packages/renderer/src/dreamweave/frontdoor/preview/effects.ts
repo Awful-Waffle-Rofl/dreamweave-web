@@ -77,7 +77,8 @@ function spriteDrawable(s: ParticleSpriteOptions | null): boolean {
 }
 
 export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSources): PreviewEffects {
-  const spellEffects = new SpellEffects(scene);
+  void scene; // the effects hang in no scene any more (C5c): a system is a handle, and three draws no particles
+  const spellEffects = new SpellEffects();
   const read = <T>(id: number, parse: (r: DatReader) => T): T | null => {
     const data = src.db.getFileData(id);
     if (!data) return null;
@@ -118,7 +119,7 @@ export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSour
       return spellEffects.activeCount > 0 || player.countActive(() => true) > 0;
     },
     liveRoots() {
-      return disposed ? [] : spellEffects.liveObjects();
+      return []; // C5c: an emitter is no scene node, so there is nothing for the controller to release
     },
     dispose() {
       if (disposed) return;

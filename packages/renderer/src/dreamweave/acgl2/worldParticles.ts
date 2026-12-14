@@ -15,10 +15,9 @@
  * Two retail-facing rules are therefore still the system's: `ShouldDrawParticles` (including DreamWeave's view freeze) is decided by the system and handed over as `drawn`, and
  * a hidden owner (`system.object3D.visible`) is `drawn = false`. The lighting differs from the pre-acgl2 client's as the other acgl2 draws do (README "Particles": sun and ambient only).
  */
-import type * as THREE from 'three';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { ParticleEmitterSim } from '@ac/world-geom';
-import type { ParticleSystem } from '../../effects/ParticleSystem.js';
+import type { ParticleNode, ParticleSystem } from '../../effects/ParticleSystem.js';
 
 /** The slice of acgl2's world particle manager this reads (checked by shape: the instance comes from a dynamic import). */
 export interface WorldParticleManager {
@@ -29,7 +28,7 @@ export interface WorldParticleManager {
 
 /** Where the live systems come from (`SpellEffects`). */
 export interface WorldParticleSource {
-  forEachSystem(visit: (system: ParticleSystem, node: THREE.Object3D) => void): void;
+  forEachSystem(visit: (system: ParticleSystem, node: ParticleNode) => void): void;
 }
 
 interface Entry { system: ParticleSystem; h: number; seen: number }
@@ -85,7 +84,7 @@ export class WorldParticleAdopter {
   /** Systems acgl2 holds a handle for (probes, tests). */
   get adoptedCount(): number { return this.entries.length; }
 
-  private readonly visit = (system: ParticleSystem, node: THREE.Object3D): void => {
+  private readonly visit = (system: ParticleSystem, node: ParticleNode): void => {
     const m = this.manager;
     if (m === null || system.isDisposed) return;
     let e = this.bySystem.get(system);
