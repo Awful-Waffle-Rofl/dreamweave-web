@@ -98,6 +98,8 @@ interface HarnessOpts {
   /** cell index → its CellPortals' otherCellIds (0xFFFF = outside). */
   cellPortals?: Record<number, number[]>;
   scenery?: boolean;
+  /** Each built cell hands its onAnchor one script anchor (C3-cl). */
+  cellAnchors?: boolean;
   /** The two LandblockInfo stabs' ids (default POOLED_STATIC, FALLBACK_STATIC). */
   stabIds?: readonly number[];
   /** Setup id → its DefaultScript. */
@@ -146,7 +148,11 @@ function makeStreamer(opts: HarnessOpts = {}) {
     objectsShown: (k, on) => { shownLog.push(`${k.toString(16)} ${on}`); if (on) shown.add(k); else shown.delete(k); },
     anchorRecords: anchors,
     envCells: {
-      createCellAnchors: (cellId) => { cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; cellGroups.set(cellId, g); return g; },
+      createCellAnchors: (cellId, onAnchor) => {
+        cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; g.userData.envCellId = cellId; cellGroups.set(cellId, g);
+        if (opts.cellAnchors) { const a = new THREE.Object3D(); a.name = 'static_script_cell'; g.add(a); onAnchor?.(a, { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never); }
+        return g;
+      },
       getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
       loadEnvCell: (cellId) => ({
         staticObjects: [],
@@ -533,6 +539,24 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     const pos = { x: 0, y: 0, z: 0 }, quat = { x: 0, y: 0, z: 0, w: 1 };
     expect(rec.partWorldFrameInto(0, pos, quat)).toBe(true);
     expect([pos.x, pos.y, pos.z]).toEqual([0x20 * 192 + 20, 5 + 1.77, 0x30 * 192 + 30].map(v => expect.closeTo(v, 5)));
+  });
+
+  it('C3-cl: a cell\'s script anchors are linked as the cell registers; retiring a demand cell and unloading the block hand every record back', () => {
+    const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+    const h = makeStreamer({ loadRadius: 8, numCells: 6, portals, cellPortals: { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] }, cellAnchors: true });
+    h.streamer.loadNow(0x20, 0x30);
+    const BK = (0x20 << 8) | 0x30;
+    const stabAnchors = h.anchors.size;
+    expect(stabAnchors).toBe(2); // one per stab cell
+    expect(h.cellGroups.get(0x20300100)!.children).toHaveLength(1);
+    expect(h.anchors.recordOf(h.cellGroups.get(0x20300100)!.children[0])).toBeDefined();
+    expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
+    expect(h.anchors.size).toBe(stabAnchors + 1); // the demand cell's anchor is linked too
+    expect(h.streamer.retireSurfaceCells(-1)).toBe(1);
+    expect(h.anchors.size).toBe(stabAnchors); // its record went back with its cell
+    const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
+    h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
+    expect(h.anchors.size).toBe(0);
   });
 
   it('statics without a DefaultScript get no anchor; unloading the block detaches every tree it attached', () => {
