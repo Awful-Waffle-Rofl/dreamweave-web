@@ -385,7 +385,7 @@ async function main(): Promise<void> {
     envCells: envCellRenderer, setupModels: setupModelRenderer, models: modelRenderer, degradeLod,
     collision, objectPhysics: () => null,
     buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: (id: number) => sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),
-    warn, onCollisionMeshesChanged: noop, loadRadius: 8, budgetMs: 1e9,
+    warn,  loadRadius: 8, budgetMs: 1e9,
   } as never);
 
   const world = new Database(resolve(REPO, 'dat/world.sqlite'), { readonly: true });

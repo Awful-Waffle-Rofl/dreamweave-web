@@ -9,7 +9,6 @@ import { outdoorGroundY, floorSearchFromY, dungeonBodyGroundY, outdoorBodyGround
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
-import { primePortalTunnelWorker } from './dreamweave/perf/portalTunnelFactory.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
@@ -200,6 +199,7 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
+import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
@@ -548,7 +548,7 @@ import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
-import { createPaperdollFigureSource } from './ui/PaperdollFigure.js';
+import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
@@ -556,6 +556,8 @@ import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
 import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
 import { selfHitUnderRay } from './world/PickOcclusion.js';
+import { ownBodyParts, pickRayOf } from './world/OwnBodyPick.js';
+import type { PickPart } from '@ac/world-geom/pickGeom.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
@@ -2772,14 +2774,9 @@ async function main() {
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
   const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
   // PERF.1 (part-bucket slice) — building exteriors pool. Separate from
-  // staticsPool because building meshes ALSO feed the outdoor collision
-  // raycast list (camera pull-in behind walls, getCameraDistance) while
-  // statics never did — pooling them together would newly add wells/carts to
-  // camera collision. The pooled InstancedMeshes are raycastable (three
-  // composes each instance's matrix in InstancedMesh.raycast), so the
-  // collision-mesh rebuild in animate() appends pooledBuildingMeshes and the
-  // pool callbacks mark it dirty on any mesh identity change (creation and
-  // capacity-grow swaps).
+  // staticsPool because the building pass draws a shell's textured faces only
+  // (the camera ray's building parts, world/CollisionPartBuilder.ts, keep the
+  // same set) and a pooled building is a landmesh for the boom's land rule.
   // PERF.1 — cell static objects (furniture/torches) batch per cell through
   // the same shared instancer (see EnvCellRenderer.createCellMesh).
   envCellRenderer.setInstancer(sceneryInstancer);
@@ -2802,8 +2799,8 @@ async function main() {
   );
   const buildingsPool = new SceneryInstancePool(
     buildingInstancer, 'bldginst',
-    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
-    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
+    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; },
+    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; },
     { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
   /** The per-frame degrade-level pass over the three pools (skips scenery and statics under threeOff; dreamweave/perf/poolLod.ts). */
@@ -2853,7 +2850,6 @@ async function main() {
     const normal = height === null ? null : terrainCollision.getTriangleNormalAt(x, z);
     return height === null || !normal ? null : { height, normal, waterDepth: waterMap.waterDepthAt(x, z) };
   });
-  let outdoorCollisionDirty = false;
 
   // ── Landblock object loading ────────────────────────────────────
   // DEBT.main-ts-extractions — statics / interior cells / building exteriors
@@ -2956,7 +2952,11 @@ async function main() {
         },
       };
     })() : {}),
-    onCollisionMeshesChanged: () => { outdoorCollisionDirty = true; },
+    // The camera ray's render geometry, as plain parts from the DATs (world/CollisionPartBuilder.ts): building shells and interior cells with their statics.
+    collisionBuild: {
+      buildingParts: (modelId, offX, offZ, origin, orientation) => envCellRenderer.createBuildingCollisionParts(modelId, offX, offZ, origin, orientation),
+      cellParts: (cellId) => envCellRenderer.createCellCollisionParts(cellId, true),
+    },
     // CORE.17.h.g.a — the landscape draw distance (setLandscapeDrawDistance
     // below re-radii it); PERF.5 — objects draw only on its retail
     // full-detail ring (LandscapeDrawDistance.objectRingRadius).
@@ -3380,8 +3380,6 @@ async function main() {
       backdropClip: backdropClipHook(backdropClip),
     } : null;
   }
-  /** Building + cell meshes per block (streamer-owned; the camera/collision raycast rebuild reads them). */
-  const loadedBuildingMeshes = landblockObjects.loadedBuildingMeshes;
 
   /**
    * The registered surface interior cell holding a body whose feet are at
@@ -3569,6 +3567,8 @@ async function main() {
   let serverObjectManager: ServerObjectManager | null = null;
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
+  let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
+  let tunnelShowedCanvas = false; // C9: the tunnel un-hid the pre-play canvas (see frameStep)
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
   // CORE.17.k.b.b.a.g.b — retail's 3D-view selection feedback is the object's
   // own lighting (UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound
@@ -4952,12 +4952,15 @@ async function main() {
    */
   /** A find that is no ServerObject: the player, or an item it holds. */
   type OwnFind = { ownGuid: number; name: string };
+  /** The player's own model as pick parts (reused per find), and the held item a hit on a part's node resolves to (0: the body). */
+  const ownBodyScratch: PickPart[] = [];
+  const heldGuidOfNode = (n: unknown): number => heldCopyGuidAt(n as THREE.Object3D, playerModel!);
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
     const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame()) : null;
-    const self = myPlayerGuid && playerModel ? selfHitUnderRay(raycaster, playerModel, pick?.distance) : null;
+    const self = myPlayerGuid && playerModel?.visible ? selfHitUnderRay(pickRayOf(raycaster), ownBodyParts(playerModel, heldGuidOfNode, ownBodyScratch), pick?.distance) : null;
     if (self) {
-      const held = heldItemById(heldCopyGuidAt(self.object, playerModel!));
+      const held = heldItemById(self.id);
       return held ? { ownGuid: held.id, name: held.name } : { ownGuid: myPlayerGuid!, name: playerState.name || '' };
     }
     return pick?.obj ?? null;
@@ -6689,7 +6692,7 @@ async function main() {
           // DungeonCollision starts with the Human-only defaults; apply the
           // already-resolved player dimensions (if any) immediately.
           dungeonCollision.setPlayerDimensions(playerCollisionSetup, playerCollisionScaleZ);
-          dungeonCollision.setDungeonGroup(dungeonGroup); // for camera collision
+          dungeonRenderer.attachCollisionParts(dungeonCollision.collisionParts); // the cells' render geometry, for the camera ray
           buildDungeonCollision(dungeonCollision, geoLb);
         }
       } catch (e) {
@@ -6944,7 +6947,7 @@ async function main() {
           // BUG.collision-radius-step-up-hardcoded-human — see the sibling
           // initStream call site above for why this is needed immediately.
           dungeonCollision.setPlayerDimensions(playerCollisionSetup, playerCollisionScaleZ);
-          dungeonCollision.setDungeonGroup(dungeonGroup);
+          dungeonRenderer.attachCollisionParts(dungeonCollision.collisionParts);
           buildDungeonCollision(dungeonCollision, dungeonGeometryLandblock);
         }
       } catch (e) {
@@ -7726,13 +7729,6 @@ async function main() {
 
   // VISUAL.2 — portal space renders the real 0x526A EnvCells from cell.dat
   gameUI.setEnvCellRenderer(envCellRenderer);
-  // Portal space's teleport object comes from the interface's DidMapper, so
-  // it is built from the interface portal (the world's own renderer when one
-  // portal serves both).
-  gameUI.setSetupModelRenderer(sharedPortal ? setupModelRenderer
-    : new SetupModelRenderer(uiPortalDb, new ModelRenderer(uiPortalDb, new MaterialFactory(uiPortalDb, uiTextureManager))));
-  // DreamWeave perf: start the worker-drawn tunnel now (on by default, ?portalworker=0 turns it off), so the first login's is its.
-  primePortalTunnelWorker({ portalDb: uiPortalDb, highResDb: () => uiTextureManager.highRes });
 
   // CORE.10.d — the amount an inventory drag gesture carries: the selected
   // stack drags GenItemHolder::splitSize (set via the toolbar entry box /
@@ -7792,9 +7788,9 @@ async function main() {
     if (playerModel?.visible && aceCharGuid) {
       // The pick's own distance: a found held item's own mesh is not drawn
       // (its copy hangs on the holder), so re-raycasting it would miss.
-      const self = selfHitUnderRay(raycaster, playerModel, pick?.distance);
+      const self = selfHitUnderRay(pickRayOf(raycaster), ownBodyParts(playerModel, heldGuidOfNode, ownBodyScratch), pick?.distance);
       // A drop on the sword in our hand finds the sword (heldCopyGuidAt).
-      const held = self ? playerState.equipment.getAll().find(e => e.id === heldCopyGuidAt(self.object, playerModel!)) : undefined;
+      const held = self ? playerState.equipment.getAll().find(e => e.id === self.id) : undefined;
       if (held) {
         return {
           id: held.id, name: held.name, weenieClassId: held.weenieClassId, itemType: held.itemType ?? 0,
@@ -18341,6 +18337,33 @@ async function main() {
           { itemTypes: 0xFFFFFFFF, minValue: -1, maxValue: -1 }, // debug vendor: takes anything with value
         );
       },
+      /** acgl2 C8a - the camera ray's render parts: counts per collision world and the centres of the building shells nearest the player (render axes), for the live collision probe. */
+      collisionPartsInfo: (nearest = 6) => {
+        const rec = (playerInDungeon && dungeonCollision ? dungeonCollision : outdoorCollision).collisionParts;
+        const all = rec.all();
+        const shells = all.filter((p) => p.landMesh).map((p) => {
+          const w = p.world, pos = p.positions;
+          let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+          for (let i = 0; i + 2 < pos.length; i += 3) {
+            const x = w[0] * pos[i] + w[4] * pos[i + 1] + w[8] * pos[i + 2] + w[12], y = w[1] * pos[i] + w[5] * pos[i + 1] + w[9] * pos[i + 2] + w[13], z = w[2] * pos[i] + w[6] * pos[i + 1] + w[10] * pos[i + 2] + w[14];
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+          }
+          const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+          return { x: cx, y: p.world[13], z: cz, min: [x0, y0, z0], max: [x1, y1, z1], d: Math.hypot(cx - playerWorldX, cz - playerWorldZ) };
+        });
+        shells.sort((m, n) => m.d - n.d);
+        return { count: rec.count, land: shells.length, cells: all.filter((p) => p.envCellId >= 0).length, gridCasts: rec.gridCasts, linearCasts: rec.linearCasts, player: { x: playerWorldX, y: playerWorldY, z: playerWorldZ }, nearest: shells.slice(0, nearest) };
+      },
+      /** acgl2 C8a - the own-body find the mouse pick uses, aimed from the camera at the player's chest: the hit's distance and id (0: the body), null when the model is not drawn or missed. */
+      ownBodyPickProbe: () => {
+        if (!playerModel || !playerModel.visible) return null;
+        playerModel.updateMatrixWorld(true);
+        const cam = sceneManager.camera.position;
+        const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
+        const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
+        const hit = selfHitUnderRay(pickRayOf(rc), ownBodyParts(playerModel, heldGuidOfNode, []), undefined);
+        return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest) } : null;
+      },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
         loginComplete: !loginCompleteOutstanding,
@@ -22855,21 +22878,6 @@ async function main() {
       }
     }
 
-    // Refresh outdoor building collision when landblock meshes change
-    if (outdoorCollisionDirty) {
-      outdoorCollisionDirty = false;
-      const allBuildings: THREE.Object3D[] = [];
-      for (const meshes of loadedBuildingMeshes.values()) {
-        for (const m of meshes) allBuildings.push(m);
-      }
-      // PERF.1 — pooled building exteriors stay in the collision raycast
-      // list (camera pull-in behind walls); InstancedMesh raycasting
-      // composes each instance's matrix, so hits land exactly where the
-      // per-object meshes were.
-      for (const m of pooledBuildingMeshes) allBuildings.push(m);
-      outdoorCollision.setMeshes(allBuildings);
-    }
-
     if (gameStarted) {
       // ── ACE physics quantum ─────────────────────────────────────────
       // A browser frame delta is whatever the last hitch cost (GC pause, DAT
@@ -23816,13 +23824,8 @@ async function main() {
 
       // Dungeon cell streaming — load/unload cells based on proximity
       if (playerInDungeon) {
-        const prevCount = dungeonRenderer.streamCellCount;
         const { localX, localY } = dungeonRenderer.worldToLocal(playerWorldX, playerWorldZ);
         dungeonRenderer.updateStream(localX, localY);
-        // Refresh collision meshes when new cells are loaded
-        if (dungeonCollision && activeDungeonGroup && dungeonRenderer.streamCellCount !== prevCount) {
-          dungeonCollision.refreshMeshes(activeDungeonGroup);
-        }
       }
 
       // BUG.10 — live current-cell tracking. Pre-fix the interior cell id
@@ -24097,6 +24100,11 @@ async function main() {
           { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
       }
     }
+    // C9: before the world is entered the page canvas is visibility:hidden (the splash and char-select hide it), so a login tunnel is drawn into nothing:
+    // show the canvas while the tunnel is open, and hide it again when the tunnel closes before the world starts.
+    if (!gameStarted && acgl2PortalTunnel?.isOpen) { if (!tunnelShowedCanvas) { tunnelShowedCanvas = true; sceneManager.setWorldShown(true); } }
+    else if (tunnelShowedCanvas) { tunnelShowedCanvas = false; if (!gameStarted) sceneManager.setWorldShown(false); }
+    if (draw) acgl2PortalTunnel?.draw(); // C9: the portal tunnel is acgl2's second viewport on the page canvas, drawn after the world's pass (or its skip) while the teleport animation shows it
     });
     framePhases.mark(PHASE.render);
     compileTrace?.frameEnd({
@@ -24187,19 +24195,26 @@ async function main() {
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
+    get portalTunnel() { return acgl2PortalTunnel; },
     paperdollFigure,
-    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look (the local player has none: it stays on three.js).
-    examineFigureOf: (guid) => {
-      const som = serverObjectManager;
-      const obj = som?.getObject(guid);
-      if (!som || !obj || !obj.setupId) return null;
-      // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
-      const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
-      return {
-        figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
-        frames,
-      };
-    },
+    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look; the local player has none, so its figure is the paperdoll's (the model's setup, scale and drawn look).
+    examineFigureOf: createExamineFigureSource({
+      selfGuid: () => aceCharGuid,
+      paperdollFigure,
+      restFrames: (id) => (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(id),
+      selfMotionTableId: () => playerMotionTableId,
+      other: (guid) => {
+        const som = serverObjectManager;
+        const obj = som?.getObject(guid);
+        if (!som || !obj || !obj.setupId) return null;
+        // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
+        const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
+        return {
+          figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
+          frames,
+        };
+      },
+    }),
     characterModelBuilder,
     // UX.chargen-preview-no-placeholder — the builder reads the world portal: its set's closure walker.
     prefetchPortalFiles: worldStreamingDats
@@ -24226,8 +24241,6 @@ async function main() {
     setTexturePrefs,
     setLandscapeDrawDistance,
     setFarTerrainDetail,
-    // PERF.paperdoll-equip-relink - the paperdoll's offscreen draw keeps its programs (UIHost.retainPrograms).
-    retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
 
   const autoPlayZoneGetter = createAutoPlayZoneGetter({ diag: apOn, threadState: () => threadZoneFeed.state });
@@ -24460,6 +24473,8 @@ async function main() {
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      // The offscreen creature views redraw once acgl2 has restored (GameUI no longer listens on the canvas: it ran first, while the views still refused).
+      onRestored: () => gameUI.redrawRendererViews(),
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
       // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three).
@@ -24530,6 +24545,7 @@ async function main() {
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;
+    acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
     acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
