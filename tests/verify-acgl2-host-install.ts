@@ -226,6 +226,19 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
     expectBlank(r, notices); // still one notice, hook kept, no plain render, no three scene draw
   });
 
+  it('a clear that keeps throwing after the first failure: still exactly one notice, no throw, no plate rebuilt per frame', async () => {
+    const notices: Array<string | null> = [];
+    const r = rig({ search: '', choice: ACGL2, notices, acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await r.settle();
+    r.frame(); // the draw throw: the first failure, the one notice
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    (r.renderer as { getContext: () => unknown }).getContext = () => { throw new Error('context gone'); }; // every clear from here on throws, on a device that is not lost
+    for (let i = 0; i < 5; i++) expect(() => r.frame()).not.toThrow();
+    expect(notices).toEqual([ACGL2_FAILURE_NOTICE]);
+    expect(r.host.worldDrawHook).not.toBeNull();
+    expect(r.renders).not.toContain('plain');
+  });
+
   it('a context that does not restore: the player is told, the world stays blank, and a later restore cannot bring three back', async () => {
     for (const choice of [ACGL2]) {
       const notices: Array<string | null> = [];
