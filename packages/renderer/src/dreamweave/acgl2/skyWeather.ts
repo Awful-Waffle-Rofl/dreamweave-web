@@ -153,7 +153,7 @@ export class SkyWeatherEmitters {
 
   private handleFor(sh: SkyHandle): ParticleSystem {
     const owner = this;
-    const handle = new ParticleNode();
+    const node = new ParticleNode();
     const handle = {
       get acgl2Handle(): number { return sh.h; },
       stop(): void {
@@ -163,7 +163,7 @@ export class SkyWeatherEmitters {
       },
       get isDone(): boolean { return sh.disposed || sh.ended && sh.h === 0 || (sh.h !== 0 && (!owner.target?.particles || owner.target.particles.emitterOf(sh.h) === undefined)); },
       get isDisposed(): boolean { return sh.disposed; },
-      handle,
+      handle: node,
       rebindParent(): void { /* a sky carrier is never rebuilt */ },
       releaseAcgl2(): void {
         if (sh.disposed) return;

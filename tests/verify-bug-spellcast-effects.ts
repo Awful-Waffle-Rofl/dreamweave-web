@@ -302,9 +302,9 @@ describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion ta
       return b > r * 2;
     };
     const orig = effects.spawnParticleEffect.bind(effects);
-    effects.spawnParticleEffect = (info, pos, color, sprite, parent, opts) => {
+    effects.spawnParticleEffect = (info, pos, color, sprite, opts) => {
       spawned.push({ emitter: info.id >>> 0, part: opts?.partIndex, additive: !!sprite?.additive, blue: isBlue(info) });
-      return orig(info, pos, color, sprite, parent, opts);
+      return orig(info, pos, color, sprite, opts);
     };
     const player = new PhysicsScriptPlayer({
       spellEffects: effects, soundPlayer: { playPositionalSound: vi.fn().mockResolvedValue(undefined) } as never, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
