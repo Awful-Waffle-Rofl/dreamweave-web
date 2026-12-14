@@ -16,7 +16,7 @@ import { gotoFailureText } from './lib/perf-scenario.ts';
 import { captureTask } from './acgl2-live-probe.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 
-interface Info { count: number; land: number; cells: number; gridCasts: number; linearCasts: number; player: { x: number; y: number; z: number }; nearest: Array<{ x: number; y: number; z: number; d: number }> }
+interface Info { count: number; land: number; cells: number; gridCasts: number; linearCasts: number; player: { x: number; y: number; z: number }; nearest: Array<{ x: number; y: number; z: number; d: number; min: number[]; max: number[] }> }
 
 const BOOM_JS = `(() => { const cc = window.__ac.cameraController; return { boom: +cc.cameraDistance.toFixed(3), yaw: +cc.playerYaw.toFixed(3) }; })()`;
 
@@ -52,10 +52,14 @@ export async function main(argv: string[]): Promise<number> {
       out.info = info;
       log(`[collision-probe] parts ${info.count} (land ${info.land}, cells ${info.cells}); nearest shells ${JSON.stringify(info.nearest)}`);
       if (info.land === 0 || info.nearest.length === 0) { log('[collision-probe] no building parts filed'); return 3; }
-      // Stand 2.5 m from the nearest shell's origin on the player's side and turn through 12 headings: the boom shortens where it points into the building.
+      // Stand 1.2 m outside the nearest building's bounding box, on the face nearest the player, and turn through 12 headings: the boom shortens where it points into the wall.
       const sh = info.nearest[0]!;
-      const dx = info.player.x - sh.x, dz = info.player.z - sh.z, dn = Math.hypot(dx, dz) || 1;
-      const wx = sh.x + (dx / dn) * 2.5, wz = sh.z + (dz / dn) * 2.5;
+      const px = info.player.x, pz = info.player.z;
+      const cx = Math.min(Math.max(px, sh.min[0]!), sh.max[0]!), cz = Math.min(Math.max(pz, sh.min[2]!), sh.max[2]!);
+      let wx = cx, wz = cz;
+      const faces = [[sh.min[0]! - 1.2, cz], [sh.max[0]! + 1.2, cz], [cx, sh.min[2]! - 1.2], [cx, sh.max[2]! + 1.2]] as const;
+      let best = Infinity;
+      for (const [fx, fz] of faces) { const d = Math.hypot(fx - px, fz - pz); if (d < best) { best = d; wx = fx; wz = fz; } }
       const bx = Math.floor(wx / 192), by = Math.floor(wz / 192);
       const lx = wx - bx * 192, ly = wz - by * 192;
       const cell = ((bx << 24) | (by << 16) | (1 + Math.floor(lx / 24) * 8 + Math.floor(ly / 24))) >>> 0;

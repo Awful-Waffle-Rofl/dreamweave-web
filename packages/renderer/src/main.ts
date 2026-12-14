@@ -18370,7 +18370,16 @@ async function main() {
       collisionPartsInfo: (nearest = 6) => {
         const rec = (playerInDungeon && dungeonCollision ? dungeonCollision : outdoorCollision).collisionParts;
         const all = rec.all();
-        const shells = all.filter((p) => p.landMesh).map((p) => ({ x: p.world[12], y: p.world[13], z: p.world[14], d: Math.hypot(p.world[12] - playerWorldX, p.world[14] - playerWorldZ) }));
+        const shells = all.filter((p) => p.landMesh).map((p) => {
+          const w = p.world, pos = p.positions;
+          let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+          for (let i = 0; i + 2 < pos.length; i += 3) {
+            const x = w[0] * pos[i] + w[4] * pos[i + 1] + w[8] * pos[i + 2] + w[12], y = w[1] * pos[i] + w[5] * pos[i + 1] + w[9] * pos[i + 2] + w[13], z = w[2] * pos[i] + w[6] * pos[i + 1] + w[10] * pos[i + 2] + w[14];
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+          }
+          const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+          return { x: cx, y: p.world[13], z: cz, min: [x0, y0, z0], max: [x1, y1, z1], d: Math.hypot(cx - playerWorldX, cz - playerWorldZ) };
+        });
         shells.sort((m, n) => m.d - n.d);
         return { count: rec.count, land: shells.length, cells: all.filter((p) => p.envCellId >= 0).length, gridCasts: rec.gridCasts, linearCasts: rec.linearCasts, player: { x: playerWorldX, y: playerWorldY, z: playerWorldZ }, nearest: shells.slice(0, nearest) };
       },
