@@ -165,7 +165,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
       try {
         await pinWorldLook(page, o.holdMs);
         const pinned = o.clockMs !== undefined;
-        if (pinned && (o.drivers ?? ACGL2_DRIVERS)[build] === 'acgl2' && await page.evaluate(HIDE_SKY_PARTICLES_JS) === true) log(`[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}`);
+        if (pinned && await page.evaluate(HIDE_SKY_PARTICLES_JS) === true) log(`[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}`);
         if (o.settleMs) await page.waitForTimeout(o.settleMs);
         if (o.preloadMs) for (let v = 0; v < o.views; v++) { await page.evaluate(`window.acDebug.setPlayerYaw(${step * v})`); await page.waitForTimeout(o.preloadMs); }
         for (let v = 0; v < o.views; v++) {
