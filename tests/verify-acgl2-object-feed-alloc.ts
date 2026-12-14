@@ -244,3 +244,76 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     expect(whole.bytesPerFrame, describeAlloc(whole)).toBeLessThan(24);
   });
 });
+
+/**
+ * Part state on the record (C1a-2): what the feed allocates per frame for creatures whose parts differ in state. Every creature has two parts at different translucencies and one
+ * script-luminous part (filed on its record the way the writers file them). Steady state: the feed reads the record's per-part arrays through a cache keyed by the record's part
+ * version, so nothing is written to the layer and nothing is allocated. Fading: one part's translucency changes every frame (an Int32 from a precomputed table, as the writer stores
+ * it), so each frame the feed re-derives the part state and writes the layer: a bounded cost, printed and held under a ceiling. Both rows assert the layer WAS written (or not) by
+ * counting the calls, so a zero is not an idle loop's.
+ */
+describe('part state on the record: bytes per update (allocPerFrame)', () => {
+  const M = 40;
+  class CountingTarget extends NullTarget {
+    translucency = 0; luminosity = 0;
+    override setTranslucency(): boolean { this.translucency++; return true; }
+    override setLuminosity(): boolean { this.luminosity++; return true; }
+  }
+  function arm(fading: boolean) {
+    const world = new Map<number, FeedObject>();
+    const records: ObjectRecord[] = [];
+    for (let i = 0; i < M; i++) {
+      const g = new THREE.Group();
+      for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
+      const record = recordFromRoot(g, 0xa9b40000 + i);
+      record.setPart(1, 500_000, false, false, NaN, NaN); // half translucent
+      record.setPart(2, 250_000, false, false, NaN, NaN); // a quarter translucent
+      record.setPart(3, 0, false, false, 0.6, NaN); // script luminosity
+      records.push(record);
+      world.set(0x80000200 + i, {
+        guid: 0x80000200 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+        wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
+      } as unknown as FeedObject);
+    }
+    const target = new CountingTarget();
+    const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null, cellHeld: () => true, cellVersion: () => 1 }, () => {});
+    feed.attach(target);
+    const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
+    const qs = new Int32Array(64); for (let i = 0; i < qs.length; i++) qs[i] = 100_000 + i * 10_000; // 0.1 to 0.73
+    const sink: THREE.Object3D[] = [];
+    let t = 0;
+    for (let i = 0; i < 6; i++) feed.update(++t, K);
+    const step = (): void => {
+      const x = xs[t & 63], q = qs[t & 63];
+      for (let i = 0; i < M; i++) { records[i].pos[0] = x; if (fading) records[i].setPart(1, q, false, false, NaN, NaN); }
+      feed.update(++t, K);
+    };
+    sink.length = 0; drawnParts(feed, world.values(), sink);
+    return { step, target, drawn: sink.length };
+  }
+  const opts = { frames: 400, windows: 8, warmup: 20000 };
+
+  it('steady state: two translucent parts and one luminous part per creature allocate nothing once warm, and write nothing to the layer', () => {
+    const a = arm(false);
+    expect(a.drawn).toBe(M * PARTS); // drawn
+    expect(a.target.luminosity).toBeGreaterThan(0); // the script-luminous part reached the layer at the first frames
+    const t0 = a.target.translucency, l0 = a.target.luminosity;
+    const res = allocPerFrame(a.step, opts);
+    console.log(`PARTSTATE_ALLOC steady ${res.bytesPerFrame.toFixed(2)} B/frame over ${M} creatures, floor ${res.noiseFloor.toFixed(2)}`);
+    expect(a.target.translucency, 'a steady part state is not rewritten').toBe(t0);
+    expect(a.target.luminosity).toBe(l0);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThanOrEqual(Math.max(res.noiseFloor, 0.5));
+  });
+
+  it('fading part: one part\'s translucency changes every frame on every creature; the feed writes the layer each frame and stays under a bounded cost', () => {
+    const a = arm(true);
+    const t0 = a.target.translucency;
+    for (let i = 0; i < 64; i++) a.step();
+    expect(a.target.translucency - t0, 'every creature\'s fade reached the layer every frame').toBeGreaterThanOrEqual(64 * M);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`PARTSTATE_ALLOC fading ${res.bytesPerFrame.toFixed(2)} B/frame over ${M} creatures (${(res.bytesPerFrame / M).toFixed(2)} B/creature), floor ${res.noiseFloor.toFixed(2)}`);
+    expect(res.bytesPerFrame / M, describeAlloc(res)).toBeLessThan(8);
+    const control = positiveControl({ frames: 400, windows: 8, warmup: 2000 });
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
+  });
+});

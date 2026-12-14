@@ -60,7 +60,8 @@ import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from '
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { linkPartRecord, unlinkPartRecord } from '../models/PartRecordLink.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
@@ -1733,6 +1734,9 @@ export class ServerObjectManager {
         obj.record = rec;
         rec.cellId = (obj.objCellId ?? 0) | 0;
         rec.drawn = true; // a new root is visible (three's default) until the frame's applyVisibility says otherwise
+        // C1a-2: the root's part state is mirrored into the record from here on (the part writers find it through the link); the parts the build made are filed first.
+        linkPartRecord(obj.mesh, rec);
+        refreshRecord(obj.mesh);
         this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
         // BUG.remote-anim-sound-hooks — the object's sound table is its wire
         // stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the
@@ -2021,6 +2025,7 @@ export class ServerObjectManager {
       }
       this.scene.remove(obj.mesh);
       this.disposeMesh(obj);
+      unlinkPartRecord(obj.mesh); // before the record goes back to the pool: a stale root (a script anchor) must not write the next object's record
       obj.mesh = null;
     }
 
@@ -2063,6 +2068,7 @@ export class ServerObjectManager {
       }
       this.scene.remove(obj.mesh);
       this.disposeMesh(obj);
+      unlinkPartRecord(obj.mesh);
       obj.mesh = null;
     }
     this.objects.delete(guid);
@@ -2242,6 +2248,7 @@ export class ServerObjectManager {
       const oldTranslucencyOriginal = (oldMesh.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0;
       this.scene.remove(oldMesh);
       this.disposeMesh(obj); // the lighting copies die with the old parts
+      unlinkPartRecord(oldMesh); // the new mesh takes the record below
 
       try {
         const createData: CreateObjectData = {
@@ -2295,6 +2302,7 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
@@ -2330,6 +2338,7 @@ export class ServerObjectManager {
           }
         }
       } catch (err) {
+        if (obj.mesh) unlinkPartRecord(obj.mesh);
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).

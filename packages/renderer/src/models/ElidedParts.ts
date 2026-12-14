@@ -53,6 +53,14 @@ const hosts = new WeakMap<THREE.Object3D, PartHost>();
 // cycle: AnimatedEntity registers part hosts here); the host-pose tests compare the two.
 const PART_NAME = (index: number): string => `part_${index >>> 0}`;
 
+let materialized: ((part: THREE.Object3D) => void) | null = null;
+
+/**
+ * Register what files a part node into its object's record (ObjectTranslucency's recordPart, which registers itself):
+ * a part that becomes a node later must get its record slot, so the record's live slots stay the object's part nodes.
+ */
+export function setPartMaterializedHook(fn: ((part: THREE.Object3D) => void) | null): void { materialized = fn; }
+
 /** Record a dormant part of `root` (SetupModelRenderer.buildSetupMesh). */
 export function elidePart(root: THREE.Object3D, index: number, part: ElidedPart): void {
   let map = dormant.get(root);
@@ -109,6 +117,7 @@ export function materializePart(root: THREE.Object3D, index: number): THREE.Obje
     node.quaternion.set(-frame.orientation.x, -frame.orientation.z, -frame.orientation.y, frame.orientation.w);
   }
   root.add(node);
+  materialized?.(node);
   host?.partAdded(index, node);
   return node;
 }
