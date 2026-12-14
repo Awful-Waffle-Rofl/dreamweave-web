@@ -178,7 +178,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {

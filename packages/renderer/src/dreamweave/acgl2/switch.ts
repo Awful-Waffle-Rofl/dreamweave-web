@@ -65,8 +65,6 @@ export interface Acgl2ObjectKnobs {
   recolour: boolean;
   /** Recoloured objects (and held copies) dressed per frame (default 3 = DRESSES_PER_FRAME; `?acgl2dresscap=N`). Each decodes its palette-indexed textures on first sight; a recoloured object past the cap is absent for a frame or more under a frame with no three fallback, so such a frame raises it. */
   dressCap?: number;
-  /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
-  partWatch?: boolean;
   /**
    * H4 (default 0 = off). `?acgl2dynfeed=1` (or 1 here): the dynamic band composes a part's matrix only when its entry matrix, animation frame or env cells changed since
    * it was last composed (`DynamicParts.skipUnchanged`); the matrices the band holds are the same either way (A/B arm `acgl2-dynfeed`). `?acgl2dynfeed=2`: also
@@ -84,7 +82,6 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const flag = (v: string | null): boolean => v !== null && /^(1|true|on|yes)$/i.test(v.trim());
   const objects = q.get('acgl2objects');
   const recolourParam = q.get('acgl2recolour');
-  const watchParam = q.get('acgl2partwatch');
   const dynFeedParam = q.get('acgl2dynfeed');
   const listFixParam = q.get('acgl2listfix');
   const feedFxParam = q.get('acgl2feedfx');
@@ -98,7 +95,6 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipHeld: skip.has('held'),
     skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
-    partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
     feedFx: !(feedFxParam !== null && /^(0|false|off|no)$/i.test(feedFxParam.trim())),

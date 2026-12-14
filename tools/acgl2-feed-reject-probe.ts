@@ -83,7 +83,6 @@ const probeJs = (frames: number, inject: boolean): string => `(async () => {
     // --inject: put real per-part state on the first two drawn creatures / NPCs / players (the flags the host's writers leave on the part nodes), and read what the layer holds for them.
     let injected = null;
     if (${inject}) {
-      if (ac.acgl2 && ac.acgl2.knobs && ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = false; // the feed re-reads the flags every frame, so a direct write is seen
       const cands = [];
       for (const [guid, o] of all) { const k = kindOf(o); if ((k === 'creature' || k === 'npc' || k === 'player') && feed.whyOf(guid) === 0 && o.mesh) { cands.push([guid, o]); if (cands.length >= 2) break; } }
       const part = (o, i) => o.mesh.children.find((c) => c.name === 'part_' + i);

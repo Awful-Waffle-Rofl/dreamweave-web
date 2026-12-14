@@ -60,8 +60,9 @@ import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from '
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, refreshHeld, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
+import { dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
@@ -2032,6 +2033,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record); // the held copies went with the mesh: their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -2074,6 +2076,7 @@ export class ServerObjectManager {
       obj.mesh = null;
     }
     this.objects.delete(guid);
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record); // the held copies went with the mesh: their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -2315,6 +2318,7 @@ export class ServerObjectManager {
           const orphans = restoreHeldAttachments(obj.mesh, held);
           held.length = 0;
           held.push(...orphans);
+          refreshHeld(obj.mesh); // the copies back on the new parts get their records again (the rebuild's refresh ran while they were off the tree)
           // BUG.server-object-setup-lights — the physics object keeps its
           // LIGHTLIST across an ObjDesc change; the new parts carry it.
           this.syncLights(obj);
@@ -2341,6 +2345,7 @@ export class ServerObjectManager {
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
+        if (obj.record !== undefined) dropHeldRecordsOf(obj.record);
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).
