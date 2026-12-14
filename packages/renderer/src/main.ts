@@ -59,7 +59,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorClips, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -201,6 +201,7 @@ import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
+import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
@@ -2766,6 +2767,7 @@ async function main() {
   let acgl2DrewFrame: () => boolean = () => true;
   const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
+  const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
   terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
@@ -3379,6 +3381,9 @@ async function main() {
       // The backdrop clip is a DreamWeave perf stage (Round 1 H): the upstream edition gets no hook at all, so its indoor frame never calls `mode()`.
       backdropClip: backdropClipHook(backdropClip),
     } : null;
+    // The acgl2 cell feed's copy of the indoor view (records/cellVisibility.ts): the feed reads this, not the context above.
+    if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph);
+    else acgl2IndoorViewRecord.clear();
   }
 
   /**
@@ -24505,8 +24510,8 @@ async function main() {
         hub: acgl2CellHub,
         sources: {
           surface: () => landblockObjects.surfaceCellRegistry,
-          indoorView: () => sceneManager.indoorView,
-          indoorClip: () => floodIndoorClips(sceneManager.indoorView, sceneManager.camera, acgl2IndoorClips),
+          indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
+          indoorClip: (cam) => floodIndoorClips(acgl2IndoorViewRecord, cam, acgl2IndoorClips),
           dungeon: {
             active: () => playerInDungeon && !!activeDungeonGroup,
             cells: () => dungeonRenderer.cellGroups,
