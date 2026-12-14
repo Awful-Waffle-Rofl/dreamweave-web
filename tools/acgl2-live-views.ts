@@ -76,7 +76,7 @@ const PARTS_JS = `(() => {
     }
     for (let i = 0; i < rec.partCount; i++) if (rec.partLive[i] === 1 && !seen.has(i)) bad('slot-without-node', guid, i, 1, null);
   };
-  // C1b-3d-3: a held item is a record on its holder's list and nothing else: every copy has an item guid and a location, and none holds a copy; no `wielded_<n>` node may exist under the holder.
+  // C1b-3d-3: a held item is a record on its holder's list and nothing else: every copy has an item guid and a location, and none holds a copy; no wielded_<n> node may exist under the holder.
   const heldOf = (guid, root, rec, self) => {
     const n = rec.held.length;
     out.held += n; if (self) out.selfHeld += n; else out.otherHeld += n;

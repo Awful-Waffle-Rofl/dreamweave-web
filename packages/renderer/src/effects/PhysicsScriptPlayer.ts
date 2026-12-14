@@ -409,6 +409,17 @@ export class PhysicsScriptPlayer {
   }
 
   /**
+   * The node an EMITTER on `anchor` reads its flags from: the anchor's own, or for a held copy (a record with no node, C1b-3d-3) its holder's, whose cell flags a copy shares. The emitter's
+   * frame is the copy's own record, never this node.
+   */
+  private emitterOwnerNode(anchor: ObjectRecord): THREE.Object3D | undefined {
+    const own = this.nodeOf(anchor);
+    if (own !== undefined || anchor.heldGuid === 0) return own;
+    const holder = holderRecordOf(anchor);
+    return holder === undefined ? undefined : this.nodeOf(holder);
+  }
+
+  /**
    * `anchor` is held for by the player from now on: remembers the incarnation of its record, and first stops whatever an earlier incarnation of the same (pooled) record left.
    * Called by every entry point and every table insert.
    */
@@ -1140,9 +1151,9 @@ export class PhysicsScriptPlayer {
         settle();
         // The record went back to its store meanwhile (the object left the world): it is another object's now.
         if (slot.cancelled || anchor.epoch !== born) return;
-        const cur = this.nodeOf(anchor);
+        const cur = this.emitterOwnerNode(anchor);
         if (!cur || !cur.parent) return;
-        const at = this.placeOf(anchor, cur);
+        const at = this.placeOf(anchor, anchor.heldGuid !== 0 ? undefined : cur);
         if (at === null) return; // a held copy the host could not compose: no place to start at
         this.createParticleEmitter(data, anchor, at, true);
         // A StopParticle that came first: created, then stopped, as retail ran them.
@@ -1169,9 +1180,9 @@ export class PhysicsScriptPlayer {
     // → AddObjectToSingleCell(before/after_sky_cell)): their emitters ride
     // the sky object's frame in the viewer's landblock, stamp each particle
     // with the landblock it was born in, and draw in GameSky::Draw's pass.
-    const node = this.nodeOf(anchor);
+    const node = this.emitterOwnerNode(anchor);
     if (!node) return; // an anchor with no node (its object is gone): nothing to ride
-    const skyTracked = node.userData.skyTracked === true;
+    const skyTracked = anchor.heldGuid === 0 && node.userData.skyTracked === true;
     let system: ParticleSystem | undefined;
     if (skyTracked) {
       // An anchor SkyboxRenderer never framed sits at the world origin.
@@ -1198,7 +1209,7 @@ export class PhysicsScriptPlayer {
       // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step wrote); anything
       // without a record (a loose anchor: the front door's figure, a probe) still follows its three node. C1b-3d-2: a HELD COPY's record is composed by the host from the
       // holder's records (`world/HeldCopyPose`), so it takes the record path like any object.
-      const rec = linkedRoot(anchor) !== undefined ? anchor : undefined;
+      const rec = anchor.heldGuid !== 0 || linkedRoot(anchor) !== undefined ? anchor : undefined;
       let frameSource: ParticleFrameSource;
       const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
       const start = new THREE.Vector3();
