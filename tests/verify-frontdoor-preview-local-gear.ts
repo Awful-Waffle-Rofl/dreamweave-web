@@ -177,7 +177,9 @@ describe.skipIf(!present)('front door preview: worn gear from the player\'s own 
     expect(b.unknownReads.map((id) => `0x${id.toString(16)}`)).toEqual([]);
     // Drawn through the doll's own acgl2 path: nothing it reads for the figure is missing (the local pieces come from the overlay).
     const doll = standaloneDoll(figures.db);
+    figures.setShownLocal(true); // as the controller says on show: the figure on screen took local pieces, so reads may use the overlay
     const drawMisses = doll.show(b.figure, () => fetcher.resident.takeMisses());
+    figures.setShownLocal(false);
     doll.dispose();
     expect(drawMisses.map((m) => `0x${m.id.toString(16)}`)).toEqual([]);
     // Through the controller, as the select doll draws it.

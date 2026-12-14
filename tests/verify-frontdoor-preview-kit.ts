@@ -482,8 +482,12 @@ describe('front door preview kit: what the acgl2 view receives', () => {
     kit.rotate(1);
     frames.step();
     expect(seen).toEqual([{ state: 'unavailable', reason: 'The 3D view stopped working.' }]);
+    const draws = view.draws;
     kit.rotate(1);
+    for (let i = 0; i < 3; i++) frames.step();
+    expect(view.draws).toBe(draws); // nothing is drawn any more
     expect(frames.pending.size).toBe(0);
+    expect(seen).toHaveLength(1); // and nobody hears it twice
     kit.dispose();
   });
 
