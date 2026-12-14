@@ -119,6 +119,9 @@ class Agent {
   autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }> => { this.calls.push(`autoplay ${o.attack ? 'attack' : ''}${o.nav ? ' nav' : ''}`.trimEnd()); this.autoplays.push(o); return { ok: true, targetDied: 0 }; };
   loots: Array<{ container: number; match: string }> = [];
   loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => { this.calls.push(`loot ${container.toString(16)} ${match}`); this.loots.push({ container, match }); return { ok: true, taken: [] }; };
+  scene = async (): Promise<null> => null;
+  equip = async (): Promise<{ ok: boolean; text: string }> => ({ ok: true, text: 'wielded' });
+  characterSheet = async (): Promise<string> => '';
   /** What `travel` answers: ok, or a typed failure reason. */
   travelAnswer: { ok: boolean; reason?: string } = { ok: true };
   travels: number[] = [];

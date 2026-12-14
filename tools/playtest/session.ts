@@ -19,6 +19,7 @@ import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
 import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity } from './runner-core.ts';
 import { PortBusyError } from './bundle.ts';
+import type { FightScene } from './fight.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
 import { acDebugSender, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
 
@@ -110,6 +111,32 @@ export function makeAgentPort(profile: string): AgentPort {
       const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match });
       return lootAnswer(o);
     },
+    scene: async () => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      return sceneOf(await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
+    },
+    equip: (item, slot) => tool('ac_equip', { item, ...(slot !== undefined ? { slot } : {}) }),
+    characterSheet: async () => (await TOOL_BY_NAME.get('ac_character')!.run({ profile })).text,
+  };
+}
+
+/** The slice of an observe answer the fight loop reads (AgentObservation: `me`, `target`, `nearby`). */
+export interface ObservationSlice {
+  me?: { dead?: boolean } | null;
+  target?: { name?: string } | null;
+  nearby?: Array<{ guid: number; name: string; kind: string }>;
+}
+const SCENE_RADIUS_M = 40;
+const SCENE_MAX_OBJECTS = 80;
+
+/** An observe answer as a FightScene; null when the page is not in the world (no `me`: a loading screen, a login). */
+export function sceneOf(o: ObservationSlice | null | undefined): FightScene | null {
+  if (!o || !o.me) return null;
+  return {
+    dead: o.me.dead === true,
+    targetName: typeof o.target?.name === 'string' ? o.target.name : null,
+    corpses: (o.nearby ?? []).filter((x) => x.kind === 'corpse').map((x) => ({ guid: x.guid, name: x.name })),
   };
 }
 

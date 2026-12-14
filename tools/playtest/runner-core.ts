@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
+import type { FightScene } from './fight.ts';
 
 /** NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
 export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 } as const;
@@ -48,6 +49,15 @@ export interface AgentPort {
   autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }>;
   /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack. */
   loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }>;
+  /**
+   * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
+   * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.
+   */
+  scene(): Promise<FightScene | null>;
+  /** Wield or wear an item from the pack by name (the ac_equip tool); `slot` is the paperdoll slot (`ammo`, ...). The strict kit weapon is equipped this way after setup. */
+  equip(item: string, slot?: string): Promise<{ ok: boolean; text: string }>;
+  /** The character sheet text (the ac_character tool): its Trained and Specialized skill lines choose the strict kit. */
+  characterSheet(): Promise<string>;
 }
 
 /** Everything a runner (the Phase 0 gate, a playbook executor) needs from the outside world. */

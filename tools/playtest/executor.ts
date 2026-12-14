@@ -13,8 +13,9 @@
  *   content     the agent's action succeeded, no stamp the guide reads was written, and the post assertion stays FAIL; a kill credit that did not
  *               complete its step; the chain did not track the next guide
  *   runner      an exception, an agent tool error, stuck walking after a re-teleport, or the guide timeout
- *   strict      (strict runs only, tools/playtest/strict.ts) the gate refused a skip verb (`skip:<verb>`), a fallback would have run (`fallback:<why>`), or a pickup's item
- *               never appeared (`notpresent`); the failure message starts with that token
+ *   strict      (strict runs only, tools/playtest/strict.ts) the gate refused a skip verb (`skip:<verb>`), a fallback would have run (`fallback:<why>`), a pickup's item
+ *               never appeared (`notpresent`), a `fightLoot` ran out of kills without the item (`notdropped`) or never found or engaged the creature (`nodropper`);
+ *               the failure message starts with that token. A fight where the character died is `content` (`died`); Auto Fight refusing to start for want of a weapon is `setup` (`no-weapon`).
  *   env         the server did not answer a command (but still answers a ping), PEND that never cleared, a track refused as `outofseason` or `notinarea`
  * A server that answers neither the command nor a ping, a closed `/test` gate and a page that cannot send chat abort the whole batch (`AbortBatch`):
  * the report names the guide it was on and `--resume` runs it again.
@@ -36,6 +37,7 @@ import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, 
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
+import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_POLL_MS, FIGHT_STATUS_MS, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -92,6 +94,13 @@ export interface ExecOptions {
    * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
    */
   extraSetup?: Action[];
+  /**
+   * The strict kit's items to wield or wear once setup is over and before the first step (every attempt, a retry included: `reset inv` took them off). Auto Fight
+   * fights with the main-hand weapon it finds wielded when it starts, and wields nothing itself. The item's name is what the server called it on the `give`, else `name`.
+   */
+  kitEquip?: KitItem[];
+  /** A weenie's name from the playbook (`weenies`), by wcid: the creature a fight engages is found by it, and the item `loot` takes. The names the server reported win for items. */
+  weenieName?: (wcid: number) => string | null;
 }
 
 export const DEFAULT_STEP_MS = 90_000;
@@ -106,17 +115,22 @@ const NAVTO_REPLY_MS = 30_000;
 /** Seconds a guide's budget grows by for each `travel` action in its steps (a route can take minutes), and the ceiling that growth stops at. */
 export const TRAVEL_BUDGET_S = 300;
 export const TRAVEL_BUDGET_CAP_S = 3600;
+/** Seconds a guide's budget grows by for each `fight` / `fightLoot`: the engage and escalation windows once, then this much per kill it may take. */
+export const FIGHT_BASE_S = (FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000;
+export const FIGHT_KILL_S = 60;
 
 /**
  * `min(1800, 120 + 90 * actions)` seconds, in ms, where actions counts the setup and every step's actions, plus TRAVEL_BUDGET_S for every `travel` action in the
  * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly. `strict`: a pickup may wait STRICT_LOCATE_MS for its item, so
- * each `pickUp` action adds that too (else a slow pickup would end as a runner timeout instead of strict `notpresent`).
+ * each `pickUp` action adds that too (else a slow pickup would end as a runner timeout instead of strict `notpresent`). A `fight` / `fightLoot` adds FIGHT_BASE_S
+ * (the engage and escalation windows) plus FIGHT_KILL_S per kill it may take (the count, or the cap).
  */
 export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const n = plan.setup.length + plan.steps.reduce((k, s) => k + s.actions.length, 0);
   const travels = plan.steps.reduce((k, s) => k + s.actions.filter(isTravel).length, 0);
   const waits = strict ? plan.steps.reduce((k, s) => k + s.actions.filter(isPickUp).length, 0) * (STRICT_LOCATE_MS / 1000) : 0;
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits) * 1000;
+  const fights = plan.steps.reduce((k, s) => k + s.actions.reduce((j, a) => j + (a.kind === 'fight' ? FIGHT_BASE_S + FIGHT_KILL_S * a.count : a.kind === 'fightLoot' ? FIGHT_BASE_S + FIGHT_KILL_S * a.cap : 0), 0), 0);
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
@@ -597,7 +611,7 @@ class Attempt implements AttemptApi {
   private async runPlain(a: Action, label: string, rec: StepRecord): Promise<void> {
     if (a.kind === 'wait') { this.note(rec, describeAction(a)); await this.sleep(a.ms); return; }
     if (a.kind === 'shard') { await this.runShard(a, label, rec); return; }
-    if (a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure(label, 'runner', `${describeAction(a)}: the strict fight executor is not implemented yet`);
+    if (a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure(label, 'runner', `${describeAction(a)} cannot run as a fallback`);
     await this.runAgent(a, label, rec);
   }
 
@@ -777,7 +791,7 @@ class Attempt implements AttemptApi {
         await this.runShard(a, step.id, rec);
         continue;
       }
-      if (a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure(step.id, 'runner', `${describeAction(a)}: the strict fight executor is not implemented yet`);
+      if (a.kind === 'fight' || a.kind === 'fightLoot') { await this.runFight(a, step.id, rec); continue; }
       try {
         if (isTravel(a)) await this.doTravel(navtoOf(a.fallback), a, step.id, rec);
         else if (isPickUp(a)) await this.doPickUp(a, step.actions.slice(0, i).filter(isTravel).reverse().find((b) => Attempt.walksToItem(b, a.target.wcid)) ?? null, step.id, rec);
@@ -806,6 +820,152 @@ class Attempt implements AttemptApi {
       }
     }
     await this.sweepPopups(step.id, rec); // what the last action opened
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------------- strict fight and loot
+
+  /** Wield or wear the kit (agent actions, so the strict gate allows them): Auto Fight uses what is in the main hand when it starts. A refusal is a setup failure. */
+  private async equipKit(rec: StepRecord): Promise<void> {
+    for (const k of this.o.kitEquip ?? []) {
+      const name = this.names.get(String(k.wcid)) ?? k.name;
+      const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
+      this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
+      if (!r.ok) throw new GuideFailure('setup', 'setup', `equip ${name}: ${r.text.slice(0, 300)}`);
+    }
+  }
+
+  private weenieNameOf(wcid: number, preferServer: boolean, label: string, what: string): string {
+    const server = this.names.get(String(wcid)) ?? null;
+    const book = this.o.weenieName?.(wcid) ?? null;
+    const name = preferServer ? server ?? book : book ?? server;
+    if (name === null || name.trim() === '') throw new GuideFailure(label, 'guide-data', `no name for the ${what} ${wcid}: the playbook weenies have none and the server reported none`);
+    return name;
+  }
+
+  /** Auto Fight through the agent port. A reply that is a lost daemon aborts the batch, like every other agent call. */
+  private autoplayCall(o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; text: string; stopReason?: string; targetDied?: number; message?: string }> {
+    return this.agentCall(async () => { const r = await this.ports.agent.autoplay(o); return { ...r, text: r.message ?? '' }; });
+  }
+
+  /** Auto Fight off, whatever happened: never throws (the failure that brought us here is the one to report). */
+  private async autoplayOff(label: string): Promise<void> {
+    try { await this.ports.agent.autoplay({ attack: false, nav: false }); } catch (e) { this.log(`step ${label}: could not turn Auto Fight off: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /** A stop reason Auto Fight gave (or a refused start) as the guide failure it is: `died` is content, `no-weapon` setup, anything else the runner's. */
+  private autoFightFailure(label: string, r: { stopReason?: string; message?: string }, doing: string): GuideFailure {
+    const why = (r.message ?? '').slice(0, 200);
+    if (r.stopReason === 'died') return new GuideFailure(label, 'content', `died: the character died ${doing}${why ? ` (${why})` : ''}`);
+    if (r.stopReason === 'no-weapon') return new GuideFailure(label, 'setup', `no-weapon: Auto Fight has no weapon to fight with ${doing}; the kit did not give or equip one the character is trained in${why ? ` (${why})` : ''}`);
+    return new GuideFailure(label, 'runner', `autofight-${r.stopReason ?? 'refused'}: Auto Fight stopped ${doing}${why ? `: ${why}` : ''}`);
+  }
+
+  private async itemHeld(label: string, wcid: number): Promise<boolean> {
+    const r = await this.shardCall(label, 'assert', ['item', String(wcid), '>=1']);
+    if (r.status === 'PASS') return true;
+    const unanswered = this.notAnswer(label, `assert item ${wcid} >=1`, r);
+    if (unanswered) throw unanswered;
+    return false;
+  }
+
+  /**
+   * `fight` (kill `count` of a creature) and `fightLoot` (kill it until its corpse gives the item, at most `cap` kills): Auto Fight, the player feature, does the
+   * fighting. Attack only, aimed by `questTarget`; nothing engaged for FIGHT_ENGAGE_MS escalates to Attack plus Nav, and nothing for FIGHT_ESCALATED_ENGAGE_MS more
+   * is `nodropper`. A kill is a new corpse of the creature (the client names it "Corpse of <name>") or Auto Fight's own count of target deaths. For the loot, Auto Fight
+   * is paused, the corpse looted with the item's exact name, `assert item <wcid> >=1` read, and Auto Fight resumed when the item is not held. Auto Fight is
+   * turned off in a `finally` on every way out.
+   */
+  private async runFight(a: Extract<Action, { kind: 'fight' | 'fightLoot' }>, label: string, rec: StepRecord): Promise<void> {
+    const creature = this.weenieNameOf(a.creature, false, label, 'creature');
+    const loot = a.kind === 'fightLoot' ? { wcid: a.item, name: this.weenieNameOf(a.item, true, label, 'item'), cap: a.cap } : null;
+    const want = a.kind === 'fight' ? a.count : Number.POSITIVE_INFINITY;
+    const corpse = corpseName(creature);
+    const ag = this.ports.agent;
+    if (loot !== null && await this.itemHeld(label, loot.wcid)) { this.note(rec, `${describeAction(a)} => skipped (already held)`); return; }
+
+    const tally = new KillTally();
+    const first = await this.scene();
+    tally.ignore((first?.corpses ?? []).filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
+    let nav = false;
+    let escalated = false;
+    const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [a.creature] });
+    const start = async (doing: string): Promise<void> => {
+      const r = await this.autoplayCall(opts());
+      tally.reading(r.targetDied);
+      if (!r.ok) throw this.autoFightFailure(label, r, doing);
+    };
+    const pause = async (): Promise<void> => {
+      const r = await this.autoplayCall({ attack: false, nav: false });
+      tally.paused(r.targetDied);
+      if (r.stopReason === 'died') throw this.autoFightFailure(label, r, 'while fighting');
+    };
+    let looted = false;
+    try {
+      await start('at the start of the fight');
+      let lastEngaged = this.now();
+      let lastStatus = this.now();
+      let capAt: number | null = null;
+      for (;;) {
+        this.checkDeadline(label);
+        await this.sleep(FIGHT_POLL_MS);
+        const sc = await this.scene();
+        if (sc !== null) {
+          if (sc.dead) throw this.autoFightFailure(label, { stopReason: 'died' }, 'while fighting');
+          if (sc.targetName !== null && sameName(sc.targetName, creature)) lastEngaged = this.now();
+          const fresh = tally.newCorpses(sc.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
+          if (fresh.length > 0) lastEngaged = this.now();
+          for (const guid of fresh) {
+            if (loot === null) continue;
+            // Pause Auto Fight, take the item from this corpse (the window is open while the call runs), read the shard, resume when it is not held.
+            await pause();
+            let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
+            for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' }))); }
+            const held = await this.itemHeld(label, loot.wcid);
+            this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${loot.name} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 120)}`}; item ${loot.wcid} ${held ? 'held' : 'not held'} after kill ${tally.kills}`);
+            if (held) { looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
+            await start('after looting a corpse');
+            lastEngaged = this.now();
+            lastStatus = this.now();
+          }
+        }
+        if (this.now() - lastStatus >= FIGHT_STATUS_MS) {
+          lastStatus = this.now();
+          const r = await this.autoplayCall(opts()); // the same options while it runs: its stop reason and kill count, no change
+          tally.reading(r.targetDied);
+          if (!r.ok) throw this.autoFightFailure(label, r, 'during the fight');
+        }
+        if (loot === null && tally.kills >= want) { this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`); return; }
+        if (loot !== null && tally.kills >= loot.cap) {
+          // The corpse of the last counted kill (Auto Fight's own count can lead the scene by a poll) gets CORPSE_GRACE_MS to show up and be looted first.
+          capAt ??= this.now();
+          if (tally.corpses < loot.cap && this.now() - capAt < CORPSE_GRACE_MS) continue;
+          throw new GuideFailure(label, 'strict', `notdropped: ${tally.kills} kill(s) of ${creature} (cap ${loot.cap}) and ${loot.name} (${loot.wcid}) was not on a corpse`);
+        }
+        const window = escalated ? FIGHT_ESCALATED_ENGAGE_MS : FIGHT_ENGAGE_MS;
+        if (this.now() - lastEngaged > window) {
+          if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s with Attack plus Nav (${tally.kills} kill(s) so far)`);
+          escalated = true;
+          nav = true;
+          this.note(rec, `nothing engaged within ${FIGHT_ENGAGE_MS / 1000} s: Auto Fight now Attack plus Nav`);
+          const r = await this.autoplayCall(opts());
+          tally.reading(r.targetDied);
+          if (!r.ok) throw this.autoFightFailure(label, r, 'when escalating to Attack plus Nav');
+          lastEngaged = this.now();
+        }
+      }
+    } finally {
+      await this.autoplayOff(label);
+      if (!looted && loot !== null) this.log(`step ${label}: fightLoot ended without the item after ${tally.kills} kill(s)`);
+    }
+  }
+
+  /** The page's scene, or null when it could not be read (a failed read is a missed poll, never a failed guide). A lost daemon still aborts. */
+  private async scene(): Promise<Awaited<ReturnType<AgentPort['scene']>>> {
+    try { return await this.ports.agent.scene(); } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+      return null;
+    }
   }
 
   /** The post assertion stayed FAIL (or errored): whose problem is it? */
@@ -919,6 +1079,7 @@ class Attempt implements AttemptApi {
         await this.runShard(a, 'setup', setupRec);
         await this.sweepPopups('setup', setupRec);
       }
+      await this.equipKit(setupRec);
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
     this.gate?.beginPlay();
     // The setup record is kept only in the log: the report's steps are the plan's steps.

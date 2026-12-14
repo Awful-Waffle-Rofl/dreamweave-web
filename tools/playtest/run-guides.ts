@@ -63,6 +63,7 @@ import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from 
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
 import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
+import { kitOptions, parseTrainedSkills, pickKit } from './fight.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
@@ -417,8 +418,16 @@ async function main(): Promise<number> {
         const onProgress: NonNullable<BatchOptions['onProgress']> = merged === null
           ? (guides, pending, aborted) => write(buildReport(header, guides, aborted, pending))
           : (guides, pending, aborted) => merged.update(sp.k, guides, pending, aborted);
+        // Strict: the kit. Auto Fight fights with the weapon wielded when it starts and wields nothing, so the character needs one it is trained in: read the sheet, pick from
+        // the table (fight.ts KIT_TABLE), give it in every attempt's setup and equip it after. No trained weapon skill in the table: no kit (Auto Fight then stops `no-weapon`).
+        let kit: ReturnType<typeof kitOptions> | null = null;
+        if (args.strict) {
+          const picked = pickKit(parseTrainedSkills(await agent.characterSheet().catch(() => '')));
+          if (picked === null) console.warn(mask(`${tag(sp.k)} WARNING: no trained skill the kit table covers: no weapon is given, so a fight will stop with no-weapon`));
+          else { kit = kitOptions(picked); console.log(mask(`${tag(sp.k)} kit: ${picked.items.map((i) => `${i.name} (${i.wcid})`).join(', ')} for ${picked.skill}`)); }
+        }
         const opts: BatchOptions = {
-          playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
+          playbookSha: pb.guidesSha, weenieName: (wcid) => pb.weenies[String(wcid)]?.name ?? null, ...(kit ?? {}), allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
           resume: resume === null ? null : n > 1 ? resumeSlice(resume, ids, sp.k, n) : resume, retries: args.retries,
           ...(args.strict ? { strict: true } : {}), stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
           shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = header.guidesSha ?? sha; },
