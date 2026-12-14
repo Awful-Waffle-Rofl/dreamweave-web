@@ -26,7 +26,7 @@
  * placeholder for it).
  */
 import { CHARGEN_SPOT_SAMPLE, palSetSpotColor, paletteColor32, paletteSpotColor, rgbCss, type Rgb } from '../../../ui/ChargenColorWheel.js';
-import { FACE_SUBPALETTE_RANGES } from '../../../models/AppearanceOverrides.js';
+import { FACE_SUBPALETTE_RANGES } from '@ac/world-geom/appearance.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';

@@ -1,4 +1,3 @@
-import type * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { CharacterGenerator } from '@ac/dat-parser';
@@ -10,15 +9,14 @@ import type {
 } from '@ac/dat-parser/file-types/CharacterGenerator.js';
 import type { AppearanceInfo } from '@ac/shared';
 import { Heritage, Gender } from '@ac/shared';
-import type { SetupModelRenderer } from './SetupModelRenderer.js';
-import type { ClothingRenderer } from './ClothingRenderer.js';
+import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
+import type { ClothingTables } from './ClothingTables.js';
 import type { AppearanceManager } from './AppearanceManager.js';
 import {
   storeColorInformation, paletteTemplateIdFor, clothingSubPaletteRanges, NO_CLOTHING_COLORS,
   type ChargenClothingColors, type ClothingColorChoices,
 } from './ChargenClothingColors.js';
-import { FACE_SUBPALETTE_RANGES, modifyPalette, subPaletteScale } from './AppearanceOverrides.js';
-import { PLACEMENT_RESTING } from './SetupModelGroup.js';
+import { FACE_SUBPALETTE_RANGES, modifyPalette, subPaletteScale } from '@ac/world-geom/appearance.js';
 import type { ChargenPrefetchSources } from './ChargenPrefetch.js';
 
 /** A character's look as plain data: what `CharacterModelBuilder.buildCharacterLook` returns. */
@@ -33,31 +31,30 @@ export interface CharacterLook {
   paletteColors: number[] | null;
 }
 
+/** The one SetupModel read the builder makes (the prefetch's part list): the SetupModelRenderer has it, a test passes a stub. */
+export interface SetupModelSource { loadSetupModel(setupId: number): SetupModel | null }
+
 /**
- * CharacterModelBuilder — creates fully-dressed character models from
- * heritage, gender, and appearance data using the ClothingRenderer and
- * AppearanceManager systems.
- *
- * Merges all ObjDesc modifications (base, hair, face, clothing) and
- * creates a setup mesh with the correct part replacements, texture
- * substitutions, and palette overrides.
+ * CharacterModelBuilder - derives a character's look (`buildCharacterLook`) from heritage, gender and appearance data, using ClothingTables and
+ * AppearanceManager. Merges all ObjDesc modifications (base, hair, face, clothing) into the part replacements, texture substitutions and composite
+ * palette. Three-free: the front door's preview kit draws the look (frontdoor/preview/figure.ts).
  */
 export class CharacterModelBuilder {
   private portalDb: DatDatabase;
-  private setupModelRenderer: SetupModelRenderer;
-  private clothingRenderer: ClothingRenderer;
+  private setupModels: SetupModelSource;
+  private clothingTables: ClothingTables;
   private appearanceManager: AppearanceManager;
   private charGen: CharacterGenerator | null = null;
 
   constructor(
     portalDb: DatDatabase,
-    setupModelRenderer: SetupModelRenderer,
-    clothingRenderer: ClothingRenderer,
+    setupModels: SetupModelSource,
+    clothingTables: ClothingTables,
     appearanceManager: AppearanceManager,
   ) {
     this.portalDb = portalDb;
-    this.setupModelRenderer = setupModelRenderer;
-    this.clothingRenderer = clothingRenderer;
+    this.setupModels = setupModels;
+    this.clothingTables = clothingTables;
     this.appearanceManager = appearanceManager;
   }
 
@@ -104,8 +101,8 @@ export class CharacterModelBuilder {
   get prefetchSources(): ChargenPrefetchSources {
     return {
       loadPaletteSet: (id) => this.appearanceManager.loadPaletteSet(id),
-      loadClothingTable: (id) => this.clothingRenderer.loadClothingTable(id),
-      setupParts: (id) => this.setupModelRenderer.loadSetupModel(id)?.parts ?? null,
+      loadClothingTable: (id) => this.clothingTables.loadClothingTable(id),
+      setupParts: (id) => this.setupModels.loadSetupModel(id)?.parts ?? null,
     };
   }
 
@@ -126,7 +123,7 @@ export class CharacterModelBuilder {
   clothingColorChoices(sexCG: SexCG | null, gearList: readonly GearCG[] | undefined, style: number): ClothingColorChoices {
     const gear = style >= 0 ? gearList?.[style] : undefined;
     if (!sexCG || !gear?.clothingTable) return NO_CLOTHING_COLORS;
-    return storeColorInformation(this.clothingRenderer.loadClothingTable(gear.clothingTable), sexCG.clothingColorsList);
+    return storeColorInformation(this.clothingTables.loadClothingTable(gear.clothingTable), sexCG.clothingColorsList);
   }
 
   /**
@@ -136,7 +133,7 @@ export class CharacterModelBuilder {
   clothingColorCount(sexCG: SexCG | null, gearList: readonly GearCG[] | undefined, style: number): number | null {
     const gear = style >= 0 ? gearList?.[style] : undefined;
     if (!sexCG || !gear?.clothingTable) return 0;
-    const table = this.clothingRenderer.loadClothingTable(gear.clothingTable);
+    const table = this.clothingTables.loadClothingTable(gear.clothingTable);
     if (!table) return null;
     return storeColorInformation(table, sexCG.clothingColorsList).templateIds.length;
   }
@@ -164,7 +161,7 @@ export class CharacterModelBuilder {
   /**
    * The look of a heritage + gender + appearance as plain data (no three types): the setup, the part
    * and texture changes every ObjDesc layer (base, hair, eyes, nose, mouth, clothing) merges to, and the
-   * composite palette. `buildCharacterModel` draws it; another renderer can dress its own figure from it.
+   * composite palette. The front door's preview figure draws it; another renderer can dress its own figure from it.
    * Null when the CharGen has no such sex. `paletteColors` is null when the base palette is missing.
    */
   buildCharacterLook(heritage: Heritage, gender: Gender, appearance: AppearanceInfo): CharacterLook | null {
@@ -223,36 +220,6 @@ export class CharacterModelBuilder {
   }
 
   /**
-   * Build a fully-dressed character model.
-   * Returns a Three.js Group positioned at the origin.
-   */
-  buildCharacterModel(
-    heritage: Heritage,
-    gender: Gender,
-    appearance: AppearanceInfo,
-    /** gmCG3DView::m_alternateSetupID / CharGenState::GetSetupID — a setup other than the sex's (0 = the sex's). */
-    setupIdOverride = 0,
-  ): THREE.Group | null {
-    const look = this.buildCharacterLook(heritage, gender, appearance);
-    if (!look) return null;
-
-    // Create the setup mesh with all overrides
-    const group = this.setupModelRenderer.createSetupMeshWithOverrides(
-      setupIdOverride || look.setupId,
-      PLACEMENT_RESTING,
-      look.partChanges.size > 0 ? look.partChanges : undefined,
-      look.perPartTextureOverrides.size > 0 ? look.perPartTextureOverrides : undefined,
-      look.paletteColors ?? undefined,
-    );
-
-    if (group) {
-      group.name = 'player_character';
-    }
-
-    return group;
-  }
-
-  /**
    * Merge an ObjDesc's modifications into the accumulated changes.
    */
   private mergeObjDesc(
@@ -289,7 +256,7 @@ export class CharacterModelBuilder {
     const gear = gearList[styleIndex];
     if (!gear || !gear.clothingTable) return;
 
-    const baseEffect = this.clothingRenderer.getBaseEffect(gear.clothingTable, sexCG.setupId);
+    const baseEffect = this.clothingTables.getBaseEffect(gear.clothingTable, sexCG.setupId);
     if (!baseEffect) return;
 
     for (const objEffect of baseEffect.cloObjectEffects) {
@@ -380,7 +347,7 @@ export class CharacterModelBuilder {
     for (const [list, style, colorIndex, shade] of slots) {
       const gear = style >= 0 ? list[style] : undefined;
       if (!gear?.clothingTable) continue;
-      const table = this.clothingRenderer.loadClothingTable(gear.clothingTable);
+      const table = this.clothingTables.loadClothingTable(gear.clothingTable);
       const template = paletteTemplateIdFor(this.clothingColorChoices(sexCG, list, style), colorIndex);
       const ranges = clothingSubPaletteRanges(table, template,
         (setId) => this.appearanceManager.loadPaletteSet(setId)?.getPaletteId(shade) ?? 0);

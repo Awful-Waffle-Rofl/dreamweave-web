@@ -61,12 +61,13 @@ async function makeBuilder(db: DatDatabase) {
   const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
   const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-  const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+  const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+  const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
   const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const tm = new TextureManager(db); const mf = new MaterialFactory(db, tm); const mr = new ModelRenderer(db, mf);
-  const smr = new SetupModelRenderer(db, mr); const cr = new ClothingRenderer(db, smr, mr, mf); const am = new AppearanceManager(db);
-  return { builder: new CharacterModelBuilder(db, smr, cr, am), tm };
+  const smr = new SetupModelRenderer(db, mr); const cr = new ClothingTables(db); const am = new AppearanceManager(db);
+  return { builder: new CharacterModelBuilder(db, smr, cr, am), tm, smr, buildCharacterModel };
 }
 
 describe.skipIf(!present)('chargen set covers every build of every option (real portal.dat)', () => {
@@ -111,7 +112,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
       const roots = chargenAppearanceIds(sex, a as never, src);
       const added: number[] = [];
       for (const id of bigFilesNeeded(pack.index, roots, new Set([...have, ...resident.keys()]))) { resident.set(id, await fetchBig(pack, id)); added.push(id); bigFetched++; }
-      const model = builder.buildCharacterModel(entry.heritage, entry.gender, a as never);
+      const model = made.buildCharacterModel(builder, made.smr, entry.heritage, entry.gender, a as never);
       model?.traverse((o) => { (o as { geometry?: { dispose(): void } }).geometry?.dispose?.(); }); // nothing retains the mesh
       builds++;
       for (const m of s.misses) misses.push(`${entry.name} ${name}: 0x${m.toString(16)}`);

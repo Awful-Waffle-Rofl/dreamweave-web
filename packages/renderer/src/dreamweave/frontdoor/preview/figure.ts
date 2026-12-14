@@ -2,7 +2,7 @@
  * DreamWeave front door preview: the figure path with no WebGL in it. The
  * fetcher fills a resident store; this module owns the DatDatabase over it
  * and the renderer stack (TextureManager / MaterialFactory / ModelRenderer /
- * SetupModelRenderer / ClothingRenderer / AppearanceManager /
+ * SetupModelRenderer / ClothingTables / AppearanceManager /
  * CharacterModelBuilder), computes what a build reads with the SAME id
  * functions the set tool uses (models/ChargenPrefetch.ts chargenAppearanceIds
  * / chargenBaseIds, over the same sources: palette sets, clothing tables,
@@ -25,10 +25,10 @@ import { MaterialFactory } from '../../../models/MaterialFactory.js';
 import { ModelRenderer } from '../../../models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../../models/SetupModelRenderer.js';
 import { DegradeLod } from '../../../models/DegradeLod.js';
-import { ClothingRenderer } from '../../../models/ClothingRenderer.js';
+import { ClothingTables } from '../../../models/ClothingTables.js';
 import { AppearanceManager } from '../../../models/AppearanceManager.js';
 import { CharacterModelBuilder } from '../../../models/CharacterModelBuilder.js';
-import { buildAppearanceOverrides, type AppearanceData } from '../../../models/AppearanceOverrides.js';
+import { buildAppearanceOverrides, type AppearanceData } from '@ac/world-geom/appearance.js';
 import { PLACEMENT_RESTING } from '../../../models/SetupModelGroup.js';
 import { collectLiveResources } from '../../../models/ResourceSweep.js';
 import { chargenAppearanceIds, chargenBaseIds, type ChargenPrefetchSources } from '../../../models/ChargenPrefetch.js';
@@ -45,7 +45,7 @@ import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook, type HeldOut
  * A character's `look`, exactly as the server's character summaries carry it
  * (contract v1: ACE Docs/WebClient/character-summaries-v1.md). `sub_palettes[]`
  * `offset` / `length` are WIRE bytes (0-255): webAC's parsed ranges are the
- * bytes x 8 (Subpalette::UnPack; models/AppearanceOverrides.ts), and this
+ * bytes x 8 (Subpalette::UnPack; world-geom appearance.ts), and this
  * module does that conversion. `motion` is carried but not read (the preview
  * poses with the chargen view's own animations).
  */
@@ -76,6 +76,32 @@ export interface BuiltFigure {
 }
 
 const ORIGIN = new Vector3();
+
+/**
+ * A fully-dressed character model: the builder's look drawn by the setup mesh build, a three Group at the origin (null with no such sex).
+ * Moved here from CharacterModelBuilder (C1b-2a): this kit is its only caller, and C11b deletes the helper with the kit.
+ */
+export function buildCharacterModel(
+  builder: CharacterModelBuilder,
+  setups: SetupModelRenderer,
+  heritage: Heritage,
+  gender: Gender,
+  appearance: AppearanceInfo,
+  /** gmCG3DView::m_alternateSetupID / CharGenState::GetSetupID - a setup other than the sex's (0 = the sex's). */
+  setupIdOverride = 0,
+): THREE.Group | null {
+  const look = builder.buildCharacterLook(heritage, gender, appearance);
+  if (!look) return null;
+  const group = setups.createSetupMeshWithOverrides(
+    setupIdOverride || look.setupId,
+    PLACEMENT_RESTING,
+    look.partChanges.size > 0 ? look.partChanges : undefined,
+    look.perPartTextureOverrides.size > 0 ? look.perPartTextureOverrides : undefined,
+    look.paletteColors ?? undefined,
+  );
+  if (group) group.name = 'player_character';
+  return group;
+}
 
 function settle(group: THREE.Group | null, reads: ResidentMiss[]): BuiltFigure {
   return { group, misses: reads.filter((m) => m.known), unknownReads: reads.filter((m) => !m.known).map((m) => m.id) };
@@ -236,7 +262,7 @@ export class PreviewFigures {
   readonly setups: SetupModelRenderer;
   /** The degrade system the doll's parts register with (pinned at level 0). */
   readonly lod: DegradeLod;
-  readonly clothing: ClothingRenderer;
+  readonly clothing: ClothingTables;
   readonly appearance: AppearanceManager;
   readonly builder: CharacterModelBuilder;
   /** The sources the id functions read (the builder's, plus the chargen view's animations, as the set tool's chargenSources). */
@@ -275,7 +301,7 @@ export class PreviewFigures {
     this.lod = new DegradeLod(this.db);
     this.lod.forceLevel = 0;
     this.setups.setDegradeLod(this.lod);
-    this.clothing = new ClothingRenderer(this.db, this.setups, this.models, this.materials);
+    this.clothing = new ClothingTables(this.db);
     this.appearance = new AppearanceManager(this.db);
     this.builder = new CharacterModelBuilder(this.db, this.setups, this.clothing, this.appearance);
     const base = this.builder.prefetchSources;
@@ -322,7 +348,7 @@ export class PreviewFigures {
   buildAppearance(heritage: number, gender: number, appearance: AppearanceInfo): BuiltFigure {
     this.fetcher.resident.takeMisses();
     const sex = this.sex(heritage, gender);
-    const group = this.builder.buildCharacterModel(heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
+    const group = buildCharacterModel(this.builder, this.setups, heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
     this.ownFigure(group);
     return settle(group, this.fetcher.resident.takeMisses());
   }
