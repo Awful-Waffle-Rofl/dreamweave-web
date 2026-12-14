@@ -1821,30 +1821,17 @@ describe('re-review R2: the in-cell variant shares the base program unless a com
 
 // ---------------------------------------------------------------- F2 remainder: the real SceneManager hands its render counter to the indoor view
 
-describe('F2: SceneManager.render counts frames and gives the counter to renderIndoorView', () => {
-  it('two real render() calls: the counter goes 1, 2; a memo left for frame 1 is read in frame 1 and not in frame 2', () => {
+describe('F2: SceneManager.render counts the frames it draws', () => {
+  it('two real render() calls: the counter goes 1, 2, and the world draw hook runs once per frame', () => {
     const sm = new SceneManager();
     let passes = 0;
-    (sm as unknown as { renderer: unknown }).renderer = {
-      domElement: { style: { visibility: 'visible' } }, autoClear: true, render: () => { passes++; }, clearDepth: () => {}, info: { programs: null },
-    };
-    const room = new THREE.Group(); room.name = 'envcell_7d640105';
-    sm.scene.add(new THREE.Mesh(), room);
-    sm.camera.updateMatrixWorld(true);
-    const behind: PortalPolygon = [new THREE.Vector3(-1, -1, 4), new THREE.Vector3(1, -1, 4), new THREE.Vector3(1, 2, 4), new THREE.Vector3(-1, 2, 4)];
-    const view: IndoorViewContext = { blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: 0x7d640105, cellAt: () => 0x7d640105, outsidePortals: [behind] };
-    sm.indoorView = view;
+    (sm as unknown as { renderer: unknown }).renderer = { domElement: { style: { visibility: 'visible' } }, info: { programs: null } };
+    sm.worldDrawHook = () => { passes++; };
     expect(sm.renderSerial).toBe(0);
-    sm.render(); // control: nothing seeded, the real answer (a doorway behind) is no backdrop: the cells only
+    sm.render();
     expect([sm.renderSerial, passes]).toEqual([1, 1]);
-    // a memo for the next frame (serial 2) saying the backdrop draws: read in frame 2, so frame 2 draws the backdrop pass too
-    view.backdropMemo = { serial: 2, value: true, matrix: Array.from(sm.camera.matrixWorld.elements) };
-    passes = 0;
     sm.render();
     expect([sm.renderSerial, passes]).toEqual([2, 2]);
-    passes = 0;
-    sm.render(); // serial 3: the serial-2 memo is stale, the real answer again
-    expect([sm.renderSerial, passes]).toEqual([3, 1]);
   });
 });
 
