@@ -8,7 +8,7 @@ import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { createSkyFogRecord, createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
+import { createSkyFogRecord, createSkyLightsRecord, setSunDir, skyLights } from '../packages/world-geom/src/records/skyLight.js';
 
 describe('acgl2 host frame: which targets are display-encoded', () => {
   it('outputSrgb follows three\'s own output encode: the canvas and the sRGB-tagged XR scene target (8-bit or HalfFloat) are display-encoded, an ordinary target is linear', () => {
@@ -102,6 +102,10 @@ describe('FrameInputBuilder', () => {
     expect(Array.from(f2.env.sunColor)).toEqual([0.5 * 0.5, 0.25 * 0.5, 1 * 0.5].map(Math.fround));
     expect(Array.from(f2.env.ambient)).toEqual([0.25, 0, 0]);
     expect(f2.env.objectAmbientScale).toBe(2);
+    // the shared record is not the builder's: writing it (what SkyboxRenderer does by default) changes nothing the builder reports
+    const shared = skyLights.objectAmbientScale;
+    skyLights.objectAmbientScale = 9;
+    try { expect(b.build(true).env.objectAmbientScale).toBe(2); } finally { skyLights.objectAmbientScale = shared; }
   });
 
   it('sun, ambient and the object ambient scale are the retail values the lights carry', () => {

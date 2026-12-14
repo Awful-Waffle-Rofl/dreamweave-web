@@ -717,7 +717,7 @@ export class EnvCellRenderer {
       const lp = light.viewerSpaceLocation.origin;
       pl.position.set(lp.x, lp.z, lp.y); // AC (x,y,z) → Three (x,z,y)
       pl.userData.datLight = true;
-      // Lights start DISABLED — DatLightBudget (main.ts) enables the
+      // Lights start DISABLED and nothing enables them since C4-lt (the pool that did is deleted; acgl2 pools its own). The retail rule they stood for was the
       // retail static list: the nearest Render::max_static_lights (40 at
       // deg_mul 0) to the player, per Render::insert_light. A cell stab is a
       // STATIC physics object, so its LightInfo is a `state & 1` light

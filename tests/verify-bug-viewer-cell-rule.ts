@@ -33,7 +33,8 @@ import { TerrainCollision, viewerTerrainStepCollides } from '../packages/shared/
 import { DungeonCollision, collisionKey, distanceToPortalPolygon, portalPlaneOnly, type OutsidePortalPlane } from '../packages/renderer/src/world/DungeonCollision.js';
 import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, viewerBeginsIndoors, viewerLandFrom } from '../packages/renderer/src/scene/RetailCamera.js';
 import { MAX_VIEWER_PATH, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
-import { viewerLightActive, viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/effects/ViewerLight.js';
+import { viewerLightActive, viewerLightForFrame, viewerLightOn, writeViewerLight } from '../packages/renderer/src/effects/ViewerLight.js';
+import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.js';
 import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
 import { GLSL_POINT_GUARD, patchLambertVertex, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
@@ -821,5 +822,27 @@ describe('viewerLightActive (SmartBox::RenderNormalMode @ 00453aa0: useSunlightS
     expect(viewerLightActive(0xa9b40100)).toBe(true);    // first env cell
     expect(viewerLightActive(0x86020115)).toBe(true);    // Training Academy
     expect(viewerLightActive(0x8602ffff)).toBe(true);
+  });
+});
+
+describe('main.ts writes the viewer light through writeViewerLight (the whole per-frame write)', () => {
+  const P = { x: 10, y: 5, z: -3 }, V = { x: 1, y: 2, z: 3 };
+  it('an outdoor cell leaves it off and an env cell (>= 0x0100) turns it on, with the pose at the player + 2 m', () => {
+    const rec = createSkyLightsRecord();
+    writeViewerLight(rec, P, V, null, false, 0xa9b40021);
+    expect(rec.viewerOn).toBe(false);
+    expect(Array.from(rec.viewer.slice(0, 3))).toEqual([10, 7, -3]);
+    writeViewerLight(rec, P, V, null, false, 0xa9b40100);
+    expect(rec.viewerOn).toBe(true);
+  });
+  it('a dungeon flag turns it on whatever the cell; the diagnostic override wins both ways; no player parks it on the viewer', () => {
+    const rec = createSkyLightsRecord();
+    writeViewerLight(rec, null, V, null, true, 0xa9b40021);
+    expect(rec.viewerOn).toBe(true);
+    expect(Array.from(rec.viewer.slice(0, 3))).toEqual([1, 2, 3]);
+    writeViewerLight(rec, P, V, false, true, 0xa9b40100);
+    expect(rec.viewerOn).toBe(false);
+    writeViewerLight(rec, P, V, true, false, 0xa9b40021);
+    expect(rec.viewerOn).toBe(true);
   });
 });

@@ -578,7 +578,7 @@ import { connectionLostText, characterErrorNotice, connectionFailureNotice, NET_
 import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndCause, type DisconnectedCause } from './session/RefusalRoute.js';
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
-import { setViewerLightLevel, writeViewerLightPose, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
+import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
 import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
@@ -23404,7 +23404,6 @@ async function main() {
       }
       // CORE.17.q — the retail viewer light rides the player everywhere
       // (SmartBox::set_viewer → Render::add_dynamic_light every frame).
-      writeViewerLightPose(skyLights, playerModel ? playerModel.position : null, camPos);
       // CORE.17.h.g.c.c.b — but it is only ACTIVE inside a cell: an outdoor
       // viewer draws under Render::useSunlightSet(1) with the sun as the
       // only hardware light (SmartBox::RenderNormalMode @ 00453aa0), so no
@@ -23414,7 +23413,7 @@ async function main() {
       // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
       // outdoors looking in through a doorway (PView::DrawPortal): never keyed on the camera's cell
       // (effects/ViewerLight.ts viewerLightOn).
-      skyLights.viewerOn = viewerLightForFrame(viewerLightOverride, playerInDungeon, currentSurfaceCellId);
+      writeViewerLight(skyLights, playerModel ? playerModel.position : null, camPos, viewerLightOverride, playerInDungeon, currentSurfaceCellId);
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.

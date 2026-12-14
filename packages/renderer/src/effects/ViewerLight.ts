@@ -109,6 +109,20 @@ export function writeViewerLightPose(
   else { v[0] = viewerPos.x; v[1] = viewerPos.y; v[2] = viewerPos.z; }
 }
 
+/**
+ * main.ts's whole per-frame viewer-light write: the pose (player + 2 m, else the bare viewer) and the on switch
+ * (override, else the player's cell decides: `viewerLightForFrame`). One function so a test pins what main.ts writes.
+ */
+export function writeViewerLight(
+  rec: SkyLightsRecord,
+  playerPos: { readonly x: number; readonly y: number; readonly z: number } | null,
+  viewerPos: { readonly x: number; readonly y: number; readonly z: number },
+  override: boolean | null, playerInDungeon: boolean, playerCellId: number,
+): void {
+  writeViewerLightPose(rec, playerPos, viewerPos);
+  rec.viewerOn = viewerLightForFrame(override, playerInDungeon, playerCellId);
+}
+
 /** The viewer light's DAT-style level: intensity and falloff (metres). */
 export interface ViewerLightLevel {
   intensity: number;

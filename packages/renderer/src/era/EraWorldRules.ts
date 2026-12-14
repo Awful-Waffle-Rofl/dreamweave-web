@@ -9,10 +9,10 @@ import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
 import type { LightColourRule, PointLightRule } from '../models/RetailLighting.js';
 
-/** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
 /** Which lights make the world pool: the end-of-retail rule or the 1999 client's (caps `ac1999LightCapsOf` in @ac/world-geom). */
 export type LightPoolRule = 'eor' | 'ac1999';
 
+/** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
 export interface ChargenCreditWarnings {
   /**
    * FINISH with attribute credits left. End of retail: ID_CharGen_CreditWarning (a string-table
