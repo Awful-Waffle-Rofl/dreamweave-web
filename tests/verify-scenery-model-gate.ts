@@ -12,6 +12,7 @@ import { buildGfxObjGeometry } from '../packages/world-geom/src/GfxObjMesh.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
+import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { createSceneryModelGate } from '../packages/renderer/src/world/sceneryModelGate.js';
 import { SCENERY_MATRIX_GOLDEN, SCENERY_OFFSETS, SCENERY_PLACEMENTS } from './_harness/sceneryPlacementGolden.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -85,6 +86,26 @@ describe('createSceneryModelGate - the old SceneryInstancer.hasModel rule (some 
     expect(has(0x01000010)).toBe(true);
     expect(has(0x01000010)).toBe(true);
     expect(asked).toBe(1);
+  });
+
+  it('RELEASE.dat-streaming: a verdict reached across a streamed-DAT miss is NOT remembered (the file may arrive), for the part list and for the geometry', () => {
+    setups.clear(); geometry.clear();
+    let setupLoads = 0;
+    let geoAsks = 0;
+    let missing = true;
+    const has = createSceneryModelGate({
+      loadSetupModel: () => { setupLoads++; if (missing) { noteDatMiss(); return null; } return ({ parts: [0x01000020], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never); },
+      hasGeometry: () => { geoAsks++; if (missing) { noteDatMiss(); return false; } return true; },
+    });
+    expect(has(0x02000020)).toBe(false);
+    expect(has(0x02000020)).toBe(false);
+    expect(setupLoads).toBe(2); // the part list was asked again, not served from a cached "none"
+    expect(has(0x01000021)).toBe(false);
+    expect(has(0x01000021)).toBe(false);
+    expect(geoAsks).toBe(2);
+    missing = false; // the file arrives: the verdict changes
+    expect(has(0x02000020)).toBe(true);
+    expect(has(0x01000021)).toBe(true);
   });
 });
 
