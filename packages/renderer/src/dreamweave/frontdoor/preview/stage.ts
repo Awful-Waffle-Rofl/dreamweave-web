@@ -54,14 +54,45 @@ interface Acgl2Like {
   dispose(): void;
 }
 
-/** The default stage: a hidden canvas with its own WebGL2 context, an `Acgl2` on it, the dats attached. Throws (a reason the kit reports) when it cannot be built. */
-export const createStandaloneStage: StageFactory = async (dats, hooks) => {
-  if (typeof document === 'undefined') throw new Error('no document');
-  const canvas = document.createElement('canvas');
+/**
+ * The context attributes of the stage's hidden canvas: `antialias` because the doll is drawn into the default framebuffer and the 2D canvas takes that with `drawImage`
+ * (the multisampled target), `premultipliedAlpha` because the image target holds premultiplied colour over a transparent clear, which is what such a canvas composites.
+ */
+export const STAGE_CONTEXT_ATTRIBUTES = { alpha: true, antialias: true, depth: true, premultipliedAlpha: true } as const;
+
+/** What the stage's canvas creation yields: the canvas, its context, and the canvas again as `present` only when the browser GRANTED a multisampled default framebuffer. */
+export interface StageCanvas {
+  readonly canvas: HTMLCanvasElement;
+  readonly gl: WebGL2RenderingContext;
+  /** The canvas the doll may be drawn into and taken from with `drawImage`, or undefined (the offscreen target and its own multisampling are used instead). */
+  readonly present: HTMLCanvasElement | undefined;
+}
+
+/**
+ * The hidden GL canvas. `antialias: true` is a request: a browser may return a context without it (software GL, a blocklisted GPU), and the default framebuffer would then
+ * be single-sample with stair-stepped edges. Only a context whose `getContextAttributes().antialias` reads back true is used for the direct draw; any other takes the
+ * offscreen path, whose multisample renderbuffers do not depend on the browser's grant (`ViewportOffscreen`, with its own MAX_SAMPLES fallback).
+ */
+export function createStageCanvas(doc: Pick<Document, 'createElement'>, warn: (msg: string) => void = (m) => console.warn(m)): StageCanvas {
+  const canvas = doc.createElement('canvas');
   canvas.width = 1; canvas.height = 1;
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: true /* the doll draws into the default framebuffer, which is the multisampled target the 2D canvas then takes with drawImage */, depth: true, premultipliedAlpha: true }) as WebGL2RenderingContext | null;
+  const gl = canvas.getContext('webgl2', { ...STAGE_CONTEXT_ATTRIBUTES }) as WebGL2RenderingContext | null;
   if (!gl) throw new Error('WebGL2 is not available');
-  const m = await import('@ac/acgl2');
+  const granted = gl.getContextAttributes?.()?.antialias === true;
+  if (!granted) warn('[frontdoor preview] the browser did not grant an antialiased context; the doll draws offscreen and reads back (multisampled by its own target)');
+  return { canvas, gl, present: granted ? canvas : undefined };
+}
+
+/** The stage over an injected document and core loader (tests pass fakes; `createStandaloneStage` passes the page's and the lazy import). */
+export async function buildStage(
+  doc: Pick<Document, 'createElement'>,
+  loadCore: () => Promise<{ Acgl2: new (o: { gl: WebGL2RenderingContext; dynamicParts: unknown }) => unknown; RECOMMENDED_DYNAMIC_PARTS: unknown }>,
+  dats: StageDats,
+  hooks: StageHooks,
+  warn?: (msg: string) => void,
+): Promise<PreviewStage> {
+  const { canvas, gl, present } = createStageCanvas(doc, warn);
+  const m = await loadCore();
   let a: Acgl2Like;
   try {
     a = new m.Acgl2({ gl, dynamicParts: m.RECOMMENDED_DYNAMIC_PARTS }) as unknown as Acgl2Like;
@@ -74,7 +105,13 @@ export const createStandaloneStage: StageFactory = async (dats, hooks) => {
     loseContext(gl);
     throw e;
   }
-  return wrapInstance(a, gl, canvas, hooks, canvas);
+  return wrapInstance(a, gl, canvas, hooks, present);
+}
+
+/** The default stage: a hidden canvas with its own WebGL2 context, an `Acgl2` on it, the dats attached. Throws (a reason the kit reports) when it cannot be built. */
+export const createStandaloneStage: StageFactory = async (dats, hooks) => {
+  if (typeof document === 'undefined') throw new Error('no document');
+  return buildStage(document, () => import('@ac/acgl2') as never, dats, hooks);
 };
 
 function loseContext(gl: WebGL2RenderingContext): void {

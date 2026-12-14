@@ -1045,6 +1045,80 @@ function main(): unknown {
         note: `samples ${samplesN}; full ${full}, empty ${empty}, partial-alpha ${partial}, partial pixels with a wrong colour ${wrongColour}` });
       vpM.dispose();
 
+      // The front door doll's DIRECT draw (preview/stage.ts, creatureViews `presentCanvas`): the viewport renders as an image target into the DEFAULT framebuffer of a
+      // premultipliedAlpha + antialias canvas of its own, and a 2D canvas takes it with drawImage. Same scene as the offscreen read() above (the straight reference). Checked on
+      // the 2D canvas's pixels: (1) over a transparent page the straight colour and the coverage alpha match the offscreen read at every pixel (alpha within 3, colour within
+      // 6 where alpha >= 64), and (2) over a WHITE page the composite equals the straight reference composited by hand (no dark fringe: within 6). With antialias granted the
+      // edge pixels are partial (the stage uses this path only for a context that reads back antialias true).
+      {
+        const c2 = document.createElement('canvas');
+        c2.width = BW; c2.height = BH;
+        const gl2 = c2.getContext('webgl2', { alpha: true, antialias: true, depth: true, premultipliedAlpha: true, stencil: true }) as WebGL2RenderingContext | null;
+        if (!gl2) {
+          results.push({ name: 'viewport default framebuffer: an image target drawn into a premultiplied antialiased canvas and taken with drawImage', samples: [], ok: false, note: 'no second WebGL2 context' });
+        } else {
+          const granted = gl2.getContextAttributes()?.antialias === true;
+          const g2 = env(gl2, errors, { dynamicParts: 64 });
+          const a2 = g2.a;
+          a2.finishPrograms();
+          const im2 = a2.textures!.acquire('vp-direct', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+          a2.surfaces!.set(0, { bucket: im2.bucket, layer: im2.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+          const b2 = a2.arena!.add(geo, () => ({ slot: 0, list: 'opaque' })).batches[0];
+          const batches2 = new BatchTable();
+          batches2.push(PIPE_MESH_OPAQUE, im2.bucket, 0, b2.firstIndex, b2.count);
+          const meshes2 = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
+          const chains2 = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 1, refs: 1, dead: false }];
+          a2.world!.store = { batches: batches2, meshes: meshes2, chains: chains2 } as never;
+          const rec2: ObjectRec = { objId: 0x01000001, parts: [{ gfxId: 0x01000001, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 1, refs: 0 };
+          const lib2 = { batches: batches2, meshes: meshes2, chains: chains2, setupOf: () => null, objectFor: () => rec2, objectForParts: () => null } as unknown as ModelLib;
+          const host2: ViewportHost = {
+            gl: gl2, cache: a2.cache, executor: a2.executor, world: a2.world!, dyn: a2.world!.dyn!, lib: lib2,
+            arena: a2.arena!, textures: a2.textures!, parts: a2.parts!, surfaces: a2.surfaces!, detail: a2.detail, lights: a2.lights,
+            get vao() { return a2.arena!.vertexArray; }, standardPipelines: () => a2.standardPipelines(),
+            markerProgram: () => a2.programs?.programs.get('marker') ?? null,
+            shadowOff: () => a2.shadowOff(), shadowLeave: () => a2.shadowLeave(),
+          };
+          const vpD = new Viewport(host2, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+          vpD.setCamera([0, -3, 0], 0);
+          vpD.setLight([0, 1, 0], 0.5);
+          const hD = vpD.objects.create({ setupId: 0x01000001, objScale: 0.9 });
+          vpD.objects.setPose(hD, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+          const offD = vpD.offscreen(BW, BH);
+          a2.invalidateGlState(); a2.cache.resetFrame();
+          vpD.render(offD.target, 0);
+          const ref = new Uint8Array(BW * BH * 4);
+          const okRef = offD.read(ref);
+          g2.err('direct: offscreen reference');
+          a2.invalidateGlState(); a2.cache.resetFrame();
+          vpD.render({ framebuffer: null, image: true, width: BW, height: BH }, 0);
+          g2.err('direct: default framebuffer render');
+          const page = document.createElement('canvas');
+          page.width = BW; page.height = BH;
+          const c2d = page.getContext('2d', { willReadFrequently: true })!;
+          c2d.clearRect(0, 0, BW, BH);
+          c2d.drawImage(c2, 0, 0);
+          const onClear = c2d.getImageData(0, 0, BW, BH).data;
+          c2d.fillStyle = '#fff'; c2d.fillRect(0, 0, BW, BH);
+          c2d.drawImage(c2, 0, 0); // same task: the drawing buffer is still the frame just rendered
+          const onWhite = c2d.getImageData(0, 0, BW, BH).data;
+          let partial = 0, alphaBad = 0, colourBad = 0, whiteBad = 0, full = 0;
+          for (let i = 0; i < BW * BH * 4; i += 4) {
+            const ra = ref[i + 3], a = onClear[i + 3];
+            if (ra === 255) full++; else if (ra > 0) partial++;
+            if (Math.abs(a - ra) > 3) alphaBad++;
+            if (ra >= 64 && (Math.abs(onClear[i] - ref[i]) > 6 || Math.abs(onClear[i + 1] - ref[i + 1]) > 6 || Math.abs(onClear[i + 2] - ref[i + 2]) > 6)) colourBad++;
+            for (let c = 0; c < 3; c++) {
+              const want = ref[i + c] * ra / 255 + 255 * (1 - ra / 255);
+              if (Math.abs(onWhite[i + c] - want) > 6) { whiteBad++; break; }
+            }
+          }
+          const ok = okRef && full > 100 && alphaBad === 0 && colourBad === 0 && whiteBad === 0 && (!granted || partial >= 40);
+          vpD.dispose();
+          results.push({ name: 'viewport default framebuffer: an image target in a premultiplied antialiased canvas, taken with drawImage, equals the offscreen read over a clear and over white (context antialias ' + granted + ')',
+            samples: [], ok, note: `full ${full}, partial-alpha ${partial}, alpha off by >3: ${alphaBad}, colour off by >6: ${colourBad}, over-white pixels off by >6: ${whiteBad}` });
+        }
+      }
+
       // a flat grey: texel (160, 160, 160) x lighting 0.8 = display byte 128 in R, G and B. The target is plain RGBA8 holding the gamma-space product as it is (acgl2's colour is
       // retail's display-space product); a decode-then-encode (the old CPU path applied to a display target) would read ~55 or ~188, and an extra shader encode ~188.
       const vpG = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });

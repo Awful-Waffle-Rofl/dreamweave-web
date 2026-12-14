@@ -14,6 +14,10 @@
  *
  *   --probe    per pair (zoom 0): the emitters the figure's DefaultScript started (info id, part, offset), whether each is live after the settle, the resident-store misses
  *              taken after the first draw, and the GL renderer string. Needs the candidate's `debug.view()`; the parent has none and records only the misses.
+ *   --bg CSS   the doll canvas's own background colour, shown through its transparent pixels (edge fringe and additive glow over empty background read against it).
+ *   --dpr N    the page's device pixel ratio (CDP override when attached, else the launched page's): the doll canvas is css size x N.
+ *   --idle     per pair (zoom 0): the kit's OWN idle redraw for 5 s with every `view.draw` timed through a wrapper: calls, calls per second, mean call ms, mean and p95
+ *              interval between calls (a GPU-bound frame stretches the interval past the display's 16.7 ms), and the canvas size.
  *   --timing   per pair (zoom 0): `view.draw` over 300 frames at 480x640 (device pixel ratio 1) and 960x1280 (2): total ms mean/p95/max, the share spent in
  *              `readPixels` and `putImageData` (their prototypes are wrapped for the run) and `syncedFrameMs` (300 more draws ended by a one-pixel `getImageData`:
  *              the frame cost with the GPU queue drained, which a path with no readback hides from the per-call figures). The doll canvas is resized for it, so it runs after the screenshots.
@@ -31,6 +35,9 @@ const runsDir = resolve(flag('runs-dir', 'runs-frontdoor'));
 const pairs = flag('pairs', '1:1,5:1,9:1,6:1').split(',');
 const probe = argv.includes('--probe');
 const timing = argv.includes('--timing');
+const idle = argv.includes('--idle');
+const bg = flag('bg', ''); // a CSS colour for the doll canvas's own background (what the transparent pixels show over): '#ffffff', '#000000'
+const dpr = Number(flag('dpr', '1'));
 const REMOTE_CHROMIUM = '/opt/pw-browsers/chromium';
 
 function findPortalDir(): string | null {
@@ -62,6 +69,23 @@ const PROBE_JS = `(() => {
     out.started = d.effectsStarted().map((s) => ({ info: '0x' + (s.emitterInfoId >>> 0).toString(16), part: s.part, offset: s.offset, live: v ? v.emitterLive(s.handle) : null }));
   }
   return out;
+})()`;
+
+/** The kit's own idle redraw for 5 s, with `view.draw` wrapped. Runs in the page. */
+const IDLE_JS = `(async () => {
+  const p = window.__dwPreview && window.__dwPreview.preview;
+  const v = p && typeof p.debug.view === 'function' ? p.debug.view() : null;
+  if (!v) return { error: 'no view' };
+  const canvas = document.getElementById('doll');
+  const orig = v.draw.bind(v);
+  const starts = [], durs = [];
+  v.draw = (c) => { const t = performance.now(); try { return orig(c); } finally { starts.push(t); durs.push(performance.now() - t); } };
+  await new Promise((r) => setTimeout(r, 5000));
+  v.draw = orig;
+  const iv = []; for (let i = 1; i < starts.length; i++) iv.push(starts[i] - starts[i - 1]);
+  iv.sort((a, b) => a - b);
+  const mean = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+  return { canvas: canvas.width + 'x' + canvas.height, dpr: window.devicePixelRatio, calls: starts.length, callsPerSec: +(starts.length / 5).toFixed(1), meanCallMs: +mean(durs).toFixed(3), meanIntervalMs: +mean(iv).toFixed(2), p95IntervalMs: iv.length ? +iv[Math.floor(iv.length * 0.95)].toFixed(2) : 0 };
 })()`;
 
 /** 300 draws of the doll's view at two canvas sizes, with readPixels and putImageData timed through wrapped prototypes. Runs in the page. */
@@ -128,9 +152,10 @@ async function main(): Promise<number> {
     try {
       for (const pair of pairs) {
         for (const zoom of [0, 4]) {
-          const page = context ? await context.newPage() : await browser.newPage({ viewport: { width: 900, height: 900 } });
+          const page = context ? await context.newPage() : await browser.newPage({ viewport: { width: 900, height: 900 }, deviceScaleFactor: dpr });
           const errors: string[] = [];
           const notFound: string[] = [];
+          if (dpr !== 1 && attach) { const cdp = await context!.newCDPSession(page); await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 900, deviceScaleFactor: dpr, mobile: false }); }
           page.on('pageerror', (e) => errors.push(String(e.message ?? e)));
           page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
           page.on('response', (r) => { if (r.status() === 404) notFound.push(new URL(r.url()).pathname); });
@@ -142,6 +167,7 @@ async function main(): Promise<number> {
             await page.waitForTimeout(1000);
           }
           await page.waitForTimeout(3000); // the idle animation settles, the DefaultScript emitters run
+          if (bg) await page.evaluate(`document.getElementById('doll').style.background = ${JSON.stringify(bg)}`);
           const canvas = page.locator('#doll');
           const name = `${pair.replace(':', '-')}-zoom${zoom}`;
           await canvas.screenshot({ path: join(out, `${name}.png`) });
@@ -159,6 +185,7 @@ async function main(): Promise<number> {
           const realErrors = seenBeforeProbe.filter((e) => { if (favicons > 0 && /Failed to load resource.*404/.test(e)) { favicons--; return false; } return true; });
           const extra: Record<string, unknown> = {};
           if (probe && zoom === 0) extra.probe = await page.evaluate(PROBE_JS);
+          if (idle && zoom === 0) extra.idle = await page.evaluate(IDLE_JS);
           if (timing && zoom === 0) extra.timing = await page.evaluate(TIMING_JS);
           const good = (status === 'ready' || status === 'partial') && realErrors.length === 0 && stats.drawn !== 0;
           if (!good) ok = false;
