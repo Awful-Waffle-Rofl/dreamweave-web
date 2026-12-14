@@ -5,6 +5,8 @@
 import { describe, it, expect } from 'vitest';
 import { ObjectRecord, ObjectRecordStore, RECORD_NONE, RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { holdCopyRecord, dropHeldRecord, dropHeldRecordsOf, pruneHeldRecords, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
+import { linkPartRecord, linkedRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 
 describe('ObjectRecord defaults', () => {
   it('a new record is at the origin, unrotated, scale 1, outdoors, undrawn, with no part state', () => {
@@ -245,5 +247,86 @@ describe('ObjectRecordStore allocation', () => {
   it('positive control: the probe reads a per-frame allocation', () => {
     const control = positiveControl({ frames: 1000, windows: 8, warmup: 2000 });
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
+  });
+});
+
+describe('held copy records (C1b-1; no scene root needed: a root is any object)', () => {
+  it('a new record has no held fields; reset clears them and empties the list', () => {
+    const r = new ObjectRecord();
+    expect([r.heldGuid, r.heldLoc, r.held.length]).toEqual([0, -1, 0]);
+    expect(r.heldPlacement).toBeNaN();
+    r.heldGuid = 5; r.heldLoc = 3; r.heldPlacement = 7; r.held.push(new ObjectRecord());
+    r.reset();
+    expect([r.heldGuid, r.heldLoc, r.held.length]).toEqual([0, -1, 0]);
+    expect(r.heldPlacement).toBeNaN();
+  });
+
+  it('holdCopyRecord links the copy root, lists the record on the holder and keeps it on a second call; a placement of NaN means none', () => {
+    const holder = new ObjectRecord(), copy = {};
+    const a = holdCopyRecord(holder, copy, 0x80000001, 3, NaN);
+    expect(linkedRecord(copy)).toBe(a);
+    expect(holder.held).toEqual([a]);
+    expect([a.heldGuid, a.heldLoc]).toEqual([0x80000001, 3]);
+    expect(a.heldPlacement).toBeNaN();
+    expect(holdCopyRecord(holder, copy, 0x80000001, 4, 9)).toBe(a);
+    expect(holder.held).toHaveLength(1);
+    expect([a.heldLoc, a.heldPlacement]).toEqual([4, 9]);
+    dropHeldRecord(copy);
+  });
+
+  it('dropHeldRecord resets the record, takes it off the list, unlinks the root and pools it; the next copy gets it back with a newer epoch', () => {
+    const holder = new ObjectRecord(), c1 = {}, c2 = {};
+    const a = holdCopyRecord(holder, c1, 1, 1, 0);
+    const e = a.epoch;
+    dropHeldRecord(c1);
+    expect(holder.held).toHaveLength(0);
+    expect(linkedRecord(c1)).toBeUndefined();
+    expect(a.heldGuid).toBe(0);
+    const pooled = heldRecordPoolSize();
+    const b = holdCopyRecord(holder, c2, 2, 1, 0);
+    expect(b).toBe(a); // pooled and reused
+    expect(b.epoch).toBeGreaterThan(e);
+    expect(heldRecordPoolSize()).toBe(pooled - 1);
+    dropHeldRecord(c2);
+    dropHeldRecord(c2); // idempotent
+  });
+
+  it('an object\'s or the player\'s own record is never pooled by dropHeldRecord (it is no copy)', () => {
+    const self = new ObjectRecord(), root = {};
+    linkPartRecord(root, self);
+    self.pos[0] = 3;
+    const pooled = heldRecordPoolSize();
+    dropHeldRecord(root);
+    expect(linkedRecord(root)).toBe(self);
+    expect(self.pos[0]).toBe(3);
+    expect(heldRecordPoolSize()).toBe(pooled);
+  });
+
+  it('a copy moved to another holder leaves the first list', () => {
+    const h1 = new ObjectRecord(), h2 = new ObjectRecord(), copy = {};
+    const a = holdCopyRecord(h1, copy, 9, 1, 0);
+    const b = holdCopyRecord(h2, copy, 9, 1, 0);
+    expect(h1.held).toHaveLength(0);
+    expect(h2.held).toEqual([b]);
+    void a;
+    dropHeldRecord(copy);
+  });
+
+  it('pruneHeldRecords keeps the copies named and hands the rest back; dropHeldRecordsOf hands back all, nested copies included', () => {
+    const holder = new ObjectRecord(), c1 = {}, c2 = {}, c3 = {}, nested = {};
+    const r1 = holdCopyRecord(holder, c1, 1, 1, 0);
+    holdCopyRecord(holder, c2, 2, 2, 0);
+    const r3 = holdCopyRecord(holder, c3, 3, 3, 0);
+    const rn = holdCopyRecord(r3, nested, 4, 1, 0); // a dart on the third copy
+    pruneHeldRecords(holder, [c1, c3]);
+    expect(holder.held).toEqual([r1, r3]);
+    expect(linkedRecord(c2)).toBeUndefined();
+    dropHeldRecordsOf(holder);
+    expect(holder.held).toHaveLength(0);
+    expect(linkedRecord(c1)).toBeUndefined();
+    expect(linkedRecord(c3)).toBeUndefined();
+    expect(linkedRecord(nested)).toBeUndefined(); // the nested copy went with its holder copy
+    expect(r3.held).toHaveLength(0);
+    void rn;
   });
 });

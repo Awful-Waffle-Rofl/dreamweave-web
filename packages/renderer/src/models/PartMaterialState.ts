@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { ownMeshMaterials } from './MaterialOwnership.js';
 import { CELL_LIGHTING_KEY, SCRIPT_MATERIAL_KEY, setCellLighting, setMaterialLuminosity } from './RetailLighting.js';
 import { inheritPartTranslucency, partMeshes, recordPart } from './ObjectTranslucency.js';
-import { notePartState } from './PartStateWatch.js';
 
 /**
  * RENDER.lazy-lod-misses-state — the material state a CPhysicsPart carries
@@ -45,7 +44,6 @@ export function setPartMaterialValue(kind: 'luminous' | 'diffuse', part: THREE.O
   const rec = (part.userData[PART_SCRIPT_MATERIAL_KEY] as PartScriptMaterial | undefined) ?? {};
   rec[kind] = value;
   part.userData[PART_SCRIPT_MATERIAL_KEY] = rec;
-  notePartState(part);
   applyMaterialValueToMeshes(kind, partMeshes(part), value);
   recordPart(part); // the record the acgl2 object feed reads
 }

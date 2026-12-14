@@ -3,7 +3,9 @@ import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { buildAppearanceOverrides, type AppearanceData } from './AppearanceOverrides.js';
 import { disposeObjectTree } from './MaterialOwnership.js';
-import { setServerTranslucency } from './ObjectTranslucency.js';
+import { refreshHeld, setServerTranslucency } from './ObjectTranslucency.js';
+import { dropHeldRecord } from './HeldRecords.js';
+import { WIELDED_PLACEMENT_KEY } from './HeldKeys.js';
 import { PLACEMENT_RESTING, resolvedPlacementFrameId } from './SetupModelGroup.js';
 
 /**
@@ -150,8 +152,7 @@ export interface WieldedMeshBuilder {
  */
 /** userData flag: this wielded mesh was built while a streamed DAT file was missing. */
 export const WIELDED_BUILT_WITH_MISS_KEY = 'acWieldedBuiltWithMiss';
-/** userData: the Placement the wielded mesh was built with (for a re-attach: streamed files, an ObjDesc). */
-export const WIELDED_PLACEMENT_KEY = 'acWieldedPlacement';
+export { WIELDED_PLACEMENT_KEY } from './HeldKeys.js';
 /**
  * userData: the placement frame id the Setup actually used for that Placement
  * after SetPlacementFrame's fallback (resolvedPlacementFrameId; null = identity):
@@ -221,11 +222,12 @@ export function attachHeldChild(
   root.traverse((o) => {
     if (o !== itemMesh && o.name?.startsWith('wielded_') && o.userData?.wieldedGuid === wieldedGuid) prior.push(o);
   });
-  for (const o of prior) o.parent?.remove(o);
+  for (const o of prior) o.parent?.remove(o); // their records go back with the refresh below (refreshHeld prunes what left the tree)
   itemMesh.name = `wielded_${parentLocation}`;
   itemMesh.userData.wieldedGuid = wieldedGuid;
   part.add(itemMesh);
   cancelHolderScale(root, part, itemMesh);
+  refreshHeld(root); // the copy's record (C1b-1): a linked holder lists it, the copy's parts are filed
   return prior;
 }
 
@@ -316,6 +318,9 @@ export function destroyDrawnTree(root: THREE.Object3D, hooks: DrawnTreeRelease):
   // The nested copies first, so a copy's own stop never runs on a half-released tree.
   for (const held of heldCopiesUnder(root)) hooks.stop(held);
   hooks.stop(root);
+  // The copies' records go back (C1b-1): a destroyed copy, and the copies of a destroyed holder, stop mirroring into records the feed would still read.
+  for (const held of heldCopiesUnder(root)) dropHeldRecord(held);
+  dropHeldRecord(root);
   root.parent?.remove(root);
   disposeObjectTree(root);
 }
