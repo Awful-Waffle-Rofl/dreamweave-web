@@ -62,7 +62,7 @@ export interface ArmSpec {
 /** Every arm the tool knows. `three` and `acgl2` are the A/B itself; the others split the acgl2 frame into stages. */
 export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'three.js draws the whole frame (the baseline)' },
-  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
+  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'the acgl2 frame as the page runs it: acgl2 alone draws the world (knobs.threeOff is on by default; the arm leaves the page\'s value alone)' },
   { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, exec: 'default', what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
   { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, exec: 'default', what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
   { name: 'acgl2-detach', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', detach: true, what: 'the acgl2 frame with the objects it draws detached from three (root hidden, left out of the object batch): hypothesis H2' },

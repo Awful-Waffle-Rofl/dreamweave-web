@@ -41,14 +41,14 @@ describe('pageRenderer: the fields main.ts reads (streaming check, page setup, i
     expect(p.page).toBe(true);
   });
 
-  it('the streaming check: local dat streaming is refused on every page, because acgl2 draws every page', () => {
+  it('the streaming check: local dat streaming no longer depends on the renderer (acgl2 follows the miss rule), so it applies on every page', () => {
     const plan = (acgl2Enabled: boolean): LocalStreamPlanInput => ({
       search: '', flags: { urlOverrides: false, agentBuild: false }, hostedSet: false, separateWorld: false, dreamweave: true,
       sources: { portal: { kind: 'local' }, cell: { kind: 'local' }, local: { kind: 'local' }, highres: { kind: 'local' } }, acgl2Enabled,
     });
-    expect(localStreamApplies(plan(false))).toBe(true); // discriminates: the plan streams when acgl2 is not drawing
+    expect(localStreamApplies(plan(false))).toBe(true);
     for (const raw of ['', '?renderer=three', '?acgl2=0', '?acgl2threeoff=0']) {
-      for (const diag of [false, true]) expect(localStreamApplies(plan(pageRenderer(raw, diag).drawsWorld))).toBe(false);
+      for (const diag of [false, true]) expect(localStreamApplies(plan(pageRenderer(raw, diag).drawsWorld))).toBe(true);
     }
   });
 });

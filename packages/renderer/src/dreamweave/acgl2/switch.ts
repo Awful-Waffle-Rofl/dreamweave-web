@@ -29,7 +29,7 @@ export interface PageRenderer {
   /** The release-filtered search the install reads its knobs from (`acgl2SearchFor`). */
   search: string;
   choice: RendererChoice;
-  /** acgl2 draws the world frame on this boot (always): local dat streaming must not apply (acgl2 treats a not-yet-read file as absent), and the install turns acgl2 on. */
+  /** acgl2 draws the world frame on this boot (always), and the install turns acgl2 on. Local dat streaming does not depend on it (acgl2 follows the miss rule: a null read of a streamed file is "not yet", retried on arrival). */
   drawsWorld: boolean;
   /** The page carries acgl2's feed hubs and pooled-mesh tracking (always). */
   page: boolean;
