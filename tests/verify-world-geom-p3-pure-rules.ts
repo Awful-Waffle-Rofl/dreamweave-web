@@ -22,7 +22,8 @@ import { P3_GOLDEN as GOLDEN } from './_harness/p3PureRulesGolden.js';
 describe('P3 pure retail rules: golden values recorded from the pre-move code', () => {
   it('retailLightRange and retailStaticLightDecay', () => {
     expect(GOLDEN.retailLightRange.map(([f]) => [f, retailLightRange(f)])).toEqual(GOLDEN.retailLightRange);
-    expect(GOLDEN.retailStaticLightDecay.map(([v]) => [v, retailStaticLightDecay(v)])).toEqual(GOLDEN.retailStaticLightDecay);
+    // The recording went through JSON, which writes -0 as 0 (retailStaticLightDecay(0) is -0): `+ 0` folds the sign of zero.
+    expect(GOLDEN.retailStaticLightDecay.map(([v]) => [v, retailStaticLightDecay(v) + 0])).toEqual(GOLDEN.retailStaticLightDecay);
   });
 
   it('eraLightColor under each rule and under the default rule', () => {
