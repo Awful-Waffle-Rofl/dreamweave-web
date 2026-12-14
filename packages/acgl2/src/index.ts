@@ -530,6 +530,7 @@ export class Acgl2 {
     const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     const n = sp.build(w, map, this.frameCamera);
+    w.stats.shadowCasters = n;
     // The map is cleared here, every frame: on a frame acgl2 owns the near cascade the host's own shadow pass does not run, so nothing else clears it.
     this.cache.bindDrawFramebuffer(framebuffer);
     this.cache.viewport(0, 0, size, size);
@@ -1216,7 +1217,7 @@ export class Acgl2 {
     let drawn = 0;
     // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
     const grad = pass === 0 ? this.skyGradient : null;
-    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) drawn++; } // an inactive gradient only runs its idle bookkeeping
+    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
     if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
     // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.

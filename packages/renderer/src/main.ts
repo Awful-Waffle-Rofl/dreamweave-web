@@ -46,7 +46,7 @@ import {
   PATCH_CANCEL_FONT, PATCH_CANCEL_PRESS_SOUND, PATCH_COPYRIGHT, PATCH_CONNECT_TEXT, PATCH_TITLE_IMAGE,
   PATCH_METER_BG_FRAMES, PATCH_METER_OV_FRAMES, loadPatchSplashFiles,
   PatchStatus, PatchEventGate, StreamedPatchFeed, connectTextForLevel, patchProgressText, type PatchEvent,
-  PatchStatusLatch, patchFailureText, showPatchFailureNotice, showLocalFilesFailure, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
+  PatchStatusLatch, patchFailureText, showPatchFailureNotice, showRendererFailureNotice, showLocalFilesFailure, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
 import { loadDatWithCache, interrogateDat, fetchHeadMeta, OpfsDatBlobStore } from './dat/DatCache.js';
 import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, OptimisticEquipmentTracker, CHARACTER_OPTION_BIT_MAP, resolveAutoWield, autoWieldRetryDue, autoWieldMovingLine, UISlotSide } from '@ac/shared';
 import type { EquippedItem, InventoryItem, MtChatSpeech } from '@ac/shared';
@@ -154,7 +154,8 @@ import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
-import { acgl2Requested, acgl2SearchFor } from './dreamweave/acgl2/switch.js';
+import { pageRenderer } from './dreamweave/acgl2/switch.js';
+import type { BootNoticeHandle } from './boot/BootNotice.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -249,7 +250,7 @@ import { modeOfStance } from './agent/macro/modeGate.js';
 import type { AgentScreen, AgentSelf } from './agent/types.js';
 
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
-/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (any build, `?acgl2=1`; knobs diagnostics-only). */
+/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (every build; knobs diagnostics-only). */
 const acgl2SkyWeather = new SkyWeatherEmitters();
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
@@ -1905,13 +1906,17 @@ async function main() {
   }
   // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
+  // The renderer choice (dreamweave/acgl2/switch.ts `pageRenderer` / `rendererChoice`) is the ONE answer to "who draws the world frame": acgl2, with three off. The streaming check,
+  // the page setup and the install below all read it.
+  const acgl2DiagTools = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
+  const acgl2Renderer = pageRenderer(window.location.search, acgl2DiagTools);
   const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
   // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
   const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);
   if (!streamed && localStreamApplies({
     search: window.location.search, flags: localStreamFlags,
     hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
-    acgl2Enabled: acgl2Requested(window.location.search),
+    acgl2Enabled: acgl2Renderer.drawsWorld,
   }, localStreamPhase)) {
     streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
       phase: localStreamPhase,
@@ -2759,11 +2764,9 @@ async function main() {
   // is placed after the mesh exists).
   // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
-  // M6: the URL switch `?acgl2=1` works in a release build too (default OFF); every other `?acgl2*` knob and the acDebug hooks stay diagnostics-only
-  // (`acgl2DiagTools`): `acgl2SearchFor` hands the install nothing but the switch unless the diagnostics build has its debug tools on.
-  const acgl2DiagTools = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
-  const acgl2Search = acgl2SearchFor(window.location.search, acgl2DiagTools);
-  const acgl2Page = acgl2DiagTools || acgl2Requested(acgl2Search);
+  // The renderer is acgl2 with three off in every build (`acgl2Renderer`); every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
+  // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
+  const { search: acgl2Search, choice: acgl2Choice, page: acgl2Page } = acgl2Renderer;
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
@@ -24514,8 +24517,8 @@ async function main() {
     });
   }
 
-  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), default OFF: `?acgl2=1` (any build) or `acDebug.setAcgl2(bool)` draws outdoor
-  // frames with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
+  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame with the three-free @ac/acgl2 core sharing this renderer's GL context
+  // (three draws nothing in it; a failure is a blank world and a notice). `acDebug.setAcgl2(bool)` stays a diagnostics-build console hook. After __ac exists (it is replaced above), like __ac.gfx.
   if (acgl2Hub && acgl2CellHub) {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
     const selfSource = new SelfFeedSource(createSelfSourceDeps({
@@ -24532,8 +24535,12 @@ async function main() {
       equipment: () => playerState.equipment.getAll(),
     }));
     acgl2Self = selfSource;
+    let acgl2FailurePlate: BootNoticeHandle | null = null;
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: acgl2Search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      host: sceneManager, search: acgl2Search, choice: acgl2Choice,
+      // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
+      notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
+      debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
       // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
