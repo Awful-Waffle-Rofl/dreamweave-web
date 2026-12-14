@@ -2,7 +2,7 @@
  * Real-GL smoke of the acgl2 HOST with the REAL world model: bundles tools/lib/acgl2-host-world-smoke-page.ts (installAcgl2, the feed
  * hub, the frame input, the frame itself, three's mirrored camera) and runs it in a headless browser (SwiftShader) on landblock 0xA9B4
  * (Holtburg; terrain for the 5x5 around it, objects for the 3x3). It compares the host frame with the world model alone (its documented
- * mirror-in-view convention), with three alone drawing the same terrain, and through the Enhanced scene targets (RGBA8 x4, HalfFloat),
+ * mirror-in-view convention), and with the same terrain drawn flat by a raw-GL reference from the mirrored camera,
  * and writes the frames and the A-vs-three diff as PNGs.
  *
  * Like tools/acgl2-world-smoke.ts the Node half runs the load under a FAKE context while RECORDING every dat file read, and embeds those
@@ -101,10 +101,10 @@ async function main(): Promise<number> {
     if (d) { const p = join(outDir, name); writeFileSync(p, Buffer.from(d.replace(/^data:image\/png;base64,/, ''), 'base64')); console.log(`wrote ${p}`); }
   };
   save('png', 'A-host-frame.png'); save('pngWorldModelAlone', 'B-world-model-alone.png'); save('pngThreeTerrain', 'C-three-terrain-only.png');
-  save('pngDiff', 'diff-A-vs-three-terrain.png'); save('pngOff', 'off-three-only.png');
+  save('pngDiff', 'diff-A-vs-three-terrain.png');
   if (args.includes('--json')) { console.log(JSON.stringify(res, null, 2)); return res.allOk ? 0 : 1; }
   if (res.error) { console.error(`acgl2-host-world-smoke: page error: ${String(res.error)}`); return 1; }
-  for (const k of ['renderer', 'buildMs', 'world', 'info', 'logs', 'matrixMaxAbsDiff', 'stats', 'hostFrame', 'hostVsWorldModelAlone', 'terrainVsThree', 'targets', 'offDecoyPixels', 'offAgainIdentical']) console.log(`${k}: ${JSON.stringify(res[k])}`);
+  for (const k of ['renderer', 'buildMs', 'world', 'info', 'logs', 'matrixMaxAbsDiff', 'stats', 'hostFrame', 'hostVsWorldModelAlone', 'terrainVsThree']) console.log(`${k}: ${JSON.stringify(res[k])}`);
   console.log('diff colours: green = both, red = three terrain but acgl2 shows sky, blue = acgl2 only (objects / beyond the reference)');
   for (const [k, v] of Object.entries((res.checks as Record<string, boolean>) ?? {})) console.log(`${v ? 'ok  ' : 'FAIL'}  ${k}`);
   console.log(`GL errors: ${(res.errors as string[]).length === 0 ? 'none' : (res.errors as string[]).join('; ')}`);

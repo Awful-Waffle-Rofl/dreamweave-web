@@ -54,7 +54,6 @@ function rig(): Rig {
     } : null),
     wanted: () => state.wanted,
     contextLost: () => state.contextLost,
-    resetState: () => { log.push('reset'); },
     log: (m) => { logs.push(m); },
   };
   const canvas = (w: number, h: number): HTMLCanvasElement => {
@@ -111,10 +110,10 @@ describe('draw: the call order the shared context needs, and what reaches the ca
     return { r, view, canvas: r.canvas(96, 64) };
   }
 
-  it('resetState and invalidateGlState first, then the target, the render, the readback, resetState after, and only then the canvas is written', () => {
+  it('invalidateGlState first, then the target, the render, the readback, and only then the canvas is written', () => {
     const { r, view, canvas } = drawn();
     expect(view.draw(canvas)).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'createImageData', 'read', 'reset', 'put']);
+    expect(r.log).toEqual(['invalidate', 'offscreen', 'render true 0', 'createImageData', 'read', 'put']);
     expect(r.offscreens).toEqual([[96, 64]]);
     expect(r.reads[0]).toBe(r.puts[0].data); // the readback goes straight into the ImageData's bytes
   });
@@ -123,7 +122,7 @@ describe('draw: the call order the shared context needs, and what reaches the ca
     const { r, view, canvas } = drawn();
     view.draw(canvas); r.log.length = 0;
     expect(view.draw(canvas)).toBe(true);
-    expect(r.log).toEqual(['reset', 'invalidate', 'render true 0', 'read', 'reset', 'put']);
+    expect(r.log).toEqual(['invalidate', 'render true 0', 'read', 'put']);
     expect(r.puts[1]).toBe(r.puts[0]);
     r.log.length = 0;
     expect(view.draw(r.canvas(48, 32))).toBe(true);
@@ -131,11 +130,11 @@ describe('draw: the call order the shared context needs, and what reaches the ca
     expect(r.log.filter((x) => x === 'createImageData')).toHaveLength(1);
   });
 
-  it('a readback that answers false (a lost context) leaves the canvas untouched, still resets the host state', () => {
+  it('a readback that answers false (a lost context) leaves the canvas untouched, still draws nothing else', () => {
     const { r, view, canvas } = drawn();
     r.state.readOk = false;
     expect(view.draw(canvas)).toBe(false);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'createImageData', 'read', 'reset']);
+    expect(r.log).toEqual(['invalidate', 'offscreen', 'render true 0', 'createImageData', 'read']);
   });
 
   it.each([
@@ -164,7 +163,7 @@ describe('draw: the call order the shared context needs, and what reaches the ca
     const { r, view, canvas } = drawn();
     r.state.throwIn = 'render';
     expect(view.draw(canvas)).toBe(false);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'reset', 'remove 7', 'dispose']);
+    expect(r.log).toEqual(['invalidate', 'offscreen', 'render true 0', 'remove 7', 'dispose']);
     expect(r.logs).toHaveLength(1);
     expect(r.host.openCount).toBe(0);
     expect(r.host.open('paperdoll')).toBeNull();

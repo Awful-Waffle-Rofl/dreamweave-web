@@ -9,6 +9,7 @@
 import { createSkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { GFX_FEATURES, installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { createSkyInstaller, installSky, type SkyFeature } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -23,7 +24,7 @@ import {
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
-import { drawAcgl2FrameThreeOff } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
+import { drawAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
 
 afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
 
@@ -86,7 +87,7 @@ function fakeRenderer(): FakeRenderer {
   return r;
 }
 
-const asRenderer = (r: FakeRenderer) => r as unknown as THREE.WebGLRenderer;
+const asRenderer = (r: FakeRenderer) => r as unknown as WorldCanvas;
 
 function host(): GfxSceneHost & { scene: THREE.Scene } {
   return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
@@ -281,13 +282,13 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     const r = fakeRenderer();
     Object.assign(r, { render: boom('render'), compile: boom('compile'), compileAsync: boom('compileAsync'), renderBufferDirect: boom('renderBufferDirect'), setRenderTarget: boom('setRenderTarget') });
     const gl = new Proxy({}, { get: () => () => {} });
-    const frameRenderer = { getRenderTarget: () => null, getDrawingBufferSize: (v: THREE.Vector2) => v.set(8, 8), resetState: () => {}, setRenderTarget: () => {}, getContext: () => gl, info: { reset: () => {} }, render: boom('render') };
+    const frameRenderer = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 8; v.y = 8; return v; }, getContext: () => gl, render: boom('render') };
     const passes: string[] = [];
     const acgl2 = { invalidateGlState: () => {}, beginFrame: () => { passes.push('begin'); }, drawOpaque: () => { passes.push('opaque'); }, drawAlpha: () => { passes.push('alpha'); } };
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(inst.pipeline.frameHookIds.length).toBeGreaterThan(0);
     h.frameHook!(asRenderer(r), () => {
-      drawAcgl2FrameThreeOff({ renderer: frameRenderer as never, scene: h.scene, camera: h.camera, acgl2: acgl2 as never, sky: false, input: () => ({ env: { fog: null } }) as never, readFramebuffer: () => null, now: () => 0 });
+      drawAcgl2Frame({ world: frameRenderer as never, background: null, acgl2: acgl2 as never, sky: false, input: () => ({ env: { fog: null } }) as never, now: () => 0 });
     });
     expect(passes).toEqual(['begin', 'opaque', 'alpha']);
     // The Veil's build started in the sky hook's `before` of that frame (state baking); let it finish. (There is no compile step any more: three draws no Veil.)

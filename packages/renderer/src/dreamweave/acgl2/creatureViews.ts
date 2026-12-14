@@ -13,8 +13,7 @@
  * figure that dressed only in part (`complete(h)` false: the refused parts would show the model's own surfaces) and any throw all end as `false`; a throw
  * also logs once and closes the views for the session.
  *
- * GL state: the context is shared with three.js, so every draw runs `renderer.resetState()` and `invalidateGlState()` first and `renderer.resetState()` after
- * (packages/acgl2/README.md "Host contract").
+ * GL state: every draw runs `invalidateGlState()` first (packages/acgl2/README.md "Host contract"); no other code draws on the context.
  */
 import type { FeedAppearance, FeedDesc, FeedFrame } from './objectFeed.js';
 
@@ -61,8 +60,6 @@ export interface CreatureViewHostDeps {
   /** The switch is wanted (`setEnabled(true)` was called and nothing failed). */
   wanted(): boolean;
   contextLost(): boolean;
-  /** `THREE.WebGLRenderer.resetState`. */
-  resetState(): void;
   log(msg: string, err?: unknown): void;
 }
 
@@ -232,24 +229,19 @@ class ViewImpl implements CreatureView {
     const w = canvas.width, h = canvas.height;
     if (!(w > 0 && h > 0)) return false;
     const env = this.host.env;
-    let ran = false;
     try {
       const ctx = canvas.getContext('2d');
       if (!ctx) return false;
       const a = env.instance()!;
-      env.resetState();
       a.invalidateGlState();
-      ran = true;
       if (this.off === null || this.offW !== w || this.offH !== h) { this.off = this.vp.offscreen(w, h); this.offW = w; this.offH = h; }
       this.vp.render(this.off.target, 0);
       if (this.image === null || this.imageCanvas !== canvas || this.image.width !== w || this.image.height !== h) { this.image = ctx.createImageData(w, h); this.imageCanvas = canvas; }
       const read = this.off.read(this.image.data);
-      env.resetState();
       if (!read) return false; // a lost context: the canvas keeps the last good frame
       ctx.putImageData(this.image, 0, 0);
       return true;
     } catch (err) {
-      if (ran) { try { env.resetState(); } catch { /* the host is going away */ } }
       this.host.fault('draw', err);
       this.shut(true);
       return false;

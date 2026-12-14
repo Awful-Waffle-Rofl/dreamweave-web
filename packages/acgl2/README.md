@@ -45,15 +45,15 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 
 ## Using it (host call order)
 
-1. Once: `new Acgl2({ gl })`, `finishPrograms()` (null = ok), `attachDats({ cell, portal, region })`, then `renderer.resetState()`.
+1. Once: `new Acgl2({ gl })`, `finishPrograms()` (null = ok), `attachDats({ cell, portal, region })`.
 2. Streaming: `loadBlock(landblockId, objects)` for every terrain block of the grid (`objects` = inside the object ring), `unloadBlock(id)`
    and `setObjectsLoaded(id, bool)` as the ring moves. `loadBlock` returns false when the block has no file OR the world is full (see
    Capacity); never ignore it.
-3. Every frame: `renderer.resetState()`, `invalidateGlState()`, `beginFrame(frame)` (view, proj, camera, `degMul`, the user's
+3. Every frame: `invalidateGlState()`, `beginFrame(frame)` (view, proj, camera, `degMul`, the user's
    `degradeDistance` (Render.DegradeDistance, 50 when omitted), sun / ambient / fog, and the graphics option rows: `landscapeTexScale`, `anisotropy`,
    `mipFilter`, `mipBias`, `environmentTextureShift`, `farLodScheme`, `detailTexturing` (the Environment Detail Textures row), plus the carried `landscapeDetailTextures`, `multiPassAlpha`:
    see "Graphics options" below; every one is read each frame, so an option change needs no reload), `drawOpaque(target)` (terrain, portal punch, opaque
-   and clip objects), the host draws what it still owns (sky, creatures, particles), `drawAlpha(target)`, `renderer.resetState()`.
+   and clip objects), the host draws what it still owns (sky, creatures, particles), `drawAlpha(target)`.
 4. `stats` is a snapshot object built per read (read it once per frame, not per draw). `profile = true` times the cull and the submission
    into `cullMs` / `submitMs` (clock reads allocate, so they are off by default and both read 0 while off). `beginFrame`, `drawOpaque`
    and `drawAlpha` allocate nothing once the lists are at their working size and no terrain LOD plan is running (`tests/verify-acgl2-world.ts`
@@ -789,15 +789,15 @@ after a translucent blend, which a per-fragment fold cannot reproduce (known dif
   that pin it: `verify-acgl2-world-parity.ts` (a software projection of every model mesh through this frame transform, and the oriented
   triangle sets against what three.js's pools draw) and the culling-on/off check in `tools/acgl2-world-smoke.ts`.
 
-## Host contract (the context is shared with three.js)
+## Host contract
 
-Around every acgl2 pass: `renderer.resetState()` AND `acgl2.invalidateGlState()` BEFORE our passes, `renderer.resetState()` AFTER
-them, and `renderer.resetState()` after constructing `Acgl2`. The executor and the upload paths also set what three.js leaves
-behind and our cache owns (frontFace, depth func, alpha-to-coverage, stencil test, the UNPACK_* pixel-store values), so a missed
-reset cannot flip the world inside out or fail an upload; framebuffer, viewport, scissor box and bound buffers are the host's.
+The world context belongs to acgl2 alone (C13b: the page's world canvas is a plain `webgl2` context, `scene/WorldCanvas.ts`; three.js no longer draws on it), so
+the host owes acgl2 one call per frame: `acgl2.invalidateGlState()` BEFORE the passes (forget OUR shadow, because the host's own raw GL, the clear or an overlay,
+ran in between). The executor and the upload paths also set the state they depend on explicitly (frontFace, depth func, alpha-to-coverage, stencil test, the
+UNPACK_* pixel-store values), so a host that draws other things on the same context cannot flip the world inside out or fail an upload; framebuffer, viewport,
+scissor box and bound buffers are the host's.
 
-`resetState()` rebinds the CANVAS framebuffer and resets the viewport, so a host that draws into a render target must re-set that target
-(`renderer.setRenderTarget(rt)`) after every `resetState()` and hand `drawOpaque` / `drawAlpha` the framebuffer and size it has bound.
+A host that draws into a framebuffer other than the canvas hands `drawOpaque` / `drawAlpha` the framebuffer and size it has bound.
 The stencil buffer is the host's too: acgl2 draws with the target's own depth/stencil attachment, and the host's autoClear / clear is
 what empties it.
 
