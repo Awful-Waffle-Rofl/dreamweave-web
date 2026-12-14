@@ -30,7 +30,8 @@ const READ_JS = (torchSetup: number, ignore: number[]): string => `(() => {
   const realRaf = window.requestAnimationFrame;
   for (let i = 0; i < 6; i++) { window.requestAnimationFrame = () => 0; try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; } }
   const som = ac.serverObjectManager, all = som.getAllObjects();
-  const info = ac.acgl2.info();
+  const info = window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? window.acDebug.acgl2Info() : null;
+  if (!info) return { ok: false, torchesSeen: [], hostLit: 0, hostLitDrawn: 0, hostLitFloodCulled: 0, torch: null, acgl2: null, objectsDrawn: null };
   const ignore = new Set(${JSON.stringify(ignore)});
   let hostLit = 0, hostLitDrawn = 0, hostLitFloodCulled = 0, torch = null, torchesSeen = [];
   for (const o of all.values()) {
