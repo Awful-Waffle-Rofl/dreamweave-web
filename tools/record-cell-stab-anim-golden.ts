@@ -1,7 +1,7 @@
 /**
  * Cell-stab default animations (C3-an): a dat scan, and the golden frames of the three.js renderer's OWN driver for real animated cell stabs.
  *
- *   ACJS_DAT_DIR=<folder holding client_portal.dat and client_cell_1.dat> npx tsx tools/record-cell-stab-anim-golden.ts --scan
+ *   ACJS_DAT_DIR=<folder holding client_portal.dat and client_cell_1.dat> npx tsx tools/record-cell-stab-anim-golden.ts --scan [--max-block=0x200]
  *       Walks every EnvCell of the cell dat and prints, as JSON, the stabs whose Setup has a DefaultAnimation: totals, per Setup, per landblock, and the cells of
  *       landblock 0x0007 (the Town / Drift network). Used to pick the stabs below and to size the census.
  *   ACJS_DAT_DIR=<folder> npx tsx tools/record-cell-stab-anim-golden.ts [out.json]
@@ -42,6 +42,9 @@ for (const p of [portalPath, cellPath]) if (!existsSync(p)) { console.error(`no 
 const portal = new DatDatabase(new FileDatBytes(portalPath));
 const cell = new DatDatabase(new FileDatBytes(cellPath));
 const scan = process.argv.includes('--scan');
+// --max-block=<n>: walk only the cells whose landblock id is below n (the dungeon blocks sit low), so a pass takes minutes instead of walking the whole dat.
+const maxBlockArg = process.argv.find((a) => a.startsWith('--max-block='));
+const maxBlock = maxBlockArg ? Number(maxBlockArg.slice('--max-block='.length)) : 0x10000;
 const out = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? resolve(here, '..', 'tests', 'fixtures', 'acgl2-cell-stab-anim-golden.json');
 
 const setups = new Map<number, SetupModel | null>();
@@ -63,6 +66,7 @@ let cells = 0;
 for (const id of cell.listFileIds()) {
   const low = id & 0xffff;
   if (low < 0x100 || low >= 0xfffe) continue;
+  if (id >>> 16 >= maxBlock) continue;
   const d = cell.getFileData(id);
   if (!d) continue;
   let env: EnvCell;
