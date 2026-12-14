@@ -35,6 +35,7 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
     requestPartFrames(owner, rec); // the part's frame for THIS frame: the animation step has already run
   }
   return {
+    kind: 'record',
     offset: { x: offset.x, y: offset.y, z: offset.z },
     rebind(from: object, to: object) {
       if (owner === (from as FlagNode)) owner = to as FlagNode;

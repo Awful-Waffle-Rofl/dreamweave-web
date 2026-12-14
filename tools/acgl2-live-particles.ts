@@ -34,7 +34,30 @@ export const PARTICLES_JS = `(() => {
       if (o.isInstancedMesh && o.parent && typeof o.parent.name === 'string' && o.parent.name.startsWith('particles_')) threeInstanced++;
     });
   }
-  return { enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
+  // C5b: where the emitters' parent frames come from, and (for an object with a part emitter) the record's part frames against the three part node they replace.
+  let recordEmitters = null, nodeEmitters = null, partChecked = null, partMissing = null, partMaxDelta = null, claimedObjects = null;
+  if (ac && ac.spellEffects && ac.serverObjectManager) {
+    recordEmitters = 0; nodeEmitters = 0; partChecked = 0; partMissing = 0; partMaxDelta = 0; claimedObjects = 0;
+    ac.spellEffects.forEachSystem((s) => { const k = s.parentKind; if (k === 'record') recordEmitters++; else if (k === 'node') nodeEmitters++; });
+    const som = ac.serverObjectManager, p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 };
+    const check = (rec, mesh) => {
+      if (!rec || rec.wantPartFrames <= 0 || !mesh) return;
+      claimedObjects++;
+      for (let i = 0; i < rec.partFrameSet.length; i++) {
+        if (rec.partFrameSet[i] === 0) continue;
+        const node = mesh.getObjectByName('part_' + i);
+        if (!node) { partMissing++; continue; }
+        node.updateWorldMatrix(true, false);
+        rec.partWorldFrameInto(i, p, q);
+        const e = node.matrixWorld.elements;
+        partChecked++;
+        partMaxDelta = Math.max(partMaxDelta, Math.abs(e[12] - p.x), Math.abs(e[13] - p.y), Math.abs(e[14] - p.z));
+      }
+    };
+    for (const o of som.getAllObjects().values()) check(o.record, o.mesh);
+    check(som.records.self, ac.playerModel);
+  }
+  return { recordEmitters, nodeEmitters, claimedObjects, partChecked, partMissing, partMaxDelta, enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
 })()`;
 
 interface Reading {
@@ -42,6 +65,7 @@ interface Reading {
   world: { emitters: number; particles: number; instances: number; refused: number; dropped: number; degradedOut: number } | null;
   sky: Array<{ emitters: number; instances: number }> | null;
   threeSimulated: number | null; threeMeshes: number | null; threeInstanced: number | null;
+  recordEmitters: number | null; nodeEmitters: number | null; claimedObjects: number | null; partChecked: number | null; partMissing: number | null; partMaxDelta: number | null;
 }
 
 export function verdict(r: Reading, minEmitters: number, minInstances: number, minSky: number): { ok: boolean; why: string[] } {
@@ -57,12 +81,23 @@ export function verdict(r: Reading, minEmitters: number, minInstances: number, m
   return { ok: why.length === 0, why };
 }
 
+/** C5b: `--min-record-emitters N` wants N emitters riding an object record, and every part frame of a claimed object within 1 mm of the three part node it replaces. */
+export function recordVerdict(r: Reading, minRecord: number, minPartChecks: number): { ok: boolean; why: string[] } {
+  const why: string[] = [];
+  if (minRecord > 0 && (r.recordEmitters ?? 0) < minRecord) why.push(`record emitters ${r.recordEmitters ?? 'n/a'} < ${minRecord}`);
+  if (minPartChecks > 0 && (r.partChecked ?? 0) < minPartChecks) why.push(`part frames checked ${r.partChecked ?? 'n/a'} < ${minPartChecks}`);
+  if ((r.partChecked ?? 0) > 0 && (r.partMaxDelta ?? 0) > 1e-3) why.push(`record part frame differs from the three part node by ${r.partMaxDelta}`);
+  if ((r.partMissing ?? 0) > 0) why.push(`${r.partMissing} part frames have no three part node`);
+  return { ok: why.length === 0, why };
+}
+
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'eastham-square-classic'), label = flag('label', 'acgl2-live-particles');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '8000'));
   const minEmitters = Number(flag('min-emitters', '1')), minInstances = Number(flag('min-instances', '1')), minSky = Number(flag('min-sky-instances', '0'));
+  const minRecord = Number(flag('min-record-emitters', '0')), minPartChecks = Number(flag('min-part-checks', '0'));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dayGroup = flag('day-group', ''), skyEmitters = flag('sky-emitters', '');
@@ -90,9 +125,10 @@ export async function main(argv: string[]): Promise<number> {
       const url = cap.url;
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'particles.png'), Buffer.from((url as string).slice(22), 'base64'));
-      const v = verdict(reading, minEmitters, minInstances, minSky);
+      const v0 = verdict(reading, minEmitters, minInstances, minSky), rv = recordVerdict(reading, minRecord, minPartChecks);
+      const v = { ok: v0.ok && rv.ok, why: [...v0.why, ...rv.why] };
       writeFileSync(join(dir, 'particles.json'), JSON.stringify({ scenario: scenarioName, ...reading, png: hasPng, litFraction: cap.lit, ok: v.ok && hasPng, why: v.why }, null, 2) + '\n');
-      log(`[live-particles] ${scenarioName}: three simulates ${reading.threeSimulated}, acgl2 world emitters ${reading.world?.emitters} instances ${reading.world?.instances}, sky ${JSON.stringify(reading.sky)}, three meshes ${reading.threeMeshes}/${reading.threeInstanced}, png=${hasPng} -> ${v.ok && hasPng ? 'OK' : 'NOT OK: ' + v.why.join('; ')}`);
+      log(`[live-particles] ${scenarioName}: three simulates ${reading.threeSimulated}, acgl2 world emitters ${reading.world?.emitters} instances ${reading.world?.instances}, sky ${JSON.stringify(reading.sky)}, emitters on records ${reading.recordEmitters} / on nodes ${reading.nodeEmitters}, part frames checked ${reading.partChecked} (max delta ${reading.partMaxDelta}, no node ${reading.partMissing}), three meshes ${reading.threeMeshes}/${reading.threeInstanced}, png=${hasPng} -> ${v.ok && hasPng ? 'OK' : 'NOT OK: ' + v.why.join('; ')}`);
       return v.ok && hasPng ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

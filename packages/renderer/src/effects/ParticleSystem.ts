@@ -64,6 +64,8 @@ export interface ParticleFrameSource {
    * axes); return false once the parent is gone (the emitter then stops).
    */
   getFrame(outPos: { x: number; y: number; z: number }, outQuat: { x: number; y: number; z: number; w: number }): boolean;
+  /** 'record' for a source that reads an object record (C5b); absent for one that follows a node. Diagnostics: the live census counts them. */
+  readonly kind?: 'record';
   /** The emitter is disposed: a source that holds a claim on its parent (a part-frame request on an object record, C5b) gives it up. Called once. */
   release?(): void;
   /** The hook's offset origin (ParentOffset), AC axes, in the parent's local frame. */
@@ -269,6 +271,11 @@ export class ParticleSystem {
     // recorded while degraded out; an emitter whose parent is gone has no
     // object left to hold it, so only its real particles keep it.
     return this.sim.isDone;
+  }
+
+  /** Where the parent frame comes from, for the live census: an object record, a three node, or none (a bare frame). */
+  get parentKind(): 'record' | 'node' | 'none' {
+    return this.frameSource === null ? 'none' : this.frameSource.kind === 'record' ? 'record' : 'node';
   }
 
   /** Disposed (removed from its manager) - no longer a live emitter. */
