@@ -43,6 +43,9 @@ const KEY_JS = (code: string, _key: string, down: boolean): string => `(() => {
 /** Page task: `n` zoom notches on the camera controller (negative zooms in, until the head view). */
 const WHEEL_JS = (notches: number): string => `(() => { window.__ac.cameraController.zoomBy(${notches}); })()`;
 
+/** Page task: the First Person Camera action (CameraManager::OnAction 0x3a); zooming out (WHEEL_JS) leaves the head again. */
+const ENTER_HEAD_JS = `(() => { window.__ac.cameraController.enterHead(); })()`;
+
 interface Rec { pos: number[]; quat: number[]; drawn: boolean; fadeQ: number }
 interface Reading { self: Rec; selfModelVisible: boolean | null; others: Array<Rec & { guid: number; fed: boolean | null }> }
 
@@ -120,14 +123,14 @@ export async function main(argv: string[]): Promise<number> {
       const walked = dist(w0.self.pos, w1.self.pos);
       verdicts.WALK = { ok: walked > 0.5, note: `selfMoved=${walked.toFixed(2)}m` };
       const t0 = await read();
-      await hold('ArrowLeft', 'ArrowLeft', 1200);
+      await hold('KeyA', 'a', 1200);
       const t1 = await read();
       const spin = turned(t0.self.quat, t1.self.quat);
       verdicts.TURN = { ok: spin > 0.02, note: `selfQuatDelta=${spin.toFixed(3)}` };
 
       // FADE: into the head, then back out, then backing up (the boom shortens against a wall).
       const f0 = await read();
-      await page.evaluate(WHEEL_JS(-60));
+      await page.evaluate(ENTER_HEAD_JS);
       await page.waitForTimeout(1500);
       const fp = await read();
       await shot('firstperson');
