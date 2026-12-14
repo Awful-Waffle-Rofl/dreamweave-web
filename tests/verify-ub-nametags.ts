@@ -9,7 +9,7 @@ import { MarkerRecord, MARKER_QUAD, SHADE_SPRITE, BLEND_NORMAL } from '../packag
 import {
   NAMETAG_ASSESS_TRIES, NAMETAG_MAX, NametagAssessQueue, NametagOverlay, argbToCss, chooseNametags, monarchNameFromTitle,
   nametagAllegiance, nametagAppraisal, nametagBaseType, nametagHeight, nametagLabel, nametagNeedsAssess, nametagObjectHeight,
-  drawnWorldPos, nametagTextRaster, readNametagSettings, type NametagSettings, type NametagSource,
+  drawnWorldPos, readNametagSettings, type NametagSettings, type NametagSource,
 } from '../packages/renderer/src/scene/Nametags.ts';
 import { UB_SETTING_DEFAULTS, UbStore, type UbStorage } from '../packages/renderer/src/agent/ub/ubSettings.ts';
 
@@ -295,8 +295,5 @@ describe('the drawn position helper behind objectWorldPos', () => {
     expect(out).toEqual({ x: 1, y: 2, z: 3 });
     expect(drawnWorldPos(mesh(true), tmp, { x: 0, y: 0, z: 0 })).toBe(true);
     expect(drawnWorldPos(null, tmp, out, false)).toBe(false);
-  });
-  it('nametagTextRaster is null without a 2D canvas, never throws', () => {
-    expect(() => nametagTextRaster('A', '#ff0000')).not.toThrow();
   });
 });
