@@ -10,9 +10,15 @@
  * physics only: reach and move-to distances), the selection sphere (`CPartArray::GetSelectionSphere @ 00518b80`) and the examine portrait's part box
  * (`CPartArray::GetBoundingBox @ 00518ef0`). The drawn height is UtilityBelt's plugin rule, so first-sight is the parity choice.
  *
- * Not counted (they were, through the live mesh's children): an item held in a hand, a part-attached extra. A held item rising above the head no longer raises the tag.
+ * Held items count, as the live mesh's children did: each copy on the object's record (`ObjectRecord.held`, C1b-1) adds its item's parts at the pose `heldItemMatrixInto` gives
+ * (the one the copy is drawn at and `HeldCopyPoses` composes), with the same first-sight keeping. A held item of a held item (a dart on an atlatl) is not followed, and an item's
+ * own ObjDesc part changes are not known to the copy record (its `HeldCopyInfo` is the Setup and the ObjScale).
  */
-import type { FigureFrame } from '@ac/world-geom/figureBounds.js';
+import type { FigureFrame, FigureHeld } from '@ac/world-geom/figureBounds.js';
+import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
+import { PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { heldCopyInfo } from '../models/HeldRecords.js';
 import type { FigureBoundsSource } from '../ui/ExamineFigureBounds.js';
 import type { CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 
@@ -20,13 +26,29 @@ import type { CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 export const NAMETAG_MIN_DRAWN_HEIGHT = 0.3;
 
 type Frames = ArrayLike<FigureFrame | null | undefined> | null | undefined;
+
+/**
+ * The items held on `holder`'s parts, from its record's `held` list: each copy's Setup and ObjScale (`heldCopyInfo`), the placement it was built with and the location it hangs at.
+ * A copy filed without its info, or whose Setup is not readable now, is left out (the old mesh had no such child either; the height is kept at first sight, as it was). Undefined for none.
+ */
+export function heldFiguresOf(holder: ObjectRecord | null | undefined, loadSetup: (setupId: number) => SetupPartsSource | null): FigureHeld[] | undefined {
+  if (!holder || holder.held.length === 0) return undefined;
+  let out: FigureHeld[] | undefined;
+  for (const copy of holder.held) {
+    const info = heldCopyInfo(copy);
+    const setup = info ? loadSetup(info.setupId) : null;
+    if (!info || !setup) continue;
+    (out ??= []).push({ setup, objScale: info.objScale, placement: Number.isNaN(copy.heldPlacement) ? PLACEMENT_RESTING : copy.heldPlacement, loc: copy.heldLoc });
+  }
+  return out;
+}
 type Desc = NonNullable<CreatureFigure['desc']>;
 
 export class NametagHeights {
   private readonly kept = new Map<number, number>();
   private readonly out = new Float64Array(6);
   private readonly figure: { setupId: number; objScale: number; desc: Desc | null } = { setupId: 0, objScale: 1, desc: null };
-  private readonly opts = { drawnOnly: true, placement: 0 };
+  private readonly opts: { drawnOnly: boolean; placement: number; held: ReadonlyArray<FigureHeld> | undefined } = { drawnOnly: true, placement: 0, held: undefined };
 
   constructor(private readonly bounds: FigureBoundsSource) {}
 
@@ -34,19 +56,20 @@ export class NametagHeights {
    * The drawn height of the figure now (no keeping): `max(0.3, top of its drawn parts above its origin)`, or 0 when no part is drawn or a GfxObj the box needs is not
    * readable yet (the caller measures again next time). `frames` are the parts' live frames (null: the parts stand at `placement`).
    */
-  measure(setupId: number, objScale: number, desc: Desc | null, frames: Frames, placement: number): number {
+  measure(setupId: number, objScale: number, desc: Desc | null, frames: Frames, placement: number, held?: ReadonlyArray<FigureHeld>): number {
     const f = this.figure;
     f.setupId = setupId; f.objScale = objScale; f.desc = desc;
     this.opts.placement = placement;
+    this.opts.held = held;
     if (!this.bounds(f, frames, 0, this.out, this.opts)) return 0;
     return Math.max(NAMETAG_MIN_DRAWN_HEIGHT, this.out[5]);
   }
 
-  /** The kept height of `guid`: measured on the first call that finds something drawn, then never again. `frames` is read only when a measure is needed. */
-  heightOf(guid: number, setupId: number, objScale: number, desc: Desc | null, frames: () => Frames, placement: number): number {
+  /** The kept height of `guid`: measured on the first call that finds something drawn, then never again. `frames` and `held` are read only when a measure is needed. */
+  heightOf(guid: number, setupId: number, objScale: number, desc: Desc | null, frames: () => Frames, placement: number, held?: () => ReadonlyArray<FigureHeld> | undefined): number {
     let h = this.kept.get(guid);
     if (h === undefined) {
-      h = this.measure(setupId, objScale, desc, frames(), placement);
+      h = this.measure(setupId, objScale, desc, frames(), placement, held?.());
       if (h > 0) this.kept.set(guid, h); // nothing drawn yet (parts still loading): no height to keep
     }
     return h;

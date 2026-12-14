@@ -4,8 +4,8 @@
  * It replaces `Box3.setFromObject` over the live three mesh. Three halves. (1) The synthetic half pins the rule on hand-made Setups: only the drawn parts count (a dormant
  * placeholder adds nothing, an anchored part is never dormant), the placement key stands in for missing frames, the 0.3 floor, 0 while nothing is readable, and the first-sight
  * keeping per guid. (2) The golden half compares the new height with the P1c goldens (tests/fixtures/nametag-height-golden.json, frozen from the old Box3 path over real dats at a
- * recorded sha: the 18 rest-frame setups, the non-zero placement and the bare control) within 1e-5. (3) The two held-item goldens are the one named divergence: a held item is no
- * part of the Setup, so it no longer raises the tag; the height is the control's.
+ * recorded sha: the 18 rest-frame setups, the non-zero placement, the bare control and the two held-item cases) within 1e-5. (3) The held items: each copy on the object's record
+ * adds its item's parts at the composed pose, as the live mesh's held children did (the two held goldens rise above the head and must match; without them they equal the control).
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -16,13 +16,15 @@ import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { GfxObjDegradeInfo } from '../packages/dat-parser/src/file-types/GfxObjDegradeInfo.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { Surface, SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
-import { figureBoundsAc, gfxObjLocalBox, type FigureDegrade, type GfxObjBoxLookup } from '../packages/world-geom/src/figureBounds.js';
+import { figureBoundsAc, gfxObjLocalBox, type FigureDegrade, type FigureHeld, type GfxObjBoxLookup } from '../packages/world-geom/src/figureBounds.js';
 import { PLACEMENT_RESTING } from '../packages/world-geom/src/SetupModelGroup.js';
 import { chainNeverDraws } from '../packages/world-geom/src/degrade.js';
 import { buildGfxObjGeometry } from '../packages/world-geom/src/GfxObjMesh.js';
+import { ObjectRecord } from '../packages/world-geom/src/records/objectRecord.js';
+import { holdCopyRecord, dropHeldRecordsOf } from '../packages/renderer/src/models/HeldRecords.js';
 import { createFigureBoundsSource, type FigureBoundsSource } from '../packages/renderer/src/ui/ExamineFigureBounds.js';
 import { ExamineFigurePoser } from '../packages/renderer/src/ui/ExamineFigurePose.js';
-import { NametagHeights, NAMETAG_MIN_DRAWN_HEIGHT } from '../packages/renderer/src/scene/NametagHeight.js';
+import { NametagHeights, NAMETAG_MIN_DRAWN_HEIGHT, heldFiguresOf } from '../packages/renderer/src/scene/NametagHeight.js';
 import { nametagObjectHeight } from '../packages/renderer/src/scene/Nametags.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -98,6 +100,33 @@ describe('NametagHeights (synthetic)', () => {
     const none = new NametagHeights(createFigureBoundsSource({ loadSetup: () => null, geometryOf: () => null, degrade }));
     expect(none.heightOf(9, 1, 1, null, () => null, PLACEMENT_RESTING)).toBe(0);
     expect(none.heightOf(9, 1, 1, null, () => null, PLACEMENT_RESTING)).toBe(0);
+  });
+  it('a held item adds its parts at the holding location: a 2 m staff held at the hand rises above the head; the holder\'s ObjScale scales the hold; none, or an unknown location, adds nothing', () => {
+    const STAFF = 0x01000004;
+    table[STAFF] = [-0.05, 0, -0.05, 0.05, 2, 0.05];
+    const holder = setupOf([BODY, HEAD, PLACEHOLDER], { [PLACEMENT_RESTING]: [frame(0, 0, 0), frame(0, 0, 1.5), frame(0, 0, 0)] }, [[1, 0]]); // location 1 on the body part
+    const item = setupOf([STAFF], { [PLACEMENT_RESTING]: [frame(0, 0, 0)] });
+    const staff = (loc: number, objScale = 1): FigureHeld => ({ setup: item, objScale, placement: PLACEMENT_RESTING, loc });
+    const h = heights(holder);
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING)).toBeCloseTo(1.9, 9);
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [staff(1)])).toBeCloseTo(2, 9); // the staff stands on the body part's origin: 2.0
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [staff(1, 2)])).toBeCloseTo(4, 9); // the item's own scale
+    expect(h.measure(1, 2, null, null, PLACEMENT_RESTING, [staff(1)])).toBeCloseTo(3.8, 9); // the holder's scale carries the hold; the item is not scaled by it (its offset and scale are divided back)
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [staff(7)])).toBeCloseTo(1.9, 9); // a location the holder does not have
+    expect(h.measure(1, 1, null, null, PLACEMENT_RESTING, [])).toBeCloseTo(1.9, 9);
+  });
+  it('heldFiguresOf reads the copies on a record: their Setup, ObjScale, placement (Resting when none) and location; a copy with no readable Setup or no info is left out', () => {
+    const item = setupOf([BODY], { [PLACEMENT_RESTING]: [frame(0, 0, 0)] });
+    const holder = new ObjectRecord();
+    expect(heldFiguresOf(holder, () => item)).toBeUndefined();
+    holdCopyRecord(holder, {}, 11, 3, NaN, { setupId: 0x02000011, objScale: 1.5 });
+    holdCopyRecord(holder, {}, 12, 4, 0x41, { setupId: 0x02000012, objScale: 1 });
+    holdCopyRecord(holder, {}, 13, 5, NaN); // filed without info
+    const got = heldFiguresOf(holder, (id) => (id === 0x02000011 || id === 0x02000012 ? item : null))!;
+    expect(got.map((g) => [g.loc, g.objScale, g.placement])).toEqual([[3, 1.5, PLACEMENT_RESTING], [4, 1, 0x41]]);
+    expect(heldFiguresOf(holder, () => null)).toBeUndefined();
+    expect(heldFiguresOf(null, () => item)).toBeUndefined();
+    dropHeldRecordsOf(holder);
   });
   it('feeds the nametag rule: the taller of the drawn height and the physics height', () => {
     expect(nametagObjectHeight(1.0, heights().measure(1, 1, null, null, PLACEMENT_RESTING))).toBeCloseTo(1.9, 9);
@@ -180,11 +209,17 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('the drawn height against the P1c
 
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); poser = new ExamineFigurePoser(portal); });
 
-  const heightOf = (c: GoldenCase, drawnOnlySource = createFigureBoundsSource({ loadSetup, geometryOf, degrade })): number => {
+  /** The held list the host builds from the record's copy: the golden's item at the holder's lowest holding location, built at Resting. */
+  const heldOf = (c: GoldenCase): FigureHeld[] | undefined => {
+    const h = c.held as { itemSetupId: number; itemObjScale: number } | undefined;
+    if (!h) return undefined;
+    return [{ setup: loadSetup(h.itemSetupId), objScale: h.itemObjScale, placement: PLACEMENT_RESTING, loc: Math.min(...loadSetup(c.setupId).holdingLocations.keys()) }];
+  };
+  const heightOf = (c: GoldenCase, drawnOnlySource = createFigureBoundsSource({ loadSetup, geometryOf, degrade }), withHeld = true): number => {
     const frames = c.frames && c.motionTableId ? poser.restFrames(c.motionTableId) : null;
     expect(!!frames, `${c.label}: the rest frames exist exactly when the golden had them`).toBe(c.frames);
     const desc = { animPartChanges: c.partChanges.map(([partIndex, partId]) => ({ partIndex, partId })) };
-    return new NametagHeights(drawnOnlySource).measure(c.setupId, c.objScale, desc, frames, c.placement ?? PLACEMENT_RESTING);
+    return new NametagHeights(drawnOnlySource).measure(c.setupId, c.objScale, desc, frames, c.placement ?? PLACEMENT_RESTING, withHeld ? heldOf(c) : undefined);
   };
   const isHeld = (c: GoldenCase) => c.held !== undefined;
 
@@ -194,18 +229,20 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('the drawn height against the P1c
     expect(golden.cases.some((c) => c.placement !== undefined && c.placement !== PLACEMENT_RESTING)).toBe(true);
   });
 
-  for (const c of golden.cases.filter((x) => !isHeld(x))) {
+  for (const c of golden.cases) {
     it(`${c.label}: the figure's drawn height matches the old Box3 height within 1e-5`, () => {
       const got = heightOf(c);
       expect(Math.abs(got - c.height), `${c.label}: got ${got} want ${c.height}`).toBeLessThan(1e-5);
     });
   }
 
-  it('a held item no longer raises the tag: each held-item golden measures the control\'s height (the named divergence; the old height followed the held child)', () => {
+  it('the held-item goldens rise above the head (the control is lower), and the figure without its held copies is the control: dropping the copies cannot pass', () => {
     const control = golden.cases.find((c) => c.label.startsWith('control: human female'))!;
+    expect(golden.cases.filter(isHeld).length).toBe(2);
     for (const c of golden.cases.filter(isHeld)) {
       expect(c.height, `${c.label}: the golden rises above the control`).toBeGreaterThan(control.height + 0.5);
-      expect(Math.abs(heightOf(c) - control.height), c.label).toBeLessThan(1e-5);
+      expect(Math.abs(heightOf(c, undefined, false) - control.height), `${c.label} without its copy`).toBeLessThan(1e-5);
+      expect(Math.abs(heightOf(c) - c.height), c.label).toBeLessThan(1e-5);
     }
   });
 
@@ -217,7 +254,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('the drawn height against the P1c
   });
 
   it('every golden case with a drawn part has a height of at least 0.3 here as there', () => {
-    for (const c of golden.cases.filter((x) => !isHeld(x) && !x.empty)) expect(heightOf(c)).toBeGreaterThanOrEqual(NAMETAG_MIN_DRAWN_HEIGHT);
+    for (const c of golden.cases.filter((x) => !x.empty)) expect(heightOf(c)).toBeGreaterThanOrEqual(NAMETAG_MIN_DRAWN_HEIGHT);
   });
 
   it('gfxObjLocalBox is the box the heights read (a GfxObj with no triangles draws nothing)', () => {
