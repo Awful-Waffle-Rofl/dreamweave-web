@@ -277,7 +277,7 @@ describe('fightLoot', () => {
     agent.kills = [{ at: 4000, guid: 1, drops: true }];
     let n = 0;
     const real = agent.scene;
-    agent.scene = async () => (n++ < 2 ? null : real());
+    agent.scene = async () => (n++ >= 1 && n <= 3 ? null : real()); // the baseline read works, the next two polls miss
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec.result).toBe('pass');
   });
