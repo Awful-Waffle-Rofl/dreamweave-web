@@ -147,12 +147,12 @@ describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
   const source = (root: THREE.Object3D | null) => ({ root: () => root, glTexture: () => null });
   const scene = (): { sc: THREE.Scene; root: THREE.Object3D } => { const sc = new THREE.Scene(); const root = new THREE.Object3D(); root.visible = true; sc.add(root); return { sc, root }; };
 
-  it('takes the frame (returns the root to hide), copies a sector once and again only when its geometry object is replaced, and drops a sector that left the root', () => {
+  it('takes the frame, copies a sector once and again only when its geometry object is replaced, and drops a sector that left the root', () => {
     const { root } = scene();
     const a = mesh(root), b = mesh(root);
     const ad = new HorizonAdopter(source(root));
     const t = target();
-    expect(ad.frame(t)).toBe(root);
+    ad.frame(t);
     expect(t.active).toBe(true);
     expect(t.sets.length).toBe(2);
     ad.frame(t);
@@ -166,28 +166,33 @@ describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
     expect(ad.sectors).toBe(1);
   });
 
-  it('hands the ring back to three: a null target, a hidden root, no root, an empty root and the probe material all leave acgl2 inactive and return null', () => {
+  it('a null target, a hidden root, no root and the probe material all leave acgl2 inactive (the ring is absent that frame)', () => {
     const { root } = scene();
     mesh(root);
     const ad = new HorizonAdopter(source(root));
     const t = target();
-    expect(ad.frame(t)).toBe(root);
-    expect(ad.frame(null)).toBeNull();
+    ad.frame(t);
+    expect(t.active).toBe(true);
+    ad.frame(null);
     expect(t.active).toBe(false);
-    expect(ad.frame(t)).toBe(root);
+    ad.frame(t);
+    expect(t.active).toBe(true);
     root.visible = false; // the installer hides it in map view, sealed interiors, arrivals
-    expect(ad.frame(t)).toBeNull();
+    ad.frame(t);
     expect(t.active).toBe(false);
     root.visible = true;
-    expect(ad.frame(t)).toBe(root);
+    ad.frame(t);
+    expect(t.active).toBe(true);
     (root.children[0] as THREE.Mesh).material = new THREE.MeshBasicMaterial(); // the horizonProbe switch
-    expect(ad.frame(t)).toBeNull();
+    ad.frame(t);
     expect(t.active).toBe(false);
-    expect(new HorizonAdopter(source(null)).frame(t)).toBeNull();
-    const empty = scene();
-    expect(new HorizonAdopter(source(empty.root)).frame(t)).toBeNull();
+    const none = target();
+    new HorizonAdopter(source(null)).frame(none);
+    expect(none.active).toBe(false);
     const detached = new THREE.Object3D(); detached.visible = true; mesh(detached);
-    expect(new HorizonAdopter(source(detached)).frame(t)).toBeNull(); // not in a scene: three is not drawing it either
+    const off = target();
+    new HorizonAdopter(source(detached)).frame(off); // not in a scene: nothing draws it
+    expect(off.active).toBe(false);
   });
 
   it('after a hand-back the same target resuming copies nothing again; a different target gets every sector', () => {
@@ -197,10 +202,10 @@ describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
     const t = target();
     ad.frame(t);
     ad.frame(null);
-    expect(ad.frame(t)).toBe(root);
+    ad.frame(t);
     expect(t.sets.length).toBe(1);
     const t2 = target();
-    expect(ad.frame(t2)).toBe(root);
+    ad.frame(t2);
     expect(t2.sets.length).toBe(1);
     expect(t.active).toBe(false);
   });

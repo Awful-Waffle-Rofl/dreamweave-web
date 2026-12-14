@@ -437,7 +437,8 @@ export class Acgl2ObjectFeed {
   private gen = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
-  /** The count of records drawn this frame (posed and filed, in walk order). */
+  /** The records drawn this frame (posed and filed, in walk order): `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes would allocate it again). */
+  private readonly drawnRecs: ObjRec[] = [];
   private drawnN = 0;
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
@@ -575,6 +576,23 @@ export class Acgl2ObjectFeed {
     this.visitSelf(knobs);
   }
 
+  /**
+   * Append the `part_N` children of each object acgl2 drew this frame to `out`. No production code reads this since the three.js main pass stopped drawing the world (nothing is hidden
+   * from it any more); it stays as the observable of "which nodes acgl2 drew" for the tests and census probes, until the feed's three reads go (C1a).
+   */
+  drawables(out: THREE.Object3D[]): void {
+    const list = this.drawnRecs;
+    for (let i = 0; i < this.drawnN; i++) {
+      const mesh = list[i].mesh;
+      if (!mesh) continue;
+      const kids = mesh.children;
+      for (let k = 0; k < kids.length; k++) {
+        const c = kids[k];
+        if (c.visible && c.name.startsWith(PART_PREFIX)) out.push(c);
+      }
+    }
+  }
+
   // ---- the walk ------------------------------------------------------------------------------------------------------------------
 
   private readonly visit = (obj: FeedObject, guid: number): void => {
@@ -679,7 +697,7 @@ export class Acgl2ObjectFeed {
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch, mixed, mesh);
     rec.posed = true;
-    this.drawnN++;
+    this.drawnRecs[this.drawnN++] = rec;
     if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
   }
 
@@ -967,6 +985,7 @@ export class Acgl2ObjectFeed {
     this.selfRec = null;
     this.player = null;
     this.guidOfHandle.clear();
+    this.drawnRecs.length = 0;
     this.drawnN = 0;
   }
 

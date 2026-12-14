@@ -7,8 +7,7 @@
  *
  * The vitest suite drives a fake renderer: this is the check that the order, the render-target re-set and the reset calls do what
  * the fake says on a real driver. Scenarios (the pixel layout is in `expectLayout`):
- *   - canvas frame: the sky draws first, the stand-in's opaque pass lands on it, three's main pass (autoClear off) draws the
- *     player on top and NOT the ported root, the stand-in's alpha pass lands last; no GL error;
+ *   - canvas frame: the stand-in's opaque pass, then its alpha pass, and nothing from three; no GL error;
  *   - a second frame is byte-identical (the dirtied state does not leak into the next frame);
  *   - the plain three frame after the toggle is byte-identical to the one drawn before acgl2 existed (off restores three exactly);
  *   - threeOff (M6 step 5): the frame is a clear to the fog colour, the stand-in's passes and NOTHING from three (the player and the sky quad are absent, the ported root is not hidden
@@ -17,7 +16,7 @@
  */
 import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
-import { drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
+import { drawAcgl2FrameThreeOff, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 
 const W = 64;
@@ -34,13 +33,10 @@ const RED: Rgb = [255, 0, 0], GREEN: Rgb = [0, 255, 0], BLUE: Rgb = [0, 0, 255],
 
 /** Where each pass lands (y = 0 is the bottom row). Bottom strip y < 16: alpha (green). Left half x < 32 above it: opaque (red). Yellow player at x 40..55, y 40..55. Rest: sky. */
 const expectLayout: Array<[string, number, number, Rgb]> = [
-  ['opaque pass on the sky (left half)', 10, 40, RED],
+  ['opaque pass (left half)', 10, 40, RED],
   ['opaque pass, just above the alpha strip', 10, 20, RED],
   ['alpha pass over the opaque pass (bottom left)', 10, 5, GREEN],
-  ['alpha pass over the sky (bottom right)', 50, 5, GREEN],
-  ['player drawn by three AFTER the opaque pass (autoClear off kept the stand-in clear)', 48, 48, YELLOW],
-  ['sky pre-pass (right half, nothing else there)', 50, 30, BLUE],
-  ['the ported root (white, over everything) is hidden from three\'s main pass', 25, 30, RED],
+  ['alpha pass (bottom right)', 50, 5, GREEN],
 ];
 
 function check(name: string, buf: Uint8Array | Uint8ClampedArray, layout = expectLayout): Scenario {
@@ -48,7 +44,7 @@ function check(name: string, buf: Uint8Array | Uint8ClampedArray, layout = expec
   let whites = 0;
   for (let i = 0; i < W * H; i++) if (buf[i * 4] > 250 && buf[i * 4 + 1] > 250 && buf[i * 4 + 2] > 250) whites++;
   const noWhite = whites === 0;
-  return { name, ok: samples.every((s) => s.ok) && noWhite, samples, note: noWhite ? undefined : `${whites} white pixels: the ported root drew` };
+  return { name, ok: samples.every((s) => s.ok) && noWhite, samples, note: noWhite ? undefined : `${whites} white pixels: three drew` };
 }
 
 function build() {
@@ -144,10 +140,9 @@ try {
   const builder = new FrameInputBuilder({ scene, camera, sun: w.sun, ambient: w.ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const emptyScene = new THREE.Scene();
   const frame = (): void => {
-    drawAcgl2Frame({
-      renderer, scene, camera, acgl2: stand, sky: [w.sky], ported: [w.ported],
-      input: (srgb) => builder.build(srgb), readFramebuffer: () => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null,
-      emptyScene, now: () => performance.now(),
+    drawAcgl2FrameThreeOff({
+      renderer, scene, camera, acgl2: stand, sky: false,
+      input: (srgb) => builder.build(srgb), readFramebuffer: () => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null, now: () => performance.now(),
     });
   };
 
@@ -155,7 +150,7 @@ try {
   frame();
   err('frame 1');
   const first = readCanvas(gl);
-  results.push(check('canvas frame: sky, opaque, three main pass, alpha', first));
+  results.push(check('canvas frame: opaque, alpha (three draws nothing)', first));
   frame();
   const second = readCanvas(gl);
   err('frame 2');

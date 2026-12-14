@@ -11,7 +11,6 @@ import { describe, expect, it } from 'vitest';
 import { Acgl2, ModelLib, RECOMMENDED_DYNAMIC_PARTS, SkyPass, SkyVeil, particleHostOf, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import * as sh from '../packages/acgl2/src/shaders/skyVeil.js';
 import { SkyVeilAdopter, type SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.js';
-import { acgl2SkyVeilFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
 import * as K from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
 import { createVeilObjects, type VeilObjects } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
@@ -260,13 +259,5 @@ describe('SkyVeilAdopter', () => {
     ad.frame(a); ad.frame(b);
     expect(b.cubes).toBe(1);
     expect(b.stars).toBe(1);
-  });
-});
-
-describe('the knob', () => {
-  it('?acgl2skyveil=0 (also off, false, no) turns the port off; the default is on', () => {
-    expect(acgl2SkyVeilFromSearch('')).toBe(true);
-    for (const v of ['0', 'off', 'False', 'no']) expect(acgl2SkyVeilFromSearch(`?acgl2skyveil=${v}`)).toBe(false);
-    for (const v of ['1', 'on', 'TRUE', 'yes']) expect(acgl2SkyVeilFromSearch(`?acgl2skyveil=${v}`)).toBe(true);
   });
 });

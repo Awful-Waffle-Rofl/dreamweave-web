@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { acgl2SearchFor, createAcgl2Handle, pageRenderer, rendererChoice, type RendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { localStreamApplies, type LocalStreamPlanInput } from '../packages/renderer/src/dreamweave/localDats/config.ts';
 
-const PLAYER: RendererChoice = { renderer: 'acgl2', threeOff: true };
+const PLAYER: RendererChoice = { renderer: 'acgl2' };
 
 describe('rendererChoice: one answer, whatever the page says', () => {
   it('is acgl2 with three off', () => { expect(rendererChoice()).toEqual(PLAYER); });
@@ -55,9 +55,8 @@ describe('pageRenderer: the fields main.ts reads (streaming check, page setup, i
 });
 
 describe('the handle default', () => {
-  it('createAcgl2Handle starts threeOff from the choice it is handed, else from the selector, whatever its search says', () => {
+  it('createAcgl2Handle is always three off, whatever its search says', () => {
     expect(createAcgl2Handle().knobs.threeOff).toBe(true);
     for (const search of ['?renderer=three', '?acgl2threeoff=0', '?acgl2threeoff=off', '?acgl2threeoff=FALSE&acgl2=0']) expect(createAcgl2Handle(search).knobs.threeOff).toBe(true);
-    expect(createAcgl2Handle('', { renderer: 'acgl2', threeOff: false }).knobs.threeOff).toBe(false); // the seam a test rig uses
   });
 });

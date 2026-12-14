@@ -6,14 +6,14 @@
  *   - lit: fog far away (factor ~0), so the lit vertex-colour result is compared;
  *   - fogged: a fog band across the ring, so three's per-fragment RANGE fog is compared with acgl2's;
  *   - noise control: three rendered twice (must be identical) and acgl2 rendered twice (likewise);
- *   - the hand-over: the root hidden from three's main pass while acgl2 draws (drawAcgl2Frame `ported`), and the frame with acgl2 inactive equals three's own frame;
+ *   - the ring is drawn by acgl2 alone: three is never asked to render the frame (drawAcgl2FrameThreeOff);
  *   - haze: a solid-colour probe cube bound by the host turns a fully fogged ring pixel into the haze colour (analytic: haze/shader.ts `hazeFogColour`).
  * Not compared: three's Enhanced look steps (hemisphere tint, HDR ceiling, light set), which the page does not install and acgl2's terrain does not take either.
  * Writes JSON into <pre id="glsl-check-result">.
  */
 import * as THREE from 'three';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
-import { drawAcgl2Frame } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
+import { drawAcgl2FrameThreeOff } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { createRingMaterial, HORIZON_ROOT_NAME } from '../../packages/renderer/src/dreamweave/gfx/horizon/index.js';
@@ -108,14 +108,13 @@ try {
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const adopter = new HorizonAdopter({ root: () => root, glTexture: () => null });
-  const emptyScene = new THREE.Scene();
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-  /** One acgl2 frame: the adopter, then the host frame with the ring root left out of three's main pass. */
+  /** One acgl2 frame: the adopter, then the three-off host frame (three draws nothing). */
   const acglFrame = (adopt: boolean): void => {
-    const hide = adopt ? adopter.frame(core.horizon) : (adopter.frame(null), null);
-    drawAcgl2Frame({
-      renderer, scene, camera, acgl2: core, sky: [], ported: hide ? [hide] : [],
-      input: (srgb) => builder.build(srgb), readFramebuffer: readFb, emptyScene, now: () => performance.now(),
+    if (adopt) adopter.frame(core.horizon); else adopter.frame(null);
+    drawAcgl2FrameThreeOff({
+      renderer, scene, camera, acgl2: core, sky: false,
+      input: (srgb) => builder.build(srgb), readFramebuffer: readFb, now: () => performance.now(),
     });
   };
   const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
@@ -150,16 +149,13 @@ try {
   const ctl = compare(withRing, noRing);
   results.push({ name: 'positive control: a frame with the ring removed differs from the twin frame', ok: ctl.over3 > W * H * 0.2, metrics: { over3: ctl.over3 } });
 
-  // The ring is drawn by exactly one of the two: with acgl2 adopting, three's main pass skips the root; with acgl2 not drawing it, three's own frame is restored byte for byte.
+  // The ring is drawn by acgl2 alone (three is never asked to render the frame), and a plain three frame after acgl2 ran is unchanged.
   fog.near = 300; fog.far = 2600;
   const plainBefore = threeFrame();
   acglFrame(true);
   const withAcgl = readCanvas(gl);
-  acglFrame(false);
-  const handBack = readCanvas(gl); // acgl2 frame, ring left to three
   const plainAfter = threeFrame();
   results.push({ name: 'a plain three frame after acgl2 drew the ring is byte-identical to the one before', ok: same(plainBefore, plainAfter) });
-  results.push({ name: 'the ring left to three inside an acgl2 frame equals three\'s own frame (hand-back is total)', ok: compare(plainBefore, handBack).over3 === 0, metrics: { over3: compare(plainBefore, handBack).over3 } });
   results.push({ name: 'the ring is drawn once: the acgl2 frame is not brighter than three\'s (no double draw)', ok: compare(plainBefore, withAcgl).meanAbs < 1.5, metrics: { meanAbs: compare(plainBefore, withAcgl).meanAbs } });
 
   // Haze: a solid probe cube (the host's sky probe), a fog short enough that the far ring is fully fogged.
