@@ -353,7 +353,7 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(sum.drawCalls).toBe(1);
     expect(fake.count('drawElements', from)).toBe(1);
     expect(fake.count('bufferSubData', from)).toBeGreaterThanOrEqual(2);
-    expect(fake.count('texSubImage2D', from)).toBe(2); // parts + surfaces
+    expect(fake.count('texSubImage2D', from)).toBe(3); // parts + parts' scroll velocities + surfaces
     // the pixel store is set before any upload, whatever three.js left (uploads record the values in force)
     expect(fake.textures.flatMap((t) => t.uploads).every((u) => !u.flipY && !u.premultiply)).toBe(true);
     expect(a.stats.draws).toBe(1);

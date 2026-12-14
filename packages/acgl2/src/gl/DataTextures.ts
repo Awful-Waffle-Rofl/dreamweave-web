@@ -403,7 +403,11 @@ export class PartMatrices {
 
   /** The part index is being freed: its next `set` starts from the default meta again. */
   release(index: number): void {
-    if (index < this.metaLive.length) this.metaLive[index] = 0;
+    if (index >= this.metaLive.length) return;
+    this.metaLive[index] = 0;
+    // a scrolled row loses its flag with the part: `set` keeps the diffuse field's high bits (a pose update must), so a row that is reused would scroll as its old part did
+    const o = index * 16, x = this.tex.shadow[o + 12] | 0;
+    if (((x >> 12) & PART_UV_FLAG) !== 0) { this.tex.itemOffset(index); this.tex.shadow[o + 12] = x - PART_UV_FLAG * DIFFUSE_STEP; }
   }
 
   flush(): void { this.tex.flush(); this.uv.flush(); }

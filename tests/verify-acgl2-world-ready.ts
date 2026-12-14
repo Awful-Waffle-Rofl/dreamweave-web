@@ -95,7 +95,7 @@ function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number
     programsReady: () => o.programsReady ?? true,
     arena: { get pendingUploads() { return debt.arena; }, upload: () => { order.push('arena'); debt.arena = 0; } },
     textures: { get pendingLayers() { return debt.layers; }, flush: () => { order.push('textures'); debt.layers = 0; } },
-    parts: { tex: { get pendingRows() { return debt.partRows; } }, flush: () => { order.push('parts'); debt.partRows = 0; } },
+    parts: { tex: { get pendingRows() { return debt.partRows; } }, uv: { pendingRows: 0 }, flush: () => { order.push('parts'); debt.partRows = 0; } },
     surfaces: { tex: { get pendingRows() { return debt.surfaceRows; } }, flush: () => { order.push('surfaces'); debt.surfaceRows = 0; } },
     detail: o.detail ? { flush: () => { order.push('detail'); } } : null,
     world: o.terrain ? { cellTex: { get pendingRows() { return debt.cells; }, flush: () => { order.push('cells'); debt.cells = 0; } } } : null,

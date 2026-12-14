@@ -322,6 +322,50 @@ describe('a server object\'s hook velocity reaches its dynamic rows through the 
   });
 });
 
+// ------------------------------------------------------------------------------------------------------------------------------ the part row's flag
+
+describe('PartMatrices: the scroll flag shares texel 3 x with the diffuse field and the block index', () => {
+  const ID16 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const flagOf = (r: Rig, i: number): number => (((r.a.parts!.tex.shadow[i * 16 + 12] | 0) >> 12) & PART_UV_FLAG);
+  const blockOf = (r: Rig, i: number): number => (r.a.parts!.tex.shadow[i * 16 + 12] | 0) & 4095;
+  const diffuseOf = (r: Rig, i: number): number => (((r.a.parts!.tex.shadow[i * 16 + 12] | 0) >> 12) & 255);
+
+  it('setting and clearing the velocity touches the flag only: the block index and the diffuse level stay', () => {
+    const r = rig(), p = r.a.parts!;
+    p.set(5, ID16, [0, 0, 0], 7);
+    p.setFadeFast(5, 0, 0, 9);
+    p.setUvVelocityFast(5, 0.5, -0.25);
+    expect([flagOf(r, 5) !== 0, blockOf(r, 5), diffuseOf(r, 5)]).toEqual([true, 7, 9]);
+    const o = { u: 0, v: 0 };
+    p.uvVelocityOf(5, o);
+    expect(o).toEqual({ u: 0.5, v: -0.25 });
+    p.setUvVelocityFast(5, 0, 0);
+    expect([flagOf(r, 5), blockOf(r, 5), diffuseOf(r, 5)]).toEqual([0, 7, 9]);
+  });
+
+  it('a diffuse write keeps the flag, a pose update keeps both (a scrolling part that fades or moves keeps scrolling)', () => {
+    const r = rig(), p = r.a.parts!;
+    p.set(2, ID16, [0, 0, 0], 3);
+    p.setUvVelocityFast(2, 0.1, 0.1);
+    p.setFadeFast(2, 0.5, 0, 200);
+    expect([flagOf(r, 2) !== 0, diffuseOf(r, 2), blockOf(r, 2)]).toEqual([true, 200, 3]);
+    p.setPose(2, ID16, [0, 0, 0], 4);
+    expect([flagOf(r, 2) !== 0, diffuseOf(r, 2), blockOf(r, 2)]).toEqual([true, 200, 4]);
+  });
+
+  it('a row that is not placed ignores a velocity (the writer keeps its value for after the first set), and a released row loses its flag with its part', () => {
+    const r = rig(), p = r.a.parts!;
+    p.setUvVelocityFast(9, 0.3, 0.3);
+    expect(flagOf(r, 9)).toBe(0);
+    p.set(9, ID16, [0, 0, 0], 1);
+    p.setUvVelocityFast(9, 0.3, 0.3);
+    expect(flagOf(r, 9)).not.toBe(0);
+    p.release(9);
+    p.set(9, ID16, [0, 0, 0], 1); // the row is reused by the next part
+    expect(flagOf(r, 9)).toBe(0);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------------------------ the shader and the clock
 
 describe('the programs that draw surfaces scroll by velocity x time', () => {
