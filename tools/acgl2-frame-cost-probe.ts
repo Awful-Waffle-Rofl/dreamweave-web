@@ -1,11 +1,11 @@
 /**
- * acgl2-frame-cost-probe: where the doorway cull's `update` and acgl2's cull and submit spend their time, under the three-off frame (M6 frame-cost recon).
+ * acgl2-frame-cost-probe: where acgl2's cull and submit spend their time, under the three-off frame (M6 frame-cost recon).
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-frame-cost-probe.ts [--scenario eastham-square] [--label frame-cost] [--runs-dir runs-acgl2] [--frames 400]
  *
- * Switches acgl2 on with threeOff forced, lets the world stream in, turns on `acDebug.doorwayCullTiming` and acgl2's own `profile` timers, lets the page's own loop run
- * `--frames` frames, and writes the per-update section times of the doorway cull (prelude, union and flood, walls, furniture, parts, restore), its counters, and the means of
- * acgl2's `stats` (cullMs, submitMs, draws and so on). The knob and both timers are put back. Output: <runs-dir>/<label>/frame-cost.json.
+ * Switches acgl2 on with threeOff forced, lets the world stream in, turns on acgl2's own `profile` timers, lets the page's own loop run
+ * `--frames` frames, and writes the means of
+ * acgl2's `stats` (cullMs, submitMs, draws and so on). The timer is put back. Output: <runs-dir>/<label>/frame-cost.json.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -18,7 +18,6 @@ const PROBE_JS = (frames: number): string => `(async () => {
   try {
     await new Promise((r) => setTimeout(r, 4000));
     inst.profile = true;
-    d.doorwayCullTiming(true);
     const sum = {}; let n = 0;
     await new Promise((resolve) => {
       const tick = () => {
@@ -29,9 +28,8 @@ const PROBE_JS = (frames: number): string => `(async () => {
       requestAnimationFrame(tick);
     });
     const mean = {}; for (const k of Object.keys(sum)) mean[k] = Math.round((sum[k] / n) * 1000) / 1000;
-    const dw = d.doorwayCullTiming();
-    return { frames: n, acgl2Mean: mean, doorway: dw };
-  } finally { try { d.doorwayCullTiming(false); } catch (e) {} inst.profile = hadProf; }
+    return { frames: n, acgl2Mean: mean };
+  } finally { inst.profile = hadProf; }
 })()`;
 
 export async function main(argv: string[]): Promise<number> {

@@ -93,12 +93,7 @@ export interface RuntimeConfig {
    */
   telemetry?: true;
   /**
-   * DreamWeave fork: the terrain frustum culling's deployment kill switch (dreamweave/perf/terrainCull.ts, handed over by setEdition). Culling is on by default; config.json
-   * `"terrainCull": false` turns it off for every player (the same as `?terraincull=0`, and not overridable by `?terraincull=1`). Present only when false.
-   */
-  terrainCull?: false;
-  /**
-   * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch (dreamweave/gfx/shadows/indoorSkip.ts, handed over by setEdition). The skip is on by default; config.json
+   * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch (dreamweave/acgl2/shadowHost.ts, handed over by setEdition). The skip is on by default; config.json
    * `"shadowIndoorSkip": false` turns it off for every player (the same as `?shadowindoorskip=0`, and not overridable by `?shadowindoorskip=1`). Present only when false.
    */
   shadowIndoorSkip?: false;
@@ -218,7 +213,6 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     if (dreamweave && (file as Record<string, unknown>).telemetry === true) cfg.telemetry = true;
-    if (dreamweave && (file as Record<string, unknown>).terrainCull === false) cfg.terrainCull = false;
     if (dreamweave && (file as Record<string, unknown>).shadowIndoorSkip === false) cfg.shadowIndoorSkip = false;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;

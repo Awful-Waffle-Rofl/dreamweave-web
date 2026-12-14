@@ -58,7 +58,6 @@ export function resolveEdition(file: unknown, build: Edition | null = buildEditi
 }
 
 let current: EditionState | null = null;
-let terrainCullOff = false;
 let shadowIndoorSkipOff = false;
 let worldTelemetryOn = false;
 const state = (): EditionState => current ?? resolveEdition(null);
@@ -68,24 +67,17 @@ const state = (): EditionState => current ?? resolveEdition(null);
  * The deployment kill switches (RuntimeConfig.ts: a key exists only when it is false, and only in the DreamWeave edition) ride this call so main.ts needs no second line
  * (a test cannot read main.ts, and a second call is one more thing to forget).
  */
-export function setEdition(cfg: { edition: Edition; features: EditionFeatures; terrainCull?: boolean; shadowIndoorSkip?: boolean; telemetry?: boolean }): void {
+export function setEdition(cfg: { edition: Edition; features: EditionFeatures; shadowIndoorSkip?: boolean; telemetry?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
-  terrainCullOff = cfg.edition === 'dreamweave' && cfg.terrainCull === false;
   shadowIndoorSkipOff = cfg.edition === 'dreamweave' && cfg.shadowIndoorSkip === false;
   worldTelemetryOn = cfg.edition === 'dreamweave' && cfg.telemetry === true;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; terrainCullOff = false; shadowIndoorSkipOff = false; worldTelemetryOn = false; }
+export function resetEdition(): void { current = null; shadowIndoorSkipOff = false; worldTelemetryOn = false; }
 
 /**
- * config.json `"terrainCull": false` was handed to `setEdition` in the DreamWeave edition: the terrain pools' frustum culling stands down for this deployment, with no rebuild and no URL
- * (dreamweave/perf/terrainCull.ts `terrainCullOn`). False before `setEdition` runs and for a config without the key (culling is on by default in DreamWeave).
- */
-export function terrainCullConfigOff(): boolean { return terrainCullOff; }
-
-/**
- * config.json `"shadowIndoorSkip": false` was handed to `setEdition` in the DreamWeave edition: the sun-shadow pass's indoor skip (dreamweave/gfx/shadows/indoorSkip.ts) stands down for
+ * config.json `"shadowIndoorSkip": false` was handed to `setEdition` in the DreamWeave edition: the sun-shadow pass's indoor skip (dreamweave/acgl2/shadowHost.ts) stands down for
  * this deployment, with no rebuild and no URL: the pass then runs on every frame the preset asks for it, as before the skip existed. False before `setEdition` runs and for a config
  * without the key (the skip is on by default in DreamWeave).
  */

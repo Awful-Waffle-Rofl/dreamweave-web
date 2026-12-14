@@ -79,7 +79,7 @@ describe('BUG.cell-floor-terrain-fight - which doors may clip their cells', () =
   });
 });
 
-describe('BUG.cell-floor-terrain-fight - the indoor view\'s cell pass is never clipped (real renderer)', () => {
+describe('BUG.cell-floor-terrain-fight - the indoor view\'s cell pass is never clipped (real renderer) (dead under acgl2)', () => {
   const doorway = (z: number): PortalPolygon => [
     new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z),
   ];
