@@ -79,8 +79,12 @@ function snap(som: ServerObjectManager, step: string): StepSnap {
   };
 }
 
-/** The sequence; the same call order on the old and the new code. */
-export function runStateSequence(): StepSnap[] {
+/**
+ * The sequence; the same call order on the old and the new code. `carry` is what the three-era host did after an appearance rebuild, from the old root to the new one
+ * (PhysicsScriptPlayer.transferAnchor: each part's script state was copied from the old part node to the new one, then the object's translucency re-applied): the golden
+ * generator passes that emulation, the current code needs none (a part's state is the record's and stays).
+ */
+export function runStateSequence(carry?: (from: THREE.Object3D, to: THREE.Object3D) => void): StepSnap[] {
   const som = makeSom();
   const out: StepSnap[] = [];
   const mark = (step: string): void => { out.push(snap(som, step)); };
@@ -131,10 +135,19 @@ export function runStateSequence(): StepSnap[] {
   som.setServerTranslucency(GUID, 0); mark('server 0');
   som.setServerTranslucency(GUID, 0.25); mark('server 0.25');
 
-  // an appearance rebuild: new parts, the object's translucency re-applied to them
-  som.updateAppearance({ guid: GUID, visualDescSequence: 5, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] } as never);
-  mark('appearance rebuild');
+  // an appearance rebuild: new parts; a part keeps what a script left on it, and a non-default object translucency is set on every part again
+  let seq = 5;
+  const rebuild = (): void => {
+    const before = root();
+    som.updateAppearance({ guid: GUID, visualDescSequence: seq++, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] } as never);
+    carry?.(before, root());
+  };
+  setPartTranslucency(part(1), 1); setPartTranslucency(part(2), 0.6); setPartMaterialValue('luminous', part(3), 0.9); mark('part state before rebuild 1');
+  rebuild(); mark('rebuild 1 (object 0.25)');
   som.setLighting(GUID, LIGHT_LOW); mark('select after rebuild');
   som.restoreLighting(GUID); mark('deselect after rebuild');
+  som.setServerTranslucency(GUID, 0); mark('server 0 again');
+  setPartTranslucency(part(1), 1); setPartTranslucency(part(2), 0.6); setPartMaterialValue('luminous', part(3), 0.9); setPartMaterialValue('diffuse', part(0), 0.4); mark('part state before rebuild 2');
+  rebuild(); mark('rebuild 2 (object 0)');
   return out;
 }
