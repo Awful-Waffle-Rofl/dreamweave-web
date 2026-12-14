@@ -1185,8 +1185,10 @@ export class PhysicsScriptPlayer {
       // Every other emitter follows its parent frame — the object or the
       // named part (a casting hand) — at the hook offset, rotated with it.
       // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step
-      // wrote); anything without a record (statics, scenery, held copies) still follows its three node.
-      const rec = linkedRecord(anchor);
+      // wrote); anything without a record (statics, scenery) still follows its three node. A HELD COPY has a record too (C1b-1: its part state), but nobody writes its pose or
+      // its part frames (the copy hangs under the holder's part in three; acgl2 poses it from the holder), so its emitters stay on the node path until C1b-3.
+      const own = linkedRecord(anchor);
+      const rec = own !== undefined && own.heldGuid === 0 ? own : undefined;
       let frameSource: ParticleFrameSource;
       const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
       const start = new THREE.Vector3();

@@ -46,9 +46,9 @@ await a.waitForTimeout(1000);
 // S4
 {
   await ev('window.acDebug.freezeTimeOfDay(0.0)'); await a.waitForTimeout(2000);
-  const night = await ev(`(() => { const s = window.__ac.sceneManager.scene; let amb = 0; s.traverse(o => { if (o.isAmbientLight) amb = o.intensity; }); return JSON.stringify({ fog: '#' + s.fog.color.getHexString(), amb: +amb.toFixed(3) }); })()`);
+  const night = await ev(`(() => { const s = window.__ac.sceneManager.scene; let amb = 0; s.traverse(o => { if (o.isAmbientLight) amb = o.intensity; }); return JSON.stringify({ fog: '#' + ([0, 1, 2].map((i) => Math.round(window.__ac.skyFog.color[i] * 255).toString(16).padStart(2, '0')).join('')), amb: +amb.toFixed(3) }); })()`);
   await ev('window.__ac.skybox.setForceDaylight(true)'); await a.waitForTimeout(17000);
-  const day = await ev(`(() => { const s = window.__ac.sceneManager.scene; let amb = 0; s.traverse(o => { if (o.isAmbientLight) amb = o.intensity; }); return JSON.stringify({ fog: '#' + s.fog.color.getHexString(), amb: +amb.toFixed(3) }); })()`);
+  const day = await ev(`(() => { const s = window.__ac.sceneManager.scene; let amb = 0; s.traverse(o => { if (o.isAmbientLight) amb = o.intensity; }); return JSON.stringify({ fog: '#' + ([0, 1, 2].map((i) => Math.round(window.__ac.skyFog.color[i] * 255).toString(16).padStart(2, '0')).join('')), amb: +amb.toFixed(3) }); })()`);
   await ev('window.__ac.skybox.setForceDaylight(false)'); await ev('window.acDebug.freezeTimeOfDay(null)');
   out.S4 = { nightNoOption: JSON.parse(night as string), nightWithAlwaysDaylight: JSON.parse(day as string) };
 }

@@ -24,8 +24,6 @@ export interface GfxFrameContext {
   readonly env: GfxWorldEnv;
   /** Counts frames from 1 (this pipeline's own counter). */
   readonly frame: number;
-  /** Always true in a frame this pipeline runs: acgl2 draws the world alone, so a hook must not ask three.js to render. */
-  readonly threeOff?: boolean;
 }
 
 /** Per-frame work around the world draw. Hooks run in registration order; `after` in reverse. */
@@ -86,7 +84,7 @@ export class GfxPipeline {
    */
   renderFrame(renderer: THREE.WebGLRenderer, draw: () => void): void {
     const frameCtx: GfxFrameContext = {
-      renderer, scene: this.getScene(), camera: this.getCamera(), effects: this.getState().effects, env: this.getEnv(), frame: ++this.frameNo, threeOff: true,
+      renderer, scene: this.getScene(), camera: this.getCamera(), effects: this.getState().effects, env: this.getEnv(), frame: ++this.frameNo,
     };
     const hooks = this.hooks.slice();
     let entered = 0;

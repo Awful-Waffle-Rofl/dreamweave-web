@@ -278,15 +278,6 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   inside one page task [obs live runs, PR #92].
 - `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder
   [obs `git ls-files verification`].
-- Restoring a patched material must drop its programs: call `forgetPrograms` (`packages/renderer/src/dreamweave/gfx/programs.ts:18`),
-  never a bare `needsUpdate`. three.js keeps compiled programs per material and runs `onBeforeCompile`, and rebuilds the
-  uniform set, only on a cache miss. A material whose FIRST compile was patched, then restored, then patched again hits
-  its cached patched program and keeps the retail uniforms of the restore's miss, so the effect silently draws retail.
-  Day-group rebuilds make that order routine for sky materials [obs review of PR #107; fixed there for clouds and skydetail].
-- Test a material patch against a per-material program-cache model (the last miss's uniforms stay active, `dispose`
-  clears them), like `programSim` at `tests/verify-dreamweave-gfx-skydetail.ts:274`, with a first-compile-patched,
-  off, on case (`:549`). A single global cache keyed by program key passed both effects' tests while the bug above
-  was live [obs PR #107].
 - Live gfx-ab against a local stack, from a worktree with `node_modules` (WSL with the game server and the
   ws-tcp-bridge running on Windows):
   1. Check the bridge: `timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/9090'` (TCP only; the game's UDP 9000 is the server's).

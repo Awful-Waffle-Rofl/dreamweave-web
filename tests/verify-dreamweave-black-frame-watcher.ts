@@ -17,7 +17,7 @@ import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitc
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FakeGL, makeRig } from './_harness/blackFrameRig.js';
-import { noteThreeOffFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { noteAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frameCount.js';
 
 const C = BLACK_FRAME_CONFIG;
 
@@ -947,7 +947,7 @@ describe('review fixes (PR #340): enable() after disable() keeps the earlier inc
     const rig = makeRig();
     rig.control.enable();
     // three renders nothing under threeOff: the fake renderer's counter stays put and the page's own frame counter is the only sign of a draw.
-    rig.renderer.render = () => { rig.renderer.renders++; noteThreeOffFrame(); };
+    rig.renderer.render = () => { rig.renderer.renders++; noteAcgl2Frame(); };
     blackFrameOnce(rig);
     expect(rig.control.incidents()).toHaveLength(1);
     expect(rig.renderer.info.render.frame).toBe(0);

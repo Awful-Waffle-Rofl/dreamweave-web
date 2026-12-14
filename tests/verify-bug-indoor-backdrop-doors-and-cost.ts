@@ -24,7 +24,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { indoorPassOf, renderIndoorView, type IndoorViewContext } from '../packages/renderer/src/scene/IndoorView.js';
-import { DatLightBudget, setFillerSkipEnabled } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
 
 /** Yaraq, Nuya bint Mulud the Grocer's shop (about 21.5S 1.6W): a 0x7D64 building cell and its PVS. */
@@ -140,96 +139,6 @@ describe('BUG.indoor-backdrop-doors-and-cost — frame counters cover both passe
   });
 });
 
-describe('BUG.indoor-backdrop-doors-and-cost — indoor frames re-resolve no programs (real three.js renderer)', () => {
-  it('after the first frame no lit material re-resolves its program and no program is created or switched more than outdoors', () => {
-    const outdoors = createStubRenderer();
-    const o = shopScene();
-    outdoors.renderer.render(o.scene, camera());
-    outdoors.stub.reset();
-    for (let i = 0; i < 5; i++) outdoors.renderer.render(o.scene, camera());
-    const outdoorSwitchesPerFrame = outdoors.stub.log.programSwitches / 5;
-
-    const indoors = createStubRenderer();
-    const s = shopScene();
-    renderIndoorView(indoors.renderer, s.scene, camera(), ctx());
-    const firstFrame = [s.terrainMat.resolves(), s.doorMat.resolves(), s.cellMat.resolves()];
-    indoors.stub.reset();
-    for (let i = 0; i < 5; i++) renderIndoorView(indoors.renderer, s.scene, camera(), ctx());
-    expect([s.terrainMat.resolves(), s.doorMat.resolves(), s.cellMat.resolves()]).toEqual(firstFrame);
-    expect(indoors.stub.log.programsCreated).toBe(0);
-    // Two passes bind at most one program more each than the single pass (the pass boundary).
-    expect(indoors.stub.log.programSwitches / 5).toBeLessThanOrEqual(outdoorSwitchesPerFrame + 1);
-  });
-
-  it('both passes see the same point-light count as an ordinary frame (programs are the outdoor variants)', () => {
-    const { renderer } = createStubRenderer();
-    const s = shopScene();
-    const counts: number[] = [];
-    const count = () => {
-      let n = 0;
-      s.scene.traverseVisible((x) => { if ((x as THREE.PointLight).isPointLight) n++; });
-      return n;
-    };
-    const single = count();
-    const realRender = renderer.render.bind(renderer);
-    renderer.render = (scene: THREE.Object3D, cam: THREE.Camera) => { counts.push(count()); realRender(scene, cam); };
-    renderIndoorView(renderer, s.scene, camera(), ctx());
-    expect(counts).toEqual([single, single]);
-    // The padding lights are hidden again between frames (DatLightBudget counts what stays visible).
-    expect(count()).toBe(single);
-  });
-
-  it('padding lights add nothing: zero intensity, never pooled by DatLightBudget, hidden between frames and reused', () => {
-    const { renderer } = createStubRenderer();
-    const s = shopScene();
-    renderIndoorView(renderer, s.scene, camera(), ctx());
-    const pads = s.scene.children.filter((c) => c.userData.indoorViewPad);
-    expect(pads.length).toBeGreaterThan(0);
-    for (const p of pads) {
-      expect((p as THREE.PointLight).intensity).toBe(0);
-      expect(p.userData.datLightFiller).toBe(true);
-      expect(p.visible).toBe(false);
-    }
-    // A second frame reuses them.
-    renderIndoorView(renderer, s.scene, camera(), ctx());
-    expect(s.scene.children.filter((c) => c.userData.indoorViewPad)).toHaveLength(pads.length);
-  });
-
-  it('the pads carry distance 0 (the light loop rejects them first), distance 1 with the filler skip switched off, and the point-light count never changes either way', () => {
-    try {
-      const { renderer } = createStubRenderer();
-      const s = shopScene();
-      const camCount = (): number => { let n = 0; s.scene.traverseVisible((x) => { if ((x as THREE.PointLight).isPointLight) n++; }); return n; };
-      const single = camCount();
-      const seen: number[] = [];
-      const realRender = renderer.render.bind(renderer);
-      renderer.render = (scene: THREE.Object3D, cam: THREE.Camera) => { seen.push(camCount()); realRender(scene, cam); };
-      renderIndoorView(renderer, s.scene, camera(), ctx());
-      const pads = s.scene.children.filter((c) => c.userData.indoorViewPad) as THREE.PointLight[];
-      expect(pads.length).toBeGreaterThan(0);
-      for (const p of pads) expect(p.distance).toBe(0);
-      const onCounts = [...seen];
-      seen.length = 0;
-      setFillerSkipEnabled(false);
-      renderIndoorView(renderer, s.scene, camera(), ctx());
-      for (const p of pads) expect(p.distance).toBe(1);
-      expect(seen).toEqual(onCounts);
-      expect(onCounts).toEqual([single, single]);
-    } finally { setFillerSkipEnabled(true); }
-  });
-
-  it('DatLightBudget (fixed count) neither pools the pads nor counts them as external lights', () => {
-    const { renderer } = createStubRenderer();
-    const s = shopScene();
-    const budget = new DatLightBudget(s.scene, { fixedLightCount: true });
-    budget.update(new THREE.Vector3(0, 0, 0), 0);
-    const before = { pooled: budget.lightCount, external: budget.externalCount, fillers: budget.fillerCount };
-    renderIndoorView(renderer, s.scene, camera(), ctx());
-    budget.update(new THREE.Vector3(0, 0, 0), DatLightBudget.REFRESH_MS + 1); // re-gathers the scene
-    expect({ pooled: budget.lightCount, external: budget.externalCount, fillers: budget.fillerCount }).toEqual(before);
-  });
-});
-
 describe('BUG.indoor-backdrop-doors-and-cost — a cell group sorts by its tagged id', () => {
   it('EnvCellRenderer.createCellMesh\'s userData.envCellId decides the pass; the name is the fallback', () => {
     const g = new THREE.Group();
@@ -263,7 +172,7 @@ describe('BUG.indoor-backdrop-doors-and-cost — all three eras share the path',
     },
   ];
   for (const { era, c, cellName } of eras) {
-    it(`${era}: one colour clear per frame, the cell drawn after the depth clear, no program churn`, () => {
+    it(`${era}: one colour clear per frame, the cell drawn after the depth clear`, () => {
       const { renderer, stub } = createStubRenderer();
       const s = shopScene();
       s.cell.name = cellName;
@@ -273,11 +182,6 @@ describe('BUG.indoor-backdrop-doors-and-cost — all three eras share the path',
       renderIndoorView(renderer, s.scene, camera(), c);
       expect(stub.log.clears.filter((m) => (m & GL_COLOR_BUFFER_BIT) !== 0)).toHaveLength(1);
       expect(cellDrawn).toEqual([2]); // after the backdrop's clear and the depth clear
-      const before = s.cellMat.resolves() + s.terrainMat.resolves();
-      stub.reset();
-      renderIndoorView(renderer, s.scene, camera(), c);
-      expect(s.cellMat.resolves() + s.terrainMat.resolves()).toBe(before);
-      expect(stub.log.programsCreated).toBe(0);
     });
   }
 });

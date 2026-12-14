@@ -2,7 +2,7 @@
  * The host half of the sun shadow (dreamweave/acgl2/shadowHost.ts): the gate, the High sun aim (gfx/shadows/sunAim.ts), the indoor skip and the fit written into the shadow record.
  * The cascade math itself is pinned in verify-world-geom-shadow-fit.ts; acgl2's own map and caster draw in verify-acgl2-shadow-*.ts. Functions are called; no source text is read.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
 import { SH_AIM_Y_FADE, SH_SUN_KEY_HYSTERESIS_DEG, SH_SUN_STEP_DEG, shadowStrength } from '@ac/world-geom/shadowFit.js';
@@ -23,11 +23,9 @@ import { createGfxWorldEnv, indoorBackdropOf, NULL_ENV, type GfxWorldEnv } from 
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 
-afterEach(() => { sunShadowsLive.on = false; });
 
 // ---------------------------------------------------------------- fixtures
 
@@ -131,17 +129,6 @@ describe('the shadow host: the gate and the record', () => {
     expect(asked).toBe(1);
     host.gate(ctxFor(2, { env: e }));
     expect(asked).toBe(2);
-  });
-
-  it('effects() keeps sunShadowsLive for the readers that still ask: on with shadows, off on a shed and on the way back to Classic', () => {
-    const { host } = rig();
-    host.effects({ ...NO_EFFECTS, shadows: true });
-    expect(sunShadowsLive.on).toBe(true);
-    host.effects({ ...NO_EFFECTS, lights: true }); // a shed: other effects stay, shadows go
-    expect(sunShadowsLive.on).toBe(false);
-    host.effects({ ...NO_EFFECTS, shadows: true });
-    host.effects(NO_EFFECTS);
-    expect(sunShadowsLive.on).toBe(false);
   });
 
   it('a camera that moves keeps the map\'s world extent and moves its centre in whole texels (the fit follows the camera the FrameInput reads)', () => {
@@ -543,7 +530,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       ...env(), ...createGfxWorldEnv({
         skybox: { directionalLight: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
         // the one source main.ts hands the env (its scene manager): the backdrop question is read off it, with no separate wiring
-        sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, scene: { fog: null }, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
+        sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
       }),
     });
 

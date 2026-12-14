@@ -12,11 +12,12 @@ import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
-import { threeOffFrameCount, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
+import { acgl2FrameCount } from '../packages/renderer/src/dreamweave/acgl2/frameCount.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
 import { NavStepKind } from '../packages/renderer/src/dreamweave/nav/navWire.ts';
@@ -24,6 +25,10 @@ import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer
 import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
 import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyVeilAdopter, SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.ts';
+
+/** Switch the shared sky fog record on at a raw colour (the host's frame input and clear read it). */
+const fogOn = (r: number, g: number, b: number): void => { skyFog.on = true; skyFog.color[0] = r; skyFog.color[1] = g; skyFog.color[2] = b; skyFog.near = 10; skyFog.far = 100; };
+afterEach(() => { skyFog.on = false; });
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -144,7 +149,6 @@ describe('the install turns acgl2 on and never reads the URL for it (switch.ts)'
 });
 
 describe('acgl2 failure: a blank world and a notice, never a three.js frame', () => {
-  afterEach(() => { threeOffGate.active = null; });
 
   it('the notice text is short and plain', () => {
     expect(ACGL2_FAILURE_NOTICE).toBe('The 3D view stopped working. Reload the page to restore it.');
@@ -301,7 +305,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -315,7 +319,7 @@ describe('__ac.acgl2 handle', () => {
 describe('the local player\'s kill switch (A4.7b)', () => {
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
-    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true });
+    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, dynFeed: 0, listFix: true, feedFx: true });
     const both = createAcgl2Handle('?acgl2skip=Self, player').knobs.objects;
     expect(both.skipSelf).toBe(true);
     expect(both.skipPlayer).toBe(true);
@@ -789,7 +793,6 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
 
 describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
-  afterEach(() => { threeOffGate.active = null; });
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
@@ -807,7 +810,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
 
   it('clears colour, depth and stencil of the canvas framebuffer to the fog colour (the bytes acgl2 blends toward), before acgl2 draws', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
-    r.host.scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.5, 0.25, 0.75, THREE.SRGBColorSpace), 10, 100);
+    fogOn(0.5, 0.25, 0.75);
     await r.enable();
     r.glCalls.length = 0;
     r.frame();
@@ -832,7 +835,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(clearOf()).toEqual([0, 0, 0, 1]);
     r.host.scene.background = new THREE.Color().setRGB(0.1, 0.2, 0.3, THREE.SRGBColorSpace);
     expect(clearOf()).toEqual([0.1, 0.2, 0.3, 1]);
-    r.host.scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.5, 0.25, 0.75, THREE.SRGBColorSpace), 10, 100);
+    fogOn(0.5, 0.25, 0.75);
     expect(clearOf()).toEqual([0.5, 0.25, 0.75, 1]);
     expect(r.renders).toEqual([]);
   });
@@ -959,16 +962,16 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
   it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared (a switched-off frame is cleared)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
-    const n0 = threeOffFrameCount();
+    const n0 = acgl2FrameCount();
     r.frame();
-    expect(threeOffFrameCount()).toBe(n0 + 1);
+    expect(acgl2FrameCount()).toBe(n0 + 1);
     r.state.outdoors = false;
     r.frame();
-    expect(threeOffFrameCount()).toBe(n0 + 2);
+    expect(acgl2FrameCount()).toBe(n0 + 2);
     r.inst.setEnabled(false);
-    const n1 = threeOffFrameCount();
+    const n1 = acgl2FrameCount();
     r.frame(); // switched off: a cleared frame, counted like any other
-    expect(threeOffFrameCount()).toBe(n1 + 1);
+    expect(acgl2FrameCount()).toBe(n1 + 1);
   });
 
   it('the world markers are acgl2\'s on every drawn frame, with nothing kept between frames (three draws nothing)', async () => {
@@ -1053,19 +1056,15 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(ctl.renders).not.toContain('plain');
   });
 
-  it('turning the switch off keeps the hook and the gate (a blank world); dispose removes the hook and clears the gate', async () => {
+  it('turning the switch off keeps the hook (a blank world); dispose removes the hook', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
-    expect(threeOffOn()).toBe(true);
     r.inst.setEnabled(false);
-    expect(threeOffOn()).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
     expect(r.renders).toEqual([]);
     r.inst.setEnabled(true);
-    expect(threeOffOn()).toBe(true);
     r.inst.dispose();
-    expect(threeOffGate.active).toBeNull();
     expect(r.host.worldDrawHook).toBeNull();
   });
 

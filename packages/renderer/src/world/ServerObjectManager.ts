@@ -60,8 +60,9 @@ import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from '
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, refreshHeld, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
+import { dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
@@ -71,7 +72,6 @@ import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { AnimationHookType, type AnimationHook, type EtherealHookData } from '@ac/dat-parser/file-types/AnimationHook.js';
-import type { DoorProbe } from '../dreamweave/world/doorwayDoors.js';
 import { RemoteSequenceTable } from './RemoteSequenceTable.js';
 import { MotionManager } from '../animation/MotionManager.js';
 import { MotionCommand, MotionStance, motionCommandFromWireIndex, isSubstateCommand, isActionCommand } from '../animation/MotionCommands.js';
@@ -1317,29 +1317,6 @@ export class ServerObjectManager {
   }
 
   /**
-   * DreamWeave perf (doorway occlusion rule 1, dreamweave/world/doorwayDoors.ts): every door in the world (ObjectDescriptionFlag.Door,
-   * with a mesh) as the raw state the door tracker classifies: Ethereal (the bit, or a collision check holding it open), whether its
-   * motion table is loaded, whether a motion state is still waiting for the animation, whether a motion is playing or queued or a node
-   * is held for a streaming animation, and its current substate. `out` is cleared and filled; nothing is allocated per door but the probe.
-   */
-  collectDoors(out: DoorProbe[]): void {
-    out.length = 0;
-    for (const obj of this.objects.values()) {
-      if ((obj.objectDescFlags & ObjectDescriptionFlag.Door) === 0 || !obj.mesh || obj.outOfWorld) continue;
-      const animated = this.animatedObjects.get(obj.guid);
-      const mm = animated?.motionManager;
-      out.push({
-        guid: obj.guid, root: obj.mesh, setupId: obj.setupId,
-        ethereal: (obj.physicsState & PhysicsState.Ethereal) !== 0 || obj.checkEthereal === true,
-        motionKnown: !!mm && mm.activeMotionTable !== null,
-        pending: this.pendingMotion.has(obj.guid),
-        moving: !mm || mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed,
-        substate: mm ? mm.stance & 0xffff : 0,
-      });
-    }
-  }
-
-  /**
    * The objects that may block our character near (wx, wz) — FindObjCollisions'
    * rules (world/CreatureCollision.ts blocksLocalPlayer): ethereal objects
    * don't block, nor do players unless both are PK, both PK-Lite, or either
@@ -2032,6 +2009,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record); // the held copies went with the mesh: their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -2074,6 +2052,7 @@ export class ServerObjectManager {
       obj.mesh = null;
     }
     this.objects.delete(guid);
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record); // the held copies went with the mesh: their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -2315,6 +2294,7 @@ export class ServerObjectManager {
           const orphans = restoreHeldAttachments(obj.mesh, held);
           held.length = 0;
           held.push(...orphans);
+          refreshHeld(obj.mesh); // the copies back on the new parts get their records again (the rebuild's refresh ran while they were off the tree)
           // BUG.server-object-setup-lights — the physics object keeps its
           // LIGHTLIST across an ObjDesc change; the new parts carry it.
           this.syncLights(obj);
@@ -2338,9 +2318,12 @@ export class ServerObjectManager {
             // activity gate keeps the object from stepping (dreamweave/perf/activityGate.ts).
             animated.poseCurrent();
           }
+        } else if (obj.record !== undefined) {
+          dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
+        if (obj.record !== undefined) dropHeldRecordsOf(obj.record);
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).

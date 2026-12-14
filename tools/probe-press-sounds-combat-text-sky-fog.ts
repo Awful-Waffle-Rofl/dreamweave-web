@@ -220,7 +220,7 @@ async function main(): Promise<void> {
   const skyFog = `(() => { const g = window.__ac.acgl2 && typeof window.__ac.acgl2.debugInstance === 'function' ? window.__ac.acgl2.debugInstance() : null;
     const out = g && g.skyParticles ? g.skyParticles.map((l, i) => ({ layer: i, partFogMode: l.partFogMode, emitters: l.stats.emitters })) : [];
     const sm = { fogged: 0, unfogged: 0 }; const sg = window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (sg) sg.traverse((o) => { if (o.isMesh) { if (o.material.fog) sm.fogged++; else sm.unfogged++; } });
-    return { sceneFog: !!window.__ac.sceneManager.scene.fog, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
+    return { sceneFog: !!window.__ac.skyFog.on, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
   const fogBefore = await page.evaluate(skyFog);
   await page.screenshot({ path: `${OUT}/sky-before.jpg` });
   await adminCommand(page, '@setlbenviron RedFog');

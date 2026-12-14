@@ -36,6 +36,7 @@ import { SAMPLER_BIAS_CACHE_KEY } from '../packages/renderer/src/models/TextureS
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
+import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 
 // The real Dereth "Sunny" keyframes (tools/dump-region-lighting.ts, portal.dat
 // 0x13000000): midnight vs noon.
@@ -244,21 +245,21 @@ describe('CORE.17.e — SkyboxRenderer publishes the RegionDesc curve verbatim',
 
   it('fog + background DISPLAY as the DAT bytes: #171728 at night, 0..400; #c3c8dc by day', () => {
     const sky = makeSky();
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     const bg = new THREE.Color(0x000000);
     sky.setFog(fog);
     sky.setSceneBackground(bg);
 
     sky.updateTimeOfDay(0.0);
-    expect(bytes(fog.color)).toEqual([0x17, 0x17, 0x28]);
+    expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
     expect(bytes(bg)).toEqual([0x17, 0x17, 0x28]);
     expect(fog.near).toBe(0);
     expect(fog.far).toBe(400);
-    // stored linear — copying the raw bytes in as linear displayed as ~#545470
-    expect(fog.color.r).toBeLessThan(0.02);
+    // stored raw (display bytes, no colour-space conversion): night fog #171728
+    expect(fog.color[0]).toBeCloseTo(0x17 / 255, 9);
 
     sky.updateTimeOfDay(0.5);
-    expect(bytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
     expect(fog.near).toBe(150);
     expect(fog.far).toBe(2400);
   });

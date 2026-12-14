@@ -20,6 +20,7 @@ import {
 import { HORIZON_FALLBACK_COLOR, LAND_PENDING, averageRgbaLinear, createLandHeights } from '../packages/renderer/src/dreamweave/gfx/horizon/landHeights.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
+import { makeFog } from './_harness/skyFogRecord.js';
 
 const hRaw = (bx: number, by: number, gx: number, gy: number): number => (bx * 7 + by * 13 + gx * 3 + gy * 5) % 200;
 function block(bx: number, by: number, table?: Float32Array): RingBlockData {
@@ -957,7 +958,7 @@ describe('SkyboxRenderer.reapplyFog', () => {
       ] }],
     } as never;
     const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
-    const fog = new THREE.Fog(0x000000, 1, 2);
+    const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
     sky.setSceneBackground(new THREE.Color(0, 0, 0));
     sky.noteLandscapeLoaded();

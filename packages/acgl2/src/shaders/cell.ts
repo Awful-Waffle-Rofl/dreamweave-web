@@ -95,7 +95,7 @@ void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(gl_Position.w);
+  v_fog = vertexFog(length(rel), gl_Position.w);
   int lset = int(floor(g_partMeta.y + 0.5));
   // An object's clip / alpha batch is drawn from retail's delayed list under the sun set (GLSL_CELL_DELAYED_LIGHT); everything else takes its light set. A4.7 part diffuse.
   v_light = (u_pass != 0 && lset >= ${LIGHT_SET_OBJECT_BASE - 1}) ? cellDelayedObjectLight(n, partDiffuse()) : cellLight(rel, n, a_color.rgb, lset, partDiffuse());

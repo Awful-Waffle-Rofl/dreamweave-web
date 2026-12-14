@@ -1,17 +1,17 @@
 /**
  * acgl2 sky detail (M6): the baked moon and sun discs and the 1.5x moon scale. Real `ModelLib` (a fake portal, a stub texture decoder, a moon mesh of a disc quad and an additive halo
- * quad added through `addCellObject`), the real `SkyPass` over a one-moon day group, and the real `SkyDetailAdopter` reading a hand-built three sky group.
+ * quad added through `addCellObject`), the real `SkyPass` over a one-moon day group, and the real `SkyDetailAdopter` copying the three-free sky detail record.
  *
  * Pinned: `ModelLib.bakedOverrideFor` (the surface's own blend record on the baked image's layer, one binding per bake id, refcounted, given back; the arrays-full refusal),
  * `ModelLib.slotCentroid` (the centroid of the disc surface's vertices only), what `SkyPass.draw` hands the GL (the disc batch drawn with the baked slot and bucket and the halo batch
  * with its own; the scale about the disc centroid, as the model matrix; neither while `detail.active` is off), a bake that outlives a day-group rebuild and goes back with dispose,
  * and the adopter's verdicts and its per-frame allocation.
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, ModelLib, OVERRIDE_REFUSED, RECOMMENDED_DYNAMIC_PARTS, SkyPass, TextureArrays, particleHostOf, type OverrideBinding, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import { SkyDetailAdopter, type SkyDetailTarget } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.js';
-import { MOON_SCALE, SUN_GFX_ID, skyUniformsOf } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
+import { MOON_SCALE, SUN_GFX_ID } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
+import { createSkyDetailRecord, pushSkyDetailDisc, pushSkyDetailMoon, type SkyDetailDisc } from '@ac/world-geom/records/skyDetail.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -35,7 +35,7 @@ interface Rig { a: Acgl2; lib: ModelLib; fake: ReturnType<typeof createFakeGl>; 
  * The moon: a disc quad (surface 0, vertices on x 2..4, y 6..8, z 1) and an additive halo quad (surface 1, a much larger one, so the whole-mesh centroid differs from the disc's), and the sun
  * (one quad). `textures` shrinks the texture arrays for the refusal test.
  */
-function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3] } = {}): Rig {
+function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; baseSky?: boolean } = {}): Rig {
   const fake = createFakeGl();
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
   expect(a.finishPrograms()).toBeNull();
@@ -60,15 +60,21 @@ function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3] }
     positions: new Float32Array(quad(-1, -1, 1, 1, 0)), normals: new Float32Array(12).map((_, i) => (i % 3 === 2 ? 1 : 0)), uvs: new Float32Array(8),
     indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0],
   }, [S_SUN]);
+  const BASE_GFX = 0x01000099;
+  const baseObj = opts.baseSky ? lib.addCellObject({
+    positions: new Float32Array(quad(-50, -50, 50, 50, 0)), normals: new Float32Array(12).map((_, i) => (i % 3 === 2 ? 1 : 0)), uvs: new Float32Array(8),
+    indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0],
+  }, [S_SUN]) : null;
   const rec = (gfxId: number, chain: number) => ({ objId: gfxId, parts: [{ gfxId, chain, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 });
   const recs = new Map<number, ReturnType<typeof rec>>([[MOON, rec(MOON, moon.chain)], [SUN, rec(SUN, sun.chain)]]);
+  if (baseObj) recs.set(BASE_GFX, rec(BASE_GFX, baseObj.chain));
   const host = lib as unknown as Record<string, unknown>;
   host.objectFor = (id: number) => recs.get(id) ?? null;
   host.retainObject = () => undefined; host.releaseObject = () => undefined;
   host.arcEdgeFadeSurfaces = () => [];
-  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] });
+  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: opts.baseSky ? [{ objectIndex: 2, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: 0, maxBright: 0 }] : [] });
   const so = (gfx: number) => ({ beginTime: 0.25, endTime: 0.75, beginAngle: 10, endAngle: 170, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: 0 });
-  const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: [so(MOON), so(SUN)], skyTime: [key(0), key(1)] } as unknown as DayGroup;
+  const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: opts.baseSky ? [so(MOON), so(SUN), { ...so(BASE_GFX), beginAngle: 0, endAngle: 0 }] : [so(MOON), so(SUN)], skyTime: [key(0), key(1)] } as unknown as DayGroup;
   const sky = new SkyPass(particleHostOf(a, lib), [group]);
   const m = lib.meshes[moon.mesh];
   const rows = (surfaceSlotOf: (r: number) => boolean): number[] => { const out: number[] = []; for (let r = m.batchStart; r < m.batchEnd; r++) if (surfaceSlotOf(r)) out.push(r); return out; };
@@ -223,24 +229,8 @@ describe('SkyPass: the baked disc and the moon scale reach the draw', () => {
   });
 });
 
-/** A three sky group the way SkyboxRenderer builds it: pivots tagged skyBase / skyGfxId, a mesh and a material with a map each. */
-function threeSky(): { root: THREE.Group; dome: THREE.MeshBasicMaterial; moonMesh: THREE.Mesh; moonMat: THREE.MeshBasicMaterial; sunMat: THREE.MeshBasicMaterial; sunMesh: THREE.Mesh } {
-  const root = new THREE.Group();
-  const mk = (tag: (p: THREE.Group) => void): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial } => {
-    const mat = new THREE.MeshBasicMaterial({ map: new THREE.Texture() });
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
-    const pivot = new THREE.Group(); tag(pivot); pivot.add(mesh); root.add(pivot);
-    return { mesh, mat };
-  };
-  const d = mk((p) => { p.userData.skyBase = true; });
-  const m = mk((p) => { p.userData.skyGfxId = MOON; });
-  const s = mk((p) => { p.userData.skyGfxId = SUN; });
-  return { root, dome: d.mat, moonMesh: m.mesh, moonMat: m.mat, sunMat: s.mat, sunMesh: s.mesh };
-}
-function bakedTexture(name: string, seed: number): THREE.DataTexture {
-  const t = new THREE.DataTexture(new Uint8Array(8 * 8 * 4).fill(seed), 8, 8, THREE.RGBAFormat);
-  t.name = name;
-  return t;
+function discOf(gfxId: number, kind: 'moon' | 'sun', seed: number, bakeId = `dw-sky-${gfxId.toString(16)}#${seed}`): SkyDetailDisc {
+  return { gfxId, kind, bakeId, width: 8, height: 8, data: new Uint8Array(8 * 8 * 4).fill(seed) };
 }
 function fakeTarget(accept = true, record = true) {
   const calls: string[] = [];
@@ -251,59 +241,105 @@ function fakeTarget(accept = true, record = true) {
   } satisfies SkyDetailTarget;
   return { t, calls };
 }
+function recordWith(opts: { on?: boolean; domeOn?: boolean; moons?: number[]; discs?: SkyDetailDisc[] } = {}) {
+  const r = createSkyDetailRecord();
+  r.on = opts.on ?? true; r.domeOn = opts.domeOn ?? true; r.moonScale = MOON_SCALE;
+  for (const m of opts.moons ?? [MOON]) pushSkyDetailMoon(r, m);
+  for (const d of opts.discs ?? []) pushSkyDetailDisc(r, d);
+  return r;
+}
 
-describe('SkyDetailAdopter', () => {
-  it('off while three has no sky detail on the group; taken once the patch is on (dome dithering) or a moon is scaled; hands back on a null target', () => {
-    const s = threeSky();
-    const ad = new SkyDetailAdopter({ group: () => s.root });
+describe('SkyPass dome (the sky detail dome: B-spline sampling and the output dither on the base sky only)', () => {
+  /** Run `draw(0)` and read, at each draw, the last u_skyBase and u_skyDome the GL was given (-1 = never set). */
+  function drawFlags(r: Rig): { base: number; dome: number }[] {
+    const from = r.fake.log.length;
+    r.sky.draw(0);
+    const out: { base: number; dome: number }[] = [];
+    let base = -1, dome = -1;
+    for (const c of r.fake.since(from)) {
+      const name = (c.args[0] as { name?: string } | null)?.name;
+      if (c.name === 'uniform1f' && name === 'u_skyBase') base = c.args[1] as number;
+      else if (c.name === 'uniform1f' && name === 'u_skyDome') dome = c.args[1] as number;
+      else if (c.name === 'drawElements') out.push({ base, dome });
+    }
+    return out;
+  }
+
+  it('dome.active: a base-sky draw sets u_skyDome to 1 and every other object to 0; inactive, no draw has it on', () => {
+    const r = rig({ baseSky: true });
+    r.sky.dome.active = true;
+    r.sky.update(INPUT, CAM);
+    beginFrame(r);
+    const on = drawFlags(r);
+    expect(on.some((d) => d.base === 1)).toBe(true); // the base sky was drawn
+    expect(on.some((d) => d.base === 0)).toBe(true); // and the moon or sun too: the dome must not leak onto them
+    for (const d of on) expect(d.dome).toBe(d.base === 1 ? 1 : 0);
+    r.sky.dome.active = false;
+    beginFrame(r);
+    for (const d of drawFlags(r)) expect(d.dome === -1 || d.dome === 0).toBe(true);
+  });
+
+  it('the sky fragment source samples the base sky with skyBicubic(uv, s0.y, true) and dithers it, both only for the dome on the base sky', () => {
+    const r = rig({ baseSky: true });
+    const src = r.fake.shaderSources().filter((x) => x.includes('u_skyDome'));
+    expect(src.length).toBeGreaterThan(0);
+    for (const x of src) {
+      expect(x).toMatch(/else if \(u_skyDome > 0\.5 && u_skyBase > 0\.5\) \{\s*texel = skyBicubic\(uv, s0\.y, true\)/);
+      expect(x).toMatch(/if \(u_skyDome > 0\.5 && u_skyBase > 0\.5\) outc = skyDither\(outc\)/);
+    }
+  });
+});
+
+describe('SkyDetailAdopter copies the sky detail record', () => {
+  it('off while the record says off; taken once it is on; the dome follows domeOn; hands back on a null target', () => {
+    const rec = recordWith({ on: false });
+    const ad = new SkyDetailAdopter(rec);
     const f = fakeTarget();
     expect(ad.frame(f.t)).toBe('off');
     expect(f.t.detail.active).toBe(false);
-    s.dome.dithering = true; skyUniformsOf(s.dome).dwSkyOn.value = 1;
+    rec.on = true;
     expect(ad.frame(f.t)).toBe('taken');
-    expect(f.t.detail.active).toBe(true);
-    expect(f.t.dome.active).toBe(true);
-    skyUniformsOf(s.dome).dwSkyOn.value = 0; // a sealed interior: the dome keeps retail sampling, the discs and scale stay
+    expect([f.t.detail.active, f.t.dome.active]).toEqual([true, true]);
+    rec.domeOn = false; // a sealed interior: the dome keeps retail sampling, the discs and scale stay
     expect(ad.frame(f.t)).toBe('taken');
-    expect(f.t.dome.active).toBe(false);
-    expect(f.t.detail.active).toBe(true);
+    expect([f.t.dome.active, f.t.detail.active]).toEqual([false, true]);
     expect(ad.frame(null)).toBe('off');
-    expect(f.t.detail.active).toBe(false);
+    expect([f.t.detail.active, f.t.dome.active]).toEqual([false, false]);
+    rec.on = false;
+    expect(ad.frame(f.t)).toBe('off');
   });
 
-  it('mirrors the moon scale (1.5 while three\'s disc sub-mesh is scaled, else 1) and each baked disc once per texture', () => {
-    const s = threeSky();
-    s.dome.dithering = true; skyUniformsOf(s.dome).dwSkyOn.value = 1;
-    const ad = new SkyDetailAdopter({ group: () => s.root });
+  it('mirrors the moon scale and each baked disc (the target keeps one copy per bake id, and a re-bake has a new id)', () => {
+    const moon = discOf(MOON, 'moon', 7), sun = discOf(SUN, 'sun', 9);
+    const rec = recordWith({ discs: [] });
+    const ad = new SkyDetailAdopter(rec);
     const f = fakeTarget();
     ad.frame(f.t);
-    expect(f.calls).toContain(`scale ${MOON.toString(16)} 1`);
-    expect(f.calls.some((c) => c.startsWith('disc'))).toBe(false); // the retail maps (not baked): nothing to hand over
-    s.moonMesh.scale.setScalar(MOON_SCALE);
-    s.moonMat.map = bakedTexture('dw-sky-1001f67', 7);
-    s.sunMat.map = bakedTexture('dw-sky-1001348', 9);
+    expect(f.calls).toEqual([`scale ${MOON.toString(16)} ${MOON_SCALE}`]);
+    expect(f.calls.some((c) => c.startsWith('disc'))).toBe(false); // a pending bake: nothing to hand over, retail draws
+    pushSkyDetailDisc(rec, moon); pushSkyDetailDisc(rec, sun);
     f.calls.length = 0;
     expect(ad.frame(f.t)).toBe('taken');
-    expect(f.calls).toContain(`scale ${MOON.toString(16)} ${MOON_SCALE}`);
-    expect(f.calls.filter((c) => c.startsWith('disc')).map((c) => c.split(' ').slice(0, 3).join(' '))).toEqual([`disc ${MOON.toString(16)} moon`, `disc ${SUN.toString(16)} sun`]);
-    const ids = f.calls.filter((c) => c.startsWith('disc')).map((c) => c.split(' ')[3]);
+    expect(f.calls).toEqual([`disc ${MOON.toString(16)} moon ${moon.bakeId}`, `disc ${SUN.toString(16)} sun ${sun.bakeId}`]);
     f.calls.length = 0;
     ad.frame(f.t);
-    expect(f.calls.filter((c) => c.startsWith('disc')).map((c) => c.split(' ')[3])).toEqual(ids); // the same ids: setDisc de-duplicates on them
-    s.moonMat.map = bakedTexture('dw-sky-1001f67', 8); // a re-bake: a new texture object, a new id
+    expect(f.calls).toEqual([`disc ${MOON.toString(16)} moon ${moon.bakeId}`, `disc ${SUN.toString(16)} sun ${sun.bakeId}`]); // the same ids again: setDisc de-duplicates on them
+    const rebaked = discOf(MOON, 'moon', 8);
+    rec.discs[0] = rebaked;
     f.calls.length = 0;
     ad.frame(f.t);
-    expect(f.calls.filter((c) => c.startsWith('disc'))[0].split(' ')[3]).not.toBe(ids[0]);
+    expect(f.calls[0]).toBe(`disc ${MOON.toString(16)} moon ${rebaked.bakeId}`);
+    expect(rebaked.bakeId).not.toBe(moon.bakeId);
   });
 
   it('a moon\'s scale is sent when it changes, not every frame, and again to a new target', () => {
-    const s = threeSky();
-    s.dome.dithering = true;
-    const ad = new SkyDetailAdopter({ group: () => s.root });
+    const rec = recordWith();
+    rec.moonScale = 1;
+    const ad = new SkyDetailAdopter(rec);
     const f = fakeTarget();
     ad.frame(f.t); ad.frame(f.t); ad.frame(f.t);
     expect(f.calls.filter((c) => c.startsWith('scale'))).toEqual([`scale ${MOON.toString(16)} 1`]);
-    s.moonMesh.scale.setScalar(MOON_SCALE);
+    rec.moonScale = MOON_SCALE;
     ad.frame(f.t); ad.frame(f.t);
     expect(f.calls.filter((c) => c.startsWith('scale'))).toEqual([`scale ${MOON.toString(16)} 1`, `scale ${MOON.toString(16)} ${MOON_SCALE}`]);
     const g = fakeTarget();
@@ -311,37 +347,20 @@ describe('SkyDetailAdopter', () => {
     expect(g.calls.filter((c) => c.startsWith('scale'))).toEqual([`scale ${MOON.toString(16)} ${MOON_SCALE}`]);
   });
 
-  it('a baked image acgl2 cannot hold is a refusal (the sky goes back to three that frame), and releases the target', () => {
-    const s = threeSky();
-    s.dome.dithering = true;
-    s.moonMat.map = bakedTexture('dw-sky-1001f67', 7);
-    const ad = new SkyDetailAdopter({ group: () => s.root });
+  it('a baked image acgl2 cannot hold is a refusal (the sky goes back to retail that frame), and releases the target', () => {
+    const rec = recordWith({ discs: [discOf(MOON, 'moon', 7)] });
+    const ad = new SkyDetailAdopter(rec);
     const f = fakeTarget(false);
     expect(ad.frame(f.t)).toBe('refused');
     expect(f.t.detail.active).toBe(false);
     expect(f.t.dome.active).toBe(false);
   });
 
-  it('a map that is not a baked texture (no dw-sky- name, or no RGBA8 bytes) is never handed over', () => {
-    const s = threeSky();
-    s.dome.dithering = true;
-    s.moonMat.map = bakedTexture('retail-moon', 7);
-    s.sunMat.map = new THREE.Texture(); s.sunMat.map.name = 'dw-sky-1001348'; // named like a bake, but no image data yet: a pending bake
-    const ad = new SkyDetailAdopter({ group: () => s.root });
-    const f = fakeTarget();
-    expect(ad.frame(f.t)).toBe('taken');
-    expect(f.calls.some((c) => c.startsWith('disc'))).toBe(false);
-  });
-
-  // OPEN: skipped. A fresh `tsx --expose-gc` process measures SkyDetailAdopter.frame at -0.03 B/frame (the same probe, the same sky), but inside the vitest worker it reads a constant 40 B/frame whatever the
-  // target shape; the cause was not found within the budget (see allocProbe.ts on shared-worker feedback). Re-enable once the 40 B is explained.
-  it.skip('frame() over an unchanged sky allocates nothing (positive control alongside)', () => {
-    const s = threeSky();
-    s.dome.dithering = true; skyUniformsOf(s.dome).dwSkyOn.value = 1;
-    s.moonMesh.scale.setScalar(MOON_SCALE);
-    s.moonMat.map = bakedTexture('dw-sky-1001f67', 7);
-    s.sunMat.map = bakedTexture('dw-sky-1001348', 9);
-    const ad = new SkyDetailAdopter({ group: () => s.root });
+  // OPEN: skipped. A fresh `tsx --expose-gc` process measured the old SkyDetailAdopter.frame at -0.03 B/frame, but inside the vitest worker it read a constant 40 B/frame whatever the
+  // target shape; the cause was not found (see allocProbe.ts on shared-worker feedback). Re-enable once the 40 B is explained.
+  it.skip('frame() over an unchanged record allocates nothing (positive control alongside)', () => {
+    const rec = recordWith({ discs: [discOf(MOON, 'moon', 7), discOf(SUN, 'sun', 9)] });
+    const ad = new SkyDetailAdopter(rec);
     const f = fakeTarget(true, false); // the same target shape every test uses, recording nothing (a recording or differently shaped target would allocate inside the probe)
     const stepQuiet = (): void => { ad.frame(f.t); };
     for (let i = 0; i < 8; i++) stepQuiet();

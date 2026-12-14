@@ -22,6 +22,7 @@ import {
 import { SceneManager, RETAIL_ZFAR, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
 import { currentObjectAmbientScale, LSCAPE_LIGHT_MINIMUM } from '../packages/renderer/src/models/RetailLighting.js';
 import { ENVIRON_FOG, EnvironChangeType } from '../packages/shared/src/index.js';
+import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 
 // Real Dereth "Sunny" midnight/noon keyframes (as in verify-core17e-retail-lighting).
 const NIGHT = {
@@ -44,7 +45,7 @@ function makeSky(opts: { tick?: number; light?: number; dayLength?: number; fram
     dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: opts.frames ?? [NIGHT, NOON, NIGHT_END] }],
   } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: opts.dayLength ?? 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
-  const fog = new THREE.Fog(0x000000, 1, 2);
+  const fog = makeFog(0x000000, 1, 2);
   const bg = new THREE.Color(0, 0, 0);
   sky.setFog(fog);
   sky.setSceneBackground(bg);
@@ -170,7 +171,7 @@ describe('S3 DECOMP.environs-fog-snap — the override blends in at +0.04 per ti
     expect(fog.near).toBe(0);
     expect(seconds).toBeGreaterThan(15);
     expect(seconds).toBeLessThan(25);
-    expect(srgbBytes(fog.color)).toEqual([0x96, 0x00, 0x00]);
+    expect(fogBytes(fog)).toEqual([0x96, 0x00, 0x00]);
     expect(srgbBytes(bg)).toEqual([0x96, 0x00, 0x00]);
   });
 
@@ -184,7 +185,7 @@ describe('S3 DECOMP.environs-fog-snap — the override blends in at +0.04 per ti
     sky.setEnvironOverride(null);
     sky.update(0.8);
     expect(fog.far).toBeCloseTo(2400, 0);
-    expect(srgbBytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
   });
 
   it('with distance fog disabled (m_fFogEnabled off) the fog branch is skipped entirely', () => {
@@ -206,7 +207,7 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     expect(sky.directionalLight.intensity).toBeCloseTo(0.8, 6); // noon sun
     expect(sky.ambient.intensity).toBeCloseTo(0.35, 6); // noon ambient
     expect(fog.far).toBeCloseTo(400, 0); // midnight fog
-    expect(srgbBytes(fog.color)).toEqual([0x17, 0x17, 0x28]);
+    expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
   });
 
   it('the clock keeps advancing while forced', () => {
