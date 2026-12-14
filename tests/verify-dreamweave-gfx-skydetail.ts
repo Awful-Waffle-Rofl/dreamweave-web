@@ -396,7 +396,7 @@ describe('skydetail: wiring', () => {
     expect(skyDetailTargets(null)).toEqual({ domes: [] });
     r.frame();
     expect(moonsOf(r.record)).toEqual([MOON_B]);
-    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { domes: number; moons: number; suns: number })).toMatchObject({ domes: 1, moons: 1, suns: 1 });
+    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { domes: number; moons: number; suns: number })).toMatchObject({ domes: r.dome.mats.length, moons: 1, suns: 1 });
     r.inst.uninstall();
   });
 

@@ -228,8 +228,8 @@ describe('High sun aim: the world draw and the fit', () => {
       const { host, rec, hook } = aimRig();
       const sunLight = retailSun(...row.retail);
       const retailPos = lightDir(sunLight);
-      const { rec, expected } = skyWithSun(VIEWER, row.angle, 96.3);
-      const ctx = ctxFor(1, { env: aimEnv(sunLight, rec), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
+      const { rec: discs, expected } = skyWithSun(VIEWER, row.angle, 96.3);
+      const ctx = ctxFor(1, { env: aimEnv(sunLight, discs), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
       host.frame(ctx);
       const fitted = { valid: rec.valid, sun: new THREE.Vector3(rec.sx, rec.sy, rec.sz), strength: rec.strength };
       hook.before(ctx);
@@ -303,9 +303,9 @@ describe('High sun aim: the world draw and the fit', () => {
     const { host, rec, hook } = aimRig();
     const sunLight = retailSun(4, 270);
     const retailDir = lightDir(sunLight);
-    const { rec } = skyWithSun(VIEWER, 175, 0); // disc about 5 deg up: the aimed band would give 0
+    const { rec: discs } = skyWithSun(VIEWER, 175, 0); // disc about 5 deg up: the aimed band would give 0
     host.aimEnabled = false;
-    const ctx = ctxFor(1, { env: aimEnv(sunLight, rec), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
+    const ctx = ctxFor(1, { env: aimEnv(sunLight, discs), effects: HIGH_FX(), camera: cameraAt(VIEWER) });
     host.frame(ctx);
     const fitSun = new THREE.Vector3(rec.sx, rec.sy, rec.sz);
     hook.before(ctx);
