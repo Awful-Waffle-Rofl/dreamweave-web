@@ -473,7 +473,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     try {
       hookBody(renderer, scene, camera);
     } catch (err) {
-      fail(`hook threw: ${err instanceof Error ? err.message : String(err)}`, err);
+      // After the first failure every frame is a clear: a clear that keeps throwing must not rebuild the notice plate each frame, so only the first failure is reported.
+      if (failure === null) fail(`hook threw: ${err instanceof Error ? err.message : String(err)}`, err);
     }
   }
 
@@ -494,7 +495,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       } catch (err) {
         // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
         if (contextLost) log('[acgl2] clear frame threw', err);
-        else fail(`clear threw: ${err instanceof Error ? err.message : String(err)}`, err);
+        else if (failure === null) fail(`clear threw: ${err instanceof Error ? err.message : String(err)}`, err);
       }
       return;
     }
