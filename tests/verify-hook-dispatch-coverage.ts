@@ -31,7 +31,7 @@ function rig() {
   const removed: unknown[] = [];
   const stopped: unknown[] = [];
   const spawnParticleEffect = vi.fn(() => {
-    const sys = { object3D: new THREE.Object3D(), isDone: false, isDisposed: false, stop: () => { stopped.push(sys); } };
+    const sys = { handle: new THREE.Object3D(), isDone: false, isDisposed: false, stop: () => { stopped.push(sys); } };
     return sys;
   });
   const nested = { id: 0x33000077, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.NoOp, direction: 0 } }] };

@@ -23,11 +23,11 @@ const sound = (soundId: number) => ({ hookType: AnimationHookType.Sound, soundId
 
 function makePlayer(over: Record<string, unknown> = {}) {
   const sounds: number[] = [];
-  const spawned: Array<{ object3D: THREE.Object3D; isDone: boolean; isDisposed: boolean; stop(): void }> = [];
+  const spawned: Array<{ handle: THREE.Object3D; isDone: boolean; isDisposed: boolean; stop(): void }> = [];
   const player = new PhysicsScriptPlayer({
     spellEffects: {
       spawnParticleEffect: () => {
-        const s = { object3D: new THREE.Object3D(), isDone: false, isDisposed: false, stop() { /* */ } };
+        const s = { handle: new THREE.Object3D(), isDone: false, isDisposed: false, stop() { /* */ } };
         spawned.push(s);
         return s;
       },
@@ -341,21 +341,20 @@ describe('E9 DECOMP.degraded-emitters-simulate — the degraded-out branch of Up
 
 describe('E10 DECOMP.invented-emitter-maxage — an emitter is deleted only when UpdateParticles says it is done', () => {
   it('a stationary per-metre trail waits for its owner instead of expiring', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const sys = effects.spawnParticleEffect(
       emitterInfo({ emitterType: 2, birthrate: 0.5, totalParticles: 10, lifespan: 1 }), { x: 0, y: 0, z: 0 },
     );
     for (let i = 0; i < 100; i++) effects.update(0.1);
     expect(effects.activeCount).toBe(1);
-    expect(scene.children).toContain(sys.object3D);
+    let held = false; effects.forEachSystem((x) => { if (x === sys) held = true; }); // C5c: SpellEffects' own list (an emitter is no scene child)
+    expect(held).toBe(true);
     effects.removeParticleSystem(sys);
     expect(effects.activeCount).toBe(0);
   });
 
   it('a done emitter is removed the tick it is done', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     effects.spawnParticleEffect(emitterInfo({ initialParticles: 1, totalParticles: 1, lifespan: 0.2 }), { x: 0, y: 0, z: 0 });
     effects.update(0.1);
     expect(effects.activeCount).toBe(1);

@@ -71,9 +71,9 @@ export const HIDE_SKY_EMITTERS_JS = `const hideSkyEmitters = (hide) => {
   const p = window.__ac.physicsScriptPlayer;
   // A build without the player would leave the emitters drawn, and the scene's sky differing between runs: refuse instead.
   if (!p || !p.skyEmitters) throw new Error('skyEmitters hidden: window.__ac.physicsScriptPlayer.skyEmitters is missing');
-  const shown = [...p.skyEmitters].filter((s) => s.object3D && s.object3D.visible);
-  for (const s of shown) s.object3D.visible = false;
-  return () => { for (const s of shown) s.object3D.visible = true; };
+  const shown = [...p.skyEmitters].filter((s) => s.handle && s.handle.visible);
+  for (const s of shown) s.handle.visible = false;
+  return () => { for (const s of shown) s.handle.visible = true; };
 };`;
 
 const HOLTBURG = '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';

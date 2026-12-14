@@ -447,11 +447,10 @@ describe.skipIf(!hasRequiredDat)('Phase 18 — CHECKPOINT: Renderer Smoke Test',
     });
 
     it('SpellEffects starts empty and invents no effects (BUG.invented-portal-burst-and-spell-effects)', () => {
-      const scene = new THREE.Scene();
-      const effects = new SpellEffects(scene);
+      const effects = new SpellEffects();
       expect(effects.activeCount).toBe(0);
       effects.update(0.016);
-      expect(scene.children).toEqual([]);
+      expect(effects.activeCount).toBe(0);
       expect(Object.getOwnPropertyNames(SpellEffects.prototype).filter((n) => /^(create|spawn)/.test(n))).toEqual(['spawnParticleEffect']);
     });
   });

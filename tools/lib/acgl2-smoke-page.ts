@@ -821,6 +821,16 @@ function main(): unknown {
     const recA: ObjectRec = { objId: 0x01000002, parts: [{ gfxId: 0x01000002, chain: 1, local: Float64Array.from(ident()), index: 0, scale: null }], key: 2, refs: 0 };
     const recC: ObjectRec = { objId: 0x01000003, parts: [{ gfxId: 0x01000003, chain: 2, local: Float64Array.from(ident()), index: 0, scale: null }], key: 3, refs: 0 };
     const lib = { batches, meshes, chains, setupOf: () => null, objectFor: (id: number) => (id === 0x01000002 ? recA : id === 0x01000003 ? recC : rec), objectForParts: () => null } as unknown as ModelLib;
+    // a fourth model for the flat-grey sRGB pin: the same triangle through the opaque pipeline, texel (160, 160, 160) (surface row 9)
+    const imgG = ga.textures!.acquire('vp-grey', { width: 4, height: 4 }, solid(160, 160, 160, 255))!;
+    ga.surfaces!.set(9, { bucket: imgG.bucket, layer: imgG.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const bG = ga.arena!.add(geo, () => ({ slot: 9, list: 'opaque' })).batches[0];
+    batches.push(PIPE_MESH_OPAQUE, imgG.bucket, 9, bG.firstIndex, bG.count);
+    meshes.push({ batchStart: 3, batchEnd: 4, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 });
+    chains.push({ gfxId: 0x01000004, degrades: null, levelMesh: Int32Array.from([3]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 3, key: 3, refs: 1, dead: false });
+    const recG: ObjectRec = { objId: 0x01000004, parts: [{ gfxId: 0x01000004, chain: 3, local: Float64Array.from(ident()), index: 0, scale: null }], key: 4, refs: 0 };
+    const objectForBase = lib.objectFor.bind(lib);
+    (lib as unknown as { objectFor: (id: number, building: boolean) => ObjectRec | null }).objectFor = (id: number, building: boolean): ObjectRec | null => (id === 0x01000004 ? recG : objectForBase(id, building));
     const host: ViewportHost = {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
@@ -1004,6 +1014,126 @@ function main(): unknown {
       const sc = [s4('cutout figure: alpha is the texel alpha (160), colour straight (the lit colour, not brightened by 255 / 160)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 160])];
       results.push({ name: 'viewport offscreen: an alpha-tested (clip) surface keeps its straight colour at its fractional alpha', samples: sc, ok: okC && sc.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
       vpC.dispose();
+
+      // MSAA (the front door doll's antialiased edges): the same opaque triangle, turned so its edges are slanted, at a size that fills the picture. With multisampling the resolve
+      // gives the edge pixels a coverage alpha BETWEEN 0 and 255 whose straight colour is still the lit colour; a single-sample target has only 0 and 255. The device's own
+      // sample count is `samples` (0 = no multisampling: the check then only reports it).
+      const BW = 96, BH = 96;
+      const vpM = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+      vpM.setCamera([0, -3, 0], 0);
+      vpM.setLight([0, 1, 0], 0.5);
+      const hM = vpM.objects.create({ setupId: 0x01000001, objScale: 0.9 });
+      vpM.objects.setPose(hM, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      const offM = vpM.offscreen(BW, BH);
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      vpM.render(offM.target, 0);
+      g.err('viewport offscreen msaa render');
+      const bufM = new Uint8Array(BW * BH * 4);
+      const okM = offM.read(bufM);
+      g.err('viewport offscreen msaa read');
+      let partial = 0, wrongColour = 0, full = 0, empty = 0;
+      for (let i = 0; i < BW * BH * 4; i += 4) {
+        const a = bufM[i + 3];
+        if (a === 255) { full++; continue; }
+        if (a === 0) { empty++; continue; }
+        partial++;
+        if (a >= 64 && (Math.abs(bufM[i] - LIT[0]) > 6 || Math.abs(bufM[i + 1] - LIT[1]) > 6 || Math.abs(bufM[i + 2] - LIT[2]) > 6)) wrongColour++;
+      }
+      const samplesN = (offM as unknown as { samples?: number }).samples ?? 0;
+      const msaaOk = okM && full > 100 && empty > 100 && (samplesN === 0 || (partial >= 40 && wrongColour === 0));
+      results.push({ name: 'viewport offscreen: MSAA gives the silhouette edge pixels an intermediate alpha with the straight lit colour (device samples ' + samplesN + ')', samples: [], ok: msaaOk,
+        note: `samples ${samplesN}; full ${full}, empty ${empty}, partial-alpha ${partial}, partial pixels with a wrong colour ${wrongColour}` });
+      vpM.dispose();
+
+      // The front door doll's DIRECT draw (preview/stage.ts, creatureViews `presentCanvas`): the viewport renders as an image target into the DEFAULT framebuffer of a
+      // premultipliedAlpha + antialias canvas of its own, and a 2D canvas takes it with drawImage. Same scene as the offscreen read() above (the straight reference). Checked on
+      // the 2D canvas's pixels: (1) over a transparent page the straight colour and the coverage alpha match the offscreen read at every pixel (alpha within 3, colour within
+      // 6 where alpha >= 64), and (2) over a WHITE page the composite equals the straight reference composited by hand (no dark fringe: within 6). With antialias granted the
+      // edge pixels are partial (the stage uses this path only for a context that reads back antialias true).
+      {
+        const c2 = document.createElement('canvas');
+        c2.width = BW; c2.height = BH;
+        const gl2 = c2.getContext('webgl2', { alpha: true, antialias: true, depth: true, premultipliedAlpha: true, stencil: true }) as WebGL2RenderingContext | null;
+        if (!gl2) {
+          results.push({ name: 'viewport default framebuffer: an image target drawn into a premultiplied antialiased canvas and taken with drawImage', samples: [], ok: false, note: 'no second WebGL2 context' });
+        } else {
+          const granted = gl2.getContextAttributes()?.antialias === true;
+          const g2 = env(gl2, errors, { dynamicParts: 64 });
+          const a2 = g2.a;
+          a2.finishPrograms();
+          const im2 = a2.textures!.acquire('vp-direct', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+          a2.surfaces!.set(0, { bucket: im2.bucket, layer: im2.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+          const b2 = a2.arena!.add(geo, () => ({ slot: 0, list: 'opaque' })).batches[0];
+          const batches2 = new BatchTable();
+          batches2.push(PIPE_MESH_OPAQUE, im2.bucket, 0, b2.firstIndex, b2.count);
+          const meshes2 = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
+          const chains2 = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 1, refs: 1, dead: false }];
+          a2.world!.store = { batches: batches2, meshes: meshes2, chains: chains2 } as never;
+          const rec2: ObjectRec = { objId: 0x01000001, parts: [{ gfxId: 0x01000001, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 1, refs: 0 };
+          const lib2 = { batches: batches2, meshes: meshes2, chains: chains2, setupOf: () => null, objectFor: () => rec2, objectForParts: () => null } as unknown as ModelLib;
+          const host2: ViewportHost = {
+            gl: gl2, cache: a2.cache, executor: a2.executor, world: a2.world!, dyn: a2.world!.dyn!, lib: lib2,
+            arena: a2.arena!, textures: a2.textures!, parts: a2.parts!, surfaces: a2.surfaces!, detail: a2.detail, lights: a2.lights,
+            get vao() { return a2.arena!.vertexArray; }, standardPipelines: () => a2.standardPipelines(),
+            markerProgram: () => a2.programs?.programs.get('marker') ?? null,
+            shadowOff: () => a2.shadowOff(), shadowLeave: () => a2.shadowLeave(),
+          };
+          const vpD = new Viewport(host2, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+          vpD.setCamera([0, -3, 0], 0);
+          vpD.setLight([0, 1, 0], 0.5);
+          const hD = vpD.objects.create({ setupId: 0x01000001, objScale: 0.9 });
+          vpD.objects.setPose(hD, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+          const offD = vpD.offscreen(BW, BH);
+          a2.invalidateGlState(); a2.cache.resetFrame();
+          vpD.render(offD.target, 0);
+          const ref = new Uint8Array(BW * BH * 4);
+          const okRef = offD.read(ref);
+          g2.err('direct: offscreen reference');
+          a2.invalidateGlState(); a2.cache.resetFrame();
+          vpD.render({ framebuffer: null, image: true, width: BW, height: BH }, 0);
+          g2.err('direct: default framebuffer render');
+          const page = document.createElement('canvas');
+          page.width = BW; page.height = BH;
+          const c2d = page.getContext('2d', { willReadFrequently: true })!;
+          c2d.clearRect(0, 0, BW, BH);
+          c2d.drawImage(c2, 0, 0);
+          const onClear = c2d.getImageData(0, 0, BW, BH).data;
+          c2d.fillStyle = '#fff'; c2d.fillRect(0, 0, BW, BH);
+          c2d.drawImage(c2, 0, 0); // same task: the drawing buffer is still the frame just rendered
+          const onWhite = c2d.getImageData(0, 0, BW, BH).data;
+          let partial = 0, alphaBad = 0, colourBad = 0, whiteBad = 0, full = 0;
+          for (let i = 0; i < BW * BH * 4; i += 4) {
+            const ra = ref[i + 3], a = onClear[i + 3];
+            if (ra === 255) full++; else if (ra > 0) partial++;
+            if (Math.abs(a - ra) > 3) alphaBad++;
+            if (ra >= 64 && (Math.abs(onClear[i] - ref[i]) > 6 || Math.abs(onClear[i + 1] - ref[i + 1]) > 6 || Math.abs(onClear[i + 2] - ref[i + 2]) > 6)) colourBad++;
+            for (let c = 0; c < 3; c++) {
+              const want = ref[i + c] * ra / 255 + 255 * (1 - ra / 255);
+              if (Math.abs(onWhite[i + c] - want) > 6) { whiteBad++; break; }
+            }
+          }
+          const ok = okRef && full > 100 && alphaBad === 0 && colourBad === 0 && whiteBad === 0 && (!granted || partial >= 40);
+          vpD.dispose();
+          results.push({ name: 'viewport default framebuffer: an image target in a premultiplied antialiased canvas, taken with drawImage, equals the offscreen read over a clear and over white (context antialias ' + granted + ')',
+            samples: [], ok, note: `full ${full}, partial-alpha ${partial}, alpha off by >3: ${alphaBad}, colour off by >6: ${colourBad}, over-white pixels off by >6: ${whiteBad}` });
+        }
+      }
+
+      // a flat grey: texel (160, 160, 160) x lighting 0.8 = display byte 128 in R, G and B. The target is plain RGBA8 holding the gamma-space product as it is (acgl2's colour is
+      // retail's display-space product); a decode-then-encode (the old CPU path applied to a display target) would read ~55 or ~188, and an extra shader encode ~188.
+      const vpG = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+      vpG.setCamera([0, -3, 0], 0);
+      vpG.setLight([0, 1, 0], 0.5);
+      const hG = vpG.objects.create({ setupId: 0x01000004, objScale: 0.6 });
+      vpG.objects.setPose(hG, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      const offG = vpG.offscreen(OW, OH);
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      vpG.render(offG.target, 0);
+      g.err('viewport offscreen grey render');
+      const okG = offG.read(into);
+      const sg = [s4('flat grey figure: R, G and B are the lit grey (128) as the target holds it, alpha 255', into, 24, 16, [128, 128, 128, 255])];
+      results.push({ name: 'viewport offscreen: a flat grey reads back as the same grey bytes (single sRGB encode, none on the CPU)', samples: sg, ok: okG && sg.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
+      vpG.dispose();
     }
 
     // 5. a scene viewport (C11): a free look-at camera and the viewport's own marker pass, drawn into an offscreen image like the Dungeon 3D View does. The camera is in the

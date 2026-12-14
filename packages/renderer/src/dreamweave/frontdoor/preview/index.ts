@@ -1,8 +1,10 @@
 /** DreamWeave front door: the character preview kit and its on-demand fetcher (API: ./README.md). */
 export { createCharacterPreview, createLookPreview, ZOOM_NOTCH, DRAG_RADIANS_PER_PX, MAX_BUFFER_SIDE, ANIMATION_RETRY_MS, ANIMATION_RETRIES } from './kit.js';
-export type { CharacterPreview, LookPreview, LookPreviewOptions, PreviewOptions, PreviewRenderer, PreviewAnimator, FrameScheduler } from './kit.js';
+export type { CharacterPreview, LookPreview, LookPreviewOptions, PreviewOptions, PreviewAnimator, FrameScheduler } from './kit.js';
+export { createStandaloneStage } from './stage.js';
+export type { PreviewStage, StageFactory, StageHooks, StageDats } from './stage.js';
 export { PreviewController, SPINNER_DELAY_MS } from './controller.js';
-export type { PreviewStatus, StatusListener, AppearanceDelta, ShownFigure, ControllerEnv, LookOptions } from './controller.js';
+export type { PreviewStatus, StatusListener, AppearanceDelta, ShownFigure, ShowResult, ControllerEnv, LookOptions } from './controller.js';
 export { ChargenSetFetcher, ChargenHttpError, ResidentStore, DEFAULT_CHARGEN_BASE_URL, verifyHashAsync, maxStoredFor } from './fetcher.js';
 export type { ChargenFetcherOptions, FetchFn, FetchStats, EnsureResult, ResidentMiss } from './fetcher.js';
 export { PreviewFigures, defaultAppearanceFor, filterLook, lookRoots, lookAppearanceData, layeredSource, SUBPALETTE_WIRE_SCALE, LOCAL_LOOK_WAIT_MS } from './figure.js';

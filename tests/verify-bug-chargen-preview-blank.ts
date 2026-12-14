@@ -20,72 +20,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
-import { renderSceneToCanvas, rendererContextLost } from '../packages/renderer/src/ui/CreatureViewRender.js';
 import { installMirrorAwareCulling, mirrorCameraX, type MirrorCullingRenderer } from '../packages/renderer/src/scene/WorldMirror.js';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { PreviewBuildHold } from '../packages/renderer/src/ui/PreviewBuildHold.js';
 import { scriptedRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
-
-/** A WebGLRenderer double: records each draw's mesh count; `lost` drives isContextLost. */
-function fakeRenderer(state: { lost: boolean; draws: number[] }, domElement: unknown = null) {
-  return {
-    domElement,
-    getContext: () => ({ isContextLost: () => state.lost }),
-    getRenderTarget: () => null, getClearAlpha: () => 1, setClearAlpha() {}, setRenderTarget() {}, clear() {},
-    readRenderTargetPixels(_t: unknown, _x: number, _y: number, w: number, h: number, out: Uint8Array) {
-      // A live context: an opaque white frame.
-      if (!state.lost) out.fill(255, 0, w * h * 4);
-    },
-    render(scene: THREE.Object3D) {
-      let n = 0;
-      scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) n++; });
-      state.draws.push(n);
-    },
-  };
-}
-
-/** A 2D canvas double that keeps what was put into it. */
-function fakeCanvas(w = 4, h = 4) {
-  const put: Uint8ClampedArray[] = [];
-  return {
-    width: w, height: h, put,
-    getContext: () => ({
-      createImageData: (iw: number, ih: number) => ({ data: new Uint8ClampedArray(iw * ih * 4) }),
-      putImageData: (img: { data: Uint8ClampedArray }) => { put.push(img.data); },
-    }),
-  };
-}
-
-describe('renderSceneToCanvas and a lost WebGL context', () => {
-  const scene = new THREE.Scene();
-  scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
-  const camera = new THREE.PerspectiveCamera();
-
-  it('a live context draws and copies the frame into the canvas', () => {
-    const state = { lost: false, draws: [] as number[] };
-    const canvas = fakeCanvas();
-    const drawn = renderSceneToCanvas(fakeRenderer(state) as never, scene, camera, canvas as never);
-    expect(drawn).toBe(true);
-    expect(state.draws).toEqual([1]);
-    expect(canvas.put).toHaveLength(1);
-    expect(canvas.put[0][3]).toBe(255);
-  });
-
-  it('a lost context neither draws nor overwrites the canvas', () => {
-    const state = { lost: true, draws: [] as number[] };
-    const canvas = fakeCanvas();
-    expect(renderSceneToCanvas(fakeRenderer(state) as never, scene, camera, canvas as never)).toBe(false);
-    expect(state.draws).toEqual([]);
-    expect(canvas.put).toHaveLength(0);
-  });
-
-  it('rendererContextLost is false for a renderer without a context query', () => {
-    expect(rendererContextLost({ getContext: () => ({}) } as never)).toBe(false);
-    expect(rendererContextLost({ getContext: () => { throw new Error('gone'); } } as never)).toBe(false);
-  });
-});
 
 describe('mirror-aware culling survives a WebGL context restore', () => {
   it('the new WebGLState initGLContext makes is patched too, so mirrored draws keep their front faces', () => {

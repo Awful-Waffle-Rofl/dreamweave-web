@@ -34,7 +34,7 @@ export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario
         return true;
       },
       offset: HOOK_OFFSET,
-      cellOrigin(out) { out.set(CELL_THREE.x, CELL_THREE.y, CELL_THREE.z); },
+      cellOrigin(out) { out.x = CELL_THREE.x; out.y = CELL_THREE.y; out.z = CELL_THREE.z; },
     } : undefined;
     const gfx = fallbackParticleGfx(1);
     gfx.degrades = [{ ...gfx.degrades[0], maxDist: MAX_DEGRADE_DISTANCE }];

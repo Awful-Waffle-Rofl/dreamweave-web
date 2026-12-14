@@ -47,7 +47,7 @@ const script = (emitterInfoId: number): PhysicsScript => ({
 
 function setup() {
   const scene = new THREE.Scene();
-  const effects = new SpellEffects(scene);
+  const effects = new SpellEffects();
   const player = new PhysicsScriptPlayer({
     spellEffects: effects,
     soundPlayer: { playPositionalSound: vi.fn().mockResolvedValue(undefined) } as never,

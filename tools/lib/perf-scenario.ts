@@ -529,7 +529,7 @@ export interface PinState {
   urlDegmul: string | null;
   tod: { frozen?: boolean; timeOfDay?: number } | null;
   group: { name?: string; index?: number; pinned?: boolean } | null;
-  /** Sky emitters with an object3D: how many are visible, of how many. Null when the page has no emitter list. */
+  /** Sky emitters with an handle: how many are visible, of how many. Null when the page has no emitter list. */
   sky: { visible: number; total: number } | null;
   boom: number | null;
   /** The camera controller's measured frame rate (SceneTool::m_FramesPerSecond), for the short-boom reason; absent when the page does not expose it. */
@@ -607,7 +607,7 @@ const PIN_SKY_JS = `${HIDE_SKY_EMITTERS_JS}
     if (mode === 'hidden') { hideSkyEmitters(true); return; }
     const p = window.__ac.physicsScriptPlayer;
     if (!p || !p.skyEmitters) throw new Error('skyEmitters shown: window.__ac.physicsScriptPlayer.skyEmitters is missing');
-    for (const s of [...p.skyEmitters]) if (s.object3D) s.object3D.visible = true;
+    for (const s of [...p.skyEmitters]) if (s.handle) s.handle.visible = true;
   };`;
 
 /**
@@ -618,7 +618,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
   const safe = (f) => { try { const v = f(); return v === undefined ? null : v; } catch (_) { return null; } };
   const ac = window.__ac, dbg = window.acDebug;
   const q = safe(() => new URLSearchParams(location.search));
-  const sky = safe(() => { const l = ac.physicsScriptPlayer.skyEmitters; return l ? [...l].filter((x) => x.object3D) : null; });
+  const sky = safe(() => { const l = ac.physicsScriptPlayer.skyEmitters; return l ? [...l].filter((x) => x.handle) : null; });
   return {
     preset: safe(() => ac.gfx.get().active),
     chosenEffects: safe(() => ({ ...ac.gfx.get().chosenEffects })),
@@ -632,7 +632,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
     urlRenderAdapt: safe(() => q.get('renderAdapt')), urlDegmul: safe(() => q.get('degmul')),
     tod: safe(() => ({ frozen: ac.skybox.isTimeOfDayFrozen, timeOfDay: ac.skybox.currentTimeOfDay })),
     group: safe(() => { const g = dbg.dayGroup(); return { name: g.name, index: g.index, pinned: g.pinned }; }),
-    sky: sky === null ? null : { visible: sky.filter((x) => x.object3D.visible).length, total: sky.length },
+    sky: sky === null ? null : { visible: sky.filter((x) => x.handle.visible).length, total: sky.length },
     boom: safe(() => ac.cameraController.cameraDistance),
     fps: safe(() => ac.cameraController.frameRate.fps),
     yaw: safe(() => ac.cameraController.playerYaw),

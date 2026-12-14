@@ -326,12 +326,12 @@ describe('chargen DidMapper 0x25000010 is read again after a streamed miss', () 
   it('ChargenViewAnimator: a missed mapper is retried on the next bind, then kept', () => {
     const state = { miss: true, reads: [] as number[] };
     const animator = new ChargenViewAnimator(fakeDb(state));
-    animator.bind(new THREE.Group(), 1);
-    animator.bind(new THREE.Group(), 1);
+    animator.bindHeritage(1);
+    animator.bindHeritage(1);
     expect(mapperReads(state)).toBe(2);
     state.miss = false;
-    animator.bind(new THREE.Group(), 1);
-    animator.bind(new THREE.Group(), 1);
+    animator.bindHeritage(1);
+    animator.bindHeritage(1);
     expect(mapperReads(state)).toBe(3);
   });
 

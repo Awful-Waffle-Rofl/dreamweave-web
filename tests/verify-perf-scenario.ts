@@ -335,7 +335,7 @@ describe('heading and teleport helpers', () => {
 interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number; /** The bridge URL the page's session connection holds (default local; null = no connection object). */ bridge?: string | null }
 function fakeWindow(over: FakeOpts = {}) {
   const calls: string[] = [];
-  const emitters = [{ object3D: { visible: true } }, { object3D: { visible: true } }];
+  const emitters = [{ handle: { visible: true } }, { handle: { visible: true } }];
   const cameraController = {
     minPitch: -1.4, maxPitch: 1.4, pitch: 0, playerYaw: 0, cameraDistance: 5, viewPitch: 0,
     resetZoom() { calls.push('resetZoom'); this.cameraDistance = 2.871; },
@@ -681,17 +681,17 @@ describe('applyPinsTask', () => {
     expect(w.calls).toContain('pinDayGroup 0');
     expect(w.calls).toContain('freezeTimeOfDay 0.5');
     expect(w.calls).toContain(`setPlayerYaw ${yawForCompass(135).toFixed(6)}`);
-    expect(w.emitters.every((e) => !e.object3D.visible)).toBe(true);
+    expect(w.emitters.every((e) => !e.handle.visible)).toBe(true);
     expect(w.ac.cameraController.pitch).toBeCloseTo((-8 * Math.PI) / 180, 9);
   });
   it('skyEmitters "shown" makes every emitter visible and verifies the count', () => {
     const s = seed(); s.pins.skyEmitters = 'shown';
     const w = fakeWindow();
-    for (const e of w.emitters) e.object3D.visible = false;
+    for (const e of w.emitters) e.handle.visible = false;
     const st = runApply(s, w);
     expect(st.sky).toEqual({ visible: 2, total: 2 });
     expect(judgePins(s, st).checks.find((c) => c.pin === 'skyEmitters')!.ok).toBe(true);
-    for (const e of w.emitters) e.object3D.visible = false;
+    for (const e of w.emitters) e.handle.visible = false;
     expect(judgePins(s, { ...st, sky: { visible: 0, total: 2 } }).checks.find((c) => c.pin === 'skyEmitters')!.ok).toBe(false);
   });
   it('reports which pins do not hold: URL switches missing, day group refused', () => {
@@ -811,10 +811,10 @@ describe('gotoScenarioTask', () => {
   it('late-spawned sky emitters are re-hidden after the settle', async () => {
     const s = seed();
     const w = fakeWindow();
-    const page = pageFor(w, (ms) => { if (ms === s.measure.settleMs) for (const e of w.emitters) e.object3D.visible = true; });
+    const page = pageFor(w, (ms) => { if (ms === s.measure.settleMs) for (const e of w.emitters) e.handle.visible = true; });
     const r = await gotoScenarioTask(page, s);
     expect(r.report?.held).toBe(true);
-    expect(w.emitters.every((e) => !e.object3D.visible)).toBe(true);
+    expect(w.emitters.every((e) => !e.handle.visible)).toBe(true);
   });
   it('same landblock but the wrong cell is not arrived', async () => {
     const s = seed();
