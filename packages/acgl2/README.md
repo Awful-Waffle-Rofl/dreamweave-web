@@ -490,6 +490,20 @@ Differences from three's draw: the markers draw after the alpha pass (an opaque 
 in gamma space (three's SRGB8_ALPHA8 filters in linear light); no tone mapping; an indoor view draws the markers once after both passes (the landscape's depth is already cleared). `tools/acgl2-markers-gl-smoke.ts`
 is the real-GL twin against three (every kind, a depth-test case, the hand-back).
 
+### Scene viewports: a free camera and the viewport's own markers (C11)
+
+A `Viewport` can draw something that is not a creature: `viewport.setLookAt(eye, target, fovDeg, near, far)` replaces the AC creature camera with a free look-at camera in the RENDERER frame (`setCamera` takes the creature camera back), and
+`viewport.markers` is the viewport's own `MarkerPass` (created on first use, drawn after the viewport's objects, before its scissor goes off). The host writes meshes and items exactly as for the world's markers, with three additions:
+
+- `MARKER_SHADE_LIT` (shade 3): Lambert from the item's tint and vertex colour, the hemisphere light (`markers.setHemisphere(sky, ground)`, linear RGB, one value per pass) and the viewport's sun (`setLight`). The face normal comes from screen derivatives
+  of the camera-relative position and is turned toward the viewer, so a mesh needs no normals and no winding. The result is divided by pi, so a face turned square to a sun of intensity 1 reads 1/pi, as three's Lambert does.
+- `MarkerItem.depth`: `MARKER_DEPTH_DEFAULT` (opaque items write depth, blended ones only test), `MARKER_DEPTH_WRITE` (a blended item that also writes, for a floor that must hide what is behind it) or `MARKER_DEPTH_OFF` (no test, no write, for an overlay).
+- Only MATCAP and SPRITE items need a texture; COLOR and LIT shade from the item alone.
+
+The viewport's frame has the world mirror in its projection, so a scene built for an unmirrored right-handed camera is drawn by negating z at the host boundary (`dreamweave/dungeon3d/dungeonShapes.ts sceneToWorldInto`). The renderer-side seam is
+`dreamweave/acgl2/sceneViews.ts` (`Acgl2Installation.sceneViews.open()`): one viewport with an opaque clear, drawn into an offscreen image and read back into the caller's 2D canvas, the way the creature views do. The Dungeon 3D View is its first user.
+Checks: `tests/verify-acgl2-viewport-scene.ts`, `tests/verify-acgl2-host-scene-views.ts`, and the "scene viewport" cases of `tools/lib/acgl2-smoke-page.ts` (run by `tools/acgl2-gl-smoke.ts`).
+
 ### Sky gradient and the sky pre-pass (M6)
 
 DreamWeave puts a gradient sphere under every sky object (`SkyboxRenderer.skyMesh`: a 500-unit sphere on the camera, back faces, no depth write, a ShaderMaterial written raw; horizon = the fog colour, zenith the fog colour dimmed by the sun). It is not retail (retail clears to the fog colour and draws the sky objects over it). Host side: `dreamweave/acgl2/skyGradientAdopter.ts` (`SkyGradientAdopter`), called from the draw hook once per acgl2 frame.
