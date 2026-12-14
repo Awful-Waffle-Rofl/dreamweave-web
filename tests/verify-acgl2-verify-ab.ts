@@ -322,6 +322,7 @@ function perfRig(o: FakeOpts): { open: (host: 'A' | 'B', build: Build) => Promis
       opened.push(`${build}@${host}`);
       return {
         async evaluate(js: string) {
+          if (js.includes('acgl2Info')) return null; // the after-chunk acgl2 state read: these pages have none
           expect(js).toContain("kn.stopAfter = 'none'");
           expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
           log.push(`${build}@${host}`);
@@ -376,7 +377,7 @@ describe('runPerf: two pages, interleaved, builds swapped between pages', () => 
   it('a page whose chunk fails is reported by build, and both pages still close', async () => {
     const closed: string[] = [];
     const open = async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => ({
-      async evaluate() { return build === 'parent' ? { ok: true, cpu: Array(20).fill(5), total: Array(20).fill(8) } : { ok: false, why: 'no game loop hook' }; },
+      async evaluate(js: string) { if (js.includes('acgl2Info')) return null; return build === 'parent' ? { ok: true, cpu: Array(20).fill(5), total: Array(20).fill(8) } : { ok: false, why: 'no game loop hook' }; },
       async waitForTimeout() { /* */ }, async close() { closed.push(build); },
     });
     await expect(runPerf(open, { ...PERF, rounds: 1 })).rejects.toThrow(/candidate: no game loop hook/);

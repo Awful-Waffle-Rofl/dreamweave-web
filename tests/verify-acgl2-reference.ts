@@ -7,10 +7,10 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { ACGL2_ARM, chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, diffImage, diffThreshold, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, driverReadiness, formatShareRange, pixelDecision, pixelFold, determinismFailure, diffImage, diffThreshold, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
-import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { acgl2SamplingFailure, captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { foldExit } from '../tools/lib/acgl2-verify-lib.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
@@ -87,6 +87,77 @@ describe('the capture pins and the in-task variants', () => {
 
 // ---- drivers ------------------------------------------------------------------------------------------------------------------------------------------
 
+describe('an acgl2-labelled build is watched while it is sampled', () => {
+  /** A candidate page whose acgl2 state comes from `info(n)`, n the number of chunks it has run; `asked` counts the state reads. */
+  const pageWith = (info: ((n: number) => unknown) | null): { page: BuildPage; asked: () => number } => {
+    let chunks = 0, asked = 0;
+    return {
+      asked: () => asked,
+      page: {
+        async evaluate(js: string) {
+          if (js.includes('acgl2Info')) { asked++; return info ? info(chunks) : null; }
+          chunks++;
+          return { ok: true, cpu: Array(10).fill(4), total: Array(10).fill(6) };
+        },
+        async waitForTimeout() { /* */ }, async close() { /* */ },
+      },
+    };
+  };
+  const healthy = { failure: null, built: true, enabled: true };
+  const open = (cand: BuildPage, par: BuildPage) => async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => (build === 'candidate' ? cand : par);
+  const OPTS = { reps: 8, chunk: 10, warm: 0, liveTime: false, rounds: 2, budgetMs: 1e9 };
+
+  it('a fake page whose acgl2 fails after rep 3 stops the run with the build and the failure named', async () => {
+    const cand = pageWith((n) => (n > 3 ? { failure: 'device lost', built: true, enabled: true } : healthy));
+    const par = pageWith(null);
+    await expect(runPerf(open(cand.page, par.page), OPTS)).rejects.toThrow('candidate: acgl2 failed during sampling (device lost)');
+  });
+  it('control: the same page while acgl2 stays healthy runs to the end, and was asked after every chunk', async () => {
+    const cand = pageWith(() => healthy), par = pageWith(null);
+    const res = await runPerf(open(cand.page, par.page), OPTS);
+    expect(res.records).toHaveLength(16);
+    expect(cand.asked()).toBe(8);
+  });
+  it('a page without acgl2Info still runs (the reference build)', async () => {
+    const cand = pageWith(null), par = pageWith(null);
+    const res = await runPerf(open(cand.page, par.page), OPTS);
+    expect(res.records).toHaveLength(16);
+  });
+  it('a build labelled three is never asked, even when its page reports a failure', async () => {
+    const cand = pageWith(() => healthy), par = pageWith(() => ({ failure: 'boom', built: false, enabled: false }));
+    const res = await runPerf(open(cand.page, par.page), { ...OPTS, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(res.records).toHaveLength(16);
+    expect(par.asked()).toBe(0);
+  });
+  it('a blank candidate is refused in every form: a failure, not built, not enabled; healthy and absent are fine', () => {
+    expect(acgl2SamplingFailure({ failure: 'x', built: true, enabled: true })).toBe('x');
+    expect(acgl2SamplingFailure({ failure: null, built: false, enabled: true })).toMatch(/not built/);
+    expect(acgl2SamplingFailure({ failure: null, built: true, enabled: false })).toMatch(/not enabled/);
+    expect(acgl2SamplingFailure({ failure: null, built: true, enabled: true })).toBeNull();
+    expect(acgl2SamplingFailure(null)).toBeNull();
+  });
+  it('measureChunk with the acgl2 label asks once; without the label it does not', async () => {
+    const a = pageWith(() => ({ failure: 'late', built: true, enabled: true }));
+    await expect(measureChunk(a.page, 'candidate', { chunk: 10, warm: 0, liveTime: false, driver: 'acgl2' })).rejects.toThrow('candidate: acgl2 failed during sampling (late)');
+    const b = pageWith(() => ({ failure: 'late', built: true, enabled: true }));
+    await measureChunk(b.page, 'candidate', { chunk: 10, warm: 0, liveTime: false, driver: 'three' });
+    expect(b.asked()).toBe(0);
+  });
+});
+
+describe('driverReadiness: the page against its label', () => {
+  it('an acgl2 build must have built acgl2', () => {
+    expect(() => driverReadiness('acgl2', 'built')).not.toThrow();
+    expect(() => driverReadiness('acgl2', 'not-built')).toThrow(/acgl2 not built/);
+    expect(() => driverReadiness('acgl2', 'skipped')).toThrow(/acgl2 not built/);
+  });
+  it('a build labelled three must have no acgl2 at all', () => {
+    expect(() => driverReadiness('three', 'skipped')).not.toThrow();
+    expect(() => driverReadiness('three', 'built')).toThrow('labelled three but the page has acgl2');
+    expect(() => driverReadiness('three', 'not-built')).toThrow('labelled three but the page has acgl2');
+  });
+});
+
 describe('drivers (labels: both are timed through the same plain frame)', () => {
   it('parseDriver', () => {
     expect(parseDriver('three', 'x')).toBe('three');
@@ -113,6 +184,7 @@ describe('drivers (labels: both are timed through the same plain frame)', () => 
     const armSeen: Record<Build, Set<string>> = { parent: new Set(), candidate: new Set() };
     const open = async (_h: 'A' | 'B', build: Build): Promise<BuildPage> => ({
       async evaluate(js: string) {
+        if (js.includes('acgl2Info')) return null; // no acgl2 information on this page: not asked, not a failure
         armSeen[build].add(/arm: "([^"]+)"/.exec(js)![1]);
         return { ok: true, cpu: Array(10).fill(build === 'parent' ? 6 : 4), total: Array(10).fill(build === 'parent' ? 9 : 5) };
       },
@@ -334,6 +406,31 @@ describe('the pixel positive control is thresholded, so it can fail', () => {
     expect(pixelDecision(views, { share: f * 0.99 }, null).controlObserved).toBe(false);
     expect(pixelDecision(views, { share: f }, null).controlObserved).toBe(true);
     expect(pixelDecision(views, null, null)).toMatchObject({ controlObserved: null, code: 0 }); // no control ran: said so, not failed
+  });
+});
+
+describe('pixelFold: a blind positive control sets the exit code whatever the share setting', () => {
+  const view = { trusted: true, diff: { share: 0.2 } };
+  const blind = pixelDecision([view], { share: 0.001 }, null), seen = pixelDecision([view], { share: 0.7 }, null);
+  it('no allowed share, blind control: exit 3 through the gate source', () => {
+    const f = pixelFold(blind, null);
+    expect(f).toEqual({ code: 3, source: 'pixel-gate' });
+    expect(foldExit(0, f.code, f.source)).toBe(3);
+  });
+  it('no allowed share, observed control: report-only, a 20% share does not move the exit code', () => {
+    const f = pixelFold(seen, null);
+    expect(f.source).toBe('pixels');
+    expect(foldExit(0, f.code, f.source)).toBe(0);
+  });
+  it('no allowed share, control not run: report-only; untrusted views alone do not move it', () => {
+    expect(pixelFold(pixelDecision([{ trusted: false, diff: { share: 0.2 } }], null, null), null)).toEqual({ code: 0, source: 'pixels' });
+  });
+  it('a worse perf exit is not downgraded by a blind control', () => {
+    expect(foldExit(4, 3, 'pixel-gate')).toBe(4);
+  });
+  it('with an allowed share the decision folds as before (over 4, blind 3)', () => {
+    expect(pixelFold(pixelDecision([view], { share: 0.7 }, 0.005), 0.005)).toEqual({ code: 4, source: 'pixel-gate' });
+    expect(pixelFold(pixelDecision([{ trusted: true, diff: { share: 0 } }], { share: 0.001 }, 0.005), 0.005)).toEqual({ code: 3, source: 'pixel-gate' });
   });
 });
 

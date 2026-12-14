@@ -20,7 +20,7 @@
  *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3). No default: the default share gate is OFF until the sky is pinned (C4 owns that), so without this flag the pixel step is report-only (gallery and shares). A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps)
- *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): it is timed and captured through the existing three frame, with no acgl2 handle and no acgl2-enabled proof
+ *   --parent-driver three     the parent is the pinned pre-acgl2 three.js client (tools/acgl2-verify-ab.sh --parent-dir/--parent fdf0e334): a label only: it is timed and captured through the same plain page frame as any build, and the page must have no acgl2 (a page that has it is refused)
  *   --candidate-driver acgl2  (default acgl2 for both); drivers that differ make perf a MILESTONE REFERENCE table (candidate - reference with 95% intervals, never a verdict) and pixels a gallery
  *   --mode noise              where does an A/A pixel difference come from: per build, one login, captures at fixed gaps (--gap-s 5, --settle-s 30) plus in-task clock-shifted and reseeded renders
  *   --budget-min 50 --label L --runs-dir runs-acgl2
@@ -37,7 +37,7 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { armMean, foldExit, formatPerfVerdict, perfExitCode, DEFAULT_REPS, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, runNoise, runPerf, runPixels, type Build, type BuildPage, type Drivers } from './lib/acgl2-verify-run.ts';
-import { CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, DEFAULT_SHARE_GATE, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, diffImage, diffThreshold, formatNoise, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
+import { CALIBRATED_MAX_SHARE, CALIBRATION_RUNS, DEFAULT_SHARE_GATE, formatShareRange, pixelDecision, DEFAULT_PIXEL_THRESHOLD, calibrationMismatch, controlFloor, controlSeen, determinismFailure, driverReadiness, diffImage, diffThreshold, formatNoise, pixelFold, formatReferenceReport, parseDriver, pngOfRgba, referenceReport, galleryStem, writeGallery, type Driver, type GalleryView, type ThresholdDiff } from './lib/acgl2-reference-lib.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
@@ -138,8 +138,8 @@ async function main(): Promise<number> {
       const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
       if (!fin.found) throw new Error(`${build}: game loop not found`);
       const built = await prebuildAcgl2(pp, log);
-      // An acgl2 build must have built acgl2 (readiness, not a proof of the frame); the pre-acgl2 reference has none to build.
-      if (drivers[build] === 'acgl2' && built !== 'built') throw new Error(`${build}: acgl2 not built (the build predates acgl2, or it did not finish)`);
+      // The page against its label: an acgl2 build must have built acgl2, a build labelled three must have none (a wrong label would time acgl2 as the reference).
+      try { driverReadiness(drivers[build], built); } catch (e) { throw new Error(`${build}: ${(e as Error).message}`); }
     } catch (e) { await bp.close(); throw e; }
     log(`[verify] ${build} ready on page ${host} (${build === 'parent' ? parentSha : candidateSha})`);
     return bp;
@@ -153,7 +153,7 @@ async function main(): Promise<number> {
       const cross = drivers.parent !== drivers.candidate;
       const refName = drivers.parent === 'three' ? 'three.js reference' : 'parent';
       if (args.mode === 'perf' || args.mode === 'both') {
-        const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs }, log);
+        const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs, drivers }, log);
         const report = referenceReport(res.records, undefined, args.rounds >= 2 ? res.rounds[0].reps : undefined);
         const code = cross ? (report.judged && !res.stopped ? 0 : 3) : perfExitCode(res.verdict);
         writeFileSync(join(dir, 'verify-perf.json'), JSON.stringify({ scenario: args.scenario, parent: parentSha, candidate: candidateSha, drivers, time: args.time, chunk: args.chunk, warm: args.warm, rounds: res.rounds, at: new Date().toISOString(), verdict: cross ? undefined : res.verdict, reference: cross ? report : undefined, stopped: res.stopped, chunks: res.records }) + '\n');
@@ -200,7 +200,8 @@ async function main(): Promise<number> {
         writeGallery(dir, views, { title: `${args.label}: ${refName} vs candidate`, reference: `${parentSha} ${drivers.parent}`, candidate: `${candidateSha} ${drivers.candidate}`, threshold: thr, allowedShare: maxShare, summary, notes: [cross ? 'Different renderers: pixel differences are expected; read the images.' : 'Same renderer on both sides (an A/A pair when the trees are the same).', `time of day, weather and day group pinned; clock ${args.pinClock ? 'and Date pinned to constants' : 'frozen at the page reading'}`] }, images);
         writeFileSync(join(dir, 'verify-pixels.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, drivers, views: args.views, sweepDeg: args.sweepDeg, threshold: thr, maxShare, maxShareSource: maxShare === null ? 'none' : args.maxShareSource, maxShareNote, provisional: maxShare !== null && args.maxShareSource === 'calibrated', controlFloor: controlFloor(), pinClock: args.pinClock, at: new Date().toISOString(), control: res.control, code, summary, pairs: views.map((v) => ({ scene: v.scene, view: v.view, yawRad: v.yawRad, trusted: v.trusted, why: v.why, diff: v.diff })) }) + '\n');
         console.log(`\npixels (${args.label}): ${refName} ${parentSha} (${drivers.parent}) vs candidate ${candidateSha} (${drivers.candidate})\n\n| scene | view | share over ${thr} | px | max delta | box | trusted |\n|---|---|---|---|---|---|---|\n${views.map((v) => `| ${v.scene} | ${v.view} | ${v.diff ? (v.diff.share * 100).toFixed(3) + '%' : '-'} | ${v.diff?.n ?? '-'} | ${v.diff?.maxD ?? '-'} | ${v.diff?.bbox ? v.diff.bbox.join(',') : '-'} | ${v.trusted ? 'yes' : 'NO (' + v.why.join('; ') + ')'} |`).join('\n')}\n\n${summary}\ngallery: ${join(dir, 'index.html')}`);
-        note(code, maxShare === null ? 'pixels' : 'pixel-gate');
+        const fold = pixelFold({ over: overCount, untrusted, controlObserved, code }, maxShare);
+        note(fold.code, fold.source);
       } else if (args.mode === 'pixels' || args.mode === 'both') { log('[verify] pixels skipped: the wall-clock budget was spent by the perf half (the exit code is unchanged)'); }
       if (args.mode === 'noise') {
         // Each build's result is printed and written the moment that build is done (verify-noise.json grows build by build), so a later build failing or the budget ending loses nothing.

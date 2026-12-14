@@ -1,8 +1,9 @@
 /**
  * The milestone comparison against the pinned pre-acgl2 client (tools/acgl2-verify-ab.ts with `--parent-driver three`): pure parts.
  *
- * The reference build (dreamweave-web fdf0e334, the last main commit merged into acgl2) draws everything with three.js; the candidate is an acgl2 build with three switched off
- * (`acgl2-threeoff`). The two draw with different shading code, so nothing here is a pass/fail identity test:
+ * The reference build (dreamweave-web fdf0e334, the last main commit merged into acgl2) draws everything with three.js; the candidate is an acgl2 build, which draws the world itself and has no three.js
+ * fallback. Both are timed and captured through the same plain page frame: no switch is set on either, and `--parent-driver` / `--candidate-driver` are labels only (what the page must be, whether
+ * acgl2 is watched while sampling, what a differing pair means). The two draw with different shading code, so nothing here is a pass/fail identity test:
  *   - perf: candidate - reference per rep, CPU, CPU+sync and GPU (CPU+sync - CPU) with two-sided 95% intervals. A milestone reference, not a not-worse verdict;
  *   - pixels: a per-pixel channel-delta threshold, the share of pixels over it and their box per view, and a gallery (reference, candidate, diff PNGs and an index.html).
  * Two builds of ONE renderer (an A/A pair) go through the same code, which is how the allowed pixel share is calibrated (docs/acgl2-verify.md).
@@ -13,8 +14,17 @@ import { PNG } from 'pngjs';
 import { mean, type ChunkRecord } from './acgl2-ab-lib.ts';
 import { COLUMNS, MIN_REPS, crossoverEstimate, deltasByRep, gpuRecords, type Column } from './acgl2-verify-lib.ts';
 
-/** Which renderer family a build is: `three` the pinned pre-acgl2 reference client, `acgl2` an acgl2 build. A LABEL only: every build is timed and captured through the same plain page frame (no switch is set, no acgl2 handle is asked for); drivers that differ make the perf output a milestone reference and the pixels a gallery. */
+/** Which renderer family a build is, as the operator labels it: `three` the pinned pre-acgl2 reference client (no acgl2 in the page), `acgl2` an acgl2 build. The label does NOT choose a frame: every build is timed and captured through the same plain page frame (no switch is set). It decides what the page must be (`driverReadiness`), whether acgl2 is watched while sampling, and what a differing pair means (perf a milestone reference table, pixels a gallery). */
 export type Driver = 'acgl2' | 'three';
+
+/** What `prebuildAcgl2` found on the page: acgl2 built, acgl2 present but not built in time, or no acgl2 at all. */
+export type PrebuildState = 'built' | 'not-built' | 'skipped';
+
+/** The page against its label: an acgl2 build must have built acgl2; a build labelled three must have no acgl2 at all. Throws the refusal text, otherwise returns. */
+export function driverReadiness(driver: Driver, built: PrebuildState): void {
+  if (driver === 'acgl2' && built !== 'built') throw new Error('acgl2 not built (the build predates acgl2, or it did not finish)');
+  if (driver === 'three' && built !== 'skipped') throw new Error('labelled three but the page has acgl2');
+}
 
 export function parseDriver(raw: string, flag: string): Driver {
   if (raw !== 'acgl2' && raw !== 'three') throw new Error(`--${flag} is acgl2 or three`);
@@ -141,6 +151,15 @@ export function pixelDecision(views: ReadonlyArray<{ trusted: boolean; diff: { s
   const controlObserved = controlSeen(control);
   const code = over > 0 ? 4 : (untrusted > 0 || views.length === 0 || controlObserved === false) ? 3 : 0;
   return { over, untrusted, controlObserved, code };
+}
+
+/**
+ * What a pixel step adds to the tool's exit code. With an allowed share (`--max-share`, or a calibrated one) the whole decision folds like a perf result (4 over, 3 untrusted or blind). Without one
+ * the step is report-only EXCEPT a blind positive control: a comparison that could not have seen a difference is not a result, so it exits 3 whatever the share setting (cross-renderer pairs too).
+ */
+export function pixelFold(d: PixelDecision, maxShare: number | null): { code: number; source: 'pixels' | 'pixel-gate' } {
+  if (maxShare !== null) return { code: d.code, source: 'pixel-gate' };
+  return d.controlObserved === false ? { code: 3, source: 'pixel-gate' } : { code: 0, source: 'pixels' };
 }
 
 /** "min 0.144% max 0.232%" of the view shares, or "no views" (never Infinity). */

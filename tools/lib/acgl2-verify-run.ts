@@ -28,18 +28,43 @@ export interface PerfRunOptions extends PerfVerdictOptions {
   /** Wall-clock ceiling in ms, checked between chunks. */
   budgetMs: number;
   now?: () => number;
+  /** Which family each build is (default both acgl2): an acgl2-labelled build is checked for an acgl2 failure after every chunk. */
+  drivers?: Drivers;
 }
 
 export interface ChunkResult { ok: boolean; why?: string; cpu: number[]; total: number[]; capture?: Capture }
 
 export interface PerfRunResult { records: ChunkRecord[]; verdict: PerfVerdict; rounds: Array<{ round: number; host: Record<Build, Host>; reps: number }>; stopped: string | null }
 
-/** Reads one chunk of the page's own frame (the same for the reference build and an acgl2 build: no switch, no acgl2 proof). */
-export async function measureChunk(page: BuildPage, build: Build, o: { chunk: number; warm: number; liveTime: boolean }): Promise<{ cpu: number[]; total: number[] }> {
+/** Reads the page's acgl2 state after a chunk: null when the page has no `acDebug.acgl2Info` (the pre-acgl2 reference build, a fake page). */
+export const ACGL2_INFO_JS = `(() => { const d = window.acDebug; if (!d || typeof d.acgl2Info !== 'function') return null; const i = d.acgl2Info(); return i ? { failure: i.failure === undefined ? null : i.failure, built: !!i.built, enabled: !!i.enabled } : null; })()`;
+
+/**
+ * Why an acgl2-labelled page was not drawing by acgl2 while it was sampled, or null when it was (or when the page has no acgl2 information at all). A failed acgl2 leaves a blank world
+ * and every frame is a cheap clear: timed anyway, that candidate would be certified fast.
+ */
+export function acgl2SamplingFailure(info: unknown): string | null {
+  if (info === null || info === undefined || typeof info !== 'object') return null;
+  const i = info as { failure?: unknown; built?: unknown; enabled?: unknown };
+  if (i.failure !== null && i.failure !== undefined) return String(i.failure);
+  if (!i.built) return 'acgl2 is not built';
+  if (!i.enabled) return 'acgl2 is not enabled';
+  return null;
+}
+
+/**
+ * Reads one chunk of the page's own frame (the same for the reference build and an acgl2 build: no switch, no enabled proof BEFORE the chunk). For an acgl2-labelled build the page's acgl2 state is read
+ * AFTER the chunk and a failure, an unbuilt or a disabled acgl2 throws; a page without `acgl2Info` is not asked.
+ */
+export async function measureChunk(page: BuildPage, build: Build, o: { chunk: number; warm: number; liveTime: boolean; driver?: Driver }): Promise<{ cpu: number[]; total: number[] }> {
   if (page.front) await page.front();
   const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, o.warm, o.chunk, { liveTime: o.liveTime, timedOnly: true })) as ChunkResult;
   if (!r.ok) throw new Error(`${build}: ${r.why ?? 'chunk failed'}`);
   if (r.cpu.length !== o.chunk || r.total.length !== o.chunk) throw new Error(`${build}: the chunk returned ${r.cpu.length} timings, expected ${o.chunk}`);
+  if ((o.driver ?? 'three') === 'acgl2') {
+    const failure = acgl2SamplingFailure(await page.evaluate(ACGL2_INFO_JS));
+    if (failure !== null) throw new Error(`${build}: acgl2 failed during sampling (${failure})`);
+  }
   return { cpu: r.cpu, total: r.total };
 }
 
@@ -59,7 +84,7 @@ export async function runPerf(
       for (const rep of round.reps) {
         for (const build of repOrder(rep)) {
           if (now() - started >= o.budgetMs) { stopped = `wall-clock budget spent at rep ${rep} ${build}`; break; }
-          const m = await measureChunk(pages[build]!, build, o);
+          const m = await measureChunk(pages[build]!, build, { ...o, driver: (o.drivers ?? ACGL2_DRIVERS)[build] });
           records.push({ rep, arm: build, cpu: m.cpu, total: m.total });
           const mc = m.cpu.reduce((a, b) => a + b, 0) / m.cpu.length, mt = m.total.reduce((a, b) => a + b, 0) / m.total.length;
           log(`[verify] round ${round.round} rep ${rep} ${build} (page ${round.host[build]}): cpu ${mc.toFixed(2)} ms, total ${mt.toFixed(2)} ms`);
