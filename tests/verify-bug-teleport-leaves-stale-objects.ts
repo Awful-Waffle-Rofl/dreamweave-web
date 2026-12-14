@@ -30,7 +30,7 @@ import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { isCellLoaded, NONVISIBLE_OBJECT_DESTRUCTION_TIME, type ViewerLoadPoint } from '../packages/renderer/src/world/ObjectMaint.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { carriesLights } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { carriesLights } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
 import { playCreationDefaultScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/index.js';
@@ -154,7 +154,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(mesh.visible).toBe(true);
     expect(systems.size).toBe(1);
     expect(sounds.length).toBe(1);
-    expect(carriesLights(portal)).toBe(true); // the Setup lights are acgl2's now (ServerObjects.collectLights); the host notes that the object has them
+    expect(carriesLights(portal, portal.physicsState)).toBe(true); // the Setup lights are acgl2's now (ServerObjects.collectLights); the host notes that the object has them
 
     // Teleport into a dungeon (sealed): the landscape is released.
     v = viewer({ viewerCellId: 0x01D90108, sealed: true });

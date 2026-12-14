@@ -336,7 +336,7 @@ const STALE_LIT: LightingLevels = { luminosity: NaN, diffuse: NaN } as LightingL
 function stateOf(o: Pick<FeedObject, 'physicsState'>): number { const p = o.physicsState; return typeof p === 'number' ? p | 0 : 0; }
 
 /** The object has Setup lights that burn: its Setup has LightInfos (the host noted it) and PhysicsState has LightingOn (`CPartArray::InitLights @ 00518c00`, `set_state @ 00514dd0`). */
-function carriesLights(o: Pick<FeedObject, 'setupHasLights'>, ps: number): boolean { return o.setupHasLights === true && (ps & PhysicsState.LightingOn) !== 0; }
+export function carriesLights(o: Pick<FeedObject, 'setupHasLights'>, ps: number): boolean { return o.setupHasLights === true && (ps & PhysicsState.LightingOn) !== 0; }
 
 /** The scale the layer would use for an ObjScale (it takes a non-finite or non-positive one as 1). */
 function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }

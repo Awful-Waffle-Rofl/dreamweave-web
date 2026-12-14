@@ -200,14 +200,9 @@ export interface AnimLodRecord {
   deathSeen: boolean;
 }
 
-/** Retail keeps a LightingOn object's Setup lights in its cell whether or not the cell is drawn (`CPartArray::AddLightsToCell @ 00517ea0`): the flood cull does not take such an object. */
-export function carriesLights(obj: Pick<ServerObject, 'physicsState' | 'setupHasLights'>): boolean {
-  return obj.setupHasLights === true && (obj.physicsState & PhysicsState.LightingOn) !== 0;
-}
-
 export interface ServerObject {
   guid: number;
-  /** The object's Setup has at least one LightInfo (noted at create and on a mesh rebuild; the flood cull's light exemption, `carriesLights`). */
+  /** The object's Setup has at least one LightInfo (noted at create and on a mesh rebuild; the feed reads it with PhysicsState LightingOn to keep a lit object that is not drawn in its cell, `keepLit`). */
   setupHasLights?: boolean;
   name: string;
   /** CORE.10.e — WeenieHeaderFlag.PluralName from the wire (''/undefined =
@@ -2511,8 +2506,8 @@ export class ServerObjectManager {
   }
 
   /**
-   * Whether the object's Setup has any LightInfo (a lit lamp, torch or projectile): the flood cull's light exemption reads it with PhysicsState LightingOn
-   * (`carriesLights`). The lights themselves live in acgl2 (ServerObjects.collectLights), built from the object's state.
+   * Whether the object's Setup has any LightInfo (a lit lamp, torch or projectile): the object feed reads it with PhysicsState LightingOn to keep a lit object that no cull
+   * draws in its cell (`keepLit`). The lights themselves live in acgl2 (ServerObjects.collectLights), built from the object's state.
    */
   private noteSetupLights(obj: ServerObject): void {
     if (!obj.setupId) { obj.setupHasLights = false; return; }
@@ -2882,9 +2877,9 @@ export class ServerObjectManager {
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
-      // An object that burns Setup lights is exempt from the PVS cull too (as from the flood cull, `applyFloodCull`), so a lamp lights the same whether it was first seen reached or culled.
+      // A lit object in a culled cell is culled like any other: nothing draws it, and the object feed still keeps its lights (`keepLit`: retail leaves them in the cell).
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
-        && cellDrawn(objCellId) === false && !carriesLights(obj);
+        && cellDrawn(objCellId) === false;
       // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
       this.applyVisibility(obj);
     }
@@ -2897,9 +2892,9 @@ export class ServerObjectManager {
    * whose statics spill into those; null = the flood has no answer, nothing is judged) and the player's cell (`playerCellForFlood`; its own cell is never judged).
    *
    * The verdict is the object's record (`drawn` false) and `_culledByCell`, as the PVS rule's: `root.visible` is NOT written (the next updateInteriorVisibility recomputes both, so it
-   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder), a root already hidden, and a root holding a light
-   * (a LightingOn object's carrier: its light stays in the pool, and a light is not behind a wall for the cells it reaches). Not kept: the measurement-budget holds, which only
-   * spread work over frames.
+   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder) and a root already hidden. Not kept: the
+   * measurement-budget holds, which only spread work over frames, and the light exemption: an object with Setup lights is culled like any other (nothing draws it) and the object
+   * feed keeps its lights in the cell undrawn (`keepLit`; retail `leave_cell` is the only thing that takes them out).
    */
   applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void {
     if (drawnCells === null) return;
@@ -2909,7 +2904,6 @@ export class ServerObjectManager {
       if (!mesh || rec === undefined || obj._culledByCell === true || !mesh.visible || mesh.parent !== this.scene) continue;
       const cell = objectFloodCell(((mesh.userData.objCellId as number | undefined) ?? 0) & 0xffff, playerCell) & 0xffff;
       if (cell < 0x100 || drawnCells.has(cell)) continue;
-      if (carriesLights(obj)) continue;
       obj._culledByCell = true;
       rec.drawn = false;
     }

@@ -7,15 +7,16 @@
  *    (constructor default state 0x00400c08 includes 0x800).
  *
  * Ours (C1b-3f-4): the lights are acgl2's (`ServerObjects.collectLights`, tests/verify-acgl2-object-lights.ts pins where they are, which list and when). The host's part is
- * small: note whether the object's Setup has any LightInfo (`setupHasLights`, at create and on a mesh rebuild), keep the PhysicsState the feed passes to acgl2, and
- * exempt a lit object from the dungeon flood cull (`carriesLights`, tests/verify-acgl2-object-flood-cull.ts). The three PointLights and their light carrier are deleted.
+ * small: note whether the object's Setup has any LightInfo (`setupHasLights`, at create and on a mesh rebuild) and keep the PhysicsState the feed passes to acgl2, which keeps a lit
+ * object that no cull draws in its cell (`keepLit`, tests/verify-acgl2-object-feed.ts). The three PointLights and their light carrier are deleted.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
-import { ServerObjectManager, carriesLights } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { carriesLights } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';
 
@@ -55,19 +56,19 @@ describe('ServerObjectManager - the host notes what acgl2 needs of an object tha
     const { som } = makeSom({ lights: new Map([[0, light()]]) });
     const obj = som.createObject(base({ physicsState: PhysicsState.LightingOn }))!;
     expect(obj.setupHasLights).toBe(true);
-    expect(carriesLights(obj)).toBe(true);
+    expect(carriesLights(obj, obj.physicsState)).toBe(true);
     som.setPhysicsState(obj.guid, PhysicsState.Gravity);
-    expect(carriesLights(obj)).toBe(false);
+    expect(carriesLights(obj, obj.physicsState)).toBe(false);
     som.setPhysicsState(obj.guid, PhysicsState.Gravity | PhysicsState.LightingOn);
-    expect(carriesLights(obj)).toBe(true);
+    expect(carriesLights(obj, obj.physicsState)).toBe(true);
   });
 
   it('an object without LightingOn never carries lights, and a Setup with no LightInfo never does either', () => {
     const lit = makeSom({ lights: new Map([[0, light()]]) });
-    expect(carriesLights(lit.som.createObject(base({ physicsState: PhysicsState.Gravity }))!)).toBe(false);
+    expect((() => { const g = lit.som.createObject(base({ physicsState: PhysicsState.Gravity }))!; return carriesLights(g, g.physicsState); })()).toBe(false);
     const plain = makeSom({ lights: new Map() });
     const obj = plain.som.createObject(base({ physicsState: PhysicsState.LightingOn }))!;
-    expect([obj.setupHasLights, carriesLights(obj)]).toEqual([false, false]);
+    expect([obj.setupHasLights, carriesLights(obj, obj.physicsState)]).toEqual([false, false]);
   });
 
   it('an appearance rebuild keeps the note (on the new mesh) and the object scale', () => {
@@ -77,7 +78,7 @@ describe('ServerObjectManager - the host notes what acgl2 needs of an object tha
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     som.updateAppearance({ guid: obj.guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 1 } as any);
     expect(obj.mesh).not.toBe(old);
-    expect(carriesLights(obj)).toBe(true);
+    expect(carriesLights(obj, obj.physicsState)).toBe(true);
     expect(obj.mesh!.scale.x).toBeCloseTo(1.5, 6);
   });
 });
