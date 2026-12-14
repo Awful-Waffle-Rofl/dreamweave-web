@@ -60,7 +60,8 @@ describe('arm table', () => {
     // the sky takeover arm (M6): acgl2 with the gradient and the pre-pass on three, nothing else changed
     expect(ARM_SPECS.filter((a) => a.sky === false).map((a) => a.name).sort()).toEqual(['acgl2-nosky', 'opaque', 'opaque-discard', 'opaque-scissor', 'sky']); // the arms that stop early never take the takeover
     expect(ARM_SPECS.filter((a) => a.sky === true).map((a) => a.name)).toEqual(['acgl2-sky']);
-    expect(ARM_SPECS.filter((a) => a.shadow === true).map((a) => a.name)).toEqual(['acgl2-shadow', 'acgl2-threeoff-shadow']); // the M6 lightweight sun shadow arm (knobs.shadow)
+    expect(ARM_SPECS.filter((a) => a.shadow === true).map((a) => a.name)).toEqual(['acgl2-shadow']);
+    expect(ARM_SPECS.filter((a) => a.shadow === false).map((a) => a.name)).toEqual(['acgl2-threeoff-noshadow']); // the M6 lightweight sun shadow arm (knobs.shadow)
     expect(chunkTaskJs('acgl2-shadow', 2, 3)).toContain('shadow = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('shadow = null'); // every other arm leaves the page's own value
     expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('sky = false');
@@ -232,7 +233,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const loopArgs: Array<number | undefined> = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, threeOff: false, gpuProbe: 'none', particles: true };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, threeOff: false, shadow: null as boolean | null, gpuProbe: 'none', particles: true };
   const anim = { quantum: true, blend: true };
   const seenQuantum: boolean[] = [];
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
@@ -351,9 +352,9 @@ describe('chunk page task (against a fake page)', () => {
     for (const a of ARM_SPECS) expect(chunkTaskJs(a.name, 2, 3)).not.toContain('`');
   });
   it('the threeoff arm: only it forces knobs.threeOff on for the loop, and the page value (off or on) is saved and put back; no other arm writes the knob', () => {
-    expect(ARM_SPECS.filter((a) => a.threeOff === true).map((a) => a.name)).toEqual(['acgl2-threeoff', 'acgl2-threeoff-shadow']);
-    expect(armSpec('acgl2-threeoff-shadow')).toMatchObject({ on: true, shadow: true, threeOff: true });
-    expect(chunkTaskJs('acgl2-threeoff-shadow', 2, 3)).toMatch(/\bshadow = true[^;]*\bthreeOff = true/);
+    expect(ARM_SPECS.filter((a) => a.threeOff === true).map((a) => a.name)).toEqual(['acgl2-threeoff', 'acgl2-threeoff-noshadow']);
+    expect(armSpec('acgl2-threeoff-noshadow')).toMatchObject({ on: true, shadow: false, threeOff: true });
+    expect(chunkTaskJs('acgl2-threeoff-noshadow', 2, 3)).toMatch(/\bshadow = false[^;]*\bthreeOff = true/);
     expect(armSpec('acgl2-threeoff')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default' });
     for (const pageValue of [false, true]) {
       const f = fakePage();
@@ -370,6 +371,14 @@ describe('chunk page task (against a fake page)', () => {
         expect(f.seenKnobs.every((k) => k.threeOff === pageValue)).toBe(true);
         expect(f.knobs.threeOff).toBe(pageValue);
       }
+    }
+  });
+  it('a forced shadow knob (true or false) is put back to the page value null, not to false', () => {
+    for (const arm of ['acgl2-shadow', 'acgl2-threeoff-noshadow']) {
+      const f = fakePage();
+      f.run(arm, 1, 1);
+      expect(f.knobs.shadow, arm).toBeNull();
+      expect((f.win as unknown as { __acgl2ShadowDefault?: unknown }).__acgl2ShadowDefault, arm).toBeUndefined();
     }
   });
   it('the shadow arms: only the two noshadow arms force the shadows effect off (persist false) for the loop and put the page value back; every other arm never writes it', () => {
@@ -669,10 +678,10 @@ describe('cellVerdict (the tool\'s whole decision) and parseToleranceMs', () => 
   it('verdictRun: a three-off stand-in is judged as acgl2 against three and its failure reaches the exit code (a slower stand-in is 4, a faster one 0)', () => {
     const as = (recs: ChunkRecord[], name: string): ChunkRecord[] => recs.map((r) => (r.arm === 'acgl2' ? { ...r, arm: name } : r));
     const o = { gpu: true, gpuToleranceMs: 0.2 };
-    const fast = verdictRun(as(faster, 'acgl2-threeoff-shadow'), ['three', 'acgl2-threeoff-shadow'], o);
+    const fast = verdictRun(as(faster, 'acgl2-threeoff-noshadow'), ['three', 'acgl2-threeoff-noshadow'], o);
     expect(fast).toMatchObject({ exitCode: 0, missing: [] });
-    expect(fast.rows.map((r) => r.arm)).toEqual(['acgl2-threeoff-shadow']);
-    const slow = verdictRun(as(slower, 'acgl2-threeoff-shadow'), ['three', 'acgl2-threeoff-shadow'], o);
+    expect(fast.rows.map((r) => r.arm)).toEqual(['acgl2-threeoff-noshadow']);
+    const slow = verdictRun(as(slower, 'acgl2-threeoff-noshadow'), ['three', 'acgl2-threeoff-noshadow'], o);
     expect(slow.exitCode).toBe(4);
     expect(slow.rows[0].verdict.pass).toBe(false);
     // One failing stand-in among passing arms still fails the run (the worst exit wins).
@@ -682,8 +691,8 @@ describe('cellVerdict (the tool\'s whole decision) and parseToleranceMs', () => 
   });
   it('verdictRun: a requested stand-in (or three) with no chunk records has nothing to judge and is a hard failure, never 0', () => {
     const o = { gpu: false, gpuToleranceMs: 0.2 };
-    const none = verdictRun(faster, ['three', 'acgl2', 'acgl2-threeoff-shadow'], o);
-    expect(none.missing).toEqual(['acgl2-threeoff-shadow']);
+    const none = verdictRun(faster, ['three', 'acgl2', 'acgl2-threeoff-noshadow'], o);
+    expect(none.missing).toEqual(['acgl2-threeoff-noshadow']);
     expect(none.exitCode).toBe(3);
     const noThree = verdictRun(faster.filter((r) => r.arm !== 'three').map((r) => ({ ...r, arm: 'acgl2-threeoff' })), ['three', 'acgl2-threeoff'], o);
     expect(noThree).toMatchObject({ exitCode: 3, missing: ['acgl2-threeoff'] });

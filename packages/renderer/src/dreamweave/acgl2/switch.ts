@@ -266,7 +266,7 @@ export function acgl2SkyFromSearch(search: string): boolean {
 
 /**
  * `?acgl2shadow=1` (also `on`, `true`, `yes`) forces acgl2's own sun shadow on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off; no parameter, or anything else, is `null`:
- * the default, which `shadowWanted` resolves per frame (on under `threeOff`, off while three draws the frame).
+ * the default, which `shadowWanted` resolves to on (the host's `shadows` effect, High tier, still gates the fit).
  */
 export function acgl2ShadowFromSearch(search: string): boolean | null {
   const raw = new URLSearchParams(search).get('acgl2shadow');
@@ -276,9 +276,9 @@ export function acgl2ShadowFromSearch(search: string): boolean | null {
   return null;
 }
 
-/** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else it follows `threeOff` (the host's `shadows` effect still gates the fit). */
-export function shadowWanted(knobs: { readonly shadow: boolean | null; readonly threeOff: boolean }): boolean {
-  return knobs.shadow ?? knobs.threeOff === true;
+/** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else on (the host's `shadows` effect still gates the fit). */
+export function shadowWanted(knobs: { readonly shadow: boolean | null }): boolean {
+  return knobs.shadow ?? true;
 }
 
 /** `?acgl2horizon=0` (also `off`, `false`, `no`) keeps the horizon ring on three; anything else, or no parameter, lets acgl2 draw it. */

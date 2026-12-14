@@ -1,5 +1,5 @@
 /**
- * acgl2 M6 lightweight sun shadow, host side: the knob (`?acgl2shadow=1` forces it on, `=0` off, no parameter follows threeOff: off while three draws the frame; the threeOff half of the gate is verify-acgl2-shadow-threeoff.ts), the near-cascade record the shadow pass publishes
+ * acgl2 M6 lightweight sun shadow, host side: the knob (`?acgl2shadow=1` forces it on, `=0` off, no parameter is on; the tier gate is verify-acgl2-shadow-threeoff.ts), the near-cascade record the shadow pass publishes
  * (gfx/shadows/live.ts `acgl2ShadowRecord`, written by pass.ts), and the install's step after `beginFrame` that hands the map to acgl2 only on frames acgl2 draws.
  */
 import * as THREE from 'three';
@@ -30,13 +30,9 @@ describe('the knob', () => {
     expect(createAcgl2Handle('?acgl2shadow=0').knobs.shadow).toBe(false);
   });
 
-  it('shadowWanted: an explicit knob wins either way; the default follows threeOff (on under it, off while three draws the frame)', () => {
-    const rows: Array<[boolean | null, boolean, boolean]> = [
-      [null, false, false], [null, true, true],
-      [true, false, true], [true, true, true],
-      [false, false, false], [false, true, false],
-    ];
-    for (const [shadow, threeOff, want] of rows) expect(shadowWanted({ shadow, threeOff }), `shadow ${String(shadow)} threeOff ${String(threeOff)}`).toBe(want);
+  it('shadowWanted: an explicit knob wins either way; the default is on', () => {
+    const rows: Array<[boolean | null, boolean]> = [[null, true], [true, true], [false, false]];
+    for (const [shadow, want] of rows) expect(shadowWanted({ shadow }), `shadow ${String(shadow)}`).toBe(want);
   });
 });
 
@@ -251,8 +247,8 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
     expect(acgl2ShadowRecord.takeover).toBeNull();
   });
 
-  it('gate matrix, hybrid frame (threeOff off): the page parameter decides, and only an explicit =1 hands the map to acgl2 (absent and =0 leave the shadow to three)', async () => {
-    const rows: Array<[string, boolean]> = [['', false], ['?acgl2shadow=1', true], ['?acgl2shadow=0', false]];
+  it('gate matrix: absent and =1 hand the map to acgl2, =0 does not', async () => {
+    const rows: Array<[string, boolean]> = [['', true], ['?acgl2shadow=1', true], ['?acgl2shadow=0', false]];
     for (const [search, drawn] of rows) {
       const calls: string[] = [];
       const r = installRig(calls, search);
