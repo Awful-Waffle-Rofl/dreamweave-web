@@ -1,11 +1,10 @@
 /**
- * acgl2 world particles (A4.4c): the emitters three.js simulates for statics, scenery, server objects and the player are DRAWN by acgl2 (`WorldParticleAdopter`).
+ * acgl2 world particles (A4.4c): the emitters three.js simulates for statics, scenery, server objects and the player are DRAWN by acgl2 (`WorldParticleAdopter`), and by nothing else.
  * What each stage RECEIVES, no dats:
- *  1. the twin: the particles acgl2 lays out for an adopted emitter are the ones three's own layout wrote for the same simulation state (position, size, orientation,
- *     opacity, per particle), and three draws none of them once acgl2 has them (its meshes are hidden and `update` writes no instances);
- *  2. the hand-off is total in both directions: a frame three draws alone gives every system back with its instances re-laid out, nothing is adopted twice, nothing is lost;
- *  3. the lifecycle three owns still holds under adoption: a hidden owner, a degraded-out emitter, a stopped emitter playing out, a disposed system, a swapped manager;
- *  4. what acgl2 cannot draw (no hardware GfxObj model, a bare emitter, a sky-pass emitter) stays three's;
+ *  1. the layout: the particles acgl2 lays out for an adopted emitter are the simulation's own state (position, size, orientation, opacity, per particle);
+ *  2. the hand-off is total in both directions: a frame acgl2 does not draw releases every system, nothing is adopted twice, nothing is lost;
+ *  3. the lifecycle the system owns still holds under adoption: a hidden owner, a degraded-out emitter, a stopped emitter playing out, a disposed system, a swapped manager;
+ *  4. what acgl2 cannot draw (no hardware GfxObj model, a bare emitter, a sky-pass emitter) is absent;
  *  5. acgl2's own step never touches an adopted simulation (one step owner).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -32,7 +31,7 @@ function info(over: Record<string, unknown> = {}): ParticleEmitterInfo {
   } as unknown as ParticleEmitterInfo;
 }
 
-/** The emitter's sprite as three draws it: the square with no degrade chain (`PLAIN`, a level-0 quad), or with the billboard level (the fallback's own chain, mode 2). */
+/** The emitter's sprite as the host resolves it: the square with no degrade chain (`PLAIN`, a level-0 quad), or with the billboard level (the fallback's own chain, mode 2). */
 const PLAIN = { gfx: { ...fallbackParticleGfx(1), degrades: [] } };
 const BILLBOARD = { gfx: fallbackParticleGfx(1) };
 const BIG = 3.4028234663852886e38;
@@ -76,11 +75,11 @@ const seeded = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; retur
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-describe('the twin: acgl2 lays out the particles three would have drawn, and three draws none of them', () => {
-  // Instances are matched as sets (sorted by position): a fading emitter's batches are blended, and acgl2 files those far to near (README "Particles" difference 6), where three's
+describe('acgl2 lays out the particles the simulation holds', () => {
+  // Instances are matched as sets (sorted by position): a fading emitter's batches are blended, and acgl2 files those far to near (README "Particles" difference 6), where the simulation's
   // layout order is the particle index. Which particles are drawn and how each one looks is what must agree.
   for (const [name, over, billboard] of [['an opaque emitter', {}, false], ['a fading emitter (start / final translucency)', { startTrans: 0.1, finalTrans: 0.5 }, false], ['an emitter with no translucency at all', { startTrans: 0, finalTrans: 0 }, false], ['a billboarded emitter (degrade mode 2: re-oriented against the viewer)', {}, true]] as const) {
-    it(`per particle: position, size, orientation and opacity of acgl2's instances equal three's own layout of the same simulation state (${name}), and three draws none of them`, () => {
+    it(`per particle: position, size, orientation and opacity of acgl2's instances equal the simulation's own state (${name})`, () => {
       seed = 12345;
       vi.spyOn(Math, 'random').mockImplementation(seeded);
       const { p } = acgl2Side([PIPE_MESH_OPAQUE], billboard);
@@ -89,18 +88,14 @@ describe('the twin: acgl2 lays out the particles three would have drawn, and thr
       const sys = fx.spawnParticleEffect(info(over), { x: 0, y: 0, z: 0 }, undefined, billboard ? BILLBOARD : PLAIN, undefined, { frameSource: parent.src });
       for (let i = 0; i < 40; i++) { parent.tick(1 / 60); fx.update(1 / 60); }
       expect(sys.activeCount).toBeGreaterThan(4); // a real stream: births, ageing, the parent moving and turning
-      // What three's own layout wrote for this state (before acgl2 takes the draw).
-      const mesh = sys.meshes[0];
-      const n = mesh.count;
-      expect(n).toBe(sys.activeCount);
-      const anchor = sys.drawNode.position.clone();
-      const alphaAttr = (sys as unknown as { draws: Array<{ alpha: THREE.InstancedBufferAttribute }> }).draws[0].alpha;
-      const m4 = new THREE.Matrix4(), tp = new THREE.Vector3(), tq = new THREE.Quaternion(), ts = new THREE.Vector3();
-      const three: Array<{ pos: THREE.Vector3; scale: number; quat: THREE.Quaternion; alpha: number }> = [];
-      for (let i = 0; i < n; i++) {
-        m4.fromArray(mesh.instanceMatrix.array as Float32Array, i * 16).decompose(tp, tq, ts);
-        three.push({ pos: tp.clone().add(anchor), scale: ts.x, quat: tq.clone(), alpha: alphaAttr.getX(i) });
+      // The reference is the simulation's own per-particle state (`ParticleSystem.positionAt` etc., the arrays acgl2 reads): a particle with no opacity left is not drawn.
+      const want: Array<{ pos: THREE.Vector3; scale: number; quat: THREE.Quaternion; alpha: number }> = [];
+      for (let i = 0; i < sys.activeCount; i++) {
+        if (sys.alphaAt(i) <= 0) continue;
+        want.push({ pos: sys.positionAt(i), scale: sys.scaleAt(i), quat: sys.orientationAt(i), alpha: sys.alphaAt(i) });
       }
+      const n = want.length;
+      expect(n).toBeGreaterThan(0);
       // acgl2 takes it: one frame.
       adopter.frame(p);
       expect(adopter.adoptedCount).toBe(1);
@@ -113,24 +108,22 @@ describe('the twin: acgl2 lays out the particles three would have drawn, and thr
         const o = i * 9;
         acgl.push({ pos: [inst[o] + cam[0], inst[o + 1] + cam[1], inst[o + 2] + cam[2]], scale: inst[o + 3], quat: [inst[o + 4], inst[o + 5], inst[o + 6], inst[o + 7]], alpha: inst[o + 8] });
       }
-      three.sort((a, b) => a.pos.x - b.pos.x || a.pos.y - b.pos.y);
+      want.sort((a, b) => a.pos.x - b.pos.x || a.pos.y - b.pos.y);
       acgl.sort((a, b) => a.pos[0] - b.pos[0] || a.pos[1] - b.pos[1]);
       for (let i = 0; i < n; i++) {
-        expect(acgl[i].pos[0]).toBeCloseTo(three[i].pos.x, 3);
-        expect(acgl[i].pos[1]).toBeCloseTo(three[i].pos.y, 3);
-        expect(acgl[i].pos[2]).toBeCloseTo(three[i].pos.z, 3);
-        expect(acgl[i].scale).toBeCloseTo(three[i].scale, 4);
-        const q = acgl[i].quat;
-        const dot = Math.abs(q[0] * three[i].quat.x + q[1] * three[i].quat.y + q[2] * three[i].quat.z + q[3] * three[i].quat.w);
-        expect(dot).toBeCloseTo(1, 4); // the same rotation (q and -q are one)
-        expect(acgl[i].alpha).toBeCloseTo(three[i].alpha, 4);
+        expect(acgl[i].pos[0]).toBeCloseTo(want[i].pos.x, 3);
+        expect(acgl[i].pos[1]).toBeCloseTo(want[i].pos.y, 3);
+        expect(acgl[i].pos[2]).toBeCloseTo(want[i].pos.z, 3);
+        expect(acgl[i].scale).toBeCloseTo(want[i].scale, 4);
+        if (!billboard) { // a billboard level turns the part frame to face the viewer (verify-acgl2-billboard pins that); a plain chain passes it straight through
+          const q = acgl[i].quat;
+          const dot = Math.abs(q[0] * want[i].quat.x + q[1] * want[i].quat.y + q[2] * want[i].quat.z + q[3] * want[i].quat.w);
+          expect(dot).toBeCloseTo(1, 4); // the same rotation (q and -q are one)
+        }
+        expect(acgl[i].alpha).toBeCloseTo(want[i].alpha, 4);
       }
-      // ...and three draws none of it: its meshes are hidden, and a further update lays nothing out.
-      expect(sys.isExternalDraw).toBe(true);
-      expect(sys.meshes.every((m) => m.visible === false)).toBe(true);
-      const version = mesh.instanceMatrix.version;
+      // The system draws nothing itself: a further update only steps the simulation.
       parent.tick(1 / 60); fx.update(1 / 60);
-      expect(mesh.instanceMatrix.version).toBe(version);
       expect(sys.activeCount).toBeGreaterThan(0); // the simulation went on
     });
   }
@@ -154,13 +147,13 @@ describe('the twin: acgl2 lays out the particles three would have drawn, and thr
 });
 
 describe('the hand-off: total in both directions', () => {
-  it('a frame three draws alone gives the system back with its instances re-laid out; the next acgl2 frame adopts it again', () => {
+  it('a frame acgl2 does not draw releases the system; the next acgl2 frame adopts it again', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
     const parent = movingParent();
     const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: parent.src });
     for (let i = 0; i < 12; i++) { parent.tick(1 / 60); step(); }
-    expect(sys.isExternalDraw).toBe(true);
+    expect(adopter.adoptedCount).toBe(1);
     const live = sys.activeCount;
     expect(live).toBeGreaterThan(0);
     // a frame acgl2 does not draw: acgl2's copies are dropped (nothing is handed to three)
@@ -170,7 +163,6 @@ describe('the hand-off: total in both directions', () => {
     expect(p.instanceCount).toBe(0); // nothing is drawn twice: acgl2's copy is gone
     // back to acgl2
     parent.tick(1 / 60); step();
-    expect(sys.isExternalDraw).toBe(true);
     expect(adopter.adoptedCount).toBe(1);
     p.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
     expect(p.instanceCount).toBe(sys.activeCount);
@@ -187,14 +179,14 @@ describe('the hand-off: total in both directions', () => {
     expect(p.instanceCount).toBe(systems.reduce((n, s) => n + s.activeCount, 0));
   });
 
-  it('a manager swap (a second attachDats): the systems go back to three for the swap frame and the new manager adopts them', () => {
+  it('a manager swap (a second attachDats): the new manager adopts the systems', () => {
     const a = acgl2Side().p, b = acgl2Side().p;
     const { fx, adopter } = world(a);
     const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     fx.update(1 / 60); adopter.frame(a);
-    expect(sys.isExternalDraw).toBe(true);
+    expect(adopter.adoptedCount).toBe(1);
     fx.update(1 / 60); adopter.frame(b);
-    expect(sys.isExternalDraw).toBe(true);
+    expect(adopter.adoptedCount).toBe(1);
     a.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
     b.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
     expect(a.stats.emitters).toBe(0);
@@ -205,13 +197,13 @@ describe('the hand-off: total in both directions', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
     const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
-    step(); expect(sys.isExternalDraw).toBe(true);
+    step(); expect(adopter.adoptedCount).toBe(1);
     adopter.frame(null);
     expect(adopter.adoptedCount).toBe(0);
   });
 });
 
-describe('the lifecycle three owns still holds', () => {
+describe('the lifecycle the system owns still holds', () => {
   const draws = (p: Particles): number => { p.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 }); return p.instanceCount; };
 
   it('a hidden owner (the script player\'s hide, the unreached-cell gate) draws nothing in acgl2 and the simulation goes on; shown again it draws', () => {
@@ -291,29 +283,27 @@ describe('the lifecycle three owns still holds', () => {
   });
 });
 
-describe('what acgl2 cannot draw stays three\'s', () => {
-  it('an emitter with no hardware GfxObj model, a bare emitter and a sky-pass emitter are never adopted, and three keeps drawing them', () => {
+describe('what acgl2 cannot draw is absent', () => {
+  it('an emitter with no hardware GfxObj model, a bare emitter and a sky-pass emitter are never adopted: none of them reaches acgl2', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
-    const noModel = fx.spawnParticleEffect(info({ hwGfxObjId: 0x01000888 }), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
-    const bare = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 });
+    fx.spawnParticleEffect(info({ hwGfxObjId: 0x01000888 }), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
+    fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 });
     const sky = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     sky.setSkyPass({ renderOrder: 1, afterWorld: false, viewScale: 0.25 });
+    expect(sky.skyPassState).toEqual({ renderOrder: 1, afterWorld: false, viewScale: 0.25 });
+    expect(sky.adoptionSource).toBeNull();
     for (let i = 0; i < 4; i++) step();
     expect(adopter.adoptedCount).toBe(0);
-    for (const s of [noModel, bare, sky]) {
-      expect(s.isExternalDraw).toBe(false);
-      expect(s.meshes.every((m) => m.visible === true)).toBe(true);
-    }
+    p.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
+    expect(p.instanceCount).toBe(0);
     expect(p.stats.refused).toBeGreaterThan(0);
-    expect(noModel.meshes.reduce((n, m) => n + m.count, 0)).toBe(noModel.activeCount);
   });
 });
 
 describe('the instance buffer: it grows, and what still does not fit is dropped', () => {
   const CAM = new Float64Array([38, 3, 50]);
   const spawn = (fx: SpellEffects, n: number) => Array.from({ length: n }, () => fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src }));
-  const sumThree = (systems: Array<ReturnType<SpellEffects['spawnParticleEffect']>>): number => systems.reduce((n, s) => n + (s.isExternalDraw ? 0 : s.meshes.reduce((m, x) => m + x.count, 0)), 0);
 
   it('F1: the staging buffer doubles past its first size: every live particle of 40 emitters is laid out, none dropped, and the GPU copy is re-sized to match', () => {
     const { p } = acgl2Side([PIPE_MESH_OPAQUE], false, 64);
@@ -327,7 +317,6 @@ describe('the instance buffer: it grows, and what still does not fit is dropped'
     expect(p.stats.dropped).toBe(0);
     expect(p.stats.grown).toBeGreaterThan(0);
     expect(p.instanceCount).toBe(live);
-    expect(sumThree(systems)).toBe(0);
     // instances written before a growth step survive it: the last emitter's block and the first's are both whole (opacity is never 0 for a laid-out particle)
     const inst = p.instanceData;
     for (let i = 0; i < live; i++) expect(inst[i * 9 + 8]).toBeGreaterThan(0);
@@ -340,8 +329,6 @@ describe('the instance buffer: it grows, and what still does not fit is dropped'
     for (let i = 0; i < 80; i++) { step(); p.beginFrame({ cameraPos: CAM, degMul: 0 }); }
     expect(p.stats.dropped).toBeGreaterThan(0); // the limit was really hit
     expect(adopter.adoptedCount).toBe(40);
-    expect(systems.every((s) => s.isExternalDraw)).toBe(true); // every emitter stays acgl2's, none flaps back
-    expect(sumThree(systems)).toBe(0);
     expect(p.instanceCount).toBeLessThanOrEqual(64);
   });
 });
@@ -354,12 +341,10 @@ describe('F2: what acgl2 refused is asked again by a new manager', () => {
     const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     fx.update(1 / 60); adopter.frame(refusing);
     expect(adopter.adoptedCount).toBe(0);
-    expect(sys.isExternalDraw).toBe(false);
     fx.update(1 / 60); adopter.frame(refusing); // still declined, not asked again
     expect(adopter.adoptedCount).toBe(0);
     fx.update(1 / 60); adopter.frame(real); // manager swap
     expect(adopter.adoptedCount).toBe(1);
-    expect(sys.isExternalDraw).toBe(true);
     // a release clears the memory too: knob off, then on, against a manager that now refuses and one that accepts
     adopter.frame(null);
     expect(adopter.adoptedCount).toBe(0);

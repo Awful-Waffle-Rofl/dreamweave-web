@@ -21,8 +21,7 @@ import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts
 import { ItemType } from '@ac/shared';
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
-import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
-import { allocPerFrame, describeAlloc } from './_harness/allocProbe.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const EPS = 1e-9;
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -621,15 +620,19 @@ describe('server objects: no allocation per pose', () => {
       w.r.fake.setQuiet(true);
       for (let i = 0; i < 6000; i++) once();
       const growth = w.r.w.growEvents;
-      const delta = youngGrowth(once, 6000);
-      expect(delta).toBeGreaterThanOrEqual(0);
-      expect(delta).toBeLessThan(100_000);
+      // allocPerFrame warms until three clean windows agree, discards windows that scavenged and subtracts the probe's own cost (the old youngGrowth probe read 1946136 B here on Node 20 after a fixed 6000-call warm-up).
+      const got = allocPerFrame(once, {});
+      console.log(`posing 20 holders: ${describeAlloc(got)}`);
+      expect(got.dirty, describeAlloc(got)).toBeLessThan(30);
+      expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-8);
+      expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
       expect(w.r.w.growEvents).toBe(growth);
-      expect(controlGrowth()).toBeGreaterThan(250_000);
+      const ctl = positiveControl();
+      expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
       let keep: Float64Array | null = null;
-      const control = youngGrowth(() => { once(); keep = new Float64Array(32); }, 6000);
+      const control = allocPerFrame(() => { once(); keep = new Float64Array(32); }, {});
       void keep;
-      expect(control).toBeGreaterThan(250_000);
+      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME); // one Float64Array per frame on top of the pose loop
       // every item really was posed in that loop (an idle loop's zero is not evidence)
       expect(w.dyn.stats.posed).toBe(20 * (4 + 2)); // every holder part and item part moved in that loop
     } finally {

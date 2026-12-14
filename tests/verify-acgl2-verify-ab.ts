@@ -14,7 +14,7 @@ import {
   DEFAULT_REPS, DEFAULT_TOLERANCE_MS, EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, crossoverEstimate, diffRgba, foldExit, formatPerfVerdict, formatPixelGallery, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
 } from '../tools/lib/acgl2-verify-lib.ts';
 import { redactAll } from '../tools/lib/acgl2-verify-redact.ts';
-import { CONTROL_NUDGE_RAD, measureChunk, pinWorldLook, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { CONTROL_NUDGE_RAD, HIDE_SKY_PARTICLES_JS, SKY_PARTICLES_HIDDEN_NOTE, measureChunk, pinWorldLook, runPerf, runPixels, skyHideProblem, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
 // ---- deterministic noise ----------------------------------------------------------------------------------------------------------------------------
@@ -444,7 +444,7 @@ describe('pixelVerdict: identical frames pass, a changed one fails', () => {
 });
 
 /** A pixel fake: the frame is a function of (build, scene, yaw), so builds agree unless `changed` says a build differs at a yaw. */
-function pixelRig(changed: (build: Build, yaw: number) => boolean) {
+function pixelRig(changed: (build: Build, yaw: number) => boolean, hide: (build: Build) => boolean = () => true) {
   const yaws: Record<string, number[]> = {};
   const log: string[] = [];
   const open = async (build: Build, scene: string): Promise<BuildPage> => {
@@ -454,6 +454,7 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean) {
         const m = js.startsWith('window.acDebug.setPlayerYaw(') ? /setPlayerYaw\(([-0-9.e]+)\)/.exec(js) : null;
         if (m) { yaw = Number(m[1]); (yaws[`${build}:${scene}`] ??= []).push(yaw); return true; }
         if (js.includes('freezeTimeOfDay')) { log.push(`${build}:pin`); return true; }
+        if (js === HIDE_SKY_PARTICLES_JS) { log.push(`${build}:hide`); return hide(build); }
         log.push(`${build}:capture`);
         expect(js).toContain("kn.stopAfter = 'none'");
         expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
@@ -527,6 +528,69 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     const res = await runPixels(pixelRig((build, yaw) => build === 'candidate' && yaw > 2 && yaw < 3).open, PIXELS);
     expect(res.verdict.exitCode).toBe(EXIT_WORSE);
     expect(res.pairs.filter((p) => p.diff.n > 0).map((p) => p.view)).toEqual([1]);
+  });
+});
+
+describe('runPixels: the sky particle layers are hidden under the pinned clock', () => {
+  const PINNED = { ...PIXELS, clockMs: 600_000, dateMs: 1_800_000_000_000 };
+  it('with clockMs: each build hides after its pin and before its first capture, and the run logs the note once per build', async () => {
+    const rig = pixelRig(() => false);
+    const lines: string[] = [];
+    const res = await runPixels(rig.open, PINNED, (l) => lines.push(l));
+    for (const b of ['parent', 'candidate']) {
+      expect(rig.log.filter((l) => l === `${b}:hide`)).toHaveLength(1);
+      expect(rig.log.lastIndexOf(`${b}:pin`)).toBeLessThan(rig.log.indexOf(`${b}:hide`));
+      expect(rig.log.indexOf(`${b}:hide`)).toBeLessThan(rig.log.indexOf(`${b}:capture`));
+      expect(lines).toContain(`[verify] ${b}: ${SKY_PARTICLES_HIDDEN_NOTE}`);
+    }
+    expect(res.skyParticlesHidden).toEqual({ parent: true, candidate: true });
+    expect(res.hideProblem).toBeNull();
+    expect(res.verdict.pass).toBe(true);
+  });
+  it('negative control: without clockMs nothing is hidden, nothing is logged and nothing is recorded', async () => {
+    const rig = pixelRig(() => false);
+    const lines: string[] = [];
+    const res = await runPixels(rig.open, PIXELS, (l) => lines.push(l));
+    expect(rig.log.filter((l) => l.endsWith(':hide'))).toEqual([]);
+    expect(lines.join('\n')).not.toContain(SKY_PARTICLES_HIDDEN_NOTE);
+    expect(res.skyParticlesHidden).toEqual({ parent: null, candidate: null });
+    expect(res.hideProblem).toBeNull();
+  });
+  it('a page whose hide returns false is reported, and the run has a problem (the tool turns it into untrusted views and exit 3)', async () => {
+    const lines: string[] = [];
+    const res = await runPixels(pixelRig(() => false, (b) => b === 'parent').open, PINNED, (l) => lines.push(l));
+    expect(res.skyParticlesHidden).toEqual({ parent: true, candidate: false });
+    expect(res.hideProblem).toMatch(/not hidden on the candidate page/);
+    expect(lines.some((l) => l.includes('candidate') && l.includes('could NOT be hidden'))).toBe(true);
+  });
+  it('a three-driven build is not asked (it has no sky emitters), so only the acgl2 side is hidden and judged', async () => {
+    const rig = pixelRig(() => false);
+    const res = await runPixels(rig.open, { ...PINNED, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(rig.log.filter((l) => l.endsWith(':hide'))).toEqual(['candidate:hide']);
+    expect(res.skyParticlesHidden).toEqual({ parent: null, candidate: true });
+    expect(res.hideProblem).toBeNull();
+  });
+  it('skyHideProblem: unpinned never complains; pinned names every acgl2 side that did not hide', () => {
+    expect(skyHideProblem(false, { parent: false, candidate: false })).toBeNull();
+    expect(skyHideProblem(true, { parent: true, candidate: true })).toBeNull();
+    expect(skyHideProblem(true, { parent: null, candidate: true })).toBeNull();
+    expect(skyHideProblem(true, { parent: false, candidate: false })).toMatch(/parent and candidate/);
+  });
+});
+
+describe('HIDE_SKY_PARTICLES_JS: the page script, run over a fake page', () => {
+  const run = (win: unknown): unknown => new Script(HIDE_SKY_PARTICLES_JS).runInNewContext({ window: win });
+  it('replaces every layer draw with a no-op and returns true', () => {
+    const layers = [{ draw: () => 5 }, { draw: () => 7 }];
+    expect(run({ __ac: { acgl2: { debugInstance: () => ({ skyParticles: layers }) } } })).toBe(true);
+    expect(layers.map((l) => l.draw())).toEqual([0, 0]);
+  });
+  it('returns false, and touches nothing, without an instance or without skyParticles', () => {
+    expect(run({})).toBe(false);
+    expect(run({ __ac: { acgl2: {} } })).toBe(false);
+    expect(run({ __ac: { acgl2: { debugInstance: () => null } } })).toBe(false);
+    expect(run({ __ac: { acgl2: { debugInstance: () => ({}) } } })).toBe(false);
+    expect(run({ __ac: { acgl2: { debugInstance: () => ({ skyParticles: [] }) } } })).toBe(false);
   });
 });
 

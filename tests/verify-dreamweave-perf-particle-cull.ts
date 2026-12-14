@@ -1,11 +1,9 @@
 /**
- * DreamWeave perf - particle cull (packages/renderer/src/dreamweave/perf/particleCull.ts). Two switches, each tested on what the draw and
- * update paths RECEIVE, driving the shipped ParticleSystem (no source reading):
+ * DreamWeave perf - particle cull (packages/renderer/src/dreamweave/perf/particleCull.ts), tested on what the update path RECEIVES, driving the shipped
+ * ParticleSystem (no source reading). The draw-time frustum cull of three's instanced meshes is gone with those meshes (C5a), and its tests with it.
  *
- *  - the draw-time frustum cull: every emitter mesh is frustum-culled against the sphere of the instances it was just given, and the
- *    renderer's own intersectsFrustum answers from that sphere. The renderer's transparent sort key (mesh.boundingSphere centre) stays untouched.
  *  - retail's in-view freeze (CPhysicsObj::ShouldDrawParticles @ 0050fe60 + CLandCell::IsInView @ 00532cb0): an OUTDOOR emitter whose parent's land
- *    cell is outside the camera frustum takes the degraded-out path; an indoor (non-land-cell) one never does.
+ *    cell is outside the camera frustum takes the degraded-out path (`isDegradedOut`, the `drawn` flag acgl2's adopter reads); an indoor (non-land-cell) one never does.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
@@ -14,7 +12,7 @@ import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGf
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import {
-  BoundsAccumulator, boxOutsideFrustum, geometryReach, landCellInView, particleCullStats, setParticleDrawCullOverride, setParticleViewFreezeOverride,
+  boxOutsideFrustum, landCellInView, particleCullStats, setParticleViewFreezeOverride,
   updateViewFrustum, LAND_CELL_M, IN_VIEW_SLACK_M, CELL_BELOW_M, CELL_ABOVE_M, MAX_BLOCK_Z_RANGE_M,
   BlockZRanges, PENDING_RETRY_FRAMES, BLOCK_M,
 } from '../packages/renderer/src/dreamweave/perf/particleCull.js';
@@ -57,22 +55,20 @@ function rig(at: THREE.Vector3, opts: { outdoor?: boolean; info?: Partial<Partic
   if (opts.blockZ) view.blockZRange = opts.blockZ;
   const sys = new ParticleSystem(emitterInfo(opts.info), 0xffffff, sprite(), makeEmitterFrameSource(parent, opts.hook ?? { x: 0, y: 0, z: 0 }));
   sys.setView(view);
-  const drawRoot = sys.object3D.children[0] as THREE.Object3D;
-  const meshes = (): THREE.InstancedMesh[] => drawRoot.children.filter((o): o is THREE.InstancedMesh => (o as THREE.InstancedMesh).isInstancedMesh);
+  /** Whether the emitter counts as drawn this frame: what acgl2's adopter hands over as `drawn` (the system's own ShouldDrawParticles answer). */
+  const drawRoot = { get visible(): boolean { return !sys.isDegradedOut; } };
   const move = (p: THREE.Vector3): void => { parent.position.copy(p); parent.updateMatrixWorld(true); };
-  return { scene, parent, cam, view, sys, drawRoot, meshes, move };
+  return { scene, parent, cam, view, sys, drawRoot, move };
 }
 
 const AHEAD = new THREE.Vector3(0, 0, -40);
 const BEHIND = new THREE.Vector3(0, 0, 60);
 
 beforeEach(() => {
-  setParticleDrawCullOverride(true);
   setParticleViewFreezeOverride(true);
   for (const k of Object.keys(particleCullStats) as (keyof typeof particleCullStats)[]) particleCullStats[k] = 0;
 });
 afterEach(() => {
-  setParticleDrawCullOverride(null);
   setParticleViewFreezeOverride(null);
 });
 
@@ -170,122 +166,6 @@ describe('boxOutsideFrustum / landCellInView', () => {
   });
 });
 
-describe('BoundsAccumulator / geometryReach', () => {
-  it('golden: two instances give the half-diagonal sphere plus the largest reach; nothing added gives no sphere', () => {
-    const b = new BoundsAccumulator();
-    const s = new THREE.Sphere();
-    expect(b.fill(s)).toBe(false);
-    b.add(0, 0, 0, 1); b.add(6, 8, 0, 2);
-    expect(b.fill(s)).toBe(true);
-    expect(s.center.toArray()).toEqual([3, 4, 0]);
-    expect(s.radius).toBeCloseTo(5 + 2, 9);
-    b.reset();
-    expect(b.fill(s)).toBe(false);
-  });
-  it('a unit quad centred on its origin reaches half its diagonal', () => {
-    const g = new THREE.PlaneGeometry(2, 2);
-    expect(geometryReach(g)).toBeCloseTo(Math.SQRT2, 6);
-  });
-});
-
-describe('draw-time frustum cull', () => {
-  it('on: each drawing mesh is frustum-culled and the renderer test follows the emitter: in front is drawn, behind the camera is skipped', () => {
-    const r = rig(AHEAD, { outdoor: false });
-    r.sys.update(0.1);
-    const m = r.meshes()[0];
-    expect(m.count).toBeGreaterThan(0);
-    expect(m.frustumCulled).toBe(true);
-    r.sys.object3D.updateMatrixWorld(true); // the emitter's root holds the anchor offset
-    expect(m.intersectsFrustum(r.view.frustum!)).toBe(true);
-    expect(particleCullStats.bounded).toBeGreaterThan(0);
-  });
-  it('on: an emitter whose particles are behind the camera is skipped by the renderer test (its sphere is outside the frustum)', () => {
-    const r = rig(BEHIND, { outdoor: false });
-    r.sys.update(0.1);
-    const m = r.meshes()[0];
-    expect(m.count).toBeGreaterThan(0);
-    r.sys.object3D.updateMatrixWorld(true); // the emitter's root holds the anchor offset
-    expect(m.frustumCulled).toBe(true);
-    expect(m.intersectsFrustum(r.view.frustum!)).toBe(false);
-  });
-  it('the sphere follows the particles, not the emitter: parent-local particles that ride the parent behind the camera leave the frustum with it', () => {
-    const r = rig(AHEAD, { outdoor: false, info: { isParentLocal: 1 } });
-    r.sys.update(0.1);
-    const m = r.meshes()[0];
-    r.sys.object3D.updateMatrixWorld(true); // the emitter's root holds the anchor offset
-    expect(m.intersectsFrustum(r.view.frustum!)).toBe(true);
-    r.move(BEHIND);
-    r.sys.update(0.1);
-    r.sys.object3D.updateMatrixWorld(true); // the emitter's root holds the anchor offset
-    expect(m.intersectsFrustum(r.view.frustum!)).toBe(false);
-  });
-  it('the sphere is recomputed from the instances every pass, never cached from an earlier one: particles that flew out of the frustum leave it', () => {
-    // A one-shot burst of 3 particles flying along +x at 200 m/s from 40 m ahead: inside the frustum at first, 200 m to the side after a second.
-    const r = rig(AHEAD, { outdoor: false, info: { particleType: 2, a: { x: 200, y: 0, z: 0 }, minA: 1, maxA: 1, initialParticles: 3, totalParticles: 3, birthrate: 100, lifespan: 5 } });
-    r.sys.update(0.05);
-    const m = r.meshes()[0];
-    r.sys.object3D.updateMatrixWorld(true);
-    expect(m.count).toBe(3);
-    expect(m.intersectsFrustum(r.view.frustum!)).toBe(true);
-    for (let i = 0; i < 20; i++) r.sys.update(0.05);
-    r.sys.object3D.updateMatrixWorld(true);
-    expect(m.count).toBe(3);
-    expect(m.intersectsFrustum(r.view.frustum!)).toBe(false);
-  });
-  it('a large sprite whose centre is outside the frustum but whose quad reaches in is drawn: the sphere carries scale x reach, a small twin is skipped', () => {
-    const edge = 40 * Math.tan(Math.PI / 6) * (16 / 9); // the frustum's half-width at 40 m
-    const at = new THREE.Vector3(edge + 6, 0, -40); // the centre is 6 m outside the right edge
-    const big = rig(at, { outdoor: false, info: { startScale: 20, finalScale: 20 } });
-    const small = rig(at, { outdoor: false, info: { startScale: 1, finalScale: 1 } });
-    for (const r of [big, small]) { r.sys.update(0.1); r.sys.object3D.updateMatrixWorld(true); expect(r.meshes()[0].count).toBeGreaterThan(0); }
-    expect(big.meshes()[0].intersectsFrustum(big.view.frustum!)).toBe(true); // a 20 m quad reaches about 14 m, past the 6 m gap
-    expect(small.meshes()[0].intersectsFrustum(small.view.frustum!)).toBe(false);
-  });
-  it('the transparent sort key is untouched: mesh.boundingSphere stays null', () => {
-    const r = rig(AHEAD, { outdoor: false });
-    r.sys.update(0.1);
-    expect(r.meshes()[0].boundingSphere).toBeNull();
-  });
-  it('off: the mesh goes back to frustumCulled = false and nothing is counted', () => {
-    const r = rig(AHEAD, { outdoor: false });
-    r.sys.update(0.1);
-    expect(r.meshes()[0].frustumCulled).toBe(true);
-    setParticleDrawCullOverride(false);
-    particleCullStats.bounded = 0;
-    r.sys.update(0.1);
-    expect(r.meshes()[0].frustumCulled).toBe(false);
-    expect(particleCullStats.bounded).toBe(0);
-  });
-  it('a draw with no instance is never culled on a stale sphere', () => {
-    const r = rig(AHEAD, { outdoor: false, info: { totalParticles: 1, initialParticles: 1, lifespan: 0.2, birthrate: 100 } });
-    r.sys.update(0.1);
-    r.sys.update(1);
-    r.sys.update(1);
-    const m = r.meshes()[0];
-    expect(m.count).toBe(0);
-    expect(m.frustumCulled).toBe(false);
-  });
-  it('the sphere contains every written instance: each instance centre is inside it', () => {
-    const r = rig(AHEAD, { outdoor: false, info: { initialParticles: 10, maxParticles: 20, minOffset: 1, maxOffset: 3, offsetDir: { x: 1, y: 1, z: 1 } } });
-    r.sys.update(0.2);
-    const m = r.meshes()[0];
-    // The mesh-local sphere is what the renderer test reads: recover it through the world sphere by probing with a one-plane frustum per instance.
-    const centre = new THREE.Vector3(); const mat = new THREE.Matrix4();
-    r.sys.object3D.updateMatrixWorld(true); // the emitter's root holds the anchor offset
-    for (let i = 0; i < m.count; i++) {
-      m.getMatrixAt(i, mat);
-      centre.setFromMatrixPosition(mat).applyMatrix4(m.matrixWorld);
-      // A frustum that is exactly a thin box around this instance centre must still intersect: the sphere cannot have excluded it.
-      const f = new THREE.Frustum();
-      const cam = new THREE.OrthographicCamera(-0.01, 0.01, 0.01, -0.01, 0.01, 0.02);
-      cam.position.copy(centre).add(new THREE.Vector3(0, 0, 0.015));
-      cam.updateMatrixWorld(true);
-      f.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
-      expect(m.intersectsFrustum(f), `instance ${i}`).toBe(true);
-    }
-  });
-});
-
 describe('retail in-view freeze', () => {
   it('an outdoor persistent emitter whose cell leaves the view freezes (no draw, no ageing) and resumes drawing when it returns', () => {
     const r = rig(AHEAD);
@@ -306,19 +186,9 @@ describe('retail in-view freeze', () => {
     r.sys.update(0.1);
     expect(r.drawRoot.visible).toBe(true);
     expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
-    expect(r.meshes()[0].count).toBeGreaterThan(0); // the smoke is still there: it resumes where it stopped, as retail's does
+    expect(r.sys.activeCount).toBeGreaterThan(0); // the smoke is still there: it resumes where it stopped, as retail's does
     expect(particleCullStats.frozenView).toBe(20);
     expect(particleCullStats.frozenDistance).toBe(0);
-  });
-  it('the frozen emitter spends no per-frame instance writes: a frozen update leaves the mesh matrices as they were', () => {
-    const r = rig(AHEAD);
-    r.sys.update(0.1);
-    const mesh = r.meshes()[0];
-    const snapshot = Array.from(mesh.instanceMatrix.array.slice(0, 16 * mesh.count));
-    r.move(BEHIND);
-    r.sys.update(0.1);
-    r.sys.update(0.1);
-    expect(Array.from(mesh.instanceMatrix.array.slice(0, 16 * mesh.count))).toEqual(snapshot);
   });
   it('an indoor (non-land-cell) emitter never freezes for the view, wherever it is', () => {
     const r = rig(BEHIND, { outdoor: false });
@@ -362,7 +232,7 @@ describe('retail in-view freeze', () => {
     }
     expect(particleCullStats.frozenView).toBe(8); // only the persistent emitter's eight frozen updates
     // The camera turns back (the parent returns ahead): the bounded effects are right there, drawn, with particles in them.
-    for (const r of [timed, counted]) { r.move(AHEAD); r.sys.update(0.1); expect(r.drawRoot.visible).toBe(true); expect(r.meshes()[0].count).toBeGreaterThan(0); }
+    for (const r of [timed, counted]) { r.move(AHEAD); r.sys.update(0.1); expect(r.drawRoot.visible).toBe(true); expect(r.sys.activeCount).toBeGreaterThan(0); }
   });
   it('a bounded emitter still freezes for DISTANCE (retail\'s distance half is unchanged)', () => {
     const r = rig(new THREE.Vector3(0, 0, -300), { info: { totalSeconds: 5 } });
@@ -410,10 +280,9 @@ describe('retail in-view freeze', () => {
     const info = { particleType: 2, a: { x: 0, y: 1, z: 0 }, minA: 1, maxA: 1, initialParticles: 4, birthrate: 0.1, lifespan: 5, maxParticles: 50 };
     const r = rig(AHEAD, { info });
     for (let i = 0; i < 4; i++) r.sys.update(0.1);
-    const mesh = r.meshes()[0];
     const before = r.sys.activeCount;
     expect(before).toBeGreaterThanOrEqual(4);
-    const snapshot = Array.from(mesh.instanceMatrix.array.slice(0, 16 * before));
+    const first = r.sys.positionAt(0);
     r.move(BEHIND);
     for (let i = 0; i < 1000; i++) r.sys.update(0.1); // 100 s, twenty lifespans
     expect(r.sys.object3D.userData.frozenBy).toBe('view');
@@ -424,8 +293,8 @@ describe('retail in-view freeze', () => {
     expect(r.sys.activeCount, 'no burst: at most one particle is emitted per update').toBeLessThanOrEqual(before + 1);
     expect(r.sys.activeCount, 'no time jump: the old particles did not age out').toBeGreaterThanOrEqual(before);
     // The first particle moved on by this update's 0.1 s (1 m/s), not by 100 s: its position changed by well under a metre.
-    const after = Array.from(mesh.instanceMatrix.array.slice(0, 16));
-    const moved = Math.hypot(after[12] - snapshot[12], after[13] - snapshot[13], after[14] - snapshot[14]);
+    const after = r.sys.positionAt(0);
+    const moved = after.distanceTo(first);
     expect(moved).toBeLessThan(0.5);
     expect(moved).toBeGreaterThan(0);
   });

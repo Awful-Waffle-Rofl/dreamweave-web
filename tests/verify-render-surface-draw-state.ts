@@ -24,7 +24,6 @@ import {
   surfaceDelayList, surfaceMaterialState, prepareSurfaceMesh, CLIP_LIST_RENDER_ORDER,
 } from '../packages/renderer/src/models/MaterialFactory.js';
 import { TextureSamplerPrefs, markPalettedImage, VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
-import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleSystem.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -179,32 +178,6 @@ describe('SetSurface depth state, delayed lists and the bound-texture ref', () =
     expect(tex.userData.acPaletted).toBe(false);
     prefs.setHighResMounted(false);
     expect(tex.userData.acPaletted).toBe(true);
-  });
-});
-
-describe('particles take SetSurface\'s state for their surface', () => {
-  const surf = (type: number, map: THREE.Texture | null = new THREE.Texture()) => {
-    if (map) map.userData.acPaletted = true;
-    return { map, additive: (type & T.Additive) !== 0, color: 0xffffff, opacity: 1, alphaTest: 0, luminosity: 1, type };
-  };
-  it('a non-fading clip-map particle alpha-tests at the ref and writes depth', () => {
-    const m = makeParticleMaterial(surf(T.Base1ClipMap), new THREE.Color(1, 1, 1), 'object', true, false);
-    expect(m.alphaTest).toBeCloseTo(REF_256, 6);
-    expect(m.depthWrite).toBe(true);
-    expect(m.depthFunc).toBe(THREE.LessDepth);
-  });
-  it('a fading particle (material alpha) drops the alpha test and depth writes', () => {
-    const m = makeParticleMaterial(surf(T.Base1ClipMap), new THREE.Color(1, 1, 1), 'object', true, true);
-    expect(m.alphaTest).toBe(0);
-    expect(m.depthWrite).toBe(false);
-    expect(m.blending).toBe(THREE.NormalBlending);
-  });
-  it('an additive particle without the Alpha bit blends ONE/ONE; with it SRCALPHA/ONE', () => {
-    const one = makeParticleMaterial(surf(T.Base1Image | T.Additive), new THREE.Color(1, 1, 1), 'object', true, false);
-    expect([one.blending, one.blendSrc, one.blendDst]).toEqual([THREE.CustomBlending, THREE.OneFactor, THREE.OneFactor]);
-    const src = makeParticleMaterial(surf(T.Base1Image | T.Additive | T.Alpha), new THREE.Color(1, 1, 1), 'object', true, false);
-    expect(src.blending).toBe(THREE.AdditiveBlending);
-    expect(src.depthWrite).toBe(false);
   });
 });
 

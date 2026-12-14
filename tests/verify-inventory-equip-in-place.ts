@@ -11,10 +11,10 @@
  *    equip (PaperdollRedrawGate, owner ruling 2026-12-01); a full panel build shows the last portrait again while
  *    the look is unchanged.
  *
- * Real GameUI in happy-dom, a stub layout renderer and a fake WebGL renderer that counts doll draws.
+ * Real GameUI in happy-dom, a stub layout renderer and a fake acgl2 creature view (the seam GameUI draws the portrait
+ * through) that counts doll draws.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { reconcileKeyedChildren, replaceIfChanged } from '../packages/renderer/src/ui/InventoryPanelInPlace.js';
 import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
@@ -124,12 +124,13 @@ describe('PERF.inventory-equip-rebuild - PaperdollRedrawGate (owner ruling: armo
   });
 });
 
-/** A player figure with one retail-like part. */
-function playerFigure(): THREE.Group {
-  const g = new THREE.Group();
-  g.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshLambertMaterial()));
-  return g;
+/** A player figure: the portrait only needs an identity (a relog is another object) and a drawn look for acgl2's creature view. */
+function playerFigure(): object {
+  return {};
 }
+
+/** The held doll frame the poser would hand the view (the poser's dat read is not under test). */
+const DOLL_FRAMES = [{ origin: { x: 0, y: 0, z: 0.9 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
 
 describe('PERF.inventory-equip-rebuild - the open inventory updates in place (real GameUI)', () => {
   const saved: Record<string, unknown> = {};
@@ -177,12 +178,20 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
         return { root, elements, setText: () => {}, close: () => { root.remove(); } };
       },
     };
-    const renderer = {
-      getRenderTarget: () => null, setRenderTarget: () => {}, getClearAlpha: () => 1, setClearAlpha: () => {},
-      clear: () => {}, readRenderTargetPixels: () => {}, info: { programs: [] },
-      render: () => { dollDraws++; },
+    // acgl2's creature view behind the seam GameUI draws the portrait through: one view, every successful draw counted.
+    const view = {
+      closed: false,
+      setFigure: () => true, setPose: () => true, setCamera: () => {}, setLight: () => {}, setPartLighting: () => true,
+      draw: () => { dollDraws++; return true; },
+      close: () => {},
     };
-    ui.setUIHost({ renderer, playerModel: playerFigure() } as never);
+    ui.setUIHost({
+      playerModel: playerFigure(),
+      creatureViews: { open: () => view },
+      paperdollFigure: () => ({ setupId: 0x02000001, objScale: 1, desc: {}, appearance: {} }),
+    } as never);
+    // The poser's dat read is not under test: it answers the held doll frame.
+    ui.paperdollPoser = { framesFor: () => DOLL_FRAMES, pose: () => false };
     const freshBuild = ui.renderInventoryPanelFresh;
     ui.renderInventoryPanelFresh = function (this: unknown) { fresh++; return freshBuild.call(this); };
     ui.setSidePackGuids([ME]);

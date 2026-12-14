@@ -16,6 +16,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
+import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
@@ -203,6 +204,8 @@ export interface Acgl2Installation {
   readonly handle: Acgl2Handle;
   /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
   readonly creatureViews: Acgl2CreatureViews;
+  /** The scene views acgl2 draws (the Dungeon 3D View): `open()` answers null whenever acgl2 cannot draw one (blank view and a notice, never another draw). */
+  readonly sceneViews: Acgl2SceneViews;
   /** The portal tunnel, drawn on acgl2's canvas (C9): GameUI opens it and feeds its view, main.ts draws it once per frame. */
   readonly portalTunnel: Acgl2PortalTunnel;
   /** three draws nothing in the world frame (acgl2's hook is the scene host's world draw). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off. */
@@ -242,6 +245,10 @@ export interface Acgl2Info {
   models: (Acgl2ModelStats & { degraded: Array<{ surfaceId: number; textureId: number; clamp: boolean }> }) | null;
   /** The texture arrays' buckets and byte budget, null while not built or without the report. */
   textureArrays: Acgl2TextureSummary | null;
+  /** The scene views' (Dungeon 3D) marker-pass books of their last draw, one entry per open view. */
+  sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
+  /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
+  markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
 }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
@@ -289,6 +296,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
+  /** The marker pass's own books (its `stats`, when the core has it) and what the adopter queued last frame (diagnostics: `acDebug.acgl2Info().markers`). */
+  const markerReading = (): Acgl2Info['markers'] => {
+    const st = (instance?.markers as unknown as { stats?: { meshes: number; textures: number; items: number; draws: number; skipped: number } } | null | undefined)?.stats;
+    return st ? { ...st, queued: deps.markers?.items ?? 0 } : null;
+  };
   let wanted = false;
   let failure: string | null = null;
   let feedState: Acgl2Info['worldFeed'] = 'none';
@@ -302,6 +314,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let lastFocus = -1;
   const views = new CreatureViewsHost({
     instance: () => instance,
+    wanted: () => wanted,
+    contextLost: () => contextLost,
+    resetState: () => { host.renderer?.resetState(); },
+    log,
+  });
+  const sceneViews = new SceneViewsHost({
+    instance: () => instance as unknown as { readonly viewports?: SceneViewportSetLike | null; invalidateGlState(): void } | null, // the real `Acgl2` satisfies both views' slices of its viewport set
     wanted: () => wanted,
     contextLost: () => contextLost,
     resetState: () => { host.renderer?.resetState(); },
@@ -377,6 +396,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     detachCells();
     detachObjects();
     views.closeAll(false); // their viewports die with the instance
+    sceneViews.closeAll(false);
     tunnel.forget(); // ... and so does the tunnel's
     const dead = instance;
     instance = null;
@@ -540,7 +560,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot.
     if (cellState === 'attached' && deps.cells) {
-      deps.cells.hub.update(deps.cells.sources, camera, ++cellFrameNo);
+      deps.cells.hub.update(deps.cells.sources, inputs.cameraArrays(), ++cellFrameNo);
       if (a.setViewerLight && deps.cells.viewerLight) {
         const on = deps.cells.viewerLight(viewerOut), v = viewerOut;
         a.setViewerLight(on, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
@@ -649,9 +669,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       host.worldDrawHook = hook; // no three.js path: a switched-off acgl2 is a blank world (the hook clears every frame)
-      deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
+      deps.skyWeather?.release(); // its emitters live in the instance: the running ones wait and start again when acgl2 next draws the sky (the sink takes new ones the same way)
       releaseAdopters();
       releaseShadowTakeover();
+      sceneViews.closeAll(true);
       tunnel.release(); // the instance goes with the switch: so does its tunnel viewport (the next draw builds a new one)
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
@@ -710,6 +731,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   return {
     handle,
     creatureViews: views,
+    sceneViews,
     portalTunnel: tunnel,
     threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
@@ -728,6 +750,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
       models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
       textureArrays: instance?.textures ? instance.textures.summary() : null,
+      sceneViews: sceneViews.report(),
+      markers: markerReading(),
     }),
     dispose() {
       setEnabled(false);

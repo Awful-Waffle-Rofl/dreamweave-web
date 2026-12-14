@@ -167,11 +167,13 @@ export function pixelDecision(views: ReadonlyArray<{ trusted: boolean; diff: { s
 
 /**
  * What a pixel step adds to the tool's exit code. With an allowed share (`--max-share`, or a calibrated one) the whole decision folds like a perf result (4 over, 3 untrusted or blind). Without one
- * the step is report-only EXCEPT a blind positive control: a comparison that could not have seen a difference is not a result, so it exits 3 whatever the share setting (cross-renderer pairs too).
+ * the step is report-only EXCEPT a blind positive control: a comparison that could not have seen a difference is not a result, so it exits 3 whatever the share setting (cross-renderer pairs too). A sky particle hide
+ * problem exits 3 in the same way (and never lowers a 4).
  */
-export function pixelFold(d: PixelDecision, maxShare: number | null): { code: number; source: 'pixels' | 'pixel-gate' } {
-  if (maxShare !== null) return { code: d.code, source: 'pixel-gate' };
-  return d.controlObserved === false ? { code: 3, source: 'pixel-gate' } : { code: 0, source: 'pixels' };
+export function pixelFold(d: PixelDecision, maxShare: number | null, hideProblem: string | null = null): { code: number; source: 'pixels' | 'pixel-gate' } {
+  const base = maxShare !== null ? { code: d.code, source: 'pixel-gate' as const } : d.controlObserved === false ? { code: 3, source: 'pixel-gate' as const } : { code: 0, source: 'pixels' as const };
+  // A failed or one-sided sky particle hide (`hideProblem`, runPixels) makes the pair not comparable: untrusted (3) whatever the share setting, so report-only runs exit 3 too. A trusted view over the allowed share stays 4.
+  return hideProblem && base.code !== 4 ? { code: 3, source: 'pixel-gate' } : base;
 }
 
 /** "min 0.144% max 0.232%" of the view shares, or "no views" (never Infinity). */
