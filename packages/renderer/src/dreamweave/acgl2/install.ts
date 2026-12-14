@@ -560,7 +560,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot.
     if (cellState === 'attached' && deps.cells) {
-      deps.cells.hub.update(deps.cells.sources, camera, ++cellFrameNo);
+      deps.cells.hub.update(deps.cells.sources, inputs.cameraArrays(), ++cellFrameNo);
       if (a.setViewerLight && deps.cells.viewerLight) {
         const on = deps.cells.viewerLight(viewerOut), v = viewerOut;
         a.setViewerLight(on, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
