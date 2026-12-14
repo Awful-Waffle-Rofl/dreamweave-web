@@ -112,7 +112,10 @@ export class ShadowPass {
     this.cache.bindDrawFramebuffer(fb);
     gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
     gl.drawBuffers([gl.NONE]);
+    // readBuffer acts on the READ binding: point it at the map's framebuffer for the call, then back to the default (leaving the default framebuffer's read buffer at NONE would make every later readPixels return zeros).
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
     gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     const ok = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     this.cache.note(6);
     if (!ok) { this.cache.bindTexture2D(TEX_UNIT_SHADOW, this.placeholder); gl.deleteFramebuffer(fb); gl.deleteTexture(t); return false; }

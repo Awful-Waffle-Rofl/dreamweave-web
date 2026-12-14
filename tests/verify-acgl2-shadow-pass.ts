@@ -195,6 +195,23 @@ describe('acgl2 owns the near cascade map', () => {
     expect(creates(r, from, 'createFramebuffer') + creates(r, from, 'createTexture') + storages(r, from).length).toBe(0);
   });
 
+  it('readBuffer(NONE) is issued only while the map framebuffer is the READ binding, and the read binding is back at the default after (the default framebuffer keeps its colour read buffer, so readPixels still works)', () => {
+    const r = shadowRig();
+    r.a.beginFrame(frame([50, 50, -30]));
+    const from = r.fake.log.length;
+    r.a.drawShadowCasters(512, MAP);
+    const sp = (r.a as unknown as { shadowPass: { mapFramebuffer: unknown } }).shadowPass;
+    const calls = r.fake.since(from).filter((c) => c.name === 'bindFramebuffer' || c.name === 'readBuffer');
+    const reads = calls.map((c, i) => ({ c, i })).filter((x) => x.c.name === 'readBuffer');
+    expect(reads.length).toBe(1);
+    const prev = calls.slice(0, reads[0].i).filter((c) => c.name === 'bindFramebuffer' && c.args[0] === (r.fake.gl as unknown as { READ_FRAMEBUFFER: number }).READ_FRAMEBUFFER);
+    expect(prev.length).toBeGreaterThan(0);
+    expect(prev[prev.length - 1].args[1]).toBe(sp.mapFramebuffer);
+    const after = calls.slice(reads[0].i + 1).filter((c) => c.name === 'bindFramebuffer' && c.args[0] === (r.fake.gl as unknown as { READ_FRAMEBUFFER: number }).READ_FRAMEBUFFER);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after[after.length - 1].args[1]).toBe(null);
+  });
+
   it('a different size reallocates the map and frees the old one; the receiver samples the new map', () => {
     const r = shadowRig();
     r.a.beginFrame(frame([50, 50, -30]));
