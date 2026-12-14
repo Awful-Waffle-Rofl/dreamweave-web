@@ -3,13 +3,14 @@
  * no particle mesh at all. Each failing reading below fails for exactly its own reason, so a green live run cannot hide a three mesh behind a healthy acgl2.
  */
 import { describe, expect, it } from 'vitest';
-import { PARTICLES_JS, verdict } from '../tools/acgl2-live-particles.ts';
+import { PARTICLES_JS, recordVerdict, verdict } from '../tools/acgl2-live-particles.ts';
 
 const good = {
   enabled: true, healthOk: true,
   world: { emitters: 12, particles: 80, instances: 80, refused: 0, dropped: 0, degradedOut: 1 },
   sky: [{ emitters: 0, instances: 0 }, { emitters: 2, instances: 40 }],
   threeSimulated: 14, threeMeshes: 0, threeInstanced: 0,
+  recordEmitters: 5, nodeEmitters: 9, claimedObjects: 2, partChecked: 6, partMissing: 0, partMaxDelta: 1e-9,
 };
 
 describe('acgl2-live-particles verdict', () => {
@@ -35,5 +36,13 @@ describe('acgl2-live-particles verdict', () => {
     expect(PARTICLES_JS).toContain('particle_gfx');
     expect(PARTICLES_JS).toContain('isInstancedMesh');
     expect(PARTICLES_JS).not.toContain('location');
+  });
+  it('C5b: record emitters and part frames that match the three part node pass; a drift or too few emitters each fail for their own reason', () => {
+    expect(recordVerdict(good, 3, 4)).toEqual({ ok: true, why: [] });
+    expect(recordVerdict(good, 0, 0).ok).toBe(true); // no wish: only the drift and missing-node checks apply
+    expect(recordVerdict({ ...good, recordEmitters: 1 }, 3, 0).why).toEqual(['record emitters 1 < 3']);
+    expect(recordVerdict({ ...good, partChecked: 0 }, 0, 4).why).toEqual(['part frames checked 0 < 4']);
+    expect(recordVerdict({ ...good, partMaxDelta: 0.2 }, 0, 0).why).toEqual(['record part frame differs from the three part node by 0.2']);
+    expect(recordVerdict({ ...good, partMissing: 2 }, 0, 0)).toEqual({ ok: true, why: [] }); // a dormant (never drawn) part has no three node: the record path does not need one
   });
 });
