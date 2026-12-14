@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "dungeon-1-east",
-  "teleport": "@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0",
+  "teleport": "@teleloc 0x86020115 [190 -240 -11.5] 0.70710678 0 0 -0.70710678",
   "heading": 90,
   "pitch": 0,
   "cameraDistance": 0,
