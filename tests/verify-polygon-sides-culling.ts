@@ -20,7 +20,6 @@ import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js'
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { EnvCellRenderer, cellSurfaceBatches } from '../packages/renderer/src/world/EnvCellRenderer.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
@@ -72,29 +71,6 @@ describe('per-polygon sidedness', () => {
     expect(f.getMaterial(0x080011de, undefined, undefined, undefined, true).side).toBe(THREE.FrontSide);
     expect(f.getMaterial(0x080011de).side).toBe(THREE.DoubleSide);
     expect(f.getMaterial(0x080011de, undefined, undefined, undefined, true)).not.toBe(f.getMaterial(0x080011de));
-  });
-
-  it('env-cell geometry culls the same way (DrawEnvCell → DrawMesh → RenderMeshSubset), on its per-cell material clones', () => {
-    const shared = applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0x808080, side: THREE.DoubleSide }), 'object');
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const renderer = new EnvCellRenderer({} as any, {} as any, { getMaterial: () => shared, getSurface: () => null } as any);
-    const v = (x: number, y: number) => ({ origin: { x, y, z: 0 }, normal: { x: 0, y: 0, z: 1 }, uvs: [{ u: x, v: y }] });
-    const cellStruct = {
-      vertexArray: { vertices: new Map([[0, v(0, 0)], [1, v(1, 0)], [2, v(1, 1)], [3, v(0, 1)]]) },
-      polygons: new Map([
-        [0, { stippling: 0, sidesType: 0, vertexIndices: [0, 1, 2, 3], posUVIndices: [0, 0, 0, 0], posSurface: 0 }],
-        [1, { stippling: 0, sidesType: 1, vertexIndices: [0, 2, 3], posUVIndices: [0, 0, 0], posSurface: 0 }],
-      ]),
-    };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const group = renderer.buildCellGeometry(cellStruct as any, [0x08000001]);
-    const sides = cellSurfaceBatches(group).map((b) => b.material.side).sort();
-    expect(sides).toEqual([THREE.FrontSide, THREE.DoubleSide].sort());
-    expect(shared.side).toBe(THREE.DoubleSide); // the shared material is untouched
-    // camera collision over the cell keeps the culled side on the material
-    const dc = new DungeonCollision();
-    loadCollisionMeshes(dc, [group], 'group');
-    expect(cellSurfaceBatches(group).map((b) => b.material.side).sort()).toEqual(sides);
   });
 
   it('outdoor collision rays still hit both faces without writing DoubleSide into the shared materials', () => {

@@ -152,17 +152,13 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
     cameraGateView(cam, surfaceView);
     // main.ts updateSurfaceCellVisibility: the far-interior rule's level pick is every part's (DegradeLod.levelFor).
     surfaceView.interiorLevel = (st.farInterior ?? FAR_INTERIOR_DREAMWEAVE_DEFAULT) ? (chain, distance) => world.degradeLod.levelFor(chain, distance) : undefined;
-    applySurfaceCellVisibility(lbo.surfaceCellRegistry, -1, emptyPvs, surfaceView);
+    applySurfaceCellVisibility(lbo.surfaceCellRecord.blocks, -1, emptyPvs, surfaceView);
   }
   // main.ts:22369-22375 (DECOMP.interior-objects-culled) - an env-cell object draws only with its cell, so it
   // follows the cell pass just run (outdoors: no dungeon stream, the surface building-cell rule only).
-  st.objects?.updateInteriorVisibility((cellId) => objectCellDrawn(cellId, null, lbo.surfaceCellRegistry));
+  st.objects?.updateInteriorVisibility((cellId) => objectCellDrawn(cellId, null, lbo.surfaceCellRecord.blocks));
 
   // main.ts:22486-22498 - degrade levels from the camera position.
   world.degradeLod.tick(dt);
   world.degradeLod.updateParts(viewerPos, world.sceneManager.scene);
-  world.sceneryPool.updateLod(viewerPos);
-  world.staticsPool.updateLod(viewerPos);
-  world.buildingsPool.updateLod(viewerPos);
-  world.envCellRenderer.updateFurnitureLod(viewerPos);
 }

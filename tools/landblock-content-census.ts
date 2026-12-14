@@ -64,7 +64,7 @@ export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: nu
     cellDb,
     addToScene: () => {}, removeFromScene: () => {},
     envCells: {
-      createCellMesh: () => new THREE.Group(),
+      createCellAnchors: () => new THREE.Group(),
       getCellCollisionData: (id) => env.getCellCollisionData(id),
       loadEnvCell: (id) => env.loadEnvCell(id),
     },

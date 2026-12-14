@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { openDat, dataPath } from './_harness/dat.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 const PORTAL = dataPath('dat/client_portal.dat');
 const CELL = dataPath('dat/client_cell_1.dat');
@@ -49,7 +50,7 @@ describe.skipIf(!datPresent)('BUG.feet-sunk-in-cell-floor - drawn cell floor vs 
       const coll = renderer.getCellCollisionData(cellId)!;
       const dc = new DungeonCollision();
       dc.addCell(cellId, coll.cellStruct, coll.position, coll.outsidePortalPolygonIds, coll.neighborCellIds);
-      const group = renderer.createCellMesh(cellId)!;
+      const group = cellGeometryGroup(renderer, cellId)!;
       group.updateMatrixWorld(true);
       const gaps: number[] = [];
       const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
