@@ -73,7 +73,7 @@ export async function main(argv: string[]): Promise<number> {
       if (pitchIx >= 0) {
         const pitch = Number(argv[pitchIx + 1]);
         if (!Number.isFinite(pitch)) { log('[boot-check] --pitch wants a number (radians)'); return 2; }
-        await page.evaluate(`window.__ac.camera.pitch = ${pitch}`);
+        await page.evaluate(`window.acDebug.setCameraPitch(${pitch})`);
       }
       await page.waitForTimeout(8000); // the world feed streams its blocks in over frames
       // --hide gradient,veil,cloud,detail: a probe, not a feature. Each named acgl2 sky target reports `active` false whatever its adopter writes, so the capture shows the sky without that layer.

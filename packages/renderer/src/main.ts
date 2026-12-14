@@ -18715,6 +18715,11 @@ async function main() {
         cameraController.cameraYawOffset = 0;
         return cameraController.yaw;
       },
+      /** Deterministic camera pitch (radians, + = up) for sky captures (tools/acgl2-live-boot-check.ts --pitch). Returns the pitch the camera renders with. */
+      setCameraPitch: (pitch: number) => {
+        cameraController.pitch = pitch;
+        return cameraController.pitch;
+      },
       /** Inspect a GfxObj's physics geometry (BSP + polygons + spheres) for collision debugging. */
       inspectPhysics: (gfxId: number) => {
         const gfx = modelRenderer.loadGfxObj(gfxId);
