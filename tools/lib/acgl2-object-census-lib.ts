@@ -143,14 +143,15 @@ export function judgeObject(o: CensusObject, zone: Zone): { status: Status; reas
   if (zone === 'edge') return { status: 'expected', reason: 'on the frustum edge: its box may straddle the screen side (not judged)' };
   // In the frustum, live, drawable: a decline is a missing draw unless the cell explains it.
   const interior = o.cell !== undefined && o.cell >= 0x100;
-  if (o.why === 'cell-not-held' || o.why === 'cell-unknown') return { status: 'expected', reason: `culled by cell: the feed declines it (${o.why}) because its env cell is not held` };
+  // A cell decline excuses only an INTERIOR object (env cell 0x100 and above): an exterior object (a land cell, or a cell the record does not give) is never behind a cell wall, so a decline there is a missing draw.
+  if (interior && (o.why === 'cell-not-held' || o.why === 'cell-unknown')) return { status: 'expected', reason: `culled by cell: the feed declines it (${o.why}) because its interior env cell is not held` };
   if (o.why === 'not-live' && o.offscreen && interior) return { status: 'expected', reason: 'culled by cell: the offscreen decision holds an interior root the cell flood does not reach' };
   const why = o.why !== null && KNOWN_FEED_WHY.has(o.why) ? o.why : (o.hasMesh ? 'no feed verdict' : 'no mesh');
   return { status: 'MISSING', reason: `in the frustum and live, but not drawn: ${why}${o.why === 'not-live' && o.offscreen ? ' (the offscreen decision holds an in-frustum land-cell root)' : ''}` };
 }
 
 export interface CensusControls { ok: boolean; failures: string[] }
-export interface CensusReport { rows: ObjectRow[]; counts: Record<Status, number>; judged: number; byZone: Record<string, number>; controls: CensusControls; pass: boolean; exitCode: number }
+export interface CensusReport { rows: ObjectRow[]; counts: Record<Status, number>; judged: number; cellCulled: number; byZone: Record<string, number>; controls: CensusControls; pass: boolean; exitCode: number }
 
 /** Placeholders for anything written to disk: players are numbered in guid order, the own character is `<own-player>`. */
 export function redactionOf(objects: readonly CensusObject[]): (o: CensusObject) => { id: string; name: string } {
@@ -164,8 +165,18 @@ export function redactionOf(objects: readonly CensusObject[]): (o: CensusObject)
 
 /**
  * The census verdict of one capture. Controls (any failure = exit 3, never a pass): the capture is ok; acgl2 was enabled; `knobs.threeOff` was ON (a census with three drawing proves nothing about acgl2 alone);
- * both camera matrices are finite; the feed reported; and at least `minJudged` objects were judged (in the frustum and live): a census of an empty scene would otherwise pass vacuously. Then any `MISSING` row = exit 4.
+ * both camera matrices are finite; the feed reported; at least `minJudged` objects were judged (drawn or MISSING, in the frustum, other than the own character), at least one object other than the own character carries a drawn stamp, and the feed reports more than 0 drawn: a census of an empty scene, or one where every object is declined and excused, would otherwise pass vacuously. Then any `MISSING` row = exit 4.
  */
+/**
+ * A held item (wielded or worn by another object, no position of its own). The holder decides WHETHER it is judged: a holder that is expected-absent (outside the frustum, NoDraw ...) excuses it,
+ * a MISSING holder makes it MISSING. A holder that is DRAWN is not enough to call the item drawn: the item needs its own drawn stamp, or an excuse it carries itself (NoDraw, no setup, not live).
+ */
+function heldVerdict(o: CensusObject, h: { status: Status; reason: string; zone: Zone }): { status: Status; reason: string; zone: Zone } {
+  if (h.status !== 'drawn') return { status: h.status, reason: `held: judged by its holder (${h.reason})`, zone: h.zone };
+  const own = judgeObject(o, 'in-frustum');
+  return { status: own.status, reason: own.status === 'drawn' ? 'held: the feed posed the item\'s own root, and its holder is drawn' : `held by a drawn holder: ${own.reason}`, zone: h.zone };
+}
+
 export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): CensusReport {
   const margin = opts.edgeMargin ?? DEFAULT_EDGE_MARGIN, minJudged = opts.minJudged ?? 1;
   const failures: string[] = [];
@@ -194,8 +205,8 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
     } else if (o.wielderId !== 0) {
       const h = verdicts.get(o.wielderId), holder = byGuid.get(o.wielderId);
       if (!holder) v = { status: 'expected', reason: 'held by an object this client does not have', zone: 'no-position' };
-      else if (holder.own) v = { status: cap.player?.drawn ? 'drawn' : 'MISSING', reason: cap.player?.drawn ? 'held by the own character, whose root is drawn' : 'held by the own character, whose root is not drawn', zone: 'in-frustum' };
-      else v = h ? { status: h.status === 'MISSING' ? 'MISSING' : h.status, reason: `held: judged by its holder (${h.reason})`, zone: h.zone } : { status: 'expected', reason: 'held: holder not judged', zone: 'no-position' };
+      else if (holder.own) v = cap.player?.drawn ? heldVerdict(o, { status: 'drawn', reason: 'the own character root is drawn', zone: 'in-frustum' }) : { status: 'MISSING', reason: 'held by the own character, whose root is not drawn', zone: 'in-frustum' };
+      else v = h ? heldVerdict(o, h) : { status: 'expected', reason: 'held: holder not judged', zone: 'no-position' };
     } else v = verdicts.get(o.guid)!;
     rows.push({ id: r.id, name: r.name, wcid: o.wcid, setupId: o.setupId, kind: o.kind, zone: v.zone, status: v.status, reason: v.reason });
   }
@@ -203,20 +214,25 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
   const byZone: Record<string, number> = {};
   for (const r of rows) { counts[r.status]++; byZone[r.zone] = (byZone[r.zone] ?? 0) + 1; }
   // Judged = objects the test actually bound: in the frustum, live and drawable, other than the own character (a scene with only the own model is an empty census). A drawn root, a MISSING one and one a cell explains all count.
-  const judged = rows.filter((r) => r.id !== 'own-player' && r.zone === 'in-frustum' && (r.status !== 'expected' || r.reason.startsWith('culled by cell'))).length;
+  const judged = rows.filter((r) => r.id !== 'own-player' && r.zone === 'in-frustum' && r.status !== 'expected').length;
+  // Objects an interior cell explains are reported on their own line: they are not judged (the test could not bind them), and a scene where every object is cell-culled must not read as a pass.
+  const cellCulled = rows.filter((r) => r.status === 'expected' && r.reason.startsWith('culled by cell')).length;
+  const othersDrawn = cap.objects.filter((o) => !o.own && o.drawn).length;
+  if (othersDrawn === 0) failures.push('no object other than the own character carries a drawn stamp: a feed that drew nothing cannot pass');
+  if (cap.feed && cap.feed.drawn === 0) failures.push('the feed reports 0 drawn objects');
   if (judged < minJudged) failures.push(`only ${judged} objects were judged (in the frustum, live, drawable); at least ${minJudged} needed: a census of nothing is not a pass`);
   const controls = { ok: failures.length === 0, failures };
   const exitCode = !controls.ok ? EXIT_UNTRUSTED : counts.MISSING > 0 ? EXIT_MISSING : EXIT_PASS;
-  return { rows, counts, judged, byZone, controls, pass: exitCode === EXIT_PASS, exitCode };
+  return { rows, counts, judged, cellCulled, byZone, controls, pass: exitCode === EXIT_PASS, exitCode };
 }
 
 /** The saved form of a census: placeholders only (the rows already carry them), plus the counts. No account name, no player guid, no URL. */
 export function savedCensus(scenario: string, preset: string, cap: CensusCapture, report: CensusReport): Record<string, unknown> {
-  return { scenario, preset, objectsTotal: cap.objectsTotal, feed: cap.feed, judged: report.judged, counts: report.counts, byZone: report.byZone, controls: report.controls, rows: report.rows };
+  return { scenario, preset, objectsTotal: cap.objectsTotal, feed: cap.feed, judged: report.judged, cellCulled: report.cellCulled, counts: report.counts, byZone: report.byZone, controls: report.controls, rows: report.rows };
 }
 
 export function formatCensus(scenario: string, report: CensusReport): string {
-  const lines = [`${scenario}: ${report.rows.length} objects, ${report.judged} judged (in the frustum, live, drawable): ${report.counts.drawn} drawn, ${report.counts.expected} expected-absent, ${report.counts.MISSING} MISSING`];
+  const lines = [`${scenario}: ${report.rows.length} objects, ${report.judged} judged (drawn or MISSING, in the frustum): ${report.counts.drawn} drawn, ${report.counts.expected} expected-absent, ${report.counts.MISSING} MISSING; ${report.cellCulled} culled by an interior cell (not judged)`];
   lines.push(`zones: ${Object.entries(report.byZone).map(([k, v]) => `${k} ${v}`).join(', ')}`);
   if (!report.controls.ok) for (const f of report.controls.failures) lines.push(`CONTROL FAILED: ${f}`);
   const missing = report.rows.filter((r) => r.status === 'MISSING');

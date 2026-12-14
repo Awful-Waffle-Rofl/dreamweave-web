@@ -70,7 +70,7 @@ export async function runPerf(
     if (stopped) break;
   }
   // A stopped run keeps only reps that have both builds; the verdict is then judged on what is paired (and is not judged at all under minReps).
-  const verdict = perfVerdict(records, o);
+  const verdict = perfVerdict(records, { ...o, perRound: o.rounds === 2 ? plan[0].reps.length : undefined });
   if (stopped) verdict.reasons.push(stopped), verdict.judged = false, verdict.pass = false;
   return { records, verdict, rounds: plan.map((p) => ({ round: p.round, host: p.host, reps: p.reps.length })), stopped };
 }
@@ -91,6 +91,9 @@ export async function pinWorldLook(page: BuildPage, holdMs: number): Promise<voi
   await page.evaluate(`window.acDebug.freezeTimeOfDay(0.5)`);
   await page.waitForTimeout(Math.max(holdMs, 1500));
 }
+
+/** The positive control's yaw: view 0 is yaw 0, the control is the same frame 0.2 rad round. A fixed angle: with `--views 1` the view step is a whole sweep (2 pi), which would land the control back on view 0. */
+export const CONTROL_NUDGE_RAD = 0.2;
 
 export async function captureFrame(page: BuildPage, warm: number): Promise<Capture> {
   if (page.front) await page.front();
@@ -123,7 +126,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           log(`[verify] pixels ${build} ${scene} view ${v}: ${capture.w}x${capture.h}${capture.same ? '' : ' (two renders differ)'}`);
         }
         if (build === PARENT && scene === o.scenes[0] && o.views > 0) {
-          await page.evaluate(`window.acDebug.setPlayerYaw(${step || 0.2})`);
+          await page.evaluate(`window.acDebug.setPlayerYaw(${CONTROL_NUDGE_RAD})`);
           await page.waitForTimeout(o.holdMs);
           const nudged = await captureFrame(page, o.warm);
           const first = shots.parent.find((s) => s.scene === scene && s.view === 0)!.capture;

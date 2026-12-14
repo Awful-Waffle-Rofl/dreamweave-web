@@ -4,21 +4,21 @@
  * a "not worse than parent within a tolerance" rule instead of "strictly faster"); drivers: tools/lib/acgl2-verify-run.ts; docs/acgl2-verify.md has the method and the limits.
  *
  *   sim submit --class batch --no-page --account simb01 --account simb02 --mem 5 --budget 60m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 \
- *     -- bash tools/acgl2-verify-ab.sh --parent origin/acgl2 -- --mode both --scenario eastham-square --label verify-eastham
+ *     -- bash tools/acgl2-verify-ab.sh --parent origin/acgl2 -- --mode perf --scenario eastham-square --label verify-eastham
  *
  * The wrapper (tools/acgl2-verify-ab.sh) serves the PARENT tree and this (candidate) tree with two Vite servers and sets AC_BASE_PARENT / AC_BASE_CANDIDATE; everything after its `--` is this tool's:
- *   --mode perf|pixels|both   (default both)
+ *   --mode perf|pixels|both   (default perf; pixels is a GALLERY, not a verdict)
  *   --scenario <name>         the perf scene (default eastham-square); --scenarios a,b the pixel scenes (default: the perf scene)
- *   --reps 48 --chunk 100 --warm 20   perf: reps are paired chunks (rounded up to a whole number per round); every chunk is `chunk` frames after `warm` unmeasured ones
+ *   --reps 96 --chunk 100 --warm 20   perf: reps are paired chunks (rounded up to a whole number per round); every chunk is `chunk` frames after `warm` unmeasured ones
  *   --rounds 2|1              2 (default) swaps which page hosts which build after the first half, so the page difference cancels; 1 keeps them
- *   --tolerance-ms 0.2        per column; --tolerance-cpu-ms / --tolerance-total-ms / --tolerance-gpu-ms override one
+ *   --tolerance-ms 0.3        per column; --tolerance-cpu-ms / --tolerance-total-ms / --tolerance-gpu-ms override one
  *   --time frozen|live        frozen (default): the clock, Math.random and camera held inside each chunk. live: the page clock runs (animation steps; the page is spent afterwards)
  *   --views 6 --sweep-deg 360 --hold-ms 2500   pixels: yaw views per scene, the sweep, the camera settle before each capture
- *   --max-diff-px 0           pixels: a view passes with at most this many differing pixels (default 0: identical)
+ *   --max-diff-px 0           pixels: the gallery marks a view with more differing pixels than this (it does not set the exit code)
  *   --budget-min 40 --label L --runs-dir runs-acgl2
  *
  * Perf needs TWO accounts (`--account` twice on the sim job: AC_ACCOUNT and AC_ACCOUNT_2); pixels use the first only, one build after the other.
- * Exit: 0 pass, 4 the candidate is worse (a column's upper bound over its tolerance, or a trusted view differs), 3 not judged (too few reps, a control failed, the budget ran out), 2 usage.
+ * Exit: 0 pass, 4 the candidate is worse (a perf column's upper bound over its tolerance), 3 not judged (too few reps, the budget ran out), 2 usage. Pixel results never set the exit code.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -27,7 +27,8 @@ import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
-import { armMean, formatPerfVerdict, formatPixelPairs, perfExitCode, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
+import { armMean, foldExit, formatPerfVerdict, formatPixelGallery, formatPixelPairs, perfExitCode, DEFAULT_REPS, DEFAULT_TOLERANCE_MS, type Column } from './lib/acgl2-verify-lib.ts';
+import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { runPerf, runPixels, type Build, type BuildPage } from './lib/acgl2-verify-run.ts';
 import type { Host } from './lib/acgl2-verify-lib.ts';
 
@@ -40,7 +41,7 @@ export interface VerifyArgs {
 export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const get = (name: string, dflt: string): string => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt; };
   const num = (name: string, dflt: number, min: number): number => { const v = Number(get(name, String(dflt))); if (!Number.isFinite(v) || v < min) throw new Error(`--${name} must be a number >= ${min}`); return v; };
-  const mode = get('mode', 'both');
+  const mode = get('mode', 'perf');
   if (mode !== 'perf' && mode !== 'pixels' && mode !== 'both') throw new Error('--mode is perf, pixels or both');
   const time = get('time', 'frozen');
   if (time !== 'frozen' && time !== 'live') throw new Error('--time is frozen or live');
@@ -53,8 +54,8 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyArgs {
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
   return {
-    mode, scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', 48, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
-    toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), maxDiffPx: num('max-diff-px', 0, 0), budgetMin: num('budget-min', 40, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
+    mode, scenario, scenarios: get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean), reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
+    toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), maxDiffPx: num('max-diff-px', 0, 0), budgetMin: num('budget-min', 50, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
   };
 }
 
@@ -74,8 +75,8 @@ function pngOf(rgba: Buffer, w: number, h: number, flipRows: boolean): Buffer {
 
 async function main(): Promise<number> {
   let args: VerifyArgs;
-  try { args = parseVerifyArgs(process.argv.slice(2)); } catch (e) { console.error(`[verify] ${(e as Error).message}`); return 2; }
-  const log = (s: string): void => { console.error(s); };
+  try { args = parseVerifyArgs(process.argv.slice(2)); } catch (e) { console.error(`[verify] ${redactAll((e as Error).message)}`); return 2; }
+  const log = (s: string): void => { console.error(redactAll(s)); };
   const bases: Record<Build, string | undefined> = { parent: process.env.AC_BASE_PARENT, candidate: process.env.AC_BASE_CANDIDATE };
   if (!bases.parent || !bases.candidate) { log('[verify] AC_BASE_PARENT and AC_BASE_CANDIDATE are not set: run this through tools/acgl2-verify-ab.sh (it serves both builds)'); return 2; }
   const accounts = accountsOf(process.env);
@@ -125,7 +126,7 @@ async function main(): Promise<number> {
 
   return deps.runLive(async () => {
     let exit = 0;
-    const note = (code: number): void => { if (code === 4 || (code === 3 && exit !== 4)) exit = code; };
+    const note = (code: number, source: 'perf' | 'pixels'): void => { exit = foldExit(exit, code, source); };
     try {
       if (args.mode === 'perf' || args.mode === 'both') {
         const res = await runPerf((host, build) => openBuild(perfScenario, build, host), { reps: args.reps, chunk: args.chunk, warm: args.warm, liveTime: args.time === 'live', rounds: args.rounds, budgetMs, toleranceMs: args.toleranceMs }, log);
@@ -134,7 +135,7 @@ async function main(): Promise<number> {
         console.log(`${args.scenario} (${args.label}, ${args.time} time): parent ${parentSha} vs candidate ${candidateSha}, acgl2-threeoff both, ${res.records.length / 2} paired reps x ${args.chunk} frames\n`);
         console.log(`parent CPU ${armMean(res.records, 'parent', 'cpu').toFixed(2)} ms, CPU+sync ${armMean(res.records, 'parent', 'total').toFixed(2)} ms; candidate CPU ${armMean(res.records, 'candidate', 'cpu').toFixed(2)} ms, CPU+sync ${armMean(res.records, 'candidate', 'total').toFixed(2)} ms\n`);
         console.log(formatPerfVerdict(res.verdict, `${args.scenario} ${args.time}`));
-        note(code);
+        note(code, 'perf');
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
@@ -149,16 +150,16 @@ async function main(): Promise<number> {
           writeFileSync(join(dir, `${stem}-parent.png`), pngOf(ab, a.w, a.h, true)); writeFileSync(join(dir, `${stem}-candidate.png`), pngOf(bb, a.w, a.h, true)); writeFileSync(join(dir, `${stem}-diff.png`), pngOf(db, a.w, a.h, true));
         }
         writeFileSync(join(dir, 'verify-pixels.json'), JSON.stringify({ parent: parentSha, candidate: candidateSha, views: args.views, sweepDeg: args.sweepDeg, maxDiffPx: args.maxDiffPx, at: new Date().toISOString(), control: res.control, verdict: res.verdict, pairs: summaries }) + '\n');
-        console.log(`\npixels (${args.label}): parent ${parentSha} vs candidate ${candidateSha}, acgl2-threeoff both, clock and Math.random pinned in the frame\n\n${formatPixelPairs(res.pairs)}\n\n${res.verdict.summary}; verdict: ${res.verdict.pass ? 'PASS (identical frames)' : res.verdict.exitCode === 4 ? 'FAIL (a view differs)' : 'NOT JUDGED'}`);
-        note(res.verdict.exitCode);
-      } else if (args.mode !== 'perf') { log('[verify] pixels skipped: the wall-clock budget was spent by the perf half'); note(3); }
+        console.log(`\npixels GALLERY (${args.label}): parent ${parentSha} vs candidate ${candidateSha}, acgl2-threeoff both, clock and Math.random pinned in the frame\n\n${formatPixelPairs(res.pairs)}\n\n${formatPixelGallery(res.verdict)}`);
+        note(res.verdict.exitCode, 'pixels');
+      } else if (args.mode !== 'perf') { log('[verify] pixels skipped: the wall-clock budget was spent by the perf half (the gallery is not a verdict, so the exit code is unchanged)'); }
     } finally { await deps.closeOwnPages(); }
     return exit;
   });
 }
 
 if (process.argv[1] && /acgl2-verify-ab\.ts$/.test(process.argv[1])) {
-  void main().catch((e: unknown) => { console.error(`[verify] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+  void main().catch((e: unknown) => { console.error(`[verify] ${redactAll((e as Error).stack ?? String(e))}`); return 1; }).then(async (code) => {
     const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
     await exitAfterClosingOwnPages(code);
   });

@@ -47,6 +47,13 @@ else
   if [ -f ab-parent.tgz ]; then
     tar -xzf ab-parent.tgz -C "$PTREE" || { echo "could not unpack ab-parent.tgz"; exit 2; }
     [ -f ab-parent.sha ] && PARENT_SHA=$(head -c 40 ab-parent.sha)
+    if [ -n "$PARENT_REV" ]; then
+      # The staged tree must be the revision --parent names, or the run compares the wrong parent and labels it with the name asked for.
+      [ -f ab-parent.sha ] || { echo "ab-parent.tgz has no ab-parent.sha: re-stage with tools/acgl2-verify-stage.sh $PARENT_REV"; exit 2; }
+      if [ -e .git ]; then WANT=$(git rev-parse --verify "$PARENT_REV^{commit}" 2>/dev/null) || { echo "unknown revision: $PARENT_REV"; exit 2; }
+      else WANT="$PARENT_REV"; fi
+      [ "$WANT" = "$PARENT_SHA" ] || { echo "ab-parent.tgz is $PARENT_SHA but --parent $PARENT_REV is $WANT: re-stage with tools/acgl2-verify-stage.sh (with no .git here, pass --parent as the full sha)"; exit 2; }
+    fi
   elif [ -n "$PARENT_REV" ] && [ -e .git ]; then
     PARENT_SHA=$(git rev-parse --verify "$PARENT_REV^{commit}" 2>/dev/null) || { echo "unknown revision: $PARENT_REV"; exit 2; }
     git archive "$PARENT_SHA" | tar -x -C "$PTREE" || { echo "git archive of $PARENT_SHA failed"; exit 2; }

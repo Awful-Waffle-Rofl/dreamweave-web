@@ -70,7 +70,7 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       ['outside the frustum', { x: 500 }, { x: 0 }],
       ['behind', { z: 10 }, { z: -10 }],
       ['frustum edge', { x: 9.9 }, { x: 0 }],
-      ['culled by cell (cell not held)', { why: 'cell-not-held' }, { why: 'part-state' }],
+      ['culled by cell (interior, cell not held)', { why: 'cell-not-held', cell: 0x105 }, { why: 'part-state', cell: 0x105 }],
       ['culled by cell (interior, offscreen decision)', { why: 'not-live', offscreen: true, cell: 0x105 }, { why: 'not-live', offscreen: true, cell: 0x0021 }],
     ];
     for (const [name, excused, notExcused] of cases) {
@@ -81,6 +81,35 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       expect(b.exitCode, `${name}: not excused`).toBe(EXIT_MISSING);
     }
   });
+  it('a cell decline excuses only an INTERIOR object: an exterior (land cell) or cell-unknown object declined cell-not-held / cell-unknown is MISSING', () => {
+    for (const why of ['cell-not-held', 'cell-unknown']) {
+      for (const cell of [0x0021, undefined]) {
+        const r = judgeCensus(capture([OWN(), obj(), obj({ drawn: false, why, cell })]));
+        expect(r.exitCode, `${why} cell ${cell}`).toBe(EXIT_MISSING);
+        expect(r.cellCulled).toBe(0);
+      }
+      const interior = judgeCensus(capture([OWN(), obj(), obj({ drawn: false, why, cell: 0x105 })]));
+      expect(interior.exitCode).toBe(EXIT_PASS); expect(interior.cellCulled).toBe(1);
+    }
+  });
+  it('a scene where EVERY in-frustum object is declined cell-unknown is never a pass (exit 4 for exterior objects, exit 3 for interior ones that left nothing drawn)', () => {
+    const ext = judgeCensus(capture([OWN(), obj({ drawn: false, why: 'cell-unknown' }), obj({ drawn: false, why: 'cell-unknown', x: 2 })], { feed: { tracked: 2, held: 2, drawn: 0, faults: 0, declined: { 'cell-unknown': 2 } } }));
+    expect(ext.exitCode).not.toBe(EXIT_PASS);
+    const int = judgeCensus(capture([OWN(), obj({ drawn: false, why: 'cell-unknown', cell: 0x105 }), obj({ drawn: false, why: 'cell-unknown', cell: 0x106 })], { feed: { tracked: 2, held: 2, drawn: 0, faults: 0, declined: { 'cell-unknown': 2 } } }));
+    expect(int.exitCode).toBe(EXIT_UNTRUSTED);
+    expect(int.controls.failures.join(' ')).toMatch(/drawn/);
+  });
+  it('zero drawn is not a pass: no non-own object drawn, or feed.drawn === 0, is exit 3 even with minJudged 0', () => {
+    const none = judgeCensus(capture([OWN(), obj({ x: 900, drawn: false })]), { minJudged: 0 });
+    expect(none.exitCode).toBe(EXIT_UNTRUSTED);
+    const feed0 = judgeCensus(capture([OWN(), obj()], { feed: { tracked: 1, held: 1, drawn: 0, faults: 0, declined: {} } }));
+    expect(feed0.exitCode).toBe(EXIT_UNTRUSTED); expect(feed0.controls.failures.join(' ')).toContain('0 drawn');
+  });
+  it('judged counts only drawn or MISSING objects: an object a cell explains is reported as cellCulled, not judged', () => {
+    const r = judgeCensus(capture([OWN(), obj(), obj({ drawn: false, why: 'cell-not-held', cell: 0x105 }), obj({ drawn: false, why: 'part-state' })]));
+    expect(r.judged).toBe(2); expect(r.cellCulled).toBe(1); expect(r.counts.MISSING).toBe(1);
+    expect(formatCensus('s', r)).toContain('1 culled by an interior cell (not judged)');
+  });
   it('an in-frustum land-cell root the offscreen decision holds is MISSING (the decision disagrees with the plain test)', () => {
     const o = obj({ drawn: false, why: 'not-live', offscreen: true, cell: 0x0021 });
     const r = judgeCensus(capture([OWN(), obj(), o]));
@@ -88,12 +117,24 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
     expect(r.rows.find((x) => x.status === 'MISSING')!.reason).toContain('offscreen decision');
   });
   it('a held item is judged by its holder: drawn holder -> drawn, missing holder -> MISSING, an unknown holder -> expected', () => {
-    const holder = obj({ guid: 7001 }), held = obj({ guid: 7002, wielderId: 7001, drawn: false, why: 'copies-incomplete', x: null, z: null });
+    const holder = obj({ guid: 7001 }), held = obj({ guid: 7002, wielderId: 7001, drawn: true, why: 'drawn', x: null, z: null });
     expect(judgeCensus(capture([OWN(), holder, held])).counts.MISSING).toBe(0);
     const lostHolder = obj({ guid: 7001, drawn: false, why: 'recolour' });
     const r = judgeCensus(capture([OWN(), obj(), lostHolder, held]));
     expect(r.rows.filter((x) => x.status === 'MISSING')).toHaveLength(2);
     expect(judgeCensus(capture([OWN(), obj(), obj({ wielderId: 99999, drawn: false })])).counts.MISSING).toBe(0);
+  });
+  it('a held item needs its OWN drawn stamp: a drawn holder with an undrawn held item is MISSING, unless the item carries its own excuse', () => {
+    const holder = obj({ guid: 7101 });
+    const lost = obj({ guid: 7102, wielderId: 7101, drawn: false, why: 'copies-incomplete', x: null, z: null });
+    const r = judgeCensus(capture([OWN(), holder, lost]));
+    expect(r.exitCode).toBe(EXIT_MISSING);
+    expect(r.rows.find((x) => x.status === 'MISSING')!.reason).toContain('held by a drawn holder');
+    for (const excuse of [{ physicsState: PHYSICS_NO_DRAW }, { setupId: 0 }, { live: false }]) expect(judgeCensus(capture([OWN(), holder, { ...lost, ...excuse }])).exitCode).toBe(EXIT_PASS);
+    // an item held by the own character follows the same rule
+    const ownHeld = obj({ guid: 7103, wielderId: 0x50000001, drawn: false, why: 'part-state', x: null, z: null });
+    expect(judgeCensus(capture([OWN(), obj(), ownHeld])).exitCode).toBe(EXIT_MISSING);
+    expect(judgeCensus(capture([OWN(), obj(), { ...ownHeld, drawn: true }])).exitCode).toBe(EXIT_PASS);
   });
   it('the own character not posed is MISSING', () => {
     expect(judgeCensus(capture([OWN(), obj()], { player: { present: true, drawn: false } })).exitCode).toBe(EXIT_MISSING);

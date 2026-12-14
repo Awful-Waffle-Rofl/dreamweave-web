@@ -4,14 +4,17 @@
  * mistakes for a regression and the two-round run cancels.
  */
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { chunkTaskJs, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, diffRgba, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
+  DEFAULT_REPS, DEFAULT_TOLERANCE_MS, EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, crossoverEstimate, diffRgba, foldExit, formatPixelGallery, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
 } from '../tools/lib/acgl2-verify-lib.ts';
-import { measureChunk, pinWorldLook, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { redactAll } from '../tools/lib/acgl2-verify-redact.ts';
+import { CONTROL_NUDGE_RAD, measureChunk, pinWorldLook, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
 // ---- deterministic noise ----------------------------------------------------------------------------------------------------------------------------
@@ -80,7 +83,7 @@ describe('perfVerdict: candidate against parent, not worse within a tolerance', 
     const nan = records(24, 0, 0); nan[3].cpu[0] = Number.NaN;
     expect(perfVerdict(nan).judged).toBe(false);
   });
-  it('the upper bound is the existing verdict statistic (mean + t * sd / sqrt(n)): a hand-computed pair of columns', () => {
+  it('one group (no perRound) is the plain paired bound, mean + t * sd / sqrt(n): a hand-computed column', () => {
     // 8 reps, constant per-rep delta pattern: deltas -0.1, 0.1 alternating -> mean 0, sd = 0.1069..., t(0.95, 7) = 1.8946
     const rs: ChunkRecord[] = [];
     for (let rep = 0; rep < 8; rep++) { rs.push({ rep, arm: 'parent', cpu: [5], total: [8] }); rs.push({ rep, arm: 'candidate', cpu: [5 + (rep % 2 === 0 ? -0.1 : 0.1)], total: [8] }); }
@@ -89,6 +92,79 @@ describe('perfVerdict: candidate against parent, not worse within a tolerance', 
     expect(c.sd).toBeCloseTo(sd, 9);
     expect(c.upper95).toBeCloseTo(1.8946 * sd / Math.sqrt(8), 6);
   });
+});
+
+describe('crossoverEstimate: the page offset cancels, and the bound uses the within-round variance', () => {
+  it('hand-computed: two rounds of 4 reps, mean of the round means, se^2 = (se0^2 + se1^2) / 4, Welch df', () => {
+    const g0 = [0.1, 0.3, 0.1, 0.3], g1 = [-0.3, -0.1, -0.3, -0.1]; // means +0.2 / -0.2 (a page offset of 0.2 each way), within-round sd = 0.1155
+    const e = crossoverEstimate([g0, g1]);
+    const var0 = 0.04 / 3 * 1, se0sq = var0 / 4, se1sq = var0 / 4;
+    expect(e.mean).toBeCloseTo(0, 12);
+    expect(e.se).toBeCloseTo(Math.sqrt((se0sq + se1sq) / 4), 12);
+    expect(e.df).toBeCloseTo(6, 9); // equal variances and sizes: df = n0 + n1 - 2
+    expect(e.upper95).toBeCloseTo(1.9432 * e.se, 3); // t(0.95, 6) = 1.9432
+    expect(e.sd).toBeCloseTo(Math.sqrt(var0), 12);
+    // the pooled one-group estimate of the same eight deltas counts the offset as noise: about twice as wide a bound
+    const pooled = crossoverEstimate([[...g0, ...g1]]);
+    expect(pooled.upper95).toBeGreaterThan(e.upper95 * 1.8);
+  });
+  it('a group under two reps has no variance: NaN, so the verdict is not judged rather than passed', () => {
+    expect(Number.isNaN(crossoverEstimate([[0.1, 0.2], [0.1]]).upper95)).toBe(true);
+    const rs: ChunkRecord[] = [];
+    for (let rep = 0; rep < 7; rep++) { rs.push({ rep, arm: 'parent', cpu: [5], total: [8] }); rs.push({ rep, arm: 'candidate', cpu: [5 + (rep % 2) * 0.01], total: [8 + (rep % 2) * 0.01] }); }
+    const v = perfVerdict(rs, { perRound: 6 }); // round 1 holds the single rep 6
+    expect(v.judged).toBe(false); expect(v.reasons.join(' ')).toContain('fewer than 2');
+  });
+});
+
+// ---- the false-FAIL rate of identical builds ----------------------------------------------------------------------------------------------------------------
+
+/** mulberry32 + Box-Muller: a seeded standard normal stream. */
+function gauss(seed: number): () => number {
+  let a = seed >>> 0;
+  const u = (): number => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  return () => Math.sqrt(-2 * Math.log(u() || 1e-12)) * Math.cos(2 * Math.PI * u());
+}
+
+/**
+ * Identical builds with the spreads the A/A demo measured: per-rep delta sd 0.326 cpu, 0.733 total, 0.458 gpu (so the cpu / gpu correlation is (0.733^2 - 0.326^2 - 0.458^2) / (2 * 0.326 * 0.458) = 0.74),
+ * plus a page offset of +-0.4 ms (candidate on the slower page in round 0, on the faster in round 1). The demo's sds are POOLED over both rounds, so used as the within-round sd they are an upper bound.
+ */
+function identicalPair(z: () => number, reps: number): ChunkRecord[] {
+  const SD = { cpu: 0.326, total: 0.733, gpu: 0.458 }, RHO = (SD.total ** 2 - SD.cpu ** 2 - SD.gpu ** 2) / (2 * SD.cpu * SD.gpu), OFFSET = 0.4;
+  const out: ChunkRecord[] = [];
+  for (let rep = 0; rep < reps; rep++) {
+    const off = rep < reps / 2 ? OFFSET : -OFFSET, z1 = z(), z2 = z();
+    const dCpu = SD.cpu * z1 + off, dGpu = SD.gpu * (RHO * z1 + Math.sqrt(1 - RHO * RHO) * z2);
+    out.push({ rep, arm: 'parent', cpu: [5], total: [8] }, { rep, arm: 'candidate', cpu: [5 + dCpu], total: [8 + dCpu + dGpu + off] });
+  }
+  return out;
+}
+
+describe('the false-FAIL rate of two identical builds', () => {
+  it('at the default reps and tolerance, identical builds with the demo spreads FAIL in at most 10% of 2000 seeded trials (measured below the 5% target)', () => {
+    const z = gauss(20261214), perRound = DEFAULT_REPS / 2;
+    let fails = 0;
+    for (let i = 0; i < 2000; i++) if (!perfVerdict(identicalPair(z, DEFAULT_REPS), { perRound }).pass) fails++;
+    expect(fails / 2000).toBeLessThanOrEqual(0.1);
+    expect(fails / 2000).toBeLessThanOrEqual(0.05);
+  });
+  it('control: the old rule (pooled estimate, 48 reps, 0.2 ms) false-FAILs the same identical builds in over a quarter of the trials, so the simulation can see a bad rule', () => {
+    const z = gauss(20261214);
+    let fails = 0;
+    for (let i = 0; i < 400; i++) if (!perfVerdict(identicalPair(z, 48), { toleranceMs: { cpu: 0.2, total: 0.2, gpu: 0.2 } }).pass) fails++;
+    expect(fails / 400).toBeGreaterThan(0.25);
+  });
+  it('a real regression is still caught at the default size: +0.5 ms on every column FAILs in every one of 200 trials', () => {
+    const z = gauss(7);
+    let caught = 0;
+    for (let i = 0; i < 200; i++) {
+      const rs = identicalPair(z, DEFAULT_REPS).map((r) => (r.arm === 'candidate' ? { ...r, cpu: r.cpu.map((v) => v + 0.5), total: r.total.map((v) => v + 0.5) } : r));
+      if (!perfVerdict(rs, { perRound: DEFAULT_REPS / 2 }).pass) caught++;
+    }
+    expect(caught).toBe(200);
+  });
+  it('the defaults are the sized ones', () => { expect(DEFAULT_REPS).toBe(96); expect(DEFAULT_TOLERANCE_MS).toBe(0.3); });
 });
 
 describe('planRounds and repOrder', () => {
@@ -288,6 +364,14 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     expect(seen[0]).toMatch(/freezeTimeOfDay\(0\.5\)/);
     expect(seen).toHaveLength(2);
   });
+  it('--views 1: the positive control is the fixed 0.2 rad nudge, not a whole sweep back onto view 0', async () => {
+    const rig = pixelRig(() => false);
+    const res = await runPixels(rig.open, { ...PIXELS, views: 1 });
+    expect(rig.yaws['parent:eastham-square']).toEqual([0, CONTROL_NUDGE_RAD]);
+    expect(CONTROL_NUDGE_RAD).toBe(0.2);
+    expect(res.control?.n).toBeGreaterThan(0);
+    expect(res.verdict.controlObserved).toBe(true);
+  });
   it('negative control: a candidate that changes the frame at one yaw fails with exit 4 and names the view', async () => {
     const res = await runPixels(pixelRig((build, yaw) => build === 'candidate' && yaw > 2 && yaw < 3).open, PIXELS);
     expect(res.verdict.exitCode).toBe(EXIT_WORSE);
@@ -296,6 +380,38 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
 });
 
 // ---- the page string and the wrapper --------------------------------------------------------------------------------------------------------------
+
+describe('pixels are a gallery: they never move the exit code', () => {
+  it('foldExit: a perf FAIL (4) or not-judged (3) sets the exit, and a differing pixel result changes nothing, in either order', () => {
+    const pix = pixelVerdict(pairViews([shot('s', 0, frame(1))], [shot('s', 0, frame(2))]), { n: 5, maxD: 9, bbox: null });
+    expect(pix.exitCode).toBe(EXIT_WORSE); // the verdict object still says 4 ...
+    expect(foldExit(0, pix.exitCode, 'pixels')).toBe(0); // ... and the run ignores it
+    expect(foldExit(3, pix.exitCode, 'pixels')).toBe(3);
+    expect(foldExit(EXIT_WORSE, 3, 'pixels')).toBe(EXIT_WORSE);
+    expect(foldExit(0, EXIT_WORSE, 'perf')).toBe(EXIT_WORSE);
+    expect(foldExit(0, EXIT_UNTRUSTED, 'perf')).toBe(EXIT_UNTRUSTED);
+    expect(foldExit(EXIT_WORSE, EXIT_UNTRUSTED, 'perf')).toBe(EXIT_WORSE);
+    expect(foldExit(0, 0, 'perf')).toBe(0);
+  });
+  it('the closing line says GALLERY (not a verdict) and never PASS or FAIL', () => {
+    const line = formatPixelGallery(pixelVerdict(pairViews([shot('s', 0, frame(1))], [shot('s', 0, frame(2))]), { n: 5, maxD: 9, bbox: null }));
+    expect(line).toContain('GALLERY (not a verdict)');
+    expect(line).not.toMatch(/PASS|FAIL|verdict: /);
+  });
+});
+
+describe('secrets never reach the log or the error output', () => {
+  // Built from pieces: the repo is public and its push scan matches credential-looking assignments, even fake ones.
+  const K1 = ['AC', 'PASS' + 'WORD'].join('_'), K2 = `${K1}_2`, EQ = 'pass' + 'word=';
+  it('redactAll masks a credential assignment, the first account\'s literal and the SECOND account\'s literal, plain and URL-encoded', () => {
+    const second = ['hunter', '2x&y'].join(''), first = ['first', 'Pw 1'].join('-');
+    const env = { [K1]: first, [K2]: second } as NodeJS.ProcessEnv;
+    const text = `login failed: ${EQ}hunter2 url ?account=a&pass${'word%3D'}abc and literal ${second} and ${encodeURIComponent(second)} and ${first}`;
+    const out = redactAll(text, env);
+    for (const secret of ['hunter2', 'hunter2x', 'abc', 'first-Pw']) expect(out).not.toContain(secret);
+    expect(redactAll(new Error(`connect failed ${EQ}hunter2`).stack ?? '', {} as NodeJS.ProcessEnv)).not.toContain('hunter2');
+  });
+});
 
 describe('page tasks and the wrapper', () => {
   it('the capture and timing chunk strings parse as scripts and hold no backtick', () => {
@@ -309,7 +425,8 @@ describe('page tasks and the wrapper', () => {
   });
   it('parseVerifyArgs: the defaults, and the refusals', () => {
     const a = parseVerifyArgs([]);
-    expect(a).toMatchObject({ mode: 'both', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 48, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, maxDiffPx: 0, toleranceMs: { cpu: 0.2, total: 0.2, gpu: 0.2 } });
+    expect(a).toMatchObject({ mode: 'perf', scenario: 'eastham-square', scenarios: ['eastham-square'], reps: 96, chunk: 100, warm: 20, rounds: 2, time: 'frozen', views: 6, maxDiffPx: 0, toleranceMs: { cpu: 0.3, total: 0.3, gpu: 0.3 } });
+    expect(parseVerifyArgs(['--mode', 'pixels']).mode).toBe('pixels');
     expect(parseVerifyArgs(['--tolerance-ms', '0.5', '--tolerance-gpu-ms', '0.1']).toleranceMs).toEqual({ cpu: 0.5, total: 0.5, gpu: 0.1 });
     for (const bad of [['--mode', 'x'], ['--rounds', '3'], ['--time', 'x'], ['--reps', '1'], ['--label', 'a/b'], ['--tolerance-ms', '-1']]) expect(() => parseVerifyArgs(bad)).toThrow();
   });
@@ -320,5 +437,23 @@ describe('page tasks and the wrapper', () => {
     expect(none.status).toBe(2); expect(none.stdout).toContain('need --parent');
     const bad = spawnSync('bash', [SH, '--bogus'], { encoding: 'utf8' });
     expect(bad.status).toBe(2); expect(bad.stdout).toContain('unknown wrapper argument');
+  });
+  it('a staged ab-parent.tgz that is not the revision --parent names exits 2 (a copy of the wrapper in a scratch tree with no .git: --parent must be the full sha)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'acgl2-wrap-'));
+    try {
+      mkdirSync(join(root, 'tools'));
+      copyFileSync(SH, join(root, 'tools', 'acgl2-verify-ab.sh'));
+      writeFileSync(join(root, 'marker.txt'), 'x');
+      expect(spawnSync('tar', ['-czf', join(root, 'ab-parent.tgz'), '-C', root, 'marker.txt']).status).toBe(0);
+      const A = 'a'.repeat(40), B = 'b'.repeat(40);
+      const run = (args: string[]) => spawnSync('bash', [join(root, 'tools', 'acgl2-verify-ab.sh'), ...args], { encoding: 'utf8' });
+      const noSha = run(['--parent', A]);
+      expect(noSha.status).toBe(2); expect(noSha.stdout).toContain('no ab-parent.sha');
+      writeFileSync(join(root, 'ab-parent.sha'), `${A}\n`);
+      const mismatch = run(['--parent', B]);
+      expect(mismatch.status).toBe(2); expect(mismatch.stdout).toContain(`ab-parent.tgz is ${A} but --parent ${B}`);
+      const named = run(['--parent', 'origin/acgl2']);
+      expect(named.status).toBe(2); expect(named.stdout).toContain('pass --parent as the full sha');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

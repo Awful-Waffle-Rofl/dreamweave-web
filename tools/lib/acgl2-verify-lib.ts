@@ -3,16 +3,16 @@
  *
  * The reference here is a BUILD, never three.js: a parent commit and a candidate commit, each served by its own Vite server, each running the
  * `acgl2-threeoff` arm of tools/lib/acgl2-ab-lib.ts, measured interleaved in ONE job on ONE machine. "Candidate is not worse than parent"
- * uses the statistics the acgl2 verdict already has (pairedDelta, tCritical95, verdictFor in acgl2-ab-lib.ts); only the pass rule differs:
+ * uses the acgl2 verdict's own t critical value (tCritical95 in acgl2-ab-lib.ts) with a crossover-aware estimate of the mean and its standard error (crossoverEstimate below); the pass rule differs too:
  * the three-vs-acgl2 verdict asks "strictly faster", this one asks "not slower beyond a tolerance", so two identical builds pass.
  *
  * Columns, all candidate - parent per rep (the mean of a chunk's frames):
  *   cpu    - the game loop returned (acgl2-ab-lib's `cpu`)
  *   total  - CPU+sync: after a 1x1 readPixels, which cannot return before the frame is finished (`total`)
  *   gpu    - total - cpu per frame: the time the frame still ran after the CPU was done (a proxy, not a timer query)
- * A column passes when its one-sided 95% upper bound (mean + t * sd / sqrt(n)) is at most its tolerance.
+ * A column passes when its one-sided 95% upper bound (mean + t * se, the crossover estimate) is at most its tolerance.
  */
-import { armOrder, mean, pairedDelta, tCritical95, verdictFor, type ChunkRecord } from './acgl2-ab-lib.ts';
+import { armOrder, mean, sampleSd, tCritical95, type ChunkRecord } from './acgl2-ab-lib.ts';
 
 export const PARENT = 'parent';
 export const CANDIDATE = 'candidate';
@@ -26,23 +26,71 @@ export const EXIT_UNTRUSTED = 3;
 
 export type Column = 'cpu' | 'total' | 'gpu';
 export const COLUMNS: readonly Column[] = ['cpu', 'total', 'gpu'];
-export const DEFAULT_TOLERANCE_MS = 0.2;
+/**
+ * Sized from the A/A demo (identical trees, two accounts, eastham-square frozen): per-rep delta sd 0.326 ms cpu, 0.733 total, 0.458 gpu, pooled over both rounds, so an UPPER bound on the within-round
+ * sd the crossover estimator uses. With 96 reps (48 per round) the crossover standard error of the mean is sd / sqrt(96) = 0.033 / 0.075 / 0.047 ms, and an identical pair fails a column when
+ * mean + t * se > tolerance. At 0.3 ms that is a false-FAIL of about 1% on the noisiest column (total) and under 0.1% on the others (docs/acgl2-verify.md has the table; the seeded test pins <= 10%).
+ */
+export const DEFAULT_TOLERANCE_MS = 0.3;
+export const DEFAULT_REPS = 96;
 /** Fewer paired reps than this has no verdict (a spread from three reps bounds nothing). */
 export const MIN_REPS = 6;
 
-export interface ColumnResult { column: Column; reps: number; mean: number; sd: number; upper95: number; toleranceMs: number; candidateFaster: number; pass: boolean }
+export interface ColumnResult { column: Column; reps: number; mean: number; sd: number; se: number; df: number; upper95: number; toleranceMs: number; candidateFaster: number; pass: boolean }
 export interface PerfVerdict { columns: ColumnResult[]; judged: boolean; pass: boolean; reasons: string[] }
 
-export interface PerfVerdictOptions { toleranceMs?: Partial<Record<Column, number>>; minReps?: number }
+export interface PerfVerdictOptions {
+  toleranceMs?: Partial<Record<Column, number>>; minReps?: number;
+  /** Reps per crossover round (rep r belongs to round floor(r / perRound)). Absent: one group, the plain paired estimate. */
+  perRound?: number;
+}
 
-/** The gpu column's records: per frame total - cpu, kept in the `cpu` field so the existing pairedDelta / verdictFor read it. */
+/** The gpu column's records: per frame total - cpu, kept in the `cpu` field so the one-field reader below reads it. */
 export function gpuRecords(records: readonly ChunkRecord[]): ChunkRecord[] {
   return records.map((r) => ({ rep: r.rep, arm: r.arm, cpu: r.cpu.map((c, i) => (r.total[i] ?? NaN) - c), total: r.total }));
 }
 
+/** Candidate - parent per rep, from the chunk means, for the reps that have both arms; keyed by rep. */
+function deltasByRep(records: readonly ChunkRecord[], field: 'cpu' | 'total'): Map<number, number> {
+  const byRep = new Map<number, Map<string, number>>();
+  for (const c of records) {
+    const m = byRep.get(c.rep) ?? new Map<string, number>();
+    if (m.has(c.arm)) throw new Error(`duplicate chunk for rep ${c.rep} arm '${c.arm}': the verdict takes one run's records`);
+    m.set(c.arm, mean(c[field]));
+    byRep.set(c.rep, m);
+  }
+  const out = new Map<number, number>();
+  for (const [rep, m] of byRep) { const x = m.get(PARENT), y = m.get(CANDIDATE); if (x !== undefined && y !== undefined) out.set(rep, y - x); }
+  return out;
+}
+
+export interface CrossoverEstimate { reps: number; mean: number; sd: number; se: number; df: number; upper95: number; faster: number }
+
 /**
- * Candidate against parent, three columns. The upper bounds come from verdictFor (the existing one-sided t bound); this adds the tolerance rule.
- * Not judged (never a pass) when either arm has no chunk, the paired reps are under `minReps`, or a chunk holds a non-finite timing.
+ * The crossover-aware estimate of mean(candidate - parent). Each round has its own page assignment, so a page offset enters a round's deltas with opposite signs in the two rounds. Pooling every rep
+ * into one sample counts that offset as noise (its spread inflates the sd and the bound); the estimator here takes the mean of the ROUND means, so the offset cancels in the mean, and builds the
+ * standard error from the within-round variances only: for G groups of n_g reps, weights w = 1/G, se^2 = sum(w^2 s_g^2 / n_g) (for two rounds (se0^2 + se1^2) / 4), with Welch-Satterthwaite
+ * degrees of freedom df = se^4 / sum((w^2 s_g^2 / n_g)^2 / (n_g - 1)). One group is the plain paired estimate (df = n - 1). The bound is mean + t95(df) * se. A group under two reps has no variance: NaN.
+ */
+export function crossoverEstimate(groups: readonly (readonly number[])[]): CrossoverEstimate {
+  const G = groups.length, all = groups.flat();
+  const faster = all.filter((v) => v < 0).length;
+  if (G === 0 || groups.some((g) => g.length < 2)) return { reps: all.length, mean: all.length ? mean(all) : NaN, sd: NaN, se: NaN, df: NaN, upper95: NaN, faster };
+  const w = 1 / G;
+  const m = groups.reduce((a, g) => a + w * mean(g), 0);
+  const terms = groups.map((g) => w * w * sampleSd(g) ** 2 / g.length);
+  const se2 = terms.reduce((a, b) => a + b, 0);
+  const df = se2 === 0 ? Infinity : se2 * se2 / terms.reduce((a, t, i) => a + t * t / (groups[i].length - 1), 0);
+  const se = Math.sqrt(se2);
+  // The within-group sd, pooled by group size: what one rep's delta scatters by once the page offset is taken out.
+  const sd = Math.sqrt(groups.reduce((a, g) => a + (g.length - 1) * sampleSd(g) ** 2, 0) / groups.reduce((a, g) => a + g.length - 1, 0));
+  const t = Number.isFinite(df) ? tCritical95(df) : 1.6448536269514722;
+  return { reps: all.length, mean: m, sd, se, df, upper95: se2 === 0 ? m : m + t * se, faster };
+}
+
+/**
+ * Candidate against parent, three columns, the crossover-aware estimate (`perRound` groups the reps by round; absent = one group) and the tolerance rule.
+ * Not judged (never a pass) when either arm has no chunk, the paired reps are under `minReps`, a round has under two paired reps, or a chunk holds a non-finite timing.
  */
 export function perfVerdict(records: readonly ChunkRecord[], opts: PerfVerdictOptions = {}): PerfVerdict {
   const minReps = opts.minReps ?? MIN_REPS;
@@ -50,15 +98,19 @@ export function perfVerdict(records: readonly ChunkRecord[], opts: PerfVerdictOp
   const reasons: string[] = [];
   for (const arm of BUILD_ARMS) if (!records.some((r) => r.arm === arm)) reasons.push(`no chunk of ${arm}`);
   if (records.some((r) => r.cpu.some((v) => !Number.isFinite(v)) || r.total.some((v) => !Number.isFinite(v)))) reasons.push('a chunk holds a non-finite timing');
-  const v = verdictFor(records, PARENT, CANDIDATE);
-  const g = verdictFor(gpuRecords(records), PARENT, CANDIDATE);
-  const stat = (column: Column): ColumnResult => {
-    const x = column === 'cpu' ? v.cpu : column === 'total' ? v.cpuGpu : g.cpu;
-    return { column, reps: x.reps, mean: x.mean, sd: x.sd, upper95: x.upper95, toleranceMs: tol(column), candidateFaster: x.bFaster, pass: Number.isFinite(x.upper95) && x.upper95 <= tol(column) };
+  const groupsOf = (d: Map<number, number>): number[][] => {
+    const by = new Map<number, number[]>();
+    for (const [rep, v] of [...d.entries()].sort((a, b) => a[0] - b[0])) { const g = opts.perRound ? Math.floor(rep / opts.perRound) : 0; (by.get(g) ?? by.set(g, []).get(g)!).push(v); }
+    return [...by.keys()].sort((a, b) => a - b).map((k) => by.get(k)!);
   };
-  const columns = COLUMNS.map(stat);
+  const columns = COLUMNS.map((column): ColumnResult => {
+    const d = column === 'gpu' ? deltasByRep(gpuRecords(records), 'cpu') : deltasByRep(records, column);
+    const e = crossoverEstimate(groupsOf(d));
+    return { column, reps: e.reps, mean: e.mean, sd: e.sd, se: e.se, df: e.df, upper95: e.upper95, toleranceMs: tol(column), candidateFaster: e.faster, pass: Number.isFinite(e.upper95) && e.upper95 <= tol(column) };
+  });
   const reps = Math.min(...columns.map((c) => c.reps));
   if (reps < minReps) reasons.push(`${reps} paired reps, need at least ${minReps}`);
+  else if (columns.some((c) => !Number.isFinite(c.se))) reasons.push('a round has fewer than 2 paired reps');
   const judged = reasons.length === 0;
   return { columns, judged, pass: judged && columns.every((c) => c.pass), reasons };
 }
@@ -68,9 +120,9 @@ export function perfExitCode(v: PerfVerdict): number { return !v.judged ? EXIT_U
 const sign = (x: number): string => (Number.isNaN(x) ? 'n/a' : `${x >= 0 ? '+' : ''}${x.toFixed(3)}`);
 
 export function formatPerfVerdict(v: PerfVerdict, label: string): string {
-  const lines = [`| cell | column | reps | delta ms (mean, sd) | upper95 ms | tolerance ms | candidate faster | result |`, '|---|---|---|---|---|---|---|---|'];
+  const lines = [`| cell | column | reps | delta ms (mean, within-round sd) | upper95 ms | tolerance ms | candidate faster | result |`, '|---|---|---|---|---|---|---|---|'];
   for (const c of v.columns) lines.push(`| ${label} | ${c.column} | ${c.reps} | ${sign(c.mean)}, ${Number.isNaN(c.sd) ? 'n/a' : c.sd.toFixed(3)} | ${sign(c.upper95)} | ${c.toleranceMs} | ${c.candidateFaster}/${c.reps} | ${c.pass ? 'pass' : 'FAIL'} |`);
-  lines.push('', `delta = candidate - parent per rep (negative = candidate cheaper). A column passes when its one-sided 95% upper bound is at most its tolerance. gpu = CPU+sync - CPU per frame (a proxy, not a timer query).`);
+  lines.push('', `delta = candidate - parent per rep (negative = candidate cheaper). A column passes when its one-sided 95% upper bound (crossover-aware: mean of the round means, se from the within-round variances, Welch df) is at most its tolerance. gpu = CPU+sync - CPU per frame (a proxy, not a timer query).`);
   lines.push(v.judged ? `verdict: ${v.pass ? 'PASS (candidate not worse than parent within noise)' : 'FAIL (candidate worse than parent)'}` : `verdict: NOT JUDGED (${v.reasons.join('; ')})`);
   return lines.join('\n');
 }
@@ -165,4 +217,13 @@ export function formatPixelPairs(pairs: readonly ViewPair[]): string {
 /** The mean of the chunk means of one arm (a small helper for the printed summary). */
 export function armMean(records: readonly ChunkRecord[], arm: string, field: 'cpu' | 'total'): number { return mean(records.filter((r) => r.arm === arm).map((r) => mean(r[field]))); }
 
-export { pairedDelta, tCritical95 };
+export { tCritical95 };
+
+/** The tool's exit code after one more result. Pixel results are a GALLERY: they never move the exit code (byte equality across two logins is not a regression signal, docs/acgl2-verify.md). */
+export function foldExit(current: number, code: number, source: 'perf' | 'pixels'): number {
+  if (source === 'pixels') return current;
+  return code === EXIT_WORSE || (code === EXIT_UNTRUSTED && current !== EXIT_WORSE) ? code : current;
+}
+
+/** The closing line of the pixel output: counts and the controls, labelled as a gallery, never as a pass or a fail. */
+export function formatPixelGallery(v: PixelVerdict): string { return `${v.summary}; GALLERY (not a verdict): read the parent, candidate and diff images, this run does not set the exit code`; }

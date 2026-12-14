@@ -17,6 +17,7 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { knobsJs, scenarioAtPreset } from './lib/acgl2-missing-census-lib.ts';
+import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { formatCensus, judgeCensus, objectCensusJs, savedCensus, type CensusCapture } from './lib/acgl2-object-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -35,7 +36,7 @@ async function main(): Promise<number> {
   const rangeArg = arg('range-m', '');
   const rangeM = rangeArg ? Number(rangeArg) : undefined;
   if (![warm, edgeMargin, minJudged].every((v) => Number.isFinite(v) && v >= 0) || (rangeM !== undefined && !(rangeM > 0))) { console.error('[object-census] --warm, --edge-margin and --min-judged must be numbers >= 0, --range-m a number > 0'); return 2; }
-  const log = (s: string): void => { console.error(s); };
+  const log = (s: string): void => { console.error(redactAll(s)); };
   const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
   const base = deps.loadScenario(scenarioName);
   const scenario = wantPreset === 'high' || wantPreset === 'classic' ? scenarioAtPreset(base, wantPreset) : base;
@@ -79,7 +80,7 @@ async function main(): Promise<number> {
   });
 }
 
-void main().catch((e: unknown) => { console.error(`[object-census] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+void main().catch((e: unknown) => { console.error(`[object-census] ${redactAll((e as Error).stack ?? String(e))}`); return 1; }).then(async (code) => {
   const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
   await exitAfterClosingOwnPages(code);
 });
