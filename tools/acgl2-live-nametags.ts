@@ -15,6 +15,16 @@ import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
 
+/** Page task: the canvas as RGBA bytes (a PNG round trip through a 2D canvas, one animation frame after the call). */
+const PIXELS_JS = `(async () => {
+  const gl = window.__ac.sceneManager.renderer.getContext(), c = gl.canvas;
+  await new Promise((r) => requestAnimationFrame(() => r(null)));
+  const img = new Image(); img.src = c.toDataURL('image/png'); await img.decode();
+  const k = document.createElement('canvas'); k.width = img.width; k.height = img.height;
+  const x = k.getContext('2d'); x.drawImage(img, 0, 0);
+  return x.getImageData(0, 0, k.width, k.height).data;
+})()`;
+
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
@@ -48,6 +58,7 @@ export async function main(argv: string[]): Promise<number> {
         return true;
       };
       const shot1 = await shot('without.png');
+      await page.evaluate(`(async () => { window.__nametagBase = await (${PIXELS_JS}); })()`);
       // The probe also puts two synthetic tagged spots on the ground ahead of the camera (--ahead 3,25), so tags are in frame at known ranges whatever the scenario's NPCs do.
       const ahead = flag('ahead', '3,25').split(',').map(Number).filter((n) => Number.isFinite(n) && n > 0);
       const spots = await page.evaluate(`window.acDebug.nametagsProbe(true, { ahead: ${JSON.stringify(ahead)} })`) as Array<{ name: string; ahead: number }> | null;
@@ -58,14 +69,15 @@ export async function main(argv: string[]): Promise<number> {
       const mk = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return i && i.markers ? i.markers : null; })()`) as { items: number; draws: number; queued: number; skipped: number; textures: number } | null;
       // Colour at near range: the brightest red among yellow-ish pixels (the Npc tag colour, #ffff00) of the canvas capture; a full-strength tag reaches 240+.
       const colour = await page.evaluate(`(async () => {
-        const gl = window.__ac.sceneManager.renderer.getContext(), c = gl.canvas;
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-        const img = new Image(); img.src = c.toDataURL('image/png'); await img.decode();
-        const k = document.createElement('canvas'); k.width = img.width; k.height = img.height;
-        const x = k.getContext('2d'); x.drawImage(img, 0, 0);
-        const d = x.getImageData(0, 0, k.width, k.height).data;
+        const d = await (${PIXELS_JS});
+        const b = window.__nametagBase;
         let maxR = 0, n = 0;
-        for (let i = 0; i < d.length; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; if (r > 120 && g > 0.85 * r && b < 0.45 * r) { n++; if (r > maxR) maxR = r; } }
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i], g = d[i + 1], bl = d[i + 2];
+          // Only pixels the tags changed (the baseline frame is the same world without them), so grass or a torch cannot pass for a tag.
+          if (Math.abs(r - b[i]) + Math.abs(g - b[i + 1]) + Math.abs(bl - b[i + 2]) < 150) continue;
+          if (r > 120 && g > 0.85 * r && bl < 0.45 * r) { n++; if (r > maxR) maxR = r; }
+        }
         return { yellowPixels: n, maxR };
       })()`) as { yellowPixels: number; maxR: number };
       const msgs = await page.evaluate(`(window.__acgl2ProbeMsgs || []).filter((m) => m.type !== 'log').slice(0, 5)`);
