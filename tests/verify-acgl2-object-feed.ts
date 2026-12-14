@@ -35,6 +35,7 @@ import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -282,7 +283,7 @@ describe('the recorded session', () => {
   const held = objs.filter((o) => o.wielderId);
 
   // The fixture objects are shared by the tests of this block: whatever a test hung on them (a held-copy node, a per-part flag) goes in every case, pass or fail.
-  afterEach(() => { for (const o of objs) if (o.mesh) { o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) n.parent.remove(n); }); refreshRecord(o.mesh); } });
+  afterEach(() => { for (const o of objs) if (o.mesh) { const copies: THREE.Object3D[] = []; o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) copies.push(n); }); for (const c of copies) takeCopyOff(c); refreshRecord(o.mesh); } });
 
   it('the recording is what these tests assume', () => {
     expect(created.length).toBe(65);
@@ -435,7 +436,7 @@ describe('the recorded session', () => {
     const holder = withMesh.find((o) => o.guid === held[0].wielderId)!;
     expect(holder).toBeTruthy();
     const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData[WIELDED_PLACEMENT_KEY] = 3;
-    holder.mesh.getObjectByName('part_2')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_2')!, copy);
     r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2, KNOBS({ recolour: true }));
     expect(r.errors).toEqual([]);
     expect(r.layer.live.size).toBe(withMesh.length + 1); // every object, plus the held copy
@@ -585,7 +586,7 @@ describe('held copies', () => {
     const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1.25 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item, copy };
   }
 
@@ -606,12 +607,12 @@ describe('held copies', () => {
     r.world.set(0x80000011, { ...(plain(0x80000011, 0x02000011, ItemType.MeleeWeapon) as object), mesh: null, wielderId: holder.guid } as unknown as FeedObject);
     r.run(2);
     expect(r.layer.attached.size).toBe(1);
-    copy.parent!.remove(copy); refreshRecord(holder.mesh);
+    takeCopyOff(copy);
     r.run(1);
     expect(r.layer.attached.size).toBe(0);
     expect(r.layer.live.size).toBe(1);
     const copy2 = new THREE.Group(); copy2.name = 'wielded_3'; copy2.userData.wieldedGuid = 0x80000011;
-    holder.mesh.getObjectByName('part_1')!.add(copy2); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy2);
     r.run(1);
     expect(r.layer.attached.size).toBe(1);
   });
@@ -636,7 +637,7 @@ describe('held copies', () => {
     const boxItem = plain(0x80000031, 0x02000031, ItemType.MeleeWeapon, 0); (boxItem as { mesh: unknown }).mesh = null; (boxItem as { wielderId: number }).wielderId = box.guid;
     (boxItem as { physics: unknown }).physics = { scale: 1 };
     const boxCopy = new THREE.Group(); boxCopy.name = 'wielded_3'; boxCopy.userData.wieldedGuid = boxItem.guid;
-    box.mesh.getObjectByName('part_1')!.add(boxCopy); refreshRecord(box.mesh);
+    hangCopy(box.mesh.getObjectByName('part_1')!, boxCopy);
     const r2 = rig([box, boxItem]);
     r2.layer.refuseAttachSetups.add(boxItem.setupId);
     r2.run(2);
@@ -669,7 +670,7 @@ describe('held copies are re-evaluated every frame', () => {
     const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
     expect(r.layer.attached.size).toBe(1);
@@ -780,7 +781,7 @@ describe('held copies are re-evaluated every frame', () => {
       (item as { basePalette: number }).basePalette = 0x04000001;
       (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-      holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+      hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
       holders.push(holder); items.push(item);
     }
     const r = rig([...holders, ...items]);
@@ -807,7 +808,7 @@ describe('held copies are re-evaluated every frame', () => {
     (item as { basePalette: number }).basePalette = 0x04000001;
     (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.dresser.refuse = true;
     r.run(3);
@@ -941,7 +942,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
     copy.getObjectByName('part_1')!.userData[PART_HIDDEN_KEY] = true;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(3);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
@@ -1054,7 +1055,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     (item as { physics: unknown }).physics = { scale: 1 };
     (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }];
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.dresser.partialAll = true;
     r.run(5000);
@@ -1265,7 +1266,7 @@ describe('steady state', () => {
     for (let i = 0; i < 80; i += 10) {
       const item = { ...(plain(0x80000200 + i, 0x02000011, ItemType.MeleeWeapon) as object), mesh: null, wielderId: objs[i].guid, physics: { scale: 1 } } as unknown as FeedObject;
       r.world.set(item.guid, item);
-      const c = new THREE.Group(); c.name = 'wielded_1'; c.userData.wieldedGuid = item.guid; objs[i].mesh.getObjectByName('part_0')!.add(c); refreshRecord(objs[i].mesh);
+      const c = new THREE.Group(); c.name = 'wielded_1'; c.userData.wieldedGuid = item.guid; hangCopy(objs[i].mesh.getObjectByName('part_0')!, c);
     }
     const hidden: THREE.Object3D[] = [];
     let t = 0;
@@ -1428,7 +1429,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const item = plain(0x80000111, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
     const h = r.feed.handleOf(holder.guid);
@@ -1451,7 +1452,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     (item as { physics: unknown }).physics = { scale: 1 };
     (item as { physicsState: number }).physicsState = 0x800;
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const free = plain(0x80000182, 0x02000001, ItemType.Misc, 90);
     (free as { physicsState: number }).physicsState = 0x80000000 | 0x800; // above 2^31: an int32 to the layer
     const r = rig([holder, item, free]);
@@ -1493,7 +1494,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
       const item = recol(plain(0x80000170 + i, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
       (item as { physics: unknown }).physics = { scale: 1 };
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-      holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+      hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
       holders.push(holder); items.push(item);
     }
     const r = rig([...holders, ...items]);
@@ -1554,7 +1555,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const item = recol(plain(0x80000131, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.dresser.partialAll = true;
     r.run(3);
@@ -1625,7 +1626,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     (item as { basePalette: number }).basePalette = 0x04000001;
     (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
     expect(r.dresser.calls.length).toBe(1);
@@ -1665,7 +1666,7 @@ describe('the local player (A4.7b)', () => {
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
   function addCopy(w: SelfWorld, guid: number, loc = 3): THREE.Group {
     const copy = new THREE.Group(); copy.name = `wielded_${loc}`; copy.userData.wieldedGuid = guid;
-    w.model!.getObjectByName('part_1')!.add(copy); refreshRecord(w.model!);
+    hangCopy(w.model!.getObjectByName('part_1')!, copy);
     w.visuals.set(guid, { setupId: 0x02000011, objScale: 1.25, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] });
     return copy;
   }
@@ -1945,7 +1946,7 @@ describe('the local player (A4.7b)', () => {
       const copy = addCopy(w, 0x80000011);
       r.run(2);
       expect(r.layer.attached.size).toBe(1);
-      copy.parent!.remove(copy); refreshRecord(w.model!);
+      takeCopyOff(copy);
       r.run(2);
       expect(r.layer.attached.size).toBe(0);
       expect(r.layer.live.size).toBe(1);

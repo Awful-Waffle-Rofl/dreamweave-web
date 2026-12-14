@@ -322,7 +322,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     expect(systems).toHaveLength(1); // nothing was restarted either
   });
 
-  it('F3: replacing a held copy stops the old copy\'s emitter at once, before any update (its record is pooled by the attach)', () => {
+  it('F3: re-wielding the same guid stops the old copy\'s script at once, before any update, and the new copy (handed the same pooled record) carries none of it', () => {
     const { player, systems, holder, copy, tables } = heldRig();
     const rec = scriptAnchor(copy);
     player.play(CREATION_SCRIPT as never, rec);
@@ -333,5 +333,14 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     expect(tables().get(rec)).toBeUndefined(); // no objectSystems entry right after attach + destroy, with no update in between
     expect(systems[0].isDisposed).toBe(true); // removeParticleSystem ran (the rig disposes), not a later sweep
     expect(holder.record!.held).toHaveLength(1);
+    // remove -> stop -> drop is the order: the pool is LIFO, so the new copy is handed the very record the old copy had, and a script left running would write into it.
+    const fresh = scriptAnchor(replacement);
+    expect(fresh).toBe(rec);
+    expect(fresh.heldGuid).toBe(HELD_GUID);
+    expect(tables().get(fresh)).toBeUndefined();
+    expect(player.queuedScripts(fresh)).toHaveLength(0);
+    player.update(0.1);
+    expect(tables().get(fresh)).toBeUndefined();
+    expect(systems).toHaveLength(1); // nothing the old script did after the swap
   });
 });

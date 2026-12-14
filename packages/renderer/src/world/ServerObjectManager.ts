@@ -60,9 +60,9 @@ import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from '
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, refreshRecord, refreshHeld, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
-import { dropHeldRecordsOf } from '../models/HeldRecords.js';
+import { dropHeldRecord, dropHeldRecordsOf } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
@@ -2286,7 +2286,7 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
-          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh, { keepHeld: true }); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below. The held copies are lifted off the tree right now: their records stay (same instance, same epoch, so their scripts live on) until refreshHeld below sees them back
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below. The held copies' records are linked to their own roots and listed on this record (C1b-3d-1): a rebuild leaves them, so a copy keeps its record instance and epoch and its scripts live on
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
@@ -2297,7 +2297,6 @@ export class ServerObjectManager {
           const orphans = restoreHeldAttachments(obj.mesh, held);
           held.length = 0;
           held.push(...orphans);
-          refreshHeld(obj.mesh); // the copies back on the new parts get their records again (the rebuild's refresh ran while they were off the tree)
           // BUG.server-object-setup-lights — the physics object keeps its
           // LIGHTLIST across an ObjDesc change; the new parts carry it.
           this.syncLights(obj);
@@ -2335,6 +2334,7 @@ export class ServerObjectManager {
       }
       // A failed rebuild has no part to hold them: they go with the old parts.
       for (const h of held) {
+        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
         releaseObjectLightsIn(h.child);
         if (this.onHeldCopyReleased) {
           try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }

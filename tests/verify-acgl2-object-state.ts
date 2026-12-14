@@ -28,10 +28,11 @@ import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2
 import {
   LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_END_COUNT, SELECTION_FLIP_TIME, SearchReason, SelectionLighting, lightingLevelsForMode, type LightingMode,
 } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { PHYSICS_NODRAW_MASK, ServerObjectManager, restoreHeldAttachments, takeHeldAttachments } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
+import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import {
   PHYSICS_STATE_KEY, PART_TRANSLUCENCY_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, TRANSLUCENCY_KEY, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency,
@@ -41,7 +42,7 @@ import { AnimationHookType } from '@ac/dat-parser';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
-import { linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
+import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 import { attachHeldChild, destroyDrawnTree, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { dropHeldRecordsOf, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { elidePart, materializePart } from '../packages/renderer/src/models/ElidedParts.ts';
@@ -190,7 +191,7 @@ describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
     const holder = creature(0x80000010), item = creature(0x80000011); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
     const hh = r.feed.handleOf(holder.guid);
@@ -349,7 +350,7 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
     const holder = creature(0x80000033), item = creature(0x80000034); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item };
   }
 
@@ -1007,6 +1008,60 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     expect(obj.record!.held[0]).not.toBe(obj.record!.held[1]);
   });
 
+  it('the wield step is the writer (C1b-3d-1): a copy hung by hand with no wield step has no record, and a refresh of the holder files no copy', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000041))!;
+    const stray = group(1); stray.name = 'wielded_3'; stray.userData.wieldedGuid = 0x80000041;
+    obj.mesh!.getObjectByName('part_1')!.add(stray);
+    refreshRecord(obj.mesh!);
+    expect(obj.record!.held).toHaveLength(0); // the tree is not walked: a node nobody filed is no copy
+    const real = wield(obj, 0x80000042);
+    refreshRecord(obj.mesh!);
+    expect(obj.record!.held.map((r) => r.heldGuid)).toEqual([0x80000042]);
+    void real;
+  });
+
+  it('a copy hung on a holder with no record (a clone, a preview figure) takes no record from the pool and writes no list', () => {
+    const root = group(3);
+    const before = heldRecordPoolSize();
+    const item = group(1);
+    attachHeldChild(root, root.getObjectByName('part_1')!, item, 3, 0x80000043);
+    expect(linkedRecord(item)).toBeUndefined();
+    expect(heldRecordPoolSize()).toBe(before);
+  });
+
+  it('a dart hung on its atlatl is listed on the atlatl copy\'s record, not the holder\'s; replacing the atlatl hands the dart\'s record back with it', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000044))!;
+    const atlatl = wield(obj, 0x80000044, 1, 'part_0');
+    const dart = group(1); dart.userData[WIELDED_PLACEMENT_KEY] = 2;
+    attachHeldChild(atlatl, atlatl.getObjectByName('part_0')!, dart, 1, 0x80000045);
+    const arec = obj.record!.held[0];
+    expect(obj.record!.held).toHaveLength(1);
+    expect(arec.held.map((r) => [r.heldGuid, r.heldLoc, r.heldPlacement])).toEqual([[0x80000045, 1, 2]]);
+    const drec = arec.held[0];
+    const before = heldRecordPoolSize();
+    for (const prior of attachHeldChild(obj.mesh!, obj.mesh!.getObjectByName('part_0')!, group(2), 1, 0x80000044)) destroyDrawnTree(prior, hooks);
+    expect(obj.record!.held).toHaveLength(1);
+    expect(obj.record!.held[0].held).toHaveLength(0);
+    expect(drec.heldGuid === 0 || drec === obj.record!.held[0]).toBe(true); // handed back (reset), or reused by the new atlatl copy
+    expect(heldRecordPoolSize()).toBeGreaterThanOrEqual(before - 1);
+  });
+
+  it('a replaced copy\'s record is handed back by the wield step itself, before anything destroys the old copy', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000045))!;
+    const first = wield(obj, 0x80000046);
+    const old = obj.record!.held[0];
+    const second = group(2);
+    const prior = attachHeldChild(obj.mesh!, obj.mesh!.getObjectByName('part_1')!, second, 3, 0x80000046);
+    expect(prior).toEqual([first]);
+    expect(linkedRecord(first)).toBeUndefined(); // the old copy's node no longer mirrors into a record
+    expect(obj.record!.held).toHaveLength(1);
+    expect(linkedRecord(second)).toBe(obj.record!.held[0]);
+    expect(old === obj.record!.held[0] ? old.epoch : 1).toBeGreaterThan(0);
+  });
+
   it('unwield: destroyDrawnTree on the copy hands its record back; the pool is the same size as before the wield', () => {
     const som = makeSom({ n: 3 });
     const obj = som.createObject(data(0x50000025))!;
@@ -1058,16 +1113,39 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     const copy = wield(obj, 0x8000003a, 3, 'part_1');
     setPartTranslucency(copy.getObjectByName('part_1')!, 1); // faded before the change
     setObjectTranslucency(obj.mesh!, 0.5);
+    const before = obj.record!.held[0], epoch = before.epoch;
     som.updateAppearance(desc(0x50000028, 1));
     const hrec = obj.record!;
     expect(hrec.held).toHaveLength(1);
     const crec = hrec.held[0];
+    expect(crec).toBe(before); // the copy is the same copy: its record and epoch are untouched by the holder's rebuild
+    expect(crec.epoch).toBe(epoch);
     expect(crec.heldGuid).toBe(0x8000003a);
-    expect(crec.partHidden[1]).toBe(1); // the copy's node kept its flag, the record was filed again from it
+    expect(crec.partHidden[1]).toBe(1); // the copy's node kept its flag, and so did its record (nothing re-files it: the list never lost it)
     expect(crec.partHidden[0]).toBe(0);
     setPartTranslucency(copy.getObjectByName('part_0')!, 1);
     expect(crec.partHidden[0]).toBe(1);
     expect(hrec.partHidden[0]).toBe(0); // the holder's own parts are the holder's
+  });
+
+  it('a holder rebuild keeps every copy\'s record instance and epoch: refreshRecord while the copies are lifted (take / restore) drops nothing; only an unwield drops one', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000046))!;
+    wield(obj, 0x80000047, 1, 'part_0', 1); // one-part copies: a copy with a part_1 of its own would take the second wield (the name lookup is depth first)
+    wield(obj, 0x80000048, 3, 'part_1', 1);
+    const before = [...obj.record!.held], epochs = before.map((r) => r.epoch);
+    const lifted = takeHeldAttachments(obj.mesh!);
+    expect(lifted).toHaveLength(2);
+    refreshRecord(obj.mesh!); // the host refreshes the holder's parts while the copies are off the tree (updateAppearance does)
+    expect(obj.record!.held.length === 2 && obj.record!.held.every((r, i) => r === before[i])).toBe(true);
+    expect(restoreHeldAttachments(obj.mesh!, lifted)).toEqual([]);
+    refreshRecord(obj.mesh!);
+    expect(obj.record!.held).toHaveLength(2);
+    obj.record!.held.forEach((r, i) => { expect(r).toBe(before[i]); expect(r.epoch).toBe(epochs[i]); });
+    destroyDrawnTree(lifted[0].child, hooks); // a real unwield drops that copy alone
+    expect(obj.record!.held).toHaveLength(1);
+    expect(obj.record!.held[0]).toBe(before[1]);
+    expect(before[1].epoch).toBe(epochs[1]);
   });
 
   it('an appearance change that leaves a copy no part to hang on: its record goes back and it writes nothing', () => {
@@ -1127,7 +1205,7 @@ describe('the feed reads a held copy\'s record', () => {
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     for (let i = 0; i < copyParts; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
-    holder.mesh.getObjectByName('part_1')!.add(copy); refreshRecord(holder.mesh);
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item, copy };
   }
   const attachedHandle = (r: ReturnType<typeof rig>): number => [...r.layer.attached][0];
@@ -1156,7 +1234,7 @@ describe('the feed reads a held copy\'s record', () => {
     r.run(3);
     const ch = attachedHandle(r);
     expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.5]);
-    copy.userData[TRANSLUCENCY_KEY] = 0.25; refreshRecord(holder.mesh);
+    copy.userData[TRANSLUCENCY_KEY] = 0.25; refreshRecord(copy);
     r.run(3);
     expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.25]);
   });
@@ -1181,9 +1259,9 @@ describe('the feed reads a held copy\'s record', () => {
     const first = attachedHandle(r);
     expect(r.layer.attached.size).toBe(1);
     const part = copy.parent!;
-    part.remove(copy);
+    takeCopyOff(copy);
     const again = new THREE.Group(); again.name = 'wielded_3'; again.userData.wieldedGuid = item.guid;
-    part.add(again); refreshRecord(holder.mesh);
+    hangCopy(part, again);
     r.run(3);
     expect(r.layer.attached.size).toBe(1);
     expect(attachedHandle(r)).not.toBe(first);

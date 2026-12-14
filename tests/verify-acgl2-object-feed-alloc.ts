@@ -13,7 +13,7 @@ import type { ServerObject } from '../packages/renderer/src/world/ServerObjectMa
 import { drawnParts } from './_harness/drawnParts.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
-import { refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { hangCopy } from './_harness/heldCopyFixture.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { SelfFeedSource } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -63,7 +63,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, ta
     const record = recordFromRoot(g, variant === 'cells' ? ((low ? 0x29b40100 : 0xa9b40100) + i) : (0xa9b40000 + i));
     if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
-      g.children[1].add(copy); refreshRecord(g);
+      hangCopy(g.children[1], copy);
     }
     records.push(record);
     world.set(0x80000100 + i, {
