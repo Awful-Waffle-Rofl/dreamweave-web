@@ -154,7 +154,6 @@ export function threeEmittersHidden(answer: unknown, first = true): boolean {
   if (typeof answer !== 'string') return false;
   try { const j = JSON.parse(answer) as { hidden?: unknown; hooked?: unknown }; return j.hooked === true && typeof j.hidden === 'number' && (j.hidden > 0 || !first); } catch { return false; }
 }
-}
 
 export interface PixelRunOptions {
   /** Named sky probes per build (SKY_PROBES); a probe that finds nothing to hide is logged. */
