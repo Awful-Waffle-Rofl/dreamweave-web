@@ -4,7 +4,7 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-object-state.ts --scenario eastham-square --label c1b3f3-state --runs-dir runs-acgl2
  *
- * Method: teleport to the scenario's spot, wait for acgl2 and its feed, take the creatures that project into the middle of the view (not players). For the nearest one A:
+ * Method: teleport to the scenario's spot, wait for acgl2 and its feed, take the creatures that project into the middle of the view (not players), keep the ones that are SEEN (hiding one changes the screen clip around it by more than the clip's own noise: `seen-visible.png` / `seen-hidden.png` are the first one), and for the nearest seen one A:
  *   SELECT   click it with the real mouse; `acDebug.getTarget()` is A, and over the next 4 s the object's `lightLevels` (what the selection blink sets) is read every 120 ms:
  *            it must be set at least once and be restored (unset) by the end. A second creature B is then clicked: A is unlit, B was lit. A canvas capture is saved while A is lit
  *            (`select-lit.png`) and one before the click (`select-before.png`); the pixel difference in a window around A is printed.
@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { Page } from 'playwright';
+import { PNG } from 'pngjs';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
@@ -91,7 +92,42 @@ async function main(): Promise<number> {
       const cands = await page.evaluate(candidatesJs(ItemType.Creature as number, ObjectDescriptionFlag.Player as number)) as Cand[];
       console.log(`OBJSTATE candidates: ${cands.length} creatures drawn near the middle of the view`);
       if (cands.length < 2) { log('[obj-state] fewer than two candidates'); return 3; }
-      const A = cands[0], B = cands[1];
+      // Which candidates are SEEN: a creature behind a wall projects to a screen point too (a first run clipped a wall). Hide each one (server translucency 1) and compare the screen
+      // clip around it with the clip before; the picked one must change by more than the frame-to-frame noise of the same clip (animation, water), so a fade there shows.
+      const clipPng = async (g: number, keep?: string): Promise<PNG | null> => {
+        const at0 = await page.evaluate(`window.acDebug.screenPosOf(${g})`) as { x: number; y: number } | null;
+        if (!at0) return null;
+        const buf = await raw.screenshot({ clip: { x: Math.max(0, Math.round(at0.x - 100)), y: Math.max(0, Math.round(at0.y - 130)), width: 200, height: 260 } });
+        if (keep) writeFileSync(join(outDir, keep), buf);
+        return PNG.sync.read(buf);
+      };
+      const diffFrac = (a: PNG, b: PNG): number => {
+        if (a.width !== b.width || a.height !== b.height) return 1;
+        let n = 0;
+        for (let i = 0; i < a.data.length; i += 4) {
+          if (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) > 48) n++;
+        }
+        return n / (a.width * a.height);
+      };
+      const seen: Cand[] = [];
+      for (const c of cands.slice(0, 12)) {
+        const p0 = await clipPng(c.guid, seen.length === 0 ? 'seen-visible.png' : undefined);
+        await page.waitForTimeout(200);
+        const p1 = await clipPng(c.guid);
+        await page.evaluate(`window.__ac.serverObjectManager.setServerTranslucency(${c.guid}, 1)`);
+        await page.waitForTimeout(600);
+        const ph = await clipPng(c.guid, seen.length === 0 ? 'seen-hidden.png' : undefined);
+        await page.evaluate(`window.__ac.serverObjectManager.setServerTranslucency(${c.guid}, 0)`);
+        await page.waitForTimeout(400);
+        if (!p0 || !p1 || !ph) continue;
+        const noise = diffFrac(p0, p1), hid = diffFrac(p0, ph);
+        const vis = hid > Math.max(0.01, noise * 3);
+        console.log(`OBJSTATE visibility ${hex(c.guid)} "${c.name}" noise ${noise.toFixed(4)} hide ${hid.toFixed(4)} ${vis ? 'SEEN' : 'occluded or too small'}`);
+        if (vis) seen.push(c);
+        if (seen.length >= 2) break;
+      }
+      if (seen.length < 1) { log('[obj-state] no candidate whose hiding changes the screen (all occluded or off view)'); return 3; }
+      const A = seen[0], B = seen[1] ?? cands.find((c) => c.guid !== seen[0].guid)!;
       const state = async (g: number): Promise<any> => page.evaluate(stateJs(g)); // eslint-disable-line @typescript-eslint/no-explicit-any
       const save = async (name: string): Promise<void> => {
         const cap = await page.evaluate(CAPTURE_LIT_JS(8)) as { url: string; lit: number };
