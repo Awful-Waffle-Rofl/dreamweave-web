@@ -59,7 +59,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     const CELL = 0xa9b4001c;
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
     const viewer = { x: base.x, y: base.y + 1.7, z: base.z };
-    const camera = { far: 6000, position: { x: viewer.x, y: viewer.y, z: viewer.z } };
+    const camera = { far: 6000, pos: [viewer.x, viewer.y, viewer.z] };
     const label = (text: string) => ({ width: 10 + text.length * 6, height: 16 });
     const rec = new MarkerRecord();
     const pins = new PinBeamOverlay(rec, label);

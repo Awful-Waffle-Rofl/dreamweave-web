@@ -13,6 +13,7 @@ import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
 import type { SkyVeilAdopter, SkyVeilTarget } from './skyVeilAdopter.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
@@ -116,6 +117,8 @@ export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
 export interface Acgl2SceneHost {
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
+  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. `camera` above is the three camera still handed to the matrix walk and the overlay hook. */
+  readonly cameraRecord: CameraRecord;
   readonly renderer: THREE.WebGLRenderer | null;
   worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => void) | null;
 }
@@ -298,7 +301,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 
-  const inputs = new FrameInputBuilder({ ...deps.sources, camera: host.camera });
+  const inputs = new FrameInputBuilder({ ...deps.sources, camera: host.cameraRecord });
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
@@ -368,7 +371,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let detailAdopted = false;
   /** The Veil adopter took the Veil last frame (same release contract). */
   let veilAdopted = false;
-  const camPos = new THREE.Vector3();
   const camArr: number[] = [0, 0, 0];
   /** M6: acgl2 drew the last frame to the end (see `Acgl2Installation.drewFrame`). */
   let drewLastFrame = false;
@@ -548,8 +550,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).
     if (a.setFocus) {
-      const e = camera.matrixWorld.elements;
-      const id = (((Math.floor(e[12] / 192) & 0xff) << 24) | ((Math.floor(e[14] / 192) & 0xff) << 16) | 0xffff) >>> 0;
+      const e = host.cameraRecord.pos;
+      const id = (((Math.floor(e[0] / 192) & 0xff) << 24) | ((Math.floor(e[2] / 192) & 0xff) << 16) | 0xffff) >>> 0;
       if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
     }
     // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot.
@@ -634,7 +636,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
     }
     if (deps.skyWeather) {
-      try { camera.getWorldPosition(camPos); deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camPos.toArray(camArr), now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
+      try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
       const res = drawAcgl2FrameThreeOff({

@@ -2,6 +2,7 @@
  * acgl2 host side of the default-animation statics (A4.3): which three.js meshes three's main pass skips (roots.ts `createAcgl2StaticDrawables`),
  * and the install's order of calls (`updateStatics` before `beginFrame`, with the host clock in seconds; the factory told `animatedStatics`).
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -43,7 +44,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
     render(sc: THREE.Object3D) { if (sc === scene) for (const o of watch) if (!o.visible) hiddenAtRender.push(o); },
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const calls: string[] = [];
   const held = { version: 1, holds: (id: number) => id === 0x02000001 };
   const a = {

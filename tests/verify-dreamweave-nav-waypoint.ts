@@ -57,17 +57,17 @@ function setup() {
     drawn.push(text);
     return { width: 100, height: 50 };
   });
-  const camera = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+  const camera = { far: 4000, pos: [0, 0, 0] };
   const items = () => { record.begin(); overlay.emit(); return record.items.slice(0, record.itemCount); };
   return { record, overlay, camera, drawn, items };
 }
 /** The shown parts as three meshes' visible/position/scale reads (the pre-record test shape). */
 const mesh = (p: NavPart) => ({ visible: p.on, position: { x: p.x, y: p.y, z: p.z }, scale: { x: p.sx, y: p.sy, z: p.sz } });
 /** A viewer `d` metres west of (cell, x, y, z), with the camera on it. */
-function westOf(cellId: number, x: number, y: number, z: number, d: number, camera: { position: { x: number; y: number; z: number } }) {
+function westOf(cellId: number, x: number, y: number, z: number, d: number, camera: { pos: number[] }) {
   const w = pinWorld({ cellId, x, y, z });
   const v = { x: w.x - d, y: w.y, z: w.z };
-  camera.position.x = v.x; camera.position.y = v.y; camera.position.z = v.z;
+  camera.pos[0] = v.x; camera.pos[1] = v.y; camera.pos[2] = v.z;
   return v;
 }
 

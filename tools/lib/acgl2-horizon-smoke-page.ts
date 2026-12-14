@@ -19,6 +19,8 @@ import { clearHorizonRing, createHorizonRingRecord, setHorizonSector } from '@ac
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
+import { syncCameraRecord } from './cameraRecordSync.js';
 
 /**
  * The analytic haze colour the smoke page expects from acgl2's `HorizonRing.setHaze`: `mix(fog, sky, k * on)`, scaled down to at most 1.15 x the fog
@@ -137,7 +139,10 @@ try {
   result.health = core.health;
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
-  const builder = new FrameInputBuilder({ camera, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+  const camRec = new CameraRecord();
+  const syncCam = (): CameraRecord => syncCameraRecord(camRec, camera);
+  syncCam();
+  const builder = new FrameInputBuilder({ camera: camRec, lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   let adopter = new HorizonAdopter(rec);
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   /** One acgl2 frame: the adopter, then the three-off host frame (three draws nothing). */
@@ -145,7 +150,7 @@ try {
     if (adopt) adopter.frame(core.horizon); else adopter.frame(null);
     drawAcgl2FrameThreeOff({
       renderer, scene, camera, acgl2: core, sky: false,
-      input: (srgb) => builder.build(srgb), readFramebuffer: readFb, now: () => performance.now(),
+      input: (srgb) => { syncCam(); return builder.build(srgb); }, readFramebuffer: readFb, now: () => performance.now(),
     });
   };
 
@@ -207,6 +212,7 @@ try {
   core.horizon!.setHaze(cube, 0.6, false);
   // `adopter.frame` runs inside acglFrame and hands the ring the plain fog colour; set the probe haze after, then draw again through the core directly.
   renderer.resetState(); core.invalidateGlState();
+  syncCam();
   core.beginFrame(builder.build(true, false));
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(10 / 255, 20 / 255, 30 / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   core.drawOpaque({ framebuffer: null, width: W, height: H });

@@ -19,6 +19,7 @@ import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
+import { CAMERA_GOLDEN } from './_harness/cameraRecordGolden.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { TerrainCollision } from '@ac/shared/physics/TerrainCollision.js';
 import {
@@ -191,5 +192,66 @@ describe('CORE.18.b — the rising boom collides along its own direction', () =>
     // Entry at 1.75 m of ground track; the 45° boom reaches it at 1.75·√2.
     expect(flat).toBeCloseTo(1.75 - 0.3, 5);
     expect(rising).toBeCloseTo(1.75 * Math.SQRT2 - 0.3, 5);
+  });
+});
+
+/**
+ * C13a - the world camera record is what SceneManager builds from the game settings and the published pose, and the three camera is FED from it. Expected values are the OLD
+ * code's (tests/_harness/cameraRecordGolden.ts: three's camera as SceneManager built it with mirrorCameraX / applyGameFov, matrices by three's own updateMatrixWorld).
+ */
+describe('the camera record (C13a): SceneManager writes it, the three camera is fed from it', () => {
+  const near = (got: ArrayLike<number>, want: ArrayLike<number>, what: string): void => {
+    expect(got.length).toBe(want.length);
+    for (let i = 0; i < want.length; i++) expect(Math.abs(got[i] - want[i]) <= 1e-9 * Math.max(1, Math.abs(want[i])), `${what}[${i}]: ${got[i]} vs ${want[i]}`).toBe(true);
+  };
+  for (const g of CAMERA_GOLDEN) {
+    it(`${g.label}: the record's lens and matrices, and the fed three camera's, are the old camera's`, () => {
+      const sm = new SceneManager();
+      if (g.game.fov !== 90) sm.setGameFov(g.game.fov);
+      sm.resize(g.game.size[0], g.game.size[1]);
+      if (g.game.zoomRatio !== null) sm.setViewDistanceRatio(g.game.zoomRatio);
+      sm.publishCameraPose(g.pos[0], g.pos[1], g.pos[2], { x: g.quat[0], y: g.quat[1], z: g.quat[2], w: g.quat[3] });
+      const rec = sm.cameraRecord;
+      expect([rec.fovDeg, rec.aspect, rec.near, rec.far]).toEqual([expect.closeTo(g.lens.fov, 9), expect.closeTo(g.lens.aspect, 12), expect.closeTo(g.lens.near, 12), g.lens.far]);
+      near(rec.view, g.matrixWorldInverse, 'record view');
+      near(rec.projection, g.projectionMatrix, 'record projection');
+      near(rec.frustum, g.frustum.flat(), 'record frustum');
+      // The three camera: lens fields, projection and (after its own matrix update) the view are the record's, which are the old camera's.
+      const cam = sm.camera;
+      expect([cam.fov, cam.aspect, cam.near, cam.far]).toEqual([rec.fovDeg, rec.aspect, rec.near, rec.far]);
+      near(cam.projectionMatrix.elements, g.projectionMatrix, 'three projection');
+      near(cam.projectionMatrixInverse.elements, g.projectionMatrixInverse, 'three projection inverse');
+      expect([cam.position.x, cam.position.y, cam.position.z]).toEqual(g.pos);
+      cam.updateMatrixWorld();
+      near(cam.matrixWorldInverse.elements, g.matrixWorldInverse, 'three view');
+      near(cam.matrixWorld.elements, rec.world, 'three world');
+    });
+  }
+
+  it('a lens change reaches the record: the viewport aspect and the portal zoom\'s near plane (and the three camera follows it)', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    sm.resize(1000, 900);
+    expect(sm.cameraRecord.aspect).toBeCloseTo(1000 / 900, 12);
+    expect(sm.camera.aspect).toBe(sm.cameraRecord.aspect);
+    // The projection carries the new aspect: x scale * aspect = y scale (the mirror only flips the x sign), and the vertical scale followed the retail field of view.
+    const pr = sm.cameraRecord.projection;
+    expect(Math.abs(pr[0]) * sm.cameraRecord.aspect).toBeCloseTo(Math.abs(pr[5]), 12);
+    sm.setViewDistanceRatio(1000);
+    expect(sm.cameraRecord.near).toBeLessThan(0.001);
+    expect(sm.camera.near).toBe(sm.cameraRecord.near);
+    sm.setViewDistanceRatio(null);
+    expect(sm.cameraRecord.near).toBe(0.1);
+  });
+
+  it('haze\'s far-plane write (camera.far, then updateProjectionMatrix) reaches the record', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    sm.camera.far = 6000;
+    sm.camera.updateProjectionMatrix();
+    expect(sm.cameraRecord.far).toBe(6000);
+    expect(sm.cameraRecord.projection[10]).toBeCloseTo(-(6000 + 0.1) / (6000 - 0.1), 12);
+    sm.resize(1280, 720); // a later lens write keeps the far plane
+    expect(sm.cameraRecord.far).toBe(6000);
   });
 });

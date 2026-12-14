@@ -103,7 +103,7 @@ describe('the quest pin beam pool entry', () => {
   function setup() {
     const record = new MarkerRecord();
     const overlay = new PinBeamOverlay(record, () => ({ width: 100, height: 50 }));
-    const camera = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+    const camera = { far: 4000, pos: [0, 0, 0] };
     const items = () => { record.begin(); overlay.emit(); return record.items.slice(0, record.itemCount); };
     return { record, overlay, camera, items };
   }
@@ -153,7 +153,7 @@ describe('the quest pin beam pool entry', () => {
     const p = qpin();
     const w = pinWorld(p);
     const gold = linearOfHex(QUEST_PIN_COLOR);
-    const at = (d: number) => { const v = { x: w.x - d, y: w.y, z: w.z }; camera.position.x = v.x; camera.position.y = v.y; camera.position.z = v.z; return v; };
+    const at = (d: number) => { const v = { x: w.x - d, y: w.y, z: w.z }; camera.pos[0] = v.x; camera.pos[1] = v.y; camera.pos[2] = v.z; return v; };
     overlay.update([player(1)], at(10), false, camera);
     overlay.updateQuest(p, at(10), false, OUTDOOR, camera);
     const got = items();
@@ -185,10 +185,10 @@ describe('the quest pin beam pool entry', () => {
     // First draw the beam outdoors (near), so the indoor pass has to hide it.
     const outdoor = qpin();
     const wo = pinWorld(outdoor);
-    camera.position.x = wo.x - 10; camera.position.y = wo.y; camera.position.z = wo.z;
+    camera.pos[0] = wo.x - 10; camera.pos[1] = wo.y; camera.pos[2] = wo.z;
     overlay.updateQuest(outdoor, { x: wo.x - 10, y: wo.y, z: wo.z }, false, OUTDOOR, camera);
     expect(overlay.slotOf(6)!.beamOn).toBe(true);
-    camera.position.x = w.x - 3; camera.position.y = w.y; camera.position.z = w.z;
+    camera.pos[0] = w.x - 3; camera.pos[1] = w.y; camera.pos[2] = w.z;
     overlay.updateQuest(p, { x: w.x - 3, y: w.y, z: w.z }, true, INDOOR, camera);
     expect(overlay.slotOf(6)!.beamOn).toBe(false);
     const got = items();
@@ -573,14 +573,14 @@ describe('quest pin per-frame allocations and no world label', () => {
   it('the quest pin builds no label texture, indoors or outdoors, near or far', () => {
     const drawn: string[] = [];
     const overlay = new PinBeamOverlay(new MarkerRecord(), (text) => { drawn.push(text); return { width: 100, height: 50 }; });
-    const camera = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+    const camera = { far: 4000, pos: [0, 0, 0] };
     const ind = qpin({ mode: 'indoor', cellId: INDOOR });
     const w = pinWorld(ind);
     overlay.updateQuest(ind, { x: w.x - 5, y: w.y, z: w.z }, true, INDOOR, camera);
     overlay.updateQuest(ind, { x: w.x - 34, y: w.y, z: w.z }, true, INDOOR, camera);
     const out = qpin();
     const wo = pinWorld(out);
-    camera.position.x = wo.x - 10; camera.position.y = wo.y; camera.position.z = wo.z;
+    camera.pos[0] = wo.x - 10; camera.pos[1] = wo.y; camera.pos[2] = wo.z;
     overlay.updateQuest(out, { x: wo.x - 10, y: wo.y, z: wo.z }, false, OUTDOOR, camera);
     expect(overlay.slotOf(6)!.poolOn).toBe(true);
     expect(drawn).toEqual([]);
