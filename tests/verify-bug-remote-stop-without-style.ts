@@ -16,7 +16,7 @@
  * write order (InterpretedMotionState.Write).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -48,10 +48,7 @@ function table() {
 }
 
 function rig() {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, meshes: 'build', scene: 'noop' });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });

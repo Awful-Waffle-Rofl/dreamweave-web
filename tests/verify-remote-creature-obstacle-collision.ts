@@ -17,7 +17,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { makePlane, PhysicsState, ObjectDescriptionFlag, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import {
@@ -449,10 +449,7 @@ function somRig(opts: { playerAt?: { x: number; z: number } } = {}) {
   const w = new WaterMap();
   w.setLandblock(0xa9, 0xb4, new Array(256).fill(1));
   const outdoor = new DungeonCollision();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) }, meshes: 'build', scene: 'noop' });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision(t as never);
   const me = opts.playerAt ?? { x: OX + 100, z: OY + 80 };

@@ -12,6 +12,9 @@
  *              `held` list (guid, location), and that record's part slots equal the copy's own part flags. `--wield-wcid N --wield-name NAME` puts an item in the local player's hand
  *              first (`@ci`, then the retail auto-wield), `--spawn-wielder N` creates a creature that wields something (`@create`); after the stages the item is unwielded
  *              (its copy and record go, no mismatch) and wielded again. Printed: copies on the player and on others; the PARTS verdict requires a copy when a wield was asked for.
+ *   HELDEMIT   (C1b-3d-2) with a wield or a spawned wielder: a root emitter and a part-0 emitter are started on every held copy (the copy's record is the script anchor). Each emitter's frame
+ *              source is the record's (`parentKind` record), the root emitter sits at the copy record's pose (< 0.1 mm), the part emitter at the copy's `part_0` three node (the old read, < 1 mm), and
+ *              the copy record's pose equals the copy node's three world position (< 1 mm) and is within 0.6 m of the holder's hand part node. Printed per copy.
  *   FADE       zoomed into the head the viewer fade reads 1000000 and acgl2 does not draw the player; backing off, it returns to 0 (the intermediate levels a wall
  *              gives the boom are sampled and printed, not asserted: the scenario need not stand beside a wall)
  *
@@ -95,6 +98,46 @@ const PARTS_JS = `(() => {
   return out;
 })()`;
 
+/**
+ * Page task (C1b-3d-2, HELDEMIT): start a root emitter and a part-0 emitter on every held copy (the copy's RECORD is the script anchor), or read them. A copy's emitters follow the pose the host
+ * composes from records; the read compares the emitter's frame with the copy's record, with the copy node's three world position (the old read, until the copy tree goes) and with the holder's
+ * hand part node (the part the copy hangs on). Positions in metres. \`stop\` ends the probe's emitters.
+ */
+const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop'): string => `(() => {
+  const ac = window.__ac, som = ac && ac.serverObjectManager, player = ac && ac.physicsScriptPlayer;
+  if (!som || !player) return null;
+  const V = () => new (ac.playerModel.position.constructor)();
+  const out = [];
+  const one = (label, root, rec) => {
+    for (const r of rec.held) {
+      let node = null;
+      for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name) && k.userData.wieldedGuid === r.heldGuid) node = k;
+      if (!node) continue;
+      if ('${mode}' === 'start') {
+        for (const pi of [0xFFFFFFFF, 0]) player.play({ id: 0x33000001, steps: [{ startTime: 0, hook: { hookType: 13, direction: 0, emitterInfoId: 0x320002cd, partIndex: pi, offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 0 } }] }, r);
+        continue;
+      }
+      if ('${mode}' === 'stop') { player.stopForAnchor(r); continue; }
+      const systems = [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
+      const copyW = node.getWorldPosition(V()), hand = node.parent.getWorldPosition(V());
+      const d = (a, b) => Math.hypot(a.x - b[0], a.y - b[1], a.z - b[2]);
+      const frames = systems.map((s) => { const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }; const ok = s.frameSource.getFrame(p, q); return { kind: s.parentKind, ok, p }; });
+      out.push({
+        holder: label, item: r.heldGuid, loc: r.heldLoc, recPos: [r.pos[0], r.pos[1], r.pos[2]], stamp: r.partFrameStamp, want: r.wantPartFrames, emitters: frames.length,
+        kinds: frames.map((f) => f.kind), alive: frames.every((f) => f.ok),
+        // the first emitter started is the root emitter (copy root = the record's pos), the second the part-0 emitter (the copy's part_0 node, the old read)
+        emitterToRecord: frames.length > 0 ? d(frames[0].p, [r.pos[0], r.pos[1], r.pos[2]]) : -1,
+        partEmitterToPartNode: frames.length > 1 && node.getObjectByName('part_0') ? d(frames[1].p, (() => { const w = node.getObjectByName('part_0').getWorldPosition(V()); return [w.x, w.y, w.z]; })()) : -1,
+        recordToCopyNode: d(copyW, [r.pos[0], r.pos[1], r.pos[2]]),
+        recordToHandPart: d(hand, [r.pos[0], r.pos[1], r.pos[2]]),
+      });
+    }
+  };
+  for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) one('obj:' + guid, o.mesh, o.record);
+  if (ac.playerModel) one('self', ac.playerModel, som.records.self);
+  return out;
+})()`;
+
 /** Page task: a key's down or up through the camera controller (`__ac.cameraController`, the debug seam the agent API uses too), which owns the movement keys. */
 const KEY_JS = (code: string, _key: string, down: boolean): string => `(() => {
   const c = window.__ac.cameraController;
@@ -172,6 +215,18 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (spawnWielder !== '') { await chatLine(`@create ${spawnWielder}`); await page.waitForTimeout(6000); }
       const p0 = await partsRead();
+
+      // HELDEMIT (C1b-3d-2): emitters on the held copies ride the pose composed from records.
+      interface HeldEmit { holder: string; item: number; loc: number; stamp: number; want: number; emitters: number; kinds: string[]; alive: boolean; emitterToRecord: number; partEmitterToPartNode: number; recordToCopyNode: number; recordToHandPart: number }
+      await page.evaluate(HELDEMIT_JS('start'));
+      await page.waitForTimeout(1500);
+      await shot('held-emitters');
+      const emit = (await page.evaluate(HELDEMIT_JS('read')) as HeldEmit[] | null) ?? [];
+      await page.evaluate(HELDEMIT_JS('stop'));
+      verdicts.HELDEMIT = {
+        ok: (wieldWcid === '' && spawnWielder === '') || (emit.length > 0 && emit.every((e) => e.emitters === 2 && e.alive && e.kinds.every((k) => k === 'record') && e.stamp > 0 && e.emitterToRecord >= 0 && e.emitterToRecord < 1e-4 && e.partEmitterToPartNode >= 0 && e.partEmitterToPartNode < 1e-3 && e.recordToCopyNode < 1e-3 && e.recordToHandPart < 0.6)),
+        note: `copies=${emit.length} ${emit.map((e) => `${e.holder}/item ${e.item} loc ${e.loc}: emitters=${e.emitters} kinds=${e.kinds.join('+')} rootEmitterToRecord=${e.emitterToRecord.toExponential(1)}m partEmitterToPartNodeThree=${e.partEmitterToPartNode.toExponential(1)}m recordToCopyNodeThree=${e.recordToCopyNode.toExponential(1)}m recordToHandPart=${e.recordToHandPart.toFixed(3)}m`).join('; ')}`,
+      };
 
       // CREATURES: two reads 4 s apart, with a frame captured at each.
       const a = await read();

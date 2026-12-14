@@ -13,7 +13,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { PhysicsState } from '@ac/shared';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -21,16 +21,12 @@ import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { blocksLocalPlayer } from '../packages/renderer/src/world/CreatureCollision.js';
 
 const CLOSED_DOOR = PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions; // 0x10018
 
 function doorManager() {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ meshes: 'build', scene: 'noop' });
   const door = som.createObject({
     guid: 0x7016f008, name: 'Door', setupId: 0x0200024f, physicsState: CLOSED_DOOR, objectDescFlags: 0,
     position: { landblock: 0x016f012f, x: 29.98, y: -65.15, z: -6, rw: 0, rx: 0, ry: 0, rz: -1 },
