@@ -574,7 +574,7 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
 
   it('C3-cl: a cell\'s torch emitter follows the cell\'s slot - shown when the surface rule shows a demand cell, hidden when it hides it', () => {
     const vis = new Map<THREE.Object3D, boolean>();
-    const driver = new StaticScriptDriver({ play: vi.fn(), stop: vi.fn(), setParticlesVisible: (a, v) => { vis.set(a, v); } });
+    const driver = new StaticScriptDriver({ play: vi.fn(), stop: vi.fn(), setParticlesVisible: (a, v) => { vis.set(a as THREE.Object3D, v); } });
     const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
     const h = makeStreamer({
       loadRadius: 8, numCells: 6, portals, cellPortals: { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] }, cellAnchors: true,

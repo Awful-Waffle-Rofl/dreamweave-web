@@ -64,12 +64,12 @@ import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInter
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { AnchorNode, StaticAnchorRecords } from './StaticAnchorRecords.js';
 import type { StaticAnimationDriver } from './StaticAnimationDriver.js';
+import type { ScriptNode } from './StaticScriptDriver.js';
 import type { SceneryEntry } from './LandblockScenery.js';
 
 /** What the streamer reads and writes of a node the host keeps in its scene (a script anchor, a cell's anchor group, a portal punch): three's `Object3D` satisfies it. */
-export interface SceneNode {
-  visible: boolean;
-  readonly userData: Record<string, unknown>;
+export interface SceneNode extends ScriptNode {
+  readonly name: string;
   readonly children: ArrayLike<unknown>;
 }
 
