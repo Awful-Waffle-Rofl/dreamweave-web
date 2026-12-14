@@ -56,10 +56,6 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  * (`SetTranslucencyHierarchical` fades the children with it). A held torch, a translucent held item or a part state is drawn by acgl2 (the player stays on three only for the
  * reasons in the list above), three still posing its meshes (picking reads them) and still running its own viewer fade.
  *
- * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
- * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
- * subtree would break picking and every reader of the part matrices.
- *
  * Allocation: measured in isolation by tests/verify-acgl2-object-feed-alloc.ts (80 objects, outdoor, indoor, animated, held copies: 0.04 to 0.09 B per
  * object per frame, pinned under 8 B), not proven zero. The maps are walked with member callbacks, the pose matrix and cell id are scratch buffers, the cell
  * lookup is cached per object (`cellVersion`), `objectLightsOf` returns a shared empty array, and the drawn list is written by index.

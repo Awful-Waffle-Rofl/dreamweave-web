@@ -143,7 +143,10 @@ export class ObjectRecordStore {
   /** Every record, in insertion order. Member callbacks, so a frame walk allocates nothing. Do not `remove` from inside the callback. */
   forEach(fn: (rec: ObjectRecord, guid: number) => void): void { this.byGuid.forEach(fn); }
 
-  /** Drop every guid record (the self record is reset too). */
+  /**
+   * Drop every guid record (the self record is reset too). Only safe once every holder (a `ServerObject.record`, a feed's per-object state) has dropped its reference:
+   * the records go back to the pool and are handed out again by the next `acquire`, so a stale reference would then read another object's state.
+   */
   clear(): void {
     this.byGuid.forEach((r) => { r.reset(); this.pool.push(r); });
     this.byGuid.clear();
