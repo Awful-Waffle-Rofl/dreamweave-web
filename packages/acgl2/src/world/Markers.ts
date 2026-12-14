@@ -387,7 +387,7 @@ export class MarkerPass {
       const mesh = this.meshes.get(it.mesh);
       if (!mesh || !mesh.vao) { this.skipped++; continue; }
       let tex: WebGLTexture | null = null;
-      if (it.shade !== MARKER_SHADE_COLOR) {
+      if (it.shade === MARKER_SHADE_MATCAP || it.shade === MARKER_SHADE_SPRITE) { // COLOR and LIT shade from the item alone
         const t = this.textures.get(it.tex);
         if (!t) { this.skipped++; continue; }
         t.lastUsed = this.frameNo;
