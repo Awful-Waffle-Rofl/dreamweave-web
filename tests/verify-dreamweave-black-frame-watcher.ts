@@ -924,7 +924,9 @@ describe('review fixes (PR #340): enable() after disable() keeps the earlier inc
   });
 
   it('a frame where acgl2 did not draw (a skip) reads zero calls and triangles, and the texture delta comes from the world canvas counters', () => {
-    const rig = warmed(10);
+    const rig = makeRig();
+    rig.control.enable();
+    for (let i = 0; i < 10; i++) rig.frame();
     rig.frame({ skip: 'portal' });
     expect(rig.control.recent(1)[0]).toMatchObject({ worldDrawn: false, calls: 0, triangles: 0 });
     rig.renderer.stats = { textures: 5 };

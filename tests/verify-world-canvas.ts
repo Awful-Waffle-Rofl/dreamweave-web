@@ -146,7 +146,7 @@ describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of t
   /** A canvas whose context object has the create / delete / link calls the counters wrap (plain objects stand for GL handles). */
   function glCanvas() {
     const f = fakeCanvas();
-    const gl = (f.canvas.getContext('webgl2', {}) as unknown) as Record<string, unknown>;
+    const gl = (f.canvas.getContext('webgl2', worldContextAttributes(true)) as unknown) as Record<string, unknown>;
     const sources = new Map<object, string>();
     const attached = new Map<object, object[]>();
     Object.assign(gl, {
