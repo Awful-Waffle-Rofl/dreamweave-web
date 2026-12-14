@@ -24500,7 +24500,7 @@ async function main() {
       markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
-      skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
       skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
       setVisible: setVisibleQuiet,

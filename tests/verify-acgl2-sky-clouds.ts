@@ -1,15 +1,13 @@
 /**
- * acgl2 cloud detail (M6), the port of DreamWeave's `clouds` Enhanced layer: what the sky pass hands the fragment stage, the noise texture's life, the host adopter that mirrors three's
- * state, the takeover rule and the knob. The pixels are pinned against three's real material by `npx tsx tools/acgl2-sky-clouds-gl-smoke.ts`.
+ * acgl2 cloud detail (M6), the port of DreamWeave's `clouds` Enhanced layer: what the sky pass hands the fragment stage, the noise texture's life, the host adopter that mirrors the record's
+ * state, the takeover rule and the knob. The detail's state comes from the three-free `skyClouds` record (world-geom/records/skyClouds.ts); tests/verify-dreamweave-gfx-clouds.ts pins its writer.
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, SkyCloudDetail, SkyPass, particleHostOf, ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import {
   SKY_CLOUD_EROSION, SKY_CLOUD_EROSION_BIAS, SKY_CLOUD_NOISE_FREQ, SKY_CLOUD_SCATTER_GAIN, SKY_CLOUD_SCATTER_POWER, skyFragment, skyVertex,
 } from '../packages/acgl2/src/shaders/sky.js';
-import { CLOUD_EROSION, CLOUD_EROSION_BIAS, CLOUD_NOISE_FREQ, CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER } from '../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
-import { cloudUniformsOf } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
+import { clearSkyCloudsRecord, createSkyCloudsRecord, setSkyCloudsNoise } from '@ac/world-geom/records/skyClouds.js';
 import { SkyCloudAdopter, type SkyCloudTarget } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.js';
 import { skyDrawnByAcgl2 } from '../packages/renderer/src/dreamweave/acgl2/skySource.js';
 import { acgl2SkyCloudsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
@@ -73,9 +71,8 @@ function cloudAtDraws(t: ReturnType<typeof build>, pass: 0 | 1): { x: number[]; 
 }
 
 describe('the cloud detail constants and the fragment text', () => {
-  it('the acgl2 copy of each constant equals three\'s clouds effect', () => {
-    expect([SKY_CLOUD_NOISE_FREQ, SKY_CLOUD_EROSION, SKY_CLOUD_EROSION_BIAS, SKY_CLOUD_SCATTER_GAIN, SKY_CLOUD_SCATTER_POWER])
-      .toEqual([CLOUD_NOISE_FREQ, CLOUD_EROSION, CLOUD_EROSION_BIAS, CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER]);
+  it('each constant is the value the retired three.js clouds effect shipped (golden values from its shader.ts)', () => {
+    expect([SKY_CLOUD_NOISE_FREQ, SKY_CLOUD_EROSION, SKY_CLOUD_EROSION_BIAS, SKY_CLOUD_SCATTER_GAIN, SKY_CLOUD_SCATTER_POWER]).toEqual([8, 0.8, 0.97, 0.12, 12]);
   });
 
   it('the sky program carries the detail path in both stages and no backtick-free hazard: the vertex stage passes the camera-relative position, the fragment samples the noise and scatters', () => {
@@ -197,16 +194,15 @@ describe('SkyPass with the sky detail dome (the shader path; the host does not d
   });
 });
 
-describe('SkyCloudAdopter mirrors three\'s cloud state', () => {
+describe('SkyCloudAdopter mirrors the skyClouds record', () => {
   function world() {
-    const noise = new THREE.DataTexture(noiseBytes(8), 8, 8, THREE.RGBAFormat, THREE.UnsignedByteType);
-    const mat = new THREE.MeshLambertMaterial({ map: new THREE.Texture() });
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
-    const pivot = new THREE.Group(); pivot.userData.skyCloud = true; pivot.add(mesh);
-    const root = new THREE.Group(); root.add(pivot);
-    const u = cloudUniformsOf(mat);
-    const setOn = (on: number): void => { u.dwCloudOn.value = on; u.dwCloudNoise.value = on ? noise : null; u.dwCloudDrift.value.set(0.25, 0.5); u.dwCloudSunDir.value.set(0.1, 0.9, 0.2); u.dwCloudSun.value = 0.75; };
-    return { root, u, setOn, noise };
+    const rec = createSkyCloudsRecord();
+    const setOn = (on: boolean): void => {
+      if (!on) { clearSkyCloudsRecord(rec); return; }
+      if (rec.noise === null) setSkyCloudsNoise(rec, 8, noiseBytes(8));
+      rec.on = true; rec.strength = 0.75; rec.drift[0] = 0.25; rec.drift[1] = 0.5; rec.sunDir[0] = 0.1; rec.sunDir[1] = 0.9; rec.sunDir[2] = 0.2;
+    };
+    return { rec, setOn };
   }
   function target(): SkyCloudTarget & { calls: string[]; state: number[]; noiseSize: number } {
     const t = { calls: [] as string[], state: [] as number[], noiseSize: 0, active: false, hasNoise: false,
@@ -215,42 +211,39 @@ describe('SkyCloudAdopter mirrors three\'s cloud state', () => {
     return t;
   }
 
-  it('is off while no cloud material is on (the effect off, a sealed interior or the fog override: retail sampling), taken while one is', () => {
-    const w = world(); const ad = new SkyCloudAdopter({ group: () => w.root }); const t = target();
-    w.setOn(0);
+  it('is off while the record is off (the effect off, a sealed interior or the fog override: retail sampling), taken while it is on', () => {
+    const w = world(); const ad = new SkyCloudAdopter(w.rec); const t = target();
+    w.setOn(false);
     expect(ad.frame(t)).toBe('off'); expect(t.active).toBe(false);
-    w.setOn(1);
+    w.setOn(true);
     expect(ad.frame(t)).toBe('taken'); expect(t.active).toBe(true);
     expect(t.state).toEqual([0.75, 0.25, 0.5, expect.closeTo(0.1, 5), expect.closeTo(0.9, 5), expect.closeTo(0.2, 5)]);
-    w.setOn(0);
+    w.setOn(false);
     expect(ad.frame(t)).toBe('off'); expect(t.active).toBe(false);
   });
 
-  it('copies the noise once per noise object and target, not per frame', () => {
-    const w = world(); const ad = new SkyCloudAdopter({ group: () => w.root }); const t = target();
-    w.setOn(1);
+  it('copies the noise once per noise version and target, not per frame', () => {
+    const w = world(); const ad = new SkyCloudAdopter(w.rec); const t = target();
+    w.setOn(true);
     for (let i = 0; i < 5; i++) ad.frame(t);
     expect(t.calls).toEqual(['noise']); expect(t.noiseSize).toBe(8);
     const t2 = target();
     ad.frame(t2);
     expect(t2.calls).toEqual(['noise']);
-    w.u.dwCloudNoise.value = new THREE.DataTexture(noiseBytes(8), 8, 8, THREE.RGBAFormat, THREE.UnsignedByteType); // the effect rebuilt its noise
+    setSkyCloudsNoise(w.rec, 8, noiseBytes(8)); // the writer rebuilt its noise
     ad.frame(t2);
     expect(t2.calls).toEqual(['noise', 'noise']);
   });
 
-  it('refuses (the caller hands the whole sky back) when a material is on but its noise cannot be mirrored; a null target or group releases', () => {
-    const w = world(); const ad = new SkyCloudAdopter({ group: () => w.root }); const t = target();
-    w.setOn(1);
-    w.u.dwCloudNoise.value = null;
+  it('refuses when the record is on but its noise cannot be taken (none built, bytes that do not fit); a null target releases', () => {
+    const w = world(); const ad = new SkyCloudAdopter(w.rec); const t = target();
+    w.rec.on = true;                                                      // on, no noise yet
     expect(ad.frame(t)).toBe('refused'); expect(t.active).toBe(false);
-    w.setOn(1);
-    w.u.dwCloudNoise.value = new THREE.DataTexture(new Uint8Array(4), 8, 8, THREE.RGBAFormat, THREE.UnsignedByteType); // bytes that do not fit 8 x 8 x 4
+    w.rec.noise = new Uint8Array(4); w.rec.noiseSize = 8; w.rec.noiseVersion++; // bytes that do not fit 8 x 8 x 4
     expect(ad.frame(t)).toBe('refused');
-    w.setOn(1);
-    expect(ad.frame(t)).toBe('taken');
+    setSkyCloudsNoise(w.rec, 8, noiseBytes(8));
+    expect(ad.frame(t)).toBe('taken'); expect(t.active).toBe(true);
     expect(ad.frame(null)).toBe('off'); expect(t.active).toBe(false);
-    expect(new SkyCloudAdopter({ group: () => null }).frame(t)).toBe('off');
   });
 });
 

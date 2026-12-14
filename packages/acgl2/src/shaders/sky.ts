@@ -28,7 +28,7 @@ import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION, encodeFunc, reencode, surfaceFetch, type ShaderParams,
 } from './common.js';
 
-/** The cloud detail's constants: the three.js `clouds` effect's (dreamweave/gfx/clouds/shader.ts), copied because this package never imports the host; tests/verify-acgl2-sky-clouds.ts pins each against the host's. */
+/** The cloud detail's constants (the retired three.js `clouds` effect's values; tests/verify-acgl2-sky-clouds.ts pins each as a golden value). */
 export const SKY_CLOUD_NOISE_FREQ = 8;
 export const SKY_CLOUD_EROSION = 0.8;
 export const SKY_CLOUD_EROSION_BIAS = 0.97;
@@ -39,7 +39,7 @@ const CLOUD_SCATTER_GAIN = SKY_CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER = SKY_CLO
 const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
 /**
- * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of three's `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)`
+ * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of the host's `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)` (dreamweave/gfx/clouds/shader.ts, kept for the sky detail dome)
  * with the layer of the array texture in place of the map, the layer's own size (`textureSize`) in place of `dwCloudTexel`, and the mip bias `u_sunColor.w` in place of `acMipBias`.
  * Explicit gradients from the original uv keep the tap offsets out of the mip choice; the bias scales them by 2^bias.
  */

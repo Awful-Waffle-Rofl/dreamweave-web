@@ -1,7 +1,7 @@
 /**
  * The cloud detail of the sky (M6): DreamWeave's `clouds` effect (dreamweave/gfx/clouds) as acgl2 draws it, for the cloud layers of the sky objects (a scrolling object that is
- * not weather: three tags their pivots `skyCloud`). It is NOT retail. Three builds the effect (the noise texture, the sun term, the noise drift by the sky's own cloud clock) and
- * keeps its state current; the host (dreamweave/acgl2/skyCloudAdopter.ts) hands it over every frame, and `active` says whether `SkyPass.draw` draws the layers with it. The
+ * not weather: three tags their pivots `skyCloud`). It is NOT retail. The gfx effect builds the state (the noise bytes, the sun term, the noise drift by the sky's own cloud clock) into the three-free
+ * `skyClouds` record each frame; the host (dreamweave/acgl2/skyCloudAdopter.ts) hands it over every frame, and `active` says whether `SkyPass.draw` draws the layers with it. The
  * fragment stage is `shaders/sky.ts`: B-spline sampling, noise-eroded alpha, a forward scatter toward the sun.
  *
  * Every GL call happens inside `ready` (which the sky pass runs inside `drawSky`); `setNoise` and `setState` only touch CPU memory. A noise texture the host replaces (the
