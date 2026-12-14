@@ -11,7 +11,8 @@ import { threeOffGate } from '../packages/renderer/src/dreamweave/gfx/shadows/li
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { BLOOM_THRESHOLD } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
+/** The dropped bloom pass's threshold (docs/acgl2-dropped-enhanced.md section 1): the Veil stars stay under it. */
+const BLOOM_THRESHOLD = 0.92;
 import {
   BASE_SKY_HORIZON, BASE_SKY_ZENITH, FLUX_CUTOFF, PAL, POINT_SIZE_FALLBACK_MAX, REPLACED_GFX_IDS, SPLAT_CORE_MUL, SPLAT_DISCARD_BELOW, SPLAT_GAIN,
   SPLAT_CORE_RADIUS_MUL, SPLAT_HALO_MUL, SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, SPLAT_RADIUS_MUL, TONE_GAIN, TONE_GAMMA, VEIL_STAR_PEAK,
@@ -182,8 +183,8 @@ describe('Veil: constants and wiring', () => {
     for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).sky).toBe(true);
   });
 
-  it('the sky installer is the default feature before clear nights, the horizon ring, far haze and far shading (then the cut-out edges and water) and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-7)).toBe(installSky);
+  it('the sky installer is the default feature before clear nights, the horizon ring and far haze and registers one hook, the veil switch and the sky report', () => {
+    expect(GFX_FEATURES.at(-4)).toBe(installSky);
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKY_HOOK_ID]);

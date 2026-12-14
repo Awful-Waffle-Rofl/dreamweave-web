@@ -30,7 +30,7 @@ import { AppearanceManager } from '../../../packages/renderer/src/models/Appeara
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
 import { TERRAIN_CULL_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/terrainCull.js';
 import { OVERLAY_ARRAY_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/overlayArray.js';
-import { TerrainRenderer, terrainMaterialHooks } from '../../../packages/renderer/src/terrain/TerrainRenderer.js';
+import { TerrainRenderer } from '../../../packages/renderer/src/terrain/TerrainRenderer.js';
 import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { EnvCellRenderer } from '../../../packages/renderer/src/world/EnvCellRenderer.js';
@@ -41,7 +41,6 @@ import { createLandblockSceneryBuilder } from '../../../packages/renderer/src/wo
 import { normalizeLandscapeDrawDistance } from '../../../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { SkyboxRenderer } from '../../../packages/renderer/src/effects/SkyboxRenderer.js';
 import { createViewerLight } from '../../../packages/renderer/src/effects/ViewerLight.js';
-import { recordTerrainMaterial } from '../../../packages/renderer/src/dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from '../../../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxInstallation } from '../../../packages/renderer/src/dreamweave/gfx/install.js';
 import { createGfxWorldEnv, createReflectablesSource } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
@@ -188,8 +187,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   terrainRenderer.setTerrainFrustumCull(options.terrainCull ?? TERRAIN_CULL_DREAMWEAVE_DEFAULT);
   // main.ts applyOverlayArray: the DreamWeave edition folds the overlay buckets into texture-array draws by default.
   terrainRenderer.setOverlayArrayMerge(options.overlayArray ?? OVERLAY_ARRAY_DREAMWEAVE_DEFAULT);
-  // main.ts:2471 - DreamWeave Enhanced water records each terrain material's role as it is built.
-  terrainMaterialHooks.created = recordTerrainMaterial;
 
   // main.ts:2490-2510 - terrain materials, blend and road overlays, detail surfaces (worldInline: whole DATs).
   const texMerge = regionDesc.terrainInfo.landSurfaces.texMerge;
