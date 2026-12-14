@@ -39,6 +39,8 @@ export class ObjectRecord {
   guid = 0;
   /** Whether this is the local player's record (set once by the store; `reset` keeps it). */
   self = false;
+  /** Bumped by every `reset`: a holder of the record (an emitter riding it) compares it to know the record went back to the pool and may be another object's now. */
+  epoch = 0;
 
   readonly pos = new Float64Array(3);
   /** x, y, z, w. */
@@ -61,6 +63,18 @@ export class ObjectRecord {
   diffuse: Float32Array<ArrayBuffer> = new Float32Array(0);
   /** Bumped by `touchParts` and by `setPartCount` when the part set changes. */
   version = 0;
+
+  /**
+   * Part frames (C5b): each part's frame LOCAL to the object root (the root's Setup space, Y-up, before ObjScale), the animation frame this host step posed it at, or its rest
+   * placement. `partPos` (3 per slot) and `partQuat` (x, y, z, w per slot) hold them; `partFrameSet` is 1 for a slot the host has written. Written only for an object some
+   * consumer wants (`wantPartFrames` > 0: an emitter rides one of its parts), by the host's animation step; `partFrameStamp` is that step's counter (0 = never written).
+   * `partWorldFrameInto` composes a slot with the root's pose, so a reader never lags the root.
+   */
+  wantPartFrames = 0;
+  partFrameStamp = 0;
+  partPos: Float64Array<ArrayBuffer> = new Float64Array(0);
+  partQuat: Float64Array<ArrayBuffer> = new Float64Array(0);
+  partFrameSet: Uint8Array<ArrayBuffer> = new Uint8Array(0);
 
   constructor() { this.quat[3] = 1; }
 
@@ -85,6 +99,53 @@ export class ObjectRecord {
     if (n > old) this.resetParts(old, n);
     this.partCount = n;
     this.version++;
+  }
+
+  /** The part-frame arrays hold slots `0..n-1` (doubling; slots that are new read as unwritten). Allocates only when `n` passes the capacity. */
+  ensurePartFrames(n: number): void {
+    const cap = this.partFrameSet.length;
+    if (n <= cap) return;
+    const c = Math.max(n, cap * 2, 8);
+    const pp = new Float64Array(c * 3); pp.set(this.partPos); this.partPos = pp;
+    const pq = new Float64Array(c * 4); pq.set(this.partQuat); this.partQuat = pq;
+    const fs = new Uint8Array(c); fs.set(this.partFrameSet); this.partFrameSet = fs;
+  }
+
+  /** Write part `i`'s local frame (Y-up: position, then the orientation x, y, z, w). Allocates nothing once the slot exists. */
+  setPartFrame(i: number, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
+    const p = i * 3, q = i * 4, a = this.partPos, b = this.partQuat;
+    a[p] = px; a[p + 1] = py; a[p + 2] = pz;
+    b[q] = qx; b[q + 1] = qy; b[q + 2] = qz; b[q + 3] = qw;
+    this.partFrameSet[i] = 1;
+  }
+
+  /**
+   * Part `i`'s frame in world space, into `outPos` (x, y, z) and `outQuat` (x, y, z, w): the root's pose composed with the part's local frame (position
+   * `pos + quat * (objScale * local)`, orientation `quat * local`), the transform three's `matrixWorld.decompose` gave the part node. An unwritten slot (or one past the
+   * arrays) answers the ROOT's own frame, false. Allocates nothing.
+   */
+  partWorldFrameInto(i: number, outPos: { x: number; y: number; z: number }, outQuat: { x: number; y: number; z: number; w: number }): boolean {
+    const rp = this.pos, rq = this.quat;
+    const qx = rq[0], qy = rq[1], qz = rq[2], qw = rq[3];
+    if (!(i >= 0 && i < this.partFrameSet.length) || this.partFrameSet[i] === 0) {
+      outPos.x = rp[0]; outPos.y = rp[1]; outPos.z = rp[2];
+      outQuat.x = qx; outQuat.y = qy; outQuat.z = qz; outQuat.w = qw;
+      return false;
+    }
+    const s = this.objScale, lp = this.partPos, lq = this.partQuat, p = i * 3, q = i * 4;
+    const vx = lp[p] * s, vy = lp[p + 1] * s, vz = lp[p + 2] * s;
+    // v' = q * v * q^-1 (the same expansion as three's Vector3.applyQuaternion)
+    const ix = qw * vx + qy * vz - qz * vy, iy = qw * vy + qz * vx - qx * vz, iz = qw * vz + qx * vy - qy * vx, iw = -qx * vx - qy * vy - qz * vz;
+    outPos.x = ix * qw + iw * -qx + iy * -qz - iz * -qy + rp[0];
+    outPos.y = iy * qw + iw * -qy + iz * -qx - ix * -qz + rp[1];
+    outPos.z = iz * qw + iw * -qz + ix * -qy - iy * -qx + rp[2];
+    // q * lq (three's Quaternion.multiplyQuaternions)
+    const bx = lq[q], by = lq[q + 1], bz = lq[q + 2], bw = lq[q + 3];
+    outQuat.x = qx * bw + qw * bx + qy * bz - qz * by;
+    outQuat.y = qy * bw + qw * by + qz * bx - qx * bz;
+    outQuat.z = qz * bw + qw * bz + qx * by - qy * bx;
+    outQuat.w = qw * bw - qx * bx - qy * by - qz * bz;
+    return true;
   }
 
   /** A writer changed a part value: readers that cached by `version` look again. */
@@ -130,6 +191,7 @@ export class ObjectRecord {
 
   /** Back to the state of a new record (the part arrays keep their capacity). */
   reset(): void {
+    this.epoch++;
     this.guid = 0;
     this.pos.fill(0);
     this.quat.fill(0); this.quat[3] = 1;
@@ -138,6 +200,7 @@ export class ObjectRecord {
     this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE;
     this.resetParts(0, this.partCount);
     this.partCount = 0;
+    this.wantPartFrames = 0; this.partFrameStamp = 0; this.partFrameSet.fill(0);
     this.version++;
   }
 }

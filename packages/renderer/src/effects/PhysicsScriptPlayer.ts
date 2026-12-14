@@ -26,6 +26,8 @@ import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
 import { partOrMaterialize } from '../models/ElidedParts.js';
+import { linkedRecord } from '../models/PartRecordLink.js';
+import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
@@ -168,7 +170,8 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
   let wasInScene = inScene();
   return {
     offset: { x: offset.x, y: offset.y, z: offset.z },
-    rebind(from, to) {
+    rebind(fromObj, toObj) {
+      const from = fromObj as THREE.Object3D, to = toObj as THREE.Object3D;
       if (!isUnder(node, from)) return;
       // A part node swapped in place (the local player's part transplant):
       // the emitter rides its replacement.
@@ -186,7 +189,7 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       if (!wasInScene) wasInScene = inScene();
       else if (!inScene()) return false;
       node.updateWorldMatrix(true, false);
-      node.matrixWorld.decompose(outPos, outQuat, EMITTER_SCALE_SCRATCH);
+      node.matrixWorld.decompose(outPos as THREE.Vector3, outQuat as THREE.Quaternion, EMITTER_SCALE_SCRATCH);
       return true;
     },
     // VISUAL.particle-surfaces-unlit — the particle object is drawn in its
@@ -239,8 +242,9 @@ export function makeSkyEmitterFrameSource(anchor: THREE.Object3D, frame: SkyObje
     offset: { x: offset.x, y: offset.y, z: offset.z },
     getFrame(outPos, outQuat) {
       if (!anchor.parent) return false;
-      outPos.copy(frame.local);
-      outQuat.copy(anchor.quaternion);
+      const l = frame.local, q = anchor.quaternion;
+      outPos.x = l.x; outPos.y = l.y; outPos.z = l.z;
+      outQuat.x = q.x; outQuat.y = q.y; outQuat.z = q.z; outQuat.w = q.w;
       return true;
     },
     cellOrigin(out) {
@@ -1180,10 +1184,23 @@ export class PhysicsScriptPlayer {
     } else {
       // Every other emitter follows its parent frame — the object or the
       // named part (a casting hand) — at the hook offset, rotated with it.
-      const node = emitterParentNode(anchor, data.partIndex);
-      const frameSource = makeEmitterFrameSource(node, rawOff, data.partIndex);
-      const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y).applyQuaternion(node.getWorldQuaternion(new THREE.Quaternion()));
-      const start = node === anchor ? worldPos : node.getWorldPosition(new THREE.Vector3());
+      // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step
+      // wrote); anything without a record (statics, scenery, held copies) still follows its three node.
+      const rec = linkedRecord(anchor);
+      let frameSource: ParticleFrameSource;
+      const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
+      const start = new THREE.Vector3();
+      if (rec !== undefined) {
+        frameSource = makeRecordEmitterFrameSource(anchor, rec, rawOff, data.partIndex);
+        const q = new THREE.Quaternion();
+        frameSource.getFrame(start, q);
+        v.applyQuaternion(q);
+      } else {
+        const node = emitterParentNode(anchor, data.partIndex);
+        frameSource = makeEmitterFrameSource(node, rawOff, data.partIndex);
+        v.applyQuaternion(node.getWorldQuaternion(new THREE.Quaternion()));
+        start.copy(node === anchor ? worldPos : node.getWorldPosition(new THREE.Vector3()));
+      }
       system = this.deps.spellEffects.spawnParticleEffect(
         info, { x: start.x + v.x, y: start.y + v.y, z: start.z + v.z }, undefined, sprite, undefined,
         { frameSource, partIndex: data.partIndex },

@@ -181,4 +181,34 @@ describe('30 Hz limb posing consumers (ServerObjectManager)', () => {
     expect(som.partFramesOf(0x80000a05)![0].origin.x).toBe(3); // the keyframe (x), not the blended 103
     expect(som.partFramesOf(0x80000a05)).toBe(other.e.posedFrames());
   });
+  // C5b: the animation step writes the part frames of an object that has a part emitter (`wantPartFrames`), from the same posed frames the acgl2 feed draws.
+  it('part frames: written at the end of the animation step for an object with a part emitter, the posedFrames the feed reads; untouched without one', () => {
+    const som = rig();
+    const claimed = spawn(som, 0x80000c01);
+    const idle = spawn(som, 0x80000c02);
+    const rc = som.getObject(0x80000c01)!.record!, ri = som.getObject(0x80000c02)!.record!;
+    rc.wantPartFrames = 1;
+    for (let i = 1; i <= 8; i++) {
+      claimed.pose.x = i; idle.pose.x = i;
+      som.updateAnimations(DT);
+      // the record's part 0 frame is the pose the part node shows (three x = AC origin.x), this frame, held with the 30 Hz pose
+      expect(rc.partPos[0], `frame ${i}`).toBe(claimed.part.position.x);
+      expect(rc.partFrameStamp).toBe((som as unknown as { animationFrame: number }).animationFrame);
+      expect(rc.partFrameSet[0]).toBe(1);
+    }
+    expect(ri.partFrameStamp).toBe(0); // no emitter: nothing written, nothing paid
+    expect(ri.partFrameSet.length).toBe(0);
+  });
+
+  it('part frames: the local player\'s record is written from its own animation when a part emitter claims it', () => {
+    const som = rig();
+    const mine = own(som);
+    som.selfPartHost = { setupId: () => 0x02000001, placement: () => 0 };
+    const self = som.records.self;
+    self.wantPartFrames = 1;
+    mine.pose.x = 5;
+    som.updateAnimations(DT);
+    expect(self.partFrameStamp).toBeGreaterThan(0);
+    expect(self.partPos[0]).toBe(105); // the player is on the every-frame path: the live (blended) pose, x + 100
+  });
 });

@@ -10685,6 +10685,7 @@ async function main() {
     const serverMessageHandler = new ServerMessageHandler();
     serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager, sceneManager.scene);
     serverObjectManager.records = objectRecords;
+    serverObjectManager.selfPartHost = { setupId: () => playerSetupId, placement: () => playerPlacement };
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);

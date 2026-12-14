@@ -18,5 +18,5 @@ import { ... } from '@ac/world-geom/records/<name>.js';
 
 ## Records
 
-- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency, draw state and script material state (live slots, written by the renderer's part writers through `models/PartRecordLink.ts`), plus the local player's record).
+- `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency, draw state and script material state (live slots, written by the renderer's part writers through `models/PartRecordLink.ts`), plus the local player's record; part frames local to the root, written for an object a part emitter rides and composed with the root by `partWorldFrameInto`, C5b).
 - `skyClouds.ts`: the cloud detail (on, sun strength and direction, noise drift, the noise bytes). Writer: the gfx `clouds` feature; reader: `dreamweave/acgl2/skyCloudAdopter.ts`.
