@@ -1,4 +1,5 @@
 import { COLLISION_CELL, collisionGroupKey, type CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
+import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
 import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -40,6 +41,11 @@ export class DungeonRenderer {
   private cellInfoById = new Map<number, CellInfo>();
   /** Which cells are currently loaded as meshes. */
   private loadedCellMeshes = new Map<number, THREE.Group>();
+  /**
+   * The streamed cells as records (C2-dg): one slot per loaded cell mesh, its `visible` the player's-PVS answer (applyPortalVisibility). The cell feed and the objects' cell test
+   * read it; the mesh's own `.visible` is no longer written. WRITER: this class only (slots follow `loadedCellMeshes` exactly).
+   */
+  readonly record = new DungeonViewRecord();
   /** The parent group for the active streamed dungeon. */
   private streamGroup: THREE.Group | null = null;
   /** Landblock world offset for proximity checks (AC coords). */
@@ -184,6 +190,7 @@ export class DungeonRenderer {
       this.disposeCellMesh(mesh);
     }
     this.loadedCellMeshes.clear();
+    this.record.cells.clear();
 
     console.log(`[AC] Dungeon stream init: ${this.cellInfos.length} cells indexed for landblock 0x${(landblockId >>> 16).toString(16)}`);
     return this.streamGroup;
@@ -218,6 +225,7 @@ export class DungeonRenderer {
         if (mesh) {
           this.streamGroup.add(mesh);
           this.loadedCellMeshes.set(info.cellId, mesh);
+          this.record.cells.set(info.cellId, { visible: true });
           this.fileCollision(info.cellId);
           this.staticScripts?.attach(mesh);
           if (!noDatMissSince(epoch)) this.markIncomplete(info.cellId);
@@ -236,6 +244,7 @@ export class DungeonRenderer {
         this.streamGroup.remove(mesh);
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(cellId);
+        this.record.cells.delete(cellId);
         this.collisionRec?.deleteGroup((cellId >>> 16) & 0xffff, collisionGroupKey(COLLISION_CELL, (cellId >>> 16) & 0xffff, cellId & 0xffff));
       }
     }
@@ -287,16 +296,12 @@ export class DungeonRenderer {
         this.streamGroup?.remove(mesh);
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(id);
+        this.record.cells.delete(id);
       }
       this.incompleteCells.clear();
       this.stopMissListener?.();
       this.stopMissListener = null;
     });
-  }
-
-  /** The streamed cell groups by full cell id (dreamweave/perf/dungeonCellFlood.ts sets their draw visibility per frame). */
-  get cellGroups(): ReadonlyMap<number, THREE.Group> {
-    return this.loadedCellMeshes;
   }
 
   /** Number of currently loaded cells in the stream. */
@@ -324,9 +329,9 @@ export class DungeonRenderer {
       if (env) pvs = new Set(env.visibleCells);
     }
     const curIdx = currentCellId & 0xffff;
-    for (const [cellId, mesh] of this.loadedCellMeshes) {
+    for (const [cellId, slot] of this.record.cells) {
       const idx = cellId & 0xffff;
-      mesh.visible = pvs === null || idx === curIdx || pvs.has(idx);
+      slot.visible = pvs === null || idx === curIdx || pvs.has(idx);
     }
   }
 
@@ -337,7 +342,7 @@ export class DungeonRenderer {
    * 005a4840).
    */
   isCellDrawn(cellId: number): boolean | undefined {
-    return this.loadedCellMeshes.get(cellId >>> 0)?.visible;
+    return this.record.cells.get(cellId >>> 0)?.visible;
   }
 
   /**
@@ -346,7 +351,7 @@ export class DungeonRenderer {
    */
   get drawnCellCount(): number {
     let n = 0;
-    for (const mesh of this.loadedCellMeshes.values()) if (mesh.visible) n++;
+    for (const slot of this.record.cells.values()) if (slot.visible) n++;
     return n;
   }
 
@@ -397,6 +402,7 @@ export class DungeonRenderer {
       this.disposeCellMesh(mesh);
     }
     this.loadedCellMeshes.clear();
+    this.record.cells.clear();
     this.streamGroup = null;
   }
 }

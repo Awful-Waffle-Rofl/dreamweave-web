@@ -73,6 +73,8 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
       ['behind', { z: 10 }, { z: -10 }],
       ['frustum edge', { x: 9.9 }, { x: 0 }],
       ['culled by cell (interior, cell not held)', { why: 'cell-not-held', cell: 0x105 }, { why: 'part-state', cell: 0x105 }],
+      ['culled by cell (interior, the dungeon drawn set: cellDrawn false)', { why: 'not-live', cellDrawn: false, cell: 0x136 }, { why: 'not-live', cellDrawn: true, cell: 0x136 }],
+      ['culled by cell (the dungeon drawn set, but an exterior cell)', { why: 'not-live', cellDrawn: false, cell: 0x136 }, { why: 'not-live', cellDrawn: false, cell: 0x0021 }],
       ['culled by cell (interior, the host cell rule: _culledByCell)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: true, cell: 0x136 }],
       ['culled by cell (interior, _culledByCell, a land-cell object)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x0021 }],
       ['culled by cell (interior, _culledByCell, no record answer)', { why: 'not-live', culledByCell: true, cellSlotVisible: false, cell: 0x136 }, { why: 'not-live', culledByCell: true, cellSlotVisible: undefined, cell: 0x136 }],
@@ -203,6 +205,7 @@ describe('the page task', () => {
     expect(js.includes('`')).toBe(false);
     expect(() => new Script(js)).not.toThrow();
     expect(js).toContain('serverObjectManager'); expect(js).toContain('matrixWorldInverse'); expect(js).toContain('o.objCellId'); // the cell comes from the host record first
+    expect(js).toContain('acDebug.dungeonCellDrawn'); expect(js).toContain('cellDrawn: dungeonDrawn(o)'); // the dungeon cell answer (surfaceCellDrawn is undefined for a dungeon cell)
     expect(js).not.toContain('renderBufferDirect'); // no three draw hook: the reference is the host's records
   });
 });
