@@ -131,7 +131,7 @@ export interface Rig {
   win: ReturnType<typeof fakeTarget> & { innerWidth: number; innerHeight: number };
   doc: ReturnType<typeof fakeTarget> & { visibilityState: string; body: { children: unknown[] } | null };
   renderer: Omit<BlackFrameRenderer, 'info'> & { renders: number; throwOnRender: boolean; pixelRatioCalls: number; render(s: THREE.Object3D, c: THREE.Camera): void; info: { render: { calls: number; triangles: number; frame: number }; memory: { textures: number }; programs: unknown[] } };
-  page: BlackFramePage & { covering: boolean; worldHidden: boolean; revealPending: boolean; busy: boolean; state: number; epoch: number };
+  page: BlackFramePage & { covering: boolean; worldHidden: boolean; revealPending: boolean; busy: boolean; indoor: boolean; state: number; epoch: number };
   control: BlackFrameControl;
   warns: string[];
   /** Microtasks scheduled and not yet run. */
@@ -176,12 +176,13 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
   sm.worldDrawHook = (rr, s, c) => { rr.render(s, c); }; // stands in for acgl2's hook: the only world draw
   const win = Object.assign(fakeTarget(), { innerWidth: canvas.width, innerHeight: canvas.height });
   const doc = Object.assign(fakeTarget(), { visibilityState: 'visible', body: { children: [] as unknown[] } as { children: unknown[] } | null });
-  const page = { covering: false, worldHidden: false, revealPending: false, busy: false, state: 0, epoch: 0 } as unknown as Rig['page'];
+  const page = { covering: false, worldHidden: false, revealPending: false, busy: false, indoor: false, state: 0, epoch: 0 } as unknown as Rig['page'];
   Object.assign(page, {
     worldHiddenByPortalSpace: () => page.worldHidden,
     portalSpaceCovering: () => page.covering,
     portalTunnelRevealPending: () => page.revealPending,
     teleportBusy: () => page.busy,
+    indoorView: () => page.indoor,
     portalState: () => page.state,
     gfx: () => null,
     gfxAllocEpoch: () => page.epoch,

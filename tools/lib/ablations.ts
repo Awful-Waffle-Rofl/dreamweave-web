@@ -1004,7 +1004,7 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
 //
 // The game draws a dungeon by the viewer's PVS alone (DungeonRenderer.applyPortalVisibility -> ServerObjectManager.updateInteriorVisibility): an object is
 // culled only when its cell is outside the PVS. `__ac.cellVisibility()` (main.ts, probe) answers the retail portal flood from the camera's cell instead
-// (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
+// (world-geom portalFlood.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
 // set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
 // stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
 // NOTE: the game already culls the OBJECTS the flood does not reach (ServerObjectManager.applyFloodCull, C2-ob; it has no switch of its own since the `?unreachedobjects`

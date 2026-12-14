@@ -310,7 +310,7 @@ export function installCensusGfx(world: CensusWorld, preset: GfxPreset, serverOb
     skybox: world.skybox, setupModels: world.setupModelRenderer,
     serverObjects: serverObjects as never,
     playerRoot: () => null, equipment: () => null,
-    indoorView: () => world.sceneManager.indoorView, terrain: () => terrainManager,
+    indoorView: () => null, terrain: () => terrainManager,
     sceneManager: world.sceneManager, effectiveDrawDistance: () => world.options.ldd,
     loadedDrawDistance: () => terrainManager.getLoadedRadius(),
     landHeights: () => horizonLand,

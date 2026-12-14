@@ -11,8 +11,8 @@ import { floodIndoorView, type ClipRect, type FloodView, type PortalGraph } from
  * Three-free: this file imports only world-geom's portalFlood (itself three-free).
  *
  * C2-in adds the INDOOR VIEW: `IndoorViewRecord` (the viewer's block, its PVS cells, its cell and the portals of those cells) and `floodIndoorClips`, which runs the retail
- * portal flood on the camera arrays instead of a three camera. WRITER of the record: main.ts `updateIndoorView` (beside the SceneManager.indoorView context three's own
- * indoor draw still reads until C13). READERS: the feed's `indoorView` / `indoorClip` sources (main.ts, the acgl2 cell sources block).
+ * portal flood on the camera arrays instead of a three camera. WRITER of the record: main.ts `updateIndoorView`. READERS: the feed's `indoorView` / `indoorClip` / `landscape` sources (main.ts, the acgl2 cell sources block), the shadow gate's `indoorBackdrop`
+ * (env.ts), the emitter gate and the draw-state flags. C3-z removed the three-side copy of the same state (SceneManager.indoorView): this record is the only one.
  */
 
 /** The camera of a cell-feed frame as plain arrays, the ones `FrameInput` carries: `view` is the f64 view matrix (column-major, the AC -> Y-up mirror in its row 0), `proj` the plain perspective, `cameraPos` the f64 eye. Reused by its writer; valid for the call. */
@@ -22,7 +22,7 @@ export interface CellCamera {
   readonly cameraPos: Float64Array;
 }
 
-/** A clip rectangle in NDC (x right, y up), the cell's portal-flood view (scene/IndoorView.ts ClipRect). */
+/** A clip rectangle in NDC (x right, y up), the cell's portal-flood view (portalFlood.ts ClipRect). */
 export interface CellViewRect { x0: number; y0: number; x1: number; y1: number }
 
 /**
