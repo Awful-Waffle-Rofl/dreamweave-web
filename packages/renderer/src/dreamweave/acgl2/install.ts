@@ -126,6 +126,11 @@ export interface Acgl2InstallDeps {
    */
   notice?: (text: string | null) => void;
   /**
+   * Called once acgl2's own `webglcontextrestored` handling has finished (the creature views are open again, or the instance is dead and they refuse). main.ts redraws the offscreen
+   * creature views here: a listener of the host's on the same canvas would run before this one, while the views still refuse (`contextLost`), and blank them for good.
+   */
+  onRestored?: () => void;
+  /**
    * Where `acgl2` is set (main.ts: `debugBag`, i.e. `window.__ac`). A function, read at every use: `__ac` is REPLACED by a later
    * `exposeDebugGlobal('__ac', {...})`, so the handle is exposed again on the current bag whenever the switch is toggled.
    */
@@ -654,11 +659,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then every frame is a clear behind the notice.
   const canvas = host.renderer?.domElement;
   const onLost = (): void => { contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); }; // the feed's last-frame pick data is gone with the context
+  const redrawViews = (): void => { try { deps.onRestored?.(); } catch (err) { log('[acgl2] views redraw after context restore threw', err); } };
   const onRestored = (): void => {
     // The shadow map's framebuffer and depth texture were looked up in the old context: forget them, the next shadow step looks them up again.
     shTarget = null; shFb = null; shTex = null;
     const a = instance;
-    if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); return; }
+    if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); return; }
     try {
       a.restoreContext();
       const linkFail = a.finishPrograms();
@@ -670,6 +676,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       fail(`context restore failed: ${err instanceof Error ? err.message : String(err)}`, err);
       contextLost = false; // the instance is dead: every frame is a clear behind the notice
     }
+    redrawViews();
   };
   canvas?.addEventListener('webglcontextlost', onLost);
   canvas?.addEventListener('webglcontextrestored', onRestored);

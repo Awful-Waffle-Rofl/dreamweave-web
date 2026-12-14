@@ -21,12 +21,10 @@
  * (verification/core17-inventory/before-*.png — decapitated doll).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import {
   PAPERDOLL_CAMERA_DEFAULT, PAPERDOLL_CAMERA_BY_HERITAGE, PAPERDOLL_FOV_RAD,
   PAPERDOLL_HEADING_DEG, PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT,
-  resolvePaperdollCamera, buildPaperdollCamera, paperdollFigureRotationY,
-  paperdollVisibleYRange, projectPaperdollPoint,
+  resolvePaperdollCamera, paperdollVisibleYRange,
 } from '../packages/renderer/src/ui/PaperdollFraming.js';
 
 const W = 224, H = 214; // layout 0x21000024 viewport 0x100001d5
@@ -49,24 +47,17 @@ describe('CORE.17.m — retail paperdoll camera (gmPaperDollUI)', () => {
     expect([...PAPERDOLL_CAMERA_BY_HERITAGE.keys()].sort((a, b) => a - b)).toEqual([6, 7, 8, 9, 12, 13]);
   });
 
-  it('builds a 45° vertical-FOV camera with no pitch at the AC position through the world\'s (x, z, y) mapping (CORE.18.f)', () => {
-    const cam = buildPaperdollCamera(1, W, H);
-    expect(cam.fov).toBeCloseTo(45, 4);
-    expect(cam.aspect).toBeCloseTo(W / H, 6);
-    expect(cam.position.x).toBeCloseTo(0.12, 6);
-    expect(cam.position.y).toBeCloseTo(0.88, 6);
-    expect(cam.position.z).toBeCloseTo(-2.4, 6);
-    // No pitch: the view axis is horizontal, along AC +y = three +z.
-    const fwd = new THREE.Vector3();
-    cam.getWorldDirection(fwd);
-    expect(fwd.y).toBeCloseTo(0, 6);
-    expect(fwd.z).toBeCloseTo(1, 6);
-  });
+  // Retail's pinhole (acgl2's creature view builds the same camera): AC axes, looking +y, level, screen-right = +x, vertical FOV 45 degrees.
+  const project = (heritage: number, x: number, y: number, z: number): { x: number; y: number } => {
+    const cam = resolvePaperdollCamera(heritage);
+    const f = (H / 2) / Math.tan(PAPERDOLL_FOV_RAD / 2);
+    const depth = y - cam.y;
+    return { x: W / 2 + ((x - cam.x) / depth) * f, y: H / 2 - ((z - cam.z) / depth) * f };
+  };
 
   it('a standing 1.85 m figure at the origin fits the frame: sole and crown both inside the 214px viewport with headroom', () => {
-    const cam = buildPaperdollCamera(1, W, H);
-    const crown = projectPaperdollPoint(cam, new THREE.Vector3(0, 1.85, 0), W, H);
-    const sole = projectPaperdollPoint(cam, new THREE.Vector3(0, 0, 0), W, H);
+    const crown = project(1, 0, 0, 1.85);
+    const sole = project(1, 0, 0, 0);
     expect(crown.y).toBeGreaterThan(0);
     expect(crown.y).toBeLessThan(20);      // a few px of headroom, like inventory-panel.jpg
     expect(sole.y).toBeLessThan(H);
@@ -79,32 +70,15 @@ describe('CORE.17.m — retail paperdoll camera (gmPaperDollUI)', () => {
     expect(r.bottom).toBeLessThan(0);
   });
 
-  it('the old (0, 0.85, 4.2) 30° camera looking at y=0.65 DID cut the crown off (regression witness)', () => {
-    const old = new THREE.PerspectiveCamera(30, W / H, 0.1, 100);
-    old.position.set(0, 0.85, 4.2);
-    old.lookAt(0, 0.65, 0);
-    old.updateMatrixWorld(true);
-    const crown = projectPaperdollPoint(old, new THREE.Vector3(0, 1.85, 0), W, H);
-    expect(crown.y).toBeLessThan(0);
-  });
-
   it('the figure lands left of centre under the drag band (0x100001d6 centred at x=101), not re-centred to 112', () => {
-    const cam = buildPaperdollCamera(1, W, H);
-    const chest = projectPaperdollPoint(cam, new THREE.Vector3(0, 1.0, 0), W, H);
+    const chest = project(1, 0, 0, 1.0);
     expect(chest.x).toBeLessThan(W / 2);
     expect(chest.x).toBeGreaterThan(90);
     expect(chest.x).toBeLessThan(110);
   });
 
   it('Lugians (heritage 8) get the further, higher camera so the taller figure still fits', () => {
-    const cam = buildPaperdollCamera(8, W, H);
-    expect(cam.position.z).toBeCloseTo(-3.4, 6);
-    expect(cam.position.y).toBeCloseTo(1.0, 6);
-    const crown = projectPaperdollPoint(cam, new THREE.Vector3(0, 2.3, 0), W, H);
-    expect(crown.y).toBeGreaterThan(0);
-  });
-
-  it('figure yaw is 180° + 11.3679° (retail heading 191.3679 with 180 = square-on; the model faces three +z at 0)', () => {
-    expect(paperdollFigureRotationY()).toBeCloseTo(Math.PI + 11.3679 * Math.PI / 180, 6);
+    expect(resolvePaperdollCamera(8)).toEqual({ x: 0.12, y: -3.4, z: 1.0 });
+    expect(project(8, 0, 0, 2.3).y).toBeGreaterThan(0);
   });
 });

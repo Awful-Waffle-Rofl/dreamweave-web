@@ -547,7 +547,7 @@ import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
-import { createPaperdollFigureSource } from './ui/PaperdollFigure.js';
+import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
@@ -24172,18 +24172,24 @@ async function main() {
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
     paperdollFigure,
-    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look (the local player has none: it stays on three.js).
-    examineFigureOf: (guid) => {
-      const som = serverObjectManager;
-      const obj = som?.getObject(guid);
-      if (!som || !obj || !obj.setupId) return null;
-      // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
-      const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
-      return {
-        figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
-        frames,
-      };
-    },
+    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look; the local player has none, so its figure is the paperdoll's (the model's setup, scale and drawn look).
+    examineFigureOf: createExamineFigureSource({
+      selfGuid: () => aceCharGuid,
+      paperdollFigure,
+      restFrames: (id) => (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(id),
+      selfMotionTableId: () => playerMotionTableId,
+      other: (guid) => {
+        const som = serverObjectManager;
+        const obj = som?.getObject(guid);
+        if (!som || !obj || !obj.setupId) return null;
+        // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
+        const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
+        return {
+          figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
+          frames,
+        };
+      },
+    }),
     characterModelBuilder,
     // UX.chargen-preview-no-placeholder — the builder reads the world portal: its set's closure walker.
     prefetchPortalFiles: worldStreamingDats
@@ -24210,8 +24216,6 @@ async function main() {
     setTexturePrefs,
     setLandscapeDrawDistance,
     setFarTerrainDetail,
-    // PERF.paperdoll-equip-relink - the paperdoll's offscreen draw keeps its programs (UIHost.retainPrograms).
-    retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
 
   const autoPlayZoneGetter = createAutoPlayZoneGetter({ diag: apOn, threadState: () => threadZoneFeed.state });
@@ -24444,6 +24448,8 @@ async function main() {
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      // The offscreen creature views redraw once acgl2 has restored (GameUI no longer listens on the canvas: it ran first, while the views still refused).
+      onRestored: () => gameUI.redrawRendererViews(),
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
       // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three).

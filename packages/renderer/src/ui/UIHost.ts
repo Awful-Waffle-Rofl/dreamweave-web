@@ -53,8 +53,8 @@ export interface UIHost {
   /** Resolves chargen palette-set swatches + the shade disk (VISUAL.156). */
   readonly appearanceManager?: AppearanceManager | null;
   /**
-   * The CreatureMode views drawn by acgl2 (A4.8c.2; any build, `?acgl2=1`; knobs diagnostics-only): a view's `open(kind)` is null, and its `draw(canvas)` false, whenever the
-   * caller should draw with three.js as it always did. The paperdoll draws through it (A4.8c.3); examine, chargen and barber do not yet (A4.8c.4 and 5).
+   * The CreatureMode views drawn by acgl2 (A4.8c.2): a view's `open(kind)` is null, and its `draw(canvas)` false, whenever acgl2 cannot draw it; the caller then leaves its panel area empty.
+   * The paperdoll, examine, chargen and barber draw through it and nothing else.
    */
   readonly creatureViews?: Acgl2CreatureViews | null;
   /** The examine portrait's figure for `guid` (A4.8c.4): its Setup, ObjDesc, dress, translucencyOriginal and part frames; null for an object with no ServerObject (the local player). */
@@ -91,12 +91,4 @@ export interface UIHost {
   setLandscapeDrawDistance?(blocks: number): boolean;
   /** DreamWeave Enhanced Graphics: the far-terrain detail row's stored value (0 Retail / 1 Medium / 2 High). main.ts keeps Classic on retail. */
   setFarTerrainDetail?(setting: unknown): boolean;
-  /**
-   * PERF.paperdoll-equip-relink - hold, for the session, every program in the renderer's live list
-   * (renderer.info.programs) not yet retained (SceneManager.programRetention.retainNew, scene/ProgramRetention.ts).
-   * An offscreen view calls it right after its draw and before it disposes its material copies: otherwise the
-   * copies' programs (the view's own light rig gives them keys no world material shares) are destroyed with them
-   * and relinked on the next draw.
-   */
-  retainPrograms?(): void;
 }
