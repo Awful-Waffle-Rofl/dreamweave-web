@@ -22,26 +22,21 @@ const SOURCE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 // The counter and its ratchet test hold import lines as test fixtures.
 const SELF = new Set(['tools/three-import-count.ts', 'tests/verify-three-import-ratchet.ts']);
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', 'vitest-report', 'test-results']);
-const SPEC = `['"]three(?:/[^'"]*)?['"]`;
-// `import ... from 'three'` / `export ... from 'three/...'` on one line, `import 'three'`, the `} from 'three'` tail of a multi-line import, `import('three')`.
-const LINE_PATTERNS = [
-  new RegExp(`^\\s*(?:import|export)\\b[^'"\`]*\\bfrom\\s*${SPEC}`),
-  new RegExp(`^\\s*import\\s*${SPEC}`),
-  new RegExp(`^\\s*\\}\\s*from\\s*${SPEC}`),
-  new RegExp(`\\bimport\\s*\\(\\s*${SPEC}`),
-];
+// Strings are kept (so a `//` inside one is not a comment); block and line comments are dropped.
+const COMMENT_OR_STRING = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+// One regex over the whole comment-free text: `from 'three'` (any line layout), `import 'three'`, `import('three')`, `require('three')`,
+// `import T = require('three')`. The specifier may be quoted with ', " or a backtick; `three-x` and `./three` do not match.
+const THREE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s*)(['"`])three(?:\/[^'"`]*)?\1/m;
 
-/** Pure: does this source line import three? Comment lines never count. */
-export function isThreeImportLine(line: string): boolean {
-  const t = line.trimStart();
-  if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return false;
-  return LINE_PATTERNS.some((re) => re.test(line));
+/** Pure: the text with comments removed (string literals kept). */
+export function stripComments(text: string): string {
+  return text.replace(COMMENT_OR_STRING, (m, str) => (str === undefined ? ' ' : m));
 }
 
-/** Pure: does this file's text hold at least one three import line? */
+/** Pure: does this file's text import three (comments never count)? */
 export function importsThree(text: string): boolean {
   if (!text.includes('three')) return false;
-  return text.split('\n').some(isThreeImportLine);
+  return THREE_IMPORT.test(stripComments(text));
 }
 
 /** Pure: the bucket of a repo-relative, forward-slash path. */
@@ -53,7 +48,7 @@ export function bucketOf(path: string): Bucket {
 function walk(root: string, rel: string, out: string[]): void {
   for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
     if (e.isDirectory()) {
-      if (!SKIP_DIRS.has(e.name)) walk(root, rel ? `${rel}/${e.name}` : e.name, out);
+      if (!SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) walk(root, rel ? `${rel}/${e.name}` : e.name, out);
     } else if (e.isFile()) out.push(rel ? `${rel}/${e.name}` : e.name);
   }
 }

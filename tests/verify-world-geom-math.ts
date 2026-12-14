@@ -149,4 +149,62 @@ describe('world-geom math vs three', () => {
     expect(sphere.intersectsSphere([...c, r], [...c2, r2])).toBe(ts.intersectsSphere(new THREE.Sphere(tv(c2), r2)));
     expect(sphere.containsPoint([...c, r], p)).toBe(ts.containsPoint(tv(p)));
   }));
+
+  describe('edge cases vs three', () => {
+    it('singular mat4.invert (a zero row) matches three', () => {
+      const m = randMat();
+      for (let c = 0; c < 4; c++) m[c * 4 + 1] = 0; // zero the y row
+      near(mat4.invert(new Float64Array(16), m), tm(m).clone().invert().elements);
+    });
+    it('quat slerp with b = -a, at t = 0 and at t = 1 matches three', () => each(() => {
+      const a = randQuat(), neg = a.map((x) => -x), b = randQuat();
+      for (const t of [0, 1, rnd(0, 1)]) {
+        near(quat.slerp(new Float64Array(4), a, neg, t), tq(a).slerp(tq(neg), t).toArray());
+        near(quat.slerp(new Float64Array(4), a, b, t), tq(a).slerp(tq(b), t).toArray());
+      }
+    }));
+    it('box3 makeEmpty then expandByPoint, and setFromPoints with no points, match three', () => {
+      const p = v3();
+      near(box3.expandByPoint(new Float64Array(6), box3.makeEmpty(new Float64Array(6)), p), boxArr(new THREE.Box3().makeEmpty().expandByPoint(tv(p))));
+      // Infinities: compare exactly (Infinity - Infinity is NaN in near()).
+      expect(Array.from(box3.setFromPoints(new Float64Array(6), []))).toEqual(boxArr(new THREE.Box3().setFromPoints([])));
+    });
+    it('mat4 lookAt into a matrix that already holds a translation writes only the rotation block, like three', () => each(() => {
+      const eye = v3(), target = v3(), up = tv(v3()).normalize().toArray(), base = randMat();
+      const got = Float64Array.from(base);
+      mat4.lookAt(got, eye, target, up);
+      near(got, new THREE.Matrix4().fromArray(base).lookAt(tv(eye), tv(target), tv(up)).elements);
+    }));
+    it('out may alias an input: quat multiply and slerp, vec3 cross and applyMatrix4, box3 / sphere applyMatrix4, mat4 invert', () => each(() => {
+      const qa = randQuat(), qb = randQuat(), t = rnd(0, 1);
+      let o = Float64Array.from(qa);
+      expect(quat.multiply(o, o, qb)).toBe(o);
+      near(o, tq(qa).multiply(tq(qb)).toArray());
+      o = Float64Array.from(qa);
+      quat.slerp(o, o, qb, t);
+      near(o, tq(qa).slerp(tq(qb), t).toArray());
+      const a = v3(), b = v3(), m = randMat();
+      o = Float64Array.from(a);
+      vec3.cross(o, o, b);
+      near(o, tv(a).cross(tv(b)).toArray());
+      o = Float64Array.from(b);
+      vec3.cross(o, a, o);
+      near(o, tv(a).cross(tv(b)).toArray());
+      o = Float64Array.from(a);
+      vec3.applyMatrix4(o, o, m);
+      near(o, tv(a).applyMatrix4(tm(m)).toArray());
+      const bx = Float64Array.from(box3.setFromPoints(new Float64Array(6), [...v3(), ...v3(), ...v3()]));
+      const want = boxArr(new THREE.Box3(tv(bx.slice(0, 3)), tv(bx.slice(3, 6))).applyMatrix4(tm(m)));
+      box3.applyMatrix4(bx, bx, m);
+      near(bx, want);
+      const c = v3(), r = rnd(0.1, 6);
+      const sp = Float64Array.from([...c, r]);
+      const tr = new THREE.Sphere(tv(c), r).applyMatrix4(tm(m));
+      sphere.applyMatrix4(sp, sp, m);
+      near(sp, [...tr.center.toArray(), tr.radius]);
+      const inv = Float64Array.from(m);
+      mat4.invert(inv, inv);
+      near(inv, tm(m).clone().invert().elements);
+    }));
+  });
 });

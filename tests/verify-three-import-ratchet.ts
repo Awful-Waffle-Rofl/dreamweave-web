@@ -7,7 +7,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  BUCKETS, bucketOf, compareToBaseline, countByBucket, importsThree, isThreeImportLine, readBaseline, repoRoot, threeImporters,
+  BUCKETS, bucketOf, compareToBaseline, countByBucket, importsThree, readBaseline, repoRoot, threeImporters,
 } from '../tools/three-import-count.ts';
 
 const files = threeImporters(repoRoot);
@@ -19,6 +19,12 @@ describe('three import ratchet', () => {
     const { over } = compareToBaseline(now, base);
     const detail = over.map((b) => `${b}: ${now[b]} > ${base[b]} (new importers: ${files.filter((f) => bucketOf(f) === b).slice(-5).join(', ')} ...)`).join('\n');
     expect(over, `three is being removed: do not add new imports of it.\n${detail}\nRun \`npx tsx tools/three-import-count.ts --list\` to see every importer.`).toEqual([]);
+  });
+
+  it('notes (without failing) when the baseline is stale', () => {
+    const { under } = compareToBaseline(now, base);
+    if (under.length) console.warn(`three-import baseline is stale (${under.map((b) => `${b}: ${now[b]} < ${base[b]}`).join(', ')}); run \`npx tsx tools/three-import-count.ts --write\``);
+    expect(true).toBe(true);
   });
 
   it('a bucket below its baseline passes (the lander lowers the baseline)', () => {
@@ -44,18 +50,31 @@ describe('three import detector', () => {
     "} from 'three';",
     "const T = await import('three');",
     "  const m = import('three/addons/x.js');",
+    "const T = require('three');",
+    "import T = require('three');",
+    "const T = await import(/* @vite-ignore */ 'three');",
+    "const T = await import(\n  'three'\n);",
+    "import {\n  A,\n  B } from 'three';",
+    "export {\n  A } from 'three';",
+    "import { A }\n  from\n  'three';",
+    "import { A } from\n  'three';",
+    "import a from './a'; import b from 'three';",
+    "const T = await import(`three`);",
+    "import { A } from `three/examples/x.js`;",
   ];
   const no = [
     "// import * as THREE from 'three';",
-    " * import { Vector3 } from 'three';",
+    "/* import * as THREE from 'three'; */",
+    "/*\n import { A } from 'three';\n*/\nconst x = 1;",
     "import { x } from 'three-mesh-bvh';",
     "import { y } from './three';",
     "import { z } from '@ac/threejs-shim';",
     "const s = 'from three';",
     "import { w } from 'threeish/three';",
+    "const u = 'http://x'; const v = 1; // from 'three'",
   ];
-  it.each(yes)('counts %s', (l) => expect(isThreeImportLine(l)).toBe(true));
-  it.each(no)('ignores %s', (l) => expect(isThreeImportLine(l)).toBe(false));
+  it.each(yes)('counts %j', (t) => expect(importsThree(t)).toBe(true));
+  it.each(no)('ignores %j', (t) => expect(importsThree(t)).toBe(false));
   it('importsThree works on whole files, and buckets split by top directory', () => {
     expect(importsThree("import a from './a';\nimport * as THREE from 'three';\n")).toBe(true);
     expect(importsThree("import a from './a';\n")).toBe(false);
