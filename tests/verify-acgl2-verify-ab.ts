@@ -444,7 +444,7 @@ describe('pixelVerdict: identical frames pass, a changed one fails', () => {
 });
 
 /** A pixel fake: the frame is a function of (build, scene, yaw), so builds agree unless `changed` says a build differs at a yaw. */
-function pixelRig(changed: (build: Build, yaw: number) => boolean, hide: (build: Build) => boolean = () => true, threeHide: (build: Build) => unknown = () => '{"hidden":3}') {
+function pixelRig(changed: (build: Build, yaw: number) => boolean, hide: (build: Build) => boolean = () => true, threeHide: (build: Build) => unknown = () => '{"hidden":3,"hooked":true}') {
   const yaws: Record<string, number[]> = {};
   const log: string[] = [];
   const open = async (build: Build, scene: string): Promise<BuildPage> => {
