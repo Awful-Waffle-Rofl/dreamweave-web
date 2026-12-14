@@ -253,6 +253,29 @@ describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of t
     feedCompileTraceFromWorld(wc.stats, null);
   });
 
+  it('F-A (re-review of 6c3508b7): with NO compile trace (a deployed bundle) and ?diag=1 on, each linked program still reaches the program-kind log; with diagnostics off nothing is wired', () => {
+    const on = glCanvas();
+    const kindsOn = new ProgramKindLog(() => {});
+    feedCompileTraceFromWorld(on.wc.stats, null, kindsOn, true);
+    on.g.linkProgram(on.program('vertex A', 'fragment A'));
+    on.g.linkProgram(on.program('vertex B', 'fragment B'));
+    const notes = kindsOn.drain(false);
+    expect(notes).toHaveLength(2);
+    for (const n of notes) expect(n).toEqual({ label: expect.stringMatching(/^glsl-[0-9a-f]{8}:$/), content: null });
+    const off = glCanvas();
+    const kindsOff = new ProgramKindLog(() => {});
+    feedCompileTraceFromWorld(off.wc.stats, null, kindsOff, false);
+    off.g.linkProgram(off.program('vertex A', 'fragment A'));
+    expect(kindsOff.drain(false)).toEqual([]);
+    // With a trace, the trace owns the feed (trace.kinds), so the log is not noted twice.
+    const both = glCanvas();
+    const trace = new CompileTrace(250, 5), kindsT = new ProgramKindLog(() => {});
+    trace.kinds = kindsT;
+    feedCompileTraceFromWorld(both.wc.stats, trace, kindsT, true);
+    both.g.linkProgram(both.program('vertex A', 'fragment A'));
+    expect(kindsT.drain(false)).toHaveLength(1);
+  });
+
   it('a context object without the create / delete calls (a smoke fake) still constructs and simply counts nothing', () => {
     const f = fakeCanvas();
     const wc = new WorldCanvas(f.canvas, true);

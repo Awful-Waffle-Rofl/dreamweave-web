@@ -2443,14 +2443,14 @@ async function main() {
   const cameraController = new CameraController(sceneManager.camera);
   /** PERF.slow-first-minute-diagnostics — WebGL programs three.js created (telemetry/MainThreadCost.ts). */
   // PERF.firefox-cover-compile-stall — which frame created (and so linked) which programs (__ac.compileTrace).
-  // DreamWeave fork: dev and probe builds only (dreamweave/diagBuild.ts); a deployed bundle carries no trace and no draw wrapper.
+  // DreamWeave fork: dev and probe builds only (dreamweave/diagBuild.ts); a deployed bundle carries no trace.
   const compileTrace = DW_DIAG_BUILD ? new CompileTrace() : null;
   // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
   const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
   if (diagOn && compileTrace) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
-  // C13b: three draws nothing on the world canvas, so there is no draw to wrap (CompileTrace.wrapRenderer). Programs now come from the world canvas's GL link hook: every program acgl2
+  // C13b: three draws nothing on the world canvas. Programs now come from the world canvas's GL link hook: every program acgl2
   // links reaches the compile trace (and, through it, the first_minute program-kind log) with the source-hash name as its kind.
-  feedCompileTraceFromWorld(sceneManager.renderer?.stats, compileTrace);
+  feedCompileTraceFromWorld(sceneManager.renderer?.stats, compileTrace, programKinds, diagOn);
   // C13b: `__ac.firstDrawUploads` is gone (it counted three's renderer.info.memory around the world render; three draws nothing there now). The tools read it as null, so the `firstDraw.*` measures
   // are null (not 0) in a candidate JSON and perf-compare skips them against a pre-C13b one.
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics

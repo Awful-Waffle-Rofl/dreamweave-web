@@ -316,8 +316,8 @@ await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__pha
   window.__progs = []; let known = new Map();
   const programList = (r) => (r.stats && typeof r.stats.programList === 'function') ? r.stats.programList() : ((r.info && r.info.programs) || []).map((p) => ({ id: p.id, name: p.name, key: p.cacheKey }));
   const scan = () => { const r = window.__ac.sceneManager.renderer; const now = new Map(programList(r).map((p) => [p.id, p]));
-    for (const [id, p] of now) if (!known.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '+', id, name: p.name, key: p.key.length > 400 ? p.key.slice(0, 400) + '…' : p.key });
-    for (const [id, p] of known) if (!now.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '-', id, name: p.name, key: p.key.length > 400 ? p.key.slice(0, 400) + '…' : p.key });
+    for (const [id, p] of now) if (!known.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '+', id, name: p.name, key: p.key.length > 400 ? p.key.slice(0, 400) + '...' : p.key });
+    for (const [id, p] of known) if (!now.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '-', id, name: p.name, key: p.key.length > 400 ? p.key.slice(0, 400) + '...' : p.key });
     known = now; };
   scan(); setInterval(scan, 50); })()`);
 
