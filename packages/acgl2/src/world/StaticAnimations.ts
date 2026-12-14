@@ -190,6 +190,8 @@ export class StaticAnimations {
     if (animationNeedsHost(anim)) { this.stats.needsHost++; return false; }
     const h = this.dyn.addObject(rec);
     if (h < 0) { this.stats.refused++; return false; }
+    // An env-cell part has no land cell: `CObjCell::GetViewerDistance` is 0 in a cell, so a cell stab is always at its finest level (a static stab gets that from PART_CELL).
+    if (filing) this.dyn.setObjectNoDegrade(h, true);
     if (this.n === this.cap) this.grow();
     const k = this.n++;
     this.handle[k] = h; this.slot[k] = blockSlot; this.setup[k] = setupId | 0; this.upd[k] = NaN; this.cellOf[k] = cellId;

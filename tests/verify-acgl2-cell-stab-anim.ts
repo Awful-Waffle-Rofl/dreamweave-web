@@ -19,7 +19,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  Acgl2, BLOCK_SIZE, CellLib, CellLoader, DEFAULT_STAB_POLICY, ModelLib, PART_CELL_MESH, RECOMMENDED_DYNAMIC_PARTS, StaticAnimations, WorldLoader,
+  Acgl2, BLOCK_SIZE, CellLib, CellLoader, DEFAULT_STAB_POLICY, ModelLib, PART_CELL_MESH, PART_NO_DEGRADE, RECOMMENDED_DYNAMIC_PARTS, StaticAnimations, WorldLoader,
   type Acgl2Dats, type CellData, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
 import { readStruct, setMissClock } from '../packages/acgl2/src/world/MissGate.js';
@@ -206,6 +206,16 @@ describe('acgl2 animated cell stabs: what is filed and where', () => {
     expect([p.x, p.y, p.z]).toEqual([OX + 11.5, 1, OZ + 11.5]); // AC (x, y, z) -> render (x, z, y); frame 0 adds nothing
   });
 
+  it('a held cell stab never degrades (a cell part has no viewer distance: retail GetViewerDistance is 0 in a cell), a held landscape static does', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    for (const id of [0x02000003, 0x02000005, 0x02000006]) for (const row of rowsOf(r, heldPos(r, id).h)) expect(r.w.flags[row] & PART_NO_DEGRADE, `0x${id.toString(16)} row ${row}`).toBe(PART_NO_DEGRADE);
+    const sa = r.statics!;
+    expect(sa.tryAdd(0, 0x02000003, ANIM_ID, r.lib.objectFor(0x02000003)!, IDENTITY)).toBe(true);
+    const land = rowsOf(r, sa.handleAt(sa.stats.held - 1));
+    expect(r.w.flags[land[0]] & PART_NO_DEGRADE).toBe(0);
+  });
+
   it('a stab that reaches into another cell is filed in that cell\'s list too, as a still stab is (the spill), though its parts are band rows', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);
@@ -302,7 +312,6 @@ describe('acgl2 animated cell stabs: they loop (retail: 30 fps, a step over 2 s 
     sa.update(1 / 30 + 1e-4 + 2.5 + 0.04); // 0.04 s later: an ordinary step, the 2.5 s are gone
     expect(heightAt(r, 0x02000003)).toBeCloseTo(3, 5);
   });
-});
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------ the cell's life
