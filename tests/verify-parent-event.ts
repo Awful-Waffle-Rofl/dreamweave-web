@@ -66,7 +66,7 @@ describe('attachWieldedToCreature (UI.64 NPC extension)', () => {
 
     // A call without a ParentEvent placement resolves the item's own
     // CreateObject Placement, else Resting — behavioral in
-    // verify-wielded-item-objdesc.ts (heldItemPlacement / buildWieldedItemMesh).
+    // verify-wielded-item-objdesc.ts (heldItemPlacement).
     // Source for the creature-held mesh = the wielded item's own ServerObject
     // (setup + ObjDesc; RECON.wielded-item-objdesc)
     expect(main).toContain('const item = serverObjectManager?.getObject(wieldedGuid)');
@@ -96,21 +96,10 @@ describe('attachWieldedToPlayer (UI.60 production-switch)', () => {
     // The no-placement default is behavioral in verify-wielded-item-objdesc.ts.
     // onParentEvent invokes it with isMe gate, threading the wire-parsed placement through.
     expect(main).toMatch(/if \(isMe\) \{\s*attachWieldedToPlayer\(data\.wieldedGuid, data\.parentLocation, data\.placement\)/);
-    // The held mesh is hung by attachHeldChild (behavioral: named
-    // wielded_<location>, stamped with the item guid; replaces only an
-    // earlier copy of the same item — BUG.held-items-same-location-evict).
-    const THREE = await import('three');
-    const { attachHeldChild } = await import('../packages/renderer/src/models/WieldedItemVisual.js');
-    const root = new THREE.Group(); const part = new THREE.Group(); root.add(part);
-    const mesh = new THREE.Group();
-    attachHeldChild(root, part, mesh, 1, 0x80000199);
-    expect(mesh.name).toBe('wielded_1');
-    expect(mesh.userData.wieldedGuid).toBe(0x80000199);
-    expect(mesh.parent).toBe(part);
-    // (The held mesh's setup + ObjDesc source is covered behaviorally in
-    // verify-wielded-item-objdesc.ts — RECON.wielded-item-objdesc.)
-    // Mirrors SetupModelRenderer's AC-Z-up → Three-Y-up axis swap
-    expect(main).toMatch(/itemMesh\.position\.set\(loc\.frame\.origin\.x, loc\.frame\.origin\.z, loc\.frame\.origin\.y\)/);
+    // The held item is a copy RECORD on the holder's record (HeldRecords.fileHeldCopy; replaces only an earlier copy of the same item -
+    // BUG.held-items-same-location-evict): behavioral in verify-missile-aim-reload-substates.ts and verify-world-geom-object-record.ts.
+    expect(main).toContain('fileHeldCopy(holder, wieldedGuid, parentLocation, place,');
+    // (The held item's setup + ObjDesc source is covered behaviorally in verify-wielded-item-objdesc.ts - RECON.wielded-item-objdesc.)
   });
 });
 

@@ -28,6 +28,7 @@ import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
+import { holderRecordOf } from '../models/HeldRecords.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
@@ -116,6 +117,8 @@ export interface PhysicsScriptDeps {
    * root is written.
    */
   setScale?: (anchor: ObjectRecord, value: number) => void;
+  /** The held copy on `anchor`'s part `partIndex` (a DefaultScriptPart hook's child: the CHILDLIST entry whose holding location names that part), or undefined. C1b-3d-3: a held copy is a record, there is no part node to look under. */
+  heldCopyOnPart?: (anchor: ObjectRecord, partIndex: number) => ObjectRecord | undefined;
   /**
    * NoDrawHook::Execute @ 00526be0 → CPhysicsObj::set_nodraw @ 0050fca0 on
    * the anchor's server object (its PhysicsState NoDraw bit). Returns true
@@ -396,6 +399,17 @@ export class PhysicsScriptPlayer {
   /** The node `anchor`'s node-bound state acts on, or undefined (an anchor with no mesh: only its record-side state runs). */
   private nodeOf(anchor: ObjectRecord): THREE.Object3D | undefined {
     return scriptAnchorNode(anchor) as THREE.Object3D | undefined;
+  }
+
+  /**
+   * The node an EMITTER on `anchor` reads its flags from: the anchor's own, or for a held copy (a record with no node, C1b-3d-3) its holder's, whose cell flags a copy shares. The emitter's
+   * frame is the copy's own record, never this node.
+   */
+  private emitterOwnerNode(anchor: ObjectRecord): THREE.Object3D | undefined {
+    const own = this.nodeOf(anchor);
+    if (own !== undefined || anchor.heldGuid === 0) return own;
+    const holder = holderRecordOf(anchor);
+    return holder === undefined ? undefined : this.nodeOf(holder);
   }
 
   /**
@@ -1034,6 +1048,7 @@ export class PhysicsScriptPlayer {
     let n = 0;
     for (const anchor of holders) {
       if (this.suspendedAnchors.has(anchor)) continue;
+      if (anchor.heldGuid !== 0) { if (holderRecordOf(anchor) === undefined) n++; continue; } // a held copy has no node (C1b-3d-3): it is attached while it is on its holder's list
       const node = this.nodeOf(anchor);
       if (!node || !inScene(node)) n++;
     }
@@ -1114,9 +1129,9 @@ export class PhysicsScriptPlayer {
         settle();
         // The record went back to its store meanwhile (the object left the world): it is another object's now.
         if (slot.cancelled || anchor.epoch !== born) return;
-        const cur = this.nodeOf(anchor);
+        const cur = this.emitterOwnerNode(anchor);
         if (!cur || !cur.parent) return;
-        const at = this.placeOf(anchor, cur);
+        const at = this.placeOf(anchor, anchor.heldGuid !== 0 ? undefined : cur);
         if (at === null) return; // a held copy the host could not compose: no place to start at
         this.createParticleEmitter(data, anchor, at, true);
         // A StopParticle that came first: created, then stopped, as retail ran them.
@@ -1143,9 +1158,9 @@ export class PhysicsScriptPlayer {
     // → AddObjectToSingleCell(before/after_sky_cell)): their emitters ride
     // the sky object's frame in the viewer's landblock, stamp each particle
     // with the landblock it was born in, and draw in GameSky::Draw's pass.
-    const node = this.nodeOf(anchor);
+    const node = this.emitterOwnerNode(anchor);
     if (!node) return; // an anchor with no node (its object is gone): nothing to ride
-    const skyTracked = node.userData.skyTracked === true;
+    const skyTracked = anchor.heldGuid === 0 && node.userData.skyTracked === true;
     let system: ParticleSystem | undefined;
     if (skyTracked) {
       // An anchor SkyboxRenderer never framed sits at the world origin.
@@ -1172,7 +1187,7 @@ export class PhysicsScriptPlayer {
       // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step wrote); anything
       // without a record (a loose anchor: the front door's figure, a probe) still follows its three node. C1b-3d-2: a HELD COPY's record is composed by the host from the
       // holder's records (`world/HeldCopyPose`), so it takes the record path like any object.
-      const rec = linkedRoot(anchor) !== undefined ? anchor : undefined;
+      const rec = anchor.heldGuid !== 0 || linkedRoot(anchor) !== undefined ? anchor : undefined;
       let frameSource: ParticleFrameSource;
       const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
       const start = new THREE.Vector3();
@@ -1401,10 +1416,9 @@ export class PhysicsScriptPlayer {
         // part (the CHILDLIST entry whose part number matches — a wielded
         // item), played on the child.
         const data = hook as DefaultScriptPartHookData;
-        const part = node ? objectPart(node, data.partIndex) : null;
-        const child = part?.children.find(c => c.userData.wieldedGuid !== undefined);
         // The held copy's OWN record (never the holder's).
-        if (child) this.playDefaultScript(scriptAnchor(child));
+        const child = this.deps.heldCopyOnPart?.(anchor, data.partIndex);
+        if (child !== undefined) this.playDefaultScript(child);
         break;
       }
       case AnimationHookType.CallPES: {

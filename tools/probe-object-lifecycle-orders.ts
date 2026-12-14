@@ -36,7 +36,8 @@ interface Seen { known: boolean; worldLive: boolean; heldLive: number; worldAt?:
 const seen = (page: Page, stone: number) => page.evaluate(`(() => {
   const ac = window.__ac; const scene = ac.sceneManager.scene; const so = ac.serverObjectManager.getObject(${stone});
   const live = (o) => { for (let p = o; p; p = p.parent) { if (p === scene) return true; if (!p.visible) return false; } return false; };
-  let heldLive = 0; scene.traverse((o) => { if (o.name && o.name.startsWith('wielded_') && o.userData && o.userData.wieldedGuid === ${stone} && live(o)) heldLive++; });
+  // C1b-3d-3: a held copy is a record on its holder's list: it counts while the holder draws it
+  let heldLive = 0; if (so && so.wielderId && ac.serverObjectManager.heldCopyOf(so) && ac.serverObjectManager.heldCopyShown(so)) heldLive = 1;
   const at = so && so.mesh ? so.mesh.getWorldPosition(new so.mesh.position.constructor()) : null;
   return { known: !!so, worldLive: !!(so && so.mesh && live(so.mesh)), heldLive, worldAt: at ? [Math.round(at.x), Math.round(at.z)] : undefined,
     wielderId: so ? so.wielderId : undefined, outOfWorld: so ? !!so.outOfWorld : undefined };

@@ -9,7 +9,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
-import { holdCopyRecord } from '../packages/renderer/src/models/HeldRecords.js';
+import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
@@ -105,14 +105,14 @@ describe('PhysicsScriptPlayer anchors are record instances', () => {
     expect(() => player.stopForNode(rec)).toThrow(/not a record/);
   });
 
-  it('holdCopyRecord is idempotent: the same copy on the same holder keeps its record instance and epoch', () => {
+  it('filing the same item again on the same holder replaces its copy: a new record instance, the old one released first', () => {
     const holder = new ObjectRecordStore().acquire(1);
-    const copy = {};
-    const first = holdCopyRecord(holder, copy, 7, 1, NaN);
+    const first = fileHeldCopy(holder, 7, 1, NaN, undefined);
     const epoch = first.epoch;
-    const again = holdCopyRecord(holder, copy, 7, 1, NaN);
-    expect(again).toBe(first);
-    expect(first.epoch).toBe(epoch);
-    expect(holder.held).toEqual([first]);
+    const released: number[] = [];
+    const again = fileHeldCopy(holder, 7, 1, NaN, undefined, (r) => released.push(r.epoch));
+    expect(released).toEqual([epoch]); // released while it was still the old copy's (before its reset bumped the epoch)
+    expect(holder.held).toEqual([again]);
+    expect(first.epoch).toBeGreaterThan(epoch);
   });
 });

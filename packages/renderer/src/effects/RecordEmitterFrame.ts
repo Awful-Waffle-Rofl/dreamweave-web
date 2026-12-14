@@ -1,7 +1,8 @@
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
-import { requestPartFrames } from '../models/PartRecordLink.js';
+import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
+import { holderRecordOf } from '../models/HeldRecords.js';
 import type { ParticleFrameSource } from './ParticleSystem.js';
 
 /**
@@ -35,6 +36,9 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
   // A held copy has no pose of its own to read: the host composes it (`world/HeldCopyPose`) for a copy somebody wants, and that is a root emitter's pose as much as a part's.
   const held = rec.heldGuid !== 0;
   const wants = part >= 0 || held;
+  // A held copy has no node of its own: its cell flags are its HOLDER's, read from the holder's node as it is NOW (a rebuild of the holder's mesh moves the root).
+  const holderNode = (): FlagNode | null => { const h = holderRecordOf(rec); return h === undefined ? null : ((linkedRoot(h) as FlagNode | undefined) ?? null); };
+  const flagOwner = (): FlagNode | null => (held ? holderNode() : owner);
   let released = false;
   if (wants) {
     rec.wantPartFrames++;
@@ -64,21 +68,21 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
       if (wants && rec.epoch === epoch && rec.wantPartFrames > 0) rec.wantPartFrames--;
     },
     inCell() {
-      for (let n: FlagNode | null = owner; n; n = n.parent) {
+      for (let n: FlagNode | null = flagOwner(); n; n = n.parent) {
         const v = n.userData[CELL_LIGHTING_KEY];
         if (v !== undefined) return v === true;
       }
       return false;
     },
     ownerCell() {
-      for (let n: FlagNode | null = owner; n; n = n.parent) {
+      for (let n: FlagNode | null = flagOwner(); n; n = n.parent) {
         const v = n.userData.emitterCellId;
         if (typeof v === 'number') return v >>> 0;
       }
       return 0;
     },
     inLandCell() {
-      for (let n: FlagNode | null = owner; n; n = n.parent) {
+      for (let n: FlagNode | null = flagOwner(); n; n = n.parent) {
         const v = n.userData[DegradeLod.LAND_CELL_KEY];
         if (v !== undefined) return v === true;
       }

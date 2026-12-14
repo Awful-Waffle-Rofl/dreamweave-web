@@ -11,7 +11,7 @@
  * (`CPartArray::GetBoundingBox @ 00518ef0`). The drawn height is UtilityBelt's plugin rule, so first-sight is the parity choice.
  *
  * Held items count, as the live mesh's children did: each copy on the object's record (`ObjectRecord.held`, C1b-1) adds its item's parts at the pose `heldItemMatrixInto` gives
- * (the one the copy is drawn at and `HeldCopyPoses` composes), with the same first-sight keeping. A held item of a held item (a dart on an atlatl) is not followed, and an item's
+ * (the one the copy is drawn at and `HeldCopyPoses` composes), with the same first-sight keeping. A copy never holds a copy (a dart on an atlatl is a sibling of it on the holder's list, as retail's CHILDLIST has it), so nothing nests; an item's
  * own ObjDesc part changes are not known to the copy record (its `HeldCopyInfo` is the Setup and the ObjScale).
  */
 import type { FigureDegrade, FigureFrame, FigureHeld } from '@ac/world-geom/figureBounds.js';
