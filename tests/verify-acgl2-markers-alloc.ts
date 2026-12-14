@@ -54,21 +54,18 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     r.fake.setQuiet(false);
   });
 
-  it('MarkerAdopter.frame over two pins, the Nav beam, steady: under the probe ceiling', () => {
+  it('Pins and Nav: update + emit + the adopter copy loop over two pins and the Nav beam, steady: under the probe ceiling', () => {
     const CELL = 0xa9b4001c;
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
     const viewer = { x: base.x, y: base.y + 1.7, z: base.z };
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, 1.5, 0.1, 6000);
-    camera.position.set(viewer.x, viewer.y, viewer.z);
-    camera.updateMatrixWorld(true);
-    const label = (text: string) => { const t = new THREE.Texture({ width: 10 + text.length * 6, height: 16 } as unknown as HTMLCanvasElement); t.needsUpdate = true; return { texture: t, width: 10 + text.length * 6, height: 16 }; };
-    const pins = new PinBeamOverlay(scene, label);
-    const nav = new NavWaypointOverlay(scene, label);
-    const pinEntry = (slot: number, dx: number, dz: number, text: string) => ({ slot, flags: 0, cellId: CELL, x: 60 + dx, y: 60 + dz, z: base.y, realmId: 1, label: text, place: '' });
-    pins.update([pinEntry(1, 0, 14, 'Home'), pinEntry(2, 6, 18, 'Away')], viewer, false, camera);
+    const camera = { far: 6000, position: { x: viewer.x, y: viewer.y, z: viewer.z } };
+    const label = (text: string) => ({ width: 10 + text.length * 6, height: 16 });
+    const rec = new MarkerRecord();
+    const pins = new PinBeamOverlay(rec, label);
+    const nav = new NavWaypointOverlay(rec, label);
+    const pinEntries = [1, 2].map((slot) => ({ slot, flags: 0, cellId: CELL, x: 60 + (slot - 1) * 6, y: 60 + 14 + (slot - 1) * 4, z: base.y, realmId: 1, label: slot === 1 ? 'Home' : 'Away', place: '' }));
     const step: NavStep = { kind: NavStepKind.Walk, flags: 0, cell: CELL, x: 60 + 1, y: 60 + 8, z: base.y, realm: 1, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Reach the shrine' };
-    nav.update({ kind: 'route', indicator: 2, current: 0, steps: [step] }, viewer, false, CELL, null, camera);
+    const navState = { kind: 'route', indicator: 2, current: 0, steps: [step] } as const;
 
     // a target that hands out one reused item, as acgl2's `next()` does
     const items: MarkerItemShape[] = [];
@@ -82,23 +79,28 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav });
-    // The adopter only pushes to its list. A real array reset with `length = 0` frees its backing store, so the next push allocates a new one: that is the host list's cost
-    // (install.ts resets `hidden` the same way), not the adopter's, so the probe counts the pushes instead.
-    const sink = { n: 0, push(_o: THREE.Object3D): number { return ++this.n; } };
-    const list = sink as unknown as THREE.Object3D[];
-    const stepList = (): void => { sink.n = adopter.frame(target); };
-    for (let i = 0; i < 8; i++) stepList();
-    expect(adopter.adopted).toBeGreaterThanOrEqual(6); // 2 pins (beam + pool + label each) and the patrol rings are all in
-    expect(sink.n).toBeGreaterThanOrEqual(5); // pin beams, pools and labels, the Nav beam and ring, the Patrol group
-    const got = allocPerFrame(stepList, { frames: 2000, warmup: 20000 });
-    console.log(`MarkerAdopter.frame: ${describeAlloc(got)}`);
+    const adopter = new MarkerAdopter({}, rec);
+    const sink = { n: 0 };
+    const emitStep = (): void => { pins.emit(); nav.emit(); sink.n = adopter.frame(target); };
+    const updateStep = (): void => {
+      pins.update(pinEntries, viewer, false, camera);
+      nav.update(navState, viewer, false, CELL, null, camera);
+      emitStep();
+    };
+    for (let i = 0; i < 8; i++) updateStep();
+    expect(sink.n).toBeGreaterThanOrEqual(5); // 2 pins (beam + pool + label each) and the Nav beam and label
+    const got = allocPerFrame(emitStep, { frames: 2000, warmup: 20000 });
+    console.log(`Pins/Nav emit + MarkerAdopter.frame: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    // the same with the per-frame `update` calls in front: a steady frame builds nothing
+    const upd = allocPerFrame(updateStep, { frames: 2000, warmup: 20000 });
+    console.log(`Pins/Nav update + emit + MarkerAdopter.frame: ${describeAlloc(upd)}`);
+    expect(upd.bytesPerFrame, describeAlloc(upd)).toBeLessThan(8);
     // the positive control: the probe is sighted here (a closure and a fresh array per frame read far above the limit)
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; [1].forEach(() => visit()); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
+    const leaky = allocPerFrame(() => { sink.n = 0; const visit = (): void => { sink.n++; }; [1].forEach(() => visit()); pins.emit(); nav.emit(); adopter.frame(target); }, { frames: 2000, warmup: 20000 });
     expect(leaky.bytesPerFrame, describeAlloc(leaky)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
   it('Quest markers: QuestMarkerOverlay.follow + emit + the adopter copy loop over two glyphs, steady: under the probe ceiling', () => {
@@ -118,7 +120,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ pins: () => null, nav: () => null }, rec);
+    const adopter = new MarkerAdopter({}, rec);
     let queued = 0;
     const step = (): void => { rec.begin(); quest.follow(posOf, 0, 0); quest.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();
@@ -148,7 +150,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ pins: () => null, nav: () => null }, rec);
+    const adopter = new MarkerAdopter({}, rec);
     let queued = 0;
     const step = (): void => { rec.begin(); patrol.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();
@@ -176,7 +178,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ pins: () => null, nav: () => null }, rec);
+    const adopter = new MarkerAdopter({}, rec);
     let queued = 0;
     const step = (): void => { rec.begin(); lines.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();

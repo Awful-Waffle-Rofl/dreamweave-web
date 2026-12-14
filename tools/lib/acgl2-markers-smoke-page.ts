@@ -82,8 +82,8 @@ try {
   // The overlays, exactly as main.ts builds them (real canvas factories: this is a browser).
   const record = new MarkerRecord();
   const quest = new QuestMarkerOverlay(record);
-  const pins = new PinBeamOverlay(scene);
-  const nav = new NavWaypointOverlay(scene);
+  const pins = new PinBeamOverlay(record);
+  const nav = new NavWaypointOverlay(record);
   const patrol = new PatrolMarkerOverlay(record);
 
   const core = new Acgl2({ gl });
@@ -93,7 +93,7 @@ try {
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const navLines = new NavLinesOverlay(record);
-  const adopter = new MarkerAdopter({ pins: () => pins, nav: () => nav }, record);
+  const adopter = new MarkerAdopter({}, record);
   const target = { framebuffer: null, width: W, height: H };
 
   // The viewer: a landblock-local spot (cell 0xa9b4001c), so the world coordinates are large like a real one.
@@ -154,7 +154,7 @@ try {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
-    record.begin(); navLines.emit(); quest.emit(); patrol.emit(); // the record-native overlays write their items before the adopter's copy loop
+    record.begin(); navLines.emit(); quest.emit(); pins.emit(); nav.emit(); patrol.emit(); // the record-native overlays write their items before the adopter's copy loop
     const taken = adopter.frame(core.markers);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -178,34 +178,32 @@ try {
   const results: Case[] = [];
   results.push({ name: 'the adopter and acgl2 constants agree (blend, shade, cull, quad id)', ok: Adopter.BLEND_NORMAL === Markers.MARKER_BLEND_NORMAL && Adopter.BLEND_ADDITIVE === Markers.MARKER_BLEND_ADDITIVE && Adopter.BLEND_OPAQUE === Markers.MARKER_BLEND_OPAQUE && Adopter.SHADE_COLOR === Markers.MARKER_SHADE_COLOR && Adopter.SHADE_MATCAP === Markers.MARKER_SHADE_MATCAP && Adopter.SHADE_SPRITE === Markers.MARKER_SHADE_SPRITE && Adopter.CULL_NONE === Markers.MARKER_CULL_NONE && Adopter.CULL_BACK === Markers.MARKER_CULL_BACK && Adopter.CULL_FRONT === Markers.MARKER_CULL_FRONT && Adopter.MARKER_QUAD === Markers.MARKER_QUAD });
 
-  // Tolerance: the matcap and the label textures differ by gamma-space against linear-light filtering at their edges, and a beam's alpha ramps by a level or two.
+  // Pins and Nav (record-native: three no longer draws them, so this is acgl2-only). Each setup draws something, repeatably, and the same frame with the overlays cleared (the occluder kept) differs from it.
   const minCover: Record<string, number> = { pinNear: 150, pinFar: 20, nav: 100, mixed: 300, occluded: 150 };
   for (const name of Object.keys(setups)) {
     clearAll();
     setups[name]();
     err('setup ' + name);
-    const t1 = threeFrame(), t2 = threeFrame();
-    err('threeFrame ' + name);
     const a1 = acglFrame(), a2 = acglFrame();
     err(name);
-    const d = compare(t1, a1.px);
-    images[`${name}-three`] = png(t1); images[`${name}-acgl2`] = png(a1.px);
-    const n = W * H;
-    const ok = same(t1, t2) && same(a1.px, a2.px) && d.coveredA >= minCover[name] && a1.taken > 0 && d.over8 / n < 0.004 && d.meanAbs < 0.6;
+    pins.clear(); nav.clear();
+    const none = acglFrame();
+    const d = compare(a1.px, none.px);
+    images[`${name}-acgl2`] = png(a1.px);
     results.push({
-      name: `twin ${name}: acgl2 markers vs three markers`, ok,
-      metrics: { taken: a1.taken, covered: d.coveredA, coveredAcgl2: d.coveredB, differing: d.differing, over8: d.over8, max: d.max, meanAbs: r3(d.meanAbs), threeRepeatIdentical: same(t1, t2) ? 1 : 0, acgl2RepeatIdentical: same(a1.px, a2.px) ? 1 : 0 },
+      name: `${name}: acgl2 pin and nav markers draw, repeatably; none draws nothing`, ok: same(a1.px, a2.px) && d.differing >= minCover[name] && a1.taken > 0 && none.taken === 0,
+      metrics: { taken: a1.taken, differing: d.differing, takenWithout: none.taken, acgl2RepeatIdentical: same(a1.px, a2.px) ? 1 : 0 },
     });
   }
 
-  // Positive control: the same frame with the markers handed back to nobody (neither three nor acgl2 draws them) differs from the twin frame by a wide margin.
+  // Positive control: the same frame with the markers handed back to nobody (neither three nor acgl2 draws them) differs from the drawn frame by a wide margin.
   clearAll(); setups.mixed();
   const withM = acglFrame();
   const drawnBefore = adopter.adopted;
   clearAll(); // the overlays hidden: nothing is queued
   const without = acglFrame();
   const ctl = compare(withM.px, without.px);
-  results.push({ name: 'positive control: a frame with the markers hidden differs from the twin frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
+  results.push({ name: 'positive control: a frame with the markers hidden differs from the drawn frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
 
   // Nav Lines (record-native: three no longer draws them, so this is acgl2-only): a closed route of five points on the ground ahead of the viewer, drawn as ribbons.
   // Frame A has the route, frame B none: the lines cover pixels, in the route's magenta, and the frame is repeatable.
