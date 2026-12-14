@@ -24217,8 +24217,13 @@ async function main() {
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
     paperdollFigure,
-    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look (the local player has none: it stays on three.js).
+    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look; the local player has none, so its figure is the paperdoll's (the model's setup, scale and drawn look).
     examineFigureOf: (guid) => {
+      if (aceCharGuid !== null && guid === aceCharGuid) {
+        const self = paperdollFigure();
+        if (!self) return null;
+        return { figure: { setupId: self.setupId, objScale: self.objScale, desc: self.desc, appearance: self.appearance }, frames: (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(playerMotionTableId) };
+      }
       const som = serverObjectManager;
       const obj = som?.getObject(guid);
       if (!som || !obj || !obj.setupId) return null;
