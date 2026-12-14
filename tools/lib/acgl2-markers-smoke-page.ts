@@ -93,7 +93,7 @@ try {
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const navLines = new NavLinesOverlay(record);
-  const adopter = new MarkerAdopter({}, record);
+  const adopter = new MarkerAdopter(record);
   const target = { framebuffer: null, width: W, height: H };
 
   // The viewer: a landblock-local spot (cell 0xa9b4001c), so the world coordinates are large like a real one.

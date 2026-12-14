@@ -912,7 +912,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     const rec = new Rec();
     const record = new MarkerRecord();
     const nav = new NavWaypointOverlay(record, (text) => ({ width: 10 + text.length * 6, height: 16 }));
-    const adopter = new MarkerAdopter({}, record);
+    const adopter = new MarkerAdopter(record);
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1&acgl2markers=0', skyPivots: true, markers: adopter, acgl2: fakeAcgl2({ markers: rec }) }); // the markers knob does not matter under threeOff
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
     const cam = { far: 6000, position: { x: base.x, y: base.y + 1.7, z: base.z } };

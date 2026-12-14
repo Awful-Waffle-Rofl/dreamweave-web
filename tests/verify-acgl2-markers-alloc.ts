@@ -79,7 +79,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({}, rec);
+    const adopter = new MarkerAdopter(rec);
     const sink = { n: 0 };
     const emitStep = (): void => { pins.emit(); nav.emit(); sink.n = adopter.frame(target); };
     const updateStep = (): void => {
@@ -120,7 +120,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({}, rec);
+    const adopter = new MarkerAdopter(rec);
     let queued = 0;
     const step = (): void => { rec.begin(); quest.follow(posOf, 0, 0); quest.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();
@@ -150,7 +150,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({}, rec);
+    const adopter = new MarkerAdopter(rec);
     let queued = 0;
     const step = (): void => { rec.begin(); patrol.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();
@@ -178,7 +178,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({}, rec);
+    const adopter = new MarkerAdopter(rec);
     let queued = 0;
     const step = (): void => { rec.begin(); lines.emit(); queued = adopter.frame(target); };
     for (let i = 0; i < 8; i++) step();

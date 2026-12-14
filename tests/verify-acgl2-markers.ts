@@ -64,7 +64,7 @@ function world() {
   const pins = new PinBeamOverlay(record, (text) => labelTexture(10 + text.length * 6, 16));
   const nav = new NavWaypointOverlay(record, (text) => labelTexture(10 + text.length * 6, 16));
   const patrol = new PatrolMarkerOverlay(record);
-  const adopter = new MarkerAdopter({}, record);
+  const adopter = new MarkerAdopter(record);
   const target = new FakeTarget();
   return { camera, quest, pins, nav, patrol, adopter, target, record };
 }

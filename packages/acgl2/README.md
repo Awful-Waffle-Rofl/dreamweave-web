@@ -482,12 +482,11 @@ program `marker`, texture unit 13) at the END of `drawAlpha`, after the alpha li
   (normal, additive, opaque), shade (vertex colour, matcap, sprite), texture, cull (none, back, front), far-plane depth, polygon offset, `order` and an index count. Then `active = true`.
 - `draw` draws opaque items first, then the blended ones by `order` and far to near (three's transparent sort). Every item is depth-tested; only opaque items write depth.
 
-The host side is `packages/renderer/src/dreamweave/acgl2/markerAdopter.ts`: the four overlay classes keep ALL their logic and keep moving their three meshes; once per acgl2 frame the adopter reads
-those meshes into items and hands the three objects it took to the frame, which leaves them out of three's main pass. A frame acgl2 does not draw (or `?acgl2markers=0`) leaves them to three.
+The host side is `packages/renderer/src/dreamweave/acgl2/markerAdopter.ts`: every overlay (quest glyphs, pins, Nav, Nav Lines, Patrol) builds its meshes and label canvases without three and writes them, with its per-frame item list, into the marker record (`packages/world-geom/src/records/markers.ts`); once per acgl2 frame the adopter only copies the record into this pass. Three draws none of the markers.
 
 Differences from three's draw: the markers draw after the alpha pass (an opaque glyph is no longer under an acgl2 translucent surface, and it is drawn after three's nametag sprites); the textures are RGBA8 filtered
 in gamma space (three's SRGB8_ALPHA8 filters in linear light); no tone mapping; an indoor view draws the markers once after both passes (the landscape's depth is already cleared). `tools/acgl2-markers-gl-smoke.ts`
-is the real-GL twin against three (every kind, a depth-test case, the hand-back).
+is the real-GL smoke (every kind drawn and repeatable against a cleared frame, a depth-test case, a plain three frame unchanged after).
 
 ### Sky gradient and the sky pre-pass (M6)
 

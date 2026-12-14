@@ -1,34 +1,22 @@
 /**
- * acgl2 world markers (M6): the DreamWeave world-space markers - the quest glyphs, the pin and Nav beams with their ground pools and labels, Patrol's rings and route ribbon -
- * are DRAWN by acgl2 (`Acgl2.markers`, after the alpha pass) instead of by three.js, with no three overlay pass.
+ * acgl2 world markers (M6): the DreamWeave world-space markers - the quest glyphs, the pin and Nav beams with their ground pools and labels, Patrol's rings and route ribbon, Nav Lines -
+ * are DRAWN by acgl2 (`Acgl2.markers`, after the alpha pass); three draws none of them.
  *
- * The overlay classes (QuestMarkerOverlay, PinBeamOverlay, NavWaypointOverlay, PatrolMarkerOverlay) keep ALL their logic: which marker exists, where, how big, which colour, which
- * label text. They keep building their three meshes and moving them every frame, exactly as when three draws them; only the DRAWING moves. Once per acgl2 frame this adopter reads
- * what those meshes say (position, scale, yaw, material colour and opacity, the label canvas) and queues it into acgl2 as plain numbers (`MarkerTarget.next()`). A frame this adopter
- * does not take (acgl2 off, a lost context, a marker whose geometry acgl2 cannot take) leaves `active` false / that marker absent.
+ * THE RECORD: every overlay is three-free. It builds its meshes and label canvases itself and writes them (defs, versioned) and its per-frame item list into a `MarkerRecord`
+ * (packages/world-geom/src/records/markers.ts, whose header documents the writer API each overlay uses). This adopter only COPIES the record into acgl2's MarkerPass once per
+ * frame: removals, changed mesh and texture defs (by version counter), then the item list. A frame it does not take (acgl2 off, a lost context) leaves `active` false.
  *
- * THE RECORD: the overlays do not talk to acgl2. Everything they queue (meshes, textures, the per-frame item list) goes into a three-free `MarkerRecord`
- * (packages/world-geom/src/records/markers.ts, whose header documents the writer API each overlay uses), and this adopter ends each frame with a COPY LOOP from the record into
- * acgl2's MarkerPass: changed mesh and texture defs (by version counter), removals, then the item list. Overlays that have moved off three (Nav Lines) write the record directly;
- * the four three-based overlays are still read by this adopter and written into the same record, until each moves.
- *
- * What the conversion carries over from the three materials (and where it matters):
- *  - colour: `material.color` (LINEAR, as THREE.Color holds it) times the vertex colours, encoded once at the end (shaders/marker.ts). Opacity: `material.opacity`.
+ * What the overlays bake into their data (the copy loop moves it as it is):
+ *  - colour: LINEAR r, g, b times the vertex colours, encoded once at the end (shaders/marker.ts); `a` is the opacity.
  *  - blend: additive (the beams, pools, ring), normal alpha (labels, patrol), opaque (the quest glyph and its outline). Depth test on, depth write only for opaque.
- *  - cull: DoubleSide none, FrontSide back, BackSide front (the quest outline shell).
- *  - the far beam's far-plane depth (`material.userData.pinFarDepth`) and Patrol's polygon offset (`material.polygonOffsetFactor/Units`).
+ *  - cull: none, back, front (the quest outline shell); the far beam's far-plane depth (`far`) and Patrol's polygon offset (`offsetFactor/Units`).
  *  - sprites: the canvas the label was drawn on, uploaded as a texture; a sprite's size is its scale in metres.
- *  - the quest glyph: three mirrors the glyph once (`inner.scale.x < 0`) for the mirrored world camera; acgl2's view already carries the mirror, so the mirror is BAKED into the
- *    mesh data here (x negated, winding reversed) and the item's scale is positive.
- *  - Patrol's rings lie flat through a mesh rotation of -90 degrees about X: baked into the mesh data too.
+ *  - the world camera mirrors x, so the quest glyph's mirror is baked into its mesh (x negated, winding reversed) and the item's scale is positive; Patrol's rings are built flat.
  */
-import * as THREE from 'three';
-/** The three material key the removed pin overlay carried its far flag under (C6-z deletes this with the rest of the three helpers). */
-const PIN_FAR_DEPTH_KEY = 'pinFarDepth';
 import {
   MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT,
   SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF,
-  MarkerRecord, type MarkerItemRec, type MarkerWriter,
+  MarkerRecord, type MarkerItemRec,
 } from '@ac/world-geom/records/markers.js';
 
 /** The constants of acgl2's `world/Markers.ts`, owned by the record (the acgl2 module is loaded lazily; tests/verify-acgl2-markers.ts pins them equal). */
@@ -49,36 +37,18 @@ export interface MarkerTarget {
   next(): MarkerItemShape;
 }
 
-/** The overlays (getters: main.ts builds them after the frame hook is installed). */
-export type MarkerSources = Record<string, never>;
-
-/** How a geometry is handed over: as built, mirrored in x with the winding reversed (the quest glyph), or turned -90 degrees about X (a ring built in the XY plane). */
-const V_PLAIN = 0, V_MIRROR_X = 1, V_FLAT_X = 2;
-type Variant = 0 | 1 | 2;
-
-/** A plain (non-interleaved) attribute or none: interleaved ones carry no version of their own and are not taken (the overlays build plain ones). */
-const isPlain = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined): a is THREE.BufferAttribute | undefined => a === undefined || (a as THREE.BufferAttribute).isBufferAttribute === true;
-
-interface MeshRec { id: number; version: number; indexVersion: number; ok: boolean }
-interface TexRec { id: number; version: number }
-
 export class MarkerAdopter {
   private target: MarkerTarget | null = null;
   /** The last target handed a frame: a dispose while released still frees its copy. */
   private last: MarkerTarget | null = null;
-  private readonly meshes = new Map<THREE.BufferGeometry, [MeshRec | undefined, MeshRec | undefined, MeshRec | undefined]>();
-  private readonly textures = new Map<THREE.Texture, TexRec>();
-  /** Geometries and textures this adopter already listens to for `dispose` (one listener each, however often a record is re-made after a dispose). */
-  private readonly meshListened = new WeakSet<THREE.BufferGeometry>();
-  private readonly texListened = new WeakSet<THREE.Texture>();
   /** Items queued last frame, meshes and textures defined, cumulative (debug). */
   items = 0;
   defined = 0;
   textureUploads = 0;
 
-  constructor(private readonly src: MarkerSources, readonly record: MarkerRecord = new MarkerRecord()) {}
+  constructor(readonly record: MarkerRecord = new MarkerRecord()) {}
 
-  /** Number of three objects handed to acgl2 last frame. */
+  /** Number of items handed to acgl2 last frame. */
   get adopted(): number { return this.items; }
 
   /**
@@ -147,127 +117,4 @@ export class MarkerAdopter {
     this.items = 0;
     this.record.begin();
   }
-
-  // ---- meshes and textures -------------------------------------------------------------------------------------------------------------------
-
-  // The listeners are made in their own methods: a function that defines a closure over its parameters allocates its context on EVERY call (measured, packages/acgl2/README.md "Allocation rules"),
-  // and `meshId` and `textureId` run per mesh and per label per frame.
-  private listenGeometry(geo: THREE.BufferGeometry): void {
-    if (this.meshListened.has(geo)) return;
-    this.meshListened.add(geo);
-    // Through `last`, not `target`: acgl2 keeps its copy while the adopter is released (a frame acgl2 does not draw), and a dispose in that window must still free it.
-    geo.addEventListener('dispose', () => {
-      const s = this.meshes.get(geo);
-      this.meshes.delete(geo);
-      if (s) for (const r of s) if (r?.ok) this.record.removeMesh(r.id);
-      this.flushRemovals(this.last);
-    });
-  }
-
-  private listenTexture(tex: THREE.Texture): void {
-    if (this.texListened.has(tex)) return;
-    this.texListened.add(tex);
-    tex.addEventListener('dispose', () => {
-      const r = this.textures.get(tex);
-      this.textures.delete(tex);
-      if (r) this.record.removeTexture(r.id);
-      this.flushRemovals(this.last);
-    });
-  }
-
-  /** The acgl2 mesh id for `geo` in `variant`, defining (or, for a dynamic geometry whose buffers changed, redefining) it; -2 when acgl2 cannot take the geometry. */
-  private meshId(t: MarkerWriter, geo: THREE.BufferGeometry, variant: number, dynamic = false): number {
-    let slot = this.meshes.get(geo);
-    if (!slot) {
-      slot = [undefined, undefined, undefined];
-      this.meshes.set(geo, slot);
-      this.listenGeometry(geo);
-    }
-    const pos = geo.getAttribute('position');
-    const idx = geo.index;
-    let rec = slot[variant as Variant];
-    const colorAttr = geo.getAttribute('color');
-    const sig = isPlain(pos) && isPlain(colorAttr) ? (pos ? pos.version : 0) + (colorAttr ? colorAttr.version * 65536 : 0) : -1;
-    const indexVersion = idx ? idx.version : 0;
-    if (rec && (!dynamic || (rec.version === sig && rec.indexVersion === indexVersion))) return rec.ok ? rec.id : -2;
-    const id = rec ? rec.id : this.record.allocMeshId();
-    rec = { id, version: sig, indexVersion, ok: false };
-    slot[variant as Variant] = rec;
-    const nrm = geo.getAttribute('normal');
-    if (sig < 0 || !pos || !idx || pos.itemSize !== 3 || (nrm && nrm.itemSize !== 3) || (colorAttr && colorAttr.itemSize !== 3)) return -2;
-    let positions: ArrayLike<number> = pos.array, normals: ArrayLike<number> | null = nrm ? nrm.array : null, indices: ArrayLike<number> = idx.array;
-    if (variant !== V_PLAIN) {
-      const p = Float32Array.from(pos.array as ArrayLike<number>);
-      const nn = nrm ? Float32Array.from(nrm.array as ArrayLike<number>) : null;
-      if (variant === V_MIRROR_X) {
-        for (let i = 0; i < p.length; i += 3) p[i] = -p[i];
-        if (nn) for (let i = 0; i < nn.length; i += 3) nn[i] = -nn[i];
-        const ix = Uint32Array.from(idx.array as ArrayLike<number>);
-        for (let i = 0; i < ix.length; i += 3) { const b = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = b; }
-        indices = ix;
-      } else {
-        // rotateX(-pi/2): (x, y, z) -> (x, z, -y)
-        for (let i = 0; i < p.length; i += 3) { const y = p[i + 1], z = p[i + 2]; p[i + 1] = z; p[i + 2] = -y; }
-        if (nn) for (let i = 0; i < nn.length; i += 3) { const y = nn[i + 1], z = nn[i + 2]; nn[i + 1] = z; nn[i + 2] = -y; }
-      }
-      positions = p; normals = nn;
-    }
-    rec.ok = t.defineMesh(id, positions, indices, normals, colorAttr ? colorAttr.array : null, dynamic);
-    return rec.ok ? id : -2;
-  }
-
-  /** The acgl2 texture id for a three texture whose image is a canvas (or raw RGBA bytes); -1 when it holds nothing drawable. */
-  private textureId(t: MarkerWriter, tex: THREE.Texture | null): number {
-    if (!tex) return -1;
-    const img = tex.image as { width?: number; height?: number } | null | undefined;
-    if (!img || !((img.width ?? 0) > 0) || !((img.height ?? 0) > 0)) return -1;
-    let rec = this.textures.get(tex);
-    if (rec && rec.version === tex.version) return rec.id;
-    const id = rec ? rec.id : this.record.allocTextureId();
-    this.listenTexture(tex);
-    rec = { id, version: tex.version };
-    this.textures.set(tex, rec);
-    if (!t.defineTexture(id, img)) { this.textures.delete(tex); return -1; }
-    return id;
-  }
-
-  // ---- items ---------------------------------------------------------------------------------------------------------------------------------
-
-  /** Queue a vertex-colour mesh (a beam, pool, ring or ribbon): additive or alpha-blended, depth-tested, no depth write. */
-  private colorMesh(t: MarkerWriter, mesh: THREE.Mesh, variant: number, dynamic = false): boolean {
-    const mat = mesh.material as THREE.MeshBasicMaterial;
-    const id = this.meshId(t, mesh.geometry, variant, dynamic);
-    if (id < 0) return false;
-    const it = t.next();
-    it.mesh = id;
-    it.x = mesh.position.x; it.y = mesh.position.y; it.z = mesh.position.z; it.yaw = 0;
-    it.sx = mesh.scale.x; it.sy = mesh.scale.y; it.sz = mesh.scale.z;
-    it.r = mat.color.r; it.g = mat.color.g; it.b = mat.color.b; it.a = mat.opacity;
-    it.blend = mat.blending === THREE.AdditiveBlending ? BLEND_ADDITIVE : mat.transparent ? BLEND_NORMAL : BLEND_OPAQUE;
-    it.shade = SHADE_COLOR; it.tex = -1;
-    it.cull = mat.side === THREE.DoubleSide ? CULL_NONE : mat.side === THREE.BackSide ? CULL_FRONT : CULL_BACK;
-    const far = mat.userData[PIN_FAR_DEPTH_KEY] as { value: number } | undefined;
-    it.far = far !== undefined && far.value > 0.5;
-    it.offsetFactor = mat.polygonOffset ? mat.polygonOffsetFactor : 0; it.offsetUnits = mat.polygonOffset ? mat.polygonOffsetUnits : 0;
-    it.order = mesh.renderOrder;
-    const dr = mesh.geometry.drawRange.count;
-    it.count = Number.isFinite(dr) ? Math.max(0, dr) : 0;
-    return true;
-  }
-
-  /** Queue a label sprite: its canvas as a texture on the camera-facing quad. */
-  private sprite(t: MarkerWriter, s: THREE.Sprite): boolean {
-    const mat = s.material;
-    const tex = this.textureId(t, mat.map);
-    if (tex < 0) return false;
-    const it = t.next();
-    it.mesh = MARKER_QUAD;
-    it.x = s.position.x; it.y = s.position.y; it.z = s.position.z; it.yaw = 0;
-    it.sx = s.scale.x; it.sy = s.scale.y; it.sz = 1;
-    it.r = mat.color.r; it.g = mat.color.g; it.b = mat.color.b; it.a = mat.opacity;
-    it.blend = BLEND_NORMAL; it.shade = SHADE_SPRITE; it.tex = tex; it.cull = CULL_NONE; it.far = false;
-    it.offsetFactor = 0; it.offsetUnits = 0; it.order = s.renderOrder;
-    return true;
-  }
-
 }
