@@ -14,7 +14,6 @@
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 import * as THREE from 'three';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
@@ -65,14 +64,6 @@ function create(som: ServerObjectManager, c: (typeof CREATURES)[number], guid: n
   } as never);
   expect(o?.mesh, `setup 0x${c.setup.toString(16)} built`).toBeTruthy();
   return o!.mesh!;
-}
-
-/**
- * DegradeLod still reads the creatures' `part_N` NODES (its reach and its billboard holders), and since C1b-3c nothing poses a server object's nodes: the pose is the
- * object's record's. This test poses them itself from the frames the record is written from, so the grouped and per-part paths are still compared on animated parts.
- */
-function poseNodes(w: World, roots: readonly THREE.Object3D[], guids: readonly number[]): void {
-  guids.forEach((g, i) => { const f = w.som.partFramesOf(g); if (f) applyPartTransforms(collectPartObjects(roots[i]), f); });
 }
 
 /** Every node under every root, in traversal order: visible, degrade level, quaternion. */
@@ -153,7 +144,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       viewer.set(Math.sin(f * 0.05) * 6 + r * 0.3, 1.6, r);
       A.som.updateAnimations(dt);
       B.som.updateAnimations(dt);
-      poseNodes(A, rootsA, guids); poseNodes(B, rootsB, guids);
       for (let i = 0; i < spots.length; i++) { rootsA[i].position.copy(spots[i]); rootsB[i].position.copy(spots[i]); }
       A.scene.updateMatrixWorld();
       B.scene.updateMatrixWorld();
@@ -215,7 +205,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       if (f === 500) all((m) => { m.playDeath(MotionCommand.Dead & 0xffff, 1); });
       A.som.updateAnimations(dt);
       B.som.updateAnimations(dt);
-      poseNodes(A, rootsA, guids); poseNodes(B, rootsB, guids);
       for (let i = 0; i < spots.length; i++) { rootsA[i].position.copy(spots[i]); rootsB[i].position.copy(spots[i]); }
       A.scene.updateMatrixWorld();
       B.scene.updateMatrixWorld();
