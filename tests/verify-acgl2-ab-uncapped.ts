@@ -233,7 +233,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const loopArgs: Array<number | undefined> = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, threeOff: false, shadow: null as boolean | null, gpuProbe: 'none', particles: true };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, threeOff: false, gpuProbe: 'none', particles: true };
   const anim = { quantum: true, blend: true };
   const seenQuantum: boolean[] = [];
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
@@ -376,8 +376,9 @@ describe('chunk page task (against a fake page)', () => {
   it('a forced shadow knob (true or false) is put back to the page value null, not to false', () => {
     for (const arm of ['acgl2-shadow', 'acgl2-threeoff-noshadow']) {
       const f = fakePage();
+      (f.knobs as { shadow?: boolean | null }).shadow = null; // the page's own value (the real handle carries null)
       f.run(arm, 1, 1);
-      expect(f.knobs.shadow, arm).toBeNull();
+      expect((f.knobs as { shadow?: boolean | null }).shadow, arm).toBeNull();
       expect((f.win as unknown as { __acgl2ShadowDefault?: unknown }).__acgl2ShadowDefault, arm).toBeUndefined();
     }
   });

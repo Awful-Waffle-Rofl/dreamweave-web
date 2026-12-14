@@ -195,9 +195,9 @@ function installRig(calls: string[], search = '') {
 }
 
 describe('the install hands the near map to acgl2 only when the knob is on and acgl2 draws the frame', () => {
-  it('knob off (the default): acgl2 draws, no caster draw, no receiver', async () => {
+  it('knob off (?acgl2shadow=0): acgl2 draws, no caster draw, no receiver', async () => {
     const calls: string[] = [];
-    const r = installRig(calls);
+    const r = installRig(calls, '?acgl2shadow=0');
     await r.enable();
     r.publish();
     r.frame();
@@ -232,12 +232,12 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
 
   it('the takeover predicate is true only with the knob on and acgl2 drawing the frame, and is released with the exclusion', async () => {
     const calls: string[] = [];
-    const r = installRig(calls);
+    const r = installRig(calls, '?acgl2shadow=0');
     expect(acgl2ShadowRecord.takeover).toBeNull();
     await r.enable();
     const t = acgl2ShadowRecord.takeover!;
     expect(t).not.toBeNull();
-    expect(t()).toBe(false); // knob off (default)
+    expect(t()).toBe(false); // knob off
     r.inst.handle.knobs.shadow = true;
     expect(t()).toBe(true);
     r.inst.handle.knobs.noPorted = true; // acgl2 does not draw the frame: three keeps its pass
