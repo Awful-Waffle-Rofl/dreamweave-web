@@ -7,7 +7,10 @@
  *
  * Output: <runs-dir>/<label>/<pair>-<zoom>.png and shots.json (status, console errors, the URLs that answered 404, canvas size and non-transparent pixel count per
  * shot). Exit 0 when every shot reached the ready state with no page error and a drawn canvas; 3 otherwise; 2 on usage or missing inputs. A 404 for /favicon.ico (the
- * dev page has no icon link) is not an error.
+ * dev page has no icon link) is not an error. The browser's own favicon fetch is not a page request, so `page.on('response')` never sees it (`notFound` stays empty for
+ * it): it is identified by elimination instead. Where the page carries no icon link and a direct fetch of /favicon.ico answers 404, ONE "Failed to load resource ... 404"
+ * console error per page is attributed to it; a page that has the icon link (the candidate's dev page does: `href="data:,"`) gets no such allowance, so a 404 there is real.
+ * shots.json records `iconLink` and `faviconStatus` per shot, and the GL renderer string.
  *
  *   --probe    per pair (zoom 0): the emitters the figure's DefaultScript started (info id, part, offset), whether each is live after the settle, the resident-store misses
  *              taken after the first draw, and the GL renderer string. Needs the candidate's `debug.view()`; the parent has none and records only the misses.
@@ -141,14 +144,15 @@ async function main(): Promise<number> {
             return { width: c.width, height: c.height, drawn };
           })()`) as { width: number; height: number; drawn: number };
           // The browser's own favicon request 404s once per profile and logs "Failed to load resource": not the page's error. Any other 404 stays one.
-          let favicons = notFound.filter((u) => u === '/favicon.ico').length;
+          const iconInfo = await page.evaluate(`(async () => ({ iconLink: !!document.querySelector('link[rel~="icon"]'), faviconStatus: await fetch('/favicon.ico').then((r) => r.status, () => -1) }))()`) as { iconLink: boolean; faviconStatus: number };
+          let favicons = notFound.filter((u) => u === '/favicon.ico').length + (!iconInfo.iconLink && iconInfo.faviconStatus === 404 ? 1 : 0);
           const realErrors = errors.filter((e) => { if (favicons > 0 && /Failed to load resource.*404/.test(e)) { favicons--; return false; } return true; });
           const extra: Record<string, unknown> = {};
           if (probe && zoom === 0) extra.probe = await page.evaluate(PROBE_JS);
           if (timing && zoom === 0) extra.timing = await page.evaluate(TIMING_JS);
           const good = (status === 'ready' || status === 'partial') && realErrors.length === 0 && stats.drawn !== 0;
           if (!good) ok = false;
-          results.push({ pair, zoom, status, errors: realErrors, notFound, ...stats, good, ...extra });
+          results.push({ pair, zoom, status, errors: realErrors, notFound, ...iconInfo, ...stats, good, ...extra });
           await page.close();
         }
       }
