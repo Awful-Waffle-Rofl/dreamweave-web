@@ -21,6 +21,7 @@ import {
   GRAPH_RETRY_MS, LEG_SAMPLE_M, RIBBON_BRIGHT_HEX, RIBBON_BRIGHT_RGB, RIBBON_DIM_RGB, RIBBON_LIFT_M, RIBBON_MAX_PATH_VERTS, RIBBON_WIDTH_M, RibbonBuffers, RoutePathPlanner,
   buildRibbon, cellGraphLegDeps, dungeonKeyOf, dungeonLeg, straightLeg, type LegDeps,
 } from '../packages/renderer/src/dreamweave/autoplay/routePath.ts';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
 import { updatePatrolRibbon } from '../packages/renderer/src/dreamweave/autoplay/patrolRibbonUpdate.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
@@ -269,9 +270,9 @@ describe('buildRibbon', () => {
   it('colours: bright vertices are the bright colour, dim the dim colour', () => {
     const b = new RibbonBuffers();
     buildRibbon(b, planned(ring), 1, flat(), 8, 0, 0.2);
-    // The bright colour is the ring's, colour-managed the way its material's is.
-    const ringColor = new THREE.MeshBasicMaterial({ color: RIBBON_BRIGHT_HEX }).color;
-    expect([...RIBBON_BRIGHT_RGB]).toEqual([ringColor.r, ringColor.g, ringColor.b]);
+    // The bright colour is the ring's, colour-managed the way its material's is (golden values from THREE.Color(RIBBON_BRIGHT_HEX), pre-port).
+    expect(RIBBON_BRIGHT_HEX).toBe(0x7fe9ff);
+    expect([...RIBBON_BRIGHT_RGB]).toEqual([0.21223075740342195, 0.8148465722120952, 1]);
     expect(RIBBON_BRIGHT_RGB[0]).toBeLessThan(0.498); // linear, not the sRGB triple
     for (let i = 0; i < b.count; i++) {
       const want = b.bright[i] ? RIBBON_BRIGHT_RGB : RIBBON_DIM_RGB;
@@ -393,11 +394,10 @@ describe('updatePatrolRibbon (main.ts\'s wiring)', () => {
 
   it('plans against the landblock key: a doorway crossing (a new cell id) keeps the planned legs; the ribbon is shown', () => {
     const pl = new RoutePathPlanner();
-    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    const overlay = new PatrolMarkerOverlay(new MarkerRecord());
     const v = updatePatrolRibbon(pl, overlay, input(), 1000);
     expect(v).toBeGreaterThan(0);
-    expect(overlay.ribbon.visible).toBe(true);
-    expect(overlay.ribbon.geometry.drawRange.count).toBe(((v >> 1) - 1) * 6);
+    expect(overlay.ribbonIndexCount).toBe(((v >> 1) - 1) * 6);
     const legs = pl.legs;
     expect(legs.every((l) => l !== null)).toBe(true);
     updatePatrolRibbon(pl, overlay, input({ dungeonCellId: HLB | 0x105, now: 250 }), 1000);
@@ -409,7 +409,7 @@ describe('updatePatrolRibbon (main.ts\'s wiring)', () => {
 
   it('feet are x, y(height), z in the render frame: the ribbon starts there', () => {
     const pl = new RoutePathPlanner();
-    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    const overlay = new PatrolMarkerOverlay(new MarkerRecord());
     updatePatrolRibbon(pl, overlay, input({ feetX: 3, feetY: 0, feetZ: 9 }), 1000);
     const b = overlay.ribbonBuffers;
     expect([b.px[0], b.pz[0]]).toEqual([3, 9]);
@@ -419,7 +419,7 @@ describe('updatePatrolRibbon (main.ts\'s wiring)', () => {
 
   it('an incomplete graph is asked for once a GRAPH_RETRY_MS, and nothing past the next point is drawn meanwhile', () => {
     const pl = new RoutePathPlanner();
-    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    const overlay = new PatrolMarkerOverlay(new MarkerRecord());
     let asked = 0;
     const slow = () => { asked++; return { ...ell(), complete: false } as CellGraph; };
     for (let t = 0; t < 4; t++) updatePatrolRibbon(pl, overlay, input({ graph: slow, now: t * 250 }), 1000);
@@ -432,7 +432,7 @@ describe('updatePatrolRibbon (main.ts\'s wiring)', () => {
 
   it('outdoors the key is -1 whatever cell id main passes', () => {
     const pl = new RoutePathPlanner();
-    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    const overlay = new PatrolMarkerOverlay(new MarkerRecord());
     const out = [P(0, 0), P(20, 0), P(20, 20)];
     const mk = (cell: number) => input({ route: out, inDungeon: false, dungeonCellId: cell, ctx: flat(), graph: () => { throw new Error('no graph outdoors'); } });
     updatePatrolRibbon(pl, overlay, mk(0x039d0101), 1000);

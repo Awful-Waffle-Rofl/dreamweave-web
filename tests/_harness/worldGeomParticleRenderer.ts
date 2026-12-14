@@ -12,8 +12,18 @@ import {
   syntheticEmitters, type EmitterInfo, type Scenario,
 } from './worldGeomParticleGrids.js';
 
+/**
+ * The goldens were recorded from the ORIGINAL ParticleSystem, whose construction drew this many numbers from the seeded stream (three.js UUIDs of its materials, meshes, geometry
+ * and groups) before the first emission. The ParticleSystem no longer builds those (C5a), so `runRenderer` burns the difference first: the simulation then sees the same stream.
+ */
+export const GOLDEN_CONSTRUCTION_DRAWS = 24;
+let topUp: number | null = null;
+
 export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario): string {
+  topUp ??= GOLDEN_CONSTRUCTION_DRAWS - constructionDraws();
+  const burn = topUp;
   return withSeededRandom(seedOf(`${emitterName}/${sc.name}`), () => {
+    for (let i = burn; i > 0; i--) Math.random();
     let step = 0;
     const frame: ParticleFrameSource | undefined = sc.framed ? {
       getFrame(pos, quat) {
@@ -59,10 +69,10 @@ export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario
 }
 
 /**
- * How many random draws constructing a ParticleSystem takes BEFORE its first emission: three.js generates a UUID for each
- * material, mesh, geometry and group it builds, from Math.random, so in the renderer path they sit in front of the sim's
- * draws on the same seeded stream (and the goldens include them). The pure path burns the same number first. Measured with
- * a counting stub and no initial burst, so it is the count for any emitter (the draws are independent of the emitter's data).
+ * How many random draws constructing a ParticleSystem (and its fallback sprite geometry) takes BEFORE its first emission: three.js generates a UUID for each
+ * geometry and group it builds, from Math.random, so in the renderer path they sit in front of the sim's draws on the same seeded stream. Measured with
+ * a counting stub and no initial burst, so it is the count for any emitter (the draws are independent of the emitter's data). `runRenderer` tops it up to
+ * GOLDEN_CONSTRUCTION_DRAWS; the pure path burns GOLDEN_CONSTRUCTION_DRAWS.
  */
 export function constructionDraws(): number {
   const orig = Math.random;

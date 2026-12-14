@@ -22,16 +22,14 @@ import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
 import * as G from './_harness/worldGeomParticleGrids.js';
-import { constructionDraws, runRenderer } from './_harness/worldGeomParticleRenderer.js';
+import { constructionDraws, runRenderer, GOLDEN_CONSTRUCTION_DRAWS } from './_harness/worldGeomParticleRenderer.js';
 import { REAL_PARTICLE_GOLDEN, SYNTH_PARTICLE_GOLDEN } from './_harness/worldGeomParticleGoldenValues.js';
 
-let burn: number | null = null;
-const burnCount = (): number => (burn ??= constructionDraws());
 
 /** The pure path: the simulation driven the way the renderer drives it, from the scenario's schedule. */
 function runPure(emitterName: string, info: G.EmitterInfo, sc: G.Scenario): string {
   const rng = G.mulberry32(G.seedOf(`${emitterName}/${sc.name}`));
-  for (let i = burnCount(); i > 0; i--) rng(); // the renderer's three.js UUID draws (see constructionDraws)
+  for (let i = GOLDEN_CONSTRUCTION_DRAWS; i > 0; i--) rng(); // the original renderer's three.js UUID draws (see GOLDEN_CONSTRUCTION_DRAWS)
   const sim = new ParticleEmitterSim(info, rng, sc.framed ? G.HOOK_OFFSET : null);
   const setPose = (step: number): void => {
     const f = G.framePose(step);
@@ -75,8 +73,8 @@ describe('@ac/world-geom particleKinematics - hand-built emitters vs the pre-ext
   const cases = G.syntheticEmitters();
   const keys = cases.flatMap((c) => G.SCENARIOS.map((sc) => G.caseKey(c.name, sc.name)));
 
-  it('the renderer path takes the construction draws the goldens were recorded with', () => {
-    expect(constructionDraws(), 'the goldens were recorded with 24 construction draws (three.js UUIDs, drawn from the seeded stream ahead of the first emission); if this moved, three.js or the ParticleSystem constructor changed (a new Group, Mesh or geometry) - the kinematics did not').toBe(24);
+  it('the renderer path takes no more construction draws than the goldens were recorded with (the harness tops the stream up to 24)', () => {
+    expect(constructionDraws(), 'the goldens were recorded with 24 construction draws (three.js UUIDs, drawn from the seeded stream ahead of the first emission); the ParticleSystem now takes fewer and runRenderer burns the difference - more than 24 means the constructor grew a three.js object').toBeLessThanOrEqual(GOLDEN_CONSTRUCTION_DRAWS);
   });
 
   it('pins every hand-built case (the golden table is complete)', () => {

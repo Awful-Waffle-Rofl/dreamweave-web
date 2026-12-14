@@ -1,5 +1,5 @@
 /**
- * DreamWeave fork: the doorway planes stage's deployment kill switch, config.json `"doorwayPlanes": false` (PR #312 default flip, the shape of `"doorwayCull": false` and `"terrainCull": false`).
+ * DreamWeave fork: the doorway planes stage's deployment kill switch, config.json `"doorwayPlanes": false` (PR #312 default flip, the shape of `"doorwayCull": false`).
  * Off, the second stage (dreamweave/world/portalViews.ts) stands down for every player of that deployment with no rebuild; the rest of the doorway cull keeps running.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.
