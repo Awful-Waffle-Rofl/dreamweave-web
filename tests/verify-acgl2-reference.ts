@@ -11,6 +11,7 @@ import {
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { foldExit } from '../tools/lib/acgl2-verify-lib.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
 // ---- a page string run over a fake page --------------------------------------------------------------------------------------------------------------
@@ -315,5 +316,32 @@ describe('runPixels settle and preload', () => {
     expect(settled.waits.filter((w) => w === 30000)).toHaveLength(2); // one per build page
     expect(settled.waits.filter((w) => w === 2000)).toHaveLength(4); // 2 views x 2 pages
     expect(settled.yaws.length).toBe(plain.yaws.length + 4);
+  });
+});
+
+describe('foldExit: the pixel gate of a same-renderer pair', () => {
+  it('report-only pixels change nothing, the calibrated gate folds like perf (4 beats 3, 3 beats 0), in either order', () => {
+    expect(foldExit(0, 4, 'pixels')).toBe(0);
+    expect(foldExit(0, 4, 'pixel-gate')).toBe(4);
+    expect(foldExit(0, 3, 'pixel-gate')).toBe(3);
+    expect(foldExit(4, 3, 'pixel-gate')).toBe(4);
+    expect(foldExit(3, 4, 'pixel-gate')).toBe(4);
+    expect(foldExit(3, 0, 'pixel-gate')).toBe(3);
+  });
+});
+
+describe('referenceReport with a crossover', () => {
+  it('a page offset that flips sign between the two rounds cancels in the mean (the pooled estimate would keep it as spread)', () => {
+    const rs: ChunkRecord[] = [];
+    for (let rep = 0; rep < 16; rep++) for (const arm of ['parent', 'candidate'] as const) {
+      const offset = rep < 8 ? 0.5 : -0.5; // the page that hosts the candidate is slower in round 0 and faster in round 1
+      const j = ((rep * 7) % 5) * 0.01;
+      rs.push({ rep, arm, cpu: [5 + (arm === 'candidate' ? offset + j : 0)], total: [8 + (arm === 'candidate' ? offset + j : 0)] });
+    }
+    const c = referenceReport(rs, 6, 8).columns.find((x) => x.column === 'cpu')!;
+    expect(Math.abs(c.delta)).toBeLessThan(0.05);
+    expect(c.hi95 - c.lo95).toBeLessThan(0.2);
+    const pooled = referenceReport(rs).columns.find((x) => x.column === 'cpu')!;
+    expect(pooled.hi95 - pooled.lo95).toBeGreaterThan(0.4);
   });
 });

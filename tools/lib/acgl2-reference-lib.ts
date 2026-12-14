@@ -10,8 +10,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { mean, pairedDelta, type ChunkRecord } from './acgl2-ab-lib.ts';
-import { COLUMNS, MEASURE_ARM, MIN_REPS, gpuRecords, type Column } from './acgl2-verify-lib.ts';
+import { mean, type ChunkRecord } from './acgl2-ab-lib.ts';
+import { COLUMNS, MEASURE_ARM, MIN_REPS, crossoverEstimate, deltasByRep, gpuRecords, type Column } from './acgl2-verify-lib.ts';
 
 /** Which frame loop a build is driven with: `three` times the existing three frame (no acgl2 handle exists), `acgl2` the acgl2-threeoff frame (and proves acgl2 was enabled). */
 export type Driver = 'acgl2' | 'three';
@@ -55,7 +55,7 @@ export interface ReferenceReport { columns: ReferenceColumn[]; judged: boolean; 
  * Candidate against reference, three columns: the paired per-rep delta (candidate - reference) of the chunk means with its two-sided 95% interval. Not judged (no table) when an arm has no chunk, a
  * timing is not finite, or fewer than `minReps` reps are paired. Nothing here says pass or fail: a different renderer is expected to differ, and the reader decides.
  */
-export function referenceReport(records: readonly ChunkRecord[], minReps = MIN_REPS): ReferenceReport {
+export function referenceReport(records: readonly ChunkRecord[], minReps = MIN_REPS, perRound?: number): ReferenceReport {
   const reasons: string[] = [];
   for (const arm of ['parent', 'candidate']) if (!records.some((r) => r.arm === arm)) reasons.push(`no chunk of ${arm === 'parent' ? 'reference' : 'candidate'}`);
   if (records.some((r) => r.cpu.some((v) => !Number.isFinite(v)) || r.total.some((v) => !Number.isFinite(v)))) reasons.push('a chunk holds a non-finite timing');
@@ -63,10 +63,14 @@ export function referenceReport(records: readonly ChunkRecord[], minReps = MIN_R
   const columns = COLUMNS.map((column): ReferenceColumn => {
     const set = column === 'gpu' ? g : records;
     const field = column === 'total' ? 'total' : 'cpu';
-    const p = pairedDelta(set, 'parent', 'candidate', field);
+    // The crossover-aware estimate of the verdict (acgl2-verify-lib's crossoverEstimate): the mean of the round means, the standard error from the within-round variances, Welch degrees of freedom.
+    const d = deltasByRep(set, field);
+    const by = new Map<number, number[]>();
+    for (const [rep, v] of [...d.entries()].sort((a, b) => a[0] - b[0])) { const k = perRound ? Math.floor(rep / perRound) : 0; (by.get(k) ?? by.set(k, []).get(k)!).push(v); }
+    const e = crossoverEstimate([...by.keys()].sort((a, b) => a - b).map((k) => by.get(k)!));
     const arm = (a: string): number => mean(set.filter((r) => r.arm === a).map((r) => mean(r[field])));
-    const half = p.reps >= 2 ? tCritical975(p.reps - 1) * p.sd / Math.sqrt(p.reps) : NaN;
-    return { column, reps: p.reps, refMean: arm('parent'), candMean: arm('candidate'), delta: p.mean, sd: p.sd, lo95: p.mean - half, hi95: p.mean + half };
+    const half = Number.isFinite(e.se) ? (Number.isFinite(e.df) ? tCritical975(Math.max(1, Math.floor(e.df))) : 1.959963984540054) * e.se : NaN;
+    return { column, reps: e.reps, refMean: arm('parent'), candMean: arm('candidate'), delta: e.mean, sd: e.sd, lo95: e.mean - half, hi95: e.mean + half };
   });
   const reps = Math.min(...columns.map((c) => c.reps));
   if (reps < minReps) reasons.push(`${reps} paired reps, need at least ${minReps}`);
@@ -81,7 +85,7 @@ export function formatReferenceReport(r: ReferenceReport, label: string): string
     '| column | reps | reference ms | candidate ms | delta ms (candidate - reference) | 95% interval | sd |', '|---|---|---|---|---|---|---|',
   ];
   for (const c of r.columns) lines.push(`| ${c.column} | ${c.reps} | ${c.refMean.toFixed(3)} | ${c.candMean.toFixed(3)} | ${sg(c.delta)} | [${sg(c.lo95)}, ${sg(c.hi95)}] | ${Number.isNaN(c.sd) ? 'n/a' : c.sd.toFixed(3)} |`);
-  lines.push('', 'delta < 0: the candidate is cheaper. gpu = CPU+sync - CPU per frame (a proxy, not a timer query). The interval is the two-sided 95% Student-t interval of the mean paired delta.');
+  lines.push('', 'delta < 0: the candidate is cheaper. gpu = CPU+sync - CPU per frame (a proxy, not a timer query). The interval is the two-sided 95% Student-t interval of the crossover-aware mean paired delta (mean of the round means, se from the within-round variances).');
   lines.push(r.judged ? 'verdict: REPORTED (milestone reference)' : `verdict: NOT JUDGED (${r.reasons.join('; ')})`);
   return lines.join('\n');
 }

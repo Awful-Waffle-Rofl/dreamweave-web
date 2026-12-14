@@ -5,7 +5,7 @@ Owner ruling 2026-12-13: three.js is going away, so nothing that verifies acgl2 
 | tool | question | reference |
 |---|---|---|
 | `tools/acgl2-verify-ab.ts` (`--mode perf`) | is the candidate commit not slower than its parent commit, on CPU, CPU+sync and GPU? | the parent build, measured in the same job |
-| `tools/acgl2-verify-ab.ts` (`--mode pixels`) | does a no-behaviour-change commit draw identical frames? | the parent build's frames |
+| `tools/acgl2-verify-ab.ts` (`--mode pixels`) | a GALLERY, not a verdict: the parent's, the candidate's and a diff image of the same frames. It never sets the exit code (an A/A run of identical trees differs on every view) | the parent build's frames |
 | `tools/acgl2-object-census.ts` | does acgl2 draw every object the host says is live, in range and in the frustum? | the host's own object records and a plain frustum test |
 
 Both run with `knobs.threeOff` ON (`?acgl2threeoff=1`): acgl2 alone, three renders nothing. No three arm exists in either.
@@ -22,11 +22,13 @@ The parent tree, first match wins: `--parent-dir <dir>`; a staged `ab-parent.tgz
 bash tools/acgl2-verify-stage.sh origin/acgl2          # writes ab-parent.tgz and ab-parent.sha into the worktree root
 sim submit --class batch --no-page --account simb01 --account simb02 --mem 5 --budget 60m \
   --source worktree:<abs worktree path> --repo dreamweave-web --pull runs-acgl2 --label verify-eastham \
-  -- bash tools/acgl2-verify-ab.sh --parent origin/acgl2 -- --mode both --scenario eastham-square --label verify-eastham
+  -- bash tools/acgl2-verify-ab.sh --parent "$(cat ab-parent.sha)" -- --mode perf --scenario eastham-square --label verify-eastham
 rm ab-parent.tgz ab-parent.sha                         # after the job ended (the sync happens when the job is granted)
 ```
 
-`--machine midrange1` is allowed for this perf A/B and for nothing else. The job's `--budget` is the hard ceiling; the tool's own `--budget-min` (default 40) is checked between chunks and the run ends exit 3 when it passes.
+`ab-parent.tgz` and `ab-parent.sha` are in `.gitignore`. When both are present and `--parent` is given, the wrapper checks that `--parent` resolves to the sha in `ab-parent.sha` and exits 2 when it does not (with no `.git` on the job's PC, pass `--parent` as the full sha: a name cannot be resolved there). `--mode` defaults to `perf`; `--mode both` or `pixels` adds the gallery.
+
+`--machine midrange1` is allowed for this perf A/B and for nothing else. The job's `--budget` is the hard ceiling; the tool's own `--budget-min` (default 50) is checked between chunks and the run ends exit 3 when it passes.
 
 ### Perf: interleaved, paired, crossed over
 
@@ -36,6 +38,8 @@ A chunk is the existing one (`chunkTaskJs`, arm `acgl2-threeoff`): `warm` unmeas
 
 Two pages are never identical (two logins, and each character stands in the other's view), so a one-round run folds that difference into the delta. `--rounds 2` (the default) swaps which page hosts which build after the first half, and the page difference cancels in the mean over all reps. The unit test `a page that is 0.4 ms slower fails a one-round run of identical builds ... and passes the two-round crossover` pins this.
 
+The estimator is crossover-aware (`crossoverEstimate`): the reps are grouped by round, the estimate is the mean of the round means (the page offset enters the two rounds with opposite signs and cancels), and its standard error comes from the WITHIN-round variances only: `se^2 = (se0^2 + se1^2) / 4` with Welch-Satterthwaite degrees of freedom. Pooling every rep into one sample (the earlier estimator) counted the page offset as noise.
+
 Columns, each the paired per-rep delta `candidate - parent` of the chunk means:
 
 | column | what it is |
@@ -44,7 +48,20 @@ Columns, each the paired per-rep delta `candidate - parent` of the chunk means:
 | total | CPU+sync: the frame finished on the GPU |
 | gpu | `total - cpu` per frame: the time the frame still ran after the CPU was done. A proxy (there is no timer query), good for a GPU-side regression, blind to one that hides inside the CPU time |
 
-Verdict statistics are the acgl2 verdict's own (`pairedDelta`, the one-sided 95% Student-t bound `mean + t * sd / sqrt(n)` via `verdictFor`). The three-vs-acgl2 rule asks "strictly faster"; this one asks "not slower beyond a tolerance", so two identical builds pass: a column passes when its `upper95 <= tolerance` (`--tolerance-ms`, default 0.2 ms; `--tolerance-cpu-ms`, `--tolerance-total-ms`, `--tolerance-gpu-ms` override one). Fewer than 6 paired reps, a missing arm or a non-finite timing is NOT JUDGED (exit 3), never a pass. Output: `<runs-dir>/<label>/verify-perf.json` (every chunk) and the table on stdout.
+Verdict: a column passes when its one-sided 95% upper bound `mean + t95(df) * se` (the crossover estimate above, `t95` from the acgl2 verdict's own `tCritical95`) is at most its tolerance (`--tolerance-ms`, default 0.3 ms; `--tolerance-cpu-ms`, `--tolerance-total-ms`, `--tolerance-gpu-ms` override one). The three-vs-acgl2 rule asks "strictly faster"; this one asks "not slower beyond a tolerance". Fewer than 6 paired reps, a round with fewer than 2, a missing arm or a non-finite timing is NOT JUDGED (exit 3), never a pass. Output: `<runs-dir>/<label>/verify-perf.json` (every chunk) and the table on stdout.
+
+#### False-FAIL rate of identical builds, and how the defaults were sized
+
+The first A/A demo (identical trees) measured per-rep delta sds, pooled over both rounds, of 0.326 ms cpu, 0.733 total and 0.458 gpu. The pooled sd includes the page offset, so each is an upper bound on the within-round sd the estimator uses. With a mean of 0 an identical pair fails a column when `t * se > tolerance - mean`, i.e. with probability about `P(Z > tolerance / se - t)`, where `se = sd / sqrt(reps)` (normal approximation, t95 = 1.66 at 96 reps and 1.68 at 48; a family of three columns fails when any does, about the sum of the three):
+
+| reps | tolerance | cpu se / false-FAIL | total se / false-FAIL | gpu se / false-FAIL |
+|---|---|---|---|---|
+| 48 (the old default), pooled | 0.2 | 0.047 / 0.5% | 0.106 / 42% | 0.066 / 9% |
+| 96 | 0.2 | 0.033 / under 0.1% | 0.075 / 16% | 0.047 / 0.4% |
+| 96 (default) | 0.3 | 0.033 / under 0.1% | 0.075 / 1% | 0.047 / under 0.1% |
+
+The 48-rep row is the first demo's rule (the `total` column's 42% is the "about 40%" the review measured). The default is 96 reps at 0.3 ms, which puts the noisiest column at about 1%, under the 5% target. `tests/verify-acgl2-verify-ab.ts` simulates 2000 seeded trials of identical builds with exactly those sds (plus a 0.4 ms page offset between the rounds) and asserts a false-FAIL rate of at most 10% (measured well under 5%), and a control that the old rule fails over a quarter of the trials. The price is resolution: a column cannot see a regression much under 0.3 ms, and 96 reps is about twice the run time (`--budget-min` default 50). Re-measured: the second A/A demo (96 reps, defaults, identical trees, same machine) PASSED with within-round sds of 0.390 cpu, 0.623 total and 0.323 gpu (means -0.066 / -0.151 / -0.085, upper95 +0.000 / -0.046 / -0.031 against 0.3). With those sds the normal approximation puts the total column's false-FAIL at about 0.1% (se 0.064, `0.3 / 0.064 - 1.66 = 3.1` standard errors), so the defaults hold; one pass is not a rate, the seeded test is the rate.
+
 
 ### Pixels: identical frames (superseded: see section 3)
 
@@ -53,13 +70,13 @@ Section 3 replaces the byte compare below with a per-pixel threshold, a share an
 One account, one build after the other (two characters at one spot would see each other). For each scene and each of `--views` yaw angles (`acDebug.setPlayerYaw`, `--hold-ms` for the camera to settle) the page task renders ONE frozen frame of the `acgl2-threeoff` frame (clock and `Math.random` pinned, camera pinned; `chunkTaskJs` with `capture: true`) and reads the whole drawing buffer back. Before the first capture of every page the tool pins the world look (`pinWorldLook`: `freezeTimeOfDay(0.5)` twice, weather off, day group `Sunny`). Without the pin the first A/A demo (the same tree against itself) differed on 4 of 4 views, on the whole ground and on the lit player, because two logins get different times of day and weather. The tool compares parent and candidate byte for byte (any of the four bytes of a pixel counts it). Controls:
 
 - determinism: the page renders the frozen state twice and the two reads must be byte-identical (`same`), or the view is untrusted;
-- positive control: the parent's first view is captured again one yaw step further round; it must differ from the first, or the comparison is blind and the run is untrusted (exit 3).
+- positive control: the parent's first view is captured again a fixed 0.2 rad round (not a view step: with `--views 1` the step is a whole sweep); it must differ from the first, or the gallery is marked blind.
 
-A view passes with at most `--max-diff-px` differing pixels (default 0). A failing view writes `pixels-<scene>-view<N>-{parent,candidate,diff}.png` (diff: red = a differing pixel). Output: `verify-pixels.json` (counts only, no pixel data).
+Section 3 replaces the byte compare with a per-pixel threshold, a share and an always-written gallery (`pixels-<scene>-view<N>-{parent,candidate,diff}.png` and `index.html`). A cross-renderer pair is a gallery and sets no exit code; a same-renderer pair is judged against the share calibrated from the A/A runs (`--max-share`, section 3), and only that gate can set exit 4 or 3 from pixels. Output: `verify-pixels.json` (counts only, no pixel data).
 
 ### Limits
 
-- A/A demo (the same tree against `origin/acgl2` at 95ea11c5, one machine, two accounts, eastham-square frozen). Perf at 24 reps (default then) FAILED an identical pair: cpu mean +0.121 ms, sd 0.340, upper95 +0.240 against the 0.2 tolerance; total upper95 +0.458; gpu +0.237. At 48 reps it passed: cpu +0.009 (sd 0.326, upper95 +0.088), total -0.043 (sd 0.733, upper95 +0.135), gpu -0.052 (sd 0.458, upper95 +0.059). The default is therefore 48 reps; the per-rep sd of 0.3 to 0.7 ms sets the smallest regression the tool can see (about 0.1 to 0.2 ms).
+- A/A demo (the same tree against `origin/acgl2` at 95ea11c5, one machine, two accounts, eastham-square frozen). Perf at 24 reps (default then) FAILED an identical pair: cpu mean +0.121 ms, sd 0.340, upper95 +0.240 against the 0.2 tolerance; total upper95 +0.458; gpu +0.237. At 48 reps it passed: cpu +0.009 (sd 0.326, upper95 +0.088), total -0.043 (sd 0.733, upper95 +0.135), gpu -0.052 (sd 0.458, upper95 +0.059). The 48-rep pass was one lucky draw, not a rule: the review measured that the pooled estimator false-FAILs an identical pair about 40% of the time at 48 reps (the table under Perf). The defaults now come from that sizing, not from this one pass.
 - The first A/A pixel runs (the same tree against itself, two logins) differed on every view by byte equality: 89k to 152k pixels, max channel delta 149 to 176. Section 3 finds the sources and replaces byte equality with a threshold; read it before trusting any pixel verdict.
 - The two builds log in separately, so server-driven state (a wandering creature) can differ between them. The within-page determinism control cannot see that. An identical-build A/A run is the control for it: run parent against the same tree once on a scene before trusting a "differs" on that scene.
 - The pixel twin proves identical frames only for scenes and yaws that were captured; it is not a proof for every state.
@@ -75,10 +92,12 @@ bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-object-census.ts --scenario ea
 The page task runs `warm` frames with `knobs.threeOff` on and the feed's why-trace on, then reads, per server object from `__ac.serverObjectManager`: the record's position in render axes, `physicsState`, `setupId`, holder, the host's liveness (`lostCell` / `outOfWorld`), the feed's verdict (`acgl2DrawnFrame` stamp on the root and `whyOf`), and the world camera's view and projection matrices. The node side tests each position against the camera (a plain clip-space test: x and y within the NDC box, depth within near..far; `edge` = within `--edge-margin`, default 0.1, of a side, not judged because the object's box may straddle it) and judges, in order:
 
 1. drawn stamp: `drawn`;
-2. expected reasons: `NoDraw` (physics state 0x20), no setup model, not live, held item (judged by its holder), outside the frustum (`outside`, `behind`, `beyond-far`, optionally `--range-m`), on the frustum edge, culled by cell (the feed declines it as `cell-not-held` / `cell-unknown`, or the offscreen decision holds an interior-cell root);
+2. expected reasons: `NoDraw` (physics state 0x20), no setup model, not live, held item (judged by its holder, see below), outside the frustum (`outside`, `behind`, `beyond-far`, optionally `--range-m`), on the frustum edge, culled by an INTERIOR cell (env cell 0x100 and above: the feed declines it as `cell-not-held` / `cell-unknown`, or the offscreen decision holds an interior-cell root). A cell decline on an exterior object (a land cell, or no cell on the record) excuses nothing: it is MISSING;
 3. anything else is `MISSING`, with the feed's decline name.
 
-An in-frustum land-cell root that the offscreen decision holds is MISSING, not excused: the plain test says it is on screen. Exit 0 pass, 4 a MISSING object, 3 a control failed: acgl2 not enabled, `knobs.threeOff` not on, camera unreadable or not finite, feed silent, or fewer than `--min-judged` (default 1) objects judged, so an empty scene never passes. Output `object-census.json`.
+An in-frustum land-cell root that the offscreen decision holds is MISSING, not excused: the plain test says it is on screen. A held item whose holder is drawn is drawn only with its OWN drawn stamp (or its own NoDraw / no-setup / not-live excuse); the holder alone does not draw it. `judged` counts only drawn or MISSING objects in the frustum (not the own character); objects an interior cell explains are reported on their own `culled by an interior cell` line. Exit 0 pass, 4 a MISSING object, 3 a control failed: acgl2 not enabled, `knobs.threeOff` not on, camera unreadable or not finite, feed silent, fewer than `--min-judged` (default 1) objects judged, no object other than the own character with a drawn stamp, or `feed.drawn` 0: a feed that drew nothing never passes. Output `object-census.json`.
+
+Three-coupled reads. The census is three-free in what it asks (host records, a plain frustum test, `knobs.threeOff`), but the page task still reads three-owned shapes, and each is a seam to retarget when three leaves: `sceneManager.scene.children` (to find the highest `acgl2DrawnFrame` stamp among the roots), `root.userData.objCellId` (the root's env cell, for the interior test) and `sceneManager.camera.matrixWorldInverse` / `projectionMatrix` (the world camera's matrices). The census breaks loudly if one goes (no stamp: nothing drawn, exit 3; no matrices: exit 3), it does not pass silently.
 
 The camera matrices are read from the host camera (`sceneManager.camera`), which `@ac/world-geom` `cameraMatrices` builds bit for bit (`SceneManager.ts` uses `worldCameraLens`); the unit tests build theirs with `cameraProjectionInto` / `cameraViewMatrixInto`. When the three camera object goes away the page task reads the same matrices from wherever the host keeps them.
 
@@ -135,4 +154,4 @@ Pending: the settled, pinned A/A (acgl2 against itself, two logins) and the firs
 
 ## Tests
 
-`tests/verify-acgl2-verify-ab.ts` (verdict statistics with both controls, the crossover, the drivers over fake pages, pixel controls, page strings, wrapper refusals) and `tests/verify-acgl2-object-census.ts` (zones, every expected reason with its not-excused twin, redaction). The live demo of both is in the PR description.
+`tests/verify-acgl2-verify-ab.ts` (verdict statistics with both controls, the crossover, the drivers over fake pages, pixel controls, page strings, wrapper refusals) and `tests/verify-acgl2-object-census.ts` (zones, every expected reason with its not-excuse, the interior-only cell rule, held items, zero drawnd twin, redaction). The live demo of both is in the PR description.
