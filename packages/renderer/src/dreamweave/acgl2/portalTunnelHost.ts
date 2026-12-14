@@ -45,6 +45,8 @@ export interface Acgl2PortalTunnel {
   draw(): boolean;
   /** Wanted by `open` and not yet closed. */
   readonly isOpen: boolean;
+  /** Tunnel frames drawn so far (tooling: tools/acgl2-portal-tunnel-probe.ts). */
+  readonly drawCount: number;
 }
 
 export class PortalTunnelHost implements Acgl2PortalTunnel {
@@ -53,6 +55,7 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
   private restart = false;
   private tunnel: PortalTunnelLike | null = null;
   private faulted = false;
+  private draws = 0;
   private readonly frame = { nowMs: 0, rollDeg: 0, viewDistanceRatio: null as number | null, gameFovDeg: undefined as number | undefined };
   private rectW = 0;
   private rectH = 0;
@@ -61,6 +64,8 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
   constructor(private readonly deps: PortalTunnelHostDeps) {}
 
   get isOpen(): boolean { return this.wantedOpen; }
+
+  get drawCount(): number { return this.draws; }
 
   open(nowMs: number): void {
     this.wantedOpen = true;
@@ -103,6 +108,7 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
       ran = true;
       t.render(this.target, this.frame);
       d.resetState();
+      this.draws++;
       return true;
     } catch (err) {
       if (ran) { try { d.resetState(); } catch { /* the host is going away */ } }

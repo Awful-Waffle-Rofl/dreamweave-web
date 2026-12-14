@@ -67,6 +67,7 @@ describe('PortalTunnelHost', () => {
     expect(t.renders).toEqual([{ nowMs: 1016, rollDeg: 12, viewDistanceRatio: 0.5, gameFovDeg: 80 }]);
     expect(r.calls.reset).toBe(2); // before and after: acgl2 leaves raw GL state
     expect(r.calls.invalidate).toBe(1);
+    expect(r.host.drawCount).toBe(1); // a draw that did not render (not open, dats missing, a throw) is not counted
     r.host.setView(1032, 13, null, undefined);
     r.host.draw();
     expect(t.starts).toEqual([1000]); // started once
@@ -159,6 +160,7 @@ class SeamSpy {
   views: Array<{ nowMs: number; rollDeg: number; ratio: number | null; fov: number | undefined }> = [];
   opens: number[] = [];
   isOpen = false;
+  drawCount = 0;
   open(nowMs: number): void { this.calls.push('open'); this.opens.push(nowMs); this.isOpen = true; }
   setView(nowMs: number, rollDeg: number, ratio: number | null, fov: number | undefined): void { this.views.push({ nowMs, rollDeg, ratio, fov }); }
   close(): void { this.calls.push('close'); this.isOpen = false; }

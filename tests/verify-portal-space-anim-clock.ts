@@ -62,10 +62,6 @@ function replay(api: {
 }
 const nowRef = { v: 500 };
 
-beforeAll(() => {
-  (globalThis as unknown as { window: unknown }).window ??= { devicePixelRatio: 1 };
-});
-
 describe('PortalAnimClock: golden hook sequence from the original renderer clock', () => {
   it('the script covers the catch-up, a restart, detached hooks and a backward-only hook', () => {
     const renders = G.clock.filter((r): r is Extract<ClockRow, { op: 'render' }> => r.op === 'render');

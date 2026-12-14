@@ -1,0 +1,143 @@
+/**
+ * acgl2-portal-tunnel-probe (C9): drive the REAL client through portal hops with acgl2 on and MEASURE the tunnel, which acgl2 now draws on the main thread
+ * (the three.js tunnel froze 433 ms to 1.9 s on a main-thread stall; the worker tunnel that fixed that is deleted):
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-portal-tunnel-probe.ts [--from a9b4-census] [--to eastham-square] [--hops 3] [--label acgl2-tunnel] [--runs-dir runs-acgl2]
+ *
+ * Sequence: open the `--from` scenario, switch acgl2 on, wait for it to be built, install a per-frame sampler and a long-task observer in the page, then
+ * hop to `--to` and back, `--hops` times in all (each scenario goto is a real teleport: an arrival tunnel). Per hop: the first frame the tunnel was mounted
+ * (GameUI), the frames the sampler saw in the tunnel's first TUNNEL_WINDOW_MS, the longest gap between them, the long tasks (>= 50 ms) that started in that
+ * window, and how many tunnel frames acgl2 drew (`portalTunnel.drawCount`). A page screenshot is taken ~SHOT_AFTER_MS into the tunnel of each hop
+ * (`<label>/tunnel-hop<N>.png`): view it, the verdict does not judge pixels.
+ * Verdict (exit 0 = pass): every hop mounted a tunnel, acgl2 drew tunnel frames on every hop, and no hop's longest frame gap in the window passed HITCH_MS.
+ * Output: `<runs-dir>/<label>/acgl2-tunnel.json`. Run it through tools/acgl2-live-twin.sh so a debug-build Vite is serving the page.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+
+/** The tunnel's first seconds are the measured window (the owner's freeze reports were at the hop start). */
+const TUNNEL_WINDOW_MS = 2000;
+/** A frame gap over this in the window fails the run (the brief's "hop hitch over ~100 ms"). */
+const HITCH_MS = 100;
+/** The screenshot is taken this long after the tunnel mounted (inside the window, past the fade-in). */
+const SHOT_AFTER_MS = 1200;
+
+/** window.__tun: one row per animation frame, the long tasks, and one mark per hop. */
+const SAMPLER_JS = `(() => {
+  const rows = []; const longTasks = []; const marks = [];
+  window.__tun = { rows, longTasks, marks, stop: false };
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) longTasks.push({ start: Math.round(e.startTime), dur: Math.round(e.duration) }); }).observe({ entryTypes: ['longtask'] }); } catch (e) { /* no longtask support */ }
+  const tick = () => {
+    const ui = window.__ac && window.__ac.gameUI;
+    const pt = ui && ui.uiHost && ui.uiHost.portalTunnel;
+    rows.push({ t: Math.round(performance.now() * 10) / 10, state: ui ? ui.portalSpaceState : null, mounted: ui ? !!ui.tunnelMounted : null, open: pt ? !!pt.isOpen : null, draws: pt ? pt.drawCount : null });
+    if (!window.__tun.stop) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  return true;
+})()`;
+
+interface Row { t: number; state: number | null; mounted: boolean | null; open: boolean | null; draws: number | null }
+interface LongTask { start: number; dur: number }
+
+export interface HopStat {
+  hop: number;
+  to: string;
+  mountedAt: number | null;
+  frames: number;
+  maxGapMs: number;
+  meanGapMs: number;
+  longTasks: LongTask[];
+  drawsInWindow: number;
+}
+
+/** Pure: one hop's numbers from the sampler rows at or after `fromT` (the hop's start). */
+export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks: readonly LongTask[], fromT: number): HopStat {
+  const after = rows.filter((r) => r.t >= fromT);
+  const up = after.find((r) => r.mounted === true);
+  if (!up) return { hop, to, mountedAt: null, frames: 0, maxGapMs: 0, meanGapMs: 0, longTasks: [], drawsInWindow: 0 };
+  const win = after.filter((r) => r.t >= up.t && r.t <= up.t + TUNNEL_WINDOW_MS);
+  let max = 0, sum = 0;
+  for (let i = 1; i < win.length; i++) { const g = win[i]!.t - win[i - 1]!.t; sum += g; if (g > max) max = g; }
+  const first = win[0]?.draws ?? 0, last = win[win.length - 1]?.draws ?? 0;
+  return {
+    hop, to, mountedAt: up.t, frames: win.length, maxGapMs: Math.round(max * 10) / 10, meanGapMs: win.length > 1 ? Math.round((sum / (win.length - 1)) * 10) / 10 : 0,
+    longTasks: longTasks.filter((l) => l.start >= up.t && l.start <= up.t + TUNNEL_WINDOW_MS), drawsInWindow: last - first,
+  };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const log = (s: string): void => { console.error(s); };
+  const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
+  const from = flag('from', 'a9b4-census'), to = flag('to', 'eastham-square'), label = flag('label', 'acgl2-tunnel');
+  const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '6000')), hops = Number(flag('hops', '3'));
+  const deps = defaultDeps(log, { argv });
+  const fromSc = deps.loadScenario(from), toSc = deps.loadScenario(to);
+  for (const sc of [fromSc, toSc]) if (sc.population.spawn?.length || sc.population.fixed?.length || sc.realm !== undefined || sc.prep?.length) { log(`[acgl2-tunnel] ${sc.name}: refused (it spawns, sets a realm or sends prep commands)`); return 3; }
+  const dir = join(resolve(runsDir), label);
+  mkdirSync(dir, { recursive: true });
+  return deps.runLive(async () => {
+    const session = await deps.openSession(fromSc);
+    const page = session.page;
+    try {
+      const went = await deps.goto(page, fromSc);
+      if (!went.arrived) { log(`[acgl2-tunnel] ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(settleMs);
+      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.setAcgl2 === 'function' && window.__ac && window.__ac.gameUI)`);
+      if (!has) { log('[acgl2-tunnel] the page has no acDebug.setAcgl2 / __ac.gameUI (a player build)'); return 3; }
+      await page.evaluate(`window.acDebug.setAcgl2(true)`);
+      for (let i = 0; i < 40; i++) { if (await page.evaluate(`!!(window.acDebug.acgl2Info && window.acDebug.acgl2Info().built)`)) break; await page.waitForTimeout(1000); }
+      await page.waitForTimeout(settleMs);
+      await page.evaluate(SAMPLER_JS);
+      const stats: HopStat[] = [];
+      const shots: string[] = [];
+      for (let h = 1; h <= hops; h++) {
+        const target = h % 2 === 1 ? toSc : fromSc;
+        const hopFrom = await page.evaluate(`performance.now()`) as number;
+        const gotoP = deps.goto(page, target); // a real teleport: the arrival tunnel
+        // The screenshot, SHOT_AFTER_MS into this hop's tunnel (concurrently with the goto's own waiting).
+        let shot: string | null = null;
+        for (let i = 0; i < 300 && shot === null; i++) {
+          const mountedAt = await page.evaluate(`(() => { const r = window.__tun.rows; for (let i = r.length - 1; i >= 0; i--) { if (r[i].t < ${hopFrom}) break; if (r[i].mounted) { let j = i; while (j > 0 && r[j - 1].mounted && r[j - 1].t >= ${hopFrom}) j--; return r[j].t; } } return null; })()`) as number | null;
+          const now = await page.evaluate(`performance.now()`) as number;
+          if (mountedAt !== null && now - mountedAt >= SHOT_AFTER_MS) {
+            const file = join(dir, `tunnel-hop${h}.png`);
+            await page.screenshot({ path: file });
+            shot = file;
+          } else await page.waitForTimeout(50);
+        }
+        if (shot) shots.push(shot);
+        const w = await gotoP;
+        if (!w.arrived) { log(`[acgl2-tunnel] hop ${h}: ${gotoFailureText(w)}`); return 3; }
+        for (let i = 0; i < 40; i++) { if (!(await page.evaluate(`!!(window.__ac.gameUI && window.__ac.gameUI.portalSpaceCovering)`))) break; await page.waitForTimeout(500); }
+        await page.waitForTimeout(2000);
+        const rows = await page.evaluate(`window.__tun.rows`) as Row[];
+        const longTasks = await page.evaluate(`window.__tun.longTasks`) as LongTask[];
+        stats.push(hopStat(h, target.name, rows, longTasks, hopFrom));
+      }
+      await page.evaluate(`window.__tun.stop = true`);
+      const failures: string[] = [];
+      for (const s of stats) {
+        if (s.mountedAt === null) failures.push(`hop ${s.hop}: no tunnel was mounted`);
+        else if (!(s.drawsInWindow > 0)) failures.push(`hop ${s.hop}: acgl2 drew no tunnel frames in the first ${TUNNEL_WINDOW_MS} ms`);
+        else if (s.maxGapMs > HITCH_MS) failures.push(`hop ${s.hop}: longest frame gap ${s.maxGapMs} ms in the tunnel's first ${TUNNEL_WINDOW_MS} ms (limit ${HITCH_MS})`);
+      }
+      const out = { from, to, hops, windowMs: TUNNEL_WINDOW_MS, hitchMs: HITCH_MS, stats, shots, failures };
+      writeFileSync(join(dir, 'acgl2-tunnel.json'), JSON.stringify(out, null, 2) + '\n');
+      for (const s of stats) log(`[acgl2-tunnel] hop ${s.hop} -> ${s.to}: ${s.frames} frames, max gap ${s.maxGapMs} ms, mean ${s.meanGapMs} ms, ${s.longTasks.length} long task(s) ${JSON.stringify(s.longTasks)}, ${s.drawsInWindow} tunnel draws`);
+      log(failures.length === 0 ? '[acgl2-tunnel] PASS' : `[acgl2-tunnel] FAIL: ${failures.join('; ')}`);
+      return failures.length === 0 ? 0 : 1;
+    } finally {
+      try { await session.close(); } finally { await deps.closeOwnPages(); }
+    }
+  });
+}
+
+if (process.argv[1] && /acgl2-portal-tunnel-probe\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).catch((e: unknown) => { console.error(`[acgl2-tunnel] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+    const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
+    await exitAfterClosingOwnPages(code);
+  });
+}

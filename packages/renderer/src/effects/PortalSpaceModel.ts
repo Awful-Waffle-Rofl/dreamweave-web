@@ -148,6 +148,19 @@ function rollSegmentAngle(rotStart: number, rotDuration: number, rotStartAngle: 
   return (rotEndAngle - rotStartAngle) * lvl * (1 / 1024) + rotStartAngle;
 }
 
+/** teleportCurVDist while `state` is a fade, else null (no override this pass). */
+function fadeViewDistance(state: TeleportAnimState, transitionStart: number, gameVDist: number, now: number): number | null {
+  const S = TeleportAnimState;
+  const fadeT = Math.min(1, (now - transitionStart) / TELEPORT_ANIM_FADE_TIME);
+  if (state === S.WorldFadeOut || state === S.TunnelFadeOut) {
+    return (TRANSITION_VIEW_PLANE_DISTANCE - gameVDist) * getAnimLevel(fadeT) * (1 / 1024) + gameVDist;
+  }
+  if (state === S.TunnelFadeIn || state === S.WorldFadeIn) {
+    return (gameVDist - TRANSITION_VIEW_PLANE_DISTANCE) * getAnimLevel(fadeT) * (1 / 1024) + TRANSITION_VIEW_PLANE_DISTANCE;
+  }
+  return null;
+}
+
 /**
  * The view-distance ratio the WORLD camera takes on one UseTime pass (g / v;
  * null = the game's own projection). Outside the tunnel the fade's override
