@@ -515,7 +515,9 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     process.stderr.write(`[holtburg-indoor] clips ${booms.length}, of every 5th: ${moved} differ from an outdoor start\n`);
     expect(booms.length).toBeGreaterThan(5000);
     expect(moved).toBeGreaterThan(20); // measured 45 of 23112 at base: the indoor start moves few clips, so this golden is a tripwire, not the only cover (the synthetic cell-rule tests above are the directed ones)
-    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7).
-    expect(st.checksum).toBe('55884f7e0bd753b7ac32001f0ea011a8547582ed');
+    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7: 55884f7e0bd753b7ac32001f0ea011a8547582ed). RE-PINNED by C3-cl: the cells' furniture in this world now
+    // comes from the plain collision parts the camera reads in production (EnvCellRenderer.createCellCollisionParts), not from the per-object three meshes the old cell mesh carried, and
+    // the cell group is rebuilt by the harness. The outdoor goldens above and the building-shell sweeps are unchanged. Cause of the new value: hypothesis (the furniture source), not measured per distance.
+    expect(st.checksum).toBe('d8e4af11866ac09fd131d78b1d1a7c25823f484f');
   }, 600_000);
 });

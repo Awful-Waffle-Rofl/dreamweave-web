@@ -31,6 +31,7 @@ import { sampleCanvasLuma, type LumaScratch } from '../packages/renderer/src/sce
 import { sanitizeClientWorld } from '../services/ws-tcp-bridge/src/clientWorld';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 // ── Telemetry ─────────────────────────────────────────────────────────
 
@@ -283,6 +284,7 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
 
   it('from every cell\'s centre the body stays in a cell, the PVS draws, and lit front faces are in view', () => {
     const ray = new THREE.Raycaster();
+    const cellGeo = new Map<number, THREE.Group | null>();
     const blind: string[] = [];
     const stray: string[] = [];
     for (const id of ids) {
@@ -299,7 +301,14 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
       dr.applyPortalVisibility(found);
       expect(dr.drawnCellCount).toBeGreaterThan(0);
       group.updateMatrixWorld(true);
-      const drawn = group.children.filter((c) => c.visible);
+      // C3-cl: the cells hold no mesh (acgl2 draws them): the drawn cells' geometry is rebuilt as the old cell mesh was, from the dungeon view record's PVS answer.
+      const drawn: THREE.Object3D[] = [];
+      for (const [cellId, slot] of dr.record.cells) {
+        if (!slot.visible) continue;
+        let g = cellGeo.get(cellId);
+        if (g === undefined) { g = cellGeometryGroup(ecr, cellId); cellGeo.set(cellId, g); }
+        if (g) drawn.push(g);
+      }
       // Eye height above the cell floor, looking level and slightly down, 16 headings: the front faces hit.
       const eye = new THREE.Vector3(gx, feet + 1.6, gy);
       let hits = 0;
