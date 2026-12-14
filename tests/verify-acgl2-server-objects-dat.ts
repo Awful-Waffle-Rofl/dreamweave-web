@@ -21,7 +21,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import type { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
-import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.js';
+import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { attachHeldChild, buildWieldedItemMesh, heldItemPlacement, itemVisualDescOf, serverObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';

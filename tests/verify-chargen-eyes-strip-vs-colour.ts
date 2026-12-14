@@ -17,6 +17,7 @@ import {
   appearanceRollLists, defaultRandomSource, randomizeAppearance, resetAppearance, scriptedRandomSource, RETAIL_RAND_MAX,
 } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { CharacterModelBuilder } from '../packages/renderer/src/models/CharacterModelBuilder.js';
+import { buildCharacterModel } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 
 const randFor = (draw: number, n: number): number => Math.ceil((draw * (RETAIL_RAND_MAX + 1)) / n);
 
@@ -107,9 +108,10 @@ describe('BUG.chargen-eyes-strip-sent-as-eye-colour — the model builder', () =
 
   it('picks eyeStripList[eyesStrip] for the eye texture and eyeColorList[eyeColor] for its palette', () => {
     const calls: Array<{ tex?: Map<number, Map<number, number>>; pal?: number[] }> = [];
+    const setups = { createSetupMeshWithOverrides: (_s: number, _d: number, _p: unknown, tex?: Map<number, Map<number, number>>, pal?: number[]) => { calls.push({ tex, pal }); return new THREE.Group(); } };
     const builder = new CharacterModelBuilder(
       {} as never,
-      { createSetupMeshWithOverrides: (_s: number, _d: number, _p: unknown, tex?: Map<number, Map<number, number>>, pal?: number[]) => { calls.push({ tex, pal }); return new THREE.Group(); } } as never,
+      setups as never,
       { getBaseEffect: () => null } as never,
       {
         loadPaletteColors: (id: number) => new Array(2048).fill(id),
@@ -117,7 +119,7 @@ describe('BUG.chargen-eyes-strip-sent-as-eye-colour — the model builder', () =
       } as never,
     );
     (builder as unknown as { charGen: unknown }).charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]) }]]) };
-    const group = builder.buildCharacterModel(Heritage.Aluvian, Gender.Male, appearance({ eyesStrip: 9, eyeColor: 2 }));
+    const group = buildCharacterModel(builder, setups as never, Heritage.Aluvian, Gender.Male, appearance({ eyesStrip: 9, eyeColor: 2 }));
     expect(group).not.toBeNull();
     expect(calls).toHaveLength(1);
     // Strip 9's texture swap, not strip 2's.

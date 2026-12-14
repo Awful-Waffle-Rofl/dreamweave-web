@@ -31,7 +31,7 @@ import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailC
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
-import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
+import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';

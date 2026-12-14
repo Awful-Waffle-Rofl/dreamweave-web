@@ -390,7 +390,8 @@ for (const era of ERA_CASES) {
       const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
       const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
       const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-      const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+      const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+      const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
       const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
       const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
       const { closureLeaves } = await import('../tools/lib/chargen-prefetch-plan.js');
@@ -404,7 +405,7 @@ for (const era of ERA_CASES) {
         },
       });
       const tm = new TextureManager(db); const mf = new MaterialFactory(db, tm); const mr = new ModelRenderer(db, mf);
-      const smr = new SetupModelRenderer(db, mr); const cr = new ClothingRenderer(db, smr, mr, mf); const am = new AppearanceManager(db);
+      const smr = new SetupModelRenderer(db, mr); const cr = new ClothingTables(db); const am = new AppearanceManager(db);
       const builder = new CharacterModelBuilder(db, smr, cr, am);
       const sexes = builder.sexes();
       expect(sexes.length).toBeGreaterThan(0);
@@ -424,7 +425,7 @@ for (const era of ERA_CASES) {
           };
           const critical = await closureLeaves(real, chargenAppearanceIds(sex, a, builder.prefetchSources));
           reads.clear();
-          builder.buildCharacterModel(heritage, gender, a);
+          buildCharacterModel(builder, smr, heritage, gender, a);
           const leaves = [...reads].filter((id) => isPortalLeaf(id) && real.hasFile(id));
           expect(leaves.length).toBeGreaterThan(0);
           const notWarm = leaves.filter((id) => !optionLeaves.has(id)).map((id) => id.toString(16));

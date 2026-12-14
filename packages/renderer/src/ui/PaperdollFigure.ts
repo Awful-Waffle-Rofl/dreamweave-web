@@ -5,7 +5,7 @@
  * from palettes that were not resident yet).
  */
 import type { FeedAppearance } from '../dreamweave/acgl2/objectFeed.js';
-import type { AppearanceData } from '../models/AppearanceOverrides.js';
+import type { AppearanceData } from '@ac/world-geom/appearance.js';
 import type { PaperdollFigureSource } from './UIHost.js';
 import type { ExamineFigureSource } from './ExamineCreatureView.js';
 

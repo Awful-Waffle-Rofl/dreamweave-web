@@ -2,7 +2,7 @@
  * UX.chargen-preview-no-placeholder — the portal files the chargen / barber
  * preview reads, so a streamed set can fetch them before the player asks.
  *
- * Every id here is what CharacterModelBuilder.buildCharacterModel reads for
+ * Every id here is what CharacterModelBuilder.buildCharacterLook reads for
  * some choice, as a closure root (DatClosure walks a Setup / GfxObj /
  * SurfaceTexture down to its textures and their palettes). The structural
  * files the walk starts from — the CharGen 0x0E000002, PaletteSets 0x0F,
@@ -133,7 +133,7 @@ export function chargenOptionIds(sex: SexCG, src: ChargenPrefetchSources, herita
   return [...ids];
 }
 
-/** What one build of `appearance` reads (buildCharacterModel + buildCompositePalette). */
+/** What one build of `appearance` reads (buildCharacterLook + buildCompositePalette). */
 export function chargenAppearanceIds(sex: SexCG, appearance: AppearanceInfo, src: ChargenPrefetchSources, setupIdOverride = 0): number[] {
   const { ids, add } = collector();
   addSetup(add, src, setupIdOverride || sex.setupId);

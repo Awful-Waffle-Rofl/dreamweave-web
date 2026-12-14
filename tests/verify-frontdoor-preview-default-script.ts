@@ -176,21 +176,21 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-    const { defaultAppearanceFor, PreviewFigures } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+    const { defaultAppearanceFor, PreviewFigures, buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
     const { createPreviewEffects } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/effects.js');
     const db = openDat(DAT_PATHS.portal);
     const textures = new TextureManager(db);
     const materials = new MaterialFactory(db, textures);
     const models = new ModelRenderer(db, materials);
     const setups = new SetupModelRenderer(db, models);
-    const builder = new CharacterModelBuilder(db, setups, new ClothingRenderer(db, setups, models, materials), new AppearanceManager(db));
+    const builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
     const sex = builder.getSexCG(5 as never, 1 as never)!;
     setupId = sex.setupId;
     defaultScript = setups.loadSetupModel(setupId)?.defaultScript;
-    figure = builder.buildCharacterModel(5 as never, 1 as never, defaultAppearanceFor(sex))!;
+    figure = buildCharacterModel(builder, setups, 5 as never, 1 as never, defaultAppearanceFor(sex))!;
     scene = new THREE.Scene();
     scene.add(figure);
     const setupDefaultScript = (id: number) => setups.loadSetupModel(id)?.defaultScript;
@@ -199,7 +199,7 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     const { ParticleEmitterInfo } = await import('../packages/dat-parser/src/file-types/ParticleEmitterInfo.js');
     const { resolveEmitterSprite } = await import('../packages/renderer/src/effects/EmitterSprite.js');
     dat = {
-      db, textures, materials, setups, builder, sex, defaultAppearanceFor, PreviewFigures, createPreviewEffects, TextureManager,
+      db, textures, materials, setups, builder, sex, buildCharacterModel, defaultAppearanceFor, PreviewFigures, createPreviewEffects, TextureManager,
       setupDefaultScript, DatReader, ParticleEmitterInfo, resolveEmitterSprite,
     };
   }, 120_000);
@@ -228,7 +228,7 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
 
   it('100 rounds of attach / update / detach leave the scene as it was', () => {
     const s = new THREE.Scene();
-    const f = dat.builder.buildCharacterModel(5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
+    const f = dat.buildCharacterModel(dat.builder, dat.setups, 5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
     s.add(f);
     const baseline = s.children.length;
     const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript });
@@ -301,7 +301,7 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
   it('an emitter whose sprite carries no texture is left out (no solid squares)', () => {
     const hidden = { getFileData: (id: number) => ((id >>> 0) === 0x060038af ? null : dat.db.getFileData(id)) };
     const s = new THREE.Scene();
-    const f = dat.builder.buildCharacterModel(5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
+    const f = dat.buildCharacterModel(dat.builder, dat.setups, 5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
     s.add(f);
     const baseline = s.children.length;
     const fx: PreviewEffects = dat.createPreviewEffects(s, { db: hidden, textures: new dat.TextureManager(hidden), setupDefaultScript: dat.setupDefaultScript });
@@ -330,7 +330,7 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
       optionRoots: () => [],
       appearanceRoots: () => [],
       prepareAppearance: async () => [],
-      buildAppearance: () => ({ group: dat.builder.buildCharacterModel(5, 1, app), misses: [], unknownReads: [] }),
+      buildAppearance: () => ({ group: dat.buildCharacterModel(dat.builder, dat.setups, 5, 1, app), misses: [], unknownReads: [] }),
       // The real release (PreviewFigures.releaseExcept) over the real texture and material caches.
       releaseExcept: (live: Iterable<THREE.Object3D>) => dat.PreviewFigures.prototype.releaseExcept.call({ materials: dat.materials, textures: dat.textures, lod: { updateParts() {} } }, live),
     };
