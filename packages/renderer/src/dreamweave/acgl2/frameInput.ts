@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
+import { readCameraFrame } from './cameraFrame.js';
 
 /** What the frame input reads from the world (SkyboxRenderer owns the lights; the scene owns the fog). */
 export interface FrameInputSources extends Partial<OptionSources> {
@@ -37,7 +38,6 @@ export interface FrameInputSources extends Partial<OptionSources> {
   sky?(): SkyFrameInput;
 }
 
-const M = new THREE.Matrix4();
 const SUN_DIR = new THREE.Vector3();
 const RAW = { r: 0, g: 0, b: 0 };
 
@@ -86,15 +86,7 @@ export class FrameInputBuilder {
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
     const { camera, scene, sun, ambient } = this.src;
-    if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
-    M.copy(camera.matrixWorld).invert();
-    M.toArray(this.view as unknown as number[]);
-    this.proj.set(camera.projectionMatrix.elements);
-    // Move the mirror from proj to view (column-major: row 0 is elements 0, 4, 8, 12).
-    const v = this.view, p = this.proj;
-    for (let c = 0; c < 4; c++) { v[c * 4] = -v[c * 4]; p[c * 4] = -p[c * 4]; }
-    const e = camera.matrixWorld.elements;
-    this.cameraPos[0] = e[12]; this.cameraPos[1] = e[13]; this.cameraPos[2] = e[14];
+    readCameraFrame(camera, this.view, this.proj, this.cameraPos);
 
     SUN_DIR.copy(sun.position).sub(sun.target.position);
     if (SUN_DIR.lengthSq() > 0) SUN_DIR.normalize(); else SUN_DIR.set(0, 1, 0);

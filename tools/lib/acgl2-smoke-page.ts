@@ -374,14 +374,12 @@ function main(): unknown {
   //     off the two are equal (the control: a draw that ignored the map would fail the first check, one that always darkened would fail the second).
   {
     const sh = a.programs!.programs.get('shadow')!;
-    const dtex = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, dtex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 256, 256);
-    const dfb = gl.createFramebuffer()!;
+    // acgl2's OWN near-cascade map (draw/ShadowPass.ts ensureMap: a DEPTH_COMPONENT24 texture and its depth-only framebuffer), the objects the host's frame draws its casters into.
+    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; mapSize: number } }).shadowPass;
+    const made = shp.ensureMap(256);
+    const dfb = shp.mapFramebuffer!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dfb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dtex, 0);
-    gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
-    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const complete = made && shp.mapSize === 256 && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     const bigGround = meshBatch({ positions: new Float32Array([-3, -3, 0.5, 3, -3, 0.5, 0, 3, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1] });
     const occluder = meshBatch(tri(0.2));
     a.parts!.set(40, translate(ORIGIN, 0, 0), [ORIGIN, 0, 0], 0);
@@ -401,7 +399,7 @@ function main(): unknown {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
       a.invalidateGlState(); a.cache.resetFrame();
-      a.setShadowReceiver(on ? { texture: dtex, map, sun: [0, 0, 1], strength: 1, offset: 0, bias: 0.002 } : null);
+      a.setShadowReceiver(on ? { map, sun: [0, 0, 1], strength: 1, offset: 0, bias: 0.002 } : null); // no texture: the receiver samples the pass's own map
       a.drawList(new Int32Array([PIPE_MESH_OPAQUE, bucket4, 40, 0, bigGround.firstIndex, bigGround.count]), 1, undefined, true);
       e.err(`shadow: ground draw (receiver ${on ? 'on' : 'off'})`);
       const b = new Uint8Array(W * H * 4);
@@ -412,11 +410,10 @@ function main(): unknown {
     const onBuf = drawGround(true), offBuf = drawGround(false);
     const inShadow = px(onBuf, sx, sy), litBeside = px(onBuf, lx, ly), offBehind = px(offBuf, sx, sy), offBeside = px(offBuf, lx, ly);
     const darker = inShadow[0] < litBeside[0] - TOL * 3;
-    results.push({ name: 'shadow: the framebuffer with a depth texture is complete', samples: [], ok: complete });
+    results.push({ name: 'shadow: acgl2 allocates its own map (a depth texture and a complete depth-only framebuffer)', samples: [], ok: complete });
     results.push({ name: 'shadow: a ground pixel behind the occluder is darker than one beside it (receiver on)', samples: [{ name: 'px', x: sx, y: sy, got: inShadow, want: litBeside, ok: darker }], ok: darker, note: `shadowed ${inShadow} lit ${litBeside}` });
     results.push({ name: 'shadow: the pixel beside the occluder is the receiver-off pixel (only the shadowed one changes)', samples: [], ok: near(litBeside, offBeside), note: `${litBeside} vs ${offBeside}` });
     results.push({ name: 'shadow: control - with the receiver off the pixel behind the occluder is as lit as the one beside it', samples: [], ok: near(offBehind, offBeside), note: `${offBehind} vs ${offBeside}` });
-    gl.deleteFramebuffer(dfb); gl.deleteTexture(dtex);
   }
 
   // 8c. M6 wide parts: a Sky Rift decor disc is a faded ADDITIVE part (alpha x (1 - part translucency), SRC_ALPHA / ONE, no depth write) thousands of times larger than any

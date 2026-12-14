@@ -553,19 +553,21 @@ export class Acgl2 {
   get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
 
   /**
-   * M6 sun shadows, step 1 of 2 (call after `beginFrame`, before `drawOpaque`): clear the host's cascade map `framebuffer` (size x size) and draw the NEAR-cascade casters (`world.casters`)
-   * depth-only into it; `map` is world -> [0,1]^3 (column-major f64, the host's `shadow.matrix`). The host's own shadow pass does not run on such a frame. The caller's
-   * GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = the map was cleared and nothing is in the light box), or -1 when it did NOT clear and draw
-   * (the world or programs are not ready, acgl2 is unhealthy, or no frame has begun): the host then must not set a receiver, because the map holds nothing of this frame.
+   * M6 sun shadows, step 1 of 2 (call after `beginFrame`, before `drawOpaque`): clear acgl2's own near-cascade map (`size` x `size`, allocated here on the first call and again when
+   * `size` changes) and draw the NEAR-cascade casters (`world.casters`) depth-only into it; `map` is world -> [0,1]^3 (column-major f64, from the host's fit,
+   * packages/world-geom/src/shadowFit.ts). The caller's GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = the map was
+   * cleared and nothing is in the light box), or -1 when it did NOT clear and draw (the world or programs are not ready, acgl2 is unhealthy, no frame has begun, or the map could not
+   * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
    */
-  drawShadowCasters(framebuffer: WebGLFramebuffer, size: number, map: ArrayLike<number>): number {
+  drawShadowCasters(size: number, map: ArrayLike<number>): number {
     const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
+    if (!sp.ensureMap(size)) return -1;
     const n = sp.build(w, map, this.frameCamera);
     w.stats.shadowCasters = n;
-    // The map is cleared here, every frame: on a frame acgl2 owns the near cascade the host's own shadow pass does not run, so nothing else clears it.
-    this.cache.bindDrawFramebuffer(framebuffer);
-    this.cache.viewport(0, 0, size, size);
+    // The map is cleared here, every frame: nothing else writes it.
+    this.cache.bindDrawFramebuffer(sp.mapFramebuffer);
+    this.cache.viewport(0, 0, sp.mapSize, sp.mapSize);
     this.cache.setScissorTest(false);
     this.cache.depthMask(true);
     this.gl.clearDepth(1);

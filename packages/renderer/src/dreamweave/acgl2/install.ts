@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
-import { acgl2ShadowRecord, noteThreeOffFrame, threeOffGate } from '../gfx/shadows/live.js';
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { noteThreeOffFrame, threeOffGate } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
@@ -64,9 +65,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setListFix?(on: boolean): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
-  /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into the host's map, and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
-  drawShadowCasters?(framebuffer: WebGLFramebuffer, size: number, map: ArrayLike<number>): number;
-  setShadowReceiver?(r: { texture: WebGLTexture; map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
+  /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
+  drawShadowCasters?(size: number, map: ArrayLike<number>): number;
+  setShadowReceiver?(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -451,40 +452,23 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const drawsFrame = (): boolean =>
     handle.enabled && instance !== null && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
-  // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass fits the near cascade only (live.ts acgl2ShadowRecord.takeover).
+  // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host fits the near cascade into the shadow record (shadowHost.ts; the record's `takeover` is
+  // this predicate). acgl2 owns the map and the casters (`Acgl2.drawShadowCasters`): there is no three map, target or pass.
   const takeoverNow = (): boolean => shadowWanted(handle.knobs) && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
-  const claimShadowTakeover = (): void => { acgl2ShadowRecord.takeover = takeoverNow; };
+  const claimShadowTakeover = (): void => { shadowRecord.takeover = takeoverNow; };
   const releaseShadowTakeover = (): void => {
-    if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
+    if (shadowRecord.takeover === takeoverNow) shadowRecord.takeover = null;
   };
 
-  // M6 sun shadow (`knobs.shadow`): the near cascade map is three's; its framebuffer and depth texture come from public GL queries after binding its render target, kept while the
-  // target is the same object (three reallocates a map only on a size change or after it was freed).
-  let shTarget: unknown = null;
-  let shFb: WebGLFramebuffer | null = null;
-  let shTex: WebGLTexture | null = null;
+  // M6 sun shadow (`knobs.shadow`): the fit of this frame (the shadow record, valid only when the host fitted) is drawn and set as the receiver, in the frame's shadow step after `beginFrame`.
   const shSun = [0, 1, 0];
-  const shRecv = { texture: null as unknown as WebGLTexture, map: acgl2ShadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
+  const shRecv = { map: shadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
   const shadowStep = (a: Acgl2Instance): void => {
-    const rec = acgl2ShadowRecord;
-    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
-    const r = host.renderer!;
-    if (rec.target !== shTarget) {
-      shTarget = rec.target; shFb = null; shTex = null;
-      const gl = r.getContext() as WebGL2RenderingContext;
-      const prev = r.getRenderTarget();
-      try {
-        r.setRenderTarget(rec.target as THREE.WebGLRenderTarget);
-        shFb = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-        // A depth TEXTURE attachment (the map is sampled), not a renderbuffer: the type says which the name is.
-        const isTex = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.TEXTURE;
-        shTex = isTex ? gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) as WebGLTexture | null : null;
-      } finally { r.setRenderTarget(prev); }
-    }
-    if (!shFb || !shTex) return;
-    if (a.drawShadowCasters(shFb, rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
+    const rec = shadowRecord;
+    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || !drawsFrame()) return;
+    if (a.drawShadowCasters(rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
-    shRecv.texture = shTex; shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
+    shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);
     rec.drawn = true;
   };
@@ -514,7 +498,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   function hookBody(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
-    acgl2ShadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
+    shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames (live.ts casterShadowsLive)
     // A frame acgl2 cannot draw is the matrix walk and a clear: acgl2 is off or not built, the context is lost, the view has no feed (indoors without the cell feed), or the camera
     // lacks the world mirror (acgl2's winding assumes it; every real camera has it, CORE.18). Nothing is handed to three.
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
@@ -684,8 +668,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const onLost = (): void => { contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); }; // the feed's last-frame pick data is gone with the context
   const redrawViews = (): void => { try { deps.onRestored?.(); } catch (err) { log('[acgl2] views redraw after context restore threw', err); } };
   const onRestored = (): void => {
-    // The shadow map's framebuffer and depth texture were looked up in the old context: forget them, the next shadow step looks them up again.
-    shTarget = null; shFb = null; shTex = null;
     const a = instance;
     if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); return; }
     try {

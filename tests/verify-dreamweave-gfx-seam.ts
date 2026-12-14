@@ -28,7 +28,7 @@ import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
@@ -1270,7 +1270,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
-        .toEqual([['shadows'], [], [], ['scaffold', 'shadows']]);
+        .toEqual([[], [], [], ['scaffold', 'shadows']]); // the shadows feature is a frame hook only: acgl2 samples the map itself, no three shader step
     } finally {
       inst.uninstall(); // a failed assertion must not leak a phase's upstream hook into later tests
     }

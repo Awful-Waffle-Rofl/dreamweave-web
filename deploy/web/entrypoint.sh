@@ -57,7 +57,7 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"doorwayPlanes": *false' "$ENV_FILE" && DOORWAY_PLANES_OFF=1 || true
   # The indoor backdrop clip (packages/renderer/src/dreamweave/world/backdropClip.ts) is on by default; its kill switch is written only from an env file saying `"backdropClip": false` (no ACJS_* variable).
   grep -q '^ *"backdropClip": *false' "$ENV_FILE" && BACKDROP_CLIP_OFF=1 || true
-  # The indoor sun-shadow skip (packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.ts) is on by default; its kill switch is written only from an env file saying `"shadowIndoorSkip": false` (no ACJS_* variable).
+  # The indoor sun-shadow skip (packages/renderer/src/dreamweave/acgl2/shadowHost.ts) is on by default; its kill switch is written only from an env file saying `"shadowIndoorSkip": false` (no ACJS_* variable).
   grep -q '^ *"shadowIndoorSkip": *false' "$ENV_FILE" && SHADOW_INDOOR_SKIP_OFF=1 || true
 fi
 EDITION="${EDITION:-webac}"

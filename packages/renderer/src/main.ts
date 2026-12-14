@@ -178,7 +178,8 @@ import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, door
 import { DoorwayQueries, applyQuerySuspension, chooseDoorwayQueries, queryRuleForced, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { createWorldPoolLodUpdate } from './dreamweave/perf/poolLod.js';
-import { acgl2ShadowRecord, cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -3612,7 +3613,7 @@ async function main() {
   let playerModel: THREE.Group | null = null;
   // DreamWeave perf (perf-lab lead 2, dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=0` off): a server object outside the
   // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
-  // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
+  // The shadow expectation, the near-cascade volume and the shadow fit's safety net (the shadow record's onFit listener) are wired in
   // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
   // DreamWeave perf (perf/indoor-unreached-hide, dreamweave/perf/unreachedCells.ts, `?unreachedobjects=0` off): in a dungeon a root in an env cell the portal
   // flood from the CAMERA's cell does not reach is suppressed too, though the PVS-only dungeon draw keeps it (the rooms behind a wall). Null = judge by the frustum alone.
@@ -3651,12 +3652,7 @@ async function main() {
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
     cellOf: (root) => objectFloodCell(envCellOf(root), playerCellForFlood(playerInDungeon, dungeonLandblockId)), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
-    sunShadowsLive,
-    shadowPassGate,
-    threeOff: threeOffOn,
-    acgl2Shadow: acgl2ShadowRecord,
-    nearCasterRecord,
-    nearCasterHook,
+    shadow: shadowRecord,
   });
   /**
    * Whether the cell renderers draw an env cell this frame, as a server object in it sees it (updateInteriorVisibility): the dungeon stream's PVS (a cell the PVS hid that last frame's camera

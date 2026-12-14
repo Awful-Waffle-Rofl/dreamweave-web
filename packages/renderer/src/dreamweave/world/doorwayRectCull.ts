@@ -68,7 +68,7 @@
  * draw (gfx/shadows/live.ts; `castShadow` alone lingers after shadows leave the effects, so it is not the test). Every
  * clipped part carries castShadow, so that kept most of the doorway-held parts (about 300 of 580 object draws at the
  * town view). With the rule on, a caster is culled like any other part and listed in `cullHiddenCasters`: the pass
- * (gfx/shadows/pass.ts drawMaps) shows the list for its cascades and hides it again, so the shadows are unchanged and
+ * (gfx/shadows/pass.ts drawMaps, deleted in C7: acgl2 draws its casters from its own rows) showed the list for its cascades and hid it again, so the shadows are unchanged and
  * only the world draw loses the draw. That is correct only inside one window, main.ts's per-frame order: this
  * update, then sceneManager.render() (the caster pass runs inside it, ahead of the world draw), then afterRender
  * (which empties the list). A caller that renders the pass outside that window sees an empty list and draws nothing

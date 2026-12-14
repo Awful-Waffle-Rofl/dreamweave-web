@@ -879,7 +879,7 @@ const lightsTotal8: Ablation = {
 };
 
 /**
- * shadows.indoorskip.off: the A/B for perf/indoor-shadow-skip (packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.ts, `?shadowindoorskip=`). It ADDS work: with the
+ * shadows.indoorskip.off: the A/B for perf/indoor-shadow-skip (packages/renderer/src/dreamweave/acgl2/shadowHost.ts, `?shadowindoorskip=`). It ADDS work: with the
  * switch on (the DreamWeave default) the sun shadow pass is skipped on an indoor frame that draws no landscape (the viewer is in a surface building, no outside portal is
  * in view and the near plane stays in the viewer's cell), because no `landscape` or `object` receiver is in that frame; the row puts the pass back through
  * `__ac.gfxDebug.set('shadowIndoorSkip', false)`, so its delta is the candidate's saving at the pose. Apply remembers where the switch was (the report's `indoorSkip`) and revert
@@ -892,7 +892,7 @@ const SHADOW_INDOOR_SKIP_NAME = 'shadows.indoorskip.off';
 const shadowsIndoorSkipOff: Ablation = {
   name: SHADOW_INDOOR_SKIP_NAME,
   addsWork: true,
-  describe: 'puts the sun shadow caster pass back on indoor frames that draw no landscape (gfxDebug shadowIndoorSkip off): the pass is otherwise skipped there (dreamweave/gfx/shadows/indoorSkip.ts), because only the no-sun cell kinds are drawn and no map is read; the row\'s delta is what the indoor shadow skip saves at the pose, and it reads 0 in base (refused as vacuous) outdoors, in a dungeon or with a doorway in view',
+  describe: 'puts the sun shadow caster pass back on indoor frames that draw no landscape (gfxDebug shadowIndoorSkip off): the pass is otherwise skipped there (dreamweave/acgl2/shadowHost.ts), because only the no-sun cell kinds are drawn and no map is read; the row\'s delta is what the indoor shadow skip saves at the pose, and it reads 0 in base (refused as vacuous) outdoors, in a dungeon or with a doorway in view',
   apply: `(() => {
     const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}]) return { already: true, touched: [] };

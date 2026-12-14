@@ -110,7 +110,7 @@ export function doorwayPlanesConfigOff(): boolean { return doorwayPlanesOff; }
 export function backdropClipConfigOff(): boolean { return backdropClipOff; }
 
 /**
- * config.json `"shadowIndoorSkip": false` was handed to `setEdition` in the DreamWeave edition: the sun-shadow pass's indoor skip (dreamweave/gfx/shadows/indoorSkip.ts) stands down for
+ * config.json `"shadowIndoorSkip": false` was handed to `setEdition` in the DreamWeave edition: the sun-shadow pass's indoor skip (dreamweave/acgl2/shadowHost.ts) stands down for
  * this deployment, with no rebuild and no URL: the pass then runs on every frame the preset asks for it, as before the skip existed. False before `setEdition` runs and for a config
  * without the key (the skip is on by default in DreamWeave).
  */
