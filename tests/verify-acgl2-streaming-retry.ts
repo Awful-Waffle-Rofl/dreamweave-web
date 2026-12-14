@@ -10,7 +10,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { TextureArrays } from '../packages/acgl2/src/gl/TextureArrays.js';
 import { Acgl2, BLOCK_SIZE, CellLib, CellLoader, ModelLib, OVERRIDE_REFUSED, WorldLoader, type Acgl2Dats, type CellData, type FrameInput, type ObjectRec } from '../packages/acgl2/src/index.js';
-import { MISS_GIVE_UP_MS, MISS_POLL_MS, readStruct, setMissClock, structuralMisses } from '../packages/acgl2/src/world/MissGate.js';
+import { MISS_GIVE_UP_MS, MISS_POLL_MS, NO_MISSES, readStruct, setMissClock, startMissRecord, structuralMisses, takeMissRecord } from '../packages/acgl2/src/world/MissGate.js';
+import { isWorldReady } from '../packages/acgl2/src/world/Readiness.js';
+import { POLL_REBUILDS_PER_TICK } from '../packages/acgl2/src/world/WorldLoader.js';
+import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
 import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
@@ -33,6 +36,8 @@ class StreamedDat {
     return f.slice(0);
   }
   hasFile(id: number): boolean { return this.files.has(id); }
+  /** The store's resident peek (`DatDatabase.isResident`): no miss, no read, no copy. */
+  isResident(id: number): boolean { return this.here.has(id); }
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------ textures
@@ -216,7 +221,7 @@ function infoBytes(id: number, stabId: number): ArrayBuffer {
   dv.setFloat32(o + 12, 1, true); // frame: origin (0,0,0), orientation w = 1
   return buf;
 }
-function streamedWorld(cell: StreamedDat): { a: Acgl2; frame: (n: number) => number } {
+function streamedWorld(cell: StreamedDat): { a: Acgl2; gl: WebGL2RenderingContext; frame: (n: number) => number } {
   const fake = createFakeGl();
   const a = new Acgl2({ gl: fake.gl });
   expect(a.finishPrograms()).toBeNull();
@@ -233,6 +238,7 @@ function streamedWorld(cell: StreamedDat): { a: Acgl2; frame: (n: number) => num
   };
   return {
     a,
+    gl: fake.gl,
     frame: (n: number) => {
       a.beginFrame(view(BX * BLOCK_SIZE + 96, BY * BLOCK_SIZE + 96, 800, n));
       a.drawOpaque({ framebuffer: null, width: 64, height: 64 });
@@ -280,8 +286,9 @@ describe('acgl2 landblocks: terrain that has not arrived is loaded when the arri
     const cell = new StreamedDat().add(blockId(BX, BY), landblockBytes(blockId(BX, BY), false));
     const { a } = streamedWorld(cell);
     expect(a.loadBlock(blockId(BX, BY), false)).toBe(false);
+    const reads = cell.reads;
     a.retryAfterArrival();
-    expect(cell.reads).toBeGreaterThan(1); // retried within the window
+    expect(cell.reads).toBe(reads); // the peek says the terrain file is not here: no read is spent on it
     now += 3 * MISS_GIVE_UP_MS;
     a.retryAfterArrival(true);
     expect(a.stats.blocksLoaded).toBe(0);
@@ -340,15 +347,21 @@ describe('acgl2 landblock objects: a model that was on its way when the block wa
   });
 
   /** A block with one static per entry of `models` (model id -> its streamed file); `objectFor` is the real chain's stand-in that answers null while the model is not here. */
-  function blockWith(models: Map<number, StreamedDat>) {
+  function blockWith(models: Map<number, StreamedDat>, count = 1) {
     const id = blockId(BX, BY);
     const stabs = [...models.keys()];
-    const info = new ArrayBuffer(12 + stabs.length * 32 + 4);
-    const dv = new DataView(info);
-    dv.setUint32(0, infoId(BX, BY), true); dv.setUint32(8, stabs.length, true);
-    stabs.forEach((sid, k) => { dv.setUint32(12 + k * 32, sid, true); dv.setFloat32(12 + k * 32 + 12, 1, true); });
-    const cell = new StreamedDat().add(id, landblockBytes(id, true), true).add(infoId(BX, BY), info, true);
-    const { a } = streamedWorld(cell);
+    const cell = new StreamedDat();
+    const ids: number[] = [];
+    for (let k = 0; k < count; k++) {
+      const bid = blockId(BX + k, BY), iid = infoId(BX + k, BY);
+      const info = new ArrayBuffer(12 + stabs.length * 32 + 4);
+      const dv = new DataView(info);
+      dv.setUint32(0, iid, true); dv.setUint32(8, stabs.length, true);
+      stabs.forEach((sid, j) => { dv.setUint32(12 + j * 32, sid, true); dv.setFloat32(12 + j * 32 + 12, 1, true); });
+      cell.add(bid, landblockBytes(bid, true), true).add(iid, info, true);
+      ids.push(bid);
+    }
+    const { a, gl } = streamedWorld(cell);
     const lib = a.lib as ModelLib & { objectFor: ModelLib['objectFor'] };
     const made = new Map<number, ObjectRec>();
     lib.objectFor = (objId: number): ObjectRec | null => {
@@ -364,7 +377,7 @@ describe('acgl2 landblock objects: a model that was on its way when the block wa
       made.set(objId, rec);
       return rec;
     };
-    return { a, cell, id };
+    return { a, gl, cell, id, ids };
   }
 
   it('progress extends the window: a block whose models arrive one by one stays on the per-signal retry past 2 minutes of wall time', () => {
@@ -402,6 +415,124 @@ describe('acgl2 landblock objects: a model that was on its way when the block wa
     now += MISS_POLL_MS;
     a.retryAfterArrival(true);
     expect(a.loader!.blocks.get(id)!.statics).toBe(1);
+  });
+
+  it('PIN: the slow poll rebuilds a stuck block only when a file it missed is resident: 6 stuck blocks and no arrival cost no rebuild', () => {
+    const m1 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const { a, cell, ids } = blockWith(new Map([[0x02000001, m1]]), 6);
+    for (const id of ids) expect(a.loadBlock(id, true)).toBe(true);
+    const r0 = cell.reads;
+    a.retryAfterArrival(true); a.retryAfterArrival(true);
+    expect(cell.reads).toBe(r0); // nothing was read, nothing rebuilt
+  });
+
+  it('PIN: when the file arrives the poll rebuilds the waiting blocks, at most POLL_REBUILDS_PER_TICK per tick (a signal rebuilds all of them)', () => {
+    const m1 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const { a, ids } = blockWith(new Map([[0x02000001, m1]]), 6);
+    for (const id of ids) a.loadBlock(id, true);
+    m1.arrive(0x02000001);
+    const done = (): number => ids.filter((id) => a.loader!.blocks.get(id)!.statics === 1).length;
+    a.retryAfterArrival(true);
+    expect(done()).toBe(POLL_REBUILDS_PER_TICK);
+    a.retryAfterArrival(true);
+    expect(done()).toBe(6);
+    // The signal path takes every ready block at once.
+    const m2 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const w2 = blockWith(new Map([[0x02000001, m2]]), 6);
+    for (const id of w2.ids) w2.a.loadBlock(id, true);
+    m2.arrive(0x02000001);
+    w2.a.retryAfterArrival();
+    expect(w2.ids.filter((id) => w2.a.loader!.blocks.get(id)!.statics === 1).length).toBe(6);
+  });
+
+  it('PIN: the poll timer does nothing while the GL context is lost, and runs again when it is back', () => {
+    vi.useFakeTimers();
+    const cell = new StreamedDat().add(blockId(BX, BY), landblockBytes(blockId(BX, BY), false));
+    const { a, gl } = streamedWorld(cell);
+    let lost = true;
+    (gl as unknown as { isContextLost: () => boolean }).isContextLost = () => lost;
+    expect(a.loadBlock(blockId(BX, BY), false)).toBe(false);
+    cell.arrive(blockId(BX, BY));
+    vi.advanceTimersByTime(MISS_POLL_MS + 1);
+    expect(a.stats.blocksLoaded).toBe(0);
+    lost = false;
+    vi.advanceTimersByTime(MISS_POLL_MS);
+    expect(a.stats.blocksLoaded).toBe(1);
+    a.dispose();
+  });
+
+  it('PIN: the world-ready gate is NOT ready while a block waits on its terrain file or on a model, and is once both have arrived', () => {
+    const settled = (a: Acgl2): boolean => isWorldReady({ ...a.readiness(), programsReady: true, uploadDebt: 0 }); // isolate the loader's part of the reading
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, landblockBytes(id, false));
+    const t = streamedWorld(cell);
+    expect(t.a.loadBlock(id, false)).toBe(false);
+    expect(t.a.readiness().waitingBlocks).toBe(1);
+    expect(settled(t.a)).toBe(false);
+    cell.arrive(id);
+    t.a.retryAfterArrival();
+    expect(t.a.readiness().waitingBlocks).toBe(0);
+    expect(settled(t.a)).toBe(true);
+    const m1 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const w = blockWith(new Map([[0x02000001, m1]]), 1);
+    expect(w.a.loadBlock(w.ids[0], true)).toBe(true);        // built, its model on its way
+    expect(w.a.readiness().waitingBlocks).toBe(1);
+    expect(settled(w.a)).toBe(false);
+    m1.arrive(0x02000001);
+    w.a.retryAfterArrival();
+    expect(w.a.readiness().waitingBlocks).toBe(0);
+    expect(settled(w.a)).toBe(true);
+  });
+
+  it('PIN: a pending block whose terrain file is not resident is not read again by the signal or the poll (no miss counted per tick)', () => {
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, landblockBytes(id, false));
+    const { a } = streamedWorld(cell);
+    expect(a.loadBlock(id, false)).toBe(false);
+    const reads = cell.reads;
+    a.retryAfterArrival(); a.retryAfterArrival(true); a.retryAfterArrival(true);
+    expect(cell.reads).toBe(reads);
+    cell.arrive(id);
+    a.retryAfterArrival();
+    expect(a.stats.blocksLoaded).toBe(1);
+  });
+
+  it('PIN: the arrival signal, like the poll timer, does nothing while the GL context is lost', () => {
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, landblockBytes(id, false));
+    const { a, gl } = streamedWorld(cell);
+    let lost = true;
+    (gl as unknown as { isContextLost: () => boolean }).isContextLost = () => lost;
+    expect(a.loadBlock(id, false)).toBe(false);
+    cell.arrive(id);
+    a.retryAfterArrival();
+    expect(a.stats.blocksLoaded).toBe(0);
+    lost = false;
+    a.retryAfterArrival();
+    expect(a.stats.blocksLoaded).toBe(1);
+  });
+
+  it('a block recorded with an empty wait set is rebuilt rather than stranded', () => {
+    const m1 = new StreamedDat().add(0x02000001, new ArrayBuffer(4));
+    const { a, ids } = blockWith(new Map([[0x02000001, m1]]), 1);
+    a.loadBlock(ids[0], true);
+    const inc = (a.loader as unknown as { incompleteBlocks: Map<number, { waits: unknown; progressAt: number }> }).incompleteBlocks;
+    inc.set(ids[0], { waits: NO_MISSES, progressAt: 0 });
+    a.retryAfterArrival(true);
+    expect(inc.get(ids[0])!.waits).not.toBe(NO_MISSES); // it was rebuilt (and still waits on the real file)
+  });
+
+  it('a block whose terrain file arrives unparsable is dropped from the pending list: later signals read nothing more', () => {
+    const id = blockId(BX, BY);
+    const cell = new StreamedDat().add(id, new ArrayBuffer(4));
+    const { a } = streamedWorld(cell);
+    expect(a.loadBlock(id, false)).toBe(false);
+    cell.arrive(id);
+    a.retryAfterArrival();
+    const reads = cell.reads;
+    a.retryAfterArrival(); a.retryAfterArrival(true);
+    expect(cell.reads).toBe(reads);
+    expect(a.stats.blocksLoaded).toBe(0);
   });
 });
 
@@ -456,22 +587,23 @@ describe('acgl2 cells: a cell that missed while a neighbour was open is built wh
 // ------------------------------------------------------------------------------------------------------------------------------ cell stabs (real ModelLib)
 
 /** A GfxObj file: one surface, one triangle, a single-leaf drawing BSP (the same bytes the perf-cache-bounds test fabricates). */
-function gfxObjFile(id: number): ArrayBuffer {
+function gfxObjFile(id: number, degradeId = 0): ArrayBuffer {
   const out: number[] = [];
   const u8 = (v: number): void => { out.push(v & 0xff); };
   const u16 = (v: number): void => { u8(v); u8(v >>> 8); };
   const u32 = (v: number): void => { u16(v & 0xffff); u16(v >>> 16); };
   const f32 = (v: number): void => { for (const b of new Uint8Array(new Float32Array([v]).buffer)) u8(b); };
-  u32(id); u32(0x2); u8(1); u32(0x08000001); u32(1); u32(3);
+  u32(id); u32(degradeId ? 0xa : 0x2); u8(1); u32(0x08000001); u32(1); u32(3);
   for (let i = 0; i < 3; i++) { u16(i); u16(1); f32(i); f32(0); f32(0); f32(0); f32(0); f32(1); f32(0); f32(0); }
   f32(0); f32(0); f32(0); // sort centre
   u8(1); u16(0); u8(3); u8(0); u32(1); u16(0); u16(0); u16(0); u16(1); u16(2); u8(0); u8(0); u8(0);
   for (const c of 'FAEL') u8(c.charCodeAt(0));
   u32(0);
+  if (degradeId) u32(degradeId);
   return new Uint8Array(out).buffer;
 }
 /** A Setup file with one part (`gfxId`), no placement frames, no lights, no default animation. */
-function setupFile(id: number, gfxId: number): ArrayBuffer {
+function setupFile(id: number, gfxId: number, defaultAnimation = 0): ArrayBuffer {
   const out: number[] = [];
   const u32 = (v: number): void => { for (let k = 0; k < 4; k++) out.push((v >>> (8 * k)) & 0xff); };
   const f32 = (v: number): void => { for (const b of new Uint8Array(new Float32Array([v]).buffer)) out.push(b); };
@@ -481,7 +613,8 @@ function setupFile(id: number, gfxId: number): ArrayBuffer {
   for (let k = 0; k < 3; k++) f32(0); f32(1);
   for (let k = 0; k < 3; k++) f32(0); f32(1);
   u32(0); // lights
-  for (let k = 0; k < 5; k++) u32(0);
+  u32(defaultAnimation);
+  for (let k = 0; k < 4; k++) u32(0);
   return new Uint8Array(out).buffer;
 }
 const STAB_SETUP = 0x02000007, STAB_GFX = 0x01000007;
@@ -545,5 +678,175 @@ describe('acgl2 cells: a stab whose model is on its way when the cell is built i
     p.arrive(STAB_GFX);
     expect(r.cl.loadCell(CELL_A)).toBe(true);
     expect(r.cl.stabsOf(CELL_A)!.filed).toEqual([0]);
+  });
+});
+
+describe('acgl2 cells: the stab-miss undo (two stabs, the first miss ends the build)', () => {
+  const S1 = 0x02000007, G1 = 0x01000007, S2 = 0x02000008, G2 = 0x01000008;
+  const twoStabs = (): CellData => {
+    const d = cellData(10);
+    (d.source as { staticObjects: unknown }).staticObjects = [
+      { id: S1, frame: { origin: { x: 1, y: 1, z: 0 }, orientation: Q_ID } },
+      { id: S2, frame: { origin: { x: 2, y: 2, z: 0 }, orientation: Q_ID } },
+    ];
+    return d;
+  };
+  const portal = (late: number, animated1 = false): StreamedDat => new StreamedDat()
+    .add(0x08000001, surfaceFile(0, 0), true)
+    .add(G1, gfxObjFile(G1), true).add(G2, gfxObjFile(G2), true)
+    .add(S1, setupFile(S1, G1, animated1 ? 5 : 0), late !== S1).add(S2, setupFile(S2, G2), late !== S2);
+  const cellDat = (): StreamedDat => new StreamedDat().add(CELL_A, new ArrayBuffer(4), true);
+
+  it('PIN: the first stab files and the second misses: nothing stays behind (no parts, no meshes), five refused tries cost nothing, then both are filed', () => {
+    const p = portal(S2);
+    const r = stabCellRig(p, cellDat(), new Map([[CELL_A, twoStabs()]]));
+    expect(r.cl.loadCell(CELL_A)).toBe(false);
+    expect(r.w.cellOwnedParts(CELL_A).length).toBe(0); // the filed first stab was taken back
+    const held = JSON.stringify(r.lib.stats);
+    for (let k = 0; k < 5; k++) expect(r.cl.loadCell(CELL_A)).toBe(false);
+    expect(JSON.stringify(r.lib.stats)).toBe(held);
+    expect(r.cl.stats.stabs).toBe(0);
+    p.arrive(S2);
+    expect(r.cl.loadCell(CELL_A)).toBe(true);
+    expect(r.cl.stabsOf(CELL_A)!.filed).toEqual([0, 1]);
+    expect(r.cl.stats.stabs).toBe(2);
+  });
+
+  it('PIN: the first stab misses: the second (resident) is not built at all (the loop ends at the first miss)', () => {
+    const p = portal(S1);
+    const r = stabCellRig(p, cellDat(), new Map([[CELL_A, twoStabs()]]));
+    const before = r.lib.stats;
+    expect(r.cl.loadCell(CELL_A)).toBe(false);
+    expect(r.lib.stats.objects).toBe(before.objects); // no record was made for the second stab
+    expect(r.lib.stats.meshes).toBe(before.meshes);
+  });
+
+  it('every counter the attempt moved is given back with the cell (an animated stab skipped before the miss counts once, after the retry)', () => {
+    const p = portal(S2, true);
+    const r = stabCellRig(p, cellDat(), new Map([[CELL_A, twoStabs()]]));
+    const zero = { ...r.cl.stats };
+    expect(r.cl.loadCell(CELL_A)).toBe(false);
+    expect({ ...r.cl.stats }).toEqual(zero);
+    p.arrive(S2);
+    expect(r.cl.loadCell(CELL_A)).toBe(true);
+    expect(r.cl.stats.animatedSkipped).toBe(1);
+  });
+});
+
+describe('acgl2 cells: why a cell was refused', () => {
+  it('Acgl2.lastRefusalWasMiss is true for a cell whose file is on its way, false for one the dat does not hold', () => {
+    const cell = new StreamedDat().add(CELL_A, new ArrayBuffer(4));
+    const { a } = streamedWorld(cell);
+    expect(a.loadCell(CELL_A)).toBe(false);
+    expect(a.lastRefusalWasMiss()).toBe(true);
+    expect(a.loadCell(CELL_B)).toBe(false);
+    expect(a.lastRefusalWasMiss()).toBe(false);
+  });
+});
+
+describe('acgl2 streaming: bookkeeping that must not leak or allocate', () => {
+  it('MissGate records nothing (and allocates nothing) for a load that misses no file, and names the file and its dat for one that does', () => {
+    const dat = new StreamedDat().add(1, new ArrayBuffer(4), true).add(2, new ArrayBuffer(4));
+    startMissRecord(); readStruct(dat, 1);
+    expect(takeMissRecord()).toBe(NO_MISSES);
+    startMissRecord(); readStruct(dat, 1); readStruct(dat, 2);
+    const rec = takeMissRecord();
+    expect(rec).not.toBe(NO_MISSES);
+    expect([...rec.keys()]).toEqual([2]);
+    expect(rec.get(2)).toBe(dat);
+    expect(NO_MISSES.size).toBe(0);
+  });
+
+  it('surfacesPending does not read (so does not copy) a Surface the dat says is resident', () => {
+    const r = texRig();
+    const portal = (r.lib as unknown as { src: { portal: StreamedDat } }).src.portal;
+    const reads = portal.reads;
+    expect(r.lib.surfacesPending([SURF])).toBe(false);
+    expect(portal.reads).toBe(reads);
+  });
+
+  it('a binding that waited for its texture and then finds its Surface gone stops counting as waiting (no leak in the awaiting counter)', () => {
+    const r = texRig();
+    r.lib.surfaceBinding(SURF, false);
+    const lib = r.lib as unknown as { awaiting: number; src: { portal: StreamedDat } };
+    expect(lib.awaiting).toBe(1);
+    lib.src.portal.files.delete(SURF);
+    r.lib.retryOnArrival();
+    expect(lib.awaiting).toBe(0);
+  });
+
+  it('PIN: every undo restamps an orphan mesh: undone again later, it survives until MISS_GIVE_UP_MS after the LAST undo', () => {
+    let now = 1000;
+    setMissClock(() => now);
+    const A = 0x01000010, B = 0x01000011, DEG = 0x34000010;
+    const degrade = (): ArrayBuffer => {
+      const b = new ArrayBuffer(8 + 2 * 20), dv = new DataView(b);
+      dv.setUint32(0, DEG, true); dv.setUint32(4, 2, true);
+      [A, B].forEach((g, k) => { dv.setUint32(8 + k * 20, g, true); dv.setFloat32(8 + k * 20 + 8, 10 * (k + 1), true); dv.setFloat32(8 + k * 20 + 12, 5 * (k + 1), true); dv.setFloat32(8 + k * 20 + 16, 20 * (k + 1), true); });
+      return b;
+    };
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    const portal = new StreamedDat().add(0x08000001, surfaceFile(0, 0), true).add(A, gfxObjFile(A, DEG), true).add(DEG, degrade(), true).add(B, gfxObjFile(B));
+    const lib = new ModelLib({ portal: portal as never }, a.arena!, a.textures!, a.surfaces!);
+    expect(lib.chainFor(A, false)).toBe(-1);
+    now += Math.floor(MISS_GIVE_UP_MS * 1.5);
+    expect(lib.chainFor(A, false)).toBe(-1);                  // asked again, undone again: restamped
+    now += Math.floor(MISS_GIVE_UP_MS * 0.6);
+    lib.collect(0);
+    expect(lib.stats.meshes).toBe(1);                         // 0.6 windows after the last undo, 2.1 after the first
+    now += MISS_GIVE_UP_MS;
+    lib.collect(0);
+    expect(lib.stats.meshes).toBe(0);
+  });
+
+  it('PIN: meshes left at no references by an undone chain are swept by collect() once nobody asked again in MISS_GIVE_UP_MS, and reused when the retry comes in time', () => {
+    let now = 1000;
+    setMissClock(() => now);
+    const A = 0x01000010, B = 0x01000011, DEG = 0x34000010;
+    const degrade = (): ArrayBuffer => {
+      const b = new ArrayBuffer(8 + 2 * 20), dv = new DataView(b);
+      dv.setUint32(0, DEG, true); dv.setUint32(4, 2, true);
+      [A, B].forEach((g, k) => { dv.setUint32(8 + k * 20, g, true); dv.setFloat32(8 + k * 20 + 8, 10 * (k + 1), true); dv.setFloat32(8 + k * 20 + 12, 5 * (k + 1), true); dv.setFloat32(8 + k * 20 + 16, 20 * (k + 1), true); });
+      return b;
+    };
+    const mk = () => {
+      const fake = createFakeGl();
+      const a = new Acgl2({ gl: fake.gl });
+      expect(a.finishPrograms()).toBeNull();
+      const portal = new StreamedDat().add(0x08000001, surfaceFile(0, 0), true).add(A, gfxObjFile(A, DEG), true).add(DEG, degrade(), true).add(B, gfxObjFile(B));
+      return { portal, lib: new ModelLib({ portal: portal as never }, a.arena!, a.textures!, a.surfaces!) };
+    };
+    const r = mk();
+    expect(r.lib.chainFor(A, false)).toBe(-1); // the second level is on its way
+    expect(r.lib.stats.meshes).toBe(1); // the first level's mesh is kept for the retry
+    now += MISS_GIVE_UP_MS - 1000; r.lib.collect(0);
+    expect(r.lib.stats.meshes).toBe(1);
+    now += 2000; r.lib.collect(0);
+    expect(r.lib.stats.meshes).toBe(0); // nobody asked again: freed (its arena range with it)
+    // A retry in time reuses it.
+    const r2 = mk();
+    expect(r2.lib.chainFor(A, false)).toBe(-1);
+    r2.portal.arrive(B);
+    expect(r2.lib.chainFor(A, false)).toBeGreaterThanOrEqual(0);
+    now += 10 * MISS_GIVE_UP_MS; r2.lib.collect(0);
+    expect(r2.lib.stats.meshes).toBe(2); // held by the chain: never swept
+  });
+});
+
+describe('DatDatabase.isResident: the peek the poll uses', () => {
+  const source = (isResident?: (id: number) => boolean): DatResidentSource => ({
+    kind: 'resident', header: { blockSize: 0x400, dataSet: 0, dataSubset: 0, masterMapId: 0 },
+    get: () => null, has: (id) => id === 1 || id === 2, listIds: () => [1, 2], count: 2, sizeOf: () => -1, ...(isResident ? { isResident } : {}),
+  });
+  it('answers from the store for a streamed dat, and null (cannot say) when the source has no peek', () => {
+    const here = new Set([1]);
+    const db = new DatDatabase(source((id) => here.has(id)));
+    expect(db.isResident(1)).toBe(true);
+    expect(db.isResident(2)).toBe(false);
+    here.add(2);
+    expect(db.isResident(2)).toBe(true);
+    expect(new DatDatabase(source()).isResident(1)).toBeNull();
   });
 });

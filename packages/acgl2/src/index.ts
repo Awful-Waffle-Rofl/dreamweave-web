@@ -43,7 +43,7 @@ import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerive
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
-import { MISS_POLL_MS } from './world/MissGate.js';
+import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
@@ -684,7 +684,10 @@ export class Acgl2 {
     this.offArrival = onDatMissResolved(() => this.retryAfterArrival());
     // The slow poll: the signal can be lost (a hidden tab, a store that failed and recovered), and a wait that made no progress for a while is left out of the per-signal retry.
     // Everything still waiting is asked again on this clock, so nothing is forgotten. Free while nothing waits.
-    const timer = setInterval(() => this.retryAfterArrival(true), MISS_POLL_MS);
+    let warned = false;
+    const timer = setInterval(() => {
+      try { this.retryAfterArrival(true); } catch (e) { if (!warned) { warned = true; console.warn('[acgl2] the streaming poll failed', e); } }
+    }, MISS_POLL_MS);
     (timer as { unref?: () => void }).unref?.();
     this.stopPoll = () => { clearInterval(timer); this.stopPoll = null; };
     return this.loader!;
@@ -698,6 +701,8 @@ export class Acgl2 {
    * for what stopped getting per-signal retries); public so a host (or a test) can drive it.
    */
   retryAfterArrival(poll = false): void {
+    // An unusable core or a lost context: nothing to rebuild into. A skipped signal costs nothing, because the slow poll asks again (it is gated on residency, not on the signal).
+    if (!this.healthState.ok || this.gl.isContextLost?.()) return;
     this.lib?.retryOnArrival(poll);
     this.loader?.retryOnArrival(poll);
   }
@@ -833,8 +838,14 @@ export class Acgl2 {
    */
   loadCell(cellId: number): boolean {
     if (!this.cellLoader) throw new Error('acgl2: attachDats first');
-    return this.cellLoader.loadCell(cellId);
+    const missed = structuralMisses();
+    const ok = this.cellLoader.loadCell(cellId);
+    this.refusalWasMiss = !ok && structuralMisses() !== missed;
+    return ok;
   }
+  private refusalWasMiss = false;
+  /** Whether the last `loadCell` that returned false did so because a streamed file (the cell, a Surface, a stab's model) is on its way. False for any other refusal (no such cell, the world is full). */
+  lastRefusalWasMiss(): boolean { return this.refusalWasMiss; }
 
   /** Give a cell back (its parts, its mesh, surfaces and texture layers); a cell that is not held is ignored. */
   unloadCell(cellId: number): void { this.cellLoader?.unloadCell(cellId); }

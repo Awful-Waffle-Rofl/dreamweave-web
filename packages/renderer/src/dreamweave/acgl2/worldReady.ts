@@ -9,8 +9,8 @@ import { isWorldReady } from '@ac/acgl2';
  * `WORLD_READY_CAP_MS` after the arrival, whichever comes first: a file that never arrives cannot hold the tunnel forever. The hold releases once and stays released
  * until the next arrival (the predicate never refills: blocks that stream in later are the world's business, not the tunnel's). `tick` also releases the gate at the cap.
  *
- * Caveat: `WorldLoader.waitingBlocks` is 0 until #587, and the programs are linked at build, so today the gate waits only for upload debt (acgl2's GPU uploads of
- * what was fed); blocks still streaming in are held by the arrival ring (ArrivalRing.holdTunnel), not by this gate.
+ * `WorldLoader.waitingBlocks` counts the blocks still owed a streamed file (0 for a whole-file dat), so the gate also waits for those, up to the cap; the programs are linked
+ * at build. Blocks the host has not fed yet are held by the arrival ring (ArrivalRing.holdTunnel), not by this gate.
  *
  * Under the cover the world draws nothing, so nothing would flush acgl2's uploads: `tick` settles them each covered frame until the debt is 0.
  *

@@ -6,15 +6,15 @@
  * portal-space cover they would all land on the first uncovered frame. `Acgl2.settleUploads()` runs that prelude without drawing; this record says
  * whether anything is left for it (`uploadDebt`), whether the programs are linked, and whether the loader still owes blocks (`waitingBlocks`).
  *
- * Caveat: `waitingBlocks` is 0 until #587 (streaming retry) gives the loader its pending books, and the programs are already linked at build, so today
- * readiness reduces to `uploadDebt === 0`: it says the GPU holds everything FED so far, not that the arrival's blocks have all been fed.
+ * Caveat: the programs are already linked at build, and `waitingBlocks` is 0 for a whole-file dat, so there readiness reduces to `uploadDebt === 0`: it says the GPU
+ * holds everything FED so far. With a streamed dat a block still owed a file counts in `waitingBlocks`, so the world is not ready until it has arrived.
  */
 export interface WorldReadiness {
   /** The programs finished linking (a link still running makes the first draw wait for it). */
   programsReady: boolean;
   /** Upload work not yet issued: staged arena ranges + texture layers waiting + data-texture rows dirty. 0 = the GPU holds everything fed so far. */
   uploadDebt: number;
-  /** Blocks the loader waits on a file for (`WorldLoader.waitingBlocks`; always 0 until #587). */
+  /** Blocks the loader waits on a file for (`WorldLoader.waitingBlocks`: pending terrain files plus blocks rebuilt for a missing model; 0 for a whole-file dat). */
   waitingBlocks: number;
 }
 

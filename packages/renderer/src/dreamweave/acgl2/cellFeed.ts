@@ -14,6 +14,8 @@ import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 export interface Acgl2CellFeed {
   /** Build the cell's meshes from the dats. False when acgl2 did not take the cell (no data yet, or its model is full): the host asks again later. */
   loadCell(cellId: number): boolean;
+  /** After a `loadCell` that returned false: whether a streamed file that is on its way was the cause (retries back off), as opposed to a capacity or data refusal (retries stay at 30 frames). Absent = assume a miss. */
+  lastRefusalWasMiss?(): boolean;
   /** Drop a cell loaded earlier (and everything acgl2 holds for it). Called once per cell the host no longer has. */
   unloadCell(cellId: number): void;
   /** This frame's snapshot. The object and everything in it are REUSED by the host: read it during the call, copy what is kept. */
@@ -157,6 +159,8 @@ export interface CellFrameSources {
 export const CELL_REFUSED_RETRY_FRAMES = 30;
 /** The second and later retries of a cell that keeps being refused wait this long (a file that never arrives, a store that failed: no cell is re-read and re-parsed twice a second forever). */
 export const CELL_REFUSED_BACKOFF_FRAMES = [CELL_REFUSED_RETRY_FRAMES, 300, 1800] as const;
+/** At most this many due refused cells are asked again per frame, oldest attempt first: every arrival is honoured at once (a cell whose file just came is back within 30 frames), and the work a burst of arrivals causes is spread over frames. */
+export const CELL_RETRIES_PER_FRAME = 2;
 /** Frames before refusal number `tries` (1 = the first) is asked again. */
 export function cellRetryDelay(tries: number): number { return CELL_REFUSED_BACKOFF_FRAMES[Math.min(tries, CELL_REFUSED_BACKOFF_FRAMES.length) - 1]; }
 
@@ -229,7 +233,7 @@ export class Acgl2CellFeedHub {
     this.forgetAll();
   }
 
-  /** A streamed dat file arrived (public so a test can drive it): every refused cell's backoff starts over at the next `update`. */
+  /** A streamed dat file arrived (public so a test can drive it): every refused cell's backoff starts over at the next `update`; the retries themselves are paced by CELL_RETRIES_PER_FRAME. */
   readonly noteArrival = (): void => { this.resetBackoff = true; };
 
   private forgetAll(): void {
@@ -280,8 +284,18 @@ export class Acgl2CellFeedHub {
     if (sources.dungeon.active()) sources.dungeon.cells().forEach(this.visitDungeonCell);
     this.seen.forEach(this.dropStale);              // deleting during Map.forEach is defined
     if (this.resetBackoff) { this.resetBackoff = false; this.refusedTries.forEach(this.restartBackoff); }
+    // Oldest attempt first (a retry that fails re-enters `refused` at the end), at most CELL_RETRIES_PER_FRAME per frame. `forEach` with a bound callback: a `for...of` over the
+    // Map would allocate its iterator and entry arrays every frame a cell is refused.
+    this.retryBudget = CELL_RETRIES_PER_FRAME;
     this.refused.forEach(this.retryRefused);
   }
+
+  private retryBudget = 0;
+  private readonly retryRefused = (at: number, id: number): void => {
+    if (this.retryBudget <= 0 || this.tick - at < cellRetryDelay(this.refusedTries.get(id) ?? 1)) return;
+    this.retryBudget--;
+    this.request(id);
+  };
 
   private readonly restartBackoff = (_n: number, id: number): void => { this.refusedTries.set(id, 1); };
 
@@ -304,14 +318,16 @@ export class Acgl2CellFeedHub {
     const t = this.target;
     if (!t) return;
     this.loadCalls++;
-    let ok = false;
-    try { ok = t.loadCell(id); } catch (err) { this.onError('loadCell', err); }
-    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); this.refusedTries.delete(id); } else { this.refused.set(id, this.tick); this.refusedTries.set(id, (this.refusedTries.get(id) ?? 0) + 1); }
+    let ok = false, threw = false;
+    try { ok = t.loadCell(id); } catch (err) { threw = true; this.onError('loadCell', err); }
+    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); this.refusedTries.delete(id); } else {
+      // Only a refusal for a file on its way backs off; one for capacity or data keeps the 30-frame retry (nothing signals when room appears, unlike an arrival).
+      let miss = false; // a throw left the flag from an earlier call: not a streaming miss
+      if (!threw) { try { miss = t.lastRefusalWasMiss?.() ?? true; } catch { miss = false; } }
+      this.refused.delete(id); // re-inserted at the end: iteration order is last-attempt order
+      this.refused.set(id, this.tick); this.refusedTries.set(id, miss ? (this.refusedTries.get(id) ?? 0) + 1 : 1);
+    }
   }
-
-  private readonly retryRefused = (at: number, id: number): void => {
-    if (this.tick - at >= cellRetryDelay(this.refusedTries.get(id) ?? 1)) this.request(id);
-  };
 
   private readonly dropStale = (gen: number, id: number): void => {
     if (gen === this.curGen) return;
@@ -322,7 +338,6 @@ export class Acgl2CellFeedHub {
     if (this.told.delete(id)) {
       this.version++;
       this.unloads++;
-      this.resetBackoff = true; // acgl2 may have room for a cell it refused for want of it
       try { this.target?.unloadCell(id); } catch (err) { this.onError('unloadCell', err); }
     }
   };
