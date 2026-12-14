@@ -7,7 +7,9 @@
 # committed tree (--source commit:<sha>), so a worktree with no node_modules never installs locally. On a
 # pass it writes acjs-gate/tsc/<root tree> (tools/lib/deploy-gate.sh tsc_stamp); the pre-push hook then
 # skips its local `tsc -b` for any pushed commit with that exact tree. Commit first: uncommitted changes
-# are not checked and do not get a stamp.
+# are not checked and do not get a stamp. --offload lets the queue overflow the job to a GitHub Actions runner
+# (sim's github machine) when that returns sooner. tsc needs no client dats. The commit is pushed to a public
+# refs/sim/* ref only after the local privacy scan passes, so an unpushed commit can become public early.
 #
 # Exit codes: the job's (0 = pass and stamped), 21 = the queue gave no machine within the wait (run
 # `npx tsc -b` locally instead), 2 = usage. SIM_TSC_BIN overrides the `sim` command (tests).
@@ -26,7 +28,7 @@ fi
 
 SIM="${SIM_TSC_BIN:-sim}"
 JOB='if [ ! -x node_modules/.bin/tsc ]; then log=$(mktemp); npm ci --no-audit --no-fund >"$log" 2>&1 || { tail -20 "$log"; echo NPM_CI_FAILED; exit 4; }; fi; npx tsc -b; rc=$?; echo TSC_EXIT=$rc; exit $rc'
-timeout -k 30 "${SIM_TSC_CEILING:-50m}" "$SIM" run --class work --caps node --budget 20m --max-wait 25m \
+timeout -k 30 "${SIM_TSC_CEILING:-50m}" "$SIM" run --class work --caps node --offload --budget 20m --max-wait 25m \
   --source "commit:$sha" --repo dreamweave-web --label "tsc-${sha:0:9}" -- bash -c "$JOB"
 rc=$?
 case "$rc" in
