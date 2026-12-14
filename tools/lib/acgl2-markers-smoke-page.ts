@@ -195,6 +195,8 @@ try {
     record.begin(); navLines.emit(); quest.emit(); pins.emit(); nav.emit(); patrol.emit(); tags.emit(tagPos); // the record-native overlays write their items before the adopter's copy loop
     const taken = adopter.frame(core.markers);
     core.invalidateGlState();
+    // The host's own clear (frame.ts clearTarget) sets these first; with no renderer state reset any more, the previous frame's masks would otherwise make this clear partial.
+    gl.disable(gl.SCISSOR_TEST); gl.colorMask(true, true, true, true); gl.depthMask(true); gl.stencilMask(0xff);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (occluder.visible) drawOccluder();
     core.invalidateGlState();
