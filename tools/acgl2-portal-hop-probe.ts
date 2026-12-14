@@ -16,7 +16,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { captureTask } from './acgl2-live-probe.ts';
+import { CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
 import { milestones, type HopRow as Row } from './lib/acgl2-hop-milestones.ts';
 import { WORLD_READY_CAP_MS } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 
@@ -55,9 +55,8 @@ export async function main(argv: string[]): Promise<number> {
       const went = await deps.goto(page, fromSc);
       if (!went.arrived) { log(`[acgl2-hop] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
-      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.setAcgl2 === 'function' && window.__ac && window.__ac.worldReadyGate)`);
-      if (!has) { log('[acgl2-hop] the page has no acDebug.setAcgl2 / __ac.worldReadyGate (a player build, or a build before C0w)'); return 3; }
-      await page.evaluate(`window.acDebug.setAcgl2(true)`);
+      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.worldReadyGate)`);
+      if (!has) { log('[acgl2-hop] the page has no acDebug.acgl2Info / __ac.worldReadyGate (a player build, or a build before C0w)'); return 3; }
       for (let i = 0; i < 40; i++) { if (await page.evaluate(`!!(window.acDebug.acgl2Info && window.acDebug.acgl2Info().built)`)) break; await page.waitForTimeout(1000); }
       await page.waitForTimeout(settleMs);
       const before = await page.evaluate(READ_STATS_JS);
@@ -68,7 +67,7 @@ export async function main(argv: string[]): Promise<number> {
       // The tunnel may still be up when goto returns: wait for it to go (bounded), then let the world draw a while.
       for (let i = 0; i < 40; i++) { if (!(await page.evaluate(`!!(window.__ac.gameUI && window.__ac.gameUI.portalSpaceCovering)`))) break; await page.waitForTimeout(500); }
       await page.waitForTimeout(3000);
-      const url = await page.evaluate(captureTask(4)) as string | null;
+      const url = ((await page.evaluate(CAPTURE_LIT_JS(4))) as { url: string | null } | null)?.url ?? null;
       if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, 'arrived.png'), Buffer.from(url.slice(22), 'base64'));
       await page.evaluate(`window.__hop.stop = true`);
       const rows = await page.evaluate(`window.__hop.rows`) as Row[];

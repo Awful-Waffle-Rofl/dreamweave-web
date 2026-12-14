@@ -68,7 +68,7 @@ const READ_JS = `(() => {
   const info = window.acDebug && window.acDebug.acgl2Info ? window.acDebug.acgl2Info() : null;
   const cur = w ? w.casters : null; let listed = 0;
   if (cur) { cur.begin(0); for (let i = cur.next(); i >= 0; i = cur.next()) { listed++; if (w && i < w.dynCap) dynListed++; } }
-  return { enabled: h.enabled, shadowKnob: h.knobs.shadow, threeOffKnob: h.knobs.threeOff, noPorted: h.knobs.noPorted, worldShadowCasters: w && w.stats ? w.stats.shadowCasters : null, shadowStats: inst.shadowStats ? JSON.parse(JSON.stringify(inst.shadowStats)) : null,
+  return { enabled: h.enabled, shadowKnob: h.knobs.shadow, shadowStats: inst.shadowStats ? JSON.parse(JSON.stringify(inst.shadowStats)) : null,
     partLimit: w ? w.partLimit : null, flaggedParts: total, nearParts: near, farParts: far, clipParts: clip, nearListedNow: listed, dyn: { dynCap: w ? w.dynCap : null, alive: dynAlive, posed: dynPosed, flagged: dynFlagged, posedNoCaster: dynNoNear, listedApprox: dynListed }, objects: info ? info.objects : null,
     threeShadows: g && g.shadows ? JSON.parse(JSON.stringify(g.shadows)) : null, hasCasterBitsFn: !!(w && w.store && w.store.casterBits), hasBatchCasterFn: !!(w && w.store && w.store.batchCaster) };
 })()`;
@@ -90,7 +90,7 @@ export async function main(argv: string[]): Promise<number> {
       const went = await deps.goto(page, scenario);
       if (!went.arrived) { log(`[shadowprobe] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
-      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.setAcgl2 === 'function' && window.__ac && window.__ac.acgl2)`);
+      const has = await page.evaluate(`!!(window.__ac && window.__ac.acgl2)`);
       if (!has) { log('[shadowprobe] the page has no acgl2 contract'); return 3; }
       const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
       if (!inst.ok) { log(`[shadowprobe] ${inst.why}`); return 3; }
@@ -98,7 +98,6 @@ export async function main(argv: string[]): Promise<number> {
       const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
       if (!fin.found) { log('[shadowprobe] the game loop callback was not found'); return 3; }
       out.beforeOn = await page.evaluate(READ_JS);
-      await page.evaluate(`window.acDebug.setAcgl2(true)`);
       let built = false;
       for (let i = 0; i < 40 && !built; i++) {
         await page.waitForTimeout(1000);
@@ -117,7 +116,6 @@ export async function main(argv: string[]): Promise<number> {
       writeFileSync(join(dir, 'shot-off.png'), png(await page.evaluate(shotTask(6, 'off'))));
       out.onVsOff = await page.evaluate(compareJs('on', 'off'));
       out.onVsOn2 = await page.evaluate(compareJs('on', 'on2')); // the control: the same arm twice (live animation and the clock)
-      await page.evaluate(`window.acDebug.setAcgl2(false)`);
       writeFileSync(join(dir, 'shadow-probe.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[shadowprobe] wrote ${join(dir, 'shadow-probe.json')}`);
       console.log(JSON.stringify(out));

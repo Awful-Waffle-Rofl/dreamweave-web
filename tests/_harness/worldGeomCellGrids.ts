@@ -18,31 +18,10 @@
  * code at generation time, new code in the test) go through this same spy, so what is compared is the build, not the spy.
  */
 import { createHash } from 'node:crypto';
-import * as THREE from 'three';
-import { CLIP_LIST_KEY } from '../../packages/renderer/src/models/RetailLighting.js';
 
-/** A material source as EnvCellRenderer's MaterialFactory use needs it. */
+/** The surface lookup the pure cell build needs (the textured test): a dat-backed one for real cells, a hand-written one for synthetic ones. */
 export interface CellMaterialSource {
   getSurface(surfaceId: number): unknown;
-  getMaterial(surfaceId: number, ...rest: unknown[]): THREE.Material;
-}
-
-export interface SpyCall { surfaceId: number; clampUV: boolean }
-export interface CellSpy { factory: CellMaterialSource; calls: SpyCall[] }
-
-/** Wrap `inner`: each getMaterial returns a tagged clone and is recorded (call order = batch creation order). */
-export function spyFactory(inner: CellMaterialSource): CellSpy {
-  const calls: SpyCall[] = [];
-  const factory: CellMaterialSource = {
-    getSurface: (id) => inner.getSurface(id),
-    getMaterial: (surfaceId, ...rest) => {
-      const m = inner.getMaterial(surfaceId, ...rest).clone();
-      m.userData.wgK = calls.length;
-      calls.push({ surfaceId, clampUV: rest[4] === true });
-      return m;
-    },
-  };
-  return { factory, calls };
 }
 
 /** SHA-256 (first 32 hex digits) over exact bytes and canonical text. */
@@ -61,63 +40,6 @@ class Hash {
     return this;
   }
   hex(): string { return this.h.digest('hex').slice(0, 32); }
-}
-
-function plain(v: unknown): string {
-  if (v === undefined) return 'undefined';
-  if (typeof v === 'number') return Object.is(v, -0) ? '-0' : String(v);
-  if (v === null || typeof v !== 'object') return JSON.stringify(v);
-  if (ArrayBuffer.isView(v)) return `${v.constructor.name}#${new Hash().bytes(v).hex()}`;
-  if (Array.isArray(v)) return `[${v.map(plain).join(',')}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o).sort().map((k) => `${k}:${plain(o[k])}`).join(',')}}`;
-}
-
-const textureHashes = new WeakMap<object, string>();
-function textureFingerprint(t: THREE.Texture | null | undefined): string {
-  if (!t) return 'none';
-  let s = textureHashes.get(t);
-  if (s === undefined) {
-    const img = t.image as { width?: number; height?: number; data?: ArrayBufferView } | null;
-    const h = new Hash().text(`${t.constructor.name}|${img?.width}x${img?.height}|${t.wrapS},${t.wrapT}|${t.magFilter},${t.minFilter}|${t.format},${t.type}|${t.flipY}`);
-    if (img?.data) h.bytes(img.data);
-    s = h.hex();
-    textureHashes.set(t, s);
-  }
-  return s;
-}
-
-/** Everything about one material that three.js draws with, minus the spy tag. */
-export function materialFingerprint(m: THREE.Material): string {
-  const mm = m as THREE.MeshLambertMaterial;
-  const ud: Record<string, unknown> = { ...m.userData };
-  delete ud.wgK;
-  return plain({
-    cls: m.constructor.name, side: m.side, transparent: m.transparent, opacity: m.opacity, alphaTest: m.alphaTest,
-    depthWrite: m.depthWrite, depthTest: m.depthTest, blending: m.blending, visible: m.visible,
-    color: mm.color?.getHex(), emissive: mm.emissive?.getHex(), emissiveIntensity: mm.emissiveIntensity,
-    map: textureFingerprint(mm.map), vertexColors: mm.vertexColors, fog: mm.fog, userData: ud,
-  });
-}
-
-/** The `wrapper` digest of a built cell group. */
-export function wrapperDigest(group: THREE.Group): string {
-  const h = new Hash().text(`children:${group.children.length}`);
-  for (const child of group.children) {
-    const mesh = child as THREE.Mesh;
-    const g = mesh.geometry;
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    h.text(`mesh:${mesh.type}:${mesh.renderOrder}:${plain(mesh.userData)}:${plain(Array.from(mesh.position.toArray()))}`);
-    for (const name of ['position', 'normal', 'uv']) {
-      const a = g.getAttribute(name);
-      h.text(`${name}:${a.itemSize}:${a.count}`).bytes(a.array);
-    }
-    h.text(`index:${g.index?.count}`).bytes(g.index!.array);
-    h.text(`groups:${plain(g.groups)}`);
-    for (const m of mats) h.text(`mat:${materialFingerprint(m)}`);
-  }
-  h.text(`holeBoxes:${plain(group.userData.holeBoxes)}`);
-  return h.hex();
 }
 
 /** The three-free build result's shape, as far as this harness reads it (matches CellGeometryData in @ac/world-geom). */
@@ -139,35 +61,6 @@ function pureHash(p: PureCellShape): string {
 
 /** `pure` digest of the three-free result itself. */
 export function pureDigest(p: PureCellShape): string { return pureHash(p); }
-
-/** The pure shape reconstructed from a built (old or new) three group and the spy that built it. */
-export function pureFromGroup(group: THREE.Group, calls: readonly SpyCall[]): PureCellShape {
-  const found: Array<{ k: number; indices: number[]; both: boolean }> = [];
-  let first: THREE.BufferGeometry | null = null;
-  for (const child of group.children) {
-    const mesh = child as THREE.Mesh;
-    const g = mesh.geometry;
-    first ??= g;
-    const mats = mesh.material as THREE.Material[];
-    const idx = g.index!.array;
-    for (const gr of g.groups) {
-      const m = mats[gr.materialIndex!];
-      found.push({ k: m.userData.wgK as number, indices: Array.from(idx.slice(gr.start, gr.start + gr.count)), both: m.side === THREE.DoubleSide });
-    }
-  }
-  found.sort((a, b) => a.k - b.k);
-  const arr = (n: string) => (first ? (first.getAttribute(n).array as Float32Array) : new Float32Array(0));
-  return {
-    positions: arr('position'), normals: arr('normal'), uvs: arr('uv'),
-    batches: found.map((f) => ({ surfaceId: calls[f.k].surfaceId, clampUV: calls[f.k].clampUV, bothFaces: f.both, indices: f.indices })),
-    holeBoxes: (group.userData.holeBoxes as Float32Array | undefined) ?? null,
-  };
-}
-
-/** Both digests of a built group. */
-export function digestsOf(group: THREE.Group, calls: readonly SpyCall[]): { wrapper: string; pure: string } {
-  return { wrapper: wrapperDigest(group), pure: pureHash(pureFromGroup(group, calls)) };
-}
 
 /** Fold a list of digests into one (order matters). */
 export function foldDigests(ds: readonly string[]): string {
@@ -290,19 +183,7 @@ export function syntheticCases(): CellCase[] {
 
 /** A synthetic source: untextured / clip surfaces are named above; every material is a plain Lambert coloured by its id. */
 export function syntheticSource(): CellMaterialSource {
-  const base = new Map<number, THREE.Material>();
-  return {
-    getSurface: (id) => (SYNTH_UNTEXTURED.has(id) ? { type: 0 } : id === 0 ? null : { type: 2 }),
-    getMaterial: (id) => {
-      let m = base.get(id);
-      if (!m) {
-        m = new THREE.MeshLambertMaterial({ color: id & 0xffffff });
-        if (id === SYNTH_CLIP) m.userData[CLIP_LIST_KEY] = true;
-        base.set(id, m);
-      }
-      return m;
-    },
-  };
+  return { getSurface: (id) => (SYNTH_UNTEXTURED.has(id) ? { type: 0 } : id === 0 ? null : { type: 2 }) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

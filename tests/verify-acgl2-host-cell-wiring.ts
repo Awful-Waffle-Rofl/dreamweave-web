@@ -9,12 +9,11 @@ import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { Acgl2CellFeedHub, type CellFrame, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
-import { createAcgl2CellDrawables } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.ts';
 import { createViewerLight, viewerLightToAcgl2, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY } from '../packages/renderer/src/effects/ViewerLight.ts';
 import { retailLightRange } from '../packages/renderer/src/models/RetailLighting.ts';
-import { legacyInstall } from './_harness/acgl2LegacyInstall.ts';
+import { noopGl } from './_harness/acgl2NoopGl.ts';
 
 const STATS: FrameStats = { draws: 7, glCalls: 9, programSwitches: 1, textureBinds: 1, triangles: 10, partsTested: 3, partsDrawn: 3, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 10, blocksRefused: 0, blocksEvicted: 0 };
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
@@ -51,32 +50,6 @@ function cellGroup() {
   return { g, geom, pool, plain, plainMesh, plainLight, animated, animMesh, anchor, anchorLight };
 }
 
-describe('acgl2 cell drawables: what three skips for a cell acgl2 drew', () => {
-  it('the cell mesh, the instanced pool and the non-animated stab meshes; never the group, the lights, the anchors or an animated stab', () => {
-    const c = cellGroup();
-    const draw = createAcgl2CellDrawables({ surface: () => undefined, dungeon: (id) => (id === 0x59500101 ? c.g : undefined) });
-    const out: THREE.Object3D[] = [];
-    draw({ drawn: { ids: Uint32Array.from([0x59500101, 0x59500102]), count: 2 } }, out);
-    expect(new Set(out)).toEqual(new Set([c.geom, c.pool, c.plainMesh]));
-    expect(out).not.toContain(c.g); expect(out).not.toContain(c.plain); expect(out).not.toContain(c.plainLight);
-    expect(out).not.toContain(c.animMesh); expect(out).not.toContain(c.anchorLight);
-  });
-
-  it('only the drawn ids, surface cells by (block key, index), and an already hidden mesh is not listed', () => {
-    const a = cellGroup(), b = cellGroup();
-    b.geom.visible = false;
-    const draw = createAcgl2CellDrawables({
-      surface: (blockKey, index) => (blockKey === 0xa9b4 && index === 0x101 ? a.g : blockKey === 0xa9b4 && index === 0x102 ? b.g : undefined),
-      dungeon: () => undefined,
-    });
-    const out: THREE.Object3D[] = [];
-    draw({ drawn: { ids: Uint32Array.from([0xa9b40101, 0xa9b40102, 0xa9b40103]), count: 2 } }, out); // the third id is past `count`
-    expect(out).toContain(a.geom); expect(out).toContain(b.pool);
-    expect(out).not.toContain(b.geom);
-    expect(out.length).toBe(3 + 2);
-  });
-});
-
 const SECOND = 0x59500102;
 function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | null = null, second = false) {
   const scene = new THREE.Scene();
@@ -89,7 +62,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const refuse = new Set<number>();
   const faults = { build: false, set: false };
   const renders: string[] = [];
-  const gl = { FRAMEBUFFER_BINDING: 1, getParameter: () => null };
+  const gl = noopGl();
   const hiddenAtRender: THREE.Object3D[] = [];
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
@@ -112,12 +85,12 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   };
   const state = { outdoors };
   const inst = installAcgl2({
-    host, search: '', ...legacyInstall(''), debugBag: () => ({}), hub: new Acgl2FeedHub(),
-    roots: { sky: () => [sky], ported: () => [land] },
+    host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
+    roots: { skyPivots: () => null },
     sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => state.outdoors,
     cells: {
-      hub: cellHub, sources, drawables: createAcgl2CellDrawables({ surface: () => undefined, dungeon: (id) => (id === 0x59500101 ? c.g : id === SECOND ? c2.g : undefined), holds: (id) => cellHub.holds(id) }),
+      hub: cellHub, sources,
       ...(viewer ? { viewerLight: (out: Float64Array) => { out.set([1, 2, 3, 1, 1, 1, 2.25, 10]); return viewer.on; } } : {}),
     },
     load: () => Promise.resolve(() => a), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -138,9 +111,7 @@ describe('acgl2 install with the cell feed', () => {
     r.frame();
     expect(r.a.calls).toEqual(['loadCell 59500101', 'setCellFrame', 'begin', 'opaque', 'alpha']);
     expect(r.a.frames).toEqual([{ mode: 2, drawn: [0x59500101] }]);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land, r.c.geom, r.c.pool, r.c.plainMesh])); // the animated stab's mesh stays
-    expect([r.land, r.c.geom, r.c.pool, r.c.plainMesh, r.c.animMesh].every((o) => o.visible)).toBe(true); // restored
-    expect(r.renders).toContain('main');
+    expect(r.renders).toEqual([]); // three is never asked to render
     expect(r.inst.handle.stats.draws).toBe(7);
   });
 
@@ -157,41 +128,6 @@ describe('acgl2 install with the cell feed', () => {
     expect(await none.enable()).toBe(true);
     none.frame();
     expect(none.a.calls.some((c) => c.startsWith('viewer'))).toBe(false);
-  });
-
-  it('three keeps a cell acgl2 refused: only cells the hub holds are hidden, and the refused one is hidden once a retry is taken', async () => {
-    const r = rig(true, false, null, true);
-    r.refuse.add(SECOND);
-    expect(await r.enable()).toBe(true);
-    r.frame();
-    expect(r.cellHub.holds(0x59500101)).toBe(true);
-    expect(r.cellHub.holds(SECOND)).toBe(false);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land, r.c.geom, r.c.pool, r.c.plainMesh])); // the refused cell's meshes are three's
-    r.refuse.delete(SECOND);
-    for (let i = 0; i < 40; i++) r.frame(); // the hub asks again after CELL_REFUSED_RETRY_FRAMES
-    expect(r.cellHub.holds(SECOND)).toBe(true);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land, r.c.geom, r.c.pool, r.c.plainMesh, r.c2.geom, r.c2.pool, r.c2.plainMesh]));
-  });
-
-  it('a frame whose build threw hides none of three\'s cells (acgl2 draws an old frame and the snapshot is half built); the ported roots stay hidden; the next good frame hides again', async () => {
-    const r = rig(true, false);
-    expect(await r.enable()).toBe(true);
-    r.frame();
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land, r.c.geom, r.c.pool, r.c.plainMesh]));
-    r.faults.build = true;
-    r.frame();
-    expect(r.cellHub.lastFrameTaken).toBe(false);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land]));
-    // The frame is complete (drawn is full) but acgl2 refused it: it still draws the old one, so three keeps its cells this frame too.
-    r.faults.build = false; r.faults.set = true;
-    r.frame();
-    expect(r.cellHub.lastFrame.drawn.count).toBeGreaterThan(0);
-    expect(r.cellHub.lastFrameTaken).toBe(false);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land]));
-    r.faults.set = false;
-    r.frame();
-    expect(r.cellHub.lastFrameTaken).toBe(true);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land, r.c.geom, r.c.pool, r.c.plainMesh]));
   });
 
   it('where frames stop the instance forgets its cell frame: setEnabled(false) and a failure call clearCellFrame', async () => {
@@ -220,18 +156,17 @@ describe('acgl2 install with the cell feed', () => {
     expect([out[6], out[7]]).toEqual([1, 4]);
   });
 
-  it('an instance without the cell feed leaves the cell hub detached and a non-outdoor frame three\'s, exactly as before', async () => {
+  it('an instance without the cell feed leaves the cell hub detached and a non-outdoor frame a clear', async () => {
     const r = rig(false, false);
     expect(await r.enable()).toBe(true);
     expect(r.inst.info().cellFeed).toBe('none');
     expect(r.cellHub.attached).toBe(false);
     r.frame();
-    expect(r.renders).toEqual(['plain']);
+    expect(r.renders).toEqual([]);
     expect(r.a.calls).toEqual([]);
     r.state.outdoors = true;
     r.frame();
     expect(r.a.calls).toEqual(['begin', 'opaque', 'alpha']); // outdoors: acgl2 draws, no cell frame is made
-    expect(r.hiddenAtRender).toEqual([r.land]);
   });
 
   it('dispose detaches the cell hub', async () => {

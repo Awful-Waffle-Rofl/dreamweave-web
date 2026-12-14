@@ -8,7 +8,7 @@ export const PROBE_JS = `(() => {
   const ds = window.__datStream, st = ds && ds.store ? ds.store : null;
   const out = { haveInstance: !!inst, haveCellLoader: !!cl, unresolved, storeSeen: !!st, storeFailed: st ? !!st.failed : null,
     misses: st && st.stats ? st.stats.misses : null, arrivalNotices: st && st.counters ? st.counters.arrivalNotices : null,
-    knobs: ac && ac.acgl2 && ac.acgl2.knobs ? { threeOff: !!ac.acgl2.knobs.threeOff } : null, cells: [], totals: null, loaderStats: null };
+    cells: [], totals: null, loaderStats: null };
   if (!cl) return out;
   const unfiled = { animated: 0, scripted: 0, noModel: 0, noGeometry: 0 };
   let filed = 0, parts = 0;
@@ -28,7 +28,6 @@ export interface ProbeReport {
   haveInstance: boolean; haveCellLoader: boolean; unresolved: number | null; storeSeen: boolean; storeFailed: boolean | null;
   /** The store's own counters: files that read as "not yet" (misses) and arrival signals sent. Null without a store. */
   misses: number | null; arrivalNotices: number | null;
-  knobs: { threeOff: boolean } | null;
   cells: Array<{ id: number; filed: number; unfiled: Record<string, number> }>;
   totals: { cells: number; filed: number; unfiled: Record<string, number>; cellParts: number } | null;
   loaderStats: { noData: number; refused: number; stabs: number; cells: number } | null;

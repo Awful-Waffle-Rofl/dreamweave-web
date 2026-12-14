@@ -424,7 +424,7 @@ Retail (decomp 11.4186; cite by name and address, the decomp is private):
 
 Host contract: call `drawSky(t, 0)` after `beginFrame` and before `drawOpaque`; `drawSky(t, 1)` after the host's own opaque draws and before `drawAlpha`. The host hides the sky objects'
 three.js pivots from its pre-pass (the clear, the gradient and the script anchors stay with three) and sets `FrameInput.sky` only while acgl2 draws the sky
-(`skyDrawnByAcgl2`: every Enhanced `sky`, `clouds` or `skydetail` layer that is on is one acgl2 draws itself, see "Sky layers" below, and `knobs.threeSky` off). `FrameInput.sky.follow` is the host's DreamWeave-edition switch.
+(`skyDrawnByAcgl2`: every Enhanced `sky`, `clouds` or `skydetail` layer that is on is one acgl2 draws itself, see "Sky layers" below). `FrameInput.sky.follow` is the host's DreamWeave-edition switch.
 
 DreamWeave sky (owner ruling 2026-12-02, a deliberate difference from retail, `FrameInput.sky.follow`, set by the host in the DreamWeave edition): what retail does is
 `GameSky::UpdatePosition @ 00506dd0`: every non-weather sky object keeps its own origin, (0, 0, 0) of the viewer's landblock (`Frame::interpolate_origin(..., 0.0)`; only the cell id is
@@ -458,7 +458,6 @@ The emitters of statics, scenery, server objects (creature, spell, item effects,
 - **Capacity and hand-back.** The world layer's staging buffer starts at `DEFAULT_INSTANCE_CAPACITY` (16384) instances and doubles on overflow up to `MAX_INSTANCE_CAPACITY` (262144; the GPU buffer is re-allocated at the next upload; `stats.grown`). A viewport or sky layer keeps its fixed size. Past the maximum an emitter is laid out ALL OR NOTHING: if its runs do not all fit, none stay, `stats.dropped` counts them and `Particles.wasDropped(h)` reads true for that frame. `WorldParticleAdopter` reads that before the next frame's layout: the system goes back to three (`setExternalDraw(false)`, acgl2's copy `drawn = false`), is retried only after `HANDBACK_FRAMES` (120) frames and only when `Particles.roomFor(n)` says its particles fit beside last frame's layout (so a full buffer is not discovered by dropping again), and the back-off doubles up to `MAX_BACKOFF` while the drops keep coming. A new adoption that does not fit starts handed back. The one frame in which an adopted emitter grows past the maximum is drawn by neither renderer (the drop is found by the layout, after the owner's word for that frame); everything past it is accounted exactly once (`tests/verify-acgl2-world-particles.ts`, "the instance buffer").
 - **Alpha merge cost.** `ParticleSplitter.split` answers a record with the same key and `from` as the last one from a memo (one emitter's records share a key; the record that ends a run is the first of the next), and a scan covers only `[from, last world record at least as far as the particle]` (found by bisection over the suffix maximum), with exactly `particleSplit`'s answers (`tests/verify-acgl2-particles.ts`, "F3"). `Acgl2.splitStats` (`scans`, `scanned`, `memoHits`) and the A/B rep lines (`draws`, `glCalls`, `split scans`, `particles ... culled`) report it.
 - **Allocation.** `tests/verify-acgl2-world-particles-alloc.ts`: the adopter's per-frame walk plus acgl2's layout of adopted emitters stay under the probe ceiling of 8 B per frame warm (the positive control reads far above it).
-- **A/B.** Arm `acgl2-noparticles` (`tools/lib/acgl2-ab-lib.ts`) is acgl2 with the knob off.
 
 ### Horizon ring (M6)
 
@@ -547,7 +546,7 @@ The knob is `?acgl2skyveil=0` to opt out (default on, forced on under threeOff).
 
 ### Three off (M6 step 5; the player path since the renderer selector)
 
-`knobs.threeOff` (default on for every page of every build; `?acgl2threeoff=` is read by nothing, so there is no URL spelling that puts three back; read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
+The three-off frame (always on, for every page of every build; `?acgl2threeoff=` is read by nothing, so there is no URL spelling that puts three back; read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
 two calls `SceneManager.skipDraw` makes for a hidden world), a clear of colour, depth and stencil to the fog colour (raw GL in the host: acgl2 forgets its GL state right after), then `beginFrame`, sky pass 0, `drawOpaque`,
 sky pass 1, `drawAlpha`, and an overlay hook (a no-op until M6 step 8). What acgl2 cannot draw is absent that frame and never handed back: no `plain()`, no hide lists, no sky pre-pass, no MSAA resolve render.
 
@@ -805,16 +804,7 @@ what empties it.
 
 **A three.js pass drawn after acgl2 must not clear.** `autoClear = false` is not enough: a Colour `scene.background` makes three clear colour AND
 depth for that render whatever `autoClear` says (WebGLBackground forces it), which erases everything drawn before it. The live Enhanced scene
-has one (the fog grey), so the host sets `scene.background = null` for its main pass and restores it afterwards (`drawAcgl2Frame`).
-
-**Keep the world scene's three.js state still between the passes.** Two things the host does (dreamweave-web `dreamweave/acgl2/frame.ts`,
-`install.ts`) exist because the extra passes were measured to cost more than acgl2 saved (+4.9 ms CPU at Eastham, High; `tools/acgl2-ab-uncapped.ts`).
-(1) The sky pre-pass renders a private `Scene` whose `children` hold the sky roots and the scene's lights (filled directly, never reparented), not the
-world scene with everything else hidden. three keeps one render state, and one `lights.state.version`, per scene; hiding the world for a render
-switched the object-light carriers off and on (their owners were hidden) and bumped the version twice a frame, which made three redo
-`getParameters` / `getProgram` for every material the main pass drew. (2) The sun shadow pass leaves the ported roots out of its maps while acgl2
-draws them (`casterExclusion` in `gfx/shadows/live.ts`): acgl2 draws no shadows outside the threeOff shadow takeover (on by default; `?acgl2shadow=0` turns it off), so those casters could only shade the server objects three still draws.
-`__ac.acgl2.knobs.legacyPrepass` and `.keepShadowCasters` put both back (the A/B arm `acgl2-legacy`).
+has one (the fog grey), so the host sets `scene.background = null` for its main pass and restores it afterwards.
 
 **The mirror.** `FrameInput.view` (f64) carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective; the
 meshes are wound for that and the executor's front face is fixed (CCW, back faces culled). A host whose camera carries the mirror in

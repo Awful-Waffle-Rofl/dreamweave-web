@@ -26,7 +26,7 @@ function obj(p: Partial<CensusObject> = {}): CensusObject {
 
 function capture(objects: CensusObject[], p: Partial<CensusCapture> = {}): CensusCapture {
   return {
-    ok: true, objects, objectsTotal: objects.length, player: { present: true, drawn: true }, camera: camera(), acgl2Enabled: true, threeOff: true,
+    ok: true, objects, objectsTotal: objects.length, player: { present: true, drawn: true }, camera: camera(), acgl2Enabled: true,
     feed: { tracked: objects.length, held: objects.length, drawn: objects.filter((o) => o.drawn).length, faults: 0, declined: {} }, ...p,
   };
 }
@@ -148,10 +148,8 @@ describe('judgeCensus: every live, in-range, in-frustum object needs a drawn sta
     expect(judgeCensus(capture([OWN(), obj()], { player: { present: true, drawn: false } })).exitCode).toBe(EXIT_MISSING);
     expect(judgeCensus(capture([OWN(), obj()], { player: null })).exitCode).toBe(EXIT_MISSING);
   });
-  it('controls: a census that did not run three-off, did not run acgl2, has no camera or judged nothing is untrusted (exit 3), never a pass', () => {
+  it('controls: a census that did not run acgl2, has no camera or judged nothing is untrusted (exit 3), never a pass', () => {
     const objs = (): CensusObject[] => [OWN(), obj(), obj()];
-    expect(judgeCensus(capture(objs(), { threeOff: false })).exitCode).toBe(EXIT_UNTRUSTED);
-    expect(judgeCensus(capture(objs(), { threeOff: null })).exitCode).toBe(EXIT_UNTRUSTED);
     expect(judgeCensus(capture(objs(), { acgl2Enabled: false })).exitCode).toBe(EXIT_UNTRUSTED);
     expect(judgeCensus(capture(objs(), { camera: null })).exitCode).toBe(EXIT_UNTRUSTED);
     expect(judgeCensus(capture(objs(), { camera: { view: Array(16).fill(Number.NaN), proj: camera().proj } })).exitCode).toBe(EXIT_UNTRUSTED);

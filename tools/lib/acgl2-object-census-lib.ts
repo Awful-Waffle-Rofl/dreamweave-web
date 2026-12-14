@@ -2,13 +2,26 @@
  * The acgl2-only object census (tools/acgl2-object-census.ts): does every server object the HOST says is live, in range and in the frustum appear in acgl2's feed with a drawn stamp?
  * The reference is the host's own object records (`__ac.serverObjectManager`: position in render axes, physics state, setup id, holder) and a plain frustum test of that position
  * against the camera's view and projection matrices (the world camera the frame used, built from tools of @ac/world-geom cameraMatrices). Nothing here asks three what it drew,
- * so the census runs with `knobs.threeOff` ON and survives three's removal. (tools/lib/acgl2-missing-census-lib.ts is the older census, whose reference IS three's draws.)
+ * so the census survives three's removal (acgl2 is the only renderer; the older census whose reference was three's draws was removed with the hybrid frame).
  *
  * Per object, in order: drawn stamp (the feed posed its root this frame) -> `drawn`; else a reason the host itself gives -> `expected` (NoDraw, no setup, not live, held item whose holder
  * is judged instead, outside or on the edge of the frustum, culled by cell); else `MISSING`. The page string and the verdict are pure, so tests/verify-acgl2-object-census.ts runs them
  * over fakes. Redaction for anything written to disk: a player object's guid and name become placeholders (`player#N`, `<player N>`), the own character is `<own-player>`.
  */
-import type { PageConsts } from './acgl2-missing-census-lib.ts';
+/** The tier rows the scenario files carry for each preset (eastham-square vs eastham-square-classic; TIER_ROWS in qualityTiers.ts). */
+export const TIER_SCENARIO_ROWS: Readonly<Record<'classic' | 'high', { landscapeDrawDistance: number; degradeDistance: number; adaptiveDegrade: boolean; adaptiveDegradeBias: number }>> = {
+  classic: { landscapeDrawDistance: 5, degradeDistance: 25, adaptiveDegrade: true, adaptiveDegradeBias: -0.5 },
+  high: { landscapeDrawDistance: 15, degradeDistance: 100, adaptiveDegrade: true, adaptiveDegradeBias: 1 },
+};
+
+/** The scenario at `preset` without a new committed file: same view and pins, the preset and its tier rows swapped in (the committed pairs differ in exactly these). */
+export function scenarioAtPreset<S extends { preset: string; tier: object; name: string }>(base: S, preset: 'classic' | 'high'): S {
+  if (base.preset === preset) return base;
+  return { ...base, preset, tier: { ...base.tier, ...TIER_SCENARIO_ROWS[preset] } };
+}
+
+/** Constants the page needs, from the shared enums (the tool passes them in so the page string has no import). */
+export interface PageConsts { itemTypeCreature: number; descFlagPlayer: number }
 
 export const EXIT_PASS = 0;
 export const EXIT_MISSING = 4;
@@ -40,18 +53,18 @@ export interface CensusCapture {
   objects: CensusObject[]; objectsTotal: number;
   player: { present: boolean; drawn: boolean } | null;
   camera: CensusCamera | null;
-  acgl2Enabled: boolean | null; threeOff: boolean | null;
+  acgl2Enabled: boolean | null;
   feed: { tracked: number; held: number; drawn: number; faults: number; declined: Record<string, number> } | null;
 }
 
 /**
- * The page task: run `warm` frames (frame time 0: nothing advances) with acgl2 on and `knobs.threeOff` already set by the caller (knobsJs), then read the host's object
+ * The page task: run `warm` frames (frame time 0: nothing advances) (acgl2 is on), then read the host's object
  * records, the feed's verdicts and the camera matrices. No backtick may appear in this string.
  */
 export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): string {
   return `(() => {
   const ac = window.__ac, T = window.__twin, sm = ac.sceneManager;
-  const out = { ok: true, objects: [], objectsTotal: 0, player: null, camera: null, acgl2Enabled: null, threeOff: null, feed: null };
+  const out = { ok: true, objects: [], objectsTotal: 0, player: null, camera: null, acgl2Enabled: null, feed: null };
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const realRaf = window.requestAnimationFrame;
   const h = ac.acgl2, feed = h && typeof h.objectFeed === 'function' ? h.objectFeed() : null;
@@ -85,7 +98,6 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
     const cam = sm.camera;
     if (cam && cam.projectionMatrix && cam.matrixWorldInverse) { cam.updateMatrixWorld(true); out.camera = { view: Array.from(cam.matrixWorldInverse.elements), proj: Array.from(cam.projectionMatrix.elements) }; }
     out.acgl2Enabled = h.enabled === true;
-    out.threeOff = h.knobs ? h.knobs.threeOff === true : null;
     if (feed && feed.counts) {
       const k = feed.counts, dec = {};
       (k.declined || []).forEach((v, i) => { if (i > 0 && v) dec[NAMES[i]] = v; });
@@ -164,7 +176,7 @@ export function redactionOf(objects: readonly CensusObject[]): (o: CensusObject)
 }
 
 /**
- * The census verdict of one capture. Controls (any failure = exit 3, never a pass): the capture is ok; acgl2 was enabled; `knobs.threeOff` was ON (a census with three drawing proves nothing about acgl2 alone);
+ * The census verdict of one capture. Controls (any failure = exit 3, never a pass): the capture is ok; acgl2 was enabled;
  * both camera matrices are finite; the feed reported; at least `minJudged` objects were judged (drawn or MISSING, in the frustum, other than the own character), at least one object other than the own character carries a drawn stamp, and the feed reports more than 0 drawn: a census of an empty scene, or one where every object is declined and excused, would otherwise pass vacuously. Then any `MISSING` row = exit 4.
  */
 /**
@@ -182,7 +194,6 @@ export function judgeCensus(cap: CensusCapture, opts: CensusOptions = {}): Censu
   const failures: string[] = [];
   if (!cap.ok) failures.push(`the page task failed: ${cap.why ?? 'no reason'}`);
   if (cap.acgl2Enabled !== true) failures.push('acgl2 was not enabled');
-  if (cap.threeOff !== true) failures.push('knobs.threeOff was not on (this census is three-off only)');
   if (!cap.camera || !finite16(cap.camera.view) || !finite16(cap.camera.proj)) failures.push('the camera matrices are missing or not finite');
   if (!cap.feed) failures.push('the object feed reported nothing');
   const redact = redactionOf(cap.objects);

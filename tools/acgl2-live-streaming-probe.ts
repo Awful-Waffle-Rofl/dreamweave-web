@@ -2,7 +2,7 @@
  * acgl2-live-streaming-probe: do env-cell stabs end up drawn by acgl2 (three off) when the dat that holds their models streams in LATE?
  *
  * The cold teleport into a dungeon loads its cells while the models of their stabs (Setups, GfxObjs) are still on their way from the local dat store. Before the miss rule
- * (acgl2 streaming retry, PR 587) a cell built across such a miss kept the stab as an unfiled `noModel` for its whole life, so under `threeOff` the stab was drawn by nobody.
+ * (acgl2 streaming retry, PR 587) a cell built across such a miss kept the stab as an unfiled `noModel` for its whole life, so the stab was drawn by nobody (acgl2 is the only drawer).
  * Run it twice with the same scenario, once streaming (`--param localStream=1`) and once whole-file (`--param localStream=0`, the control), and compare:
  *
  *   sim submit --class batch --no-page --account simb01 --mem 5 --budget 30m --source commit:<sha> --repo dreamweave-web --label acgl2-stream-live --pull runs-acgl2 -- \
@@ -52,7 +52,7 @@ export async function main(argv: string[]): Promise<number> {
       const j = judgeProbe(rep, streaming, allowNoModel);
       writeFileSync(join(dir, 'streaming-probe.json'), JSON.stringify({ scenario: scenarioName, streaming, verdict: j, report: rep }, null, 1) + '\n');
       const t = rep.totals;
-      console.log(`STREAM_PROBE verdict=${j.verdict} streaming=${streaming} cells=${t?.cells ?? 0} filed=${t?.filed ?? 0} noModel=${t?.unfiled.noModel ?? 0} animated=${t?.unfiled.animated ?? 0} cellParts=${t?.cellParts ?? 0} refusedNoData=${rep.loaderStats?.noData ?? 0} unresolved=${rep.unresolved ?? -1} misses=${rep.misses ?? -1} arrivals=${rep.arrivalNotices ?? -1} storeSeen=${rep.storeSeen} threeOff=${rep.knobs?.threeOff ?? 'n/a'} (${j.why})`);
+      console.log(`STREAM_PROBE verdict=${j.verdict} streaming=${streaming} cells=${t?.cells ?? 0} filed=${t?.filed ?? 0} noModel=${t?.unfiled.noModel ?? 0} animated=${t?.unfiled.animated ?? 0} cellParts=${t?.cellParts ?? 0} refusedNoData=${rep.loaderStats?.noData ?? 0} unresolved=${rep.unresolved ?? -1} misses=${rep.misses ?? -1} arrivals=${rep.arrivalNotices ?? -1} storeSeen=${rep.storeSeen} (${j.why})`);
       return j.verdict === 'pass' ? 0 : j.verdict === 'fail' ? 1 : 3;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }

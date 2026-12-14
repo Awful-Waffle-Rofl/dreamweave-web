@@ -604,13 +604,13 @@ describe('the untrusted-heading retry', () => {
   });
 
   // The pixel twin: the same retry in its sample loop.
-  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, offscreenOn: false, lodOn: false, cutOn: false, offscreenFailed: false, cutWired: true, walks: 0, suppressed: 0, lodSkipped: 0, lodEvaluated: 0, cutClipInstances: 1, cutPlainInstances: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
+  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, offscreenOn: false, lodOn: false, offscreenFailed: false, walks: 0, suppressed: 0, lodSkipped: 0, lodEvaluated: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
   const sample = (inj: number): SampleResult => {
     const arms: SampleResult['arms'] = {};
     // which switch each arm turns on (the lib's own table: ALL and ALL2 every switch, OFF and INJ none, the others one each)
     const ON: Record<string, string[]> = {
-      ALL: ['walkOn', 'offscreenOn', 'lodOn', 'cutOn', 'pcullOn', 'pfreezeOn'], ALL2: ['walkOn', 'offscreenOn', 'lodOn', 'cutOn', 'pcullOn', 'pfreezeOn'],
-      WALK: ['walkOn'], OFFSCREEN: ['offscreenOn'], LOD: ['lodOn'], CUT: ['cutOn'], PCULL: ['pcullOn'], PFREEZE: ['pfreezeOn'],
+      ALL: ['walkOn', 'offscreenOn', 'lodOn', 'pcullOn', 'pfreezeOn'], ALL2: ['walkOn', 'offscreenOn', 'lodOn', 'pcullOn', 'pfreezeOn'],
+      WALK: ['walkOn'], OFFSCREEN: ['offscreenOn'], LOD: ['lodOn'], PCULL: ['pcullOn'], PFREEZE: ['pfreezeOn'],
     };
     for (const a of ARMS) arms[a] = { ...arm(), ...Object.fromEntries((ON[a] ?? []).map((k) => [k, true])) };
     // the particle in-view freeze must have had an emitter out of view in at least one sample, or the run is untrusted (main's judgeRun)

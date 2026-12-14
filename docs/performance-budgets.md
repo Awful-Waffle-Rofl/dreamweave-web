@@ -758,7 +758,7 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
 
 ## acgl2 measurement grid and verdict rule (M5 A5.0)
 
-acgl2 is judged against three.js on the same scene and preset, one commit and one machine, with the vsync-free A/B (`tools/acgl2-ab-uncapped.ts`, method in `tools/lib/acgl2-ab-lib.ts`). A cell is one scene on one graphics preset (`GfxPreset`: `classic`, `low`, `medium`, `high`; tier rows in `qualityTiers.ts` `TIER_ROWS`). Each cell is its own scenario file that differs from its High parent in `name`, `preset`, `tier` and `notes` only.
+acgl2 was judged against three.js on the same scene and preset, one commit and one machine, with a vsync-free A/B. That tool (`tools/acgl2-ab-uncapped.ts`) was removed in cutover C0 with the three path it compared against (see git history for the method); a cell is still one scene on one graphics preset (`GfxPreset`: `classic`, `low`, `medium`, `high`; tier rows in `qualityTiers.ts` `TIER_ROWS`). Each cell is its own scenario file that differs from its High parent in `name`, `preset`, `tier` and `notes` only.
 
 | scene | classic | low | medium | high |
 |---|---|---|---|---|
@@ -769,7 +769,7 @@ acgl2 is judged against three.js on the same scene and preset, one commit and on
 
 The crowd copies are hand-made copies, not generator output: `tools/gen-crowd-scenarios.ts` still writes only the nine `crowd-ml-n*` / `crowd-exc-n*` files. `tests/verify-perf-scenario.ts` checks every grid copy against its High parent (equal except name, preset, tier, notes and the capture date `source.at`), so a generator change that moves `crowd-ml-n40-day` fails there until the three copies are remade.
 
-Run one cell: `bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts --scenario <cell> --label <label> --verdict` (queue it as a sim job, see the tool's header). `--arms` must hold `three` and `acgl2`.
+The grid's scenario files stay for the acgl2-only perf tools (`tools/perf-ablate.ts`, `tools/perf-trace.ts`).
 
 **The verdict rule.** For each rep the tool takes the chunk mean of each arm and forms the paired delta `acgl2 - three`, for the CPU column (the loop returns) and the CPU+GPU-sync column (after a 1x1 `readPixels`). Over the n reps of a cell it reports the mean, the sample sd, the one-sided 95% upper bound `mean + t(0.95, n-1) * sd / sqrt(n)` (Student t) and "acgl2 faster in k of n".
 
