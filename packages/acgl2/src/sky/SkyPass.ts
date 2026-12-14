@@ -100,7 +100,7 @@ export class SkyPass {
   private readonly scales = new Map<number, number>();
   private readonly centroid = { x: 0, y: 0, z: 0 };
   readonly stats: SkyStats = { objects: 0, modelled: 0, drawn: [0, 0], draws: [0, 0] };
-  /** The DreamWeave cloud detail (M6, three's `clouds` effect): the host sets its state every frame; while `active` every cloud layer draws with it. */
+  /** The DreamWeave cloud detail (M6, DreamWeave's `clouds` effect): the host sets its state every frame; while `active` every cloud layer draws with it. */
   readonly cloud = new SkyCloudDetail();
   /** The sky detail's dome (M6, three's `skydetail` effect on the base sky box: B-spline sampling and the output dither): the host sets `active`. Not yet wired to the host: the moons and the sun of that layer are still three's. */
   readonly dome = { active: false };
