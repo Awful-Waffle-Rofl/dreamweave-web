@@ -48,7 +48,7 @@ function watchWorldReads(): { readonly count: number; clear(): void; restore(): 
   let n = 0;
   const spy = vi.spyOn(THREE.Object3D.prototype, 'updateWorldMatrix').mockImplementation(function (this: THREE.Object3D, updateParents?: boolean, updateChildren?: boolean) {
     if (!(this as THREE.Object3D & { isScene?: boolean }).isScene) n++;
-    real.call(this, updateParents, updateChildren);
+    real.call(this, updateParents as boolean, updateChildren as boolean);
   });
   return { get count() { return n; }, clear() { n = 0; }, restore() { spy.mockRestore(); } };
 }
