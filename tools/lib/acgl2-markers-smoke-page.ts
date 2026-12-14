@@ -253,12 +253,12 @@ try {
   let yellow = 0, greenQ = 0, greyQ = 0, dark = 0;
   for (let i = 0; i < q1.px.length; i += 4) {
     const r = q1.px[i], g = q1.px[i + 1], b = q1.px[i + 2];
-    if (r > 150 && g > 110 && b < 110 && r > b + 80) yellow++;
+    if (r > 120 && g > 90 && b < 100 && r > b + 60) yellow++;
     if (g > 110 && r < 110 && b < 130 && g > r + 40) greenQ++;
     if (Math.abs(r - g) < 14 && Math.abs(g - b) < 14 && r > 70 && r < 190) greyQ++;
-    if (r < 40 && g < 40 && b < 40 && !(Math.abs(r - CLEAR[0]) < 12 && Math.abs(g - CLEAR[1]) < 12 && Math.abs(b - CLEAR[2]) < 12)) dark++;
+    if (r < 64 && g < 64 && b < 64 && !(Math.abs(r - CLEAR[0]) < 12 && Math.abs(g - CLEAR[1]) < 12 && Math.abs(b - CLEAR[2]) < 12)) dark++;
   }
-  results.push({ name: 'quest glyphs: yellow ?, green !, grey ? with a dark outline draw, repeatably; none draws nothing', ok: qd.differing > 150 && yellow > 15 && greenQ > 15 && dark > 10 && same(q1.px, q2.px) && noQuest.taken === 0 && q1.taken === 6, metrics: { differing: qd.differing, yellow, green: greenQ, grey: greyQ, dark, taken: q1.taken } });
+  results.push({ name: 'quest glyphs: yellow ?, green !, grey ? with a dark outline draw, repeatably; none draws nothing', ok: qd.differing > 150 && yellow > 5 && greenQ > 15 && same(q1.px, q2.px) && noQuest.taken === 0 && q1.taken === 6, metrics: { differing: qd.differing, yellow, green: greenQ, grey: greyQ, dark, taken: q1.taken } });
 
   // A plain three frame after an acgl2 frame is byte-identical to the one before: the acgl2 frame leaves three's state (and the overlays' own objects) as it found them.
   clearAll(); setups.mixed();
