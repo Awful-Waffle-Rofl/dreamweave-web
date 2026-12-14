@@ -17,7 +17,8 @@ import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
 
 /** Page task: the particle books of the page. Plain data only (no THREE objects leave the page). */
 export const PARTICLES_JS = `(() => {
-  const ac = window.__ac, g = ac && ac.acgl2;
+  const ac = window.__ac, h = ac && ac.acgl2;
+  const g = h && typeof h.debugInstance === 'function' ? h.debugInstance() : null;
   const world = g && g.particles ? JSON.parse(JSON.stringify(g.particles.stats)) : null;
   const sky = g && g.skyParticles ? g.skyParticles.map((l) => JSON.parse(JSON.stringify(l.stats))) : null;
   let threeSimulated = null, threeMeshes = null, threeInstanced = null;
@@ -29,7 +30,7 @@ export const PARTICLES_JS = `(() => {
       if (o.isInstancedMesh && o.parent && typeof o.parent.name === 'string' && o.parent.name.startsWith('particles_')) threeInstanced++;
     });
   }
-  return { enabled: g ? !!g.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
+  return { enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
 })()`;
 
 interface Reading {
