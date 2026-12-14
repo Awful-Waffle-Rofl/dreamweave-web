@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { chunkTaskJs, NOISE_CLOCK_SHIFT_MS, type ChunkRecord } from '../tools/lib/acgl2-ab-lib.ts';
 import {
-  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
+  CALIBRATED_MAX_SHARE, CALIBRATION_SCOPE, CONTROL_FLOOR_SHARE, DEFAULT_PIXEL_THRESHOLD, DEFAULT_SHARE_GATE, PIXEL_CURVE, REFERENCE_CAVEAT, calibrationMismatch, controlFloor, formatShareRange, pixelDecision, determinismFailure, armOfDriver, diffImage, diffThreshold, enabledProofFailure, formatReferenceReport, galleryIndexHtml, parseDriver, referenceReport, tCritical975,
   type GalleryView,
 } from '../tools/lib/acgl2-reference-lib.ts';
 import { captureFrame, measureChunk, runNoise, runPerf, runPixels, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
@@ -327,24 +327,22 @@ describe('the pixel positive control is thresholded, so it can fail', () => {
     expect(res.control).not.toBeNull();
     expect(res.control!.curve[0]).toBeGreaterThan(0); // a byte-level diff counts these pixels: the old control was satisfied by this
     expect(res.control!.share).toBe(0); // nothing is over the threshold
-    const d = pixelDecision(views, res.control, 'acgl2', CALIBRATED_MAX_SHARE.acgl2);
+    const d = pixelDecision(views, res.control, CALIBRATED_MAX_SHARE.acgl2);
     expect(d.controlObserved).toBe(false);
     expect(d.code).toBe(3);
   });
   it('positive control: yaw changes the frame well over the threshold: the control is observed and the run passes', async () => {
     const res = await runPixels(rig(60, 3), OPT);
     expect(res.control!.share).toBe(1);
-    const d = pixelDecision(views, res.control, 'acgl2', CALIBRATED_MAX_SHARE.acgl2);
+    const d = pixelDecision(views, res.control, CALIBRATED_MAX_SHARE.acgl2);
     expect(d).toMatchObject({ controlObserved: true, code: 0 });
   });
-  it('the floor is 20x the calibrated share: just under it is blind, just over it is seen', () => {
-    for (const drv of ['acgl2', 'three'] as const) {
-      const f = controlFloor(drv);
-      expect(f).toBeCloseTo(20 * CALIBRATED_MAX_SHARE[drv], 12);
-      expect(pixelDecision(views, { share: f * 0.99 }, drv, null).controlObserved).toBe(false);
-      expect(pixelDecision(views, { share: f }, drv, null).controlObserved).toBe(true);
-    }
-    expect(pixelDecision(views, null, 'acgl2', null)).toMatchObject({ controlObserved: null, code: 0 }); // no control ran: said so, not failed
+  it('the floor is its own pinned constant (10%), not derived from the A/A share: just under it is blind, at it is seen; no control is not a failure', () => {
+    expect(CONTROL_FLOOR_SHARE).toBe(0.1);
+    const f = controlFloor();
+    expect(pixelDecision(views, { share: f * 0.99 }, null).controlObserved).toBe(false);
+    expect(pixelDecision(views, { share: f }, null).controlObserved).toBe(true);
+    expect(pixelDecision(views, null, null)).toMatchObject({ controlObserved: null, code: 0 }); // no control ran: said so, not failed
   });
 });
 
@@ -352,14 +350,14 @@ describe('pixelDecision: a real finding is not hidden behind an untrusted view',
   const ctl = { share: 0.5 };
   it('over the share beats untrusted (4 before 3); untrusted alone is 3; none is 3; clean is 0', () => {
     const over = { trusted: true, diff: { share: 0.01 } }, ok = { trusted: true, diff: { share: 0.001 } }, bad = { trusted: false, diff: { share: 0 } };
-    expect(pixelDecision([over, bad], ctl, 'acgl2', 0.003).code).toBe(4);
-    expect(pixelDecision([ok, bad], ctl, 'acgl2', 0.003).code).toBe(3);
-    expect(pixelDecision([], ctl, 'acgl2', 0.003).code).toBe(3);
-    expect(pixelDecision([ok], ctl, 'acgl2', 0.003).code).toBe(0);
-    expect(pixelDecision([{ trusted: false, diff: { share: 0.5 } }], ctl, 'acgl2', 0.003).over).toBe(0); // an untrusted view is never counted over
-    expect(pixelDecision([over], ctl, 'acgl2', null).code).toBe(0); // no allowed share: nothing can be over
-    expect(pixelDecision([{ trusted: true, diff: { share: 0.003 } }], ctl, 'acgl2', 0.003).code).toBe(0); // exactly the allowed share is not over it (strict >)
-    expect(pixelDecision([{ trusted: true, diff: { share: 0.0030001 } }], ctl, 'acgl2', 0.003).code).toBe(4);
+    expect(pixelDecision([over, bad], ctl, 0.003).code).toBe(4);
+    expect(pixelDecision([ok, bad], ctl, 0.003).code).toBe(3);
+    expect(pixelDecision([], ctl, 0.003).code).toBe(3);
+    expect(pixelDecision([ok], ctl, 0.003).code).toBe(0);
+    expect(pixelDecision([{ trusted: false, diff: { share: 0.5 } }], ctl, 0.003).over).toBe(0); // an untrusted view is never counted over
+    expect(pixelDecision([over], ctl, null).code).toBe(0); // no allowed share: nothing can be over
+    expect(pixelDecision([{ trusted: true, diff: { share: 0.003 } }], ctl, 0.003).code).toBe(0); // exactly the allowed share is not over it (strict >)
+    expect(pixelDecision([{ trusted: true, diff: { share: 0.0030001 } }], ctl, 0.003).code).toBe(4);
   });
   it('the share range of no views says so instead of printing Infinity', () => {
     expect(formatShareRange([])).toBe('no views to compare');

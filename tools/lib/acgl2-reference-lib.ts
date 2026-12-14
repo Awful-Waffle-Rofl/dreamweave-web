@@ -103,6 +103,7 @@ export const PIXEL_CURVE: readonly number[] = [0, 4, 8, 16, 32, 64];
  * pair's own noise outside what those pairs showed can still cross it; re-run the A/A (docs/acgl2-verify.md) before trusting a new failure. Each constant is the pooled max rounded up with a margin.
  * A cross-renderer pair has no allowed share: it is gallery only.
  */
+// STALE on current acgl2 (the sky differs between logins, A/A 1.3 to 12.7%) and UNUSED by default (DEFAULT_SHARE_GATE is false); kept for when the sky is pinned.
 export const CALIBRATED_MAX_SHARE: Readonly<Record<Driver, number>> = { acgl2: 0.005, three: 0.006 };
 /**
  * Whether a same-renderer pixel pair is judged against the calibrated share by default. OFF (owner ruling 2026-12-14): on current acgl2 the sky differs between two logins of one tree, so an A/A pair
@@ -132,21 +133,21 @@ export function calibrationMismatch(run: { scenarios: readonly string[]; pixelTh
   return out;
 }
 
-/** The positive control must change at least this many times the calibrated A/A noise share, or the comparison could not tell a real change from noise. */
-export const CONTROL_FLOOR_FACTOR = 20;
-export function controlFloor(driver: Driver): number { return CONTROL_FLOOR_FACTOR * CALIBRATED_MAX_SHARE[driver]; }
-/** Whether the positive control (the parent's view nudged round, diffed at the pixel threshold) is far enough above the noise. null: no control ran. */
-export function controlSeen(control: { share: number } | null, driver: Driver): boolean | null { return control === null ? null : control.share >= controlFloor(driver); }
+/** The positive control (the parent's view nudged 0.2 rad, diffed at the pixel threshold) must change at least this share of the frame, or the comparison could not tell a real change from noise. A pinned constant, not derived from the A/A share (which is stale and unused by default): the live control read 68.3%, a byte-level or noise-only control reads about 0. */
+export const CONTROL_FLOOR_SHARE = 0.1;
+export function controlFloor(): number { return CONTROL_FLOOR_SHARE; }
+/** Whether the positive control is far enough above the noise. null: no control ran. */
+export function controlSeen(control: { share: number } | null): boolean | null { return control === null ? null : control.share >= CONTROL_FLOOR_SHARE; }
 
 export interface PixelDecision { over: number; untrusted: number; controlObserved: boolean | null; code: 0 | 3 | 4 }
 /**
  * The exit code of a pixel run. 4 (a trusted view over the allowed share) comes before 3 (untrusted, no views, or a blind control): a real finding must not be hidden behind an untrusted view elsewhere.
- * `maxShare` null: nothing can be over, the code is only 0 or 3 (and the caller reports it without folding it into the tool's exit). `controlDriver` is the renderer of the control's frame (the parent).
+ * `maxShare` null: nothing can be over, the code is only 0 or 3 (and the caller reports it without folding it into the tool's exit).
  */
-export function pixelDecision(views: ReadonlyArray<{ trusted: boolean; diff: { share: number } | null }>, control: { share: number } | null, controlDriver: Driver, maxShare: number | null): PixelDecision {
+export function pixelDecision(views: ReadonlyArray<{ trusted: boolean; diff: { share: number } | null }>, control: { share: number } | null, maxShare: number | null): PixelDecision {
   const over = views.filter((v) => v.trusted && v.diff !== null && maxShare !== null && v.diff.share > maxShare).length;
   const untrusted = views.filter((v) => !v.trusted).length;
-  const controlObserved = controlSeen(control, controlDriver);
+  const controlObserved = controlSeen(control);
   const code = over > 0 ? 4 : (untrusted > 0 || views.length === 0 || controlObserved === false) ? 3 : 0;
   return { over, untrusted, controlObserved, code };
 }
