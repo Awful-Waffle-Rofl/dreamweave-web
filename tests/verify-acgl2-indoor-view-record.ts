@@ -7,16 +7,13 @@
  *     give the same cells and the same rectangles to 1e-5 (the arrays carry proj as float32, three's matrix is f64);
  *   - the rectangles move when the camera moves (wiring the flood to a stale or default camera fails the pose cases), and a record with no graph answers null.
  */
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { IndoorViewRecord, floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
-import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
-import type { CellPortalView } from '../packages/renderer/src/scene/IndoorView.ts';
+import { IndoorViewRecord, floodIndoorClips, type CellCamera } from '@ac/world-geom/records/cellVisibility.js';
+import type { CellPortalView } from '@ac/world-geom/portalFlood.js';
 
 /** A square portal 2 m wide in the plane z = `z` (three world), seen through only by a viewer on its `viewer` side (AC y = three z). */
 function squarePortal(other: number, z: number, x = 0, viewer: 'viewer+z' | 'viewer-z' = 'viewer+z'): CellPortalView {
-  const verts = [new THREE.Vector3(x - 1, -1, z), new THREE.Vector3(x + 1, -1, z), new THREE.Vector3(x + 1, 1, z), new THREE.Vector3(x - 1, 1, z)];
+  const verts = [{ x: x - 1, y: -1, z }, { x: x + 1, y: -1, z }, { x: x + 1, y: 1, z }, { x: x - 1, y: 1, z }];
   return { other, plane: { nx: 0, ny: 1, nz: 0, d: -z }, requirePositive: viewer === 'viewer+z', verts };
 }
 const graph = (): Map<number, CellPortalView[]> => new Map([
@@ -35,19 +32,25 @@ const POSES: Pose[] = [
   { x: 0, y: 0, z: -3.5, yaw: 0, pitch: -0.1 },
 ];
 
-function arrays(p: Pose) {
-  const camera = mirrorCameraX(new THREE.PerspectiveCamera(60, 1.5, 0.1, 1000));
-  camera.rotation.order = 'YXZ';
-  camera.position.set(p.x, p.y, p.z);
-  camera.rotation.set(p.pitch, p.yaw, 0);
-  camera.updateMatrixWorld();
-  camera.updateProjectionMatrix();
-  mirrorCameraX(camera);
-  const b = new FrameInputBuilder({
-    scene: new THREE.Scene(), camera, sun: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight(),
-    objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 30, landscapeTexScale: () => 2, anisotropy: () => 1,
-  });
-  return b.cameraArrays();
+type M4 = number[];
+/** Column-major 4x4 product a * b. */
+function mul(a: M4, b: M4): M4 {
+  const o = new Array<number>(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  return o;
+}
+const rotX = (t: number): M4 => [1, 0, 0, 0, 0, Math.cos(t), Math.sin(t), 0, 0, -Math.sin(t), Math.cos(t), 0, 0, 0, 0, 1];
+const rotY = (t: number): M4 => [Math.cos(t), 0, -Math.sin(t), 0, 0, 1, 0, 0, Math.sin(t), 0, Math.cos(t), 0, 0, 0, 0, 1];
+const trans = (x: number, y: number, z: number): M4 => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+
+/** The arrays FrameInputBuilder.cameraArrays() writes for a camera at `p` (three's YXZ rotation, 60 degrees at 1.5:1): the view matrix with the AC mirror in its row 0 and the plain perspective. */
+function arrays(p: Pose): CellCamera {
+  // world = T * Ry * Rx; view = inverse = Rx^T * Ry^T * T^-1.
+  const view = mul(mul(rotX(-p.pitch), rotY(-p.yaw)), trans(-p.x, -p.y, -p.z));
+  for (let c = 0; c < 4; c++) view[c * 4] = -view[c * 4];
+  const f = 1 / Math.tan(Math.PI / 6), near = 0.1, far = 1000, aspect = 1.5;
+  const proj = new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]);
+  return { view: new Float64Array(view), proj, cameraPos: new Float64Array([p.x, p.y, p.z]) };
 }
 
 function record(): IndoorViewRecord {
