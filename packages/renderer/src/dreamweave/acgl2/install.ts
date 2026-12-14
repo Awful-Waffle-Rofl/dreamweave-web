@@ -53,6 +53,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
   readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
   readonly textures?: { summary(): Acgl2TextureSummary } | null;
+  /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken). */
+  readonly cellStats?: Readonly<Acgl2CellStats>;
+  readonly statics?: { readonly stats: Readonly<Acgl2StaticStats> } | null;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
@@ -255,7 +258,15 @@ export interface Acgl2Info {
   sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
   /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
   markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
+  /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
+  cells?: Acgl2CellStats | null;
+  statics?: Acgl2StaticStats | null;
 }
+
+/** The slice of `CellLoaderStats` the census reads. */
+export interface Acgl2CellStats { cells: number; stabs: number; animatedHeld: number; animatedRest: number; animatedSkipped: number; scriptedSkipped: number; refused: number; noData: number }
+/** The slice of `StaticAnimationStats` the census reads. */
+export interface Acgl2StaticStats { held: number; stepped: number; paced: number; resets: number; refused: number; noAnimation: number; needsHost: number }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
 export interface Acgl2TextureSummary { budgetBytes: number; heldBytes: number; buckets: ReadonlyArray<{ w: number; h: number; wrap: string; live: number; capacity: number; maxLayers: number }> }
@@ -744,6 +755,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       textureArrays: instance?.textures ? instance.textures.summary() : null,
       sceneViews: sceneViews.report(),
       markers: markerReading(),
+      cells: instance?.cellStats ? { ...instance.cellStats } : null,
+      statics: instance?.statics ? { ...instance.statics.stats } : null,
     }),
     dispose() {
       setEnabled(false);
