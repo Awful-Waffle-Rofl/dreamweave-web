@@ -14,11 +14,11 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType, PhysicsState } from '@ac/shared';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatInventory, formatObservation } from '../packages/renderer/src/agent/format.ts';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { SpellTable, SpellType, isProjectileSpellType } from '../packages/dat-parser/src/file-types/SpellTable.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -121,13 +121,13 @@ describe('cast checks the line of fire for a projectile spell', () => {
 
 describe('ServerObjectManager.lineOfFire: the missile sweep from your body to the target', () => {
   const makeSOM = (): ServerObjectManager => {
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+    const som = makeSom({ setup: null }).som;
     som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 10, radius: 0.5, height: 1.8 });
     return som;
   };
   const put = (som: ServerObjectManager, guid: number, x: number, y: number, z: number, over: Partial<ServerObject> = {}): void => {
     const o = {
-      guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(),
+      guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(),
       // ServerObject is in THREE axes: worldX = AC x, worldZ = AC y, worldY = height.
       worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6, ...over,
     } as unknown as ServerObject;

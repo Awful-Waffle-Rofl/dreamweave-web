@@ -14,9 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
 import { missileArc, missileArcPoint, missileAimLevelDeg, solveBallisticArc, PROJ_SPAWN_HEIGHT, DEFAULT_PROJECTILE_RADIUS } from '@ac/shared';
-import * as THREE from 'three';
+import { makeSom, fakeGroup } from './_harness/somFixture.js';
 import { ItemType } from '@ac/shared';
-import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager, ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 /** An interior cell of the fake host's landblock (0xA9B4): a dungeon-like room with a ledge. */
@@ -128,13 +128,13 @@ describe('the arrow\'s path (ACE Player_Missile.LaunchMissile)', () => {
 
 describe('ServerObjectManager.missileArcOfFire: the sweep follows the arrow\'s arc, not the eye line', () => {
   const makeSOM = (): ServerObjectManager => {
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
+    const som = makeSom({ setup: null }).som;
     som.missileLocalPlayer = () => ({ x: 100, y: 100, z: 10, radius: 0.48, height: 1.8 });
     return som;
   };
   const put = (som: ServerObjectManager, guid: number, x: number, y: number, z: number): void => {
     const o = {
-      guid, name: 'Shadow Child', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(),
+      guid, name: 'Shadow Child', itemType: ItemType.Creature, physicsState: 0, mesh: fakeGroup(),
       worldX: x, worldZ: y, worldY: z, collisionRadius: 0.5, collisionHeight: 1.6,
     } as unknown as ServerObject;
     (som as unknown as { objects: Map<number, ServerObject> }).objects.set(guid, o);
