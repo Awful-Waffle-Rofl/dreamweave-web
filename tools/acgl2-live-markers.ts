@@ -47,7 +47,7 @@ export async function main(argv: string[]): Promise<number> {
       await page.waitForTimeout(2500);
       const withLines = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; stats: { draws?: number } | null };
-      const mk = await page.evaluate(`(() => { const m = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.markers; return m && m.stats ? m.stats : null; })()`) as Record<string, number> | null;
+      const mk = await page.evaluate(`(() => { const i = window.acDebug && window.acDebug.acgl2Info && window.acDebug.acgl2Info(); return i && i.markers ? i.markers : null; })()`) as Record<string, number> | null;
       const probe = kind === 'nav' ? await page.evaluate(`(() => { const f = window.acDebug && window.acDebug.navProbeStats; return f ? f() : null; })()`) as Record<string, unknown> | null : null;
       const ok1 = typeof without.url === 'string' && without.url.startsWith('data:image/png;base64,');
       const ok2 = typeof withLines.url === 'string' && withLines.url.startsWith('data:image/png;base64,');

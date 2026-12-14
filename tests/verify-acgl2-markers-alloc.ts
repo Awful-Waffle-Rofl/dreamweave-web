@@ -211,7 +211,7 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
         return items[n++];
       },
     };
-    const adopter = new MarkerAdopter({ quest: () => null, pins: () => null, nav: () => null, patrol: () => null }, rec);
+    const adopter = new MarkerAdopter({}, rec);
     let tick = 0;
     // Fractional values that change every frame (a boxed double would show as an allocation).
     const posOf = (guid: number, out: { x: number; y: number; z: number }): boolean => { tick++; out.x = guid + tick * 0.1234567; out.y = 1.5 + tick * 0.0071; out.z = 2.25 - tick * 0.0313; return true; };
