@@ -158,6 +158,11 @@ class ServerObj {
    * cleared by `hide(h, true)`, `detach`, a failed pose and `remove`. `posed` is the DRAW state (filed in a cell list); this is the WORLD state (in a cell).
    */
   lightsAt = false;
+  /**
+   * Whether the object's parts are drawn when it is posed (`setDrawn`, default true). An undrawn object is still composed into the world and its cells: its Setup lights follow its
+   * frame and reach the pool (retail NoDraw / a hidden parent's children, `set_nodraw @ 0050fca0`, `set_parent @ 00515a90`: no-draw bits, the object stays in its cell).
+   */
+  drawn = true;
   /** Index in `ServerObjects.lit` while the object has lights (LightingOn and a Setup with LightInfo), else -1. */
   litIdx = -1;
 }
@@ -367,10 +372,11 @@ export class ServerObjects {
       for (let k = 0; k < nc; k++) buf[k] = cells![k] | 0;
     }
     o.lastN = nc;
-    const ok = this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc);
-    o.posed = ok; o.lightsAt = ok;
+    // An undrawn object (`setDrawn`) is composed and put in its cells, its parts are not filed: it is in the world (lights) when it has a cell.
+    const ok = o.drawn ? this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc) : nc > 0;
+    o.posed = ok && o.drawn; o.lightsAt = ok;
     // `lightsAt` is written by the callers, not in `poseItem`: a bigger poseItem is no longer inlined and its double argument (the item's scale) boxes, 16 B per held item per frame (tests/verify-acgl2-server-objects.ts, the allocation probe).
-    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; this.poseItem(it); it.lightsAt = it.posed; }
+    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; this.poseItem(it); it.lightsAt = it.posed || (!(it.drawn && o.posed) && o.lightsAt); }
     return ok;
   }
 
@@ -386,7 +392,9 @@ export class ServerObjects {
     const c = this.chain, ps = part.scale, hs = holder.scale;
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
     heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
-    it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
+    // The item is composed either way (its lights follow it); its parts are filed only when it and its holder are drawn.
+    if (it.drawn && holder.posed) it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
+    else { if (it.posed) this.dyn.hideObject(it.h); it.posed = false; }
   }
 
   // ================================================================================================================ attachments
@@ -400,8 +408,8 @@ export class ServerObjects {
     item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
     holder.held.push(item);
     this.nAttached++;
-    if (holder.posed) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; }
-    item.lightsAt = item.posed;
+    if (holder.lightsAt) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; }
+    item.lightsAt = item.posed || (!(item.drawn && holder.posed) && holder.lightsAt);
     return true;
   }
 
@@ -450,6 +458,20 @@ export class ServerObjects {
   }
 
   // ================================================================================================================== lifetime
+  /**
+   * Draw the object's parts when it is posed (the default) or not: an undrawn object is composed and put in its cells by `setPose` all the same, so its Setup lights follow its frame
+   * (retail NoDraw / the children of a Hidden parent keep their lights: `set_nodraw @ 0050fca0`, `set_parent @ 00515a90`). An object that was drawn is unfiled at once. An attached item
+   * has its own flag, and is drawn only while its holder is. False for a dead handle.
+   */
+  setDrawn(h: number, drawn: boolean): boolean {
+    const o = this.lookup(h);
+    if (o === null) return false;
+    if (o.drawn === drawn) return true;
+    o.drawn = drawn;
+    if (!drawn && o.posed) { this.dyn.hideObject(o.h); o.posed = false; }
+    return true;
+  }
+
   hide(h: number, leaveWorld = false): boolean {
     const o = this.lookup(h);
     if (o === null || o.holder !== null) return false;

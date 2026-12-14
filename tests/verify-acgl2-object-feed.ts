@@ -162,7 +162,10 @@ class FakeLayer implements Acgl2ObjectTarget {
     this.attached.delete(h); this.live.delete(h); this.posed.delete(h);
     return true;
   }
-  isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h); }
+  /** The handles `setDrawn(h, false)` left undrawn (posed into a cell for their lights only), and every `setDrawn` call. */
+  readonly undrawn = new Set<number>(); drawCalls: Array<[number, boolean]> = [];
+  setDrawn(h: number, drawn: boolean): boolean { if (!this.live.has(h)) return false; this.drawCalls.push([h, drawn]); if (drawn) this.undrawn.delete(h); else this.undrawn.add(h); return true; }
+  isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h) && !this.undrawn.has(h); }
   /** What `create` was given as `physicsState` per handle, and every `setPhysicsState` call. */
   states = new Map<number, number | undefined>(); stateCalls: Array<[number, number]> = [];
   refuseScale = false;
@@ -182,7 +185,7 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   /** Handles of the objects (not their items) that are posed now. */
-  posedHandles(): number[] { return [...this.posed.keys()].filter((h) => !this.attached.has(h)); }
+  posedHandles(): number[] { return [...this.posed.keys()].filter((h) => !this.attached.has(h) && !this.undrawn.has(h)); }
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
@@ -2234,28 +2237,131 @@ describe('acgl2 object feed: the drawn stamp and the record gate (read by tools/
 });
 
 // ---------------------------------------------------------------------------------------------------------------- Setup lights of an unfiled object (C1b-3f-4)
-describe('an unfiled object keeps its Setup lights unless it is in no cell (retail set_hidden @ 00514c60, set_nodraw @ 0050fca0, leave_cell @ 00510f50)', () => {
+describe('an object that is not drawn keeps its Setup lights while it is in a cell (retail set_hidden @ 00514c60, set_nodraw @ 0050fca0, leave_cell @ 00510f50)', () => {
   const LIT = PhysicsState.LightingOn;
-  const lamp = (guid = 0x80000300): Fed => { const o = plain(guid, 0x02000300, ItemType.Misc); (o as { physicsState: number }).physicsState = LIT; return o; };
+  const CELL = 0xa9b40151 | 0;
+  /** A lamp indoors: its Setup has lights (the host noted them) and LightingOn is set. */
+  const lamp = (guid = 0x80000300, cell: number = CELL): Fed => {
+    const o = plain(guid, 0x02000300, ItemType.Misc) as Fed & { physicsState: number; setupHasLights: boolean };
+    o.physicsState = LIT; o.setupHasLights = true; o.record.cellId = cell;
+    return o;
+  };
   const lastHide = (r: Rig, o: Fed): [number, boolean | undefined] | undefined => r.layer.hideCalls.filter((c) => c[0] === r.feed.handleOf(o.guid)).at(-1);
+  const hideHow = (o: Fed, how: 'nodraw' | 'drawn' | 'culled'): void => {
+    if (how === 'nodraw') (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    if (how === 'drawn') o.record.drawn = false;
+    if (how === 'culled') { (o as { _culledByCell?: boolean })._culledByCell = true; o.record.drawn = false; }
+  };
 
-  it('NoDraw, Hidden-with-drawn-false and a cell the host or the flood culled unfile the object but leave its lights (leaveWorld false)', () => {
+  it('a lit object that turns NoDraw, not drawn or culled by a cell stays in acgl2 undrawn and posed in its cell (lights stay, nothing is hidden), and is drawn again when it turns live', () => {
     for (const how of ['nodraw', 'drawn', 'culled'] as const) {
       const o = lamp();
       const r = rig([o]);
       r.run(2);
       const h = r.feed.handleOf(o.guid);
-      expect(r.layer.posed.has(h), how).toBe(true);
-      if (how === 'nodraw') (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
-      if (how === 'drawn') o.record.drawn = false;
-      if (how === 'culled') { (o as { _culledByCell?: boolean })._culledByCell = true; o.record.drawn = false; }
+      expect(r.layer.isFiled(h), how).toBe(true);
+      hideHow(o, how);
+      r.run(2);
+      expect(r.layer.undrawn.has(h), how).toBe(true);
+      expect(r.layer.isFiled(h), how).toBe(false);
+      expect(r.layer.posed.get(h)!.cells, how).toEqual([CELL]);
+      expect(r.layer.hideCalls.filter((c) => c[0] === h), how).toEqual([]);
+      expect(r.feed.isDrawn(o.guid), how).toBe(false);
+      if (how === 'nodraw') (o as { physicsState: number }).physicsState = LIT; else { o.record.drawn = true; (o as { _culledByCell?: boolean })._culledByCell = false; }
+      r.run(2);
+      expect(r.layer.undrawn.has(h), how).toBe(false);
+      expect(r.layer.isFiled(h), how).toBe(true);
+      expect(r.feed.isDrawn(o.guid), how).toBe(true);
+    }
+  });
+
+  it('the undrawn lit object is posed EVERY frame, so its lights follow it', () => {
+    const o = lamp();
+    const r = rig([o]);
+    r.run(2);
+    (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    r.run(2);
+    const h = r.feed.handleOf(o.guid);
+    const before = r.layer.poses;
+    o.record.pos[0] += 5;
+    r.run(3);
+    expect(r.layer.poses).toBe(before + 3);
+    expect(r.layer.posed.get(h)!.entry[12]).toBeCloseTo(o.record.pos[0], 4);
+  });
+
+  it('NEVER DRAWN: a lit object that is NoDraw or Hidden-and-not-drawn from its first sighting is built and posed undrawn (it lights; before it did not exist in acgl2)', () => {
+    for (const how of ['nodraw', 'drawn', 'culled'] as const) {
+      const o = lamp();
+      hideHow(o, how);
+      const r = rig([o]);
+      r.run(3);
+      const h = r.feed.handleOf(o.guid);
+      expect(h, how).toBeGreaterThan(0);
+      expect(r.layer.creates, how).toBe(1);
+      expect(r.layer.undrawn.has(h), how).toBe(true);
+      expect(r.layer.posed.get(h)!.cells, how).toEqual([CELL]);
+      expect(r.layer.states.get(h), how).toBe(o.physicsState);
+      expect(r.feed.isDrawn(o.guid), how).toBe(false);
+      expect(r.layer.isFiled(h), how).toBe(false);
+    }
+  });
+
+  it('an object nothing lights is not kept: no lights (no LightingOn, or no Setup lights), or no env cell (outdoors) or a cell acgl2 does not hold', () => {
+    const cases: Array<[string, (o: Fed & { physicsState: number; setupHasLights: boolean }) => void]> = [
+      ['lamp off', (o) => { o.physicsState = PhysicsState.NoDraw; }],
+      ['no setup lights', (o) => { o.setupHasLights = false; o.physicsState = LIT | PhysicsState.NoDraw; }],
+      ['outdoors', (o) => { o.record.cellId = 0; o.physicsState = LIT | PhysicsState.NoDraw; }],
+    ];
+    for (const [name, apply] of cases) {
+      const o = lamp() as Fed & { physicsState: number; setupHasLights: boolean };
+      apply(o);
+      const r = rig([o]);
+      r.run(3);
+      expect(r.layer.creates, name).toBe(0);
+      expect(r.feed.handleOf(o.guid), name).toBe(-1);
+    }
+    const o = lamp(); (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    const r = rig([o]); r.heldCells = new Set(); r.cellVer = 1;
+    r.run(3);
+    expect(r.layer.creates).toBe(0);
+  });
+
+  it('a lit object that was undrawn and then loses its cell, leaves the world or loses its light is taken out of the world (leaveWorld) or its lamp goes out', () => {
+    for (const how of ['lost', 'out'] as const) {
+      const o = lamp();
+      const r = rig([o]);
+      (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+      r.run(3);
+      const h = r.feed.handleOf(o.guid);
+      expect(r.layer.undrawn.has(h), how).toBe(true);
+      if (how === 'lost') (o as { lostCell?: boolean }).lostCell = true; else (o as { outOfWorld?: boolean }).outOfWorld = true;
+      r.run(2);
+      expect(lastHide(r, o), how).toEqual([h, true]);
+    }
+    const o = lamp();
+    const r = rig([o]);
+    (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    r.run(3);
+    const h = r.feed.handleOf(o.guid);
+    (o as { physicsState: number }).physicsState = PhysicsState.NoDraw; // the lamp went out
+    r.run(2);
+    expect(r.layer.stateCalls.filter((c) => c[0] === h).at(-1)).toEqual([h, PhysicsState.NoDraw]);
+    expect(r.layer.posed.get(h)!.cells).toEqual([CELL]); // no more pose: nothing to follow
+    const poses = r.layer.poses; r.run(2);
+    expect(r.layer.poses).toBe(poses);
+  });
+
+  it('an unlit NoDraw / not drawn object is unfiled without its lights being touched (leaveWorld false) as before; one that lost its cell or is not taken goes with leaveWorld true', () => {
+    for (const how of ['nodraw', 'drawn', 'culled'] as const) {
+      const o = lamp(); (o as { setupHasLights: boolean }).setupHasLights = false;
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      hideHow(o, how);
       r.run(2);
       expect(r.layer.posed.has(h), how).toBe(false);
       expect(r.layer.hideCalls.filter((c) => c[0] === h), how).toEqual([[h, false]]);
     }
-  });
-
-  it('an object that lost its cell, left the world, is not taken (a kind knob) or is in a cell acgl2 does not hold is in no cell: its lights go (leaveWorld true)', () => {
     for (const how of ['lost', 'out', 'knob', 'cellNotHeld'] as const) {
       const o = lamp();
       const r = rig([o]);
@@ -2265,7 +2371,7 @@ describe('an unfiled object keeps its Setup lights unless it is in no cell (reta
       if (how === 'lost') (o as { lostCell?: boolean }).lostCell = true;
       if (how === 'out') (o as { outOfWorld?: boolean }).outOfWorld = true;
       if (how === 'knob') knobs = KNOBS({ skipItem: true });
-      if (how === 'cellNotHeld') { r.heldCells = new Set(); r.cellVer = 1; o.record.cellId = 0xa9b40151 | 0; }
+      if (how === 'cellNotHeld') { r.heldCells = new Set(); r.cellVer = 1; }
       r.run(2, knobs);
       expect(lastHide(r, o), how).toEqual([h, true]);
     }
@@ -2297,5 +2403,87 @@ describe('an unfiled object keeps its Setup lights unless it is in no cell (reta
     const r2 = rig([p]);
     r2.run(2);
     expect(r2.layer.tints.get(r2.feed.handleOf(p.guid))).toBeNull();
+  });
+});
+
+describe('a held copy that burns Setup lights under a holder that is Hidden or not drawn (retail set_parent @ 00515a90, set_hidden @ 00514c60, enter_cell @ 00510ed0)', () => {
+  const LIT = PhysicsState.LightingOn;
+  const CELL = 0xa9b40151 | 0;
+  function holderWithTorch(lit = true) {
+    const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50) as Fed & { physicsState: number };
+    holder.record.cellId = CELL;
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed & { physicsState: number; setupHasLights: boolean };
+    (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    item.physicsState = lit ? LIT : 0; item.setupHasLights = lit;
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    return { holder, item, copy };
+  }
+  const handles = (r: Rig, holder: Fed): { h: number; c: number } => ({ h: r.feed.handleOf(holder.guid), c: [...r.layer.attached.keys()][0] ?? -1 });
+
+  it('a Hidden holder (drawn, frozen) keeps a lit copy attached and UNDRAWN; the copy is drawn again when the holder is shown', () => {
+    const { holder, item } = holderWithTorch();
+    const r = rig([holder, item]);
+    r.run(2);
+    let { c } = handles(r, holder);
+    expect(c).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(c)).toBe(false);
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.attached.has(c)).toBe(true);
+    expect(r.layer.undrawn.has(c)).toBe(true);
+    expect(r.layer.removes).toEqual([]);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    holder.physicsState = 0;
+    r.run(2);
+    expect(r.layer.attached.has(c)).toBe(true);
+    expect(r.layer.undrawn.has(c)).toBe(false);
+    ({ c } = handles(r, holder));
+    expect(r.layer.drawCalls.filter((d) => d[0] === c)).toEqual([[c, false], [c, true]]);
+  });
+
+  it('a Hidden holder still takes an UNLIT copy out of acgl2, as before (set_hidden gives the children NoDraw and nothing needs them)', () => {
+    const { holder, item } = holderWithTorch(false);
+    const r = rig([holder, item]);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(0);
+    expect(r.layer.drawCalls).toEqual([]);
+  });
+
+  it('a lamp that goes out while its holder is Hidden loses its copy; one lit again comes back undrawn', () => {
+    const { holder, item } = holderWithTorch();
+    const r = rig([holder, item]);
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    item.physicsState = 0; item.setupHasLights = true;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(0);
+    item.physicsState = LIT;
+    r.run(2);
+    const c = [...r.layer.attached.keys()][0];
+    expect(c).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(c)).toBe(true);
+  });
+
+  it('a holder that is NoDraw (and carries no light itself) from its first sighting is built undrawn for its lit copy', () => {
+    const { holder, item } = holderWithTorch();
+    holder.physicsState = PhysicsState.NoDraw;
+    const r = rig([holder, item]);
+    r.run(3);
+    const { h, c } = handles(r, holder);
+    expect(h).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(h)).toBe(true);
+    expect(c).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(c)).toBe(true);
+    expect(r.layer.posed.get(h)!.cells).toEqual([CELL]);
+    // the same holder with an unlit copy is not built at all
+    const u = holderWithTorch(false); u.holder.physicsState = PhysicsState.NoDraw;
+    const r2 = rig([u.holder, u.item]);
+    r2.run(3);
+    expect(r2.layer.creates).toBe(0);
   });
 });
