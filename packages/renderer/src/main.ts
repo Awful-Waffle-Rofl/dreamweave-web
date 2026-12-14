@@ -18195,10 +18195,25 @@ async function main() {
           target = new THREE.Vector3(rec.pos[0], rec.pos[1], rec.pos[2]);
           origin = target.clone().add(target.clone().sub(chest).setY(0).normalize().multiplyScalar(1.5));
         }
-        const rc = new THREE.Raycaster(origin.clone(), target.clone().sub(origin).normalize());
-        acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
-        const hit = ownFindOf(undefined);
-        return hit ? { distance: hit.distance, id: hit.id, toChest: origin.distanceTo(target), heldGuid } : null;
+        const dir = target.clone().sub(origin).normalize();
+        const run = (o: THREE.Vector3): { readonly id: number; readonly distance: number } | null => {
+          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, new THREE.Raycaster(o.clone(), dir.clone()), acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
+          return ownFindOf(undefined);
+        };
+        if (!aimHeld) {
+          const hit = run(origin);
+          return hit ? { distance: hit.distance, id: hit.id, toChest: origin.distanceTo(target), heldGuid } : null;
+        }
+        // A held item is slender (a wand, a sword): one ray at its centre can pass beside it, so a 5x5 bundle 4 cm apart is cast and the first that finds the item is the answer.
+        const right = dir.clone().cross(new THREE.Vector3(0, 1, 0)).normalize(), up = right.clone().cross(dir).normalize();
+        let rays = 0, bodyHits = 0, otherOwn = 0;
+        for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+          rays++;
+          const hit = run(origin.clone().addScaledVector(right, i * 0.04).addScaledVector(up, j * 0.04));
+          if (hit && hit.id === heldGuid) return { distance: hit.distance, id: hit.id, toChest: origin.distanceTo(target), heldGuid, rays };
+          if (hit && hit.id === 0) bodyHits++; else if (ownPickHit.guid !== 0) otherOwn++;
+        }
+        return { distance: -1, id: -1, toChest: origin.distanceTo(target), heldGuid, rays, bodyHits, otherOwn, heldCount: objectRecords.self.held.length };
       },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */

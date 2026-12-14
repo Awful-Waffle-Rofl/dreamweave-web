@@ -94,7 +94,7 @@ await shot(page, join(out, 'cast-before.png'));
 const equippedAtCast = (await ev<Array<{ name: string }>>(`window.acDebug.equipped()`)).map((e) => e.name);
 const wandHeld = equippedAtCast.includes('Practice Wand');
 // HELD: the own find at the item in the hand
-const heldHit = await ev<{ distance: number; id: number; heldGuid: number } | null>(`window.acDebug.ownBodyPickProbe(true)`);
+const heldHit = await ev<{ distance: number; id: number; heldGuid: number; rays?: number; bodyHits?: number; otherOwn?: number } | null>(`window.acDebug.ownBodyPickProbe(true)`);
 verdict('HELD', heldHit !== null && heldHit.heldGuid !== 0 && heldHit.id === heldHit.heldGuid, { hit: heldHit });
 if (mode !== 'magic' || !wandHeld) {
   skipped('CAST', 'no magic mode with the wand in hand: no cast attempted', { mode, wandHeld, equipped: equippedAtCast });
