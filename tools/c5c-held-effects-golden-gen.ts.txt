@@ -6,6 +6,9 @@
  * the acgl2 object feed reads. This tool builds that copy with the real three rig and the real PhysicsScriptPlayer, plays each scenario of tests/_harness/heldEffectsScenarios.ts and prints
  * `effectiveOf` the record at each sample time as tests/_harness/heldEffectsGoldenValues.ts.
  *
+ * KEPT AS TEXT (`.ts.txt`) on purpose: it imports three, and the three-import ratchet (tools/three-import-baseline.json) must not rise. To regenerate, copy it to
+ * tools/c5c-held-effects-golden-gen.ts at the generation sha (or any commit that still has the node path; at the base it was `998e8f07`, the tree before C1b-3d-3).
+ *
  * It MUST run at a commit that still has the node path: the generation sha is printed into the file. At the base (998e8f07, before C1b-3d-3) the copy is hung with `holdCopyRecord`.
  *
  *   npx tsx tools/c5c-held-effects-golden-gen.ts --sha=<generation sha>

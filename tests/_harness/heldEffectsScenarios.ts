@@ -1,5 +1,5 @@
 /**
- * C5c: the scenarios of tests/verify-acgl2-held-effects.ts and of the golden generator tools/c5c-held-effects-golden-gen.ts.
+ * C5c: the scenarios of tests/verify-acgl2-held-effects.ts and of the golden generator tools/c5c-held-effects-golden-gen.ts.txt.
  *
  * A held item's PhysicsScript restyles it: a fade (Transparent), a fade of one part (TransparentPart), a glow (Luminous, LuminousPart) and a dimming (Diffuse, DiffusePart). Before
  * C1b-3d-3 the copy was a three node tree and the script player wrote those on the NODE (`setObjectTranslucency`, `setPartTranslucency`, `setPartMaterialValue`), which mirrored them into
