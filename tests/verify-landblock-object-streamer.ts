@@ -31,7 +31,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
-import { LandblockObjectStreamer, ringContentReadings, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
+import { LandblockObjectStreamer, ringContentReadings, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import type { LoadPolicy } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
@@ -39,19 +39,16 @@ import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDriver.js';
-import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { applySurfaceCellVisibility, collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
-import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
 import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { gfxWorldHooks } from '../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 
-const POOLED_STATIC = 0x01000001;   // the instancer resolves it → staticsPool
-const FALLBACK_STATIC = 0x02000002; // the instancer cannot → per-object mesh
-const BUILDING = 0x01000010;        // pooled building exterior
+const POOLED_STATIC = 0x01000001;   // a GfxObj static: no three mesh (C3-sc)
+const FALLBACK_STATIC = 0x02000002; // a Setup static with no script and no animation: no three mesh
+const BUILDING = 0x01000010;        // a building: its shell parts and footprint, no mesh
 
 interface PortalSpec { flags?: number; otherCellId: number; stabs?: number[] }
 
@@ -94,15 +91,6 @@ const POST_MODEL: ObjectPhysicsModel = {
   spheres: [], sortingSphere: { origin: { x: 0, y: 0, z: 0 }, radius: 0.5 },
 };
 
-class RecordingPool implements BlockInstancePool {
-  readonly blocks = new Map<number, number>();
-  readonly entries = new Map<number, unknown[]>();
-  visible = true;
-  addBlock(blockKey: number, entries: unknown[]): void { this.blocks.set(blockKey, entries.length); this.entries.set(blockKey, entries); }
-  removeBlock(blockKey: number): void { this.blocks.delete(blockKey); }
-  setVisible(v: boolean): void { this.visible = v; }
-}
-
 interface HarnessOpts {
   loadRadius?: number;
   numCells?: number;
@@ -112,8 +100,6 @@ interface HarnessOpts {
   scenery?: boolean;
   /** The two LandblockInfo stabs' ids (default POOLED_STATIC, FALLBACK_STATIC). */
   stabIds?: readonly number[];
-  /** Pooled (instancer-resolvable) ids beyond POOLED_STATIC / BUILDING. */
-  pooledIds?: readonly number[];
   /** Setup id → its DefaultScript. */
   defaultScripts?: Record<number, number>;
   /** Setup id → its DefaultAnimation (SWEEP1006B). */
@@ -142,8 +128,11 @@ function makeStreamer(opts: HarnessOpts = {}) {
   vi.spyOn(collision, 'addCell').mockImplementation((id: number) => { cellKeys.add(id); });
   const realRemove = collision.removeKey.bind(collision);
   vi.spyOn(collision, 'removeKey').mockImplementation((key) => { if (typeof key === 'number') cellKeys.delete(key); realRemove(key); });
-  const pools = { scenery: new RecordingPool(), statics: new RecordingPool(), buildings: new RecordingPool() };
-  let terrainVisible = true;
+  // The blocks whose objects are shown now, as the streamer's object signal tells acgl2's world feed (`objectsShown`), and every call in order.
+  const shown = new Set<number>();
+  const shownLog: string[] = [];
+  // C3-sc: the real record store the streamer links its script anchors into.
+  const anchors = new StaticAnchorRecords();
   const cellMeshCalls: number[] = [];
   const sceneryCalls: number[] = [];
   const numCells = opts.numCells ?? 1;
@@ -153,12 +142,8 @@ function makeStreamer(opts: HarnessOpts = {}) {
     cellDb: { getFileData: (id) => ((id & 0xffff) === 0xfffe ? landblockInfoBytes(id, numCells, opts.portals, opts.stabIds) : null) },
     addToScene: (o) => { scene.add(o); },
     removeFromScene: (o) => { scene.delete(o); },
-    setTerrainVisible: (v) => { terrainVisible = v; },
-    instancer: {
-      hasModel: (id) => id === POOLED_STATIC || id === BUILDING || (opts.pooledIds ?? []).includes(id),
-      getWorldBBox: (_id, m) => new THREE.Box3(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 8, 5)).applyMatrix4(m),
-    },
-    sceneryPool: pools.scenery, staticsPool: pools.statics, buildingsPool: pools.buildings,
+    objectsShown: (k, on) => { shownLog.push(`${k.toString(16)} ${on}`); if (on) shown.add(k); else shown.delete(k); },
+    anchorRecords: anchors,
     envCells: {
       createCellMesh: (cellId) => { cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; return g; },
       getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
@@ -179,7 +164,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
       createMesh: () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1))); return g; },
       loadGfxObj: () => null,
     },
-    degradeLod: { attachPart: () => {} } as unknown as LandblockObjectStreamerDeps['degradeLod'],
+    degradeLod: {},
     collision,
     objectPhysics: () => POST_MODEL,
     ...(opts.scenery ? {
@@ -207,8 +192,8 @@ function makeStreamer(opts: HarnessOpts = {}) {
   };
   const streamer = new LandblockObjectStreamer(deps);
   return {
-    streamer, scene, collision, pools, cellKeys, cellMeshCalls, sceneryCalls, attached, detached,
-    get terrainVisible() { return terrainVisible; }, get dirty() { return collision.collisionParts.count; },
+    streamer, scene, collision, shown, shownLog, anchors, cellKeys, cellMeshCalls, sceneryCalls, attached, detached,
+    get dirty() { return collision.collisionParts.count; },
   };
 }
 
@@ -221,12 +206,10 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
     const blockKey = (0x20 << 8) | 0x30;
     expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true); // no ring centre yet → shown
-    expect(h.pools.statics.blocks.get(blockKey)).toBe(1);   // the pooled static
-    expect(h.pools.buildings.blocks.get(blockKey)).toBe(1); // the pooled exterior
-    // Only the per-object static: the block's one interior cell is not
-    // referenced by any building portal (PERF.3 — no mesh, no collision), and
-    // no invisible physcoll_ raycast proxy is built any more.
-    expect(h.scene.size).toBe(1);
+    expect(h.shown.has(blockKey)).toBe(true); // the world feed was told the block's objects are shown
+    // C3-sc: no static and no building builds a three mesh (acgl2 draws them from the dats), and the block's one interior cell is not
+    // referenced by any building portal (PERF.3 - no mesh, no collision).
+    expect(h.scene.size).toBe(0);
     // 2 statics + 1 building, each one CylSphere → one cylinder obstacle.
     expect(h.collision.cylinderCount).toBe(3);
     expect(h.streamer.blockCollisionKeys(blockKey)).toHaveLength(3);
@@ -256,9 +239,8 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
     expect(h.collision.cylinderCount).toBe(0);
     expect(h.cellKeys.size).toBe(0);
     expect(h.scene.size).toBe(0);
-    expect(h.pools.statics.blocks.has(blockKey)).toBe(false);
-    expect(h.pools.buildings.blocks.has(blockKey)).toBe(false);
-    expect(h.pools.scenery.blocks.has(blockKey)).toBe(false);
+    expect(h.shown.has(blockKey)).toBe(false); // the world feed was told the objects went
+    expect(h.anchors.size).toBe(0); // every anchor record went back with its block
     expect(h.streamer.buildingShells).toHaveLength(0);
     expect(h.streamer.surfaceCellRegistry.has(blockKey)).toBe(false);
     expect(h.streamer.surfaceCellGeneration).toBe(gen0 + 1);
@@ -280,25 +262,20 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
 });
 
 describe('LandblockObjectStreamer — sealed-interior landscape toggle', () => {
-  it('hides loaded + newly streamed objects and the pools; restoring shows only what it hid', () => {
+  it('hides loaded + newly streamed objects; restoring shows only what it hid', () => {
     const h = makeStreamer({ numCells: 1, portals: [{ otherCellId: 0x100 }], cellPortals: {} });
     h.streamer.loadNow(0x20, 0x30);
     // An invisible-by-design mesh (the surface rule hid the stab cell).
     const cell = cellsOf(h, (0x20 << 8) | 0x30)!.get(0x100)!;
     cell.visible = false;
     h.streamer.setLandscapeVisible(false);
-    expect(h.terrainVisible).toBe(false);
-    expect(h.pools.statics.visible).toBe(false);
     expect([...h.scene].every((o) => !o.visible)).toBe(true);
     h.streamer.loadNow(0x21, 0x30); // streamed in while inside
     expect([...h.scene].every((o) => !o.visible)).toBe(true);
     h.streamer.setLandscapeVisible(true);
-    expect(h.terrainVisible).toBe(true);
-    expect(h.pools.statics.visible).toBe(true);
     expect(cell.visible).toBe(false); // never force-shown
-    // Each block: the per-object static comes back; block 0x2130's stab cell
-    // (visible when built) comes back too.
-    expect([...h.scene].filter((o) => o.visible)).toHaveLength(3);
+    // Block 0x2130's stab cell (visible when built) comes back; block 0x2030's stays hidden (the surface rule hid it before). The statics build no mesh.
+    expect([...h.scene].filter((o) => o.visible)).toHaveLength(1);
   });
 });
 
@@ -349,16 +326,11 @@ describe('PERF.5 — retail per-ring landblock content (LScape::get_block_orient
         const inner = Math.abs(dx) <= 1 && Math.abs(dy) <= 1;
         const key = ((0x40 + dx) << 8) | (0x40 + dy);
         expect(h.streamer.isBlockShown(0x40 + dx, 0x40 + dy), `${dx},${dy}`).toBe(inner);
-        expect(h.pools.statics.blocks.has(key)).toBe(inner);
-        expect(h.pools.buildings.blocks.has(key)).toBe(inner);
-        expect(h.pools.scenery.blocks.has(key)).toBe(inner);
+        expect(h.shown.has(key), `${dx},${dy} told shown`).toBe(inner);
         if (inner) shown.push(key);
       }
     }
-    expect(h.pools.scenery.blocks.size).toBe(9);
-    // Hidden blocks' per-object statics are invisible; shown ones draw.
-    const visibleStatics = [...h.scene].filter((o) => o.visible).length;
-    expect(visibleStatics).toBe(9);
+    expect(h.shown.size).toBe(9);
     expect(h.streamer.census()).toMatchObject({ blocks: 25, shownBlocks: 9 });
     // shownModels counts only the SHOWN blocks' statics + buildings (3 per fixture block): the 16 hidden prefetch blocks' 48 are in
     // totalModelsPlaced but not here. Debug census read by the perf tools (window.__ac.contentSize).
@@ -375,8 +347,8 @@ describe('PERF.5 — retail per-ring landblock content (LScape::get_block_orient
     expect(h.streamer.isBlockShown(0x42, 0x40)).toBe(true);  // was prefetched hidden
     expect(h.streamer.isBlockShown(0x3f, 0x40)).toBe(false); // left the ring: hidden, still built
     expect(h.streamer.isBlockLoaded(0x3f, 0x40)).toBe(true);
-    expect(h.pools.statics.blocks.has((0x42 << 8) | 0x40)).toBe(true);
-    expect(h.pools.statics.blocks.has((0x3f << 8) | 0x40)).toBe(false);
+    expect(h.shown.has((0x42 << 8) | 0x40)).toBe(true);
+    expect(h.shown.has((0x3f << 8) | 0x40)).toBe(false);
     // The newly shown column was already built; the pump then prefetched the next ring.
     expect(h.sceneryCalls.length - builtBefore).toBe(5);
     expect(h.streamer.isBlockLoaded(0x43, 0x40)).toBe(true);
@@ -530,10 +502,9 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
   const POOLED_TORCH = 0x020001eb;   // batched Setup static, DefaultScript 0x3300000b
   const FALLBACK_LAMP = 0x020005d8;  // per-object Setup static, DefaultScript 0x330006f8
 
-  it('a batched Setup static gets a transform-only script anchor at its drawn frame; a per-object one is its own anchor', () => {
+  it('a Setup static with a DefaultScript gets a transform-only script anchor at its frame, whatever else it is', () => {
     const h = makeStreamer({
       stabIds: [POOLED_TORCH, FALLBACK_LAMP],
-      pooledIds: [POOLED_TORCH],
       defaultScripts: { [POOLED_TORCH]: 0x3300000b, [FALLBACK_LAMP]: 0x330006f8 },
     });
     h.streamer.loadNow(0x20, 0x30);
@@ -544,7 +515,7 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     // AC (20, 30, 5) in block (0x20, 0x30) → three (x, y=z, z=y)
     expect(torch.position.toArray()).toEqual([0x20 * 192 + 20, 5, 0x30 * 192 + 30]);
     expect(lamp.userData.setupId).toBe(FALLBACK_LAMP);
-    // The per-object lamp keeps its 90° yaw (AC quat w=z=√½ → three (-x,-z,-y,w)).
+    // The second keeps its 90° yaw (AC quat w=z=√½ → three (-x,-z,-y,w)).
     expect(lamp.quaternion.y).toBeCloseTo(-Math.SQRT1_2, 5);
     // Both are in the scene, owned by the block.
     expect(h.scene.has(torch)).toBe(true);
@@ -552,23 +523,29 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
   });
 
   it('BUG.chandelier-flames-detached: a batched static whose part rests above its origin hands its emitter that part, not the bare anchor', () => {
-    const h = makeStreamer({ stabIds: [POOLED_TORCH], pooledIds: [POOLED_TORCH], defaultScripts: { [POOLED_TORCH]: 0x3300000b }, partRise: { [POOLED_TORCH]: 1.77 } });
+    const h = makeStreamer({ stabIds: [POOLED_TORCH], defaultScripts: { [POOLED_TORCH]: 0x3300000b }, partRise: { [POOLED_TORCH]: 1.77 } });
     h.streamer.loadNow(0x20, 0x30);
     const [anchor] = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
-    const part = emitterParentNode(anchor, 0); // what PhysicsScriptPlayer rides for a CreateParticle hook on part 0
-    expect(part).not.toBe(anchor);
-    expect(part.getWorldPosition(new THREE.Vector3()).toArray()).toEqual([0x20 * 192 + 20, 5 + 1.77, 0x30 * 192 + 30].map(v => expect.closeTo(v, 5)));
+    // C3-sc: what an emitter on part 0 rides is the anchor's RECORD part frame (the anchor composed with the Setup's rest placement), not a node.
+    const rec = h.anchors.recordOf(anchor)!;
+    expect(rec).toBeDefined();
+    const pos = { x: 0, y: 0, z: 0 }, quat = { x: 0, y: 0, z: 0, w: 1 };
+    expect(rec.partWorldFrameInto(0, pos, quat)).toBe(true);
+    expect([pos.x, pos.y, pos.z]).toEqual([0x20 * 192 + 20, 5 + 1.77, 0x30 * 192 + 30].map(v => expect.closeTo(v, 5)));
   });
 
   it('statics without a DefaultScript get no anchor; unloading the block detaches every tree it attached', () => {
-    const h = makeStreamer({ stabIds: [POOLED_TORCH, FALLBACK_LAMP], pooledIds: [POOLED_TORCH], defaultScripts: { [FALLBACK_LAMP]: 0x330006f8 } });
+    const h = makeStreamer({ stabIds: [POOLED_TORCH, FALLBACK_LAMP], defaultScripts: { [FALLBACK_LAMP]: 0x330006f8 } });
     h.streamer.loadNow(0x20, 0x30);
     expect(h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY])).toHaveLength(1);
-    expect([...h.scene].filter(o => o.name.startsWith('static_script_'))).toHaveLength(0);
+    expect(h.anchors.size).toBe(1);
+    expect([...h.scene].filter(o => o.name.startsWith('static_script_'))).toHaveLength(1); // the one anchor; the script-less static has no node at all
+    expect(h.scene.size).toBe(1);
     const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
     h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
     expect(h.scene.size).toBe(0);
     expect(new Set(h.detached)).toEqual(new Set(h.attached));
+    expect(h.anchors.size).toBe(0); // the unload freed the record
   });
 });
 
@@ -577,7 +554,7 @@ describe('SOUND.scenery-default-scripts — landscape scenery plays its Setup De
   const BROOK = 0x020007c4;   // its DefaultScript loops Wave 0x0A000207
   const WINDMILL = 0x02000300; // animated scenery (DefaultAnimation) that also has a script
 
-  it('instanced scenery with a DefaultScript keeps its pool entry and gains a script anchor at its frame', () => {
+  it('scenery with a DefaultScript gains a script anchor at its frame (C3-sc: its record, no mesh)', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [FLAME, BROOK, 0x01000077], defaultScripts: { [FLAME]: 0x330001aa, [BROOK]: 0x330004c1 } });
     h.streamer.loadNow(0x20, 0x30);
     const anchors = h.attached.filter(o => o.name.startsWith('scenery_script_'));
@@ -586,19 +563,21 @@ describe('SOUND.scenery-default-scripts — landscape scenery plays its Setup De
     // The anchor sits at the entry's placement (bx·192+10+i, 3, by·192+10).
     expect(anchors[1].position.toArray()).toEqual([0x20 * 192 + 11, 3, 0x30 * 192 + 10]);
     expect(h.scene.has(anchors[0])).toBe(true);
-    // All three stay instanced (no DefaultAnimation).
-    expect(h.pools.scenery.entries.get((0x20 << 8) | 0x30)).toHaveLength(3);
+    // No DefaultAnimation: only the two scripted ones have anything to host (an anchor and a record each), the plain GfxObj has nothing.
+    expect(h.anchors.size).toBe(2);
+    expect(h.scene.size).toBe(2);
   });
 
   it('BUG.chandelier-flames-detached: an instanced scenery anchor rides its part placement too', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [FLAME, 0x01000077], defaultScripts: { [FLAME]: 0x330001aa }, partRise: { [FLAME]: 0.8 } });
     h.streamer.loadNow(0x20, 0x30);
     const [anchor] = h.attached.filter(o => o.name.startsWith('scenery_script_'));
-    anchor.updateMatrixWorld(true);
-    const part = emitterParentNode(anchor, 0);
-    expect(part).not.toBe(anchor);
+    const rec = h.anchors.recordOf(anchor)!;
+    const pos = { x: 0, y: 0, z: 0 }, quat = { x: 0, y: 0, z: 0, w: 1 };
+    expect(rec.partWorldFrameInto(0, pos, quat)).toBe(true);
     // A scaled placement scales its parts' frames with it, as the per-object mesh's group does.
-    expect(part.getWorldPosition(new THREE.Vector3()).y).toBeCloseTo(anchor.position.y + 0.8 * anchor.scale.y, 5);
+    expect(rec.objScale).toBeCloseTo(1.25, 6);
+    expect(pos.y).toBeCloseTo(anchor.position.y + 0.8 * anchor.scale.y, 5);
   });
 
   it('animated scenery carries its DefaultScript on its own mesh; scenery without one gets no anchor; unload detaches', () => {
@@ -615,21 +594,12 @@ describe('SOUND.scenery-default-scripts — landscape scenery plays its Setup De
 });
 
 describe('VISUAL.holtburg-roof-plank — statics sit at their exact DAT frame (no base lift)', () => {
-  it('a pooled static\'s instance matrix is the frame origin, height = AC z', () => {
-    const h = makeStreamer();
+  it('a script anchor\'s record pose is the frame origin, height = AC z', () => {
+    const h = makeStreamer({ stabIds: [POOLED_STATIC, 0x02000100], defaultScripts: { 0x02000100: 0x33000001 } });
     h.streamer.loadNow(0x20, 0x30);
-    const blockKey = (0x20 << 8) | 0x30;
-    const [entry] = h.pools.statics.entries.get(blockKey) as { objId: number; matrix: THREE.Matrix4 }[];
-    const p = new THREE.Vector3().setFromMatrixPosition(entry.matrix);
-    expect(p.toArray()).toEqual([0x20 * 192 + 20, 5, 0x30 * 192 + 30]);
-  });
-
-  it('a per-object static with geometry below its pivot is not lifted', () => {
-    const h = makeStreamer({ stabIds: [POOLED_STATIC, 0x01000555] });
-    h.streamer.loadNow(0x20, 0x30);
-    const placed = [...h.scene].find((o) => Math.abs(o.position.x - (0x20 * 192 + 60)) < 1e-6);
-    expect(placed).toBeTruthy();
-    expect(placed!.position.y).toBe(5);
+    const [anchor] = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
+    const rec = h.anchors.recordOf(anchor)!;
+    expect(Array.from(rec.pos)).toEqual([0x20 * 192 + 60, 5, 0x30 * 192 + 70].map(v => expect.closeTo(v, 5)));
   });
 });
 
@@ -741,11 +711,10 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
   const ANIM_STATIC = 0x02000ccd;
   const ANIM_SCENERY = 0x020005ac;
 
-  it('an instancer-resolvable static with a DefaultAnimation leaves the pool and is tagged', () => {
-    const h = makeStreamer({ stabIds: [ANIM_STATIC, POOLED_STATIC], pooledIds: [ANIM_STATIC], defaultAnims: { [ANIM_STATIC]: 0x0300091d } });
+  it('a static with a DefaultAnimation is a per-object mesh and is tagged', () => {
+    const h = makeStreamer({ stabIds: [ANIM_STATIC, POOLED_STATIC], defaultAnims: { [ANIM_STATIC]: 0x0300091d } });
     h.streamer.loadNow(0x20, 0x30);
-    const blockKey = (0x20 << 8) | 0x30;
-    expect(h.pools.statics.blocks.get(blockKey)).toBe(1); // only POOLED_STATIC
+    expect(h.scene.size).toBe(1); // only the animated one has a mesh
     const tagged = h.attached.filter(o => o.userData[STATIC_ANIM_KEY]);
     expect(tagged).toHaveLength(1);
     expect(tagged[0].userData[STATIC_ANIM_KEY]).toBe(0x0300091d);
@@ -754,11 +723,10 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
     expect(h.scene.has(tagged[0])).toBe(true);
   });
 
-  it('animated scenery placements become per-object meshes at their placement matrix; the rest stay pooled', () => {
+  it('animated scenery placements become per-object meshes at their placement matrix; the rest build nothing', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [0x01000077, ANIM_SCENERY], defaultAnims: { [ANIM_SCENERY]: 0x03000751 } });
     h.streamer.loadNow(0x20, 0x30);
-    const blockKey = (0x20 << 8) | 0x30;
-    expect(h.pools.scenery.blocks.get(blockKey)).toBe(1);
+    expect(h.scene.size).toBe(1); // only the animated one has a mesh
     const tagged = h.attached.filter(o => o.userData[STATIC_ANIM_KEY] === 0x03000751);
     expect(tagged).toHaveLength(1);
     const o = tagged[0];
@@ -774,14 +742,14 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
 });
 
 describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps', () => {
-  const POOLED_SETUP = 0x02000100;   // a Setup the instancer resolves (batched path)
-  const FALLBACK_SETUP = FALLBACK_STATIC; // a Setup it cannot (per-object path)
+  const POOLED_SETUP = 0x02000100;   // a Setup static
+  const FALLBACK_SETUP = FALLBACK_STATIC; // another Setup static
 
-  it('reports every Setup static on both static paths with its placed matrix, never a bare GfxObj, and the unload', () => {
+  it('reports every Setup static with its placed matrix, never a bare GfxObj, and the unload', () => {
     const placed: Array<{ blockKey: number; setupId: number; m: THREE.Matrix4 }> = [];
     const unloaded: number[] = [];
     const h = makeStreamer({
-      stabIds: [POOLED_SETUP, FALLBACK_SETUP, POOLED_STATIC], pooledIds: [POOLED_SETUP],
+      stabIds: [POOLED_SETUP, FALLBACK_SETUP, POOLED_STATIC],
       extra: {
         staticPlaced: (blockKey, setupId, m) => placed.push({ blockKey, setupId, m: m.clone() }),
         blockUnloaded: (blockKey) => unloaded.push(blockKey),
@@ -790,17 +758,14 @@ describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps',
     h.streamer.loadNow(0x20, 0x30);
     const blockKey = (0x20 << 8) | 0x30;
     expect(placed.map((p) => [p.blockKey, p.setupId])).toEqual([[blockKey, POOLED_SETUP], [blockKey, FALLBACK_SETUP]]);
-    expect(h.pools.statics.blocks.get(blockKey)).toBe(2); // the batched Setup and the GfxObj
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scale = new THREE.Vector3();
     // Batched: the stab's exact DAT frame (stab 0, unrotated).
     placed[0].m.decompose(pos, quat, scale);
     expect(pos.toArray()).toEqual([0x20 * 192 + 20, 5, 0x30 * 192 + 30]);
     expect(quat.angleTo(new THREE.Quaternion())).toBeCloseTo(0, 2);
-    // Per-object: the mesh's own transform (stab 1, yawed 90 degrees about AC z = three -y).
+    // The second: stab 1, yawed 90 degrees about AC z = three -y.
     placed[1].m.decompose(pos, quat, scale);
     expect(pos.toArray()).toEqual([0x20 * 192 + 60, 5, 0x30 * 192 + 70]);
-    const fallback = [...h.scene].find((o) => o.position.x === 0x20 * 192 + 60)!;
-    expect(quat.angleTo(fallback.quaternion)).toBeCloseTo(0, 2); // angleTo is acos: float32 frame noise shows as ~4e-4 rad
     expect(quat.angleTo(new THREE.Quaternion())).toBeGreaterThan(1);
     expect(unloaded).toEqual([]);
     const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
@@ -817,13 +782,12 @@ describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps',
     };
     try {
       const h = makeStreamer({
-        stabIds: [POOLED_SETUP, FALLBACK_SETUP, POOLED_STATIC], pooledIds: [POOLED_SETUP],
+        stabIds: [POOLED_SETUP, FALLBACK_SETUP, POOLED_STATIC],
         extra: { staticPlaced: (k, id, m) => gfxWorldHooks.staticPlaced(k, id, m), blockUnloaded: (k) => gfxWorldHooks.blockUnloaded(k) },
       });
       h.streamer.loadNow(0x20, 0x30);
       const blockKey = (0x20 << 8) | 0x30;
       expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
-      expect(h.pools.statics.blocks.get(blockKey)).toBe(2);
       expect(h.collision.cylinderCount).toBe(4); // 3 statics + 1 building
       expect(h.streamer.blockCollisionKeys(blockKey)).toHaveLength(4);
       h.streamer.unloadDistant(0x20 + objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS) + 1, 0x30);
@@ -836,7 +800,7 @@ describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps',
   });
 
   it('without the deps (upstream) the streamer loads and unloads as before', () => {
-    const h = makeStreamer({ stabIds: [POOLED_SETUP, FALLBACK_SETUP], pooledIds: [POOLED_SETUP] });
+    const h = makeStreamer({ stabIds: [POOLED_SETUP, FALLBACK_SETUP] });
     h.streamer.loadNow(0x20, 0x30);
     expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
     h.streamer.unloadDistant(0x20 + objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS) + 1, 0x30);
@@ -845,17 +809,17 @@ describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps',
 });
 
 describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => {
-  const CF_FAILING_STATIC = 0x02000099; // a Setup static whose mesh fails to build: no collision (the fallback `continue`)
+  const CF_FAILING_STATIC = 0x02000099; // a Setup static whose mesh fails to build: it still gets its collision (C3-sc: collision no longer waits on a three mesh)
   const CF_SCENERY_OK = 0x01000077, CF_SCENERY_UNRESOLVED = 0x01000078;
   const CF_PORTALS: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
   const CF_CELL_PORTALS = { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] };
   const BK = (0x20 << 8) | 0x30;
   /**
-   * origin/main f775e14 LandblockObjectStreamer.loadNow on cfHarness's block: pooled + fallback statics (the
-   * failing one has none), stab cells 0x100 / 0x101 and the non-stab walkable 0x102, a cell static in 0x101,
-   * the building, and only the resolvable scenery placement.
+   * origin/main f775e14 LandblockObjectStreamer.loadNow on cfHarness's block: pooled + fallback statics, stab cells 0x100 / 0x101 and the non-stab
+   * walkable 0x102, a cell static in 0x101, the building, and only the resolvable scenery placement. One key differs from origin/main on purpose (C3-sc):
+   * the static whose three mesh fails to build (`st:8240:2:c0`) was skipped before its collision registered; statics build no mesh now, so it registers.
    */
-  const GOLDEN_KEYS = ['st:8240:0:c0', 'st:8240:1:c0', 540016896, 540016897, 'cs:540016897:0:c0', 540016898, 'bl:8240:0:c0', 'sc:8240:0:c0'];
+  const GOLDEN_KEYS = ['st:8240:0:c0', 'st:8240:1:c0', 'st:8240:2:c0', 540016896, 540016897, 'cs:540016897:0:c0', 540016898, 'bl:8240:0:c0', 'sc:8240:0:c0'];
   const GOLDEN_CELL_KEYS = [540016896, 540016897, 540016898];
 
   /** A block with every collision source kind (see GOLDEN_KEYS); `extra` overrides further deps. */
@@ -891,8 +855,6 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
   /** Everything the block put in the scene, order-free: name, visibility, position. */
   const sceneShape = (h: ReturnType<typeof makeStreamer>) =>
     [...h.scene].map((o) => `${o.name}|${o.visible}|${o.position.toArray().join(',')}`).sort();
-  const poolShape = (h: ReturnType<typeof makeStreamer>) =>
-    [h.pools.statics, h.pools.buildings, h.pools.scenery].map((p) => [...p.entries.entries()].map(([k, e]) => [k, e]));
 
   /** origin/main's path: loadNow on the same block, inside the ring. */
   function viaLoadNow() {
@@ -912,11 +874,10 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
     expect(h.cellMeshCalls).toEqual([]);
-    expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+    expect(h.shown.size).toBe(0);
     expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
-    // The phase-1 per-object meshes are in the scene but hidden.
-    expect([...h.scene].length).toBeGreaterThan(0);
-    expect([...h.scene].filter((o) => o.visible)).toEqual([]);
+    // C3-sc: phase 1 builds no per-object mesh (statics and the building shell have none; a cell mesh waits for the visual job).
+    expect([...h.scene]).toEqual([]);
     // A PVS demand (main.ts updateIndoorView, which re-ensures only on a camera-cell change) builds the
     // non-stab 0x102 now, but never the stab cells ahead of the job (they would be retired as demand cells).
     expect(h.streamer.ensureSurfaceCells(BK, [0x100, 0x101, 0x102])).toBe(1);
@@ -951,7 +912,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     h.streamer.pump(0x22, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
     expect(h.cellMeshCalls).toHaveLength(2); // the job ran
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
-    expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+    expect(h.shown.size).toBe(0);
     expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
     expect([...h.scene].filter((o) => o.visible)).toEqual([]);
     // Walking back shows it whole.
@@ -959,23 +920,24 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
   });
 
-  it('a fallback (per-object) building mesh is in the scene from phase 1 but invisible until the show step', () => {
-    const h = cfHarness({
-      instancer: {
-        hasModel: (id) => id === POOLED_STATIC, // the building cannot pool: per-object fallback mesh
-        getWorldBBox: (_id, m) => new THREE.Box3(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 8, 5)).applyMatrix4(m),
-      },
-    });
+  it('a building builds no mesh; its footprint comes from its collision parts, and its collision does not depend on them', () => {
+    const h = cfHarness();
     h.streamer.streamAround(0x20, 0x30);
     h.streamer.loadCollisionNow(0x20, 0x30);
-    const bldg = h.streamer.loadedBuildingMeshes.get(BK)!;
-    expect(bldg).toHaveLength(1);
-    expect(h.scene.has(bldg[0])).toBe(true);
-    expect(bldg[0].visible).toBe(false);
-    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS); // the building's collision does not depend on its mesh
+    expect(h.streamer.loadedBuildingMeshes.get(BK)).toEqual([]); // only cell meshes would be listed, and none is built yet
+    expect(h.streamer.buildingShells).toHaveLength(1);
+    expect(h.streamer.buildingShells[0].blockKey).toBe(BK);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
     h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
-    expect(bldg[0].visible).toBe(true);
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(h.shown.has(BK)).toBe(true);
+  });
+
+  it('a building with no collision parts has no footprint to enter, and still registers its collision', () => {
+    const h = cfHarness({ collisionBuild: { buildingParts: () => [], cellParts: () => null } });
+    h.streamer.loadNow(0x20, 0x30);
+    expect(h.streamer.buildingShells).toHaveLength(0);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
   });
 
   it('control: origin/main loadNow on the same block gives the golden keys (the fake block is the one captured)', () => {
@@ -996,7 +958,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
       expect(h.streamer.census()).toEqual(want.streamer.census());
       expect(sceneShape(h)).toEqual(sceneShape(want));
-      expect(poolShape(h)).toEqual(poolShape(want));
+      expect(h.shownLog).toEqual(want.shownLog);
       expect([...h.streamer.surfaceCellRegistry.keys()]).toEqual([...want.streamer.surfaceCellRegistry.keys()]);
       expect([...cellsOf(h, BK)!.keys()]).toEqual([...cellsOf(want, BK)!.keys()]);
       expect(h.cellMeshCalls).toEqual(want.cellMeshCalls);
@@ -1022,7 +984,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       seen.push(h.cellMeshCalls.length);
       if (!h.streamer.isBlockShown(0x20, 0x30)) {
         expect([...h.scene].filter((o) => o.visible)).toEqual([]);
-        expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+        expect(h.shown.size).toBe(0);
         expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
       }
     }
@@ -1058,7 +1020,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     h.streamer.streamAround(0x40, 0x30);
     h.streamer.pump(0x40, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
     expect(h.cellMeshCalls).toEqual([]); // the cancelled job never ran
-    expect(h.pools.statics.blocks.has(BK)).toBe(false);
+    expect(h.shown.has(BK)).toBe(false);
     h.streamer.streamAround(0x20, 0x30);
     h.streamer.loadNow(0x20, 0x30);
     expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
@@ -1219,47 +1181,6 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
     const noChain = makeStreamer({ numCells: 6, portals, extra: withLod(() => null) });
     noChain.streamer.loadNow(0x20, 0x30);
     expect(noChain.streamer.surfaceCellRegistry.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
-  });
-
-  /** The building's fake exterior pool, as main.ts builds buildingsPool for the DreamWeave edition (partDistanceOnly), fed the matrices the streamer handed the harness's pool. */
-  const exteriorPoolFor = (h: ReturnType<typeof makeStreamer>, theChain: typeof chain) => {
-    const lod = new DegradeLod(null);
-    lod.setChain(BUILDING_ID, theChain as never); lod.setChain(L1, null);
-    lod.setPrefs({ degradeDistance: 50, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
-    const mesh = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial())); return g; };
-    const pool = new SceneryInstancePool(new SceneryInstancer({ createMesh: mesh }, { loadSetupModel: () => null }), 'bldginst', () => {}, () => {}, { lod, partDistanceOnly: true });
-    pool.addBlock(BK, h.pools.buildings.entries.get(BK) as never);
-    return { lod, pool };
-  };
-
-  it('the doorway gate and the pooled exterior pick ONE level from one distance: level 0 <=> the doorway shows, at every distance of the band, and a level-0 shell never has a closed doorway (no hole)', () => {
-    const c = { ...chain };
-    const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? c : null)) });
-    h.streamer.loadNow(0x20, 0x30);
-    const { lod, pool } = exteriorPoolFor(h, c);
-    const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
-    const poly = gate.polys[0];
-    const s = poly.requirePositive ? 1 : -1;
-    const at = (t: number) => ({ x: poly.center.x + s * poly.plane.nx * t, y: poly.center.y + s * poly.plane.ny * t, z: poly.center.z + s * poly.plane.nz * t });
-    const frustum = Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 }));
-    let shellL0 = 0, shellFar = 0;
-    const sample = (t: number): void => {
-      const vp = at(t);
-      pool.updateLod(new THREE.Vector3(vp.x, vp.z, vp.y)); // three (X, Y, Z) = AC (x, z, y)
-      const census = pool.levelCensusFor(BUILDING_ID)!;
-      const shellLevel0 = census[0] === 1;
-      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), { viewpoints: [vp], frustum, interiorLevel: (ch, d) => lod.levelFor(ch, d) });
-      const shown = [...cellsOf(h, BK)!.values()].every((m) => m.visible);
-      expect(shown, `t=${t}: shell level ${Object.keys(census)}`).toBe(shellLevel0);
-      if (shellLevel0) shellL0++; else shellFar++;
-    };
-    for (let t = 30; t <= 170; t += 0.5) sample(t);
-    // and the millimetre around the switch, where a Float32 centre or a different sum order would straddle it
-    let lo = 30, hi = 170;
-    for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; sample(mid); const vp = at(mid); pool.updateLod(new THREE.Vector3(vp.x, vp.z, vp.y)); if (pool.levelCensusFor(BUILDING_ID)![0] === 1) lo = mid; else hi = mid; }
-    for (let t = lo - 0.01; t <= lo + 0.01; t += 0.0005) sample(t);
-    expect(shellL0).toBeGreaterThan(20);
-    expect(shellFar).toBeGreaterThan(20);
   });
 
   it('streamed DATs (F4): a building whose lower-level GfxObj is not resident has no record at first, gets it when the file lands, and its doorway then closes at 150 m', () => {

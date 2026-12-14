@@ -137,18 +137,15 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     expect(objects).toBeGreaterThan(100); // bundles + GfxObjs + textures + palettes (doc §1: ~760 leaves for 3×3 + ring)
 
     const r = await renderers();
-    const { SceneryInstancePool } = await import('../packages/renderer/src/terrain/SceneryInstancePool.js');
     const { LandblockObjectStreamer } = await import('../packages/renderer/src/world/LandblockObjectStreamer.js');
     const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
     const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
     const noop = () => {};
-    const pool = (n: string) => new SceneryInstancePool(r.sceneryInstancer, n, noop, noop, { lod: r.degradeLod } as never);
     const collision = new DungeonCollision();
     const warns: string[] = [];
     const warn = { warn: (d: string) => { warns.push(d); } };
     const streamer = new LandblockObjectStreamer({
-      cellDb: r.cellDb, addToScene: noop, removeFromScene: noop, setTerrainVisible: noop,
-      instancer: r.sceneryInstancer, sceneryPool: pool('s'), staticsPool: pool('t'), buildingsPool: pool('b'),
+      cellDb: r.cellDb, addToScene: noop, removeFromScene: noop,
       envCells: r.envCellRenderer, setupModels: r.setupModelRenderer, models: r.modelRenderer, degradeLod: r.degradeLod,
       collision, objectPhysics: () => null,
       buildScenery: createLandblockSceneryBuilder({ cellDb: r.cellDb, portalDb: r.portalDb, regionDesc, hasModel: (id) => r.sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),

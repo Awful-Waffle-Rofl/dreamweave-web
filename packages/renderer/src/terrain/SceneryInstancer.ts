@@ -206,38 +206,6 @@ export class SceneryInstancer {
   }
 
   /**
-   * PERF.1 (building pooling) — world-space AABB for one placement of an
-   * objId, equal to what `Box3.setFromObject(group)` returned on the
-   * un-batched Object3D after position/quaternion were applied:
-   * Box3.expandByObject copies each mesh's geometry bounding box and applies
-   * the mesh's matrixWorld (= placement world matrix × part local matrix) —
-   * the exact product used here. Lets building-shell footprints be computed
-   * without instantiating per-object meshes. Returns null when the objId has
-   * no renderable parts.
-   */
-  getWorldBBox(objId: number, worldMatrix: THREE.Matrix4): THREE.Box3 | null {
-    const parts = this.getPartList(objId);
-    if (!parts || parts.length === 0) return null;
-    const out = new THREE.Box3();
-    const box = new THREE.Box3();
-    const partWorld = new THREE.Matrix4();
-    let any = false;
-    for (const part of parts) {
-      const templates = this.getTemplates(part.gfxObjId);
-      if (!templates) continue;
-      partWorld.multiplyMatrices(worldMatrix, part.localMatrix);
-      for (const tpl of templates) {
-        if (tpl.geometry.boundingBox === null) tpl.geometry.computeBoundingBox();
-        if (tpl.geometry.boundingBox === null) continue;
-        box.copy(tpl.geometry.boundingBox).applyMatrix4(partWorld);
-        out.union(box);
-        any = true;
-      }
-    }
-    return any ? out : null;
-  }
-
-  /**
    * Flatten a scenery objId (Setup 0x02… or GfxObj 0x01…) into GfxObj parts
    * with their model-local transforms — the same frames SetupModelRenderer
    * applies to its `part_N` children (AC Z-up → three Y-up swap included).
