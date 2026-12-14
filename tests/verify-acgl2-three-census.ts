@@ -461,7 +461,7 @@ describe('the three-off arm applies its own knob and the gate refuses an arm who
   it('ignoredArmFields: plain on/off and threeoff arms are honoured; every other A/B knob is named', () => {
     const spec = (n: string): Record<string, unknown> => ARM_SPECS.find((a) => a.name === n) as unknown as Record<string, unknown>;
     for (const n of ['three', 'acgl2', 'acgl2-threeoff']) expect(ignoredArmFields(spec(n))).toEqual([]);
-    expect(ignoredArmFields(spec('acgl2-threeoff-shadow'))).toEqual(['shadow']);
+    expect(ignoredArmFields(spec('acgl2-threeoff-noshadow'))).toEqual(['shadow']);
     expect(ignoredArmFields(spec('acgl2-legacy'))).toEqual(['legacy']);
     expect(ignoredArmFields(spec('sky'))).toEqual(expect.arrayContaining(['stopAfter', 'sky', 'skyLayers']));
     expect(ignoredArmFields(spec('acgl2-exec'))).toEqual(['exec']);

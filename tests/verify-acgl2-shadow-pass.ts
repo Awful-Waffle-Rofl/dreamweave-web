@@ -95,6 +95,21 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
     expect(cm.some((c) => c.args.every((v) => v === false))).toBe(true);
   });
 
+  it('the world stats carry the caster draws of the frame (shadowCasters): the count drawShadowCasters answered, 0 on a frame that draws none, never carried over from the frame before', () => {
+    const r = shadowRig();
+    const slot = r.w.addBlock(blockId(0, 0));
+    r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(10, 10, 10), 10, 10, 10);
+    r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(20, 20, 20), 20, 20, 20);
+    expect(r.w.stats.shadowCasters).toBe(0);
+    r.a.beginFrame(frame([50, 50, -30]));
+    expect(r.w.stats.shadowCasters).toBe(0); // before the caster step runs, a frame has drawn none
+    const n = r.a.drawShadowCasters(FB, 1024, MAP);
+    expect(n).toBe(2);
+    expect(r.w.stats.shadowCasters).toBe(2);
+    r.a.beginFrame(frame([50, 50, -30])); // the next frame never calls the caster step: the count does not carry over
+    expect(r.w.stats.shadowCasters).toBe(0);
+  });
+
   it('drawShadowCasters before beginFrame answers -1 and touches nothing (the part rows are not uploaded yet; the host then sets no receiver)', () => {
     const r = shadowRig();
     const from = r.fake.log.length;

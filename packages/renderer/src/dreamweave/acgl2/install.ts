@@ -16,7 +16,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -471,7 +471,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.enabled && instance !== null && !contextLost && feedState === 'attached' && !handle.knobs.noPorted && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
   // The sun shadow pass (gfx/shadows/pass.ts, run before the world draw) leaves the ported roots out of its maps while acgl2 draws them:
-  // acgl2 draws no shadows outside the threeOff shadow takeover (`?acgl2shadow=1`), so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
+  // acgl2 draws no shadows outside the threeOff shadow takeover (on by default; `?acgl2shadow=0` turns it off), so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
   const excluded: THREE.Object3D[] = [];
   const exclusionBegin = (): void => {
     excluded.length = 0;
@@ -489,7 +489,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   };
   const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; acgl2ShadowRecord.takeover = takeoverNow; };
   // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass does not run (live.ts acgl2ShadowRecord.takeover).
-  const takeoverNow = (): boolean => handle.knobs.shadow && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
+  const takeoverNow = (): boolean => shadowWanted(handle.knobs) && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
   const releaseExclusion = (): void => {
     if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
     if (casterExclusion.begin !== exclusionBegin) return;
@@ -507,7 +507,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const shRecv = { texture: null as unknown as WebGLTexture, map: acgl2ShadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
   const shadowStep = (a: Acgl2Instance): void => {
     const rec = acgl2ShadowRecord;
-    if (!handle.knobs.shadow || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
+    if (!shadowWanted(handle.knobs) || !a.drawShadowCasters || !a.setShadowReceiver || !rec.valid || rec.target === null || !drawsFrame()) return;
     const r = host.renderer!;
     if (rec.target !== shTarget) {
       shTarget = rec.target; shFb = null; shTex = null;
