@@ -35,16 +35,6 @@ export interface GfxSkyColors {
   readonly zenith: THREE.Color;
 }
 
-/** What the High water mirror may draw (water/mirror.ts filters out the water roles by material). */
-export interface GfxReflectables {
-  /** Changes whenever the set of meshes below changes (not when a mesh's geometry is rebuilt in place). */
-  readonly version: number;
-  /** TerrainRenderer.poolMeshes(): every base and overlay pool mesh in the scene, fine and coarse. */
-  readonly terrain: readonly THREE.Mesh[];
-  /** The pooled building-exterior InstancedMeshes (main.ts pooledBuildingMeshes). */
-  readonly buildings: readonly THREE.Object3D[];
-}
-
 export interface GfxWorldEnv {
   /** The world sun (SkyboxRenderer.directionalLight), or null when there is none. */
   sun(): THREE.DirectionalLight | null;
@@ -89,8 +79,6 @@ export interface GfxWorldEnv {
   terrainBlocks(): ReadonlyMap<number, GfxTerrainBlock>;
   /** The streamed terrain radius R in landblocks (TerrainManager.getLoadRadius; the grid is (2R+1)^2 blocks), 0 before the world loads. */
   terrainLoadRadius(): number;
-  /** The meshes the High water mirror may draw. */
-  reflectables(): GfxReflectables;
   /** The scene camera (SceneManager.camera), or null before it exists. */
   camera(): THREE.PerspectiveCamera | null;
   /** The adapted landscape draw distance in landblocks (what main passes to terrainManager.setLoadRadius). */
@@ -126,8 +114,6 @@ export interface GfxWorldEnv {
   dayGroup(): number;
   /** The sky's last fog tick applied world fog (SkyboxRenderer.worldFogActive: both keyframes have world_fog); true without a sky. */
   worldFogActive(): boolean;
-  /** The terrain renderer's far-shading switch (TerrainRenderer.setFullResFarNormals), or null before it exists. */
-  terrainHost(): { setFullResFarNormals(on: boolean): void } | null;
   /**
    * The read-only landblock source the horizon ring builds from (horizon/landHeights.ts: TerrainManager.readBlock, which
    * neither loads nor caches a block, and the terrain types' mean texture colours), or null before the world exists.
@@ -138,7 +124,6 @@ export interface GfxWorldEnv {
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
-const EMPTY_REFLECTABLES: GfxReflectables = Object.freeze({ version: 0, terrain: Object.freeze([]), buildings: Object.freeze([]) });
 
 /** The env with nothing in it: no sun, outdoors, no models, no objects. */
 export const NULL_ENV: GfxWorldEnv = Object.freeze({
@@ -161,7 +146,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   skyColors: () => null,
   terrainBlocks: () => EMPTY_BLOCKS,
   terrainLoadRadius: () => 0,
-  reflectables: () => EMPTY_REFLECTABLES,
   camera: () => null,
   effectiveDrawDistance: () => 8,
   loadedDrawDistance: () => Infinity,
@@ -175,7 +159,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   fogOverrideTransition: () => 0,
   dayGroup: () => -1,
   worldFogActive: () => true,
-  terrainHost: () => null,
   landHeights: () => null,
   terrainCentre: () => null,
 });
@@ -201,8 +184,6 @@ export interface GfxWorldEnvSources {
   } | null | undefined;
   /** The horizon ring's landblock source (horizon/landHeights.ts createLandHeights). Absent: none. */
   landHeights?: () => GfxLandHeights | null;
-  /** The mirror's sources. Absent: nothing to reflect. */
-  reflectables?: () => GfxReflectables;
   /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
   sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown; readonly background?: unknown };
     readonly isFogSystemDisabled: boolean;
@@ -212,8 +193,6 @@ export interface GfxWorldEnvSources {
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
   loadedDrawDistance?: () => number;
-  /** The terrain renderer (far shading). Absent: no host. */
-  terrainHost?: () => { setFullResFarNormals(on: boolean): void } | null | undefined;
 }
 
 /**
@@ -277,8 +256,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
       ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
-    reflectables: () => src.reflectables?.() ?? EMPTY_REFLECTABLES,
-    terrainHost: () => src.terrainHost?.() ?? null,
     landHeights: () => src.landHeights?.() ?? null,
     terrainCentre: () => {
       // Read every frame by the horizon ring: hand back the same object while the centre is unchanged.
@@ -287,29 +264,5 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
       if (!lastCentre || lastCentre.x !== c.blockX || lastCentre.y !== c.blockY) lastCentre = { x: c.blockX, y: c.blockY };
       return lastCentre;
     },
-  };
-}
-
-/**
- * The mirror's source for main.ts: rebuilds its arrays, and bumps `version`, only when the terrain pool's set or the
- * building pool's version changed; otherwise every call returns the same object.
- */
-export function createReflectablesSource(
-  terrain: { poolMeshes(): THREE.Mesh[]; readonly poolVersion: number },
-  buildings: { readonly meshes: Iterable<THREE.Object3D>; readonly version: number },
-): () => GfxReflectables {
-  let cached: GfxReflectables = EMPTY_REFLECTABLES;
-  let terrainVersion = -1, buildingsVersion = -1;
-  return () => {
-    const tv = terrain.poolVersion, bv = buildings.version;
-    if (tv !== terrainVersion || bv !== buildingsVersion) {
-      terrainVersion = tv; buildingsVersion = bv;
-      cached = Object.freeze({
-        version: cached.version + 1,
-        terrain: Object.freeze(terrain.poolMeshes()),
-        buildings: Object.freeze([...buildings.meshes]),
-      });
-    }
-    return cached;
   };
 }

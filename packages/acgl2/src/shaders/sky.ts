@@ -17,7 +17,7 @@
  *                `skyEdgeWindow` in world-geom: 1 inside 0.7 of the radius, smoothstep to 0 at the circle and beyond)
  *   u_skyBase    1 = the base sky: opaque output (alpha 1)
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
- *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the three.js `clouds` effect, dreamweave/gfx/clouds/shader.ts: smooth
+ *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the DreamWeave `clouds` effect's state in the `skyClouds` record: smooth
  *                B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun); y = the sun's strength (0..1); zw = the noise drift (noise-texture units)
  *   u_skyDome    1 draws the base sky box with the sky detail (M6, three's `skydetail` effect, dreamweave/gfx/skydetail/shader.ts: B-spline sampling, and three's output dither: material.dithering)
  *   u_skyCloudSun  xyz = the sun's world direction (the Frame's `u_sunDir`, the three.js light's position minus its target); the sun term of the scatter lobe
@@ -28,7 +28,7 @@ import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION, encodeFunc, reencode, surfaceFetch, type ShaderParams,
 } from './common.js';
 
-/** The cloud detail's constants: the three.js `clouds` effect's (dreamweave/gfx/clouds/shader.ts), copied because this package never imports the host; tests/verify-acgl2-sky-clouds.ts pins each against the host's. */
+/** The cloud detail's constants (the retired three.js `clouds` effect's values; tests/verify-acgl2-sky-clouds.ts pins each as a golden value). */
 export const SKY_CLOUD_NOISE_FREQ = 8;
 export const SKY_CLOUD_EROSION = 0.8;
 export const SKY_CLOUD_EROSION_BIAS = 0.97;
@@ -39,7 +39,7 @@ const CLOUD_SCATTER_GAIN = SKY_CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER = SKY_CLO
 const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
 /**
- * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of three's `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)`
+ * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of the host's `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)` (dreamweave/gfx/clouds/shader.ts, kept for the sky detail dome)
  * with the layer of the array texture in place of the map, the layer's own size (`textureSize`) in place of `dwCloudTexel`, and the mip bias `u_sunColor.w` in place of `acMipBias`.
  * Explicit gradients from the original uv keep the tap offsets out of the mip choice; the bias scales them by 2^bias.
  */

@@ -27,6 +27,7 @@ import { PINS_WINDOW_ROOT_ID, PinsWindow } from '../packages/renderer/src/dreamw
 import { DEFAULT_QP_UI } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 import { qpDeps } from './_harness/questsPins.js';
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QUEST_MARKER_HINT_SCALE, addHintMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 
@@ -401,11 +402,12 @@ describe('NPC hint', () => {
     expect(npcHintGuids(99, objs).size).toBe(0);
   });
   it('enlarges only the hinted marker, and resets it when the hint goes', () => {
-    const scene = new THREE.Scene();
-    const overlay = new QuestMarkerOverlay(scene, () => null);
+    const rec = new MarkerRecord();
+    const overlay = new QuestMarkerOverlay(rec, () => null);
     const choices = [1, 2].map((guid) => ({ guid, status: QuestStatus.Available, lift: 2, dist: guid }));
     overlay.setMarkers(choices, new Set([1]));
-    const sx = (g: number) => Math.abs((overlay.markerOf(g)!.children[0] as THREE.Group).scale.y);
+    overlay.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
+    const sx = (g: number) => overlay.placeOf(g)!.scale;
     expect(overlay.isHinted(1)).toBe(true);
     expect(overlay.isHinted(2)).toBe(false);
     expect(sx(1) / sx(2)).toBeCloseTo(QUEST_MARKER_HINT_SCALE);
@@ -453,14 +455,14 @@ describe('NPC hint marker for an NPC with no quest status', () => {
   it('no hinted object (the step changed) adds nothing, and the overlay drops the marker', () => {
     const choices = addHintMarkers([], new Map([[2, obj(10)]]), me);
     expect(choices).toHaveLength(1);
-    const scene = new THREE.Scene();
-    const overlay = new QuestMarkerOverlay(scene, () => null);
+    const overlay = new QuestMarkerOverlay(new MarkerRecord(), () => null);
     overlay.setMarkers(choices, new Set([2]));
-    expect(overlay.markerOf(2)).not.toBeNull();
+    overlay.follow(() => ({ x: 0, y: 0, z: 0 }), 0, 5);
+    expect(overlay.placeOf(2)).not.toBeNull();
     expect(overlay.isHinted(2)).toBe(true);
     const next = addHintMarkers([], new Map(), me);
     overlay.setMarkers(next, new Set());
-    expect(overlay.markerOf(2)).toBeNull();
+    expect(overlay.placeOf(2)).toBeNull();
   });
   it('keeps hinted markers when the cap cuts the list', () => {
     const many = Array.from({ length: 4 }, (_, i) => ({ guid: 10 + i, status: QuestStatus.Available, lift: 2, dist: i }));

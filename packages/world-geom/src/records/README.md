@@ -19,3 +19,5 @@ import { ... } from '@ac/world-geom/records/<name>.js';
 ## Records
 
 - `objectRecord.ts`: `ObjectRecordStore` (per-object pose, scale, cell, drawn and fade state, per-part translucency and material state, plus the local player's record).
+- `landblockEvents.ts`: `LandblockEvents` (the ordered load / unload log the terrain streamer appends and the acgl2 feed hub drains once per frame, plus the far-terrain LOD scheme in force).
+- `skyClouds.ts`: the cloud detail (on, sun strength and direction, noise drift, the noise bytes). Writer: the gfx `clouds` feature; reader: `dreamweave/acgl2/skyCloudAdopter.ts`.

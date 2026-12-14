@@ -7,8 +7,8 @@
  * - The controller says the route and its next point on start, again only when the engine's waypoint changes (polled at
  *   most every 250 ms), and `[]` when the run stops.
  */
-import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { BLEND_NORMAL, CULL_NONE, MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, ROUTE_POLL_MS, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
@@ -20,127 +20,116 @@ import { AUTO_COPY, AUTO_STATUS } from '../packages/renderer/src/dreamweave/auto
 import { FakeHost } from './_harness/agentFake.ts';
 
 const pts = (n: number) => Array.from({ length: n }, (_, i) => ({ x: i * 10, y: i, z: i * -10 }));
-const meshes = (o: PatrolMarkerOverlay) => o.group.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh && c !== o.ribbon);
-const shown = (o: PatrolMarkerOverlay) => meshes(o).filter((m) => m.visible);
-const opacity = (m: THREE.Mesh) => (m.material as THREE.MeshBasicMaterial).opacity;
+const make = () => { const record = new MarkerRecord(); return { record, o: new PatrolMarkerOverlay(record) }; };
+/** The items the overlay writes for its current state: the ribbon first (when shown), then the rings. */
+const itemsOf = (record: MarkerRecord, o: PatrolMarkerOverlay) => { record.begin(); o.emit(); return record.items.slice(0, record.itemCount); };
+const ringItems = (record: MarkerRecord, o: PatrolMarkerOverlay) => itemsOf(record, o).filter((i) => i.count === 0);
 
 describe('PatrolMarkerOverlay', () => {
   it('shows the next 3 points from `next`, wrapping, the next one brighter', () => {
     expect(PATROL_MARKERS_SHOWN).toBe(3);
-    const scene = new THREE.Group();
-    const o = new PatrolMarkerOverlay(scene);
+    const { record, o } = make();
     const p = pts(8);
     o.setPoints(p, 6);
-    const v = shown(o);
+    const v = ringItems(record, o);
     expect(v).toHaveLength(3);
+    expect(o.shownRings).toBe(3);
     // Points 6, 7, 0 (x = 60, 70, 0), a little above each one's height.
-    expect(v.map((m) => [m.position.x + 0, m.position.z + 0])).toEqual([[60, -60], [70, -70], [0, 0]]);
-    for (const [i, m] of v.entries()) { expect(m.position.y).toBeGreaterThan(p[(6 + i) % 8].y); expect(m.position.y).toBeLessThan(p[(6 + i) % 8].y + 0.5); }
-    expect(opacity(v[0])).toBe(PATROL_NEXT_OPACITY);
-    expect(opacity(v[1])).toBe(PATROL_LATER_OPACITY);
-    expect(opacity(v[2])).toBe(PATROL_LATER_OPACITY);
-    expect(opacity(v[0])).toBeGreaterThan(opacity(v[1]));
-    expect(scene.children).toContain(o.group);
+    expect(v.map((m) => [m.x + 0, m.z + 0])).toEqual([[60, -60], [70, -70], [0, 0]]);
+    for (const [i, m] of v.entries()) { expect(m.y).toBeGreaterThan(p[(6 + i) % 8].y); expect(m.y).toBeLessThan(p[(6 + i) % 8].y + 0.5); }
+    expect(v[0].a).toBe(PATROL_NEXT_OPACITY);
+    expect(v[1].a).toBe(PATROL_LATER_OPACITY);
+    expect(v[2].a).toBe(PATROL_LATER_OPACITY);
+    expect(v[0].a).toBeGreaterThan(v[1].a);
     o.dispose();
   });
 
-  it('a second setPoints reuses the pooled meshes (no new children), moving the bright one', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
+  it('a second setPoints reuses the one ring mesh (no new defs), moving the bright one', () => {
+    const { record, o } = make();
     const p = pts(8);
     o.setPoints(p, 6);
-    const before = [...meshes(o)];
+    const meshes = record.meshDefs.length;
+    const mesh = ringItems(record, o)[0].mesh;
     o.setPoints(p, 2);
-    expect(meshes(o)).toHaveLength(before.length);
-    expect(meshes(o)).toEqual(before);
-    const v = shown(o);
-    expect(v.map((m) => m.position.x)).toEqual([20, 30, 40]);
-    expect(opacity(v[0])).toBe(PATROL_NEXT_OPACITY);
-    // Geometry and materials are shared, not made per update.
-    expect(new Set(meshes(o).map((m) => m.geometry)).size).toBe(1);
+    expect(record.meshDefs.length).toBe(meshes);
+    const v = ringItems(record, o);
+    expect(v.map((m) => m.x)).toEqual([20, 30, 40]);
+    expect(v[0].a).toBe(PATROL_NEXT_OPACITY);
+    // One shared mesh for every ring.
+    expect(new Set(v.map((m) => m.mesh)).size).toBe(1);
+    expect(v[0].mesh).toBe(mesh);
     o.dispose();
   });
 
   it('fewer points than the window show only those; clear() hides everything; no points clears', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
+    const { record, o } = make();
     o.setPoints(pts(2), 1);
-    expect(shown(o).map((m) => m.position.x)).toEqual([10, 0]);
+    expect(ringItems(record, o).map((m) => m.x)).toEqual([10, 0]);
     o.clear();
-    expect(shown(o)).toHaveLength(0);
-    expect(o.group.visible).toBe(false);
+    expect(itemsOf(record, o)).toHaveLength(0);
+    expect(o.visible).toBe(false);
     o.setPoints(pts(5), 0);
-    expect(shown(o)).toHaveLength(3);
+    expect(ringItems(record, o)).toHaveLength(3);
     o.setPoints([], 0);
-    expect(shown(o)).toHaveLength(0);
+    expect(itemsOf(record, o)).toHaveLength(0);
     o.dispose();
   });
 
-  it('dispose frees the shared geometry and both materials and leaves the scene', () => {
-    const scene = new THREE.Group();
-    const o = new PatrolMarkerOverlay(scene);
+  it('dispose frees the ring and ribbon meshes from the record', () => {
+    const { record, o } = make();
     o.setPoints(pts(4), 0);
-    const geo = shown(o)[0].geometry;
-    const mats = new Set(meshes(o).map((m) => m.material as THREE.Material));
-    const gd = vi.fn(); geo.addEventListener('dispose', gd);
-    const md = vi.fn(); for (const m of mats) m.addEventListener('dispose', md);
-    const ld = vi.fn(); o.ribbon.geometry.addEventListener('dispose', ld);
-    const lmd = vi.fn(); (o.ribbon.material as THREE.Material).addEventListener('dispose', lmd);
+    expect(record.meshDefs.length).toBe(2);
     o.dispose();
-    expect(gd).toHaveBeenCalledTimes(1);
-    expect(md).toHaveBeenCalledTimes(2);
-    expect(ld).toHaveBeenCalledTimes(1);
-    expect(lmd).toHaveBeenCalledTimes(1);
-    expect(scene.children).not.toContain(o.group);
+    expect(record.meshDefs).toHaveLength(0);
+    expect(itemsOf(record, o)).toHaveLength(0);
   });
 });
 
 describe('PatrolMarkerOverlay ring occlusion', () => {
-  it('both ring materials are depth-tested, not depth-written, with a negative polygon offset', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
+  it('both ring tiers are depth-tested, not depth-written, with a negative polygon offset, normal-blended, double-sided', () => {
+    const { record, o } = make();
     o.setPoints([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 1 }], 0);
-    for (const m of meshes(o)) {
-      const mat = m.material as THREE.MeshBasicMaterial;
-      expect(mat.depthTest).toBe(true);
-      expect(mat.depthWrite).toBe(false);
-      expect(mat.polygonOffset).toBe(true);
-      expect(mat.polygonOffsetFactor).toBeLessThan(0);
-      expect(mat.polygonOffsetUnits).toBeLessThan(0);
-      expect(mat.transparent).toBe(true);
-      expect(m.renderOrder).toBe(11);
+    const v = ringItems(record, o);
+    expect(v).toHaveLength(2);
+    for (const m of v) {
+      expect(m.depth).toBe(0); // DEPTH_DEFAULT: tested, never written for a blended item
+      expect(m.offsetFactor).toBeLessThan(0);
+      expect(m.offsetUnits).toBeLessThan(0);
+      expect(m.blend).toBe(BLEND_NORMAL);
+      expect(m.cull).toBe(CULL_NONE);
+      expect(m.order).toBe(11);
     }
   });
 });
 
 describe('PatrolMarkerOverlay ribbon', () => {
-  it('is transparent, vertex-coloured, depthTest on and depthWrite off with a negative polygon offset, fog off, never raycast; hidden until a ribbon is shown', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
-    const mat = o.ribbon.material as THREE.MeshBasicMaterial;
-    expect(mat.transparent).toBe(true);
-    expect(mat.vertexColors).toBe(true);
-    expect(mat.depthWrite).toBe(false);
-    expect(mat.depthTest).toBe(true); // walls, ceilings and hills occlude it
-    expect(mat.polygonOffset).toBe(true); // wins against the floor it lies on
-    expect(mat.polygonOffsetFactor).toBeLessThan(0);
-    expect(mat.polygonOffsetUnits).toBeLessThan(0);
-    expect(mat.fog).toBe(false);
-    expect(mat.opacity).toBe(PATROL_RIBBON_OPACITY);
-    expect(o.ribbon.visible).toBe(false);
-    expect(o.ribbon.geometry.drawRange.count).toBe(0);
+  it('is normal-blended, vertex-coloured, depth-tested with a negative polygon offset; hidden until a ribbon is shown', () => {
+    const { record, o } = make();
+    expect(o.ribbonIndexCount).toBe(0);
+    expect(itemsOf(record, o)).toHaveLength(0);
+    o.setPoints(pts(5), 0);
+    o.showRibbon(10);
+    const r = itemsOf(record, o).find((i) => i.count > 0)!;
+    expect(r.blend).toBe(BLEND_NORMAL);
+    expect(r.a).toBe(PATROL_RIBBON_OPACITY);
+    expect(r.offsetFactor).toBeLessThan(0);
+    expect(r.offsetUnits).toBeLessThan(0);
+    expect(r.depth).toBe(0);
     o.dispose();
   });
 
-  it('showRibbon sets the draw range from the path vertices (6 indices a segment); fewer than two draw nothing; clear() hides it', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
+  it('showRibbon sets the draw count from the path vertices (6 indices a segment); fewer than two draw nothing; clear() hides it', () => {
+    const { record, o } = make();
     o.setPoints(pts(5), 0);
     o.showRibbon(10); // 5 path vertices
-    expect(o.ribbon.visible).toBe(true);
-    expect(o.ribbon.geometry.drawRange.count).toBe(24);
+    expect(o.ribbonIndexCount).toBe(24);
+    expect(itemsOf(record, o).find((i) => i.count > 0)!.count).toBe(24);
     o.showRibbon(2);
-    expect(o.ribbon.visible).toBe(false);
-    expect(o.ribbon.geometry.drawRange.count).toBe(0);
+    expect(o.ribbonIndexCount).toBe(0);
     o.showRibbon(10);
     o.clear();
-    expect(o.ribbon.visible).toBe(false);
-    expect(o.ribbon.geometry.drawRange.count).toBe(0);
+    expect(o.ribbonIndexCount).toBe(0);
+    expect(itemsOf(record, o)).toHaveLength(0);
     o.dispose();
   });
 
@@ -150,20 +139,21 @@ describe('PatrolMarkerOverlay ribbon', () => {
     expect(b[0]).not.toBe(b[1]);
   });
 
-  it('an update reuses the one geometry, attributes and buffers', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
+  it('an update reuses the one ribbon mesh and its buffers, bumping the mesh version instead of redefining', () => {
+    const { record, o } = make();
     o.setPoints(pts(8), 0);
     o.showRibbon(8);
-    const geo = o.ribbon.geometry;
-    const pos = geo.getAttribute('position');
-    const arr = (pos as THREE.BufferAttribute).array;
+    const defs = record.meshDefs.length;
+    const arr = o.ribbonBuffers.position;
+    const ribbon = itemsOf(record, o).find((i) => i.count > 0)!.mesh;
+    const v0 = record.meshDefs.find((d) => d.id === ribbon)!.version;
     o.setPoints(pts(8), 3);
     o.showRibbon(12);
-    expect(o.ribbon.geometry).toBe(geo);
-    expect(geo.getAttribute('position')).toBe(pos);
-    expect((pos as THREE.BufferAttribute).array).toBe(arr);
-    expect(arr).toBe(o.ribbonBuffers.position);
-    expect(o.group.children.filter((c) => c === o.ribbon)).toHaveLength(1);
+    expect(record.meshDefs.length).toBe(defs);
+    expect(o.ribbonBuffers.position).toBe(arr);
+    const ribbon2 = itemsOf(record, o).find((i) => i.count > 0)!;
+    expect(ribbon2.mesh).toBe(ribbon);
+    expect(record.meshDefs.find((d) => d.id === ribbon)!.version).toBeGreaterThan(v0);
     o.dispose();
   });
 });

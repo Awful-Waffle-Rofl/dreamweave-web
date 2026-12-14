@@ -460,6 +460,7 @@ export class Acgl2 {
       get lights() { return self.lights; },
       get vao() { return self.arena!.vertexArray; },
       get particles() { return self.particles; },
+      markerProgram: () => this.programs?.programs.get('marker') ?? null,
       standardPipelines: () => this.standardPipelines(),
       shadowOff: () => { this.shadowOff(); },
       shadowLeave: () => { this.shadowLeave(); },

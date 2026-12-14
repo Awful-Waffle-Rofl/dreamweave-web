@@ -22,7 +22,8 @@ import { RegionDesc } from '../../packages/dat-parser/src/file-types/RegionDesc.
 import { CellLandblock } from '../../packages/dat-parser/src/file-types/CellLandblock.js';
 import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
 import { installAcgl2 } from '../../packages/renderer/src/dreamweave/acgl2/install.js';
-import { Acgl2FeedHub, landblockObserverFor } from '../../packages/renderer/src/dreamweave/acgl2/feed.js';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
+import { Acgl2FeedHub } from '../../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
@@ -166,10 +167,12 @@ async function main(): Promise<unknown> {
   let core: Acgl2 | null = null;
   const host = { scene, camera, renderer, worldDrawHook: null as null | ((r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera, plain: () => void) => void) };
   const bag: Record<string, unknown> = {};
-  const hub = new Acgl2FeedHub((where, e) => errors.push(`feed ${where}: ${e instanceof Error ? e.message : String(e)}`));
+  const landblocks = new LandblockEvents();
+  const hub = new Acgl2FeedHub((where, e) => errors.push(`feed ${where}: ${e instanceof Error ? e.message : String(e)}`), landblocks);
   const logs: string[] = [];
   // The streamer's two signals, before acgl2 exists (the hub replays them on first enable): terrain data loaded, then objects shown.
-  landblockObserverFor(hub)(data.blocks, []);
+  landblocks.pushLoaded(data.blocks);
+  hub.sync();
   for (const id of data.objectBlocks) hub.objectsShown(id, true);
   const installation = installAcgl2({
     host: host as never, search: '', debugBag: () => bag, hub,

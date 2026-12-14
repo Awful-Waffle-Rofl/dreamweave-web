@@ -14,7 +14,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import type { SceneryPlacement } from '../packages/renderer/src/terrain/SceneryGenerator.js';
 import type { ObjectDesc } from '@ac/dat-parser';
 
@@ -275,34 +274,5 @@ describe('SceneryInstancer — resource sharing across landblocks', () => {
     expect(sphere).not.toBeNull();
     // Sphere must span both instances (x=0 and x=100 world) — radius > 45.
     expect(sphere.radius).toBeGreaterThan(45);
-  });
-});
-
-describe('TerrainRenderer.disposeAttachment — shared-resource guard', () => {
-  it('does NOT dispose geometry/material of sharedResources meshes, but frees instance buffers', () => {
-    const geom = new THREE.BoxGeometry(1, 1, 1);
-    const mat = new THREE.MeshLambertMaterial();
-    const geomSpy = vi.spyOn(geom, 'dispose');
-    const matSpy = vi.spyOn(mat, 'dispose');
-    const im = new THREE.InstancedMesh(geom, mat, 2);
-    im.userData.sharedResources = true;
-    const imSpy = vi.spyOn(im, 'dispose');
-
-    TerrainRenderer.disposeAttachment(im);
-    expect(geomSpy).not.toHaveBeenCalled();
-    expect(matSpy).not.toHaveBeenCalled();
-    expect(imSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('still fully disposes ordinary (non-shared) meshes', () => {
-    const geom = new THREE.BoxGeometry(1, 1, 1);
-    const mat = new THREE.MeshLambertMaterial();
-    const geomSpy = vi.spyOn(geom, 'dispose');
-    const matSpy = vi.spyOn(mat, 'dispose');
-    const mesh = new THREE.Mesh(geom, mat);
-
-    TerrainRenderer.disposeAttachment(mesh);
-    expect(geomSpy).toHaveBeenCalledTimes(1);
-    expect(matSpy).toHaveBeenCalledTimes(1);
   });
 });

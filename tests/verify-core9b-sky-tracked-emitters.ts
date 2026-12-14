@@ -272,28 +272,13 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
     }
   });
 
-  it('draws in the sky pass: before the world, no depth test, scaled about the viewer', () => {
+  it('carries its anchor\'s sky pass (acgl2 draws sky emitters in its own sky layers; three draws nothing)', () => {
     const { player, sky, script } = world();
     sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
     sky.setSetupScriptEngine({ start: (a) => player.play(script, a), stop: (a) => player.stopForAnchor(a) });
     const system = [...player.skyEmitters][0];
     expect(system.skyPassState).toEqual({ renderOrder: -50, afterWorld: false, viewScale: 0.25 });
-    for (const mesh of system.meshes) {
-      const mat = mesh.material as THREE.MeshLambertMaterial;
-      expect(mesh.renderOrder).toBe(-50);
-      expect(mat.depthTest).toBe(false);
-      expect(mat.depthWrite).toBe(false);
-      expect(mat.transparent).toBe(false); // opaque list → drawn before the world
-      expect(mat.blending).toBe(THREE.CustomBlending);
-    }
-    // The draw node maps a world point p to viewer + (p − viewer) / 4.
-    system.setView({ viewer: new THREE.Vector3(32532, 94, 34461) });
-    const node = system.drawNode;
-    node.updateMatrixWorld(true);
-    const p = new THREE.Vector3(32448, 250, 34368).applyMatrix4(node.matrixWorld);
-    expect(p.x).toBeCloseTo(32532 + (32448 - 32532) / 4, 6);
-    expect(p.y).toBeCloseTo(94 + (250 - 94) / 4, 6);
-    expect(p.z).toBeCloseTo(34461 + (34368 - 34461) / 4, 6);
+    expect(system.adoptionSource).toBeNull(); // a sky-pass system is never adopted by the world particle pass
   });
 
   it('closing the window removes the endless system', () => {

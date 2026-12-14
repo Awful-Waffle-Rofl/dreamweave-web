@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
+import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
 import { readCameraFrame } from './cameraFrame.js';
 
@@ -66,6 +67,7 @@ export class FrameInputBuilder {
   private readonly sunColor = new Float32Array(3);
   private readonly ambient = new Float32Array(3);
   private readonly fogColor = new Float32Array(3);
+  private readonly cam: CellCamera = { view: this.view, proj: this.proj, cameraPos: this.cameraPos };
   private readonly out: FrameInput;
   private frameNo = 0;
 
@@ -83,10 +85,18 @@ export class FrameInputBuilder {
   /** True when the camera carries the CORE.18 mirror, i.e. `build` yields a frame that matches three's handedness. */
   get mirrored(): boolean { return isMirroredCamera(this.src.camera); }
 
+  /**
+   * The camera half of `build`, on its own: writes `view`, `proj` and `cameraPos` (the buffers `build` fills, so they are the same arrays) from the world camera and returns them.
+   * The cell feed reads them before `build` runs in the frame (the cell sources need the camera arrays first); a second call in one frame writes the same values.
+   */
+  cameraArrays(): CellCamera { this.writeCamera(); return this.cam; }
+
+  private writeCamera(): void { readCameraFrame(this.src.camera, this.view, this.proj, this.cameraPos); }
+
   /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
   build(outputSrgb: boolean, sky = false): FrameInput {
-    const { camera, scene, sun, ambient } = this.src;
-    readCameraFrame(camera, this.view, this.proj, this.cameraPos);
+    const { scene, sun, ambient } = this.src;
+    this.writeCamera();
 
     SUN_DIR.copy(sun.position).sub(sun.target.position);
     if (SUN_DIR.lengthSq() > 0) SUN_DIR.normalize(); else SUN_DIR.set(0, 1, 0);

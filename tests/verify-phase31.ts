@@ -6,7 +6,6 @@
  *  - TerrainTex.TexGID values resolve to valid SurfaceTexture IDs in portal.dat
  *  - LandblockMesh with LandHeightTable produces different heights than byte * 2
  *  - Quaternion fix: known AC rotation maps correctly with negated Y
- *  - TerrainRenderer creates multi-material meshes (materialIndex varies across cells)
  *  - All renderer modules instantiate without errors
  *  - Camera terrain following: camera Y clamps to terrain height
  */
@@ -19,7 +18,6 @@ import { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { CellLandblock } from '@ac/dat-parser/file-types/CellLandblock.js';
 import { LandblockMesh } from '@ac/renderer/terrain/LandblockMesh.js';
 import { TerrainManager } from '@ac/renderer/terrain/TerrainManager.js';
-import { TerrainRenderer } from '@ac/renderer/terrain/TerrainRenderer.js';
 import { SceneManager } from '@ac/renderer/scene/SceneManager.js';
 import { CameraController } from '@ac/renderer/scene/CameraController.js';
 import { AudioManager } from '@ac/renderer/audio/AudioManager.js';
@@ -282,49 +280,6 @@ describe.skipIf(!hasRequiredDat)('Phase 31 — Fix Rendering', () => {
 
       expect(bright).toBeGreaterThan(dark);
       skybox.dispose();
-    });
-  });
-
-  // ============================================================
-  // A5: TerrainRenderer multi-material
-  // ============================================================
-  describe('TerrainRenderer Multi-Material', () => {
-    it('should create multi-material terrain meshes when Region data available', () => {
-      const scene = new THREE.Scene();
-      const terrainManager = new TerrainManager({
-        loadRadius: 0,
-        landHeightTable: regionDesc.landDefs.landHeightTable,
-      });
-      terrainManager.init(cellDb, {
-        read: (reader: any) => CellLandblock.read(reader),
-      });
-
-      const renderer = new TerrainRenderer(scene, terrainManager);
-
-      // Check that multi-material mode is not active before building materials
-      expect(renderer.isMultiMaterial).toBe(false);
-    });
-
-    it('should extract terrain types from landblock data varying across cells', () => {
-      const terrainIds = cellDb.listFileIds(undefined).filter(id => (id & 0xFFFF) === 0xFFFF);
-      let foundVariation = false;
-
-      for (const id of terrainIds.slice(0, 50)) {
-        const data = cellDb.getFileData(id);
-        if (!data) continue;
-
-        const lb = CellLandblock.read(new DatReader(data));
-        const mesh = new LandblockMesh({ heights: lb.heights, terrain: lb.terrain });
-
-        const uniqueTypes = new Set(mesh.cellTerrainTypes);
-        if (uniqueTypes.size > 1) {
-          foundVariation = true;
-          break;
-        }
-      }
-
-      // At least some landblocks should have varying terrain types
-      expect(foundVariation).toBe(true);
     });
   });
 

@@ -19,7 +19,7 @@ import {
   PIN_BEAM_HEIGHT, PIN_FAR_DEPTH_KEY, PIN_FAR_DEPTH_UNIFORM, canvasPinLabelFactory, patchFarBeamDepth, pinBeamGeometry, pinRingGeometry,
 } from '../pins/PinBeamOverlay.js';
 import { beamPlacement, pinWorld, type Vec3 } from '../pins/pinPlacement.js';
-import type { NametagTextureFactory } from '../../scene/Nametags.js';
+import type { NametagTextureFactory } from '../../scene/nametagTexture.js';
 
 /** Beam height in metres (half of the pin beam's 400) and its outer radius (half of the pin beam's 0.5). */
 export const NAV_BEAM_HEIGHT = 200;
