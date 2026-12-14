@@ -104,7 +104,7 @@ export async function main(argv: string[]): Promise<number> {
       if (typeof second.url === 'string' && second.url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, 'dungeon3d-zoom.png'), Buffer.from(second.url.slice(22), 'base64'));
       delete second.url;
       out.windowAfterWheel = second;
-      out.acgl2 = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return i ? { built: !!i.built, healthOk: !!i.healthOk } : null; })()`);
+      out.acgl2 = await page.evaluate(`(() => { const i = window.acDebug.acgl2Info(); return i ? { built: !!i.built, healthOk: !!i.healthOk, sceneViews: i.sceneViews } : null; })()`);
       await page.evaluate(CLICK_BUTTON_JS);
       await page.waitForTimeout(1500);
       out.closed = !(await page.evaluate(`!!document.querySelector('[data-d3-root]')`));

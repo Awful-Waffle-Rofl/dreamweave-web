@@ -302,6 +302,8 @@ export interface Acgl2Info {
   models: (Acgl2ModelStats & { degraded: Array<{ surfaceId: number; textureId: number; clamp: boolean }> }) | null;
   /** The texture arrays' buckets and byte budget, null while not built or without the report. */
   textureArrays: Acgl2TextureSummary | null;
+  /** The scene views' (Dungeon 3D) marker-pass books of their last draw, one entry per open view. */
+  sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
 }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
@@ -925,6 +927,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
       models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
       textureArrays: instance?.textures ? instance.textures.summary() : null,
+      sceneViews: sceneViews.report(),
     }),
     dispose() {
       setEnabled(false);

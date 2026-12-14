@@ -47,6 +47,8 @@ export interface SceneMarkers {
   setHemisphere(sky: readonly [number, number, number], ground: readonly [number, number, number]): void;
   begin(): void;
   next(): SceneItemShape;
+  /** The pass's books of the last draw (debug report only). */
+  readonly stats?: { readonly meshes: number; readonly items: number; readonly draws: number; readonly skipped: number; readonly meshUploads: number };
 }
 
 /** What a scene view calls on a viewport (`Viewport` satisfies it; tests give a recording fake). */
@@ -124,6 +126,13 @@ export class SceneViewsHost implements Acgl2SceneViews {
   }
 
   get openCount(): number { return this.live.size; }
+
+  /** The open views' marker-pass books (`acDebug.acgl2Info().sceneViews`). */
+  report(): Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }> {
+    const out: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }> = [];
+    for (const v of this.live) { const st = v.markers.stats; if (st) out.push({ meshes: st.meshes, items: st.items, draws: st.draws, skipped: st.skipped, meshUploads: st.meshUploads }); }
+    return out;
+  }
 
   /** @internal */ gate(): boolean {
     const d = this.deps;

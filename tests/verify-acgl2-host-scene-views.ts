@@ -35,6 +35,7 @@ function rig(): Rig {
     markers: {
       defineMesh: () => true, removeMesh: () => true, setHemisphere: () => {}, begin: () => { log.push('begin'); },
       next: () => ({}) as never,
+      stats: { meshes: 2, items: 3, draws: 1, skipped: 2, meshUploads: 2 },
     },
     setLookAt: (eye, tgt, fov, near, far) => { log.push(`lookAt ${eye.join(',')} ${tgt.join(',')} ${fov} ${near} ${far}`); maybeThrow('setLookAt'); },
     setLight: (dir, i) => { log.push(`light ${dir.join(',')} ${i}`); maybeThrow('setLight'); },
@@ -166,6 +167,18 @@ describe('draw', () => {
     v.setLight([30, -20, -80], 1.2);
     expect(r.log).toContain('light 30,-20,-80 1.2');
     expect(r.log).toContain('ambient 0');
+  });
+});
+
+describe('the debug report', () => {
+  it('lists the marker pass books of every open view and nothing for a closed one', () => {
+    const r = rig();
+    expect(r.host.report()).toEqual([]);
+    const a = r.host.open()!;
+    r.host.open();
+    expect(r.host.report()).toEqual([{ meshes: 2, items: 3, draws: 1, skipped: 2, meshUploads: 2 }, { meshes: 2, items: 3, draws: 1, skipped: 2, meshUploads: 2 }]);
+    a.close();
+    expect(r.host.report().length).toBe(1);
   });
 });
 
