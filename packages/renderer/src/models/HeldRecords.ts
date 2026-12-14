@@ -1,22 +1,24 @@
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { linkPartRecord, linkedRecord, linkedRoot, unlinkPartRecord } from './PartRecordLink.js';
 
 /**
- * The records of held copies (C1b-1). A held item is drawn as a copy hung on its holder's part (`wielded_<ParentLocation>`, WieldedItemVisual), and each copy has an
- * `ObjectRecord` of its own: linked to the copy's root (so the part writers, which find the record by a part's PARENT, file the copy's parts into it) and listed on the
- * holder's record (`held`), which is what the acgl2 object feed reads. The copy's guid, location and placement ride on its record.
+ * The records of held copies. A held item is drawn by acgl2 as a copy attached to its holder's part, and the copy is an `ObjectRecord` of its own, listed on the holder's record
+ * (`held`): that is all of it (C1b-3d-3: there is no scene-graph copy any more; the three `wielded_<ParentLocation>` node, its `part_N` children and the node walks that found them
+ * are gone). The copy's guid, location and placement ride on the record; its Setup and ObjScale are `heldCopyInfo`; its pose is composed from the holder's by `world/HeldCopyPose`.
  *
- * Copy records come from a pool kept here, not from the guid map of the object store: an item has an object record of its own (its own mesh, which is out of the world while
- * it is held), and a copy of the same guid must not share it. A copy replaced by a new copy of the same item gets a different record, so the feed sees a new copy.
+ * Copy records come from a pool kept here, not from the guid map of the object store: an item has an object record of its own (its own mesh, which is out of the world while it is
+ * held), and a copy of the same guid must not share it. A copy replaced by a new copy of the same item gets a different record, so the feed sees a new copy.
  *
- * Three-free (the roots are typed as plain objects): the host walks its scene tree, this module only keeps the records.
+ * Retail's held item is a child on the holder's CHILDLIST (`CPhysicsObj::set_parent`, `CHILDLIST::add_child @ 0051b270` APPENDS): every wield files its copy on the HOLDER's own record, so
+ * two items at the same location (an atlatl and its dart) are two siblings. A copy never holds another copy (fdf0e334's three tree did that only through a `part_N` name collision, when
+ * `getObjectByName` found a part of another copy: a defect, not a design). This module is the one writer of a holder's `held` list.
+ *
+ * Three-free, no scene graph.
  */
-type Root = object;
 const pool: ObjectRecord[] = [];
 /** The holder whose list a copy record is on. */
 const holderOf = new WeakMap<ObjectRecord, ObjectRecord>();
 
-/** What the pose of a copy is composed from besides its record (C1b-3d-2): the item's Setup and its own ObjScale (the copy's `heldGuid`, `heldLoc` and `heldPlacement` are on the record). */
+/** What the pose of a copy is composed from besides its record (C1b-3d-2): the item's Setup and its own ObjScale (the copy's `heldGuid`, `heldLoc` and `heldPlacement` are on the record). A script's ScaleHook ramp rewrites `objScale` (`setHeldCopyScale`). */
 export interface HeldCopyInfo { setupId: number; objScale: number }
 const infoOf = new WeakMap<ObjectRecord, HeldCopyInfo>();
 
@@ -26,54 +28,68 @@ export function heldCopyInfo(rec: ObjectRecord): HeldCopyInfo | undefined { retu
 /** The holder record a copy record is listed on, or undefined. */
 export function holderRecordOf(copy: ObjectRecord): ObjectRecord | undefined { return holderOf.get(copy); }
 
-/**
- * `copy` is a held copy of item `guid` hanging at `loc`, built with `placement` (NaN = none), on the holder whose record is `holder`. Idempotent: the same copy keeps its record.
- * This is the one writer of a holder's `held` list (C1b-3d-1): the wield step (`attachHeldChild`) calls it for the copy it hangs; nothing walks the tree to find copies.
- */
-export function holdCopyRecord(holder: ObjectRecord, copy: Root, guid: number, loc: number, placement: number, info?: HeldCopyInfo): ObjectRecord {
-  let r = linkedRecord(copy);
-  if (r === undefined || holder.held.indexOf(r) < 0) {
-    if (r !== undefined) dropHeldRecord(copy); // listed on another holder (a copy moved): its old list forgets it
-    r = pool.pop() ?? new ObjectRecord();
-    linkPartRecord(copy, r);
-    holder.held.push(r);
-    holderOf.set(r, holder);
+/** The copy of item `guid` anywhere on `holder`'s list (and, for a copy that holds copies, below it), or undefined. */
+export function findHeldCopy(holder: ObjectRecord, guid: number): ObjectRecord | undefined {
+  const held = holder.held;
+  for (let i = 0; i < held.length; i++) {
+    if (held[i].heldGuid === guid) return held[i];
+    const deeper = findHeldCopy(held[i], guid);
+    if (deeper !== undefined) return deeper;
   }
+  return undefined;
+}
+
+/**
+ * The wield step's record write: item `guid` is held by `holder` at `loc`, built with `placement` (NaN = none), from the Setup and ObjScale in `info`. An earlier copy of the SAME item
+ * anywhere under the holder is replaced (`CPhysicsObj::set_parent` takes the object off its previous holder; several different children can share a location): `release` runs on it
+ * BEFORE its record goes back to the pool, so its scripts are stopped while the record is still theirs (a stop after the drop finds a pooled record that the next copy is handed). The new copy
+ * gets a record of its own, appended to the list. Returns it. Not per frame.
+ */
+export function fileHeldCopy(
+  holder: ObjectRecord, guid: number, loc: number, placement: number, info: HeldCopyInfo, release?: (copy: ObjectRecord) => void,
+): ObjectRecord {
+  for (let prior = findHeldCopy(holder, guid); prior !== undefined; prior = findHeldCopy(holder, guid)) dropHeldCopy(prior, release);
+  const r = pool.pop() ?? new ObjectRecord();
+  holder.held.push(r);
+  holderOf.set(r, holder);
   r.heldGuid = guid; r.heldLoc = loc; r.heldPlacement = placement;
-  if (info !== undefined) infoOf.set(r, info); else infoOf.delete(r);
+  r.objScale = info.objScale > 0 ? info.objScale : 1;
+  infoOf.set(r, { setupId: info.setupId, objScale: r.objScale });
   return r;
 }
 
-/** `copy` is gone (or no longer held): its record stops mirroring it, leaves every holder's list and goes back to the pool. A copy with no record does nothing. The unwield, a replaced copy, a destroyed holder and an orphaned copy of an appearance rebuild all end here. */
-export function dropHeldRecord(copy: Root): void {
-  const r = linkedRecord(copy);
-  if (r === undefined || !holderOf.has(r)) return; // not a copy (an object's or the player's own record must never be pooled)
-  dropHeldRecordsOf(r); // a dart on its atlatl: the copy's own copies go with it
-  unlinkPartRecord(copy);
-  const h = holderOf.get(r);
-  if (h !== undefined) { const i = h.held.indexOf(r); if (i >= 0) h.held.splice(i, 1); holderOf.delete(r); }
-  infoOf.delete(r);
-  r.reset();
-  pool.push(r);
+/** `copy` is gone (unwielded, replaced, or its holder deleted): it leaves its holder's list, `release` runs while the record is still its own, and the record goes back to the pool with the copies it holds. A record that is no copy does nothing. */
+export function dropHeldCopy(copy: ObjectRecord, release?: (copy: ObjectRecord) => void): void {
+  const h = holderOf.get(copy);
+  if (h === undefined) return; // not a copy (an object's or the player's own record must never be pooled)
+  for (let i = copy.held.length - 1; i >= 0; i--) dropHeldCopy(copy.held[i], release);
+  release?.(copy);
+  const i = h.held.indexOf(copy);
+  if (i >= 0) h.held.splice(i, 1);
+  holderOf.delete(copy);
+  infoOf.delete(copy);
+  copy.reset();
+  pool.push(copy);
 }
 
 /**
- * The holder's copies all go (the holder is deleted, or its mesh dropped): every copy record stops mirroring its root and returns to the pool, the list empties.
- * Whoever calls it owns that the copies' roots are going too.
+ * The holder's copies all go (the holder is deleted, or its mesh could not be rebuilt): every copy record returns to the pool and the list empties. `release` runs on each before it is
+ * reset. A copy that is not stopped here is stopped by the epoch sweep in PhysicsScriptPlayer.update (`reset` bumps the epoch).
  */
-export function dropHeldRecordsOf(holder: ObjectRecord): void {
+export function dropHeldRecordsOf(holder: ObjectRecord, release?: (copy: ObjectRecord) => void): void {
   const held = holder.held;
-  for (let i = held.length - 1; i >= 0; i--) {
-    const r = held[i];
-    dropHeldRecordsOf(r); // a dart on its atlatl
-    const root = linkedRoot(r);
-    if (root !== undefined) unlinkPartRecord(root);
-    holderOf.delete(r);
-    infoOf.delete(r);
-    r.reset();
-    pool.push(r);
-  }
+  for (let i = held.length - 1; i >= 0; i--) dropHeldCopy(held[i], release);
   held.length = 0;
+}
+
+/** A ScaleHook ramp moved the copy's scale: the pose composes from it from now on. False when `copy` is no copy. */
+export function setHeldCopyScale(copy: ObjectRecord, value: number): boolean {
+  const info = infoOf.get(copy);
+  if (info === undefined) return false;
+  const v = value > 0 && value < Infinity ? value : 1;
+  info.objScale = v;
+  copy.objScale = v;
+  return true;
 }
 
 /** The records pooled for the next copy (a test reads it to see none leaked). */

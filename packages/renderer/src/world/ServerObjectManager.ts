@@ -25,7 +25,7 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { buildAppearanceOverrides, subPaletteScale } from '@ac/world-geom/appearance.js';
-import { createObjectAnimFrame, heldCopiesUnder, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
+import { createObjectAnimFrame, serverObjectPlacement } from '../models/WieldedItemVisual.js';
 import {
   createMissileBody, advanceMissile, acQuatToThree, sweepCylinders, sweepSpheres, nearestContact,
   classifyMissileObstacle, applyObstacleKind,
@@ -55,13 +55,12 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenS
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
 import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, objectLightCarrierOf, type ObjectLightTint } from '../effects/ObjectLights.js';
-import { syncHeldCopiesForHidden } from './HiddenDraw.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
 import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { linkPartRecord, setPartFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
-import { dropHeldRecord, dropHeldRecordsOf } from '../models/HeldRecords.js';
+import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { HeldCopyPoses, type HeldBase } from './HeldCopyPose.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
@@ -789,42 +788,6 @@ export function defaultAnimPartHost(d: { player: AnimationPlayer; parts: (THREE.
   };
 }
 
-/** A held object's mesh lifted off its holding part (`part_N`) of a setup group. */
-interface HeldAttachment { partName: string; child: THREE.Object3D }
-
-/**
- * DECOMP.objdesc-drops-held-item — remove every held-object mesh (the
- * `wielded_<ParentLocation>` children main.ts attaches to a holding part)
- * from a setup group's parts, remembering which part held it.
- */
-export function takeHeldAttachments(root: THREE.Object3D): HeldAttachment[] {
-  const held: HeldAttachment[] = [];
-  for (const part of root.children ?? []) {
-    for (const child of [...(part.children ?? [])]) {
-      if (!child.name?.startsWith('wielded_')) continue;
-      part.remove(child);
-      held.push({ partName: part.name, child });
-    }
-  }
-  return held;
-}
-
-/**
- * Put held-object meshes back on the same-named parts of a rebuilt setup
- * group. Their local transform is the holding location's frame in part
- * space, so it carries over unchanged. Returns the ones with no such part.
- */
-export function restoreHeldAttachments(root: THREE.Object3D, held: HeldAttachment[]): HeldAttachment[] {
-  const orphans: HeldAttachment[] = [];
-  for (const h of held) {
-    // A direct child: a held item's own setup has `part_N` groups too.
-    const part = root.children.find(c => c.name === h.partName);
-    if (part) part.add(h.child);
-    else orphans.push(h);
-  }
-  return orphans;
-}
-
 export class ServerObjectManager {
   private objects = new Map<number, ServerObject>();
   private setupModelRenderer: SetupModelRenderer;
@@ -1245,13 +1208,10 @@ export class ServerObjectManager {
   onMeshReplaced: ((obj: ServerObject, oldMesh: THREE.Object3D) => void) | null = null;
 
   /**
-   * FX.relog-leak — a held copy an appearance rebuild could not put back (no
-   * holding part on the new parts, or the rebuild failed) is about to be
-   * disposed: the owner stops the scripts and emitters it and its own held
-   * copies run (PhysicsScriptPlayer.stopForAnchor), as onObjectDeleted does
-   * for the copies a deleted holder takes with it.
+   * FX.relog-leak - a held copy is about to go back to the pool (its holder was deleted, or its rebuild gave no model): the owner stops the scripts and emitters the copy runs
+   * (PhysicsScriptPlayer.stopForAnchor) while the record is still the copy's own.
    */
-  onHeldCopyReleased: ((copy: THREE.Object3D) => void) | null = null;
+  onHeldCopyReleased: ((copy: ObjectRecord) => void) | null = null;
 
   get objectCount(): number {
     return this.objects.size;
@@ -1289,8 +1249,7 @@ export class ServerObjectManager {
     // yet (STREAM.meshless-translucency-lost: a streamed build takes it).
     if (obj.physics) obj.physics.scale = scale;
     if (!obj.mesh) return;
-    // Held items keep their own scale (CPhysicsObj::UpdateChild: frames carry none).
-    rescaleHeldCopiesForHolder(obj.mesh, scale / obj.record!.objScale);
+    // Held items keep their own scale (CPhysicsObj::UpdateChild: frames carry none): their copies are records composed from the holder's pose each frame (HeldCopyPose), so a holder's rescale needs nothing here.
     this.scaleRoot(obj, scale);
     if (!this.projectiles.has(guid)) this.applyPartArrayCylinder(obj, obj.setupId, scale);
   }
@@ -2018,7 +1977,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
-    if (obj.record !== undefined) dropHeldRecordsOf(obj.record); // the held copies went with the mesh: their records go back before the holder's is pooled
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -2061,7 +2020,7 @@ export class ServerObjectManager {
       obj.mesh = null;
     }
     this.objects.delete(guid);
-    if (obj.record !== undefined) dropHeldRecordsOf(obj.record); // the held copies went with the mesh: their records go back before the holder's is pooled
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -2229,12 +2188,8 @@ export class ServerObjectManager {
       const oldMesh = obj.mesh;
       const oldScale = obj.record!.objScale || 1.0;
       const oldTranslucency = (oldMesh.userData[TRANSLUCENCY_KEY] as number | undefined) ?? 0;
-      // DECOMP.objdesc-drops-held-item — held objects are the CPhysicsObj's
-      // CHILDLIST, not its parts: DoObjDescChanges swaps parts and leaves
-      // the children, which follow their holding part every frame
-      // (CPhysicsObj::UpdateChild @ 00512d50). Lift them off the old parts
-      // before those are disposed; they go back on the rebuilt ones below.
-      const held = takeHeldAttachments(oldMesh);
+      // DECOMP.objdesc-drops-held-item - held objects are the CPhysicsObj's CHILDLIST, not its parts: DoObjDescChanges swaps parts and leaves the children
+      // (CPhysicsObj::UpdateChild @ 00512d50). They are records on this object's record (models/HeldRecords), which a rebuild does not touch: nothing is lifted or put back.
       const oldTranslucencyOriginal = (oldMesh.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0;
       this.scene.remove(oldMesh);
       this.disposeMesh(obj); // the lighting copies die with the old parts
@@ -2300,9 +2255,6 @@ export class ServerObjectManager {
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
           obj.mesh.userData.setupId = obj.setupId;
-          const orphans = restoreHeldAttachments(obj.mesh, held);
-          held.length = 0;
-          held.push(...orphans);
           // BUG.server-object-setup-lights — the physics object keeps its
           // LIGHTLIST across an ObjDesc change; the new parts carry it.
           this.syncLights(obj);
@@ -2327,30 +2279,17 @@ export class ServerObjectManager {
             animated.poseCurrent();
           }
         } else if (obj.record !== undefined) {
-          dropHeldRecordsOf(obj.record); // buildMesh gave nothing (no throw): the copies went with the old parts and the list must not keep them
-          // (the copies' emitters are stopped by the born/epoch sweep in PhysicsScriptPlayer.update: the stop cannot run before this drop, the orphan loop below comes after)
+          dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // buildMesh gave nothing (no throw): the object has no model, so its copies go with it (their scripts stop first)
           this.markMeshless(obj.record);
         }
       } catch (err) {
         if (obj.mesh) unlinkPartRecord(obj.mesh);
-        // The drop runs before the orphan loop's release callback, so the copies' emitters are stopped by the epoch sweep in PhysicsScriptPlayer.update here.
-        if (obj.record !== undefined) { dropHeldRecordsOf(obj.record); this.markMeshless(obj.record); }
+        if (obj.record !== undefined) { dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); this.markMeshless(obj.record); }
         obj.mesh = null;
         // REND.appearance-rebuild-orphans-emitters — the object is now
         // invisible; say so (console only — never chat).
         ServerObjectManager.rebuildWarn.warn(
           `appearance rebuild failed for 0x${obj.guid.toString(16)} (setup 0x${obj.setupId.toString(16)}) — object left without a mesh`, err);
-      }
-      // A failed rebuild has no part to hold them: they go with the old parts.
-      for (const h of held) {
-        releaseObjectLightsIn(h.child);
-        // ORDER MATTERS: the release callback stops the copy's script, which is found by the copy's record, so it runs BEFORE
-        // the record is dropped (a dropped record is pooled and handed to the next copy, and a script left on it would write there).
-        if (this.onHeldCopyReleased) {
-          try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }
-        }
-        dropHeldRecord(h.child); // an orphaned copy leaves the holder's list (the copies restored on the new parts keep their records: the list never lost them)
-        disposeObjectTree(h.child);
       }
       // REND.appearance-rebuild-orphans-emitters — scripts/emitters anchored
       // on the old mesh must not keep running on the orphan: hand both
@@ -2558,15 +2497,13 @@ export class ServerObjectManager {
    * A Hidden-only object IS drawn, frozen (retail has no draw test on 0x4000:
    * `set_hidden` @ 00514c60 no-draws only its children, and
    * `UpdatePositionInternal` @ 00512c30 stops its animation and physics; see
-   * updateAnimations); only the items it holds are no-drawn (world/HiddenDraw.ts). NoDraw
-   * still hides the whole root: retail leaves a NoDraw holder's held items drawn, three
-   * cannot (they hang under the holder's part meshes), so that half is not done.
+   * updateAnimations); only the items it holds are no-drawn (the feed's syncCopy). NoDraw
+   * still hides the whole root.
    */
   private applyVisibility(obj: ServerObject): void {
     if (!obj.mesh) return;
     const noDraw = (obj.physicsState & PHYSICS_NODRAW_MASK) !== 0;
-    // set_hidden @ 00514c60: a Hidden holder's held items are no-drawn (and drawn again when the bit clears).
-    syncHeldCopiesForHidden(obj.mesh, (obj.physicsState & PhysicsState.Hidden) !== 0);
+    // set_hidden @ 00514c60: a Hidden holder's held items are no-drawn (and drawn again when the bit clears): the acgl2 feed does that from the holder's state (objectFeed.syncCopy), no node to hide here.
     // A lost-cell object (BUG.teleport-leaves-stale-objects) is out of every
     // cell: not drawn and its lights leave the lists, like a culled one.
     // An object that left the world (PickupEvent / ParentEvent) is in no
@@ -2992,12 +2929,14 @@ export class ServerObjectManager {
   }
 
   /**
-   * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws, the object's own, or
-   * the local player's (the player has no ServerObject). An anchor that is neither (a held copy, a static, a loose anchor) is not drawn from a record of this store: nothing to write.
+   * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws: the object's own, the local player's
+   * (the player has no ServerObject) or a held copy's. An anchor that is none of them (a static, a loose anchor) is not drawn from a record of this store: nothing to write.
    */
   recordScriptScale(anchor: ObjectRecord, value: number): void {
     if (anchor === this.records.self) { anchor.objScale = value; return; }
-    if (anchor.heldGuid !== 0) return;
+    // A held item's own ScaleHook (an elemental weapon that swells): the copy's record is the one acgl2 draws and the pose is composed from (HeldRecords.setHeldCopyScale). A child keeps its
+    // own scale whatever its holder's (CPhysicsObj::UpdateChild: frames carry none), so the composed pose scales the item by `value` alone.
+    if (anchor.heldGuid !== 0) { setHeldCopyScale(anchor, value); return; }
     const obj = this.objects.get(anchor.guid);
     if (obj !== undefined && obj.record === anchor) anchor.objScale = value;
   }
@@ -4296,8 +4235,15 @@ export class ServerObjectManager {
    */
   setLighting(guid: number, levels: LightingLevels): boolean {
     const obj = this.objects.get(guid);
-    const drawn = obj ? this.drawnRoot(obj) : null;
-    if (!obj || !drawn) return false;
+    if (!obj) return false;
+    // A held item has no node to write (the feed reads `lightLevels` for its copy, objectFeed.syncCopy); it is lit when its copy exists.
+    if (obj.wielderId) {
+      if (this.heldCopyOf(obj) === undefined) return false;
+      obj.lightLevels = levels;
+      return true;
+    }
+    const drawn = this.drawnRoot(obj);
+    if (!drawn) return false;
     const copies = obj.lightingCopies ?? (obj.lightingCopies = new Map());
     setObjectLighting(drawn, levels, copies);
     obj.lightLevels = levels;
@@ -4305,21 +4251,56 @@ export class ServerObjectManager {
   }
 
   /**
-   * What draws the object: its own mesh, or — while a holder holds it — its
-   * held copy on the holder's part. A held item's own mesh enters no cell
-   * (outOfWorld) and keeps a stale place; retail's child is placed by
-   * UpdateChild every frame, so everything that lights, frames or measures
-   * a held item reads the copy. Null when nothing draws it.
+   * The mesh that draws the object, or null: a held item has none (its own mesh is out of the world and keeps a stale place; what draws it is its copy, a record on the holder's:
+   * `heldCopyOf`, `drawnRecord`).
    */
   drawnRoot(obj: ServerObject): THREE.Object3D | null {
-    if (!obj.wielderId) return obj.mesh ?? null;
-    const holder = this.objects.get(obj.wielderId)?.mesh;
-    return holder ? heldCopiesUnder(holder, obj.guid)[0] ?? null : null;
+    return obj.wielderId ? null : obj.mesh ?? null;
+  }
+
+  /** The held copy of `obj` on its wielder's record (the local player's included: its record is `records.self`), or undefined when `obj` is not held or its holder has none. */
+  heldCopyOf(obj: ServerObject): ObjectRecord | undefined {
+    return this.heldCopyOfGuid(obj.guid, obj.wielderId);
+  }
+
+  /** The copy of item `guid` held by `wielderGuid` (the local player's too), or undefined. */
+  heldCopyOfGuid(guid: number, wielderGuid: number): ObjectRecord | undefined {
+    if (!wielderGuid) return undefined;
+    const holder = wielderGuid === this.localPlayerGuid && this.localPlayerGuid !== 0 ? this.records.self : this.objects.get(wielderGuid)?.record;
+    return holder === undefined ? undefined : findHeldCopy(holder, guid);
+  }
+
+  /**
+   * The record that carries where `obj` is drawn: its own while it stands in the world, its copy's (composed for this frame) while a holder holds it. Null when nothing draws it
+   * (a held item whose holder has no copy yet or cannot be composed, an object with no mesh). Retail places a child by UpdateChild every frame, so everything that frames or
+   * measures a held item reads the copy.
+   */
+  drawnRecord(obj: ServerObject): ObjectRecord | null {
+    if (!obj.wielderId) return obj.mesh ? obj.record ?? null : null;
+    const copy = this.heldCopyOf(obj);
+    if (copy === undefined || !this.heldPoses.publishCopy(copy, this.heldStamp())) return null;
+    return copy;
+  }
+
+  /** Whether the held item `obj` is drawn: its holder is drawn (in the scene, visible) and not Hidden (set_hidden gives the holder's children NoDraw). False for an item that is not held. */
+  heldCopyShown(obj: ServerObject): boolean {
+    if (!obj.wielderId) return false;
+    const holder = obj.wielderId === this.localPlayerGuid ? undefined : this.objects.get(obj.wielderId);
+    if (holder === undefined) return obj.wielderId === this.localPlayerGuid && this.heldCopyOf(obj) !== undefined;
+    if (!holder.mesh || (holder.physicsState & PhysicsState.Hidden) !== 0) return false;
+    for (let o: THREE.Object3D | null = holder.mesh; o; o = o.parent) if (!o.visible) return false;
+    return this.heldCopyOf(obj) !== undefined;
+  }
+
+  /** The held copy on the holder's part `partIndex` (a DefaultScriptPart hook's target: the CHILDLIST entry whose part number matches), or undefined. */
+  heldCopyOnPart(holder: ObjectRecord, partIndex: number): ObjectRecord | undefined {
+    return this.heldPoses.copyOnPart(holder, partIndex);
   }
 
   /** `CPhysicsObj::RestoreLighting @ 00511ab0` — the parts draw their own materials again. */
   restoreLighting(guid: number): boolean {
     const obj = this.objects.get(guid);
+    if (obj?.wielderId && obj.lightLevels !== undefined && !obj.lightingCopies) { obj.lightLevels = undefined; return true; } // a held item: no node to restore, only the levels the feed reads
     if (!obj?.lightingCopies) return false;
     restoreObjectLighting(obj.lightingCopies);
     obj.lightingCopies = undefined;

@@ -118,6 +118,8 @@ export interface PhysicsScriptDeps {
    * root is written.
    */
   setScale?: (anchor: ObjectRecord, value: number) => void;
+  /** The held copy on `anchor`'s part `partIndex` (a DefaultScriptPart hook's child: the CHILDLIST entry whose holding location names that part), or undefined. C1b-3d-3: a held copy is a record, there is no part node to look under. */
+  heldCopyOnPart?: (anchor: ObjectRecord, partIndex: number) => ObjectRecord | undefined;
   /**
    * NoDrawHook::Execute @ 00526be0 → CPhysicsObj::set_nodraw @ 0050fca0 on
    * the anchor's server object (its PhysicsState NoDraw bit). Returns true
@@ -1423,10 +1425,9 @@ export class PhysicsScriptPlayer {
         // part (the CHILDLIST entry whose part number matches — a wielded
         // item), played on the child.
         const data = hook as DefaultScriptPartHookData;
-        const part = node ? objectPart(node, data.partIndex) : null;
-        const child = part?.children.find(c => c.userData.wieldedGuid !== undefined);
         // The held copy's OWN record (never the holder's).
-        if (child) this.playDefaultScript(scriptAnchor(child));
+        const child = this.deps.heldCopyOnPart?.(anchor, data.partIndex);
+        if (child !== undefined) this.playDefaultScript(child);
         break;
       }
       case AnimationHookType.CallPES: {

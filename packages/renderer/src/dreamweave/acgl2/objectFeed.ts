@@ -255,7 +255,9 @@ class HeldRec extends PartCache {
   /** The item's guid, kept as a tagged (boxed) number: a guid above 2^31 is a heap number, and handing an unboxed double to `Map.get` every frame allocates one (measured 16 B per copy per frame). */
   guid: unknown = null;
   /** The copy's record and the epoch it had when this copy was first seen: a record handed back and reused for another copy (or a replaced copy) is a new copy. */
-  constructor(readonly rc: ObjectRecord, readonly epoch: number, guid: number) { super(); this.guid = guid; }
+  constructor(readonly rc: ObjectRecord, readonly epoch: number, guid: number) { super(); this.guid = guid; this.recScale = rc.objScale; }
+  /** The copy record's `objScale` as last seen (C1b-3d-3): a PhysicsScript ScaleHook ramp on the held item rewrites it (`setHeldCopyScale`), and the layer's copy is rescaled when it moves. */
+  recScale = 1;
 }
 
 class ObjRec extends PartCache {
@@ -920,6 +922,7 @@ export class Acgl2ObjectFeed {
       if (this.dress(t, hr.h, item) === DRESS_FULL) hr.partial = false;
       else { hr.redressAt = this.frame + hr.redressDelay; hr.redressDelay = nextRetryDelay(hr.redressDelay, true, ++hr.redressFails); }
     }
+    if (hr.ok && crc.objScale !== hr.recScale) { hr.recScale = crc.objScale; t.setScale(hr.h, scaleOf(crc.objScale)); }
     if (hr.ok && item) {
       const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
       // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).

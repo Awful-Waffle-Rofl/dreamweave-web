@@ -20,7 +20,8 @@ import type { PartFrameLike } from './PartFrameWriter.js';
  *
  * It reads the holder's frames from the host (`HeldPoseHost.baseOf`), never from the holder record's own `partPos`: those are written only for a holder with a part emitter of
  * its own, so a copy composed from them would stand at a stale pose when the holder has none, or when the host holds the holder's pose (anim-LOD freeze, the 30 Hz pose quantum).
- * A copy whose holder is itself a copy (a name collision of the old copy tree; not reachable through the wield handlers) composes from that copy's record and placement frames.
+ * A copy is always held by an OBJECT's record (C1b-3d-3: the dart and the atlatl are siblings on the holder, as on retail's CHILDLIST); a copy that holds copies was only ever the old copy tree's `part_N`
+ * name collision, and is not composed.
  *
  * Allocates nothing per call once the setups are resolved (a setup and placement are resolved once, then cached). Imports no three.
  */
@@ -74,6 +75,22 @@ export class HeldCopyPoses {
   }
 
   /**
+   * The copy on `holder`'s part `partIndex` (the CHILDLIST entry whose holding location names that part: a DefaultScriptPart hook plays the default script of the child held there),
+   * or undefined. The first such copy, in the order they were filed. Not per frame.
+   */
+  copyOnPart(holder: ObjectRecord, partIndex: number): ObjectRecord | undefined {
+    const base = this.host.baseOf(holder);
+    if (base === null || holder.held.length === 0) return undefined;
+    const setup = this.host.setupOf(base.setupId);
+    if (setup === null) return undefined;
+    for (let i = 0; i < holder.held.length; i++) {
+      const copy = holder.held[i];
+      if (setup.holdingLocations.get(copy.heldLoc)?.partId === partIndex) return copy;
+    }
+    return undefined;
+  }
+
+  /**
    * Compose every copy of `holder` that something wants (`wantPartFrames` > 0, or a copy of it that does) into its record. Run once per frame by the host, after the animation step
    * and the holder's own pose. Allocates nothing.
    */
@@ -83,40 +100,29 @@ export class HeldCopyPoses {
       const copy = held[i];
       if (!this.wanted(copy)) continue;
       this.compose(holder, copy, stamp);
-      if (copy.held.length > 0) this.publish(copy, stamp);
     }
   }
 
   /**
-   * Compose one copy now, whoever wants it (an emitter that has just started, a hook that reads the copy's place): its holder first when that is a copy. True when the copy now has a
-   * pose. Allocates nothing.
+   * Compose one copy now, whoever wants it (an emitter that has just started, a hook that reads the copy's place). True when the copy now has a pose. Allocates nothing.
    */
   publishCopy(copy: ObjectRecord, stamp: number): boolean {
     const holder = holderRecordOf(copy);
     if (holder === undefined) return false;
-    if (holder.heldGuid !== 0 && !this.publishCopy(holder, stamp)) return false;
     return this.compose(holder, copy, stamp);
   }
 
   private wanted(copy: ObjectRecord): boolean {
-    if (copy.wantPartFrames > 0) return true;
-    for (let i = 0; i < copy.held.length; i++) if (this.wanted(copy.held[i])) return true;
-    return false;
+    return copy.wantPartFrames > 0;
   }
 
   private compose(holder: ObjectRecord, copy: ObjectRecord, stamp: number): boolean {
     const info = heldCopyInfo(copy);
     if (info === undefined) return false;
-    let setupId: number, placement: number, frames: ArrayLike<PartFrameLike | null | undefined> | null;
-    if (holder.heldGuid !== 0) {
-      const h = heldCopyInfo(holder);
-      if (h === undefined) return false;
-      setupId = h.setupId; placement = Number.isNaN(holder.heldPlacement) ? PLACEMENT_RESTING : holder.heldPlacement; frames = null;
-    } else {
-      const base = this.host.baseOf(holder);
-      if (base === null) return false;
-      setupId = base.setupId; placement = base.placement; frames = base.frames;
-    }
+    if (holder.heldGuid !== 0) return false; // a copy never holds a copy
+    const base = this.host.baseOf(holder);
+    if (base === null) return false;
+    const setupId = base.setupId, placement = base.placement, frames = base.frames;
     const setup = this.host.setupOf(setupId);
     const hold = setup === null ? undefined : setup.holdingLocations.get(copy.heldLoc);
     if (hold === undefined) return false;
