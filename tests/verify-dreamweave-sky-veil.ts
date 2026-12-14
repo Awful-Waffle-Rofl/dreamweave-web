@@ -479,15 +479,19 @@ describe('Veil: the record and its data', () => {
     expect(Array.from(sp.positions.slice(-3)).map((v) => v + 0)).toEqual([0, -1, 0]);
     let sum = 0; for (const v of sp.positions) sum += v;
     expect(sum.toFixed(3)).toBe('-30.547');
-    // FNV-1a over every position's Float32 BIT PATTERN (golden from three r186's SphereGeometry(1, 96, 48)): a sum or a `v + 0` read cannot see a pole row that is 1e-16 off or -0 for +0.
-    const bits = new Uint32Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.length);
-    let fnv = 0x811c9dc5; for (let i = 0; i < bits.length; i++) fnv = Math.imul(fnv ^ bits[i], 0x01000193) >>> 0;
-    expect(fnv.toString(16)).toBe('9ae592d');
     let h = 0; for (let i = 0; i < sp.indices.length; i++) h = (h + sp.indices[i] * ((i % 7) + 1)) % 1000003;
     expect(h).toBe(281721);
     expect(Array.from(sp.indices.slice(0, 6))).toEqual([0, 97, 98, 1, 98, 99]);
     expect(Array.from(sp.indices.slice(-6))).toEqual([4654, 4653, 4751, 4655, 4654, 4752]);
     expect(buildVeilSphere(4, 2).indices.length).toBe(4 * 2 * 3 * 2 - 4 * 3 * 2); // the poles drop one triangle per segment
+  });
+
+  it('the sphere positions equal three\'s bit for bit (FNV-1a over the Float32 bit patterns, golden from three r186)', () => {
+    const sp = veilSphere();
+    // A sum or a `v + 0` read cannot see a pole row that is -0 for +0 or 1e-16 off; the bit patterns can.
+    const bits = new Uint32Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.length);
+    let fnv = 0x811c9dc5; for (let i = 0; i < bits.length; i++) fnv = Math.imul(fnv ^ bits[i], 0x01000193) >>> 0;
+    expect(fnv.toString(16)).toBe('9ae592d');
   });
 
   it('veilMatrix is celestialMatrix then refToThree: it maps a REF direction where rotateRef + refToThree put it', () => {
