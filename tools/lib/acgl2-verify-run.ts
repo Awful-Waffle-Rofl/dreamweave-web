@@ -128,7 +128,8 @@ export const DEFAULT_WORLD_LOOK: WorldLook = { timeOfDay: 0.5, dayGroup: 'Sunny'
  */
 export async function pinWorldLook(page: BuildPage, holdMs: number, look: WorldLook = DEFAULT_WORLD_LOOK): Promise<void> {
   if (!(look.timeOfDay >= 0 && look.timeOfDay <= 1)) throw new Error(`pinWorldLook: timeOfDay ${String(look.timeOfDay)} is not in 0..1`);
-  const tod = look.timeOfDay, group = JSON.stringify(look.dayGroup);
+  if (typeof look.dayGroup === 'string' && !/^[A-Za-z0-9_ -]+$/.test(look.dayGroup)) throw new Error('pinWorldLook: the day group name must be plain letters, digits, space, hyphen or underscore');
+  const tod = look.timeOfDay, group = typeof look.dayGroup === 'string' ? `'${look.dayGroup}'` : String(look.dayGroup);
   await page.evaluate(`(() => { const a = window.acDebug, k = window.__ac && window.__ac.skybox; if (k && k.setWeatherEnabled) k.setWeatherEnabled(false); a.pinDayGroup(${group}); a.freezeTimeOfDay(${tod}); })()`);
   await page.waitForTimeout(Math.max(holdMs, 2500));
   await page.evaluate(`window.acDebug.freezeTimeOfDay(${tod})`);
