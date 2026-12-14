@@ -116,11 +116,14 @@ export class StaticAnchorRecords {
     return true;
   }
 
-  /** Take the part-frame requests of emitters starting on this store's anchors (`requestPartFrames`): the root pose is written for THIS frame, before the first read. */
-  installPublisher(): void {
+  /**
+   * Take the part-frame requests of emitters starting on this store's anchors (`requestPartFrames`): the root pose is written for THIS frame, before the first read, and
+   * `publishParts` (the static animation driver's `publish`) writes the part frames the static stands at now (the frames are otherwise written only once an emitter wants them).
+   */
+  installPublisher(publishParts?: (rec: ObjectRecord) => unknown): void {
     setStaticPartFramePublisher((root, rec) => {
       const entry = this.byAnchor.get(root);
-      if (entry !== undefined && entry.rec === rec) this.copyRoot(entry.anchor, rec);
+      if (entry !== undefined && entry.rec === rec) { this.copyRoot(entry.anchor, rec); publishParts?.(rec); }
     });
   }
 

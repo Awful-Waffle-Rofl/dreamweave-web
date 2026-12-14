@@ -17,6 +17,8 @@ import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/obj
 import { setPoseBlend } from '../packages/world-geom/src/AnimationPlayer.js';
 import { HUGE_QUANTUM, StaticAnimationDriver } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
+import { makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
+import { setStaticPartFramePublisher } from '../packages/renderer/src/models/PartRecordLink.js';
 
 const ID = { w: 1, x: 0, y: 0, z: 0 };
 const SOUND = AnimationHookType.SoundTweaked;
@@ -97,6 +99,50 @@ describe('StaticAnimationDriver (records)', () => {
     driver.add({ animId: 0x03000001, anchor: anchorRecord(), pose: POSE, setup: null });
     driver.update(2 / 30 + 1e-6);
     expect(onHook).not.toHaveBeenCalled();
+  });
+
+  it('TransparentPart is not forwarded either (acgl2 ramps the translucency of the part it draws)', () => {
+    const onHook = vi.fn();
+    const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4, AnimationHookType.TransparentPart), onHook });
+    driver.add({ animId: 0x03000001, anchor: anchorRecord(), pose: POSE, setup: null });
+    driver.update(2 / 30 + 1e-6);
+    expect(onHook).not.toHaveBeenCalled();
+  });
+
+  describe('an emitter that starts on a part (the publisher)', () => {
+    afterEach(() => { setStaticPartFramePublisher(null); setPoseBlend(true); });
+    const ANCHOR = () => ({ position: { x: 10, y: 20, z: 30 }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1 } });
+
+    it('reads the part frames the static stands at NOW on its first read, not the rest frames or a frame late (it starts after this frame\'s step, claiming frames nobody wrote yet)', () => {
+      setPoseBlend(false);
+      const records = new StaticAnchorRecords();
+      const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4, null) });
+      records.installPublisher((r) => driver.publish(r));
+      const anchor = ANCHOR();
+      const rec = records.link(anchor, null);
+      driver.add({ animId: 0x03000001, anchor: rec, pose: POSE, setup: null });
+      driver.update(1 / 30 + 1e-6); // frame 1
+      driver.update(1 / 30); // frame 2: nothing wanted the part frames, so none were written
+      expect(rec.partFrameStamp).toBe(0);
+      // an emitter born AFTER the driver's step (a script step with a start time, run by the script player) claims the frames and reads at once
+      const src = makeRecordEmitterFrameSource(anchor, rec, { x: 0, y: 0, z: 0 }, 0);
+      expect(rec.wantPartFrames).toBe(1);
+      const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 };
+      expect(src.getFrame(p, q)).toBe(true);
+      expect(p.y - 20, 'part 0 rises 1 m (AC z -> scene y) per frame: frame 2').toBe(2);
+      expect(rec.partFrameStamp).toBeGreaterThan(0);
+      src.release!();
+    });
+
+    it('publish is false for a record no looping static runs on (a foreign record, or one whose static is gone)', () => {
+      const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4, null) });
+      const rec = anchorRecord();
+      expect(driver.publish(rec)).toBe(false);
+      const h = driver.add({ animId: 0x03000001, anchor: rec, pose: POSE, setup: null });
+      expect(driver.publish(rec)).toBe(true);
+      driver.remove(h);
+      expect(driver.publish(rec)).toBe(false);
+    });
   });
 
   it('a step longer than HUGE_QUANTUM does not advance (no hook); remove stops the static', () => {

@@ -2809,7 +2809,7 @@ async function main() {
   // glows, chimney smoke, ambient sound loops. Started from the frame loop
   // (sync), once physicsScriptPlayer exists.
   const staticAnchorRecords = new StaticAnchorRecords();
-  staticAnchorRecords.installPublisher();
+  staticAnchorRecords.installPublisher(rec => staticAnimations.publish(rec)); // staticAnimations (the driver, below): an emitter that starts on a part reads the part frames of this frame's step
   const staticScripts = new StaticScriptDriver({
     play: (scriptId, anchor) => {
       const script = loadPhysicsScript(scriptId);

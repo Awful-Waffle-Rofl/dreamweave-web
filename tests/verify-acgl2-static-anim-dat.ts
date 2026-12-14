@@ -34,6 +34,14 @@ interface GoldenModel { setupId: number; animId: number; animFrames: number; par
 interface GoldenOmega { setupId: number; animId: number; animFrames: number; omega: { x: number; y: number; z: number } }
 interface Golden { dt: number; steps: number; times: number[]; poseBlend: boolean; models: GoldenModel[]; omegaSteps: number; omegaModels: GoldenOmega[] }
 const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-static-anim-golden.json'), 'utf8')) as Golden;
+/** The ramp of the three.js script player (a TransparentPart hook), recorded at f4c56d02 by tools/record-part-translucency-golden.ts: the value `elapsed` s after the hook fired. */
+const RAMP = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-part-translucency-ramp-golden.json'), 'utf8')) as { elapsed: number[]; ramps: Array<{ from: number; to: number; time: number; values: number[] }> };
+function rampAt(from: number, to: number, time: number, elapsed: number): number {
+  const r = RAMP.ramps.find((x) => x.from === from && x.to === to && x.time === time);
+  const i = RAMP.elapsed.indexOf(elapsed);
+  if (!r || i < 0) throw new Error(`no recorded ramp ${from} -> ${to} over ${time} s at ${elapsed} s`);
+  return r.values[i];
+}
 
 /** A column-major matrix from a position, a unit quaternion and a scale (what three's `Matrix4.compose` builds). */
 function compose(pos: ArrayLike<number>, q: ArrayLike<number>, sc: ArrayLike<number>): Float64Array {
@@ -173,6 +181,38 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       }
       sa.removeSlot(0);
     }
+  });
+
+  it('C3-z: the TransparentPart pulse of Setup 0x020011c3 (Animation 0x03000a91: part 0, 0 -> 1 over 2 s at frame 29, 1 -> 0 over 2 s at frame 139, in a 240-frame loop) is HELD and follows the three.js ramp', () => {
+    const lib = a.lib!, dyn = a.world!.dyn!;
+    const rec = lib.objectFor(0x020011c3, false)!;
+    expect(rec).not.toBeNull();
+    const anim = load(0x03000a91)!;
+    expect(anim.numFrames).toBe(240);
+    expect(animationNeedsHost(anim), 'a TransparentPart hook no longer keeps a static on a host').toBe(false);
+    const sa = new StaticAnimations(dyn, load, 0);
+    expect(sa.tryAdd(0, 0x020011c3, 0x03000a91, rec, ENTRY)).toBe(true);
+    expect(sa.stats.needsHost).toBe(0);
+    expect(sa.holds(0x020011c3, ENTRY[12], ENTRY[13], ENTRY[14])).toBe(true);
+    const h = sa.handleAt(0);
+    const near = (got: number, want: number, what: string): void => { expect(Math.abs(got - want), `${what}: ${got} vs the recorded ${want}`).toBeLessThan(2e-6); };
+    sa.update(0);
+    sa.update(0.5);
+    expect(dyn.partTranslucencyOf(h, 0), 'before the first hook').toBe(0);
+    sa.update(0.98); // frame 29 passed: the ramp 0 -> 1 over 2 s starts at 0.98
+    sa.update(0.98 + 1);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 1), 'one second into the fade-in');
+    sa.update(0.98 + 2);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 2), 'the fade-in ends');
+    sa.update(0.98 + 3);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(0, 1, 2, 3), 'held at 1 until the next hook');
+    sa.update(4.7); // frame 139 passed: 1 -> 0 over 2 s from 4.7
+    sa.update(4.7 + 1);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(1, 0, 2, 1), 'one second into the fade-out');
+    sa.update(4.7 + 2);
+    near(dyn.partTranslucencyOf(h, 0), rampAt(1, 0, 2, 2), 'the fade-out ends');
+    sa.removeSlot(0);
+    expect(dyn.stats.objects).toBe(0);
   });
 
   it('the loader: a real block of animated statics holds each one no hook keeps on three, files none of them as a static row, and places them as three does', () => {

@@ -38,8 +38,11 @@
  * parts are: the band's `cells` argument, handed with every pose); `removeCell` gives them back when the cell unloads. A cell stab belongs to its cell, never to a block slot
  * (`removeSlot` skips it), because a block that holds open cells keeps its slot while its objects come and go.
  *
+ * TransparentPart (C3-z): the part-translucency pulse some statics carry (Setup 0x020011c3 and the cell stabs 0x020010e3 / e5 / e6, 0x020011b9 / b8 / c3: part 0 fades in and out over
+ * the loop) is an FPHook of the object in retail; here a hook that fires starts a ramp, advanced every frame and written with `DynamicParts.setPartTranslucency` (see `advanceRamps`).
+ *
  * Not held (`tryAdd` returns false; C3-z: the loader files the object at its Resting frame, since no three.js is left to draw it): an animation with a hook that restyles the
- * object (TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), which no host implements on a static; an animation that is missing, empty or
+ * object in another way (TextureVelocity, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), which no host implements on a static (none of the shipped dats' animated statics has one); an animation that is missing, empty or
  * unreadable; a full band. Sounds and a script anchor's particles of a held static are the host's StaticAnimationDriver's (it fires the animation's hooks on the static's record).
  */
 import { structuralMisses } from './MissGate.js';
@@ -54,9 +57,13 @@ export const MIN_QUANTUM = 1 / 30;
 /** `F_EPSILON` as `animate_static_object @ 00513df0` compares it: a span this short or shorter only resets the clock. */
 export const STATIC_EPSILON = 0.0002;
 
-/** Hook types whose effect is a motion or a look of the object itself (three's `PhysicsScriptPlayer` applies them to its own object): a static with one stays on three. SetOmega is NOT among them: this layer spins the object itself. */
+/**
+ * Hook types whose effect is a motion or a look of the object itself that this layer does not apply: a static with one is not held (`tryAdd` returns false). SetOmega is NOT among them
+ * (this layer spins the object itself), and neither is TransparentPart (this layer ramps the part's translucency: see `advanceRamps`). The shipped dats use no other restyling hook on an
+ * animated static (a census of every landscape scenery, landblock static and cell stab Setup with a DefaultAnimation).
+ */
 const OBJECT_HOOKS = new Set<number>([
-  AnimationHookType.ReplaceObject, AnimationHookType.TransparentPart, AnimationHookType.Luminous, AnimationHookType.LuminousPart,
+  AnimationHookType.ReplaceObject, AnimationHookType.Luminous, AnimationHookType.LuminousPart,
   AnimationHookType.Diffuse, AnimationHookType.DiffusePart, AnimationHookType.Scale, AnimationHookType.NoDraw, AnimationHookType.Transparent,
   AnimationHookType.TextureVelocity, AnimationHookType.TextureVelocityPart,
 ]);
@@ -69,6 +76,11 @@ export function animationNeedsHost(anim: Animation): boolean {
   }
   return false;
 }
+
+/** Floats of one translucency ramp: [part, from, to, created, duration]. */
+const RAMP_LEN = 5;
+/** `FPHook` is only created for a ramp of at least this long (`CPhysicsObj::SetPartTranslucency` / `TransparentPartHook::Execute @ 00526cc0`); a shorter one applies its end value at once. */
+const RAMP_EPSILON = STATIC_EPSILON;
 
 /** Floats of a per-object spin record: [0..8] the per-step rotation (column-major 3x3, Y-up), [9..11] the omega it was built from, [12] 1 when spinning. */
 const SPIN_LEN = 13;
@@ -106,6 +118,27 @@ function spinEntry(m: Float64Array, sp: Float64Array): void {
     m[c + 1] = sp[1] * a + sp[4] * b + sp[7] * d;
     m[c + 2] = sp[2] * a + sp[5] * b + sp[8] * d;
   }
+}
+
+/**
+ * TransparentPartHook::Execute @ 00526cc0 -> CPhysicsObj::SetPartTranslucency @ 00511730 -> an FPHook on the object (`process_fp_hook @ 005135c0`, kind part translucency). Each frame
+ * `CPhysicsObj::process_hooks @ 00511550` runs every FPHook of the object (`FPHook::Execute @ 0051baa0`): fraction = elapsed / duration (0 until time has passed, 1 once it is over),
+ * value = from + (to - from) * fraction, handed to `CPhysicsPart::SetTranslucency @ 0050e670`; the hook is deleted once its fraction reaches 1. The three.js `PhysicsScriptPlayer`'s
+ * `processHooks` was this arithmetic for a static too, until C3-z (the pulse of the part 0 of Setups 0x020011c3, 0x020010e3 and others rides a TransparentPart hook).
+ * A new hook goes to the HEAD of the object's list (`addRamp`'s `unshift`), so a later one wins an overlap, as in the script player.
+ * `list` is flat, RAMP_LEN floats a ramp, newest first. Returns the number of floats left.
+ */
+function advanceRamps(list: number[], now: number, dyn: DynamicParts, h: number): number {
+  let w = 0;
+  for (let i = 0; i < list.length; i += RAMP_LEN) {
+    const created = list[i + 3], duration = list[i + 4];
+    const elapsed = now - created;
+    const frac = elapsed > 0 ? (elapsed < duration ? elapsed / duration : 1) : 0;
+    dyn.setPartTranslucency(h, list[i], (list[i + 2] - list[i + 1]) * frac + list[i + 1]);
+    if (frac !== 1) { for (let c = 0; c < RAMP_LEN; c++) list[w + c] = list[i + c]; w += RAMP_LEN; }
+  }
+  list.length = w;
+  return w;
 }
 
 export interface StaticAnimationStats {
@@ -148,6 +181,10 @@ export class StaticAnimations {
   private readonly dtBuf = new Float64Array(1);
   /** Each object's spin record (see SPIN_LEN); the SetOmega hook writes it, `update` reads it. */
   private spin: Float64Array[] = [];
+  /** Each object's translucency ramps (see `advanceRamps`); empty for an object with no TransparentPart hook live. */
+  private ramps: number[][] = [];
+  /** The clock of the step in hand: a ramp a hook starts is created at it. */
+  private stepNow = 0;
   private readonly animCache = new Map<number, Animation | null>();
 
   /**
@@ -204,8 +241,17 @@ export class StaticAnimations {
     this.entries[k] = own;
     const sp = new Float64Array(SPIN_LEN);
     this.spin[k] = sp;
+    const rs: number[] = [];
+    this.ramps[k] = rs;
+    const dyn = this.dyn;
     const sda = new StaticDefaultAnimation(anim, (hook: AnimationHook) => {
       if (hook.hookType === AnimationHookType.SetOmega) { const ax = (hook as { axis: { x: number; y: number; z: number } }).axis; setSpin(sp, ax.x, ax.y, ax.z); }
+      else if (hook.hookType === AnimationHookType.TransparentPart) {
+        const d = hook as { part: number; start: number; end: number; time: number };
+        // `addRamp` of the script player: a ramp of at least F_EPSILON is an FPHook at the head of the list, a shorter one applies its end value at once.
+        if (d.time >= RAMP_EPSILON) rs.unshift(d.part, d.start, d.end, this.stepNow, d.time);
+        else dyn.setPartTranslucency(h, d.part, d.end);
+      }
     });
     this.anim[k] = sda;
     this.dyn.setObjectPose(h, own, sda.pose(), filing, filing ? filing.length : 0);
@@ -253,9 +299,9 @@ export class StaticAnimations {
       this.handle[k] = this.handle[last]; this.slot[k] = this.slot[last]; this.setup[k] = this.setup[last]; this.upd[k] = this.upd[last]; this.cellOf[k] = this.cellOf[last];
       this.cellsOf[k] = this.cellsOf[last];
       this.entries[k] = this.entries[last];
-      this.anim[k] = this.anim[last]; this.spin[k] = this.spin[last];
+      this.anim[k] = this.anim[last]; this.spin[k] = this.spin[last]; this.ramps[k] = this.ramps[last];
     }
-    this.anim.length = last; this.entries.length = last; this.spin.length = last; this.cellsOf.length = last;
+    this.anim.length = last; this.entries.length = last; this.spin.length = last; this.cellsOf.length = last; this.ramps.length = last;
     this.stats.held = this.n; this.stats.heldCells = this.countCells(); this.version++;
   }
 
@@ -277,6 +323,9 @@ export class StaticAnimations {
     const now = buf[i];
     const dyn = this.dyn, st = this.stats, floor = this.minQuantum > 0 ? STATIC_EPSILON : 0, quantum = this.minQuantum;
     for (let k = 0, n = this.n; k < n; k++) {
+      // process_hooks runs every frame of the object, ahead of the quantum gate below: a ramp in flight moves between steps.
+      const rs = this.ramps[k];
+      if (rs.length > 0) this.runRamps(k, rs, now);
       const last = this.upd[k];
       if (last !== last) { this.upd[k] = now; continue; } // NaN: the clock starts
       const dt = now - last;
@@ -290,9 +339,15 @@ export class StaticAnimations {
       if (sp[12] > 0) { spinEntry(this.entries[k], sp); st.spun++; }
       this.dtBuf[0] = dt;
       const filing = this.cellsOf[k];
+      this.stepNow = now;
       dyn.setObjectPose(this.handle[k], this.entries[k], this.anim[k].stepFrom(this.dtBuf, 0), filing, filing ? filing.length : 0);
       st.stepped++;
+      if (rs.length > 0) this.runRamps(k, rs, now); // a hook of this step shows its first value this frame (a ramp's fraction is 0 at its own instant)
     }
+  }
+
+  private runRamps(k: number, rs: number[], now: number): void {
+    advanceRamps(rs, now, this.dyn, this.handle[k]);
   }
 
   /** Whether the static of Setup `setupId` at world (x, y, z) (Y up, block origin included: the three.js object's position) is held. For the host's hide rule. */

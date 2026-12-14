@@ -26,6 +26,7 @@ import type { StaticAnchorRecords } from './StaticAnchorRecords.js';
  * cost nothing here. Such a static gets a node-less record (`acquirePlain`) for as long as it runs.
  *
  * SetOmega is not forwarded: acgl2 spins the statics it holds (retail's per-step `Frame::grotate`, StaticAnimations), and the script player's omega branch is a mover's (per second).
+ * TransparentPart is not forwarded either: acgl2 ramps the translucency of the part it draws (StaticAnimations), and the script player has no drawn part to write on a record.
  *
  * DreamWeave's animation LOD freeze (`?animlod=`) is gone with the meshes it froze: this driver has no pose to hold and retail has no such gate.
  */
@@ -70,6 +71,9 @@ interface Host {
   wait: Promise<void> | null;
 }
 
+/** Hook types acgl2's StaticAnimations applies to the static it draws (a spin, a part's translucency ramp): not forwarded to the host's hook handler. */
+const ACGL2_OWNED = new Set<number>([AnimationHookType.SetOmega, AnimationHookType.TransparentPart]);
+
 /** Hooks that need no node: a sound plays at the record's position. */
 const SOUND_HOOKS = new Set<number>([AnimationHookType.Sound, AnimationHookType.SoundTweaked, AnimationHookType.SoundTable]);
 
@@ -94,6 +98,20 @@ export class StaticAnimationDriver {
 
   /** Whether `rec` is a record one of this driver's looping statics runs its hooks on. */
   isAnimating(rec: ObjectRecord): boolean { for (const h of this.hosts.values()) if (h.anim && h.rec === rec) return true; return false; }
+
+  /**
+   * Write the part frames the static of record `rec` stands at NOW (`anim.pose()`: the last step's) to the record: the publisher an emitter that starts on a part calls
+   * (`requestPartFrames` -> `StaticAnchorRecords.installPublisher`), because its first read comes before the next animation step, and the frames are otherwise written
+   * only after an emitter already wants them. False when no looping static runs on `rec`.
+   */
+  publish(rec: ObjectRecord): boolean {
+    for (const h of this.hosts.values()) {
+      if (h.rec !== rec || !h.anim || rec.epoch !== h.epoch) continue;
+      writePartFrames(rec, h.anim.pose(), null, ++h.stamp);
+      return true;
+    }
+    return false;
+  }
 
   /** A static entered the world: its DefaultAnimation starts at frame 0 (now, or when the file arrives). Returns the handle for `remove`. */
   add(spec: StaticHostSpec): number {
@@ -160,7 +178,7 @@ export class StaticAnimationDriver {
     const target = rec;
     // CPartArray::InitDefaults: AnimData(default_anim_id, low 0, high -1, 30 fps), looping.
     const onHook = this.deps.onHook;
-    host.anim = new StaticDefaultAnimation(anim, onHook ? (hook) => { if (hook.hookType !== AnimationHookType.SetOmega) onHook(hook, target); } : undefined);
+    host.anim = new StaticDefaultAnimation(anim, onHook ? (hook) => { if (!ACGL2_OWNED.has(hook.hookType)) onHook(hook, target); } : undefined);
     host.epoch = rec.epoch;
   }
 }

@@ -33,7 +33,8 @@
  * reads them (DungeonCollision.setPhysicsMeshes is a no-op — the cell BSPs
  * carry collision).
  *
- * C3-z: this module imports no three. acgl2 draws every static, building and scenery piece from the dats; what the streamer still places in the host's scene are the
+ * C3-z: this module imports no three DIRECTLY (its `createPortalPunch` import is PortalPunch.ts, a three mesh, which the C3-z cells unit deletes together with the doorway punch's
+ * last caller here; until then the module is not three-free transitively). acgl2 draws every static, building and scenery piece from the dats; what the streamer still places in the host's scene are the
  * transform-only SCRIPT ANCHORS (a torch, a chimney, a snow pine: the key the script player's emitters ride), made by the host (`deps.scriptAnchors`) and handled here as
  * opaque `SceneNode`s, and a doorway's portal punch. A static's animation hooks run on records (`deps.animations`, world/StaticAnimationDriver), not on a mesh.
  */

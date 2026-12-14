@@ -35,11 +35,6 @@ function makeDriver() {
 }
 
 /**
- * PERF.static-script-stagger (live, 2026-12-03): a block crossing in Patriarch valley attached about 250 snow-pine
- * script anchors at once and the next frame started every DefaultScript together (fx +84-131 ms at a 4x CPU throttle).
- * With a budget the burst starts over several frames, nearest to the player first; nothing is lost or doubled.
- */
-/**
  * Counts the world-position reads the nearest-first order makes: the driver reads a node's world matrix (`updateWorldMatrix(true, false)`, which three also forwards to each parent,
  * so the scene is left out of the count): one read per anchor sorted.
  */
@@ -53,6 +48,11 @@ function watchWorldReads(): { readonly count: number; clear(): void; restore(): 
   return { get count() { return n; }, clear() { n = 0; }, restore() { spy.mockRestore(); } };
 }
 
+/**
+ * PERF.static-script-stagger (live, 2026-12-03): a block crossing in Patriarch valley attached about 250 snow-pine
+ * script anchors at once and the next frame started every DefaultScript together (fx +84-131 ms at a 4x CPU throttle).
+ * With a budget the burst starts over several frames, nearest to the player first; nothing is lost or doubled.
+ */
 describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
   /** n anchors in a row along +x at x = 10, 20, ... (attached in REVERSE so arrival order is far-first). */
   function row(n: number) {

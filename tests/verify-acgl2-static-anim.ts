@@ -9,6 +9,9 @@
  * tests/verify-acgl2-static-anim-dat.ts. The pacing table below is hand-derived from `CPhysicsObj::animate_static_object @ 00513df0` (the gate
  * order is in StaticAnimations.ts's header), not from the code under test.
  *
+ * TransparentPart (C3-z): the part-translucency pulse of a held static is compared with tests/fixtures/acgl2-part-translucency-ramp-golden.json, the value the three.js
+ * `PhysicsScriptPlayer`'s ramp held `elapsed` seconds after the hook fired, recorded at f4c56d02 by tools/record-part-translucency-golden.ts.
+ *
  * Mutation proofs (each run in a `cp -a` copy, restored by copy, and killed by the test named): `.step(dt)` replaced by `.pose()` (the golden steps);
  * the `setObjectPose` call in `update` removed (the pose-write test); a `drawnLastFrameOf` gate added to `update` (the undrawn test); the quantum test
  * `dt < quantum` removed (the pacing table); `staticStepAllowed` removed (the HUGE_QUANTUM row).
@@ -31,6 +34,7 @@ const ENTRY = { elements: ((): number[] => {
   const c = Math.cos(0.7), sn = Math.sin(0.7);
   return [c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 50.5, 3.25, 80.75, 1];
 })() };
+const RAMP_GOLD = JSON.parse(readFileSync(new URL('./fixtures/acgl2-part-translucency-ramp-golden.json', import.meta.url), 'utf8')) as { elapsed: number[]; ramps: Array<{ from: number; to: number; time: number; values: number[] }> };
 const GOLD = JSON.parse(readFileSync(new URL('./fixtures/acgl2-static-anim-handbuilt-golden.json', import.meta.url), 'utf8')) as Record<string, { dts: number[]; poses: number[][][] }>;
 
 /** syntheticAnim without hooks. */
@@ -350,5 +354,97 @@ describe('static animations: allocation', () => {
     // the loop really stepped and really drew
     expect(sa.stats.stepped).toBeGreaterThan(1000);
     expect(r.w.dyn!.drawnLastFrameOf(sa.handleAt(0))).toBe(true);
+  });
+});
+
+describe('static animations: the TransparentPart pulse (C3-z, parity with the three.js script player\'s ramp)', () => {
+  /** A long animation (200 frames, 6.7 s: no loop in the test's span) whose frame 1 carries one TransparentPart hook on part `part`. */
+  function pulseAnim(part: number, from: number, to: number, time: number): Animation {
+    const a = plainAnim(PARTS, 200);
+    a.partFrames[1].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part, start: from, end: to, time } as unknown as AnimationHook];
+    return a;
+  }
+  /** The first step (dt 0.04 s = 1.2 frames) fires the hook: the ramp is created at the clock 0.04. */
+  const FIRED_AT = 0.04;
+
+  it('a TransparentPart animation is held (it no longer stays on a host), and only the named part moves', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const anim = pulseAnim(1, 0, 1, 2);
+    expect(animationNeedsHost(anim)).toBe(false);
+    const sa = new StaticAnimations(r.w.dyn!, () => anim, 0);
+    expect(sa.tryAdd(0, 0x02000001, anim.id, build(r), ENTRY.elements)).toBe(true);
+    expect(sa.stats.needsHost).toBe(0);
+    expect(sa.holds(0x02000001, ENTRY.elements[12], ENTRY.elements[13], ENTRY.elements[14])).toBe(true);
+    const h = sa.handleAt(0);
+    sa.update(0); sa.update(FIRED_AT); sa.update(FIRED_AT + 1);
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBeCloseTo(0.5, 5);
+    expect(r.w.dyn!.partTranslucencyOf(h, 0)).toBe(0);
+    expect(r.w.dyn!.partTranslucencyOf(h, 2)).toBe(0);
+  });
+
+  it('every recorded ramp: the value `elapsed` seconds after the hook fired is the one the three.js script player held (every-frame stepping)', () => {
+    for (const ramp of RAMP_GOLD.ramps) {
+      const r = rig();
+      const anim = pulseAnim(1, ramp.from, ramp.to, ramp.time);
+      const { sa, h } = held(r, anim, 0);
+      sa.update(0);
+      sa.update(FIRED_AT);
+      let at = FIRED_AT;
+      RAMP_GOLD.elapsed.forEach((e, i) => {
+        if (e > 0) { at = FIRED_AT + e; sa.update(at); }
+        const got = r.w.dyn!.partTranslucencyOf(h, 1);
+        expect(Math.abs(got - ramp.values[i]), `ramp ${ramp.from} -> ${ramp.to} over ${ramp.time} s, ${e} s after the hook: ${got} vs the recorded ${ramp.values[i]}`).toBeLessThan(2e-6);
+      });
+    }
+  });
+
+  it('retail pacing: a ramp moves on every frame (process_hooks is not gated by the animation quantum), not only on the animation steps', () => {
+    const r = rig();
+    const anim = pulseAnim(1, 0, 1, 2);
+    const { sa, h } = held(r, anim, undefined);
+    sa.update(0);
+    sa.update(FIRED_AT); // 0.04 s: a quantum has passed (1/30), the hook fires
+    const stepped = sa.stats.stepped;
+    sa.update(FIRED_AT + 0.01); // 0.01 s later: paced out (no step) but the ramp moves
+    expect(sa.stats.stepped, 'no animation step in this frame').toBe(stepped);
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBeCloseTo(0.01 / 2, 5);
+    sa.update(FIRED_AT + 0.03); // 0.03 s since the step: still under 1/30 s
+    expect(sa.stats.stepped, 'still paced out').toBe(stepped);
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBeCloseTo(0.03 / 2, 5);
+  });
+
+  it('dropping a held static moves the last one into its place with ITS ramp: the survivor keeps pulsing on its own handle', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const a1 = pulseAnim(1, 0, 1, 2), a2 = pulseAnim(2, 1, 0, 2);
+    const sa = new StaticAnimations(r.w.dyn!, (id) => (id === 1 ? a1 : a2), 0);
+    expect(sa.tryAdd(0, 0x02000001, 1, build(r), ENTRY.elements)).toBe(true);
+    expect(sa.tryAdd(1, 0x02000001, 2, build(r), ENTRY.elements)).toBe(true);
+    const h2 = sa.handleAt(1);
+    sa.update(0); sa.update(FIRED_AT);
+    sa.removeSlot(0); // swap-remove: the second becomes the first
+    expect(sa.handleAt(0)).toBe(h2);
+    sa.update(FIRED_AT + 1);
+    expect(r.w.dyn!.partTranslucencyOf(h2, 2), 'part 2: 1 -> 0 over 2 s, one second in').toBeCloseTo(0.5, 5);
+    expect(r.w.dyn!.partTranslucencyOf(h2, 1), 'the dropped static\'s ramp did not travel').toBe(0);
+  });
+
+  it('a ramp that ends leaves its end value and is forgotten (a second hook starts a new one from its own start)', () => {
+    const r = rig();
+    const a = plainAnim(PARTS, 200);
+    a.partFrames[1].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 0.5 } as unknown as AnimationHook];
+    a.partFrames[60].hooks = [{ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 1, end: 0, time: 0.5 } as unknown as AnimationHook];
+    const { sa, h } = held(r, a, 0);
+    sa.update(0); sa.update(FIRED_AT);
+    sa.update(FIRED_AT + 0.6);
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBe(1);
+    sa.update(1.9); // 57 frames; frame 60 is at 2 s
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBe(1);
+    sa.update(2.05); // the second hook fires: created at 2.05
+    sa.update(2.05 + 0.25);
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBeCloseTo(0.5, 5);
+    sa.update(2.05 + 0.5);
+    expect(r.w.dyn!.partTranslucencyOf(h, 1)).toBeCloseTo(0, 5);
   });
 });
