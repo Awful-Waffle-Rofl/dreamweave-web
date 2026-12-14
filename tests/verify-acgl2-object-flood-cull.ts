@@ -76,6 +76,15 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
     expect(drawn(r.inB)).toEqual([false]);
   });
 
+  it('the PVS pass (updateInteriorVisibility) exempts a lit object too, so a lamp lights the same whether it was first seen reached or culled; an unlit one is culled by it', () => {
+    const r = rig();
+    r.inB.physicsState = PhysicsState.LightingOn | PhysicsState.Static; r.inB.setupHasLights = true;
+    r.inC.physicsState = PhysicsState.Static; r.inC.setupHasLights = true;
+    r.som.updateInteriorVisibility((cell) => (cell & 0xffff) === A);
+    expect([r.inA, r.inB, r.inC].map((o) => o._culledByCell === true)).toEqual([false, false, true]);
+    expect(drawn(r.inA, r.inB, r.inC)).toEqual([true, true, false]);
+  });
+
   it('a root that is already hidden, or hangs under something other than the scene (a held item), is left alone', () => {
     const r = rig();
     r.inB.mesh!.visible = false;

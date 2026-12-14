@@ -376,7 +376,7 @@ export class ServerObjects {
     const ok = o.drawn ? this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc) : nc > 0;
     o.posed = ok && o.drawn; o.lightsAt = ok;
     // `lightsAt` is written by the callers, not in `poseItem`: a bigger poseItem is no longer inlined and its double argument (the item's scale) boxes, 16 B per held item per frame (tests/verify-acgl2-server-objects.ts, the allocation probe).
-    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; this.poseItem(it); it.lightsAt = it.posed || (!(it.drawn && o.posed) && o.lightsAt); }
+    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; this.poseOrLight(it); it.lightsAt = true; } // an item is in its holder's cell (set_parent @ 00515a90 -> change_cell)
     return ok;
   }
 
@@ -392,9 +392,31 @@ export class ServerObjects {
     const c = this.chain, ps = part.scale, hs = holder.scale;
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
     heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
-    // The item is composed either way (its lights follow it); its parts are filed only when it and its holder are drawn.
-    if (it.drawn && holder.posed) it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
-    else { if (it.posed) this.dyn.hideObject(it.h); it.posed = false; }
+    it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
+  }
+
+  /**
+   * Recompose an attached item without filing its parts (it or its holder is undrawn): its Setup lights follow the holder's part. This is `poseItem` minus the draw, kept apart so
+   * `poseItem` stays small enough to inline (tests/verify-acgl2-server-objects.ts, the allocation probe).
+   */
+  private lightItem(it: ServerObj): void {
+    if (it.posed) this.dyn.hideObject(it.h);
+    it.posed = false;
+    const holder = it.holder!, hold = it.hold!;
+    const part = holder.resolved[hold.partId];
+    if (part === undefined) return;
+    const f = holder.lastFrames ? holder.lastFrames[hold.partId] : null;
+    const frame = f ? f : part.frame;
+    acFrameMatrixInto(this.partLocal, frame.origin, frame.orientation, part.scale);
+    mul4Into(this.partWorld, holder.entryS, this.partLocal);
+    const c = this.chain, ps = part.scale, hs = holder.scale;
+    c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
+    heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
+  }
+
+  /** An item is drawn when it and its holder are; otherwise it is only composed (its lights). */
+  private poseOrLight(it: ServerObj): void {
+    if (it.drawn && it.holder!.posed) this.poseItem(it); else this.lightItem(it);
   }
 
   // ================================================================================================================ attachments
@@ -408,8 +430,8 @@ export class ServerObjects {
     item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
     holder.held.push(item);
     this.nAttached++;
-    if (holder.lightsAt) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; }
-    item.lightsAt = item.posed || (!(item.drawn && holder.posed) && holder.lightsAt);
+    if (holder.lightsAt) this.poseOrLight(item); else { this.dyn.hideObject(item.h); item.posed = false; }
+    item.lightsAt = holder.lightsAt; // in its holder's cell, drawn or not (a Hidden holder keeps its children in the cell)
     return true;
   }
 

@@ -38,6 +38,8 @@ import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/s
 import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { copyRecord, hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
+import { lightTintSource, wireSpellLightTint } from '../packages/renderer/src/dreamweave/gfx/lights/spellLightTint.js';
+import { elementLightColor, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -1991,7 +1993,7 @@ describe('the local player (A4.7b)', () => {
       for (const how of ['plain', 'translucent'] as const) {
         const { r, w } = selfRig();
         const copy = addCopy(w, 0x80000011);
-          if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
+        if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
         r.run(2);
         expect(r.feed.isDrawn(GUID), how).toBe(true);
         expect(r.layer.attached.size, how).toBe(1);
@@ -2346,9 +2348,9 @@ describe('an object that is not drawn keeps its Setup lights while it is in a ce
     (o as { physicsState: number }).physicsState = PhysicsState.NoDraw; // the lamp went out
     r.run(2);
     expect(r.layer.stateCalls.filter((c) => c[0] === h).at(-1)).toEqual([h, PhysicsState.NoDraw]);
-    expect(r.layer.posed.get(h)!.cells).toEqual([CELL]); // no more pose: nothing to follow
+    expect(lastHide(r, o)).toEqual([h, true]); // nothing left to light: out of the world
     const poses = r.layer.poses; r.run(2);
-    expect(r.layer.poses).toBe(poses);
+    expect(r.layer.poses).toBe(poses); // and no more poses: nothing to follow
   });
 
   it('an unlit NoDraw / not drawn object is unfiled without its lights being touched (leaveWorld false) as before; one that lost its cell or is not taken goes with leaveWorld true', () => {
@@ -2375,6 +2377,51 @@ describe('an object that is not drawn keeps its Setup lights while it is in a ce
       r.run(2, knobs);
       expect(lastHide(r, o), how).toEqual([h, true]);
     }
+  });
+
+  it('F1 (review of f795fd30): an object unfiled with its lights KEPT is still taken out of the world when it then loses its cell, leaves the world or sits in a cell acgl2 does not hold (the unfile guard reads `lightsKept`, not only `posed`)', () => {
+    const steps: Array<[string, (o: Fed, r: Rig) => void]> = [
+      ['lostCell', (o) => { (o as { lostCell?: boolean }).lostCell = true; }],
+      ['outOfWorld', (o) => { (o as { outOfWorld?: boolean }).outOfWorld = true; }],
+      // drawn again, but in a cell acgl2 does not hold: the live path declines it (the not-live path never asks about the cell)
+      ['cellNotHeld', (o, r) => { (o as { physicsState: number }).physicsState = LIT; o.record.drawn = true; (o as { _culledByCell?: boolean })._culledByCell = false; r.heldCells = new Set(); r.cellVer = 1; }],
+    ];
+    for (const lit of [false, true]) for (const how of ['nodraw', 'drawn', 'culled'] as const) for (const [name, apply] of steps) {
+      const o = lamp(); (o as { setupHasLights: boolean }).setupHasLights = lit;
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      hideHow(o, how);
+      r.run(3);
+      const before = r.layer.hideCalls.filter((c) => c[0] === h);
+      // the control: while the object stays hidden in its cell the layer is not told to leave the world again and again
+      expect(before.filter((c) => c[1] === true), `${lit} ${how} ${name} before`).toEqual([]);
+      expect(before.length, `${lit} ${how} ${name} before`).toBe(lit ? 0 : 1);
+      apply(o, r);
+      r.run(2);
+      expect(lastHide(r, o), `${lit} ${how} ${name}`).toEqual([h, true]);
+      const n = r.layer.hideCalls.length; r.run(3);
+      expect(r.layer.hideCalls.length, `${lit} ${how} ${name} repeat`).toBe(n);
+    }
+  });
+
+  it('F6: the REAL spell tint rule (wireSpellLightTint through lightTintSource, as main.ts wires it) reaches the layer\'s create as the element colour; a manager without the rule gives null', () => {
+    const holder: { objectLightTint: ((o: never) => readonly [number, number, number] | null) | null } = { objectLightTint: null };
+    const bolt = lamp(0x80000310) as Fed & { name: string; physicsState: number };
+    bolt.name = 'Flame Bolt'; bolt.physicsState = LIT | PhysicsState.Missile;
+    const r = rig([bolt], undefined, { lightTintOf: lightTintSource(() => holder) as ObjectFeedSources['lightTintOf'] });
+    r.run(2);
+    expect(r.layer.tints.get(r.feed.handleOf(bolt.guid))).toBeNull(); // no rule wired yet
+    wireSpellLightTint(true, holder as never);
+    const bolt2 = lamp(0x80000311) as Fed & { name: string; physicsState: number };
+    bolt2.name = 'Flame Bolt'; bolt2.physicsState = LIT | PhysicsState.Missile;
+    const r2 = rig([bolt2], undefined, { lightTintOf: lightTintSource(() => holder) as ObjectFeedSources['lightTintOf'] });
+    r2.run(2);
+    expect(r2.layer.tints.get(r2.feed.handleOf(bolt2.guid))).toEqual(elementLightColor(UI_EFFECTS_FIRE));
+    const plainLamp = lamp(0x80000312);
+    const r3 = rig([plainLamp], undefined, { lightTintOf: lightTintSource(() => holder) as ObjectFeedSources['lightTintOf'] });
+    r3.run(2);
+    expect(r3.layer.tints.get(r3.feed.handleOf(plainLamp.guid))).toBeNull(); // not a projectile
   });
 
   it('a LightingOn edge still reaches the layer while the object is not drawn, once, and a change of the state is not repeated every frame', () => {

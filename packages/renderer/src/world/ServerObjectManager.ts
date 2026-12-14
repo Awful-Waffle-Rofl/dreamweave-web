@@ -2521,7 +2521,6 @@ export class ServerObjectManager {
     obj.setupHasLights = !!lights && lights.size > 0;
   }
 
-
   /**
    * CORE.17.q.b — `PView::DrawCells` @ 005a4840 draws the objects in an env
    * cell (`DrawObjCell` @ 005a1a40) inside its `useSunlightSet(0)` span,
@@ -2883,8 +2882,9 @@ export class ServerObjectManager {
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
+      // An object that burns Setup lights is exempt from the PVS cull too (as from the flood cull, `applyFloodCull`), so a lamp lights the same whether it was first seen reached or culled.
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
-        && cellDrawn(objCellId) === false;
+        && cellDrawn(objCellId) === false && !carriesLights(obj);
       // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
       this.applyVisibility(obj);
     }

@@ -20,7 +20,6 @@ import type { SoundPlayer } from '../audio/SoundPlayer.js';
 import type { ParticleFrameSource, ParticleSkyPass, ParticleSpriteOptions, ParticleSystem } from './ParticleSystem.js';
 import type { SkyObjectFrame } from './SkyboxRenderer.js';
 import { ownMeshMaterials } from '../models/MaterialOwnership.js';
-import { setObjectNoDraw } from './ObjectLights.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
@@ -1326,8 +1325,6 @@ export class PhysicsScriptPlayer {
         if (this.deps.setNoDraw?.(anchor, !!data.noDraw)) break;
         if (!node) break;
         node.visible = !data.noDraw;
-        // set_nodraw keeps the object's lights (BUG.hidden-object-lights-leave-pool).
-        setObjectNoDraw(node, !!data.noDraw);
         break;
       }
       case AnimationHookType.SetLight: {

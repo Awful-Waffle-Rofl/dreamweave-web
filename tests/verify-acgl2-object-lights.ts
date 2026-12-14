@@ -533,6 +533,22 @@ describe('an undrawn object keeps its lights and they follow it (setDrawn; retai
     expect([L.so.isFiled(holder), L.so.isFiled(item)]).toEqual([true, true]);
   });
 
+  it('F5: attaching to a Hidden holder (hide(h), lights kept) gives the item its holder\'s world state: it lights, at the held position, and is not drawn; a holder that LEFT the world gives it none', () => {
+    const L = lights();
+    const holder = L.so.create({ setupId: HOLDER_ID });
+    const item = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    L.so.hide(holder);
+    expect(L.so.attach(holder, item, 1)).toBe(true);
+    expect(L.so.isFiled(item)).toBe(false);
+    expect(L.collect().d.count).toBe(2);
+    expect(at(L.collect().d)).toEqual([11.6, 4, 2]);
+    L.so.hide(holder, true);
+    const item2 = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    expect(L.so.attach(holder, item2, 1)).toBe(true);
+    expect(L.collect().d.count).toBe(0);
+  });
+
   it('a Hidden holder (hide(h)) keeps an undrawn item\'s lights, and the holder\'s leaving the world takes them', () => {
     const L = lights();
     const holder = L.so.create({ setupId: HOLDER_ID });

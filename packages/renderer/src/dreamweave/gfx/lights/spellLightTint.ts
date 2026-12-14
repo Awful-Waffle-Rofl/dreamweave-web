@@ -52,6 +52,14 @@ export function spellLightTint(obj: TintSubject): ObjectLightTint {
   return elementTintForName(obj.name);
 }
 
+/**
+ * The feed's `lightTintOf` source (main.ts): the host's tint rule for the object, read through the manager when it asks (the manager is built after the feed's sources, so it is looked
+ * up each time). null: the dat's colours. The result reaches acgl2's `create` as `lightTint` (tests/verify-acgl2-object-feed.ts pins it with the real rule).
+ */
+export function lightTintSource(manager: () => { objectLightTint: ((obj: never) => ObjectLightTint) | null } | null | undefined): (obj: unknown) => ObjectLightTint {
+  return (obj) => manager()?.objectLightTint?.(obj as never) ?? null;
+}
+
 /** main.ts's hook point: installs the rule on the object manager in the DreamWeave edition only. */
 export function wireSpellLightTint<T extends TintSubject>(dreamWeave: boolean, objects: { objectLightTint: ((obj: T) => ObjectLightTint) | null }): void {
   if (dreamWeave) objects.objectLightTint = spellLightTint;
