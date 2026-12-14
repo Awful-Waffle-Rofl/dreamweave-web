@@ -76,7 +76,7 @@ describe('BUG.physicsstate-nodraw-ignored — setPhysicsState', () => {
     const som = makeSOM();
     const obj = baseObj(1);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    obj.mesh = { visible: true, userData: {} } as any; obj.record = new ObjectRecord();
+    obj.mesh = { visible: true, userData: {} } as any; obj.record = Object.assign(new ObjectRecord(), { geometry: true });
     som.getAllObjects().set(obj.guid, obj);
 
     som.setPhysicsState(obj.guid, PhysicsState.Static | PhysicsState.NoDraw, 1);
@@ -88,7 +88,7 @@ describe('BUG.physicsstate-nodraw-ignored — setPhysicsState', () => {
     const som = makeSOM();
     const obj = baseObj(1);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    obj.mesh = { visible: true, userData: {} } as any; obj.record = new ObjectRecord();
+    obj.mesh = { visible: true, userData: {} } as any; obj.record = Object.assign(new ObjectRecord(), { geometry: true });
     som.getAllObjects().set(obj.guid, obj);
     som.setPhysicsState(obj.guid, PhysicsState.Static | PhysicsState.NoDraw, 1);
     expect(obj.mesh?.visible).toBe(false);
@@ -102,7 +102,7 @@ describe('BUG.physicsstate-nodraw-ignored — setPhysicsState', () => {
     const som = makeSOM();
     const obj = baseObj(1);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    obj.mesh = { visible: true, userData: {} } as any; obj.record = new ObjectRecord();
+    obj.mesh = { visible: true, userData: {} } as any; obj.record = Object.assign(new ObjectRecord(), { geometry: true });
     som.getAllObjects().set(obj.guid, obj);
 
     som.setPhysicsState(obj.guid, PhysicsState.Hidden, 1);
@@ -118,7 +118,7 @@ describe('BUG.physicsstate-nodraw-ignored — updateInteriorVisibility', () => {
     obj.cellId = 0xFFFF; // outdoor — not cell-culled
     obj.physicsState = PhysicsState.NoDraw;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    obj.mesh = { visible: true, userData: {} } as any; obj.record = new ObjectRecord();
+    obj.mesh = { visible: true, userData: {} } as any; obj.record = Object.assign(new ObjectRecord(), { geometry: true });
     som.getAllObjects().set(obj.guid, obj);
 
     som.updateInteriorVisibility(() => undefined);
@@ -133,7 +133,7 @@ describe('BUG.physicsstate-nodraw-ignored — updateInteriorVisibility', () => {
     obj.objCellId = 0xA9B40123;
     obj.physicsState = PhysicsState.NoDraw;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    obj.mesh = { visible: true, userData: {} } as any; obj.record = new ObjectRecord();
+    obj.mesh = { visible: true, userData: {} } as any; obj.record = Object.assign(new ObjectRecord(), { geometry: true });
     som.getAllObjects().set(obj.guid, obj);
 
     som.updateInteriorVisibility(() => true);
@@ -147,7 +147,7 @@ describe('BUG.physicsstate-nodraw-ignored — updateInteriorVisibility', () => {
     obj.cellId = 0xFFFF;
     obj.physicsState = PhysicsState.Static | PhysicsState.Gravity;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    obj.mesh = { visible: false, userData: {} } as any; obj.record = new ObjectRecord();
+    obj.mesh = { visible: false, userData: {} } as any; obj.record = Object.assign(new ObjectRecord(), { geometry: true });
     som.getAllObjects().set(obj.guid, obj);
 
     som.updateInteriorVisibility(() => undefined);
