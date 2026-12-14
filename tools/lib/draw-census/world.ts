@@ -83,10 +83,6 @@ export interface CensusWorldOptions {
    * the physics models). Never set for a census. Kept as a cross-check aid: nothing in the census reads it.
    */
   nullPhysics?: boolean;
-  /** The pooled terrain meshes cull against the frustum (dreamweave/perf/terrainCull.ts). Default: the DreamWeave edition's default, on. */
-  terrainCull?: boolean;
-  /** The overlay pool folds its buckets into texture-array draws (dreamweave/perf/overlayArray.ts). Default: the DreamWeave edition's default, on (dreamweave/perf/overlayArray.ts). */
-  overlayArray?: boolean;
 }
 
 export interface Dats { portalDb: DatDatabase; cellDb: DatDatabase; regionDesc: RegionDesc }
@@ -116,7 +112,7 @@ export interface CensusWorld {
   stub: StubGl;
   dats: Dats;
   terrainManager: TerrainManager;
-  terrainRenderer: TerrainStreamer;
+  terrainStreamer: TerrainStreamer;
   /** C3-tr: the landblock events record (the far-terrain scheme in force lives on it). */
   landblockEvents: LandblockEvents;
   landblockObjects: LandblockObjectStreamer;
@@ -184,7 +180,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const terrainManager = new TerrainManager({ loadRadius: ldd, landHeightTable: regionDesc.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const landblockEvents = new LandblockEvents();
-  const terrainRenderer = new TerrainStreamer(terrainManager, landblockEvents);
+  const terrainStreamer = new TerrainStreamer(terrainManager, landblockEvents);
 
   // main.ts:2490-2510 - terrain materials, blend and road overlays, detail surfaces (worldInline: whole DATs).
   const texMerge = regionDesc.terrainInfo.landSurfaces.texMerge;
@@ -295,7 +291,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
 
   const world: CensusWorld = {
-    sceneManager, renderer, stub, dats, terrainManager, terrainRenderer, landblockEvents, landblockObjects, envCellRenderer,
+    sceneManager, renderer, stub, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
     setupModelRenderer, modelRenderer, materialFactory, textureManager, appearanceManager, degradeLod,
     sceneryPool, staticsPool, buildingsPool, pooledBuildingMeshes,
     get pooledBuildingVersion() { return pooledBuildingVersion; },
@@ -351,7 +347,7 @@ export interface CensusGfx {
  */
 export function installCensusGfx(world: CensusWorld, preset: GfxPreset, serverObjects: (() => { getAllObjects(): Map<number, unknown> } | null) = () => null): CensusGfx {
   const controller = createGfxSettings({ storage: null, isSoftware: () => false });
-  const { terrainManager, terrainRenderer, textureManager, dats } = world;
+  const { terrainManager, terrainStreamer, textureManager, dats } = world;
   const horizonLand = createLandHeights({
     readBlock: (id) => terrainManager.readBlock(id),
     landHeightTable: () => terrainManager.getLandHeightTable(),

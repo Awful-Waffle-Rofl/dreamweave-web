@@ -33,8 +33,6 @@
  "framesOverride": null,
  "poses": "rig",
  "doorwayFlood": "off",
- "terrainCull": "on",
- "overlayArray": "on",
  "doorwayPlanes": "on",
  "farInterior": "on",
  "serverObjects": {

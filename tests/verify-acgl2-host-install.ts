@@ -683,6 +683,23 @@ describe('acgl2 world feed', () => {
     expect(r.a.feedCalls.slice(2)).toEqual(['objects a9b5ffff true', 'unload a9b4ffff']);
   });
 
+  it('a landblock the terrain streamer logged reaches the attached world on the next worldDrawHook frame (install drains the record once per frame)', async () => {
+    const events = new LandblockEvents();
+    const hub = new Acgl2FeedHub(undefined, events);
+    const r = rig({ hub });
+    expect(await r.enable()).toBe(true);
+    r.frame(); // attach is done; the record is empty
+    expect(r.a.feedCalls).toEqual([]);
+    events.pushLoaded([0xa9b4ffff, 0xa9b5ffff]);
+    expect(r.a.feedCalls).toEqual([]); // nothing reaches the world until a frame runs
+    r.frame();
+    expect(r.a.feedCalls).toEqual(['load a9b4ffff false', 'load a9b5ffff false']);
+    events.pushUnloaded([0xa9b4ffff]);
+    r.frame();
+    expect(r.a.feedCalls.slice(2)).toEqual(['unload a9b4ffff']);
+    expect(events.pending).toBe(0);
+  });
+
   it('no dats yet: logged once, the world is blank (the hook stays)', async () => {
     const r = rig({ dats: null });
     expect(await r.enable()).toBe(false);

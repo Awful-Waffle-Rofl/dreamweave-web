@@ -53,13 +53,16 @@ export class Acgl2FeedHub {
     private readonly landblocks: LandblockEvents | null = null,
   ) {}
 
+  /** The drain sink, built once: `sync` runs every frame and must not allocate a closure each time. */
+  private readonly drainSink = (fileId: number, loaded: boolean): void => { if (loaded) this.terrainLoaded(fileId); else this.terrainUnloaded(fileId); };
+
   /**
    * Follow the landblock events record: every block the terrain streamer loaded or unloaded since the last call reaches `terrainLoaded` / `terrainUnloaded`, in order.
    * Called once per frame and before `attach` replays, so the hub's state is current when the world is first fed. A target that throws is reported through `onError`
    * (terrainLoaded / terrainUnloaded guard it) and never stops the drain.
    */
   sync(): void {
-    this.landblocks?.drain((fileId, loaded) => { if (loaded) this.terrainLoaded(fileId); else this.terrainUnloaded(fileId); });
+    this.landblocks?.drain(this.drainSink);
   }
 
   /** Replay everything loaded so far into `target`, then forward live. A second attach replaces the target (no second replay of the old one). */
