@@ -247,6 +247,8 @@ export interface Acgl2Info {
   textureArrays: Acgl2TextureSummary | null;
   /** The scene views' (Dungeon 3D) marker-pass books of their last draw, one entry per open view. */
   sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
+  /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
+  markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
 }
 
 export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
@@ -294,6 +296,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
+  /** The marker pass's own books (its `stats`, when the core has it) and what the adopter queued last frame (diagnostics: `acDebug.acgl2Info().markers`). */
+  const markerReading = (): Acgl2Info['markers'] => {
+    const st = (instance?.markers as unknown as { stats?: { meshes: number; textures: number; items: number; draws: number; skipped: number } } | null | undefined)?.stats;
+    return st ? { ...st, queued: deps.markers?.items ?? 0 } : null;
+  };
   let wanted = false;
   let failure: string | null = null;
   let feedState: Acgl2Info['worldFeed'] = 'none';
@@ -744,6 +751,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
       textureArrays: instance?.textures ? instance.textures.summary() : null,
       sceneViews: sceneViews.report(),
+      markers: markerReading(),
     }),
     dispose() {
       setEnabled(false);
