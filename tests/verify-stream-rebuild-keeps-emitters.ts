@@ -331,7 +331,7 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
     const replacement = portalMesh(0);
     for (const prior of attachHeldChild(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, replacement, 1, HELD_GUID, release)) destroyDrawnTree(prior, release);
     expect(tables().get(rec)).toBeUndefined(); // no objectSystems entry right after attach + destroy, with no update in between
-    expect(systems[0].isStopped).toBe(true);
+    expect(systems[0].isDisposed).toBe(true); // removeParticleSystem ran (the rig disposes), not a later sweep
     expect(holder.record!.held).toHaveLength(1);
   });
 });
