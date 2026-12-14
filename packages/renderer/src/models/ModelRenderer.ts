@@ -197,6 +197,35 @@ export class ModelRenderer {
     return group;
   }
 
+  /**
+   * A sky disc's GfxObj as plain data, no three object built (C4-sk): the box centre of every vertex (what three's bounding-sphere centre of each of `createMesh`'s sub-meshes is, because
+   * they all share the one position buffer), in the geometry's axes, and the source image of the disc's textured surface: the first surface, in sub-mesh order, that decodes a texture
+   * (a moon's must not be a DAT additive one: Moon B's halo is). `surfaceId` is that surface; `image` is null when none decodes. Null when the GfxObj has no geometry.
+   */
+  skyDisc(gfxObjId: number, kind: 'sun' | 'moon'): { centre: [number, number, number]; surfaceId: number; image: { width: number; height: number; data: Uint8Array } | null } | null {
+    const gfxObj = this.loadGfxObj(gfxObjId);
+    const geom = this.getGeometry(gfxObjId);
+    if (!gfxObj || !geom || geom.indices.length === 0 || geom.positions.length < 3) return null;
+    const p = geom.positions;
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      if (p[i] < minX) minX = p[i]; if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minY) minY = p[i + 1]; if (p[i + 1] > maxY) maxY = p[i + 1];
+      if (p[i + 2] < minZ) minZ = p[i + 2]; if (p[i + 2] > maxZ) maxZ = p[i + 2];
+    }
+    const centre: [number, number, number] = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+    const seen = new Set<number>();
+    for (let tri = 0; tri < geom.surfaceIndices.length; tri++) {
+      const surfaceId = gfxObj.surfaces[geom.surfaceIndices[tri]] ?? 0;
+      if (seen.has(surfaceId)) continue;
+      seen.add(surfaceId);
+      const s = this.materialFactory.surfaceImage(surfaceId);
+      if (!s || !s.image || (kind === 'moon' && s.additive)) continue;
+      return { centre, surfaceId, image: s.image };
+    }
+    return { centre, surfaceId: 0, image: null };
+  }
+
   /** The parsed DAT Surface (0x08) for an id, or null. */
   getSurface(surfaceId: number): Surface | null {
     return this.materialFactory.getSurface(surfaceId);

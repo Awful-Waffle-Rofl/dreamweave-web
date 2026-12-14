@@ -8,6 +8,8 @@ import {
 } from '../models/RetailLighting.js';
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, resetSkyLightsToStart, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
+import { skyDiscs as sharedDiscs, skyDiscKind, setSkyDiscs, type SkyDisc, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
@@ -201,6 +203,12 @@ export class SkyboxRenderer {
   /** Sky objects (clouds, sun, moon, stars, weather layers) from DAT. */
   private skyObjectGroup: THREE.Group | null = null;
   private skyObjectEntries: SkyObjectEntry[] = [];
+  /**
+   * The sun and moon discs (C4-sk layer 1): no three mesh or pivot. Their sky objects are not built into `skyObjectGroup`; `discRec` (records/skyDisc.ts) carries what the readers need, and
+   * `discFrame` is the world-geom evaluator (the one acgl2's sky pass runs) over this day group with only the discs drawable, so their state each frame is `SkyObjectsFrame`'s.
+   */
+  private discFrame: SkyObjectsFrame | null = null;
+  private discIndex: number[] = [];
   /** Accumulated time for cloud UV scrolling. */
   private cloudUvTime = 0;
   /** CORE.9 — retail LScape::weather_enabled: gates properties&0x4 sky
@@ -251,7 +259,7 @@ export class SkyboxRenderer {
   private readonly tmpFogColor = new THREE.Color();
   private readonly tmpFallbackFog = new THREE.Color();
 
-  constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient) {
+  constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient, private readonly discRec: SkyDiscRecord = sharedDiscs) {
     // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
     this.publishGradient();
     resetSkyLightsToStart(this.lightsRec); // a new renderer starts from the pre-tick lights, as its own three lights did
@@ -371,6 +379,8 @@ export class SkyboxRenderer {
 
     this.skyObjectGroup = new THREE.Group();
     this.skyObjectGroup.name = 'sky_objects';
+    const discs: SkyDisc[] = [];
+    const drawable = new Uint8Array(this.activeDayGroup.skyObjects.length);
 
     for (let i = 0; i < this.activeDayGroup.skyObjects.length; i++) {
       const skyObj = this.activeDayGroup.skyObjects[i];
@@ -425,6 +435,22 @@ export class SkyboxRenderer {
       }
       // Skip any other non-GfxObj sky object ids.
       if (highByte !== PortalFileType.GraphicsObject) continue;
+
+      // C4-sk layer 1: the sun and the moons are acgl2's draw and the record's data, not three meshes (no pivot, no material). A model renderer without `skyDisc` (a test's stub)
+      // or a GfxObj with no geometry leaves the disc out of the record: acgl2 still draws it from the DAT, and nothing aims at it.
+      const discKind = skyDiscKind(gfxId);
+      if (discKind) {
+        const src = modelRenderer.skyDisc?.(gfxId, discKind);
+        if (src) {
+          drawable[i] = 1;
+          discs.push({
+            gfxId, kind: discKind, index: i, begin: skyObj.beginTime, end: skyObj.endTime,
+            cx: src.centre[0], cy: src.centre[1], cz: src.centre[2], image: src.image,
+            shown: false, rotY: 0, rotZ: 0, posX: 0, posY: 0, posZ: 0,
+          });
+        }
+        continue;
+      }
 
       let mesh: THREE.Group | null = null;
       try {
@@ -592,8 +618,6 @@ export class SkyboxRenderer {
       pivot.userData.skyWeather = isWeather;
       // Enhanced sky detail (dreamweave/gfx/skydetail) finds the base sky box by this tag.
       pivot.userData.skyBase = isBaseSky;
-      // The Enhanced High sun aim (dreamweave/gfx/shadows/sunAim.ts) ramps out over the end of the arc window.
-      pivot.userData.skyArcWindow = [skyObj.beginTime, skyObj.endTime];
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's
@@ -622,7 +646,38 @@ export class SkyboxRenderer {
       this.skyObjectGroup.add(pivot);
     }
 
+    this.discIndex = discs.map((d) => d.index);
+    this.discFrame = discs.length > 0 ? new SkyObjectsFrame(this.activeDayGroup.skyObjects, this.activeDayGroup.skyTime, drawable) : null;
+    setSkyDiscs(this.discRec, discs);
+
     console.log(`[Sky] Initialized ${this.skyObjectEntries.length} sky objects`);
+  }
+
+  /** The sun and moon discs of the sky in force (records/skyDisc.ts): the data their readers need, the state the sky evaluated this frame. */
+  get discs(): SkyDiscRecord {
+    return this.discRec;
+  }
+
+  /**
+   * The discs' per-frame state: world-geom's `SkyObjectsFrame` (the loop the three entries' properties and arc motion ran, now over the discs alone) at the current day phase, copied into
+   * the record. Every frame, with the arc motion (the era's tick cadence for the properties applies to the three entries only; acgl2 draws the discs every frame).
+   */
+  private updateDiscs(): void {
+    const f = this.discFrame;
+    if (!f) return;
+    const hide = this.hideState;
+    hide.weatherEnabled = this.weatherEnabled;
+    hide.playerOutside = this.playerOutside;
+    hide.fogOverrideActive = this.fogOverrideActive;
+    f.update(this.timeOfDay, hide);
+    const ds = this.discRec.discs;
+    for (let k = 0; k < ds.length; k++) {
+      const i = this.discIndex[k];
+      const d = ds[k];
+      d.shown = f.visible[i] === 1;
+      d.rotY = f.rotY[i];
+      d.rotZ = f.rotZ[i];
+    }
   }
 
   /** A server environs override is active (GameSky::Draw's fog switch, LScape::m_override_enabled). */
@@ -688,6 +743,15 @@ export class SkyboxRenderer {
       if (frame && dw) followViewerFrame(props, cameraPosition, frame);
     }
     if (dw) applyCloudParallax(this.skyObjectEntries, this.cloudUvTime, cameraPosition, SKY_OBJ_SCALE);
+    const df = this.discFrame;
+    if (df) {
+      df.place(cameraPosition.x, cameraPosition.y, cameraPosition.z, dw);
+      const ds = this.discRec.discs;
+      for (let k = 0; k < ds.length; k++) {
+        const i = this.discIndex[k];
+        ds[k].posX = df.posX[i]; ds[k].posY = df.posY[i]; ds[k].posZ = df.posZ[i];
+      }
+    }
     // Also keep gradient sphere centered on camera
     this.gradient.x = cameraPosition.x; this.gradient.y = cameraPosition.y; this.gradient.z = cameraPosition.z;
   }
@@ -1504,6 +1568,7 @@ export class SkyboxRenderer {
    */
   private updateSkyMotion(): void {
     const t = this.timeOfDay;
+    this.updateDiscs();
     for (const entry of this.skyObjectEntries) {
       const { mesh, skyObj } = entry;
       if (skyObjectHasArc(skyObj)) {
@@ -1596,6 +1661,9 @@ export class SkyboxRenderer {
       });
     }
     this.skyObjectEntries = [];
+    this.discFrame = null;
+    this.discIndex = [];
+    setSkyDiscs(this.discRec, []);
     // CORE.9.a — stop active SETUP script playbacks (cancels CallPES loop
     // timers + endless particle systems) before dropping the slots; retail
     // destroys the physics objects the same way on group rebuild/teardown.
