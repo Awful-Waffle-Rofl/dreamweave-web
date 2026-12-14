@@ -179,6 +179,7 @@ try {
   results.push({ name: 'the adopter and acgl2 constants agree (blend, shade, cull, quad id)', ok: Adopter.BLEND_NORMAL === Markers.MARKER_BLEND_NORMAL && Adopter.BLEND_ADDITIVE === Markers.MARKER_BLEND_ADDITIVE && Adopter.BLEND_OPAQUE === Markers.MARKER_BLEND_OPAQUE && Adopter.SHADE_COLOR === Markers.MARKER_SHADE_COLOR && Adopter.SHADE_MATCAP === Markers.MARKER_SHADE_MATCAP && Adopter.SHADE_SPRITE === Markers.MARKER_SHADE_SPRITE && Adopter.CULL_NONE === Markers.MARKER_CULL_NONE && Adopter.CULL_BACK === Markers.MARKER_CULL_BACK && Adopter.CULL_FRONT === Markers.MARKER_CULL_FRONT && Adopter.MARKER_QUAD === Markers.MARKER_QUAD });
 
   // Pins and Nav (record-native: three no longer draws them, so this is acgl2-only). Each setup draws something, repeatably, and the same frame with the overlays cleared (the occluder kept) differs from it.
+  // The occluded setup is the depth test: the beam stands behind the occluder box, so the frame with the markers equals the frame without them (a marker bleeding through the box would differ).
   const minCover: Record<string, number> = { pinNear: 150, pinFar: 20, nav: 100, mixed: 300, occluded: 150 };
   for (const name of Object.keys(setups)) {
     clearAll();
@@ -191,7 +192,7 @@ try {
     const d = compare(a1.px, none.px);
     images[`${name}-acgl2`] = png(a1.px);
     results.push({
-      name: `${name}: acgl2 pin and nav markers draw, repeatably; none draws nothing`, ok: same(a1.px, a2.px) && d.differing >= minCover[name] && a1.taken > 0 && none.taken === 0,
+      name: `${name}: acgl2 pin and nav markers draw, repeatably; none draws nothing`, ok: same(a1.px, a2.px) && (name === 'occluded' ? d.differing <= 10 : d.differing >= minCover[name]) && a1.taken > 0 && none.taken === 0,
       metrics: { taken: a1.taken, differing: d.differing, takenWithout: none.taken, acgl2RepeatIdentical: same(a1.px, a2.px) ? 1 : 0 },
     });
   }
