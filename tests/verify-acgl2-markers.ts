@@ -179,7 +179,7 @@ describe('acgl2 world markers: the host contract', () => {
     const beamMesh = w.target.items.find((i) => i.mesh >= 0 && i.shade !== Adopter.SHADE_SPRITE)!.mesh;
     expect(w.target.textures.has(tex)).toBe(true);
     expect(w.target.meshes.has(beamMesh)).toBe(true);
-    frame(w, null); // ?acgl2markers=0 flipped, or acgl2 off: the adopter is released, acgl2 keeps its copies
+    frame(w, null); // acgl2 stopped drawing (or is off): the adopter is released, acgl2 keeps its copies
     w.pins.dispose();
     frame(w);
     expect(w.target.textures.has(tex)).toBe(false);

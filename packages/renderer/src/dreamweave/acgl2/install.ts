@@ -577,7 +577,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try { deps.horizon.release(); } catch { /* the adopter forgets its books regardless */ }
       }
     }
-    // The world markers: the overlays moved their three meshes already (the frame loop); acgl2 draws them after its alpha pass.
+    // The world markers: the overlays wrote their items into the marker record already (the frame loop); the adopter copies the record into acgl2, which draws it after its alpha pass.
     if (deps.markers) {
       try { deps.markers.frame(a.markers ?? null); } catch (err) {
         log('[acgl2] world markers threw', err);
