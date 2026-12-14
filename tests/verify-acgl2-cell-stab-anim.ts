@@ -171,7 +171,8 @@ function rowsOf(r: Rig, h: number): number[] {
 // ------------------------------------------------------------------------------------------------------------------------------ allocation
 // The probe is in this file twice, FIRST and LAST: the update path's V8 feedback is shaped by the tests that call it before (the loop tests use integer clocks), and a probe made after
 // them once read 16 B a frame that the same probe read as 0 when it ran first (measured 2026-12-14); README "Allocation rules" says the same of any probe in a shared worker.
-// It drives `Acgl2.updateStatics` (what install.ts calls every frame) with a freshly computed double each frame, as the host does (`now() * 0.001`).
+// It drives `Acgl2.updateStaticsFrom` (what install.ts calls every frame) with a freshly computed double each frame, as the host does (`now() * 0.001`). `updateStatics(nowSec)` took the
+// clock as an argument and read 16.02 B a frame (a boxed double, run alone on sim 2026-12-14), which is why the host passes it in a slot.
 function updateStaticsAllocates(): void {
   const r = rig();
   r.cl.loadCell(CELL_A);
@@ -180,7 +181,8 @@ function updateStaticsAllocates(): void {
   expect(sa.stats.held).toBe(3);
   (r.a as unknown as { loader: { statics: unknown } }).loader = { statics: sa }; // the stub rig never attached dats, so Acgl2 has no loader of its own: hand it the layer the cell loader fills
   let frame = 0;
-  const step = (): void => { frame++; r.a.updateStatics(frame * 0.0161 + 1234.5678); };
+  const clock = new Float64Array(1); // the host's own shape (install.ts): the clock crosses in a slot, not as an argument
+  const step = (): void => { frame++; clock[0] = frame * 0.0161 + 1234.5678; r.a.updateStaticsFrom(clock, 0); };
   for (let i = 0; i < 20000; i++) step(); // tier up first (README "Allocation rules": a path that has not tiered up reads tens of bytes a frame)
   const res = allocPerFrame(step, { frames: 2000 });
   expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
@@ -189,7 +191,7 @@ function updateStaticsAllocates(): void {
   expect(sa.stats.stepped, 'the loop really stepped').toBeGreaterThan(1000);
 }
 describe('acgl2 animated cell stabs: allocation (first in the file)', () => {
-  it('Acgl2.updateStatics over the held cell stabs allocates nothing once warm (positive control in the same test)', updateStaticsAllocates);
+  it('Acgl2.updateStaticsFrom over the held cell stabs allocates nothing once warm (positive control in the same test)', updateStaticsAllocates);
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------ policy and filing
@@ -521,5 +523,5 @@ describe.skipIf(!HAS_DATS)('acgl2 animated cell stabs vs frames recorded from th
 
 // ------------------------------------------------------------------------------------------------------------------------------ allocation, last
 describe('acgl2 animated cell stabs: allocation (last in the file)', () => {
-  it('Acgl2.updateStatics over the held cell stabs allocates nothing once warm, after every other test of the file has run', updateStaticsAllocates);
+  it('Acgl2.updateStaticsFrom over the held cell stabs allocates nothing once warm, after every other test of the file has run', updateStaticsAllocates);
 });

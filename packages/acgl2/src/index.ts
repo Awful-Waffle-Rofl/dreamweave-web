@@ -822,6 +822,8 @@ export class Acgl2 {
    * (retail's `Timer::cur_time`). Each static is stepped by retail's per-object gate whether or not it was drawn. A no-op without the dynamic band.
    */
   updateStatics(nowSec: number): void { this.loader?.statics?.update(nowSec); }
+  /** `updateStatics` with the clock in a typed-array slot (`buf[i]`, seconds): what the host calls every frame, so no double crosses the call boxed (see `StaticAnimations.updateFrom`). */
+  updateStaticsFrom(buf: Float64Array, i: number): void { this.loader?.statics?.updateFrom(buf, i); }
 
   /** The default-animation statics layer (null without a band, or with `animatedStatics: false`): `stats`, `holds`. */
   get statics(): StaticAnimations | null { return this.loader?.statics ?? null; }
