@@ -129,9 +129,9 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
     three: `(() => { const k = window.__ac && window.__ac.skybox; if (!k) return 'none'; const r4 = (x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x); const g = k.activeDayGroup, st = g ? g.skyTime : [], t = k.timeOfDay; let pi = 0; for (let i = 1; i < st.length; i++) { if (st[i].begin <= t) pi = i; else break; } const col = (c) => (c ? [r4(c.r), r4(c.g), r4(c.b)] : null); const ents = (k.skyObjectEntries || []).map((e) => ({ i: e.index, gfx: e.skyObj.defaultGFXObjectId.toString(16), pr: e.skyObj.properties, base: e.isBaseSky, ov: e.isStaticOverlay, wx: e.isWeather, vis: e.mesh.visible, lum: r4(e.state.luminosity), dif: r4(e.state.diffuse), tr: r4(e.state.translucency), pos: e.mesh.position ? [r4(e.mesh.position.x), r4(e.mesh.position.y), r4(e.mesh.position.z)] : null, rot: e.mesh.rotation ? [r4(e.mesh.rotation.x), r4(e.mesh.rotation.y), r4(e.mesh.rotation.z)] : null })); return JSON.stringify({ group: k.dayGroupName, gi: k.dayGroupIndex, pinned: k.isDayGroupPinned, frozen: k.isTimeOfDayFrozen, tod: r4(t), cloudTime: r4(k.cloudTime), absDay: k.currentAbsoluteDay, weather: k.isWeatherEnabled, clockTicks: k.gameClockTicks === undefined ? null : k.gameClockTicks, groups: (k.dayGroups || []).length, skyTimeN: st.length, slot: [pi, (pi + 1) % Math.max(1, st.length)], top: col(k.skyColor), bottom: col(k.horizonColor), fog: k.worldFogOn, ents }); })()`,
     acgl2: `(() => { const k = window.__ac && window.__ac.skybox; if (!k) return 'none'; const r4 = (x) => (typeof x === 'number' ? Math.round(x * 1e4) / 1e4 : x); const g = k.activeDayGroup, st = g ? g.skyTime : [], t = k.timeOfDay; let pi = 0; for (let i = 1; i < st.length; i++) { if (st[i].begin <= t) pi = i; else break; } const col = (c) => (c ? [r4(c.r), r4(c.g), r4(c.b)] : null); const ents = (k.skyObjectEntries || []).map((e) => ({ i: e.index, gfx: e.skyObj.defaultGFXObjectId.toString(16), pr: e.skyObj.properties, base: e.isBaseSky, ov: e.isStaticOverlay, wx: e.isWeather, vis: e.mesh.visible, lum: r4(e.state.luminosity), dif: r4(e.state.diffuse), tr: r4(e.state.translucency), pos: e.mesh.position ? [r4(e.mesh.position.x), r4(e.mesh.position.y), r4(e.mesh.position.z)] : null, rot: e.mesh.rotation ? [r4(e.mesh.rotation.x), r4(e.mesh.rotation.y), r4(e.mesh.rotation.z)] : null })); return JSON.stringify({ group: k.dayGroupName, gi: k.dayGroupIndex, pinned: k.isDayGroupPinned, frozen: k.isTimeOfDayFrozen, tod: r4(t), cloudTime: r4(k.cloudTime), absDay: k.currentAbsoluteDay, weather: k.isWeatherEnabled, clockTicks: k.gameClockTicks === undefined ? null : k.gameClockTicks, groups: (k.dayGroups || []).length, skyTimeN: st.length, slot: [pi, (pi + 1) % Math.max(1, st.length)], top: col(k.skyColor), bottom: col(k.horizonColor), fog: k.worldFogOn, ents }); })()`,
   },
-  /** The sky particle emitters hidden on both families (they emit on real time with random spawns even while the clock is frozen, so two logins of a frozen sky differ: gfx-ab-lib.ts HIDE_SKY_EMITTERS_JS, measured 2026-12-02). The three family hides every live sky-cell emitter of the physics script player (and logs how many); the acgl2 family is the sky particle layer hide. runPixels applies it again before EVERY capture, because the always-on spawner makes new emitters between captures. Pair it on both builds. */
+  /** The sky particle emitters hidden on both families (they emit on real time with random spawns even while the clock is frozen, so two logins of a frozen sky differ: gfx-ab-lib.ts HIDE_SKY_EMITTERS_JS, measured 2026-12-02). The three family hides every live sky-cell emitter of the physics script player (and logs how many); the acgl2 family is the sky particle layer hide. The three script also wraps the emitter set's `add`, so an emitter born later (during the warm frames of a capture) is hidden at birth; runPixels also applies it again before EVERY capture. An answer of false, or `hidden:0`, is a failed hide (the run is untrusted, exit 3): a build with a sky has emitters. Pair it on both builds. */
   skyemitters: {
-    three: `(() => { const p = window.__ac && window.__ac.physicsScriptPlayer; if (!p || !p.skyEmitters) return false; let n = 0; for (const s of p.skyEmitters) { const o = s.object3D; if (o) { Object.defineProperty(o, 'visible', { get() { return false; }, set() {}, configurable: true }); n++; } } return JSON.stringify({ hidden: n }); })()`,
+    three: `(() => { const p = window.__ac && window.__ac.physicsScriptPlayer; if (!p || !p.skyEmitters) return false; const set = p.skyEmitters; const hide = (sys) => { const o = sys && sys.object3D; if (!o) return false; Object.defineProperty(o, 'visible', { get() { return false; }, set() {}, configurable: true }); return true; }; if (!set.__veilHideAdd) { const add = set.add.bind(set); set.add = (sys) => { hide(sys); return add(sys); }; set.__veilHideAdd = true; } let n = 0; for (const sys of p.skyEmitters) if (hide(sys)) n++; return JSON.stringify({ hidden: n, hooked: true }); })()`,
     acgl2: `(() => { const a = window.__ac && window.__ac.acgl2, i = a && a.debugInstance ? a.debugInstance() : null; if (!i || !i.skyParticles) return false; let n = 0; for (const l of i.skyParticles) { if (l && typeof l.draw === 'function') { l.draw = () => 0; n++; } } return n > 0; })()`,
   },
   /** A dump, not a hide: answers a JSON string (the Veil's rot, opacity, state and the per-face mean colours of its cube), which runPixels logs. */
@@ -144,6 +144,12 @@ export const SKY_PROBES: Record<string, Record<'three' | 'acgl2', string>> = {
     acgl2: `(() => { const i = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance ? window.__ac.acgl2.debugInstance() : null; const s = i && i.sky; if (!s) return false; for (const k of ['veil', 'cloud', 'detail']) { if (s[k]) Object.defineProperty(s[k], 'active', { get() { return false; }, set() {}, configurable: true }); } return true; })()`,
   },
 };
+
+/** The three family's sky emitter hide: true when it ran and found at least one emitter (a build with a sky has them), false otherwise. The page's answer is the SKY_PROBES.skyemitters.three JSON. */
+export function threeEmittersHidden(answer: unknown): boolean {
+  if (typeof answer !== 'string') return false;
+  try { const j = JSON.parse(answer) as { hidden?: unknown }; return typeof j.hidden === 'number' && j.hidden > 0; } catch { return false; }
+}
 
 export interface PixelRunOptions {
   /** Named sky probes per build (SKY_PROBES); a probe that finds nothing to hide is logged. */
@@ -241,6 +247,9 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           log(ok ? `[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}` : `[verify] ${build}: the sky particles could NOT be hidden (the pair will be untrusted)`);
         }
         const probe = o.probes?.[build];
+        const family = (o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2';
+        // the three page's emitters: hidden by default under the pinned clock (opt out with keepThreeSkyEmitters) and whenever the skyemitters probe is asked for it
+        const threeHide = family === 'three' && ((pinned && !o.keepThreeSkyEmitters) || probe === 'skyemitters');
         if (probe) {
           const spec = SKY_PROBES[probe];
           if (!Object.hasOwn(SKY_PROBES, probe)) throw new Error(`unknown sky probe ${probe} (${Object.keys(SKY_PROBES).join(', ')})`);
@@ -254,13 +263,15 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           const yaw = step * v;
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
           await page.waitForTimeout(o.holdMs);
-          if (probe === 'skyemitters') { const h = await page.evaluate(SKY_PROBES.skyemitters[(o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2']); log(`[verify] ${build} view ${v}: skyemitters ${String(h)}`); }
-          if (pinned && (o.drivers ?? ACGL2_DRIVERS)[build] === 'three' && !o.keepThreeSkyEmitters) {
-            // the always-on sky spawner makes new emitters between captures: hide again before EACH capture (count of hidden emitters logged for the first view)
+          if (threeHide) {
+            // the always-on spawner makes new emitters between captures (the script also hooks the set's add): hide again before EACH capture
             const h = await page.evaluate(SKY_PROBES.skyemitters.three);
-            const ok = typeof h === 'string' || h === true;
+            const ok = threeEmittersHidden(h);
             hidden[build] = (hidden[build] ?? true) && ok;
-            if (v === 0) log(ok ? `[verify] ${build}: three sky emitters hidden for determinism ${String(h)}` : `[verify] ${build}: the three sky emitters could NOT be hidden (the pair will be untrusted)`);
+            if (v === 0) log(ok ? `[verify] ${build}: three sky emitters hidden for determinism ${String(h)}` : `[verify] ${build}: the three sky emitters could NOT be hidden (answer ${String(h)}; the pair will be untrusted)`);
+          } else if (probe === 'skyemitters') {
+            const h = await page.evaluate(SKY_PROBES.skyemitters[family]);
+            log(`[verify] ${build} view ${v}: skyemitters ${String(h)}`);
           }
           const capture = await captureFrame(page, o.warm, { clockMs: o.clockMs, dateMs: o.dateMs, repeatThreshold: o.repeatThreshold });
           shots[build].push({ scene, view: v, yawRad: yaw, capture });
@@ -279,7 +290,7 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
     }
   }
   const pairs = pairViews(shots.parent, shots.candidate);
-  return { pairs, control, verdict: pixelVerdict(pairs, control, o.maxDifferingPixels), shots, skyParticlesHidden: hidden, hideProblem: skyHideProblem(pinned, hidden) };
+  return { pairs, control, verdict: pixelVerdict(pairs, control, o.maxDifferingPixels), shots, skyParticlesHidden: hidden, hideProblem: skyHideProblem(pinned || Object.values(o.probes ?? {}).includes('skyemitters'), hidden) };
 }
 
 // ---- noise probe --------------------------------------------------------------------------------------------------------------------------------------------

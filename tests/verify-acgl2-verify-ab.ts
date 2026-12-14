@@ -14,7 +14,7 @@ import {
   DEFAULT_REPS, DEFAULT_TOLERANCE_MS, EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, crossoverEstimate, diffRgba, foldExit, formatPerfVerdict, formatPixelGallery, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
 } from '../tools/lib/acgl2-verify-lib.ts';
 import { redactAll } from '../tools/lib/acgl2-verify-redact.ts';
-import { CONTROL_NUDGE_RAD, HIDE_SKY_PARTICLES_JS, SKY_PARTICLES_HIDDEN_NOTE, measureChunk, pinWorldLook, runPerf, runPixels, skyHideProblem, SKY_PROBES, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import { CONTROL_NUDGE_RAD, HIDE_SKY_PARTICLES_JS, SKY_PARTICLES_HIDDEN_NOTE, measureChunk, pinWorldLook, runPerf, runPixels, skyHideProblem, SKY_PROBES, threeEmittersHidden, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
 // ---- deterministic noise ----------------------------------------------------------------------------------------------------------------------------
@@ -456,7 +456,8 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean, hide: (build:
         if (js.includes('freezeTimeOfDay')) { log.push(`${build}:pin`); return true; }
         if (js === HIDE_SKY_PARTICLES_JS) { log.push(`${build}:hide`); return hide(build); }
         if (js === SKY_PROBES.skyemitters.three) { log.push(`${build}:threehide`); return threeHide(build); }
-        if (/defineProperty\(/.test(js) && !js.includes('kn.stopAfter')) return true; // a sky probe script (SKY_PROBES): it hides a layer and answers true
+        const named = PROBE_BY_SCRIPT.get(js);
+        if (named !== undefined) { log.push(`${build}:probe:${named}`); return PROBE_ANSWER[named] ?? true; } // a sky probe script (SKY_PROBES): a hide answers true, a dump answers its JSON
         log.push(`${build}:capture`);
         expect(js).toContain("kn.stopAfter = 'none'");
         expect(js).not.toMatch(/setAcgl2|threeOff|noPorted|keepShadowCasters|legacyPrepass|threeSky/);
@@ -468,6 +469,9 @@ function pixelRig(changed: (build: Build, yaw: number) => boolean, hide: (build:
   };
   return { open, yaws, log };
 }
+/** Every sky probe script of both families, by name: the rig and the recorder recognise a probe by identity, not by what it happens to contain. */
+const PROBE_BY_SCRIPT = new Map<string, string>(Object.entries(SKY_PROBES).flatMap(([name, fam]) => Object.values(fam).map((js) => [js, name] as [string, string])));
+const PROBE_ANSWER: Record<string, unknown> = { veildump: '{"rot":[1,0,0,0,1,0,0,0,1],"stars":3}', skystate: '{"tod":0.9533}' };
 const PIXELS = { scenes: ['eastham-square'], views: 3, warm: 2, holdMs: 0, sweepRad: Math.PI * 2, maxDifferingPixels: 0 };
 
 describe('runPixels: parent and candidate, same scenes and the same yaw views', () => {
@@ -522,7 +526,7 @@ describe('runPixels: parent and candidate, same scenes and the same yaw views', 
     const seen: Array<{ build: string; js: string }> = [];
     const wrap = (open: Parameters<typeof runPixels>[0]): Parameters<typeof runPixels>[0] => async (build, scene) => {
       const page = await open(build, scene);
-      return { ...page, async evaluate(js: string) { if (/defineProperty/.test(js) && !js.includes('kn.stopAfter')) { seen.push({ build, js }); return true; } return page.evaluate(js); } } as BuildPage;
+      return { ...page, async evaluate(js: string) { if (PROBE_BY_SCRIPT.has(js)) { seen.push({ build, js }); return PROBE_ANSWER[PROBE_BY_SCRIPT.get(js)!] ?? true; } return page.evaluate(js); } } as BuildPage;
     };
     const logs: string[] = [];
     await runPixels(wrap(pixelRig(() => false).open), { ...PIXELS, probes: { parent: 'gradient' }, drivers: { parent: 'three', candidate: 'acgl2' } }, (m: string) => logs.push(m));
@@ -627,6 +631,50 @@ describe('runPixels: the sky particle layers are hidden under the pinned clock',
     const res = await runPixels(pixelRig(() => false, () => true, (b) => b !== 'parent').open, { ...PINNED, drivers: { parent: 'three', candidate: 'acgl2' } });
     expect(res.skyParticlesHidden.parent).toBe(false);
     expect(res.hideProblem).toMatch(/not hidden on the parent page/);
+  });
+  it('a three page that answers hidden:0 (no emitter found: a build with a sky has some) is a failed hide too', async () => {
+    const res = await runPixels(pixelRig(() => false, () => true, () => '{"hidden":0,"hooked":true}').open, { ...PINNED, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(res.skyParticlesHidden.parent).toBe(false);
+    expect(res.hideProblem).toMatch(/not hidden on the parent page/);
+  });
+  it('--probe-parent skyemitters (unpinned): the hide is evaluated before EACH capture of that build, and a failed hide is a problem', async () => {
+    const rig = pixelRig(() => false);
+    const lines: string[] = [];
+    const res = await runPixels(rig.open, { ...PIXELS, probes: { parent: 'skyemitters', candidate: 'skyemitters' }, drivers: { parent: 'three', candidate: 'acgl2' } }, (l) => lines.push(l));
+    const p = rig.log.filter((l) => l.startsWith('parent:'));
+    p.forEach((l, i) => { if (l === 'parent:capture') expect(p[i - 1]).toBe('parent:threehide'); });
+    expect(p.filter((l) => l === 'parent:threehide').length).toBeGreaterThanOrEqual(3);
+    const c = rig.log.filter((l) => l.startsWith('candidate:'));
+    c.forEach((l, i) => { if (l === 'candidate:capture') expect(c[i - 1]).toBe('candidate:probe:skyemitters'); });
+    expect(c.filter((l) => l === 'candidate:probe:skyemitters').length).toBeGreaterThanOrEqual(3);
+    expect(res.hideProblem).toBeNull();
+    const bad = await runPixels(pixelRig(() => false, () => true, () => false).open, { ...PIXELS, probes: { parent: 'skyemitters' }, drivers: { parent: 'three', candidate: 'acgl2' } });
+    expect(bad.hideProblem).toMatch(/not hidden on the parent page/);
+  });
+  it('veildump logs a per-view line after each capture, with the page answer', async () => {
+    const rig = pixelRig(() => false);
+    const lines: string[] = [];
+    await runPixels(rig.open, { ...PIXELS, probes: { candidate: 'veildump' } }, (l) => lines.push(l));
+    expect(lines.filter((l) => /candidate eastham-square view \d: veildump \{"rot":\[1,0,0,0,1,0,0,0,1\],"stars":3\}/.test(l))).toHaveLength(3);
+    expect(lines.some((l) => /candidate: sky probe veildump reports /.test(l))).toBe(true);
+  });
+  it('the three skyemitters page script: hides every emitter, hooks the set so a later emitter is hidden at birth, answers false without a player', () => {
+    const mk = () => ({ object3D: { visible: true } as { visible: boolean } });
+    const set = new Set<ReturnType<typeof mk>>();
+    const a = mk(); set.add(a);
+    const win = { __ac: { physicsScriptPlayer: { skyEmitters: set } } };
+    const out = new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: win });
+    expect(JSON.parse(out as string)).toEqual({ hidden: 1, hooked: true });
+    expect(a.object3D.visible).toBe(false);
+    a.object3D.visible = true; // the sim's own re-show is ignored
+    expect(a.object3D.visible).toBe(false);
+    const b = mk(); set.add(b); // born after the hide (a warm frame)
+    expect(b.object3D.visible).toBe(false);
+    expect(JSON.parse(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: win }) as string).hidden).toBe(2);
+    expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: {} } })).toBe(false);
+    expect(threeEmittersHidden('{"hidden":0}')).toBe(false);
+    expect(threeEmittersHidden(false)).toBe(false);
+    expect(threeEmittersHidden('{"hidden":3,"hooked":true}')).toBe(true);
   });
   it('--keep-three-sky-emitters is parsed, and off by default', () => {
     expect(parseVerifyArgs(['--mode', 'pixels', '--pin-clock']).keepThreeSkyEmitters).toBe(false);
