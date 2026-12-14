@@ -1,0 +1,107 @@
+/**
+ * acgl2-live-particles: the live "acgl2 is the only particle drawer" check (debug build). It boots a scenario, waits for the world feed, and reads what the page holds for particles:
+ * the emitters three simulates (`spellEffects.activeCount`), what acgl2 drew for them (`acgl2.particles.stats`: emitters, instances) and for the sky (`acgl2.skyParticles`), and
+ * that three holds NO particle mesh (no `particle_gfx<n>` node and no InstancedMesh under a `particles_<id>` node). One screenshot is saved.
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-particles.ts --scenario eastham-square-classic --label c5a-torch --runs-dir runs-acgl2
+ *
+ * Output: `<runs-dir>/<label>/particles.json` and `particles.png`. The verdict `ok`: acgl2 healthy, `--min-emitters` world emitters adopted (default 1), their instances laid out
+ * (`--min-instances`, default 1), `--min-sky-instances` sky instances (default 0; a rain scenario passes 1), and zero three particle meshes. Exit 0 when ok, 4 when not, 3 when
+ * the page did not load or has no acgl2 contract. Never reads `location.search`.
+ * `--day-group <index|name>` and `--sky-emitters hidden|shown` replace those two pins of the scenario (a rain check on an outdoor spot: `--scenario eastham-square-classic --day-group Rainy`).
+ *
+ * The three-mesh checks (`threeMeshes`, `threeInstanced`) are regression guards only: three no longer builds particle meshes, so they read 0 on any healthy build. The live evidence
+ * that particles are drawn is acgl2's own books (`world`, `sky`).
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
+
+/** Page task: the particle books of the page. Plain data only (no THREE objects leave the page). */
+export const PARTICLES_JS = `(() => {
+  const ac = window.__ac, h = ac && ac.acgl2;
+  const g = h && typeof h.debugInstance === 'function' ? h.debugInstance() : null;
+  const world = g && g.particles ? JSON.parse(JSON.stringify(g.particles.stats)) : null;
+  const sky = g && g.skyParticles ? g.skyParticles.map((l) => JSON.parse(JSON.stringify(l.stats))) : null;
+  let threeSimulated = null, threeMeshes = null, threeInstanced = null;
+  if (ac && ac.spellEffects) {
+    threeSimulated = ac.spellEffects.activeCount;
+    threeMeshes = 0; threeInstanced = 0;
+    ac.sceneManager.scene.traverse((o) => {
+      if (typeof o.name === 'string' && o.name.startsWith('particle_gfx')) threeMeshes++;
+      if (o.isInstancedMesh && o.parent && typeof o.parent.name === 'string' && o.parent.name.startsWith('particles_')) threeInstanced++;
+    });
+  }
+  return { enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
+})()`;
+
+interface Reading {
+  enabled: boolean | null; healthOk: boolean | null;
+  world: { emitters: number; particles: number; instances: number; refused: number; dropped: number; degradedOut: number } | null;
+  sky: Array<{ emitters: number; instances: number }> | null;
+  threeSimulated: number | null; threeMeshes: number | null; threeInstanced: number | null;
+}
+
+export function verdict(r: Reading, minEmitters: number, minInstances: number, minSky: number): { ok: boolean; why: string[] } {
+  const why: string[] = [];
+  if (r.enabled !== true) why.push('acgl2 not enabled');
+  if (r.healthOk !== true) why.push('acgl2 instance not healthy');
+  if (!r.world || r.world.emitters < minEmitters) why.push(`world emitters ${r.world?.emitters ?? 'n/a'} < ${minEmitters}`);
+  if (!r.world || r.world.instances < minInstances) why.push(`world instances ${r.world?.instances ?? 'n/a'} < ${minInstances}`);
+  const skyInstances = (r.sky ?? []).reduce((n, l) => n + l.instances, 0);
+  if (skyInstances < minSky) why.push(`sky instances ${skyInstances} < ${minSky}`);
+  if (r.threeMeshes === null || r.threeMeshes !== 0) why.push(`three particle_gfx nodes: ${r.threeMeshes ?? 'n/a'} (want 0)`);
+  if (r.threeInstanced === null || r.threeInstanced !== 0) why.push(`three instanced meshes under particles_ nodes: ${r.threeInstanced ?? 'n/a'} (want 0)`);
+  return { ok: why.length === 0, why };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const log = (s: string): void => { console.error(s); };
+  const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
+  const scenarioName = flag('scenario', 'eastham-square-classic'), label = flag('label', 'acgl2-live-particles');
+  const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '8000'));
+  const minEmitters = Number(flag('min-emitters', '1')), minInstances = Number(flag('min-instances', '1')), minSky = Number(flag('min-sky-instances', '0'));
+  const deps = defaultDeps(log, { argv });
+  const scenario = deps.loadScenario(scenarioName);
+  const dayGroup = flag('day-group', ''), skyEmitters = flag('sky-emitters', '');
+  if (dayGroup !== '' || skyEmitters !== '') { // a weather check on an outdoor spot: the scenario's own pins, with these two replaced
+    const pins = { ...scenario.pins } as { dayGroup: number | string; skyEmitters: 'hidden' | 'shown' };
+    if (dayGroup !== '') pins.dayGroup = /^\d+$/.test(dayGroup) ? Number(dayGroup) : dayGroup;
+    if (skyEmitters === 'hidden' || skyEmitters === 'shown') pins.skyEmitters = skyEmitters;
+    (scenario as { pins: unknown }).pins = { ...scenario.pins, ...pins };
+  }
+  const dir = join(resolve(runsDir), label);
+  mkdirSync(dir, { recursive: true });
+  return deps.runLive(async () => {
+    const session = await deps.openSession(scenario);
+    const page = session.page;
+    try {
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived) { log(`[live-particles] ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(settleMs);
+      await page.evaluate(CAPTURE_CONSOLE_JS);
+      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.acgl2Info === 'function' && window.__ac && window.__ac.acgl2)`);
+      if (!has) { log('[live-particles] the page has no acgl2 contract (a player build, or acgl2 did not install)'); return 3; }
+      await page.waitForTimeout(8000); // the world feed streams its blocks in over frames; the emitters start as their objects do
+      const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
+      const reading = await page.evaluate(PARTICLES_JS) as Reading;
+      const url = cap.url;
+      const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
+      if (hasPng) writeFileSync(join(dir, 'particles.png'), Buffer.from((url as string).slice(22), 'base64'));
+      const v = verdict(reading, minEmitters, minInstances, minSky);
+      writeFileSync(join(dir, 'particles.json'), JSON.stringify({ scenario: scenarioName, ...reading, png: hasPng, litFraction: cap.lit, ok: v.ok && hasPng, why: v.why }, null, 2) + '\n');
+      log(`[live-particles] ${scenarioName}: three simulates ${reading.threeSimulated}, acgl2 world emitters ${reading.world?.emitters} instances ${reading.world?.instances}, sky ${JSON.stringify(reading.sky)}, three meshes ${reading.threeMeshes}/${reading.threeInstanced}, png=${hasPng} -> ${v.ok && hasPng ? 'OK' : 'NOT OK: ' + v.why.join('; ')}`);
+      return v.ok && hasPng ? 0 : 4;
+    } finally {
+      try { await session.close(); } finally { await deps.closeOwnPages(); }
+    }
+  });
+}
+
+if (process.argv[1] && /acgl2-live-particles\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).catch((e: unknown) => { console.error(`[live-particles] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+    process.exit(code);
+  });
+}

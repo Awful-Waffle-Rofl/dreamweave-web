@@ -184,18 +184,10 @@ describe('ParticleSystem kinematics per the decompiled client', () => {
     sys.dispose();
   });
 
-  it('particles are world-size quads: the instance scale IS gfxobj_scale (no screen-space point sizing)', () => {
+  it('particles are world-size: the particle scale IS gfxobj_scale (no screen-space point sizing)', () => {
     const sys = new ParticleSystem(makeInfo({ initialParticles: 1, startScale: 2, finalScale: 2 }), 0xffffff, { sizeScale: 0.5 });
     sys.update(0);
-    const m = new THREE.Matrix4();
-    sys.meshes[0].getMatrixAt(0, m);
-    const pos = new THREE.Vector3(), q = new THREE.Quaternion(), scl = new THREE.Vector3();
-    m.decompose(pos, q, scl);
-    expect(scl.x).toBeCloseTo(2, 5);
-    // The 0.5 m fallback square drawn at scale 2 spans 1 m in world units.
-    const geo = sys.meshes[0].geometry;
-    geo.computeBoundingBox();
-    expect((geo.boundingBox!.max.x - geo.boundingBox!.min.x) * scl.x).toBeCloseTo(1, 5);
+    expect(sys.scaleAt(0)).toBeCloseTo(2, 5);
     sys.dispose();
   });
 });

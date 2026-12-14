@@ -308,7 +308,6 @@ describe('E9 DECOMP.degraded-emitters-simulate — the degraded-out branch of Up
     // Five lifespans pass out of range: nothing dies, nothing is born.
     for (let i = 0; i < 50; i++) sys.update(0.1);
     expect(sys.isDegradedOut).toBe(true);
-    expect(sys.drawnCount).toBe(0);
     expect(sys.activeCount).toBe(4);
     expect(sys.totalEmittedCount).toBe(4);
     // Back in range they resume at their age: the burst has 0.5 s left.
