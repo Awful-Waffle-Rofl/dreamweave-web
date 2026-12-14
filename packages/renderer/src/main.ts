@@ -154,7 +154,7 @@ import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
-import { pageRenderer } from './dreamweave/acgl2/switch.js';
+import { acgl2SearchFor } from './dreamweave/acgl2/switch.js';
 import type { BootNoticeHandle } from './boot/BootNotice.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -1903,17 +1903,16 @@ async function main() {
   }
   // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
-  // The renderer choice (dreamweave/acgl2/switch.ts `pageRenderer` / `rendererChoice`) is the ONE answer to "who draws the world frame": acgl2, with three off. The streaming check,
-  // the page setup and the install below all read it.
+  // acgl2 draws the world frame on every boot (three off): the streaming check, the page setup and the install below all assume it. Its `?acgl2*` knobs come from the release-filtered search.
   const acgl2DiagTools = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
-  const acgl2Renderer = pageRenderer(window.location.search, acgl2DiagTools);
+  const acgl2Search = acgl2SearchFor(window.location.search, acgl2DiagTools);
   const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
   // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
   const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);
   if (!streamed && localStreamApplies({
     search: window.location.search, flags: localStreamFlags,
     hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
-    acgl2Enabled: acgl2Renderer.drawsWorld,
+    acgl2Enabled: true,
   }, localStreamPhase)) {
     streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
       phase: localStreamPhase,
@@ -2761,20 +2760,19 @@ async function main() {
   // is placed after the mesh exists).
   // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
-  // The renderer is acgl2 with three off in every build (`acgl2Renderer`); every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
+  // The renderer is acgl2 with three off in every build; every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
-  const { search: acgl2Search, page: acgl2Page } = acgl2Renderer;
-  const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
+  const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err));
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
-  // M6: three draws nothing (`knobs.threeOff` while acgl2 is on), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
+  // M6: three draws nothing (always: the hook stays installed), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
   let acgl2ThreeOff: () => boolean = () => false;
   let acgl2DrewFrame: () => boolean = () => true;
-  const acgl2CellHub = acgl2Page ? new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err)) : null;
+  const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
-  if (acgl2Hub) terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
+  terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
   const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
   const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); };
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
@@ -2928,7 +2926,7 @@ async function main() {
     // Debug builds: a block's objects being shown / hidden is also told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the
     // objects from the dats itself). The three pools of a block are added and removed together, so the statics pool stands for all.
     sceneryPool,
-    staticsPool: acgl2Hub ? teeObjectsSignal(staticsPool, acgl2Hub) : staticsPool,
+    staticsPool: teeObjectsSignal(staticsPool, acgl2Hub),
     buildingsPool,
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
@@ -24467,7 +24465,7 @@ async function main() {
   }
 
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), the only world renderer: it draws the world frame (acgl2 alone, three renders nothing; a failure is a blank world and a notice) with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
-  if (acgl2Hub && acgl2CellHub) {
+  {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
     const selfSource = new SelfFeedSource(createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,

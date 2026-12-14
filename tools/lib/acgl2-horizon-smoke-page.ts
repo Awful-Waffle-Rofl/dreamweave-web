@@ -76,6 +76,7 @@ try {
   const sun = new THREE.DirectionalLight(0xffffff, 1); sun.color.setRGB(0.8, 0.72, 0.6); sun.position.set(300, 500, 200); scene.add(sun);
   const ambient = new THREE.AmbientLight(0xffffff, 1); ambient.color.setRGB(0.3, 0.32, 0.38); scene.add(ambient);
   const fog = new THREE.Fog(0x000000, 1e6, 2e6); fog.color.setRGB(0.55, 0.62, 0.72, THREE.SRGBColorSpace); scene.fog = fog;
+  renderer.setClearColor(fog.color, 1); // three's clear must equal the three-off clear (the fog colour) for the twin comparison outside the ring
   const camera = new THREE.PerspectiveCamera(60, W / H, 1, 6000);
   mirrorCameraX(camera);
   // Block (127, 127) is the hole's centre: the camera sits above it, looking east-north-east across the ring.

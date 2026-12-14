@@ -1,40 +1,9 @@
-export interface RendererChoice {
-  /** acgl2 is the only renderer a player gets: there is no opt-out, no stored choice and no fallback (a failure is a blank world and a notice, install.ts). */
-  renderer: 'acgl2';
-}
-
-/**
- * THE renderer decision: the one place that answers "who draws the world frame". Main's streaming check, the page setup, the install and the handle's threeOff default all
- * read it, and none of them looks at the URL. The answer is acgl2 with three off, for every page of every build: there is no parameter, diagnostics or otherwise, that brings three
- * back into the frame (the A/B tools compare a parent build with a candidate build, never three with acgl2).
- */
-export function rendererChoice(): RendererChoice {
-  return { renderer: 'acgl2' };
-}
-
 /**
  * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps nothing: every `?acgl2*` parameter is a debug knob and is dropped, so the
  * page runs on the defaults (acgl2, three off). `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
  */
 export function acgl2SearchFor(search: string, diagTools: boolean): string {
   return diagTools ? search : '';
-}
-
-/** What main.ts reads of the renderer decision: every field is derived here, so a consumer never re-derives it from the URL. */
-export interface PageRenderer {
-  /** The release-filtered search the install reads its knobs from (`acgl2SearchFor`). */
-  search: string;
-  choice: RendererChoice;
-  /** acgl2 draws the world frame on this boot (always): local dat streaming must not apply (acgl2 treats a not-yet-read file as absent), and the install turns acgl2 on. */
-  drawsWorld: boolean;
-  /** The page carries acgl2's feed hubs and pooled-mesh tracking (always). */
-  page: boolean;
-}
-
-export function pageRenderer(rawSearch: string, diagTools: boolean): PageRenderer {
-  const search = acgl2SearchFor(rawSearch, diagTools);
-  const choice = rendererChoice();
-  return { search, choice, drawsWorld: choice.renderer === 'acgl2', page: true };
 }
 
 /**
@@ -187,8 +156,6 @@ export interface Acgl2Knobs {
    * itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`); read every frame.
    */
   shadow: boolean;
-  /** three.js renders NOTHING in the world frame: always true (the page's only mode), kept as the contract the perf tools and live probes read. */
-  threeOff: boolean;
 }
 
 /** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */
@@ -207,7 +174,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', shadow: acgl2ShadowFromSearch(search), threeOff: true, objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

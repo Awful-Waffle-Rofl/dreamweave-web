@@ -2,9 +2,9 @@
  * Browser half of tools/acgl2-markers-gl-smoke.ts (M6): the DreamWeave world markers (quest glyphs, pin and Nav beams with their pools and labels, Patrol's rings and ribbon) drawn by acgl2
  * against the same markers drawn by THREE, on one real WebGL2 context (SwiftShader in headless Chrome). three's side is the REAL overlay classes (QuestMarkerOverlay, PinBeamOverlay,
  * NavWaypointOverlay, PatrolMarkerOverlay) driven the way main.ts drives them and rendered by three. acgl2's side is the same overlay objects read by the REAL `MarkerAdopter` into the REAL
- * `Acgl2.markers` and drawn at the end of `drawAlpha`, with the objects the adopter took left out of three's pass. Same camera (CORE.18 mirror), same clear colour.
+ * `Acgl2.markers` and drawn at the end of `drawAlpha` in an acgl2-only frame (clear, beginFrame, drawAlpha: three is never asked to render it). Same camera (CORE.18 mirror), same clear colour.
  * Cases: every marker kind on its own (quest ask and bang with a hint, a near pin with pool and label, a far pin at the far plane, a Nav beam and ring, Patrol rings and ribbon), a mixed
- * frame, an opaque box in front of a beam and a glyph (the depth test), the hand-back (adoption off equals three's own frame), the no-double-draw check and a positive control.
+ * frame, an opaque box in front of a beam and a glyph (the depth test), a three frame after an acgl2 frame being unchanged, and a positive control.
  * Writes JSON into <pre id="glsl-check-result">.
  */
 import * as THREE from 'three';
@@ -168,25 +168,27 @@ try {
   };
 
   const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
-  /** One acgl2 frame as the host runs it: the clear, three's main pass without what acgl2 took, then drawAlpha (which ends with the markers). */
-  const acglFrame = (adopt: boolean): { px: Uint8Array; taken: number } => {
-    const hidden: THREE.Object3D[] = [];
+  /** One acgl2-only frame as the host runs it: the clear, then drawAlpha (which ends with the markers). Three draws nothing but the depth-test occluder box (below). */
+  const acglFrame = (): { px: Uint8Array; taken: number } => {
     err('before acglFrame');
     core.beginFrame(builder.build(true, false));
     err('beginFrame');
-    const taken = adopt ? adopter.frame(core.markers) : (adopter.frame(null), 0);
+    const taken = adopter.frame(core.markers);
     renderer.resetState(); core.invalidateGlState();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(CLEAR[0] / 255, CLEAR[1] / 255, CLEAR[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    for (const o of hidden) o.visible = false;
-    renderer.resetState();
-    renderer.autoClear = false;
-    renderer.render(scene, camera);
-    renderer.autoClear = true;
-    for (const o of hidden) o.visible = true;
+    if (occluder.visible) {
+      // Test rig only: acgl2's own opaque world is not under test here, so the occluder box stands in for it in the depth buffer (three draws the box and nothing else, into the cleared canvas).
+      const held = scene.children.filter((o) => o !== occluder && o.visible && !(o as THREE.Light).isLight);
+      for (const o of held) o.visible = false;
+      renderer.resetState(); renderer.autoClear = false;
+      renderer.render(scene, camera);
+      renderer.autoClear = true;
+      for (const o of held) o.visible = true;
+    }
     renderer.resetState(); core.invalidateGlState();
     err('before drawAlpha');
     core.drawAlpha(target);
-    err(`drawAlpha adopt=${adopt} taken=${taken}`);
+    err(`drawAlpha taken=${taken}`);
     renderer.resetState();
     return { px: readCanvas(gl), taken };
   };
@@ -202,7 +204,7 @@ try {
     err('setup ' + name);
     const t1 = threeFrame(), t2 = threeFrame();
     err('threeFrame ' + name);
-    const a1 = acglFrame(true), a2 = acglFrame(true);
+    const a1 = acglFrame(), a2 = acglFrame();
     err(name);
     const d = compare(t1, a1.px);
     images[`${name}-three`] = png(t1); images[`${name}-acgl2`] = png(a1.px);
@@ -216,27 +218,19 @@ try {
 
   // Positive control: the same frame with the markers handed back to nobody (neither three nor acgl2 draws them) differs from the twin frame by a wide margin.
   clearAll(); setups.mixed();
-  const withM = acglFrame(true);
+  const withM = acglFrame();
   const drawnBefore = adopter.adopted;
   clearAll(); // the overlays hidden: nothing is queued
-  const without = acglFrame(true);
+  const without = acglFrame();
   const ctl = compare(withM.px, without.px);
   results.push({ name: 'positive control: a frame with the markers hidden differs from the twin frame', ok: ctl.differing > 300 && without.taken === 0 && drawnBefore > 0, metrics: { differing: ctl.differing, takenWithout: without.taken, adoptedWith: drawnBefore } });
 
-  // The hand-back is total: adoption off inside the same acgl2 frame draws the markers with three, equal to three's own frame; and a plain three frame after an adopted one is byte-identical to before.
+  // A plain three frame after an acgl2 frame is byte-identical to the one before: the acgl2 frame leaves three's state (and the overlays' own objects) as it found them.
   clearAll(); setups.mixed();
   const plainBefore = threeFrame();
-  acglFrame(true);
-  const handBack = acglFrame(false);
+  acglFrame();
   const plainAfter = threeFrame();
   results.push({ name: 'a plain three frame after acgl2 drew the markers is byte-identical to the one before', ok: same(plainBefore, plainAfter) });
-  results.push({ name: 'the markers left to three inside an acgl2 frame equal three\'s own frame (hand-back is total)', ok: compare(plainBefore, handBack.px).over8 === 0 && handBack.taken === 0, metrics: { over8: compare(plainBefore, handBack.px).over8 } });
-
-  // No double draw: with adoption on, three's pass must not also draw the taken objects (an additive beam drawn twice would be much brighter than the twin).
-  const adopted = acglFrame(true);
-  let anyVisibleAfter = true;
-  for (const o of scene.children) if ((o as THREE.Mesh).isMesh && o !== occluder && !o.visible) anyVisibleAfter = false;
-  results.push({ name: 'every object the adopter hid for three\'s pass is visible again after the frame', ok: anyVisibleAfter || adopted.taken > 0 });
 
   result.images = images;
   result.results = results;

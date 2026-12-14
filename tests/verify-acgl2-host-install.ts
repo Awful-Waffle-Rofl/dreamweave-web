@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, rendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
@@ -114,12 +114,11 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
   });
 });
 
-describe('the install reads the renderer choice, never the URL (rendererChoice, switch.ts)', () => {
+describe('the install turns acgl2 on and never reads the URL for it (switch.ts)', () => {
 
-  it('a handed choice turns acgl2 on and starts the handle three-off, whatever the search says', async () => {
+  it('the install turns acgl2 on whatever the search says', async () => {
     const r = rig({ search: '' });
     await r.settle();
-    expect(r.inst.handle.knobs.threeOff).toBe(true);
     expect(r.loads.n).toBe(1);
     expect(r.inst.handle.enabled).toBe(true);
   });
@@ -128,7 +127,6 @@ describe('the install reads the renderer choice, never the URL (rendererChoice, 
       const r = rig({ search });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
-      expect(r.inst.handle.knobs.threeOff).toBe(true);
     }
   });
   it('no search spelling asks for three back: `?acgl2threeoff=0` starts the handle three-off like any other page', async () => {
@@ -136,7 +134,6 @@ describe('the install reads the renderer choice, never the URL (rendererChoice, 
       const r = rig({ search });
       await r.settle();
       expect(r.inst.handle.enabled).toBe(true);
-      expect(r.inst.handle.knobs.threeOff).toBe(true);
     }
   });
 });
@@ -151,7 +148,6 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
   /** After a failure: every frame is a clear (no plain three render), the handle is off, and the notice was given once. */
   const expectBlank = (r: ReturnType<typeof rig>, notices: Array<string | null>): void => {
     expect(r.inst.handle.enabled).toBe(false);
-    expect(r.inst.handle.knobs.threeOff).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
     r.renders.length = 0;
     r.frame();
@@ -258,7 +254,6 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
       expect(r.renders).not.toContain('plain'); // a lost device is a clear, not a three frame
       r.canvas.dispatchEvent(new Event('webglcontextrestored'));
       expect(r.inst.handle.enabled).toBe(false);
-      expect(r.inst.handle.knobs.threeOff).toBe(true);
       expect(notices).toEqual([ACGL2_FAILURE_NOTICE, ACGL2_FAILURE_NOTICE]);
       r.renders.length = 0;
       r.frame();
@@ -284,14 +279,12 @@ describe('acgl2 in a release build', () => {
     const search = '?acgl2=1&acgl2threeoff=0&acgl2skip=creature&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
     const rel = acgl2SearchFor(search, false);
     expect(rel).toBe('');
-    expect(rendererChoice()).toEqual({ renderer: 'acgl2' });
     expect(createAcgl2Handle(rel).knobs).toEqual(createAcgl2Handle().knobs);
     expect(acgl2ExecFromSearch(rel)).toEqual(ACGL2_EXEC_DEFAULT);
     expect(acgl2FilterSpace(rel)).toBe('gamma');
     expect(acgl2TextureBudgetBytes(rel)).toBeUndefined();
     // discriminates: the unfiltered search does carry the knobs
     expect(createAcgl2Handle(search).knobs.objects.skipCreature).toBe(true);
-    expect(createAcgl2Handle(search).knobs.threeOff).toBe(true); // even the unfiltered search cannot turn three back on
   });
   it('the diagnostics build with its debug tools on passes the search through untouched', () => {
     expect(acgl2SearchFor('?acgl2=1&acgl2sky=1', true)).toBe('?acgl2=1&acgl2sky=1');
@@ -303,7 +296,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: false, threeOff: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -543,7 +536,7 @@ describe('acgl2 install / switch', () => {
     expect(r.inst.setEnabled(true)).toBe(false); // a failed session does not retry on its own
   });
 
-  it('acgl2 throwing in drawAlpha: three\'s main pass already drew, so it is NOT redrawn', async () => {
+  it('acgl2 throwing in drawAlpha: the frame is cleared and NOT redrawn by three', async () => {
     const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawAlpha' }) });
     await r.enable();
     r.frame();
@@ -682,7 +675,7 @@ describe('acgl2 world feed', () => {
     expect(r.a.calls).toContain('dispose');
   });
 
-  it('attachDats throwing: logged once, disposed, the page stays on three', async () => {
+  it('attachDats throwing: logged once, disposed, the page gets a blank world and the failure notice, never a three frame', async () => {
     const r = rig({ acgl2: fakeAcgl2({ attachThrows: true }) });
     expect(await r.enable()).toBe(false);
     expect(r.logs).toHaveLength(1);
@@ -789,11 +782,6 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
 describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
   afterEach(() => { threeOffGate.active = null; });
-
-  it.each([
-    ['', true], ['?acgl2=1', true], ['?acgl2threeoff=', true], ['?acgl2threeoff=2', true], ['?acgl2threeoff=1', true], ['?acgl2=1&acgl2threeoff=TRUE', true],
-    ['?acgl2threeoff=0', true], ['?acgl2threeoff=off', true], ['?acgl2=1&acgl2threeoff=no', true], // no spelling turns it off
-  ])('%s -> knobs.threeOff %s (always on: the page handle has no off spelling)', (search, want) => { expect(createAcgl2Handle(search).knobs.threeOff).toBe(want); });
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
@@ -1114,7 +1102,7 @@ describe('acgl2 creature views on the installation (A4.8c.2)', () => {
     expect(r.inst.creatureViews.open('paperdoll')).not.toBeNull();
     const bare = rig();
     await bare.enable();
-    expect(bare.inst.creatureViews.open('paperdoll')).toBeNull(); // an instance with no viewports: three keeps every view
+    expect(bare.inst.creatureViews.open('paperdoll')).toBeNull(); // an instance with no viewports: the view is declined (the caller keeps its own draw)
   });
 
   it('turning the switch off gives every open view back (its figure holds band rows the world feed shares), and open is null after', async () => {
@@ -1230,7 +1218,7 @@ describe('acgl2 world particles on the installation: every frame three draws alo
     expect(events.slice(2)).toEqual(['frame mgr', 'release']);
   });
 
-  it('a frame acgl2 itself throws in (the switch turns itself off) releases, so three draws every emitter again', async () => {
+  it('a frame acgl2 itself throws in (the switch turns itself off) releases its emitter copies, and nothing is handed to three', async () => {
     const { ad, events } = adopterLog();
     const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ throwIn: 'drawOpaque', particles: MGR }) });
     await r.enable();

@@ -14,7 +14,6 @@ import { gotoFailureText } from './lib/perf-scenario.ts';
 
 const PROBE_JS = `(async () => {
   const ac = window.__ac, sm = ac.sceneManager, scene = sm.scene, knobs = ac.acgl2.knobs;
-  const had = knobs.threeOff; knobs.threeOff = true;
   try {
     await new Promise((r) => setTimeout(r, 4000));
     const rows = [];
@@ -31,8 +30,8 @@ const PROBE_JS = `(async () => {
     for (let i = 0; i < N; i++) scene.updateMatrixWorld();
     const sceneMs = (performance.now() - t1) / N;
     rows.sort((a, b) => b.ms - a.ms);
-    return { threeOffSeen: knobs.threeOff, children: scene.children.length, sceneWalkMs: Math.round(sceneMs * 10000) / 10000, top: rows.slice(0, 40), visibleTotals: { nodes: rows.filter((r) => r.visible).reduce((s, r) => s + r.nodes, 0), ms: Math.round(rows.filter((r) => r.visible).reduce((s, r) => s + r.ms, 0) * 1000) / 1000 }, hiddenTotals: { nodes: rows.filter((r) => !r.visible).reduce((s, r) => s + r.nodes, 0) } };
-  } finally { knobs.threeOff = had; }
+    return { children: scene.children.length, sceneWalkMs: Math.round(sceneMs * 10000) / 10000, top: rows.slice(0, 40), visibleTotals: { nodes: rows.filter((r) => r.visible).reduce((s, r) => s + r.nodes, 0), ms: Math.round(rows.filter((r) => r.visible).reduce((s, r) => s + r.ms, 0) * 1000) / 1000 }, hiddenTotals: { nodes: rows.filter((r) => !r.visible).reduce((s, r) => s + r.nodes, 0) } };
+  } finally { /* nothing to restore: the world scene is always walked under threeOff */ }
 })()`;
 
 export async function main(argv: string[]): Promise<number> {
@@ -51,9 +50,8 @@ export async function main(argv: string[]): Promise<number> {
       const went = await deps.goto(page, scenario);
       if (!went.arrived) { log(`[walk-probe] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
-      const has = await page.evaluate(`!!(window.acDebug && typeof window.acDebug.setAcgl2 === 'function' && window.__ac && window.__ac.acgl2 && window.__ac.acgl2.knobs)`);
+      const has = await page.evaluate(`!!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.knobs)`);
       if (!has) { log('[walk-probe] the page has no acgl2 knobs (a player build)'); return 3; }
-      await page.evaluate(`window.acDebug.setAcgl2(true)`);
       let built = false;
       for (let i = 0; i < 40 && !built; i++) {
         await page.waitForTimeout(1000);

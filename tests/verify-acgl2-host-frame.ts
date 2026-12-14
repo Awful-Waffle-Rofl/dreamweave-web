@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { targetIsDisplayEncoded } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import { Acgl2FrameError, drawAcgl2FrameThreeOff, targetIsDisplayEncoded, type Acgl2ThreeOffDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
@@ -141,5 +141,102 @@ describe('FrameInputBuilder', () => {
     const second = b.build(false);
     expect(second.outputSrgb).toBe(false);
     expect(second.frameNo).toBe(2);
+  });
+});
+
+// ---- drawAcgl2FrameThreeOff: the diagnostics knobs (gpuProbe, stopAfter) against a recording GL ---------------------------------------------------------------------------------------
+describe('drawAcgl2FrameThreeOff: gpuProbe and stopAfter', () => {
+  const RASTERIZER_DISCARD = 0x8c89;
+  const SCISSOR_TEST = 0x0c11;
+  /** One log for GL calls and acgl2 calls, in order: `gl:enable <cap>`, `gl:disable <cap>`, `gl:scissor`, `gl:clear`, then `begin`, `sky0`, `opaque`, `sky1`, `alpha`. */
+  function rig(opts: { throwIn?: 'drawOpaque' | 'drawAlpha' } = {}) {
+    const log: string[] = [];
+    const gl = new Proxy({ RASTERIZER_DISCARD, SCISSOR_TEST, FRAMEBUFFER: 0x8d40, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, STENCIL_BUFFER_BIT: 0x400 } as Record<string, unknown>, {
+      get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { if (k === 'enable' || k === 'disable' || k === 'scissor' || k === 'clear') log.push(`gl:${k}${args.length ? ' ' + args.join(',') : ''}`); }),
+    });
+    const renderer = {
+      info: { reset: () => undefined }, resetState: () => undefined, getRenderTarget: () => null, setRenderTarget: () => undefined,
+      getDrawingBufferSize: (v: THREE.Vector2) => v.set(64, 32), getContext: () => gl as unknown as WebGL2RenderingContext,
+    };
+    let skyPass = 0;
+    const acgl2 = {
+      invalidateGlState: () => undefined,
+      beginFrame: () => { log.push('begin'); },
+      drawSky: () => { log.push(skyPass++ === 0 ? 'sky0' : 'sky1'); },
+      drawOpaque: () => { log.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('boom opaque'); },
+      drawAlpha: () => { log.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('boom alpha'); },
+    };
+    const draw = (extra: Partial<Acgl2ThreeOffDeps> = {}) => drawAcgl2FrameThreeOff({
+      renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), acgl2: acgl2 as unknown as Acgl2ThreeOffDeps['acgl2'], sky: true,
+      input: () => ({}) as never, readFramebuffer: () => null, now: () => 0, ...extra,
+    });
+    return { log, draw };
+  }
+  const cap = (name: 'enable' | 'disable', c: number) => `gl:${name} ${c}`;
+  /** The GL calls between two acgl2 markers, in order. */
+  const between = (log: string[], from: string, to: string): string[] => log.slice(log.indexOf(from) + 1, log.indexOf(to));
+
+  it('no probe: not one enable or discard-flag call around the passes (a probe off costs no GL call)', () => {
+    const r = rig();
+    r.draw();
+    expect(r.log.filter((c) => c === cap('enable', RASTERIZER_DISCARD))).toEqual([]);
+    expect(r.log.filter((c) => c.startsWith('gl:enable'))).toEqual([]);
+    expect(r.log.filter((c) => !c.startsWith('gl:'))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+  });
+
+  it('gpuProbe discard: RASTERIZER_DISCARD is enabled before the sky/opaque group and disabled after it, then again around the alpha pass only', () => {
+    const r = rig();
+    r.draw({ gpuProbe: 'discard' });
+    expect(between(r.log, 'begin', 'sky0')).toEqual([cap('enable', RASTERIZER_DISCARD)]);
+    expect(between(r.log, 'opaque', 'sky1')).toEqual([cap('disable', RASTERIZER_DISCARD)]);
+    expect(between(r.log, 'sky1', 'alpha')).toEqual([cap('enable', RASTERIZER_DISCARD)]);
+    expect(r.log[r.log.length - 1]).toBe(cap('disable', RASTERIZER_DISCARD));
+    // the clear came first and was not under the probe
+    expect(r.log.indexOf('gl:clear')).toBeLessThan(r.log.indexOf(cap('enable', RASTERIZER_DISCARD)));
+  });
+
+  it('gpuProbe scissor: a 1x1 scissor test is enabled around the passes and disabled after, never discard', () => {
+    const r = rig();
+    r.draw({ gpuProbe: 'scissor' });
+    expect(r.log).toContain(cap('enable', SCISSOR_TEST));
+    expect(r.log).toContain('gl:scissor 0,0,1,1');
+    expect(r.log).not.toContain(cap('enable', RASTERIZER_DISCARD));
+    expect(r.log.filter((c) => c === cap('enable', SCISSOR_TEST))).toHaveLength(2); // sky/opaque group and the alpha pass
+    expect(r.log[r.log.length - 1]).toBe(cap('disable', SCISSOR_TEST));
+  });
+
+  it('a draw that throws under gpuProbe discard still turns the probe off (a leftover RASTERIZER_DISCARD would blank the next frame), and the frame is cleared again', () => {
+    const r = rig({ throwIn: 'drawOpaque' });
+    expect(() => r.draw({ gpuProbe: 'discard' })).toThrow(Acgl2FrameError);
+    const enable = r.log.indexOf(cap('enable', RASTERIZER_DISCARD)), opaque = r.log.indexOf('opaque');
+    expect(enable).toBeGreaterThan(-1);
+    expect(r.log.indexOf(cap('disable', RASTERIZER_DISCARD), opaque)).toBeGreaterThan(opaque); // disabled after the throwing draw
+    expect(r.log.slice(opaque + 1).filter((c) => c === 'gl:clear')).toHaveLength(1); // the cleanup clear of the half-drawn frame
+    expect(r.log).not.toContain('alpha'); // nothing after the throw ran
+  });
+
+  it('control: the same throw with the probe off leaves no GL enable behind, and still throws Acgl2FrameError naming the pass', () => {
+    const r = rig({ throwIn: 'drawOpaque' });
+    let err: unknown = null;
+    try { r.draw(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(Acgl2FrameError);
+    expect((err as Acgl2FrameError).phase).toBe('drawOpaque');
+    expect(r.log.filter((c) => c.startsWith('gl:enable'))).toEqual([]);
+  });
+
+  it.each([
+    ['sky', ['begin', 'sky0']],
+    ['opaque', ['begin', 'sky0', 'opaque']],
+    ['main', ['begin', 'sky0', 'opaque', 'sky1']],
+    ['none', ['begin', 'sky0', 'opaque', 'sky1', 'alpha']],
+  ] as const)('stopAfter %s: the frame ends after the named pass and was cleared first (and the probe is off again if one ran)', (stop, want) => {
+    const r = rig();
+    const res = r.draw({ stopAfter: stop, gpuProbe: 'discard' });
+    expect(res).toEqual({ frameMs: 0 });
+    expect(r.log.filter((c) => !c.startsWith('gl:'))).toEqual(want);
+    expect(r.log.indexOf('gl:clear')).toBeLessThan(r.log.indexOf('begin')); // the clear comes before any acgl2 call
+    const on = r.log.filter((c) => c === cap('enable', RASTERIZER_DISCARD)).length, off = r.log.filter((c) => c === cap('disable', RASTERIZER_DISCARD)).length;
+    expect(off).toBeGreaterThanOrEqual(on); // never left enabled (the clear's own disable adds one more)
+    expect(r.log.lastIndexOf(cap('disable', RASTERIZER_DISCARD))).toBeGreaterThan(r.log.lastIndexOf(cap('enable', RASTERIZER_DISCARD)));
   });
 });

@@ -28,7 +28,6 @@ const proofJs = (wcids: number[], warm: number, rounds: number): string => `(() 
   if (!kn) return { ok: false, why: 'no acgl2 knobs' };
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   const realRaf = window.requestAnimationFrame, realRandom = Math.random;
-  const keepThreeOff = kn.threeOff;
   let seed = 0x9e3779b9;
   const reseed = () => { seed = 0x9e3779b9; };
   Math.random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
@@ -37,8 +36,6 @@ const proofJs = (wcids: number[], warm: number, rounds: number): string => `(() 
   const mk = () => new Uint8Array(w * h * 4);
   const out = { ok: true, w, h };
   try {
-    dbg.setAcgl2(true);
-    kn.threeOff = true;
     const settle = (n) => { for (let i = 0; i < n; i++) frame(); };
     const A = mk(), B = mk(), A2 = mk(), C = mk();
     dbg.setOffscreenObjects(null);
@@ -99,8 +96,8 @@ const proofJs = (wcids: number[], warm: number, rounds: number): string => `(() 
       diff: png((o) => { const d = Math.max(Math.abs(A[o] - B[o]), Math.abs(A[o + 1] - B[o + 1]), Math.abs(A[o + 2] - B[o + 2])); return d > 0 ? [255, 0, 0] : [A[o] >> 2, A[o + 1] >> 2, A[o + 2] >> 2]; }),
     };
   } finally {
-    Math.random = realRandom; window.requestAnimationFrame = realRaf; kn.threeOff = keepThreeOff;
-    dbg.setOffscreenObjects(null); dbg.setAcgl2(false);
+    Math.random = realRandom; window.requestAnimationFrame = realRaf;
+    dbg.setOffscreenObjects(null);
   }
   return out;
 })()`;

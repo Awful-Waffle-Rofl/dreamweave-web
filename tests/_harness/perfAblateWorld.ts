@@ -95,10 +95,10 @@ export interface WorldSpec {
    */
   shadowCasters?: boolean;
   /**
-   * The acgl2 page contract (`acDebug.setAcgl2(on)` and `__ac.acgl2 = { enabled, frameMs, stats }`): absent or false leaves both off the page (a build without acgl2);
-   * `true` installs them with acgl2 off, and while it is on each frame reports `stats.draws` draws and `frameMs` of its own CPU time. `noDraws` is a renderer that is on and draws nothing.
+   * The acgl2 page contract (`__ac.acgl2 = { enabled, frameMs, stats }`): absent or false leaves it off the page (a page before acgl2 reported);
+   * `true` installs it, enabled (acgl2 is always on), and each frame reports `stats.draws` draws and `frameMs` of its own CPU time.
    */
-  acgl2?: boolean | { noDraws: true };
+  acgl2?: boolean;
   /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
   gpu?: string;
   /** The canvas drawing-buffer size and the window's devicePixelRatio the page reports. */
@@ -262,9 +262,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     add(g);
   }
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
-  // The acgl2 contract: the stats are what the LAST frame did, so they stay 0 until a frame ran with it on.
-  const acgl2State = { enabled: false, frameMs: 0, stats: { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 } };
-  const acgl2Draws = typeof spec.acgl2 === 'object' ? 0 : 12;
+  // The acgl2 contract: the stats are what the LAST frame did, so they stay 0 until a frame ran.
+  const acgl2State = { enabled: true, frameMs: 0, stats: { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 } };
+  const acgl2Draws = 12;
   // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
   let creatureWalkOverride: boolean | null = null;
   // acDebug.setOffscreenObjects (main.ts, dreamweave/perf/offscreenObjects.ts): the DreamWeave page default is on; the fake camera sees every
@@ -301,12 +301,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const particleFreezeLive = (): boolean => particleFreezeOverride ?? true;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
-  // acDebug.setCutoutBatch (main.ts, dreamweave/perf/cutoutBatch.ts): the DreamWeave page default is on; `clipInstances` counts three clip parts per
-  // visible server root per frame while on (the registry's cutoutBatchStats), `frames` the registry frames, both reset by each report.
-  let cutoutBatchOverride: boolean | null = null;
-  let cutoutClipInstances = 0;
-  let cutoutFrames = 0;
-  const cutoutBatchLive = (): boolean => cutoutBatchOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
   // `?doorwayflood=` off); with it on the second half is unseen by the walk and hidden for the draw (DoorwayRectCull.update), shown again after it (afterRender).
   const floodRoomMeshes: THREE.Mesh[] = [];
@@ -629,7 +623,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     devicePixelRatio: spec.dpr ?? 1,
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
-      ...(spec.acgl2 ? { setAcgl2: (on: boolean) => { acgl2State.enabled = !!on; if (!on) { acgl2State.frameMs = 0; acgl2State.stats.draws = 0; acgl2State.stats.glCalls = 0; } return acgl2State.enabled; } } : {}),
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
       setOffscreenObjects: (on?: boolean | null) => {
         if (on !== undefined) offscreenOverride = on === null ? null : !!on;
@@ -657,12 +650,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setOpaqueProgramSort: (on?: boolean | null) => {
         if (on !== undefined) opaqueSortOverride = on === null ? null : !!on;
         return { on: opaqueSortLive(), override: opaqueSortOverride };
-      },
-      setCutoutBatch: (on?: boolean | null) => {
-        if (on !== undefined) cutoutBatchOverride = on === null ? null : !!on;
-        const clipInstances = cutoutClipInstances, frames = cutoutFrames; cutoutClipInstances = 0; cutoutFrames = 0;
-        return { on: cutoutBatchLive(), override: cutoutBatchOverride, wired: true, exact: true, instances: clipInstances, clipInstances, plainInstances: 0, frames,
-          clipDrawingFraction: frames > 0 ? (clipInstances > 0 ? 1 : 0) : null, stats: null };
       },
       setParticleCull: (on?: boolean | null) => {
         if (on !== undefined) particleCullOverride = on === null ? null : !!on;
@@ -796,7 +783,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     datLightBudget.update(lightOrigin, clock, RETAIL_MAX_LIGHT_CAPS); // main.ts: the light budget, before the draw
     if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * (datLightBudget.totalLights - datLightBudget.fillerSkippedCount)); // the per-vertex light loop, in the render phase (a skipped filler is one compare: free here)
     sceneManager.render();
-    if (spec.acgl2 && acgl2State.enabled) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
+    if (spec.acgl2) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
     animLodFrozen = 0;
@@ -804,8 +791,6 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
     if (particleCullLive()) for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible) particleBounded++;
     if (particleFreezeLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible && (k++ & 1) === 1) particleFrozenView++; }
-    cutoutFrames++;
-    if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     if (dungeonCellFloodLive()) dungeonCellFloodTotal += 2;
     if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }

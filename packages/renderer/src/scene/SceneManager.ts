@@ -368,9 +368,8 @@ export class SceneManager {
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   /**
-   * DreamWeave acgl2 (dreamweave/acgl2/install.ts, debug builds only): draws the world frame in place of the plain one;
-   * `plain` is the three.js draw for a frame it hands back (the single pass, or `renderIndoorView` while an indoor view is up).
-   * The hook decides whether it draws an indoor view: without the env-cell feed it hands those back. Null (the default) = the plain draw.
+   * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then the
+   * plain draw below is what runs). The hook never calls `plain`: a frame acgl2 cannot draw is a clear, not a three draw (the parameter is the seam's old shape, kept so the host type is unchanged).
    */
   worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void) => void) | null = null;
   private readonly plainDraw = (): void => { this.renderer?.render(this.scene, this.camera); };
