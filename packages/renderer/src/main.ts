@@ -293,6 +293,7 @@ import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
 import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
@@ -22470,13 +22471,20 @@ async function main() {
     frameStep(true, frameTime);
   }
 
-  // VirindiTank's Show Nav Lines (scene/NavLines.ts): the automation window's loaded route drawn in the world,
-  // looked at four times a second and rebuilt only when it changes; nothing while the switch is off.
-  const navLines = new NavLinesOverlay(sceneManager.scene);
+  // VirindiTank's Show Nav Lines (scene/NavLines.ts): the automation window's loaded route drawn in the world (acgl2's marker pass, through the marker record),
+  // looked at four times a second and rebuilt only when it changes; nothing while the switch is off. The record's item list is cleared here once per drawn frame.
+  const markerRecord = new MarkerRecord();
+  const navLines = new NavLinesOverlay(markerRecord);
   let navLinesAt = 0;
   function updateNavLines(now: number): void {
-    if (now - navLinesAt < 250) return;
-    navLinesAt = now;
+    markerRecord.begin();
+    if (now - navLinesAt >= 250) {
+      navLinesAt = now;
+      rebuildNavLines();
+    }
+    navLines.emit();
+  }
+  function rebuildNavLines(): void {
     const want = gameUI.automationNavLines();
     if (!want || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { navLines.update(null, () => null); return; }
     const inDungeon = playerInDungeon;
@@ -24443,7 +24451,7 @@ async function main() {
         root: () => horizonShared.root,
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }),
+      markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
