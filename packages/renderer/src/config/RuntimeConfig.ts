@@ -93,22 +93,6 @@ export interface RuntimeConfig {
    */
   telemetry?: true;
   /**
-   * DreamWeave fork: the doorway cull's deployment kill switch (dreamweave/edition.ts, handed over by setEdition and read by dreamweave/world/doorwayRectCull.ts). config.json `"doorwayCull": false` turns the whole cull off,
-   * the doorway walk and both occlusion rules with it (the same as `?doorwaycull=0` for every player). Present only when false, so a config without it, and upstream's, stay key for key.
-   */
-  doorwayCull?: false;
-  /**
-   * DreamWeave fork: the doorway cull's second stage's deployment kill switch (dreamweave/world/portalViews.ts, handed over by setEdition and read by
-   * dreamweave/world/doorwayRectCull.ts). The stage is on by default; config.json `"doorwayPlanes": false` turns it off for every player (the same as `?doorwayplanes=0`, and not
-   * overridable by `?doorwayplanes=1`) and leaves the rest of the doorway cull running. Present only when false.
-   */
-  doorwayPlanes?: false;
-  /**
-   * DreamWeave fork: the indoor backdrop clip's deployment kill switch (dreamweave/world/backdropClip.ts, handed over by setEdition). The clip is on by default; config.json
-   * `"backdropClip": false` turns it off for every player (the same as `?backdropclip=0`, and not overridable by `?backdropclip=1`). Present only when false.
-   */
-  backdropClip?: false;
-  /**
    * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch (dreamweave/acgl2/shadowHost.ts, handed over by setEdition). The skip is on by default; config.json
    * `"shadowIndoorSkip": false` turns it off for every player (the same as `?shadowindoorskip=0`, and not overridable by `?shadowindoorskip=1`). Present only when false.
    */
@@ -229,9 +213,6 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     if (dreamweave && (file as Record<string, unknown>).telemetry === true) cfg.telemetry = true;
-    if (dreamweave && (file as Record<string, unknown>).doorwayCull === false) cfg.doorwayCull = false;
-    if (dreamweave && (file as Record<string, unknown>).doorwayPlanes === false) cfg.doorwayPlanes = false;
-    if (dreamweave && (file as Record<string, unknown>).backdropClip === false) cfg.backdropClip = false;
     if (dreamweave && (file as Record<string, unknown>).shadowIndoorSkip === false) cfg.shadowIndoorSkip = false;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;

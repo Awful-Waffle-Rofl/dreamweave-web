@@ -6,7 +6,6 @@ import * as THREE from 'three';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { ShadowHost } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.ts';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.ts';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -17,7 +16,7 @@ import { acgl2ShadowFromSearch, createAcgl2Handle, shadowWanted } from '../packa
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 
-afterEach(() => { sunShadowsLive.on = false; shadowRecord.reset(); shadowRecord.takeover = null; shadowRecord.onFit = null; });
+afterEach(() => { shadowRecord.reset(); shadowRecord.takeover = null; shadowRecord.onFit = null; });
 
 describe('the knob', () => {
   it('parses to a tri-state: 1, true, on, yes force it on; 0, false, off, no force it off; no parameter (or anything else) is the default, null', () => {

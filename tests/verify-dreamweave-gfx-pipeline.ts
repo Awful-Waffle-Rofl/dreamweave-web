@@ -23,7 +23,6 @@ import {
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
-import { threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { drawAcgl2FrameThreeOff } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
 
 afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
@@ -227,8 +226,6 @@ describe('Enhanced Graphics P0: SceneManager hook points', () => {
 });
 
 describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', () => {
-  afterEach(() => { threeOffGate.active = null; });
-
   function lowHost() {
     const h = host();
     const ctrl = fakeController('classic');
@@ -240,14 +237,13 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
   it('no scene target, no pass, no composite, no render call; the world draw runs once and the hooks run around it', () => {
     const { h, inst } = lowHost();
     const order: string[] = [];
-    inst.pipeline.addFrameHook({ id: 'sky-uniforms', before: (c) => { order.push(`before threeOff=${c.threeOff}`); }, after: () => { order.push('after'); } });
+    inst.pipeline.addFrameHook({ id: 'sky-uniforms', before: (c) => { order.push('before'); }, after: () => { order.push('after'); } });
     const r = fakeRenderer();
-    threeOffGate.active = () => true;
     const draw = () => { order.push('draw'); };
     h.frameHook!(asRenderer(r), draw);
     expect(r.log).toEqual([]);
     expect(r.info.render.frame).toBe(0); // three's own render counter never moved
-    expect(order).toEqual(['before threeOff=true', 'draw', 'after']);
+    expect(order).toEqual(['before', 'draw', 'after']);
     expect(r.target).toBeNull();
   });
 
@@ -257,22 +253,8 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     vi.spyOn(console, 'error').mockImplementation(() => {});
     inst.pipeline.addFrameHook({ id: 'a', before: () => { order.push('a'); throw new Error('boom'); }, after: () => { order.push('a after'); } });
     inst.pipeline.addFrameHook({ id: 'b', before: () => { order.push('b'); }, after: () => { order.push('b after'); } });
-    threeOffGate.active = () => true;
     h.frameHook!(asRenderer(fakeRenderer()), () => { order.push('draw'); });
     expect(order).toEqual(['a', 'draw', 'a after']);
-  });
-
-  it('the gate off (before the acgl2 install, after its dispose) is the same frame: hooks around the draw, no three render by the pipeline', () => {
-    const { h } = lowHost();
-    const r = fakeRenderer();
-    expect(threeOffOn()).toBe(false);
-    frame(h, r);
-    expect(r.log).toEqual(['world:canvas']); // the test's own draw callback: the pipeline added nothing around it
-    threeOffGate.active = () => true;
-    expect(threeOffOn()).toBe(true);
-    r.log.length = 0;
-    frame(h, r);
-    expect(r.log).toEqual(['world:canvas']);
   });
 
   it('F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included; the Veil build it starts goes straight to ready without compileAsync', async () => {
@@ -302,7 +284,6 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     const frameRenderer = { getRenderTarget: () => null, getDrawingBufferSize: (v: THREE.Vector2) => v.set(8, 8), resetState: () => {}, setRenderTarget: () => {}, getContext: () => gl, info: { reset: () => {} }, render: boom('render') };
     const passes: string[] = [];
     const acgl2 = { invalidateGlState: () => {}, beginFrame: () => { passes.push('begin'); }, drawOpaque: () => { passes.push('opaque'); }, drawAlpha: () => { passes.push('alpha'); } };
-    threeOffGate.active = () => true;
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(inst.pipeline.frameHookIds.length).toBeGreaterThan(0);
     h.frameHook!(asRenderer(r), () => {

@@ -352,25 +352,25 @@ describe('screening', () => {
     expect(pickLatestAblate([mk('old', 9, 's', row(-5, -6, -4))], 's', 'objects.anim', 7 * day, NOW)).toBeNull();
   });
 
-  it('pickLatestAblate: an entry that ADDS work (objects.cullcasters-off) reads its positive delta as a positive cost; ordinary entries are unchanged', () => {
+  it('pickLatestAblate: an entry that ADDS work (creature.walk.off) reads its positive delta as a positive cost; ordinary entries are unchanged', () => {
     const day = 86_400_000;
     const mk = (name: string, d: number, lo: number, hi: number) => ({ file: name, json: { kind: 'ablate', scenario: 's', at: new Date(NOW.getTime() - day).toISOString(), ablations: { [name]: { refused: false, work: { deltaMs: d, ci95: [lo, hi] } } } } });
-    const adds = pickLatestAblate([mk('objects.cullcasters-off', 1.0, 0.6, 1.4)], 's', 'objects.cullcasters-off', 7 * day, NOW)!;
+    const adds = pickLatestAblate([mk('creature.walk.off', 1.0, 0.6, 1.4)], 's', 'creature.walk.off', 7 * day, NOW)!;
     expect(adds.costMs).toBe(1.0);
     expect(adds.costCi95).toEqual([0.6, 1.4]);
     const ordinary = pickLatestAblate([mk('objects.anim', -1.0, -1.4, -0.6)], 's', 'objects.anim', 7 * day, NOW)!;
     expect(ordinary.costMs).toBe(1.0);
     expect(ordinary.costCi95).toEqual([0.6, 1.4]);
     // The flagged catalog entries: this one, the filler skip (lights.filler.skip.off), and the perf-lab candidate rows (indoor shadow skip, creature walk, off-screen skip, lod fast, cut-out batch, particle cull and freeze), which also put work back.
-    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['objects.cullcasters-off', 'shadows.indoorskip.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off', 'particles.cull.off', 'particles.freeze.off']);
+    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off']);
   });
 
-  it('--screen objects.cullcasters-off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {
+  it('--screen creature.walk.off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {
     const day = 86_400_000;
-    const ev = (d: number, lo: number, hi: number) => pickLatestAblate([{ file: 'f', json: { kind: 'ablate', scenario: SC[0].name, at: new Date(NOW.getTime() - day).toISOString(), ablations: { 'objects.cullcasters-off': { refused: false, work: { deltaMs: d, ci95: [lo, hi] } } } } }], SC[0].name, 'objects.cullcasters-off', 7 * day, NOW);
+    const ev = (d: number, lo: number, hi: number) => pickLatestAblate([{ file: 'f', json: { kind: 'ablate', scenario: SC[0].name, at: new Date(NOW.getTime() - day).toISOString(), ablations: { 'creature.walk.off': { refused: false, work: { deltaMs: d, ci95: [lo, hi] } } } } }], SC[0].name, 'creature.walk.off', 7 * day, NOW);
     const run = async (e: ReturnType<typeof ev>) => {
       const screen = { latest: () => e, runAblate: async () => ({ exitCode: 0, wallMs: 1000 }) };
-      return (await runAb({ ...CFG, screen: 'objects.cullcasters-off' }, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { screen }))).result.scenarios[SC[0].name];
+      return (await runAb({ ...CFG, screen: 'creature.walk.off' }, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { screen }))).result.scenarios[SC[0].name];
     };
     expect((await run(ev(1.0, 0.6, 1.4))).verdict).toBe('regressed');
     expect((await run(ev(0.01, -0.1, 0.1))).verdict).toBe('screened-out');
@@ -1240,20 +1240,6 @@ describe('N4: the screening child loads the same served build and URL as the ses
     const c = child(['--attach', 'http://127.0.0.1:9345', '--param', 'foo=1']);
     expect(c.args.slice(2)).toEqual(['--scenario', 'town-40fps', '--ablate', 'objects.anim', '--slices', '4', '--label', 'screen-x', '--runs-dir', '/r', '--preflight-ports', '9345', '--attach', 'http://127.0.0.1:9345', '--param', 'foo=1']);
     expect(c.args[1]).toMatch(/tools\/perf-ablate\.ts$/);
-  });
-
-  it('a doorway row opens the page with its own rule AND every rule it is not measuring explicitly off (the rules are on by default), and a --param of the caller for that key wins', async () => {
-    const urlFor = async (ablate: string, extra: string[] = []) => new URL(await ablateGameUrl(SC[0].pins, CALLER, ['--scenario', 'town-40fps', '--ablate', ablate, ...extra]));
-    const sw = (u: URL) => ({ flood: u.searchParams.getAll('doorwayflood'), query: u.searchParams.getAll('doorwayquery'), close: u.searchParams.getAll('doorclose') });
-    // the flood row: flood and both rules off (rule 1 turns on with the flood, rule 2 hides rooms of its own)
-    expect(sw(await urlFor('doorway.flood'))).toEqual({ flood: ['0'], query: ['0'], close: ['0'] });
-    // the rule rows: the flood stays at its default (on), the other rule is off, and so is the row's own
-    expect(sw(await urlFor('doorway.query'))).toEqual({ flood: [], query: ['0'], close: ['0'] });
-    expect(sw(await urlFor('doorway.doorclose'))).toEqual({ flood: [], query: ['0'], close: ['0'] });
-    expect(sw(await urlFor('doorway.query,doorway.doorclose'))).toEqual({ flood: [], query: ['0'], close: ['0'] });
-    expect(sw(await urlFor('objects.anim'))).toEqual({ flood: [], query: [], close: [] });
-    expect(sw(await urlFor('doorway.flood', ['--param', 'doorwayflood=1'])).flood).toEqual(['1']);
-    expect(sw(await urlFor('doorway.query', ['--param', 'doorclose=1'])).close).toEqual(['1']);
   });
 
   it('the consumer: the page gate (a production-shaped build) enables the globals for the child URL', async () => {

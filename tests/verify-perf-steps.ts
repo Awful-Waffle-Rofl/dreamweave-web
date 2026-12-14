@@ -180,7 +180,6 @@ describe('planTransition', () => {
     expect(handleResetJs('acDebug.unreachedObjects', 'null')).toContain('d.setUnreachedObjects(null)');
     expect(handleLeaks({ 'acDebug.unreachedEmitters': 'null' }, { 'acDebug.unreachedEmitters': 'false' })).toEqual(['acDebug.unreachedEmitters: null -> false']);
     expect(handleResetJs('acDebug.unreachedEmitters', 'null')).toContain('d.setUnreachedEmitters(null)');
-    expect(handleResetJs('acDebug.doorwayQuery', 'true/false')).toContain('d.setDoorwayQuery(true, false)');
     expect(handleResetJs('renderer.render', 'proto')).toBeNull();
     expect(Object.keys(OVERRIDE_SETTERS).every((k) => k.startsWith('acDebug.'))).toBe(true);
   });

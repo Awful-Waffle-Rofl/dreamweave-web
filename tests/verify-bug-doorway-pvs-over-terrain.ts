@@ -146,13 +146,11 @@ describe('renderIndoorView — only the flooded cells draw after the depth clear
     const { renderer, stub } = createStubRenderer(200, 100);
     const cam = new THREE.PerspectiveCamera(60, 2, 0.1, 1000);
     cam.updateMatrixWorld();
-    const passes: { visible: string[]; scissor: boolean; afterDepthClear: boolean; lights: number }[] = [];
+    const passes: { visible: string[]; scissor: boolean; afterDepthClear: boolean }[] = [];
     const real = renderer.render.bind(renderer);
     renderer.render = (sc: THREE.Object3D, c: THREE.Camera) => {
       const visible = [terrain, c1, c2, c3, c4].filter((o) => o.visible).map((o) => (o === terrain ? 'terrain' : o.name.slice(-3)));
-      let lights = 0;
-      s.traverseVisible((x) => { if ((x as THREE.PointLight).isPointLight) lights++; });
-      passes.push({ visible, scissor: renderer.getScissorTest(), afterDepthClear: stub.log.clears.some(isCellPassClear), lights });
+      passes.push({ visible, scissor: renderer.getScissorTest(), afterDepthClear: stub.log.clears.some(isCellPassClear) });
       real(sc, c);
     };
     const setScissor = vi.spyOn(renderer, 'setScissor');
@@ -166,9 +164,8 @@ describe('renderIndoorView — only the flooded cells draw after the depth clear
     expect(r2[2]).toBeLessThan(200);
     expect(r4[0]).toBeGreaterThanOrEqual(r2[0]);
     expect(r4[0] + r4[2]).toBeLessThanOrEqual(r2[0] + r2[2]);
-    // One colour clear for the frame; every pass sees the ordinary frame's point-light count (no program churn).
+    // One colour clear for the frame.
     expect(stub.log.clears.filter((m) => (m & GL_COLOR_BUFFER_BIT) !== 0)).toHaveLength(1);
-    expect(new Set(passes.map((p) => p.lights))).toEqual(new Set([4]));
     // Restored: visibility, the scissor test off, autoClear and background back.
     expect(renderer.getScissorTest()).toBe(false);
     expect([terrain, c1, c2, c3, c4].every((o) => o.visible)).toBe(true);

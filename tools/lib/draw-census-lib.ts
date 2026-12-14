@@ -82,15 +82,14 @@ export function matrixWalkVisits(scene: THREE.Object3D): { visits: number; recom
   return { visits, recomposes };
 }
 
-/** A pass: one entry into the renderer (render(root, camera) or a shadow-map render) and the draws inside it. */
+/** A pass: one entry into the renderer (render(root, camera)) and the draws inside it. */
 export interface PassCount { key: string; draws: number }
 
 /**
- * Attribute every renderBufferDirect call to the pass that issued it. Wraps renderer.render and
- * renderer.shadowMap.render (three's own shadow pass, and gfx/shadows/pass.ts drawCascade, call it); a draw is
- * charged to the innermost active entry. Keys are deterministic: `render:<root>><target>` or
- * `shadow:<scene root>`, where <root> is the root's name or type and <target> is `screen` or the render target's
- * size. Repeated identical keys in one frame are summed. `take()` returns the frame's passes in first-seen order.
+ * Attribute every renderBufferDirect call to the pass that issued it. Wraps renderer.render; a draw is
+ * charged to the innermost active entry. Keys are deterministic: `render:<root>><target>`, where <root> is
+ * the root's name or type and <target> is `screen` or the render target's size. (There is no shadow-map entry: three's
+ * sun-shadow pass is deleted, acgl2 draws the shadow map.) Repeated identical keys in one frame are summed. `take()` returns the frame's passes in first-seen order.
  */
 export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): PassCount[]; takeBuckets(): Record<string, number>; uninstall(): void } {
   const stack: string[] = [];
@@ -108,11 +107,8 @@ export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): 
   const r = renderer as unknown as Record<string, unknown> & THREE.WebGLRenderer;
   const ownRender = Object.prototype.hasOwnProperty.call(r, 'render');
   const ownRBD = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect');
-  const sm = renderer.shadowMap as unknown as Record<string, unknown> & { render: (...a: unknown[]) => void };
-  const ownShadow = Object.prototype.hasOwnProperty.call(sm, 'render');
   const origRender = renderer.render;
   const origRBD = renderer.renderBufferDirect;
-  const origShadow = sm.render;
   const label = (o: THREE.Object3D | null | undefined): string => (o ? (o.name || o.type) : '?');
   const target = (): string => {
     const t = renderer.getRenderTarget();
@@ -121,10 +117,6 @@ export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): 
   r.render = function (scene: THREE.Object3D, camera: THREE.Camera) {
     stack.push(`render:${label(scene)}>${target()}`);
     try { return origRender.call(this, scene, camera); } finally { stack.pop(); }
-  };
-  sm.render = function (this: unknown, ...a: unknown[]) {
-    stack.push(`shadow:${label(a[1] as THREE.Object3D)}`);
-    try { return origShadow.apply(this, a); } finally { stack.pop(); }
   };
   r.renderBufferDirect = function (this: unknown, ...a: unknown[]) {
     charge(stack.length ? stack[stack.length - 1] : 'outside', a[4] as THREE.Object3D);
@@ -145,7 +137,6 @@ export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): 
     uninstall(): void {
       if (ownRender) r.render = origRender; else delete (r as Record<string, unknown>).render;
       if (ownRBD) r.renderBufferDirect = origRBD; else delete (r as Record<string, unknown>).renderBufferDirect;
-      if (ownShadow) sm.render = origShadow; else delete (sm as Record<string, unknown>).render;
     },
   };
 }
