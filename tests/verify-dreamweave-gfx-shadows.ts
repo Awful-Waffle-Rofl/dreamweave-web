@@ -216,7 +216,7 @@ describe('High sun aim: the aimed direction (pure)', () => {
     expect(skyDiscDirection(sun, out)).toBe(true);
     d.set(out[0], out[1], out[2]);
     expect(angleDeg(d, expected)).toBeLessThan(1e-6);
-    expect(elOf(d)).toBeCloseTo(42.66, 1); // ground-level origin seen from 96.3 m (live probe read 42.85)
+    expect(elOf(d)).toBeCloseTo(42.85, 1); // ground-level origin seen from 96.3 m, the sky group's own offset included (the live probe read 42.85; the old harness group sat AT the viewer and gave 42.66)
     expect(findSkyDisc(createSkyDiscRecord(), 'sun')).toBeNull();
   });
 });
