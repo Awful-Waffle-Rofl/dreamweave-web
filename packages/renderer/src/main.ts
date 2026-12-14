@@ -10,7 +10,6 @@ import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
-import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
 import { readResponseBytes } from './dat/readResponseBytes.js';
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -75,7 +74,6 @@ import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrai
 import { TerrainStreamer } from './terrain/TerrainStreamer.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { SceneryInstancer } from './terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from './terrain/SceneryInstancePool.js';
 import { collectLiveResources } from './models/ResourceSweep.js';
 import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { ChatPoseTable } from '@ac/dat-parser/file-types/ChatPoseTable.js';
@@ -174,7 +172,6 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { createWorldPoolLodUpdate } from './dreamweave/perf/poolLod.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
@@ -185,7 +182,7 @@ import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
-import { Acgl2FeedHub, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
+import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
@@ -391,6 +388,7 @@ import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
 import { LandblockObjectStreamer, ringContentReadings } from './world/LandblockObjectStreamer.js';
 import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
+import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
 import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
 import { ClothingRenderer } from './models/ClothingRenderer.js';
@@ -2572,8 +2570,8 @@ async function main() {
   const setupModelRenderer = new SetupModelRenderer(worldPortalDb, modelRenderer);
   // CORE.17.h.g.c.c — retail's per-part degrade (LOD) system: Config
   // Degrade Distance / Adaptive Degrade (Bias) drive GfxObjDegradeInfo::
-  // get_degrade for every drawn part (pooled scenery/statics/buildings via
-  // SceneryInstancePool.updateLod, per-object parts via updateParts). The
+  // get_degrade for every drawn part (per-object parts via updateParts, the cell furniture
+  // pools via SceneryInstancePool.updateLod; the world's scenery, statics and buildings are acgl2's). The
   // persisted prefs are applied before the first part is built.
   const degradeLod = new DegradeLod(worldPortalDb);
   // The 1999 get_degrade @ 0x0044b6d0 has no Degrade Distance shift (EraWorldRules.degradeDistanceShift).
@@ -2746,8 +2744,9 @@ async function main() {
   // move through instanceMatrix) — freeze them once attached (the per-cell
   // furniture pools under an EnvCell group are NOT frozen here: their parent
   // is placed after the mesh exists).
-  // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
-  // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
+  // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): acgl2 draws the landblock statics, scenery and
+  // building shells from the dats itself (C3-sc: three builds no pool for them), and the portal punch groups; the hub tells it which blocks
+  // are loaded and which have their objects shown.
   // The renderer is acgl2 with three off in every build; every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
   const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err), landblockEvents);
@@ -2760,40 +2759,12 @@ async function main() {
   const acgl2IndoorClips = new Map<number, ClipRect>();
   const acgl2IndoorViewRecord = new IndoorViewRecord();
   const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
-  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
-  const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); };
-  const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
-  const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
-  // PERF.1 (part-bucket slice) — building exteriors pool. Separate from
-  // staticsPool because the building pass draws a shell's textured faces only
-  // (the camera ray's building parts, world/CollisionPartBuilder.ts, keep the
-  // same set) and a pooled building is a landmesh for the boom's land rule.
   // PERF.1 — cell static objects (furniture/torches) batch per cell through
   // the same shared instancer (see EnvCellRenderer.createCellMesh).
   envCellRenderer.setInstancer(sceneryInstancer);
   // CORE.17.h.g.c.c.a — cell furniture (pooled batches + bare-GfxObj
   // fallbacks) degrades through the same system as everything else.
   envCellRenderer.setDegradeLod(degradeLod);
-  const pooledBuildingMeshes = new Set<THREE.Object3D>();
-  // CORE.17.h.g.c.b — building shells draw through their detail-pass
-  // material variants (RenderDeviceD3D::DrawBuilding @ 0059f2a0 sets
-  // Render::building_detail_surface around the building parts only).
-  // RENDER.untextured-skipped-in-buildings-and-cells — building shells get
-  // their own instancer whose templates are built in the building pass
-  // (DrawBuilding @ 0059f2a0 → DrawMesh @ 0059d4a0 skips untextured surfaces);
-  // a GfxObj that is also a static object keeps its untextured faces there.
-  const buildingInstancer = new SceneryInstancer(
-    { createMesh: (id: number) => modelRenderer.createMesh(id, undefined, undefined, true) },
-    setupModelRenderer,
-  );
-  const buildingsPool = new SceneryInstancePool(
-    buildingInstancer, 'bldginst',
-    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); },
-    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); },
-    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
-  );
-  /** The per-frame degrade-level pass over the three pools (the buildings pool only; dreamweave/perf/poolLod.ts). */
-  const updateWorldPoolLods = createWorldPoolLodUpdate({ sceneryPool, staticsPool, buildingsPool });
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to
    * build) — every one counted, at most one console line per 5 s, never chat.
@@ -2850,6 +2821,8 @@ async function main() {
   // (CPhysicsObj::InitDefaults @ 005139d0): torch flames, braziers, lamp
   // glows, chimney smoke, ambient sound loops. Started from the frame loop
   // (sync), once physicsScriptPlayer exists.
+  const staticAnchorRecords = new StaticAnchorRecords();
+  staticAnchorRecords.installPublisher();
   const staticScripts = new StaticScriptDriver({
     play: (scriptId, anchor) => {
       const script = loadPhysicsScript(scriptId);
@@ -2866,11 +2839,11 @@ async function main() {
   let sweptUnloadCount = 0;
   let lastResourceSweep = 0;
   const sweepUnusedResources = (): Record<string, number> => {
-    const families = sceneryPool.retireEmptyFamilies() + staticsPool.retireEmptyFamilies() + buildingsPool.retireEmptyFamilies();
+    const families = 0; // C3-sc: no world pool keeps families (the cell furniture pools retire theirs with their cell)
     const live = collectLiveResources([sceneManager.scene]);
     const out = {
       families,
-      templates: sceneryInstancer.sweep(live.geometries) + buildingInstancer.sweep(live.geometries),
+      templates: sceneryInstancer.sweep(live.geometries),
       materials: materialFactory.sweep(live.materials),
       textures: textureManager.sweep(live.textures),
     };
@@ -2881,13 +2854,10 @@ async function main() {
     cellDb,
     addToScene: o => { sceneManager.add(o); },
     removeFromScene: o => { sceneManager.scene.remove(o); },
-    instancer: sceneryInstancer,
-    buildingInstancer,
-    // Debug builds: a block's objects being shown / hidden is also told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the
-    // objects from the dats itself). The three pools of a block are added and removed together, so the statics pool stands for all.
-    sceneryPool,
-    staticsPool: teeObjectsSignal(staticsPool, acgl2Hub),
-    buildingsPool,
+    // A block's objects being shown / hidden is told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the objects from the dats itself).
+    objectsShown: (blockKey, shown) => acgl2Hub.objectsShown(fileIdOfBlockKey(blockKey), shown),
+    // C3-sc: the static and scenery script anchors' emitters ride records (world/StaticAnchorRecords), synced once a frame after the script player.
+    anchorRecords: staticAnchorRecords,
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
@@ -2964,7 +2934,6 @@ async function main() {
   // first TimeSync header (sent within seconds of connecting) replaces this
   // with the server's PortalYearTicks clock via skybox.syncGameClock().
   skybox.updateTimeOfDay(0.35);
-  sceneManager.scene.add(skybox.skyObject);
   sceneManager.scene.add(skybox.directionalLight);
   sceneManager.scene.add(skybox.ambient);
   // CORE.17.q — the retail "player light" (SmartBox::viewer_light): white,
@@ -18330,14 +18299,6 @@ async function main() {
         };
       },
       /**
-       * DreamWeave perf (retail gap 7): the building exterior pool's level pick. true (the shipped default) = part 0's own sort-centre distance as retail's DrawBuilding;
-       * false = the land-cell / object-origin pick the pool used before (A/B screenshots of the shell's switch distance). No argument reports.
-       */
-      setBuildingPartDistance: (on?: boolean) => {
-        if (on !== undefined) buildingsPool.setPartDistanceOnly(!!on);
-        return { on: buildingsPool.partDistanceOnlyOn, levels: buildingsPool.lodCensus() };
-      },
-      /**
        * DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current degrade level has doorway polygons.
        * ON by default in DreamWeave (`?farinterior=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `gates` is the doorway gates the
        * rule judged in the last surface-cell pass, `closedGates` / `closedCells` what it closed that the side and frustum tests would have left open.
@@ -23486,6 +23447,7 @@ async function main() {
         staticScripts.sync(staticScriptStartBudget(gameUI.portalSpaceCovering, playerWorldX, playerWorldZ));
         staticAnimations.update(dt);
         physicsScriptPlayer.update(dt);
+        staticAnchorRecords.sync(); // C3-sc: what the static animation step and the script player moved this frame, for the next particle update
       }
       if (pendingPlayScripts.size > 0) pendingPlayScripts.pump(performance.now(), (g) => playScriptSink.target(g) !== null);
 
@@ -23804,8 +23766,6 @@ async function main() {
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
-    // the scenery and statics passes serve only three's instanced meshes, which draw nothing (dreamweave/perf/poolLod.ts); the buildings pool keeps its pass (camera collision).
-    updateWorldPoolLods(datLightViewerPos);
     // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
@@ -24102,10 +24062,7 @@ async function main() {
      *  the live prefs, deg_mul and the per-level instance census). */
     setDegradePrefs,
     degradeLod,
-    // BUG.scenery-pop-in-order probes read the pools' per-instance LOD state.
-    sceneryPool, staticsPool, buildingsPool,
     lodCensus: () => ({
-      buildings: buildingsPool.lodCensus(),
       /** CORE.17.h.g.c.c.a — the per-cell furniture pools. */
       cells: envCellRenderer.furnitureLodCensus(),
       parts: degradeLod.levelCensus(),
@@ -24212,8 +24169,8 @@ async function main() {
       horizon: new HorizonAdopter(),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
       markers: new MarkerAdopter(markerRecord),
-      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
-      skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
+      // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
+      skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
       skyVeil: new SkyVeilAdopter(),

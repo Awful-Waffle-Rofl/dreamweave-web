@@ -29,12 +29,9 @@
  * lands; blocks left behind hold no slot), and missed degrade levels retried
  * when their files land.
  *
- * The real-DAT walks (tools/probe-scenery-popin-order.ts) drive the shipped
- * streamer + scenery builder + degrade selection over all three eras' DATs.
+ * The real-DAT walks over the pooled instances (tools/probe-scenery-popin-order.ts) went with the pools (C3-sc): the world's scenery is acgl2's.
  */
-import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { LandblockLoadScheduler, blockLoadScore, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { LandblockObjectStreamer, MAX_PREFETCH_BLOCK_FETCHES, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
@@ -44,10 +41,8 @@ import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryIns
 import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
-import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
 import { DatClosure, type ClosureStore } from '../packages/renderer/src/dat/streaming/DatClosure.js';
 import { FetchPriority } from '../packages/renderer/src/dat/streaming/DatStore.js';
-import { runPopinWalk, walkPath, type WalkDats } from '../tools/probe-scenery-popin-order.js';
 
 const hex = (k: number) => k.toString(16);
 const B = 192;
@@ -106,16 +101,13 @@ function fakeNetStreamer() {
   const ready = new Set<number>();
   const calls: Array<{ key: number; urgent: boolean }> = [];
   const lands = new Map<number, () => void>();
-  const pool = () => ({ addBlock: () => {}, removeBlock: () => {}, setVisible: () => {} });
   const deps: LandblockObjectStreamerDeps = {
     cellDb: { getFileData: () => null },
-    addToScene: () => {}, removeFromScene: () => {}, setTerrainVisible: () => {},
-    instancer: { hasModel: () => false, getWorldBBox: () => null },
-    sceneryPool: pool(), staticsPool: pool(), buildingsPool: pool(),
+    addToScene: () => {}, removeFromScene: () => {},
     envCells: { createCellMesh: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
     setupModels: { createSetupMesh: () => null, loadSetupModel: () => null },
     models: { createMesh: () => null, loadGfxObj: () => null },
-    degradeLod: { attachPart: () => false } as unknown as LandblockObjectStreamerDeps['degradeLod'],
+    degradeLod: {},
     collision: new DungeonCollision(),
     objectPhysics: () => null,
     warn: { warn: () => {} },
@@ -298,53 +290,3 @@ describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws
     expect(visibleLod1()).toBe(true);
   });
 });
-
-// ── real-DAT walks, all three eras ────────────────────────────────────────
-
-const ERAS: Array<{ era: string; portal: string; cell: string; ac1999?: boolean }> = [
-  { era: 'end of retail', portal: DAT_PATHS.portal, cell: DAT_PATHS.cell },
-  { era: 'Dark Majesty (classic-dereth-1.1)', portal: resolve(DAT_SETS_DIR, 'classic-dereth-1.1', 'client_portal.dat'), cell: resolve(DAT_SETS_DIR, 'classic-dereth-1.1', 'client_cell_1.dat') },
-  { era: 'AC1999', portal: resolve(DAT_SETS_DIR, 'ac1999-retail', 'portal.dat'), cell: resolve(DAT_SETS_DIR, 'ac1999-retail', 'cell.dat'), ac1999: true },
-];
-
-for (const e of ERAS) {
-  describe.skipIf(!existsSync(e.portal) || !existsSync(e.cell))(`BUG.scenery-pop-in-order — running east out of Holtburg over the real DATs (${e.era})`, () => {
-    let dats: WalkDats;
-    beforeAll(async () => {
-      dats = { portalDb: openDat(e.portal), cellDb: openDat(e.cell) };
-      if (e.ac1999) {
-        const { ac1999PortalOverlay, ac1999CellOverlay } = await import('../packages/dat-parser/src/era1999/Ac1999Overlay.js');
-        if (!dats.portalDb.overlayKind) dats.portalDb.setOverlay(ac1999PortalOverlay());
-        if (!dats.cellDb.overlayKind) dats.cellDb.setOverlay(ac1999CellOverlay());
-      }
-    });
-
-    it('whole DATs: every object draws exactly when retail draws it (the order change adds nothing, holds nothing back)', async () => {
-      const r = await runPopinWalk(dats, { ...walkPath('east'), net: null });
-      expect(r.objectsSeen).toBeGreaterThan(2000);
-      expect(r.late).toHaveLength(0);
-      expect(r.neverDrawn).toBe(0);
-    }, 120_000);
-
-    it('streamed (4 s per block, 2 at a time, 10 m/s): before, hundreds of objects popped in late; after, none', async () => {
-      const net = { latencyS: 4, concurrency: 2 };
-      const before = await runPopinWalk(dats, { ...walkPath('east'), net, legacy: true });
-      const after = await runPopinWalk(dats, { ...walkPath('east'), net });
-      expect(before.late.length).toBeGreaterThan(150);
-      expect(after.late).toHaveLength(0);
-      expect(after.neverDrawn).toBe(0);
-      // the first prefetch fetch: the block behind before, the block ahead after
-      expect(hex(before.fetchOrder[0])).toBe('a7b4');
-      expect(hex(after.fetchOrder[0])).toBe('abb4');
-    }, 120_000);
-
-    it('fast travel: the arrival area is not starved by the fetches left behind (Holtburg → 0xDA55 halfway)', async () => {
-      const net = { latencyS: 4, concurrency: 2 };
-      const before = await runPopinWalk(dats, { ...walkPath('teleport'), net, legacy: true });
-      const after = await runPopinWalk(dats, { ...walkPath('teleport'), net });
-      expect(after.late.length).toBeLessThan(before.late.length);
-      expect(after.lateNear).toBe(0);
-      expect(after.neverDrawn).toBe(0);
-    }, 120_000);
-  });
-}

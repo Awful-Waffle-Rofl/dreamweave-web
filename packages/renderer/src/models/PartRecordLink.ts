@@ -42,4 +42,14 @@ export function linkedRecord(root: Root): ObjectRecord | undefined { return link
 type PartFramePublisher = (root: Root, rec: ObjectRecord) => void;
 let publisher: PartFramePublisher | null = null;
 export function setPartFramePublisher(fn: PartFramePublisher | null): void { publisher = fn; }
-export function requestPartFrames(root: Root, rec: ObjectRecord): void { if (publisher !== null) publisher(root, rec); }
+export function requestPartFrames(root: Root, rec: ObjectRecord): void {
+  if (publisher !== null) publisher(root, rec);
+  if (staticPublisher !== null) staticPublisher(root, rec);
+}
+
+/**
+ * C3-sc: the same request for a DAT static's or scenery's script anchor (`world/StaticAnchorRecords`), which has its own writer: the server objects' publisher ignores a root
+ * it does not know, and this one ignores every root that is not a static anchor.
+ */
+let staticPublisher: PartFramePublisher | null = null;
+export function setStaticPartFramePublisher(fn: PartFramePublisher | null): void { staticPublisher = fn; }

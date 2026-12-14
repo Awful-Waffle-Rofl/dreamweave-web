@@ -35,7 +35,7 @@ import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/Scen
 import { EnvCellRenderer } from '../../../packages/renderer/src/world/EnvCellRenderer.js';
 import { DungeonCollision } from '../../../packages/renderer/src/world/DungeonCollision.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../../../packages/renderer/src/world/ObjectCollision.js';
-import { LandblockObjectStreamer, type BlockInstancePool } from '../../../packages/renderer/src/world/LandblockObjectStreamer.js';
+import { LandblockObjectStreamer } from '../../../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { createLandblockSceneryBuilder } from '../../../packages/renderer/src/world/LandblockScenery.js';
 import { normalizeLandscapeDrawDistance } from '../../../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { SkyboxRenderer } from '../../../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -229,13 +229,9 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // main.ts:2593 - the outdoor collision world the streamer registers into (surface-cell containment reads it).
   const outdoorCollision = new DungeonCollision();
   const warn = { warn: (): void => {} };
-  // Census-only: count the entries each shown block hands each pool (the streamer sees the real pool behind it).
+  // C3-sc: the streamer no longer feeds these pools (acgl2 draws the statics, scenery and building shells from the dats), so they stay empty and the entry counts
+  // stay zero. This three-side census is compile-fixed only; D1 / T2 delete it.
   const entryCounts = { statics: new Map<number, number>(), buildings: new Map<number, number>(), scenery: new Map<number, number>() };
-  const counted = (pool: SceneryInstancePool, m: Map<number, number>): BlockInstancePool => ({
-    addBlock: (k, e) => { m.set(k, e.length); pool.addBlock(k, e); },
-    removeBlock: (k) => { m.delete(k); pool.removeBlock(k); },
-    setVisible: (v) => pool.setVisible(v),
-  });
 
   // main.ts:2650-2704 - the landblock object streamer. Not mirrored: staticScripts (particles and sounds only,
   // excluded from the census), blockData / trackMisses (streamed DATs only), rendererWarmup.noteAdded (compiles,
@@ -244,11 +240,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     cellDb,
     addToScene: (o) => { sceneManager.add(o); },
     removeFromScene: (o) => { sceneManager.scene.remove(o); },
-    instancer: sceneryInstancer,
-    buildingInstancer,
-    sceneryPool: counted(sceneryPool, entryCounts.scenery),
-    staticsPool: counted(staticsPool, entryCounts.statics),
-    buildingsPool: counted(buildingsPool, entryCounts.buildings),
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
@@ -277,7 +268,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const skybox = new SkyboxRenderer(regionDesc.skyInfo, regionDesc.gameTime);
   skybox.pinDayGroup(options.dayGroup ?? 0);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
-  sceneManager.scene.add(skybox.skyObject);
   sceneManager.scene.add(skybox.directionalLight);
   sceneManager.scene.add(skybox.ambient);
   const viewerLight = createViewerLight();

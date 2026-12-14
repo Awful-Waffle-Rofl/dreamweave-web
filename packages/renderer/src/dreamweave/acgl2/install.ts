@@ -627,7 +627,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The gradient under the sky objects: acgl2's whenever it draws the objects above it.
     if (deps.skyGradient && (gradAdopted || skyOn)) {
-      try { gradAdopted = deps.skyGradient.frame(skyOn ? a.skyGradient ?? null : null) !== null; } catch (err) {
+      try { gradAdopted = deps.skyGradient.frame(skyOn ? a.skyGradient ?? null : null) === 'taken'; } catch (err) {
         log('[acgl2] sky gradient threw', err);
         gradAdopted = false;
         try { deps.skyGradient.release(); } catch { /* the adopter forgets its books regardless */ }
