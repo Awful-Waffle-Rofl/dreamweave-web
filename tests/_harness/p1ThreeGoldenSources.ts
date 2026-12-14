@@ -15,6 +15,7 @@ import { TextureManager } from '../../packages/renderer/src/models/TextureManage
 import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
 import { oneProgOn, elidePartsOn } from '../../packages/renderer/src/dreamweave/perf/perfSwitch.js';
+import { applyPartTransforms, collectPartObjects } from '../../packages/renderer/src/animation/AnimatedEntity.js';
 import { ExamineFigurePoser } from '../../packages/renderer/src/ui/ExamineFigurePose.js';
 import type { AcFrameVec3 } from '@ac/world-geom/acFrame.js';
 import type { HeldPartFrame } from '@ac/world-geom/heldItem.js';
@@ -143,7 +144,11 @@ export function measureNametag(rig: NametagRig, c: NametagCase): NametagMeasure 
     item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
     attachHeldChild(mesh, mesh.getObjectByName(`part_${loc.partId}`)!, item, location, 9100);
   }
-  if (c.frames && c.motionTableId) rig.poser.pose(mesh, c.motionTableId);
+  if (c.frames && c.motionTableId) {
+    // The old ExamineFigurePoser.pose (removed in C1b-2b): the motion table's default-state rest frame written onto the part nodes.
+    const frames = rig.poser.restFrames(c.motionTableId);
+    if (frames) applyPartTransforms(collectPartObjects(mesh), frames);
+  }
   mesh.position.set(...NAMETAG_POS);
   mesh.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(mesh);
