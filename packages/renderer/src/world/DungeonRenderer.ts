@@ -7,7 +7,7 @@ import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
 import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
 import type { EnvCellRenderer } from './EnvCellRenderer.js';
 import { landblockX, landblockY } from '@ac/shared';
-import { disposeObjectTree } from '../models/MaterialOwnership.js';
+import type { StaticAnchorRecords } from './StaticAnchorRecords.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /** Cell origin in AC coords (before Y/Z swap), cached for proximity checks. */
@@ -19,17 +19,17 @@ interface CellInfo {
 }
 
 /**
- * DungeonRenderer — renders complete dungeons by loading and assembling
- * EnvCells within a landblock's interior space.
+ * DungeonRenderer — streams a dungeon's EnvCells around the player and keeps the
+ * dungeon view record (`record`) acgl2's cell feed reads. It builds no mesh (C3-cl):
+ * acgl2 draws the cells from the dats, so what a streamed cell holds here is its slot
+ * in the record and the group of script anchors of its statics (EnvCellRenderer.createCellAnchors).
  *
- * Supports proximity-based streaming: only cells near the player are loaded.
+ * Proximity-based streaming: only cells near the player are loaded.
  * As the player moves, nearby cells are loaded and distant ones unloaded.
  */
 export class DungeonRenderer {
   private cellDb: DatDatabase;
   private envCellRenderer: EnvCellRenderer;
-  private loadedDungeons = new Map<number, THREE.Group>();
-
   /** All cell origins for the active dungeon (for proximity lookup). */
   private cellInfos: CellInfo[] = [];
   /**
@@ -39,14 +39,14 @@ export class DungeonRenderer {
    * cells in the Holtburg academy, 1-2 % of a 6x-throttled frame.
    */
   private cellInfoById = new Map<number, CellInfo>();
-  /** Which cells are currently loaded as meshes. */
+  /** Which cells are currently streamed, with each one's group of static script anchors (empty for a cell with none). */
   private loadedCellMeshes = new Map<number, THREE.Group>();
   /**
-   * The streamed cells as records (C2-dg): one slot per loaded cell mesh, its `visible` the player's-PVS answer (applyPortalVisibility). The cell feed and the objects' cell test
-   * read it; the mesh's own `.visible` is no longer written. WRITER: this class only (slots follow `loadedCellMeshes` exactly).
+   * The streamed cells as records (C2-dg): one slot per streamed cell, its `visible` the player's-PVS answer (applyPortalVisibility). The cell feed and the objects' cell test
+   * read it. WRITER: this class only (slots follow `loadedCellMeshes` exactly).
    */
   readonly record = new DungeonViewRecord();
-  /** The parent group for the active streamed dungeon. */
+  /** The parent group for the active streamed dungeon: it holds the cells' script-anchor groups only. */
   private streamGroup: THREE.Group | null = null;
   /** Landblock world offset for proximity checks (AC coords). */
   private streamOffsetX = 0;
@@ -73,6 +73,8 @@ export class DungeonRenderer {
    * disposed (main.ts StaticScriptDriver).
    */
   staticScripts: { attach(root: THREE.Object3D): void; detach(root: THREE.Object3D): void } | null = null;
+  /** C3-sc / C3-cl: the records the streamed statics' emitters ride (world/StaticAnchorRecords). Each anchor is linked as its cell streams in and unlinked when it leaves. Absent (tests): anchors keep their node. */
+  anchorRecords: Pick<StaticAnchorRecords, 'link' | 'unlink'> | null = null;
 
   constructor(cellDb: DatDatabase, envCellRenderer: EnvCellRenderer) {
     this.cellDb = cellDb;
@@ -114,32 +116,6 @@ export class DungeonRenderer {
     }
 
     return cells;
-  }
-
-  /**
-   * Render all interior cells of a dungeon landblock into a single Three.js Group.
-   */
-  createDungeon(landblockId: number): THREE.Group | null {
-    const cached = this.loadedDungeons.get(landblockId);
-    if (cached) return cached;
-
-    const cellIds = this.findInteriorCells(landblockId);
-    if (cellIds.length === 0) return null;
-
-    const group = new THREE.Group();
-    group.name = `dungeon_${(landblockId >>> 16).toString(16).padStart(4, '0')}`;
-
-    for (const cellId of cellIds) {
-      const cellMesh = this.envCellRenderer.createCellMesh(cellId);
-      if (cellMesh) {
-        group.add(cellMesh);
-      }
-    }
-
-    if (group.children.length === 0) return null;
-
-    this.loadedDungeons.set(landblockId, group);
-    return group;
   }
 
   /** The camera ray's collision parts (a dungeon's cells' own geometry), or null. */
@@ -221,7 +197,7 @@ export class DungeonRenderer {
       const dist2 = dx * dx + dy * dy;
       if (dist2 <= loadR2) {
         const epoch = datMissEpoch();
-        const mesh = this.envCellRenderer.createCellMesh(info.cellId);
+        const mesh = this.envCellRenderer.createCellAnchors(info.cellId, (anchor, setup) => this.anchorRecords?.link(anchor, setup));
         if (mesh) {
           this.streamGroup.add(mesh);
           this.loadedCellMeshes.set(info.cellId, mesh);
@@ -252,19 +228,11 @@ export class DungeonRenderer {
   }
 
   /**
-   * ASSESS: dispose a streamed cell's GPU resources with correct ownership:
-   * geometry is always per-mesh (dispose it); the cell-geometry materials
-   * are per-cell clones (EnvCellRenderer buildCellGeometry `.clone()`) and
-   * are freed, while static-object meshes (torches/furniture) draw SHARED
-   * MaterialFactory-cached materials that must survive (disposing them
-   * forced a shader/program re-init for every other live mesh sharing it).
-   * PERF.1 instanced furniture batches free only their instance buffer.
-   * REND.shared-cached-material-disposed-faded — the one ownership rule
-   * (MaterialOwnership.disposeObjectTree) every dispose path now shares.
+   * A streamed cell leaves: its anchors' scripts stop and their records go back. (The cell holds no geometry or material: acgl2 owns what is drawn.)
    */
   private disposeCellMesh(root: THREE.Object3D): void {
     this.staticScripts?.detach(root);
-    disposeObjectTree(root);
+    if (this.anchorRecords) for (const anchor of root.children) this.anchorRecords.unlink(anchor);
   }
 
   /** Parse each cell's origin; a cell whose EnvCell is not resident yet waits for the next update. */
@@ -384,20 +352,12 @@ export class DungeonRenderer {
   }
 
   /**
-   * Get the number of cached dungeon renders.
-   */
-  get cacheSize(): number {
-    return this.loadedDungeons.size;
-  }
-
-  /**
    * Clear all cached dungeon data.
    */
   clear(): void {
-    this.loadedDungeons.clear();
     this.cellInfos = [];
     this.cellInfoById.clear();
-    // ASSESS: dispose streamed cells on teardown (was a silent drop)
+    // Streamed cells leave on teardown: their scripts stop and their records go back.
     for (const mesh of this.loadedCellMeshes.values()) {
       this.disposeCellMesh(mesh);
     }

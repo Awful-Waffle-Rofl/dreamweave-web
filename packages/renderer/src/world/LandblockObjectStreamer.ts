@@ -50,7 +50,7 @@ import { LandblockLoadScheduler, DEFAULT_LANDBLOCK_BUDGET_MS, type LoadPolicy, t
 import { objectUnloadRadius, objectRingRadius, OBJECT_PREFETCH_RINGS } from './LandscapeDrawDistance.js';
 import {
   collectBuildingStabCells, collectWalkableCells, buildBuildingGates, collectDrawingPortalPolys,
-  type SurfaceCellBlock, type BuildingGate, type Vec3 as ACVec3,
+  type BuildingGate, type Vec3 as ACVec3,
 } from './buildingCells.js';
 import { SurfaceCellRecord, type SurfaceBlockRecord, type SurfaceCellSlot } from '@ac/world-geom/records/cellVisibility.js';
 import { DegradeLod } from '../models/DegradeLod.js';
@@ -105,7 +105,8 @@ export interface LandblockObjectStreamerDeps {
   /** A block's objects were shown or hidden (the object ring): told to acgl2's world feed (dreamweave/acgl2/feed.ts), which loads the objects from the dats itself. */
   objectsShown?(blockKey: number, shown: boolean): void;
   envCells: {
-    createCellMesh(cellId: number): THREE.Object3D | null;
+    /** The group of a cell's static script anchors (EnvCellRenderer.createCellAnchors); null while the cell's data does not load. `onAnchor` runs for each anchor made. */
+    createCellAnchors(cellId: number, onAnchor?: (anchor: THREE.Object3D, setup: SetupModel) => void): THREE.Object3D | null;
     getCellCollisionData(cellId: number): { cellStruct: CellStruct; position: Frame; outsidePortalPolygonIds?: readonly number[]; neighborCellIds?: readonly number[] } | null;
     loadEnvCell(cellId: number): Pick<EnvCell, 'staticObjects' | 'cellPortals'> | null;
   };
@@ -188,17 +189,17 @@ interface ObjectBlock {
   by: number;
   /** Within the object ring (drawn); false = built but hidden (prefetch / hysteresis). */
   shown: boolean;
-  /** Per-object statics / building fallbacks + interior cell meshes. */
+  /** Per-object statics / building fallbacks + the interior cells' script-anchor groups. */
   objects: THREE.Object3D[];
   /** Objects THIS streamer hid (ring or sealed interior); restored when both allow. */
   suppressed: Set<THREE.Object3D>;
-  /** Building fallbacks + cell meshes — the camera/collision raycast list (loadedBuildingMeshes). */
+  /** Building fallbacks — the camera/collision raycast list (loadedBuildingMeshes). */
   raycastMeshes: THREE.Object3D[];
   collisionKeys: CollisionKey[];
-  /** Interior cells: render meshes built so far + stab set + doorway gates (null: no cells). */
-  cells: SurfaceCellBlock<THREE.Object3D> | null;
-  /** The same cells as records (cellVisibility.ts): one slot per built mesh, the drawn flag the surface rule writes and the acgl2 cell feed reads; shares `cells`' stab set and gates. */
+  /** Interior cells as records (cellVisibility.ts): one slot per built cell, the drawn flag the surface rule writes and the acgl2 cell feed reads, + stab set + doorway gates (null: no cells). */
   cellRecord: SurfaceBlockRecord | null;
+  /** The script-anchor group of each built cell (by cell index): what `objects` holds for a cell, kept to retire it by index. */
+  cellAnchors: Map<number, THREE.Object3D>;
   /** Slots THIS streamer hid (ring or sealed interior), as `suppressed` does for meshes. */
   suppressedSlots: Set<SurfaceCellSlot>;
   /**
@@ -396,9 +397,7 @@ export class LandblockObjectStreamer {
   /** blockKey → building/cell meshes for the camera raycast list. */
   readonly loadedBuildingMeshes = new Map<number, THREE.Object3D[]>();
   readonly buildingShells: BuildingShell[] = [];
-  /** CORE.14.b — blockKey → the SHOWN block's interior cells for the surface visibility rule. */
-  readonly surfaceCellRegistry = new Map<number, SurfaceCellBlock<THREE.Object3D>>();
-  /** The SHOWN blocks' interior cells as records: what the surface rule writes and the cell feed reads (the three meshes stay in `surfaceCellRegistry` until they are retired). */
+  /** The SHOWN blocks' interior cells as records: what the surface rule writes and the cell feed reads (blockKey → the block's cells). */
   readonly surfaceCellRecord = new SurfaceCellRecord();
   private _surfaceCellGeneration = 0; // bumped when a block's cells join / leave the registry
   /** Landblock statics + buildings placed since startup (a load-time statistic only). */
@@ -468,7 +467,7 @@ export class LandblockObjectStreamer {
     let shownBlocks = 0, shownModels = 0, cellMeshes = 0, demandCells = 0, collisionKeys = 0;
     for (const b of this.blocks.values()) {
       if (b.shown) { shownBlocks++; shownModels += b.modelsPlaced; }
-      cellMeshes += b.cells?.meshes.size ?? 0;
+      cellMeshes += b.cellRecord?.meshes.size ?? 0;
       demandCells += b.demandCells.size;
       collisionKeys += b.collisionKeys.length;
     }
@@ -727,15 +726,13 @@ export class LandblockObjectStreamer {
       const d = this.deps;
       if (shown) {
         d.objectsShown?.(block.key, true);
-        if (block.cells) {
-          this.surfaceCellRegistry.set(block.key, block.cells);
-          if (block.cellRecord) this.surfaceCellRecord.blocks.set(block.key, block.cellRecord);
+        if (block.cellRecord) {
+          this.surfaceCellRecord.blocks.set(block.key, block.cellRecord);
           this._surfaceCellGeneration++;
         }
       } else {
         d.objectsShown?.(block.key, false);
-        this.surfaceCellRecord.blocks.delete(block.key);
-        if (this.surfaceCellRegistry.delete(block.key)) this._surfaceCellGeneration++;
+        if (this.surfaceCellRecord.blocks.delete(block.key)) this._surfaceCellGeneration++;
       }
     }
     this.applyVisibility(block);
@@ -776,14 +773,13 @@ export class LandblockObjectStreamer {
    */
   ensureSurfaceCells(blockKey: number, cellIndices: Iterable<number>): number {
     const block = this.blocks.get(blockKey);
-    if (!block?.cells) return 0;
+    if (!block?.cellRecord) return 0;
     let built = 0;
     for (const idx of cellIndices) {
-      if (idx < 0x0100 || idx >= 0x0100 + block.numCells || block.cells.meshes.has(idx)) continue;
+      if (idx < 0x0100 || idx >= 0x0100 + block.numCells || block.cellRecord.meshes.has(idx)) continue;
       // DreamWeave collision-first: a pending block's stab cells come from its visual job, never as demand cells.
-      if (block.visualsPending && block.cells.stabSet.has(idx)) continue;
-      const mesh = this.buildDemandCellMesh(block, idx);
-      if (!mesh) continue;
+      if (block.visualsPending && block.cellRecord.stabSet.has(idx)) continue;
+      if (!this.buildDemandCellMesh(block, idx)) continue;
       block.demandCells.add(idx);
       built++;
     }
@@ -799,16 +795,16 @@ export class LandblockObjectStreamer {
    * missed is dropped once the files land and the surface rule rebuilds it
    * on the next frame (surfaceCellGeneration).
    */
-  private buildDemandCellMesh(block: ObjectBlock, idx: number): THREE.Object3D | null {
+  private buildDemandCellMesh(block: ObjectBlock, idx: number): boolean {
     const track = this.deps.trackMisses;
     if (!track) return this.buildCellMesh(block, idx);
-    const { result: mesh, missed, settled } = track(() => this.buildCellMesh(block, idx));
+    const { result: ok, missed, settled } = track(() => this.buildCellMesh(block, idx));
+    const mesh = block.cellAnchors.get(idx);
     if (missed) {
       settled.then(() => {
-        if (this.blocks.get(block.key) !== block || !block.cells) return;
-        const built = block.cells.meshes.get(idx);
+        if (this.blocks.get(block.key) !== block || !block.cellRecord) return;
+        const built = block.cellAnchors.get(idx);
         if (built && built === mesh) {
-          block.cells.meshes.delete(idx);
           this.dropCellSlot(block, idx);
           block.demandCells.delete(idx);
           this.dropObject(block, built);
@@ -817,7 +813,7 @@ export class LandblockObjectStreamer {
         this._surfaceCellGeneration++;
       }, () => { /* failed fetch: keep what was built */ });
     }
-    return mesh;
+    return ok;
   }
 
   /**
@@ -828,11 +824,10 @@ export class LandblockObjectStreamer {
   retireSurfaceCells(keepBlockKey: number): number {
     let retired = 0;
     for (const block of this.blocks.values()) {
-      if (block.key === keepBlockKey || block.demandCells.size === 0 || !block.cells) continue;
+      if (block.key === keepBlockKey || block.demandCells.size === 0 || !block.cellRecord) continue;
       for (const idx of block.demandCells) {
-        const mesh = block.cells.meshes.get(idx);
+        const mesh = block.cellAnchors.get(idx);
         if (!mesh) continue;
-        block.cells.meshes.delete(idx);
         this.dropCellSlot(block, idx);
         this.dropObject(block, mesh);
         this.deleteCellCollision(block, idx);
@@ -845,30 +840,34 @@ export class LandblockObjectStreamer {
 
   /** Drop a retired cell's slot (and its suppression mark) from the record. */
   private dropCellSlot(block: ObjectBlock, idx: number): void {
+    block.cellAnchors.delete(idx);
     const slot = block.cellRecord?.meshes.get(idx);
     if (!slot || !block.cellRecord) return;
     block.cellRecord.meshes.delete(idx);
     block.suppressedSlots.delete(slot);
   }
 
-  /** Build + register one interior cell's render mesh (hidden until the surface rule shows it). */
-  private buildCellMesh(block: ObjectBlock, idx: number): THREE.Object3D | null {
+  /**
+   * Register one interior cell: its slot in the cell record (hidden until the surface rule shows it) and the group of its statics' script anchors. acgl2 draws the cell
+   * from the dats (C3-cl), so no mesh is built; false when the cell's data does not load yet.
+   */
+  private buildCellMesh(block: ObjectBlock, idx: number): boolean {
     const cellId = ((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16)) | idx) >>> 0;
-    let mesh: THREE.Object3D | null = null;
-    try { mesh = this.deps.envCells.createCellMesh(cellId); } catch (err) {
+    let anchors: THREE.Object3D | null = null;
+    try { anchors = this.deps.envCells.createCellAnchors(cellId, (anchor, setup) => this.deps.anchorRecords?.link(anchor, setup)); } catch (err) {
       this.deps.warn.warn(`EnvCell 0x${cellId.toString(16)} failed to build`, err);
     }
-    if (!mesh) return null;
-    mesh.visible = block.cells!.stabSet.has(idx);
-    this.deps.addToScene(mesh);
-    this.deps.staticScripts?.attach(mesh);
-    block.objects.push(mesh);
-    block.raycastMeshes.push(mesh);
-    block.cells!.meshes.set(idx, mesh);
-    block.cellRecord!.meshes.set(idx, { visible: block.cells!.stabSet.has(idx) });
+    if (!anchors) return false;
+    const inStabSet = block.cellRecord!.stabSet.has(idx);
+    anchors.visible = inStabSet;
+    this.deps.addToScene(anchors);
+    this.deps.staticScripts?.attach(anchors);
+    block.objects.push(anchors);
+    block.cellAnchors.set(idx, anchors);
+    block.cellRecord!.meshes.set(idx, { visible: inStabSet });
     this.setCellCollision(block, cellId, idx);
     this._cellMeshesBuilt++;
-    return mesh;
+    return true;
   }
 
   /** Add one per-object mesh (or script anchor) a block owns to the scene. */
@@ -924,6 +923,8 @@ export class LandblockObjectStreamer {
   private dropObject(block: ObjectBlock, obj: THREE.Object3D): void {
     this.deps.staticScripts?.detach(obj);
     this.deps.anchorRecords?.unlink(obj);
+    // A cell's anchor group: its children are the linked anchors.
+    if (obj.userData.envCellId !== undefined) for (const c of obj.children) this.deps.anchorRecords?.unlink(c);
     this.deps.removeFromScene(obj);
     // REND.shared-cached-material-disposed-faded — only owned materials go.
     disposeObjectTree(obj);
@@ -961,7 +962,7 @@ export class LandblockObjectStreamer {
     const block: ObjectBlock = {
       key: blockKey, bx: blockX, by: blockY, shown: false,
       objects: [], suppressed: new Set(), raycastMeshes: [],
-      collisionKeys: [], cells: null, cellRecord: null, suppressedSlots: new Set(), demandCells: new Set(), numCells: 0, modelsPlaced: 0,
+      collisionKeys: [], cellRecord: null, cellAnchors: new Map(), suppressedSlots: new Set(), demandCells: new Set(), numCells: 0, modelsPlaced: 0,
     };
 
     // A block without a LandblockInfo (CLandBlock::lbi_exists == 0) still
@@ -1018,7 +1019,7 @@ export class LandblockObjectStreamer {
     try {
       for (const idx of block.deferredCells ?? []) {
         if (this.blocks.get(block.key) !== block) return;
-        if (!block.cells || block.cells.meshes.has(idx)) continue;
+        if (!block.cellRecord || block.cellRecord.meshes.has(idx)) continue;
         try {
           if (this.buildCellMesh(block, idx)) added = true;
         } catch (err) {
@@ -1171,7 +1172,6 @@ export class LandblockObjectStreamer {
         }
         blockGates.push(...doorGates);
       }
-      block.cells = { meshes: new Map(), stabSet, gates: blockGates };
       block.cellRecord = { meshes: new Map(), stabSet, gates: blockGates };
 
       const envCache = new Map<number, Pick<EnvCell, 'staticObjects' | 'cellPortals'> | null>();
