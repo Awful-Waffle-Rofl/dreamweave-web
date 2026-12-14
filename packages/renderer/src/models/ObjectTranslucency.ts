@@ -392,7 +392,7 @@ function partIndexOf(name: string): number {
 /**
  * Mirror one part's flags into its object's record (C1a-2): the part's translucency (millionths), its draw-state bit, whether one of its direct children is a mesh marked
  * not drawn (the feed's own test), and the luminosity / diffuse a script wrote on it. Reads what the writers above just left on the part, so it is the single place the
- * three flags and the record agree. A part of an unlinked root (a clone, a held copy's part, a preview figure) writes nothing; a part that is itself a root (a bare mesh:
+ * three flags and the record agree. A part of an unlinked root (a clone, a preview figure) writes nothing; a held copy's part writes the COPY's record (the copy root is linked to it, `HeldRecords`); a part that is itself a root (a bare mesh:
  * no `part_N` child, so no slots) neither. Allocates nothing.
  */
 export function recordPart(part: THREE.Object3D): void {

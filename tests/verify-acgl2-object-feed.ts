@@ -282,7 +282,7 @@ describe('the recorded session', () => {
   const held = objs.filter((o) => o.wielderId);
 
   // The fixture objects are shared by the tests of this block: whatever a test hung on them (a held-copy node, a per-part flag) goes in every case, pass or fail.
-  afterEach(() => { for (const o of objs) if (o.mesh) o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) n.parent.remove(n); }); });
+  afterEach(() => { for (const o of objs) if (o.mesh) { o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) n.parent.remove(n); }); refreshRecord(o.mesh); } });
 
   it('the recording is what these tests assume', () => {
     expect(created.length).toBe(65);
