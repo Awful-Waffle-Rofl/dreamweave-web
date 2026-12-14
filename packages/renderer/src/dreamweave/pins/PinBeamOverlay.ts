@@ -1,24 +1,28 @@
 /**
- * DreamWeave world pins: the light beams. One pooled beam per slot (slot N always uses pool entry N, so a pin keeps
- * its mesh, material and label texture for the whole session): an additive, translucent column that starts
+ * DreamWeave world pins: the light beams. One pooled beam per slot (slot N always uses slot N's state and label texture for the whole session): an additive, translucent column that starts
  * PIN_BEAM_LIFT_M metres above the pin (so it never runs through the NPC or player standing there), fades in from
  * nothing over the next PIN_BEAM_FADE_M metres, then rises PIN_BEAM_HEIGHT metres, fading to nothing at the top, with a
  * thin brighter core. Within PIN_LABEL_RANGE metres a soft ground light pool (a disc with a radial falloff and no hard
  * edge, drawn depth-tested so an opaque model covers it) appears too, and for a player pin a "<label> <distance>" sprite. The
  * quest pin has no world label (QuestDirectionMarker shows its distance, the tracker its step); its indoor marker is the pool only.
  *
- * Every object is a top-level scene child (so the indoor two-pass draw can place it by its position) with
- * userData.indoorAnchor, raycast disabled (never under the mouse) and fog off. Beams never draw while the viewer is
- * indoors. A FAR beam (beamPlacement clamps it to <= 1500 m) is drawn at far-plane depth, see patchFarBeamDepth.
- * Label textures are rebuilt only when their text changes (distance rounded to 10 m) and the pin's world position
- * is cached per entry. The one per-frame allocation left is beamPlacement's small result object: up to 5 a frame.
+ * THREE-FREE: the beam and pool meshes (shared by every slot) and each slot's label canvas are defined in the marker record (packages/world-geom/src/records/markers.ts) and `emit()`
+ * writes the frame's items into it (beam, pool, label per slot). Beams never draw while the viewer is indoors. A FAR beam (beamPlacement clamps it to <= 1500 m) is flagged `far` on its item,
+ * which acgl2 draws at far-plane depth. Label canvases are redrawn only when their text changes (distance rounded to 10 m) and the pin's world position
+ * is cached per entry. The one per-frame allocation left in `update` is beamPlacement's small result object: up to 5 a frame; `emit` allocates nothing.
  */
-import * as THREE from 'three';
-import { nametagTextCanvas, nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/Nametags.js';
+import { nametagTextCanvas } from '../../scene/Nametags.js';
 import type { PinEntry } from './pinWire.js';
 import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 import { PIN_COLORS, beamPlacement, beamVisible, formatPinDistance, pinWorld, type Vec3 } from './pinPlacement.js';
+import { flatRing, linearOfHex } from '../markerGeometry.js';
+import {
+  BLEND_ADDITIVE, BLEND_NORMAL, CULL_NONE, MARKER_QUAD, SHADE_COLOR, SHADE_SPRITE, type MarkerRecord, type MarkerTextureSourceRec,
+} from '@ac/world-geom/records/markers.js';
+
+/** The slice of a camera the overlays read (a THREE.PerspectiveCamera satisfies it): the far plane and the position. */
+export interface CameraLike { readonly far: number; readonly position: { readonly x: number; readonly y: number; readonly z: number } }
 
 /** Height of a beam above its pin, metres. */
 export const PIN_BEAM_HEIGHT = 400;
@@ -35,11 +39,6 @@ export function pinBeamBaseAlpha(heightM: number): number {
 export const PIN_LABEL_RANGE = 60;
 /** The pool: one entry per slot. */
 export const PIN_SLOT_COUNT = 5;
-/** Name of every beam mesh (top-level scene child). */
-export const PIN_BEAM_NAME = 'pin-beam';
-export const PIN_POOL_NAME = 'pin-pool';
-export const PIN_LABEL_NAME = 'pin-label';
-
 /** Outer beam radius in metres, and the least on-screen half-width (radius per metre of camera distance) it keeps. */
 export const PIN_BEAM_RADIUS = 0.5;
 export const PIN_BEAM_RADIUS_PER_METRE = 0.003;
@@ -79,31 +78,8 @@ const LABEL_SIZE_PER_METRE = 0.027;
 const LABEL_SIZE_MIN = 0.45;
 const LABEL_SIZE_MAX = 1.6;
 const SEGMENTS = 12;
-
-/** The vertex-shader uniform that marks a far beam, and the material.userData key holding that uniform's `{ value }`. */
-export const PIN_FAR_DEPTH_UNIFORM = 'uPinFar';
-export const PIN_FAR_DEPTH_KEY = 'pinFarDepth';
-/** Clip z/w of a far beam: 1 - 1e-6, i.e. behind all geometry except the last ~2% before the far plane, which fog
- * already hides (24-bit depth steps are about 6e-8; a smaller margin would be only a step or two). */
-export const PIN_FAR_DEPTH_Z_SCALE = 1 - 1e-6;
-/** Program cache key suffix: the patched program is shared by every slot and the warmup beam. */
-const PIN_FAR_PROGRAM_KEY = 'dwPinFar';
-const PROJECT_VERTEX_ANCHOR = '#include <project_vertex>';
-
-/**
- * Pin a far beam to the far plane. beamPlacement draws a pin beyond its limit at that limit (<= 1500 m) along the real
- * bearing, so with real depth any hill, mountain or horizon-ring terrain beyond 1500 m would fail the depth test against the
- * beam and the beam would show in front of land the pin is really behind. With the flag set the clip z becomes w * (1 - 1e-6),
- * which any drawn geometry beats; depth test stays on (so it is hidden by them) and depth write stays off (so it hides
- * nothing). The flag is a uniform, not a define, so near and far share one program. Throws when three's anchor moved.
- */
-export function patchFarBeamDepth(vertexShader: string): string {
-  if (!vertexShader.includes(PROJECT_VERTEX_ANCHOR)) throw new Error('pins: the beam vertex shader lost its project_vertex anchor');
-  return `uniform float ${PIN_FAR_DEPTH_UNIFORM};\n` + vertexShader.replace(
-    PROJECT_VERTEX_ANCHOR,
-    `${PROJECT_VERTEX_ANCHOR}\n  if ( ${PIN_FAR_DEPTH_UNIFORM} > 0.5 ) gl_Position.z = gl_Position.w * ${PIN_FAR_DEPTH_Z_SCALE.toFixed(7)};`,
-  );
-}
+/** Draw order of a label (after the alpha world; three's sprite renderOrder). */
+const LABEL_ORDER = 11;
 
 /**
  * A tube of `radius` 1 and `height`, from vertex colour `bottom` to black at the top (additive: black adds nothing). With `ramp`
@@ -129,27 +105,26 @@ function addTube(pos: number[], col: number[], idx: number[], radius: number, bo
   }
 }
 
+/** A mesh as plain arrays: vertex colours carry the fade / falloff. */
+export interface ColorMesh { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
+
 /**
- * Beam + core in one geometry (one draw): vertex colours carry the fade, the material's colour carries the slot.
+ * Beam + core in one mesh (one draw): vertex colours carry the fade, the item's colour carries the slot.
  * `height` is the column's top in metres above the pin. `ramp` false leaves the base at y 0 and full strength (the Nav
- * waypoint's beam, which scales this geometry); true lifts the base to PIN_BEAM_LIFT_M with the fade-in above it.
+ * waypoint's beam, which scales this mesh); true lifts the base to PIN_BEAM_LIFT_M with the fade-in above it.
  */
-export function pinBeamGeometry(height: number = PIN_BEAM_HEIGHT, ramp = true): THREE.BufferGeometry {
+export function pinBeamGeometry(height: number = PIN_BEAM_HEIGHT, ramp = true): ColorMesh {
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
   addTube(pos, col, idx, 1, 0.55, height, ramp);
   addTube(pos, col, idx, CORE_FRACTION, 1, height, ramp);
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx);
-  return g;
+  return { positions: Float32Array.from(pos), colors: Float32Array.from(col), indices: Uint32Array.from(idx) };
 }
 
 /**
  * A flat disc of radius 1 in the XZ plane for the ground light pool: a centre vertex and POOL_RINGS rings with vertex colours
  * pinPoolFalloff(r), so additive blending gives a soft glow with no visible edge.
  */
-export function pinPoolGeometry(): THREE.BufferGeometry {
+export function pinPoolGeometry(): ColorMesh {
   const segs = 48;
   const pos: number[] = [0, 0, 0], col: number[] = [1, 1, 1], idx: number[] = [];
   for (let ring = 1; ring <= POOL_RINGS; ring++) {
@@ -168,42 +143,40 @@ export function pinPoolGeometry(): THREE.BufferGeometry {
       idx.push(inner + i, outer + i, outer + n, inner + i, outer + n, inner + n);
     }
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx);
-  return g;
+  return { positions: Float32Array.from(pos), colors: Float32Array.from(col), indices: Uint32Array.from(idx) };
 }
 
 /** A flat ring of radius 1 in the XZ plane (white vertex colours): the Nav waypoint's ground ring. The pins use pinPoolGeometry. */
-export function pinRingGeometry(): THREE.BufferGeometry {
-  const g = new THREE.RingGeometry(0.85, 1, 48);
-  g.rotateX(-Math.PI / 2);
-  const n = g.getAttribute('position').count;
-  g.setAttribute('color', new THREE.Float32BufferAttribute(new Array<number>(n * 3).fill(1), 3));
-  return g;
+export function pinRingGeometry(): ColorMesh {
+  const r = flatRing(0.85, 1, 48);
+  return { positions: r.positions, colors: new Float32Array(r.positions.length).fill(1), indices: r.indices };
 }
 
-export const canvasPinLabelFactory: NametagTextureFactory = (text, css) => {
-  const canvas = nametagTextCanvas(text, css);
-  return canvas ? nametagTextureFromCanvas(canvas) : null;
-};
+/** Makes a label's canvas for a text in a CSS colour, or null when it cannot be drawn (no 2D canvas). */
+export type PinLabelFactory = (text: string, css: string) => MarkerTextureSourceRec | null;
+export const canvasPinLabelFactory: PinLabelFactory = (text, css) => nametagTextCanvas(text, css);
 
 /** What a slot draws: any pin-shaped place (a player pin entry or the quest pin). */
 type PinPoint = Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z' | 'label'>;
 
-interface Slot {
-  /** CSS colour of the beam and label. */
-  css: string;
-  beam: THREE.Mesh;
-  pool: THREE.Mesh;
-  /** Quest slot only: the beam's material colour is scaled by beamK (the slot colour times an intensity), so no geometry changes. */
-  quest: { base: THREE.Color; beamK: number } | null;
-  label: THREE.Sprite;
+/** One slot's drawn state, read by `emit` (and by tests through `slotOf`). */
+export interface PinSlot {
+  /** CSS colour of the beam and label, and its LINEAR r, g, b. */
+  readonly css: string;
+  readonly rgb: readonly [number, number, number];
+  readonly isQuest: boolean;
+  /** The label's texture id in the record. */
+  readonly tex: number;
+  beamOn: boolean; poolOn: boolean; labelOn: boolean;
+  /** The beam's place and half-width in metres (its height scale is 1), whether it is a far one (far-plane depth), and the quest slot's colour scale. */
+  bx: number; by: number; bz: number; radius: number; far: boolean; beamK: number;
+  px: number; py: number; pz: number;
+  /** The label quad's centre and size in metres. */
+  lx: number; ly: number; lz: number; lsx: number; lsy: number;
   /** Entry and world position last computed (the store hands out the same entry objects until it changes). */
   entry: PinPoint | null;
   world: Vec3;
-  /** What the label texture shows now. */
+  /** What the label canvas shows now. */
   text: string;
   aspect: number;
   /** Label inputs of the last build, compared as numbers so a steady frame builds no strings. */
@@ -212,92 +185,55 @@ interface Slot {
 }
 
 export class PinBeamOverlay {
-  private readonly slots: Slot[] = [];
-  private readonly beamGeo = pinBeamGeometry();
-  private readonly poolGeo = pinPoolGeometry();
-  private readonly added = new Set<THREE.Object3D>();
+  private readonly slots: PinSlot[] = [];
+  private readonly beamMesh: number;
+  private readonly poolMesh: number;
   /** Per update: which slots have a pin to draw (reused, so a frame allocates no flag array). */
   private readonly live = new Uint8Array(PIN_SLOT_COUNT);
-  /** Label textures built since construction (tests: unchanged text builds nothing). */
+  /** Label canvases drawn since construction (tests: unchanged text draws nothing). */
   textureDraws = 0;
 
   constructor(
-    private readonly scene: THREE.Object3D,
-    private readonly textures: NametagTextureFactory = canvasPinLabelFactory,
+    private readonly record: MarkerRecord,
+    private readonly textures: PinLabelFactory = canvasPinLabelFactory,
   ) {
-    for (let i = 0; i < PIN_SLOT_COUNT; i++) this.slots.push(this.makeSlot(i, PIN_COLORS[i]));
-    this.slots.push(this.makeSlot(PIN_SLOT_COUNT, QUEST_PIN_COLOR));
+    const beam = pinBeamGeometry(), pool = pinPoolGeometry();
+    this.beamMesh = record.allocMeshId();
+    record.defineMesh(this.beamMesh, beam.positions, beam.indices, null, beam.colors);
+    this.poolMesh = record.allocMeshId();
+    record.defineMesh(this.poolMesh, pool.positions, pool.indices, null, pool.colors);
+    for (let i = 0; i < PIN_SLOT_COUNT; i++) this.slots.push(this.makeSlot(PIN_COLORS[i], false));
+    this.slots.push(this.makeSlot(QUEST_PIN_COLOR, true));
   }
 
-  /** The additive vertex-colour beam material (far-depth patched; one per beam, plus one per pool). */
-  private makeMaterial(css: string): THREE.MeshBasicMaterial {
-    const mat = new THREE.MeshBasicMaterial({
-      color: css, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
-      depthTest: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
-    });
-    // Far beams (and only they) are drawn at far-plane depth. One uniform object per material, written in place().
-    const farFlag = { value: 0 };
-    mat.userData[PIN_FAR_DEPTH_KEY] = farFlag;
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms[PIN_FAR_DEPTH_UNIFORM] = farFlag;
-      shader.vertexShader = patchFarBeamDepth(shader.vertexShader);
+  private makeSlot(css: string, isQuest: boolean): PinSlot {
+    return {
+      css, rgb: linearOfHex(css), isQuest, tex: this.record.allocTextureId(),
+      beamOn: false, poolOn: false, labelOn: false, bx: 0, by: 0, bz: 0, radius: PIN_BEAM_RADIUS, far: false, beamK: 1, px: 0, py: 0, pz: 0, lx: 0, ly: 0, lz: 0, lsx: 1, lsy: 1,
+      entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '',
     };
-    mat.customProgramCacheKey = () => PIN_FAR_PROGRAM_KEY;
-    return mat;
-  }
-
-  private makeSlot(i: number, css: string): Slot {
-    const mat = this.makeMaterial(css);
-    const beam = new THREE.Mesh(this.beamGeo, mat);
-    beam.name = PIN_BEAM_NAME;
-    const isQuest = i === PIN_SLOT_COUNT;
-    // The pool gets its own material so its intensity differs from the beam's.
-    const poolMat = this.makeMaterial(css);
-    poolMat.color.multiplyScalar(isQuest ? QUEST_POOL_INTENSITY : PLAYER_POOL_INTENSITY);
-    const pool = new THREE.Mesh(this.poolGeo, poolMat);
-    pool.name = PIN_POOL_NAME;
-    pool.scale.setScalar(PIN_POOL_RADIUS);
-    const label = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: true, depthWrite: false, fog: false }));
-    label.name = PIN_LABEL_NAME;
-    label.center.set(0.5, 0);
-    label.renderOrder = 11;
-    beam.userData.slot = pool.userData.slot = label.userData.slot = i + 1;
-    for (const o of [beam, pool, label]) {
-      o.visible = false;
-      o.raycast = () => {}; // never under the mouse
-      // Indoors the world draws in two passes (scene/IndoorView.ts): each object is a top-level child placed by its own position.
-      o.userData.indoorAnchor = (out: THREE.Vector3) => out.copy(o.position);
-    }
-    const quest = isQuest ? { base: new THREE.Color(css), beamK: -1 } : null;
-    return { css, beam, pool, quest, label, entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '' };
   }
 
   /** Beams currently drawn (tests). */
   get visibleCount(): number {
     let n = 0;
-    for (const s of this.slots) if (s.beam.visible) n++;
+    for (const s of this.slots) if (s.beamOn) n++;
     return n;
   }
-  beamOf(slot: number): THREE.Mesh | null { return this.slots[slot - 1]?.beam ?? null; }
-  poolOf(slot: number): THREE.Mesh | null { return this.slots[slot - 1]?.pool ?? null; }
-  labelOf(slot: number): THREE.Sprite | null { return this.slots[slot - 1]?.label ?? null; }
+  /** A slot's state, 1-based (tests; null for an unknown slot). */
+  slotOf(slot: number): PinSlot | null { return this.slots[slot - 1] ?? null; }
 
-  private show(o: THREE.Object3D, on: boolean): void {
-    if (on && !this.added.has(o)) { this.scene.add(o); this.added.add(o); }
-    o.visible = on;
-  }
-
-  private hide(s: Slot): void {
-    s.beam.visible = false;
-    s.pool.visible = false;
-    s.label.visible = false;
+  private hide(s: PinSlot): void {
+    s.beamOn = false;
+    s.poolOn = false;
+    s.labelOn = false;
   }
 
   /**
    * Each frame: the beams for `entries`. `viewer` is the player's world position, `viewerIndoors` hides everything,
    * `camera` gives the far plane (haze may shorten it) and the distance a far beam's width is scaled by.
    */
-  update(entries: readonly PinEntry[], viewer: Vec3, viewerIndoors: boolean, camera: THREE.PerspectiveCamera): void {
+  update(entries: readonly PinEntry[], viewer: Vec3, viewerIndoors: boolean, camera: CameraLike): void {
     const live = this.live;
     live.fill(0);
     if (!viewerIndoors) {
@@ -315,12 +251,11 @@ export class PinBeamOverlay {
   get questSlotIndex(): number { return PIN_SLOT_COUNT; }
 
   /**
-   * Each frame: the quest pin in its own pooled entry (gold; it never takes a player slot). `pin` is the EFFECTIVE pin (questPin.ts
-   * effectiveQuestPin: null when disabled, untracked, hidden by the player; an other-realm target shows only as the current route leg while Directions are on). Mode Beam draws the tall beam
+   * Each frame: the quest pin in its own pooled entry (gold; it never takes a player slot). `pin` is the EFFECTIVE pin (questPin.ts effectiveQuestPin: null when disabled, untracked, hidden by the player; an other-realm target shows only as the current route leg while Directions are on). Mode Beam draws the tall beam
    * like a player pin (outdoors only); IndoorMarker draws a ground pool (no column, no label) while the viewer is indoors in the
    * pin's landblock; Unreachable draws nothing in the world. `viewerCellId` is the radar's viewer cell.
    */
-  updateQuest(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: THREE.PerspectiveCamera): void {
+  updateQuest(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: CameraLike): void {
     const s = this.slots[PIN_SLOT_COUNT];
     const d = questPinDecision(pin, viewerIndoors, viewerCellId);
     if (pin && d.beam) { this.place(s, pin, viewer, camera); return; }
@@ -329,98 +264,110 @@ export class PinBeamOverlay {
   }
 
   /** The pool at an indoor pin: always shown (no range gate), never far; the beam is hidden. */
-  private placeIndoor(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
+  private placeIndoor(s: PinSlot, e: PinPoint, viewer: Vec3, camera: CameraLike): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
     const p = beamPlacement(viewer, s.world, camera.far);
-    s.beam.visible = false;
-    s.pool.position.set(p.x, p.y + POOL_LIFT, p.z);
-    this.show(s.pool, true);
-    s.label.visible = false; // the quest pin has no world label: the direction marker shows its distance, the tracker its step
+    s.beamOn = false;
+    s.px = p.x; s.py = p.y + POOL_LIFT; s.pz = p.z;
+    s.poolOn = true;
+    s.labelOn = false; // the quest pin has no world label: the direction marker shows its distance, the tracker its step
   }
 
-  /** Writes the quest slot's beam colour when its intensity changed (no allocation, no geometry rebuild). */
-  private scaleQuest(s: Slot, beamK: number): void {
-    const q = s.quest;
-    if (!q) return;
-    if (beamK !== q.beamK) { q.beamK = beamK; (s.beam.material as THREE.MeshBasicMaterial).color.copy(q.base).multiplyScalar(beamK); }
-  }
-
-  private place(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
+  private place(s: PinSlot, e: PinPoint, viewer: Vec3, camera: CameraLike): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
     const p = beamPlacement(viewer, s.world, camera.far);
     const cp = camera.position;
     const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
     // Constant on-screen width where the beam is far: the radius grows with the camera's distance.
     const radius = Math.max(PIN_BEAM_RADIUS, camDist * PIN_BEAM_RADIUS_PER_METRE);
-    (s.beam.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY].value = p.far ? 1 : 0;
-    s.beam.position.set(p.x, p.y, p.z);
-    s.beam.scale.set(radius, 1, radius);
-    this.show(s.beam, true);
-    if (s.quest) this.scaleQuest(s, questBeamIntensity(camDist));
+    s.far = p.far;
+    s.bx = p.x; s.by = p.y; s.bz = p.z; s.radius = radius;
+    s.beamOn = true;
+    if (s.isQuest) s.beamK = questBeamIntensity(camDist);
     const close = !p.far && p.distance <= PIN_LABEL_RANGE;
     if (close) {
-      s.pool.position.set(p.x, p.y + POOL_LIFT, p.z);
-      this.show(s.pool, true);
-      if (s.quest) s.label.visible = false; // as placeIndoor: no world label for the quest pin
+      s.px = p.x; s.py = p.y + POOL_LIFT; s.pz = p.z;
+      s.poolOn = true;
+      if (s.isQuest) s.labelOn = false; // as placeIndoor: no world label for the quest pin
       else this.label(s, e, p, camDist);
     } else {
-      s.pool.visible = false;
-      s.label.visible = false;
+      s.poolOn = false;
+      s.labelOn = false;
     }
   }
 
   /** A player pin's "<label> <distance>" sprite (the quest pin has none). */
-  private label(s: Slot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number): void {
+  private label(s: PinSlot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number): void {
     const dist10 = Math.round(p.distance / 10) * 10;
-    const mat = s.label.material;
     if (dist10 !== s.labelDist10 || e.label !== s.labelName) {
       s.labelDist10 = dist10;
       s.labelName = e.label;
       const d = formatPinDistance(dist10);
       const text = e.label ? `${e.label} ${d}` : d;
       if (text !== s.text) {
-        const t = this.textures(text, s.css);
-        if (!t) {
+        const canvas = this.textures(text, s.css);
+        if (!canvas || !this.record.defineTexture(s.tex, canvas)) {
           // Cannot draw (no 2D canvas): show nothing rather than the previous text, and do not retry every frame
           // (the key above is already recorded, so the next try is when the text next changes).
-          mat.map?.dispose();
-          mat.map = null;
-          mat.needsUpdate = true;
+          this.record.removeTexture(s.tex);
           s.text = '';
-          s.label.visible = false;
+          s.labelOn = false;
           return;
         }
         this.textureDraws++;
-        mat.map?.dispose();
-        mat.map = t.texture;
-        mat.needsUpdate = true;
         s.text = text;
-        s.aspect = t.height > 0 ? t.width / t.height : 1;
+        s.aspect = canvas.height > 0 ? canvas.width / canvas.height : 1;
       }
     }
-    if (!mat.map) { s.label.visible = false; return; }
+    if (!this.record.hasTexture(s.tex)) { s.labelOn = false; return; }
     const size = Math.min(LABEL_SIZE_MAX, Math.max(LABEL_SIZE_MIN, camDist * LABEL_SIZE_PER_METRE));
-    s.label.position.set(p.x, p.y + LABEL_LIFT, p.z);
-    s.label.scale.set(size * s.aspect, size, 1);
-    this.show(s.label, true);
+    // The label stands ON its anchor (three's sprite centre (0.5, 0)): the quad's centre is half its height above LABEL_LIFT.
+    s.lx = p.x; s.ly = p.y + LABEL_LIFT + size * 0.5; s.lz = p.z;
+    s.lsx = size * s.aspect; s.lsy = size;
+    s.labelOn = true;
   }
 
-  /** Every beam hidden (the pool and its textures stay). */
+  /** Writes this frame's items into the record (call once per drawn frame, after the record's `begin()`): per slot the beam, the pool and the label. Allocates nothing. */
+  emit(): void {
+    const rec = this.record;
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      if (s.beamOn) {
+        const it = rec.next();
+        it.mesh = this.beamMesh;
+        it.x = s.bx; it.y = s.by; it.z = s.bz;
+        it.sx = it.sz = s.radius;
+        it.r = s.rgb[0] * s.beamK; it.g = s.rgb[1] * s.beamK; it.b = s.rgb[2] * s.beamK;
+        it.blend = BLEND_ADDITIVE; it.shade = SHADE_COLOR; it.cull = CULL_NONE; it.far = s.far;
+      }
+      if (s.poolOn) {
+        const it = rec.next();
+        const k = s.isQuest ? QUEST_POOL_INTENSITY : PLAYER_POOL_INTENSITY;
+        it.mesh = this.poolMesh;
+        it.x = s.px; it.y = s.py; it.z = s.pz;
+        it.sx = it.sy = it.sz = PIN_POOL_RADIUS;
+        it.r = s.rgb[0] * k; it.g = s.rgb[1] * k; it.b = s.rgb[2] * k;
+        it.blend = BLEND_ADDITIVE; it.shade = SHADE_COLOR; it.cull = CULL_NONE;
+      }
+      if (s.labelOn) {
+        const it = rec.next();
+        it.mesh = MARKER_QUAD;
+        it.x = s.lx; it.y = s.ly; it.z = s.lz;
+        it.sx = s.lsx; it.sy = s.lsy; it.sz = 1;
+        it.blend = BLEND_NORMAL; it.shade = SHADE_SPRITE; it.tex = s.tex; it.cull = CULL_NONE;
+        it.order = LABEL_ORDER;
+      }
+    }
+  }
+
+  /** Every beam hidden (the meshes and label canvases stay). */
   clear(): void {
     for (const s of this.slots) { this.hide(s); s.entry = null; }
   }
 
   dispose(): void {
-    for (const s of this.slots) {
-      this.hide(s);
-      for (const o of [s.beam, s.pool, s.label]) o.removeFromParent();
-      s.label.material.map?.dispose();
-      s.label.material.dispose();
-      (s.beam.material as THREE.Material).dispose();
-      (s.pool.material as THREE.Material).dispose();
-    }
-    this.added.clear();
-    this.beamGeo.dispose();
-    this.poolGeo.dispose();
+    for (const s of this.slots) { this.hide(s); this.record.removeTexture(s.tex); }
+    this.record.removeMesh(this.beamMesh);
+    this.record.removeMesh(this.poolMesh);
   }
 }

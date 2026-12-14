@@ -7,19 +7,17 @@
  * dungeon or building is a small gray column with the ring and label, shown only while the viewer is indoors in the same
  * landblock. Nothing draws for a NoWaypoint step, for a step in another realm than the player's, or with no route.
  *
- * The meshes are top-level scene children (the indoor two-pass draw places them by position) with raycast off and fog off. A far
- * beam shares the pin beams' far-plane depth patch and program. The label texture is rebuilt only when its text changes
- * (distance quantised: whole metres under 100 m, 10 m under 1 km, 100 m beyond); a steady frame builds no strings or textures.
+ * THREE-FREE: the beam and ring meshes and the label canvas are defined in the marker record (packages/world-geom/src/records/markers.ts); `emit()` writes the frame's items into it.
+ * A far beam is flagged `far` on its item (acgl2 draws it at far-plane depth, as the pin beams). The label canvas is redrawn only when its text changes
+ * (distance quantised: whole metres under 100 m, 10 m under 1 km, 100 m beyond); a steady frame builds no strings or canvases and `emit` allocates nothing.
  */
-import * as THREE from 'three';
 import { formatDistance } from './navStepText.js';
 import { NAV_COLOR, grayWaypoint, waypointInRealm, waypointLabelText, type NavWaypoint } from './navWaypoint.js';
 import type { NavState } from './navStore.js';
-import {
-  PIN_BEAM_HEIGHT, PIN_FAR_DEPTH_KEY, PIN_FAR_DEPTH_UNIFORM, canvasPinLabelFactory, patchFarBeamDepth, pinBeamGeometry, pinRingGeometry,
-} from '../pins/PinBeamOverlay.js';
+import { PIN_BEAM_HEIGHT, canvasPinLabelFactory, pinBeamGeometry, pinRingGeometry, type CameraLike, type PinLabelFactory } from '../pins/PinBeamOverlay.js';
 import { beamPlacement, pinWorld, type Vec3 } from '../pins/pinPlacement.js';
-import type { NametagTextureFactory } from '../../scene/Nametags.js';
+import { linearOfHex } from '../markerGeometry.js';
+import { BLEND_ADDITIVE, BLEND_NORMAL, CULL_NONE, MARKER_QUAD, SHADE_COLOR, SHADE_SPRITE, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 
 /** Beam height in metres (half of the pin beam's 400) and its outer radius (half of the pin beam's 0.5). */
 export const NAV_BEAM_HEIGHT = 200;
@@ -39,10 +37,7 @@ const LABEL_LIFT_COLUMN = 0.4;
 const LABEL_SIZE_PER_METRE = 0.027;
 const LABEL_SIZE_MIN = 0.45;
 const LABEL_SIZE_MAX = 6;
-export const NAV_BEAM_NAME = 'nav-beam';
-export const NAV_RING_NAME = 'nav-ring';
-export const NAV_LABEL_NAME = 'nav-label';
-const FAR_PROGRAM_KEY = 'dwPinFar';
+const LABEL_ORDER = 11;
 
 /** The label's distance rounded as the label shows it. */
 export function quantiseNavDistance(m: number): number {
@@ -53,57 +48,41 @@ export function quantiseNavDistance(m: number): number {
 
 export type NavMarkerMode = 'beam' | 'column' | 'none';
 
+/** One drawn part of the marker: whether it shows, its place and scale (a label's centre and size), and whether it is a far beam. */
+export interface NavPart { on: boolean; x: number; y: number; z: number; sx: number; sy: number; sz: number; far: boolean }
+const part = (): NavPart => ({ on: false, x: 0, y: 0, z: 0, sx: 1, sy: 1, sz: 1, far: false });
+
 export class NavWaypointOverlay {
-  private readonly beamGeo = pinBeamGeometry(PIN_BEAM_HEIGHT, false);
-  private readonly ringGeo = pinRingGeometry();
-  private readonly beam: THREE.Mesh;
-  private readonly ring: THREE.Mesh;
-  private readonly label: THREE.Sprite;
-  private readonly added = new Set<THREE.Object3D>();
+  private readonly beamMeshId: number;
+  private readonly ringMeshId: number;
+  private readonly tex: number;
+  private readonly rgb = linearOfHex(NAV_COLOR);
+  /** The three parts (tests read them). */
+  readonly beam = part();
+  readonly ring = part();
+  readonly label = part();
   private waypoint: NavWaypoint | null = null;
   private world: Vec3 = { x: 0, y: 0, z: 0 };
   private labelKey = -1;
   private labelFor: NavWaypoint | null = null;
   private labelText = '';
   private aspect = 1;
-  /** Label textures built since construction (tests: unchanged text builds nothing). */
+  /** Label canvases drawn since construction (tests: unchanged text draws nothing). */
   textureDraws = 0;
   /** Reused label anchor (no per-frame object). */
   private readonly at = { x: 0, y: 0, z: 0 };
 
-  constructor(private readonly scene: THREE.Object3D, private readonly textures: NametagTextureFactory = canvasPinLabelFactory) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: NAV_COLOR, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
-      depthTest: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
-    });
-    const farFlag = { value: 0 };
-    mat.userData[PIN_FAR_DEPTH_KEY] = farFlag;
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms[PIN_FAR_DEPTH_UNIFORM] = farFlag;
-      shader.vertexShader = patchFarBeamDepth(shader.vertexShader);
-    };
-    mat.customProgramCacheKey = () => FAR_PROGRAM_KEY;
-    this.beam = new THREE.Mesh(this.beamGeo, mat);
-    this.beam.name = NAV_BEAM_NAME;
-    this.ring = new THREE.Mesh(this.ringGeo, mat);
-    this.ring.name = NAV_RING_NAME;
-    this.ring.scale.setScalar(RING_RADIUS);
-    this.label = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: true, depthWrite: false, fog: false }));
-    this.label.name = NAV_LABEL_NAME;
-    this.label.center.set(0.5, 0);
-    this.label.renderOrder = 11;
-    for (const o of [this.beam, this.ring, this.label]) {
-      o.visible = false;
-      o.raycast = () => {};
-      o.userData.indoorAnchor = (out: THREE.Vector3) => out.copy(o.position);
-    }
+  constructor(private readonly record: MarkerRecord, private readonly textures: PinLabelFactory = canvasPinLabelFactory) {
+    const beam = pinBeamGeometry(PIN_BEAM_HEIGHT, false), ring = pinRingGeometry();
+    this.beamMeshId = record.allocMeshId();
+    record.defineMesh(this.beamMeshId, beam.positions, beam.indices, null, beam.colors);
+    this.ringMeshId = record.allocMeshId();
+    record.defineMesh(this.ringMeshId, ring.positions, ring.indices, null, ring.colors);
+    this.tex = record.allocTextureId();
   }
 
   /** What is drawn now (tests). */
   mode: NavMarkerMode = 'none';
-  get beamMesh(): THREE.Mesh { return this.beam; }
-  get ringMesh(): THREE.Mesh { return this.ring; }
-  get labelSprite(): THREE.Sprite { return this.label; }
   /** The label text on the sprite now (tests). */
   get text(): string { return this.labelText; }
 
@@ -112,7 +91,7 @@ export class NavWaypointOverlay {
    */
   update(
     state: NavState, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number,
-    playerRealm: number | null, camera: THREE.PerspectiveCamera,
+    playerRealm: number | null, camera: CameraLike,
   ): void {
     const w = grayWaypoint(state); // a quest route (indicator 0) draws nothing here: the gold quest pin carries it
     if (!w || !waypointInRealm(w, playerRealm)) { this.hide(); return; }
@@ -126,26 +105,26 @@ export class NavWaypointOverlay {
     const p = beamPlacement(viewer, this.world, camera.far);
     const cp = camera.position;
     const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
-    const mat = this.beam.material as THREE.Material;
-    this.beam.position.set(p.x, p.y, p.z);
+    const beam = this.beam, ring = this.ring;
+    beam.x = p.x; beam.y = p.y; beam.z = p.z;
     if (w.indoor) {
       this.mode = 'column';
-      mat.userData[PIN_FAR_DEPTH_KEY].value = 0;
-      this.beam.scale.set(NAV_COLUMN_RADIUS, NAV_COLUMN_HEIGHT / PIN_BEAM_HEIGHT, NAV_COLUMN_RADIUS);
-      this.show(this.beam, true);
-      this.ring.position.set(p.x, p.y + RING_LIFT, p.z);
-      this.show(this.ring, true);
+      beam.far = false;
+      beam.sx = beam.sz = NAV_COLUMN_RADIUS; beam.sy = NAV_COLUMN_HEIGHT / PIN_BEAM_HEIGHT;
+      beam.on = true;
+      ring.x = p.x; ring.y = p.y + RING_LIFT; ring.z = p.z; ring.sx = ring.sy = ring.sz = RING_RADIUS;
+      ring.on = true;
       this.at.x = p.x; this.at.y = p.y + NAV_COLUMN_HEIGHT + LABEL_LIFT_COLUMN; this.at.z = p.z;
     } else {
       this.mode = 'beam';
       const radius = Math.max(NAV_BEAM_RADIUS, camDist * NAV_BEAM_RADIUS_PER_METRE);
-      mat.userData[PIN_FAR_DEPTH_KEY].value = p.far ? 1 : 0;
-      this.beam.scale.set(radius, NAV_BEAM_HEIGHT / PIN_BEAM_HEIGHT, radius);
-      this.show(this.beam, true);
+      beam.far = p.far;
+      beam.sx = beam.sz = radius; beam.sy = NAV_BEAM_HEIGHT / PIN_BEAM_HEIGHT;
+      beam.on = true;
       if (!p.far && p.distance <= NAV_RING_RANGE) {
-        this.ring.position.set(p.x, p.y + RING_LIFT, p.z);
-        this.show(this.ring, true);
-      } else this.ring.visible = false;
+        ring.x = p.x; ring.y = p.y + RING_LIFT; ring.z = p.z; ring.sx = ring.sy = ring.sz = RING_RADIUS;
+        ring.on = true;
+      } else ring.on = false;
       this.at.x = p.x; this.at.y = p.y + LABEL_LIFT_BEAM; this.at.z = p.z;
     }
     this.drawLabel(w, p.distance, camDist);
@@ -153,59 +132,72 @@ export class NavWaypointOverlay {
 
   private drawLabel(w: NavWaypoint, distance: number, camDist: number): void {
     const key = quantiseNavDistance(distance);
-    const mat = this.label.material;
     if (key !== this.labelKey || w !== this.labelFor) {
       this.labelKey = key;
       this.labelFor = w;
       const text = waypointLabelText(w, formatDistance(key));
       if (text !== this.labelText) {
-        const t = this.textures(text, NAV_COLOR);
-        if (!t) {
-          mat.map?.dispose();
-          mat.map = null;
-          mat.needsUpdate = true;
+        const canvas = this.textures(text, NAV_COLOR);
+        if (!canvas || !this.record.defineTexture(this.tex, canvas)) {
+          this.record.removeTexture(this.tex);
           this.labelText = '';
-          this.label.visible = false;
+          this.label.on = false;
           return;
         }
         this.textureDraws++;
-        mat.map?.dispose();
-        mat.map = t.texture;
-        mat.needsUpdate = true;
         this.labelText = text;
-        this.aspect = t.height > 0 ? t.width / t.height : 1;
+        this.aspect = canvas.height > 0 ? canvas.width / canvas.height : 1;
       }
     }
-    if (!mat.map) { this.label.visible = false; return; }
+    if (!this.record.hasTexture(this.tex)) { this.label.on = false; return; }
     const size = Math.min(LABEL_SIZE_MAX, Math.max(LABEL_SIZE_MIN, camDist * LABEL_SIZE_PER_METRE));
-    this.label.position.set(this.at.x, this.at.y, this.at.z);
-    this.label.scale.set(size * this.aspect, size, 1);
-    this.show(this.label, true);
-  }
-
-  private show(o: THREE.Object3D, on: boolean): void {
-    if (on && !this.added.has(o)) { this.scene.add(o); this.added.add(o); }
-    o.visible = on;
+    // The label stands ON its anchor (three's sprite centre (0.5, 0)): the quad's centre is half its height above it.
+    const l = this.label;
+    l.x = this.at.x; l.y = this.at.y + size * 0.5; l.z = this.at.z;
+    l.sx = size * this.aspect; l.sy = size; l.sz = 1;
+    l.on = true;
   }
 
   private hide(): void {
     this.mode = 'none';
-    this.beam.visible = false;
-    this.ring.visible = false;
-    this.label.visible = false;
+    this.beam.on = false;
+    this.ring.on = false;
+    this.label.on = false;
   }
 
-  /** Everything hidden (the pooled meshes and the label texture stay). */
+  /** Writes this frame's items into the record (call once per drawn frame, after the record's `begin()`): the beam, the ring and the label. Allocates nothing. */
+  emit(): void {
+    const rec = this.record, rgb = this.rgb;
+    const b = this.beam, r = this.ring, l = this.label;
+    if (b.on) {
+      const it = rec.next();
+      it.mesh = this.beamMeshId;
+      it.x = b.x; it.y = b.y; it.z = b.z; it.sx = b.sx; it.sy = b.sy; it.sz = b.sz;
+      it.r = rgb[0]; it.g = rgb[1]; it.b = rgb[2];
+      it.blend = BLEND_ADDITIVE; it.shade = SHADE_COLOR; it.cull = CULL_NONE; it.far = b.far;
+    }
+    if (r.on) {
+      const it = rec.next();
+      it.mesh = this.ringMeshId;
+      it.x = r.x; it.y = r.y; it.z = r.z; it.sx = r.sx; it.sy = r.sy; it.sz = r.sz;
+      it.r = rgb[0]; it.g = rgb[1]; it.b = rgb[2];
+      it.blend = BLEND_ADDITIVE; it.shade = SHADE_COLOR; it.cull = CULL_NONE;
+    }
+    if (l.on) {
+      const it = rec.next();
+      it.mesh = MARKER_QUAD;
+      it.x = l.x; it.y = l.y; it.z = l.z; it.sx = l.sx; it.sy = l.sy; it.sz = 1;
+      it.blend = BLEND_NORMAL; it.shade = SHADE_SPRITE; it.tex = this.tex; it.cull = CULL_NONE; it.order = LABEL_ORDER;
+    }
+  }
+
+  /** Everything hidden (the meshes and the label canvas stay). */
   clear(): void { this.hide(); this.waypoint = null; }
 
   dispose(): void {
     this.hide();
-    for (const o of [this.beam, this.ring, this.label]) o.removeFromParent();
-    this.label.material.map?.dispose();
-    this.label.material.dispose();
-    (this.beam.material as THREE.Material).dispose();
-    this.added.clear();
-    this.beamGeo.dispose();
-    this.ringGeo.dispose();
+    this.record.removeMesh(this.beamMeshId);
+    this.record.removeMesh(this.ringMeshId);
+    this.record.removeTexture(this.tex);
   }
 }

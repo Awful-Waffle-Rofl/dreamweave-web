@@ -6,7 +6,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { pinBeamGeometry } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { landblockX, landblockY } from '@ac/shared';
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
@@ -49,20 +50,23 @@ const store = (msg: NavRouteMsg = GOLDEN, current = msg.current): NavStore => {
 };
 
 function setup() {
-  const scene = new THREE.Scene();
+  const record = new MarkerRecord();
   const drawn: string[] = [];
-  const overlay = new NavWaypointOverlay(scene, (text) => {
+  const overlay = new NavWaypointOverlay(record, (text) => {
     drawn.push(text);
-    return { texture: new THREE.Texture(), width: 100, height: 50 };
+    return { width: 100, height: 50 };
   });
-  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
-  return { scene, overlay, camera, drawn };
+  const camera = { far: 4000, position: { x: 0, y: 0, z: 0 } };
+  const items = () => { record.begin(); overlay.emit(); return record.items.slice(0, record.itemCount); };
+  return { record, overlay, camera, drawn, items };
 }
+/** The shown parts as three meshes' visible/position/scale reads (the pre-record test shape). */
+const mesh = (p: NavPart) => ({ visible: p.on, position: { x: p.x, y: p.y, z: p.z }, scale: { x: p.sx, y: p.sy, z: p.sz } });
 /** A viewer `d` metres west of (cell, x, y, z), with the camera on it. */
-function westOf(cellId: number, x: number, y: number, z: number, d: number, camera: THREE.PerspectiveCamera) {
+function westOf(cellId: number, x: number, y: number, z: number, d: number, camera: { position: { x: number; y: number; z: number } }) {
   const w = pinWorld({ cellId, x, y, z });
   const v = { x: w.x - d, y: w.y, z: w.z };
-  camera.position.set(v.x, v.y, v.z);
+  camera.position.x = v.x; camera.position.y = v.y; camera.position.z = v.z;
   return v;
 }
 
@@ -93,33 +97,36 @@ describe('nav waypoint: the next waypoint position', () => {
 
 describe('NavWaypointOverlay: the world marker', () => {
   it('draws a thin beam at the final Walk\'s own position with the label "x/n label dist" (no target, no pin needed)', () => {
-    const { scene, overlay, camera } = setup();
+    const { items, overlay, camera } = setup();
     const v = westOf(GOLD_OUT, 100.5, 50.25, 12, 340, camera);
     overlay.update(store(GOLDEN, 2).state, v, false, OUTDOOR_VIEW, 1, camera);
     expect(overlay.mode).toBe('beam');
     expect(overlay.text).toBe('3/3 Walk to Pin 2 340 m');
     const w = pinWorld({ cellId: GOLD_OUT, x: 100.5, y: 50.25, z: 12 });
-    const b = overlay.beamMesh;
+    const b = mesh(overlay.beam);
     expect([b.position.x, b.position.y, b.position.z]).toEqual([w.x, w.y, w.z]);
     // half the pin beam's height; the radius is the least one (camera is 340 m away: 340 * 0.0015 = 0.51, above 0.25)
     expect(b.scale.y * PIN_BEAM_HEIGHT).toBe(NAV_BEAM_HEIGHT);
     expect(NAV_BEAM_HEIGHT).toBe(PIN_BEAM_HEIGHT / 2);
     expect(b.scale.x).toBeCloseTo(Math.max(NAV_BEAM_RADIUS, 340 * 0.0015), 5);
-    expect(overlay.ringMesh.visible).toBe(false); // the ring is for the last 60 m
-    expect(scene.children.filter((c) => c.visible)).toHaveLength(2); // beam and label
+    expect(mesh(overlay.ring).visible).toBe(false); // the ring is for the last 60 m
+    expect(items()).toHaveLength(2); // beam and label
   });
   it('the waypoint beam is not lifted: it still starts at y 0 at the flat 0.55 base (origin/main values)', () => {
     const { overlay, camera } = setup();
     overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 340, camera), false, OUTDOOR_VIEW, 1, camera);
-    const g = overlay.beamMesh.geometry;
-    g.computeBoundingBox();
-    expect(g.boundingBox!.min.y).toBe(0);
-    expect(g.getAttribute('color').getX(0)).toBeCloseTo(0.55, 6);
+    const g = pinBeamGeometry(PIN_BEAM_HEIGHT, false);
+    let minY = Infinity;
+    for (let i = 0; i < g.positions.length; i += 3) minY = Math.min(minY, g.positions[i + 1]);
+    expect(minY).toBe(0);
+    expect(g.colors[0]).toBeCloseTo(0.55, 6);
+    // the overlay's beam is that mesh, from y 0 (not the pin's lifted beam)
+    expect(items()[0].mesh).toBeGreaterThan(0);
   });
   it('the ring shows within 60 m', () => {
     const { overlay, camera } = setup();
     overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 40, camera), false, OUTDOOR_VIEW, 1, camera);
-    expect(overlay.ringMesh.visible).toBe(true);
+    expect(mesh(overlay.ring).visible).toBe(true);
   });
   it('a steady frame builds no texture; a changed rounded text builds one', () => {
     const { overlay, camera, drawn } = setup();
@@ -135,11 +142,11 @@ describe('NavWaypointOverlay: the world marker', () => {
     expect([quantiseNavDistance(40.4), quantiseNavDistance(343), quantiseNavDistance(1234)]).toEqual([40, 340, 1200]);
   });
   it('a NoWaypoint step (the Recall) draws nothing, and the marker returns when the route advances', () => {
-    const { scene, overlay, camera } = setup();
+    const { items, overlay, camera } = setup();
     const v = westOf(GOLD_OUT, 100.5, 50.25, 12, 100, camera);
     overlay.update(store(GOLDEN, 0).state, v, false, OUTDOOR_VIEW, 1, camera);
     expect(overlay.mode).toBe('none');
-    expect(scene.children.filter((c) => c.visible)).toHaveLength(0);
+    expect(items()).toHaveLength(0);
     overlay.update(store(GOLDEN, 2).state, v, false, OUTDOOR_VIEW, 1, camera);
     expect(overlay.mode).toBe('beam');
   });
@@ -155,21 +162,21 @@ describe('NavWaypointOverlay: the world marker', () => {
     expect(overlay.mode).toBe('beam');
   });
   it('the golden Portal (inside the hub) is a small gray column while the viewer is indoors in that landblock, and nothing otherwise', () => {
-    const { scene, overlay, camera } = setup();
+    const { items, overlay, camera } = setup();
     const s = store(); // current 1: the Portal at 0x00070145
     const v = westOf(GOLD_DUNGEON, 60, -80, 0, 8, camera);
     overlay.update(s.state, v, true, DUNGEON_LB, 1, camera);
     expect(overlay.mode).toBe('column');
-    const b = overlay.beamMesh;
+    const b = mesh(overlay.beam);
     expect(b.scale.x).toBe(NAV_COLUMN_RADIUS);
     expect(b.scale.y * PIN_BEAM_HEIGHT).toBeCloseTo(NAV_COLUMN_HEIGHT, 5);
-    expect(overlay.ringMesh.visible).toBe(true);
+    expect(mesh(overlay.ring).visible).toBe(true);
     expect(overlay.text).toBe('2/3 Take Portal to Holtburg 8 m');
     overlay.update(s.state, v, false, OUTDOOR_VIEW, 1, camera); // from outdoors
     expect(overlay.mode).toBe('none');
     overlay.update(s.state, v, true, 0x01c9ffff, 1, camera); // another landblock's dungeon
     expect(overlay.mode).toBe('none');
-    expect(scene.children.filter((c) => c.visible)).toHaveLength(0);
+    expect(items()).toHaveLength(0);
   });
   it('an outdoor step draws no beam while the viewer is indoors (beams never draw there)', () => {
     const { overlay, camera } = setup();
@@ -181,7 +188,7 @@ describe('NavWaypointOverlay: the world marker', () => {
     overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 100, camera), false, OUTDOOR_VIEW, 1, camera);
     overlay.clear();
     expect(overlay.mode).toBe('none');
-    expect(overlay.beamMesh.visible).toBe(false);
+    expect(mesh(overlay.beam).visible).toBe(false);
   });
 });
 

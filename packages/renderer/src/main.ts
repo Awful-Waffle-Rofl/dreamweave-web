@@ -304,6 +304,7 @@ import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
+import { pinWorld } from './dreamweave/pins/pinPlacement.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
@@ -22672,15 +22673,46 @@ async function main() {
   const questMarkers = new QuestMarkerOverlay(markerRecord);
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
-  const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  const pinBeams = new PinBeamOverlay(markerRecord);
   // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
   const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
-  const navBeam = new NavWaypointOverlay(sceneManager.scene);
+  const navBeam = new NavWaypointOverlay(markerRecord);
   const pinViewer = { x: 0, y: 0, z: 0 };
   const pinGateIn: PinWorldGateInput = { isDreamWeave: false, playerPinsOn: false, gameStarted: false, hasObjects: false, worldHiddenByPortalSpace: false, teleportBusy: false };
   const pinViewerTmp = new THREE.Vector3();
+  /** Diagnostics only (`acDebug.markerProbe('pin' | 'nav')`): two player-pin beams, or a Nav waypoint beam, ahead of the player, so a live run can show them without server data. */
+  let pinProbe: 'pin' | 'nav' | null = null;
+  /** The landblock-local (x, y) whose pin world position is (`wx`, `wz`) in the player's cell: the pin map is linear in the cell, so solve it from its unit steps. */
+  function pinLocalOf(cellId: number, wx: number, wz: number): { x: number; y: number } {
+    const o = pinWorld({ cellId, x: 0, y: 0, z: 0 }), ex = pinWorld({ cellId, x: 1, y: 0, z: 0 }), ey = pinWorld({ cellId, x: 0, y: 1, z: 0 });
+    const a = ex.x - o.x, b = ey.x - o.x, c = ex.z - o.z, d = ey.z - o.z, det = a * d - b * c;
+    const rx = wx - o.x, rz = wz - o.z;
+    return { x: (rx * d - b * rz) / det, y: (a * rz - c * rx) / det };
+  }
+  function updatePinProbe(): void {
+    const cell = (currentSurfaceCellId >>> 0), cam = sceneManager.camera;
+    pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ;
+    const at = (dx: number, dz: number) => pinLocalOf(cell, playerWorldX + dx, playerWorldZ + dz);
+    if (pinProbe === 'pin') {
+      const a = at(0, 14), b = at(6, 18);
+      const entry = (slot: number, p: { x: number; y: number }, label: string) => ({ slot, flags: 0, cellId: cell, x: p.x, y: p.y, z: playerFeetY, realmId: 0, label, place: '' });
+      pinBeams.update([entry(1, a, 'Probe'), entry(2, b, 'Camp')], pinViewer, false, cam);
+      navBeam.clear();
+    } else {
+      const p = at(2, 24);
+      const step = { kind: 0, flags: 0, cell, x: p.x, y: p.y, z: playerFeetY, realm: 0, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Probe waypoint' };
+      navBeam.update({ kind: 'route', indicator: 2, current: 0, steps: [step] }, pinViewer, false, cell, null, cam);
+      pinBeams.clear();
+    }
+  }
+  /** Each drawn frame: place the pin and Nav beams, then write their items into the marker record. */
   function updatePinBeams(): void {
+    if (DW_DIAG_BUILD && pinProbe) updatePinProbe(); else updatePinBeamsTick();
+    pinBeams.emit();
+    navBeam.emit();
+  }
+  function updatePinBeamsTick(): void {
     const store = pinsSession?.store;
     const g = pinGateIn;
     g.isDreamWeave = isDreamWeave(); g.playerPinsOn = !!store && store.enabled; g.gameStarted = gameStarted; g.hasObjects = !!serverObjectManager;
@@ -24500,7 +24532,7 @@ async function main() {
         root: () => horizonShared.root,
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
-      markers: new MarkerAdopter({ pins: () => pinBeams, nav: () => navBeam }, markerRecord),
+      markers: new MarkerAdopter({}, markerRecord),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those (`?acgl2sky=0` keeps the gradient and the sky pre-pass on three).
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
@@ -24571,10 +24603,11 @@ async function main() {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
       /** `acDebug.navLinesProbe({ half, radius })` draws a Nav Lines square round the player (null clears it). */
-      /** `acDebug.markerProbe('quest' | 'patrol')` draws six quest glyphs, or Patrol's rings and ribbon, round the player (null clears them). */
+      /** `acDebug.markerProbe('quest' | 'patrol' | 'pin' | 'nav')` draws six quest glyphs, Patrol's rings and ribbon, two pin beams or a Nav beam, round the player (null clears them). */
       dbg.markerProbe = (kind: string | null) => {
-        const wasQuest = questProbe, wasPatrol = patrolProbe;
-        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol';
+        const wasQuest = questProbe, wasPatrol = patrolProbe, wasPin = pinProbe;
+        questProbe = kind === 'quest'; patrolProbe = kind === 'patrol'; pinProbe = kind === 'pin' || kind === 'nav' ? kind : null;
+        if (wasPin && !pinProbe) { pinBeams.clear(); navBeam.clear(); }
         if (wasQuest && !questProbe) { questMarkers.clear(); questMarkersAt = 0; }
         if (wasPatrol && !patrolProbe) { patrolMarkers.clear(); patrolMarkersAt = -Infinity; }
       };

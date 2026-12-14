@@ -23,8 +23,8 @@
  *  - Patrol's rings lie flat through a mesh rotation of -90 degrees about X: baked into the mesh data too.
  */
 import * as THREE from 'three';
-import { PIN_FAR_DEPTH_KEY, PIN_SLOT_COUNT, type PinBeamOverlay } from '../pins/PinBeamOverlay.js';
-import type { NavWaypointOverlay } from '../nav/NavWaypointOverlay.js';
+/** The three material key the removed pin overlay carried its far flag under (C6-z deletes this with the rest of the three helpers). */
+const PIN_FAR_DEPTH_KEY = 'pinFarDepth';
 import {
   MARKER_QUAD, BLEND_NORMAL, BLEND_ADDITIVE, BLEND_OPAQUE, SHADE_COLOR, SHADE_MATCAP, SHADE_SPRITE, CULL_NONE, CULL_BACK, CULL_FRONT,
   SHADE_LIT, DEPTH_DEFAULT, DEPTH_WRITE, DEPTH_OFF,
@@ -50,10 +50,7 @@ export interface MarkerTarget {
 }
 
 /** The overlays (getters: main.ts builds them after the frame hook is installed). */
-export interface MarkerSources {
-  pins(): PinBeamOverlay | null;
-  nav(): NavWaypointOverlay | null;
-}
+export type MarkerSources = Record<string, never>;
 
 /** How a geometry is handed over: as built, mirrored in x with the winding reversed (the quest glyph), or turned -90 degrees about X (a ring built in the XY plane). */
 const V_PLAIN = 0, V_MIRROR_X = 1, V_FLAT_X = 2;
@@ -96,10 +93,7 @@ export class MarkerAdopter {
       if (this.last !== target) rec.invalidate();
       this.target = target; this.last = target;
     }
-    // The three-based overlays write their items now; the record's list already holds what the record-native overlays (Nav Lines) wrote this frame.
-    const pins = this.src.pins(), nav = this.src.nav();
-    if (pins) this.pins(rec, pins);
-    if (nav) this.nav(rec, nav);
+    // The record already holds what every overlay wrote this frame.
     const n = this.copy(target);
     target.active = n > 0;
     this.items = n;
@@ -274,24 +268,6 @@ export class MarkerAdopter {
     it.blend = BLEND_NORMAL; it.shade = SHADE_SPRITE; it.tex = tex; it.cull = CULL_NONE; it.far = false;
     it.offsetFactor = 0; it.offsetUnits = 0; it.order = s.renderOrder;
     return true;
-  }
-
-  private beamPoolLabel(t: MarkerWriter, beam: THREE.Mesh | null, pool: THREE.Mesh | null, label: THREE.Sprite | null): number {
-    let n = 0;
-    if (beam && beam.visible && beam.parent !== null && this.colorMesh(t, beam, V_PLAIN)) { n++; }
-    if (pool && pool.visible && pool.parent !== null && this.colorMesh(t, pool, V_PLAIN)) { n++; }
-    if (label && label.visible && label.parent !== null && this.sprite(t, label)) { n++; }
-    return n;
-  }
-
-  private pins(t: MarkerWriter, o: PinBeamOverlay): number {
-    let n = 0;
-    for (let slot = 1; slot <= PIN_SLOT_COUNT + 1; slot++) n += this.beamPoolLabel(t, o.beamOf(slot), o.poolOf(slot), o.labelOf(slot));
-    return n;
-  }
-
-  private nav(t: MarkerWriter, o: NavWaypointOverlay): number {
-    return this.beamPoolLabel(t, o.beamMesh, o.ringMesh, o.labelSprite);
   }
 
 }
