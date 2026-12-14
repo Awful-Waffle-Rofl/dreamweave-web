@@ -603,8 +603,11 @@ export class Acgl2ObjectFeed {
         rec.gen = this.gen;
         // The state still reaches the layer while the object is not drawn: a LightingOn edge on a NoDraw lamp changes its lights (`set_state @ 00514dd0`), drawn or not.
         if (rec.h >= 0 && ps0 !== rec.physicsState) { rec.physicsState = ps0; try { t.setPhysicsState(rec.h, ps0); } catch (err) { this.faults++; this.onError('state', err); } }
-        // A NoDraw / Hidden / culled-by-cell object (taken, in the world) keeps its lights; one that lost its cell, left the world or is not taken is in no cell.
-        this.unfile(rec, !take || !!obj.lostCell || !!obj.outOfWorld || rec.undrawn); // undrawn: keepLit declined it now (no cell, lamp out): its lights go
+        // An unlit NoDraw / Hidden / culled-by-cell object (taken, in the world) has no lights to take out; one that lost its cell, left the world or is not taken is in no cell.
+        // A LIT one got here because keepLit declined it (outdoors, a cell acgl2 does not hold, no cell): it is not in a cell acgl2 lights, so its lights go too (R1: a lamp that was drawn and
+        // then turned NoDraw there would otherwise keep its light at the old pose), and so do the lights of one kept undrawn that no longer qualifies.
+        if (rec.undrawn && rec.h >= 0 && !carriesLights(obj, ps0)) this.teardown(rec); // the lamp went out while kept: nothing left to light, its layer object goes (its handle with it)
+        else this.unfile(rec, !take || !!obj.lostCell || !!obj.outOfWorld || rec.undrawn || carriesLights(obj, ps0));
       }
       return;
     }
@@ -622,7 +625,8 @@ export class Acgl2ObjectFeed {
       else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true, ++rec.redressFails); }
     }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
-    if (rec.undrawn) { rec.undrawn = false; t.setDrawn?.(rec.h, true); } // lightsKept stays until the pose below: a decline before it still takes the lights out // it was kept undrawn for its lights (NoDraw, Hidden, culled): drawn again
+    // It was kept undrawn for its lights (NoDraw, Hidden, culled): drawn again. `lightsKept` stays until the pose below, so a decline before it still takes the lights out.
+    if (rec.undrawn) { rec.undrawn = false; t.setDrawn?.(rec.h, true); }
     // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it); a character is always drawn:
     // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     const complete = this.syncCopies(t, rec, obj, rc);

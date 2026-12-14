@@ -2348,9 +2348,16 @@ describe('an object that is not drawn keeps its Setup lights while it is in a ce
     (o as { physicsState: number }).physicsState = PhysicsState.NoDraw; // the lamp went out
     r.run(2);
     expect(r.layer.stateCalls.filter((c) => c[0] === h).at(-1)).toEqual([h, PhysicsState.NoDraw]);
-    expect(lastHide(r, o)).toEqual([h, true]); // nothing left to light: out of the world
+    expect(r.layer.removes).toContain(h); // C2: nothing left to light, so the kept object leaves the layer (its handle with it)
+    expect(r.layer.live.has(h)).toBe(false);
+    expect(r.feed.handleOf(o.guid)).toBe(-1);
     const poses = r.layer.poses; r.run(2);
     expect(r.layer.poses).toBe(poses); // and no more poses: nothing to follow
+    (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw; // lit again while still NoDraw: built again, kept again
+    r.run(2);
+    const h2 = r.feed.handleOf(o.guid);
+    expect(h2).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(h2)).toBe(true);
   });
 
   it('an unlit NoDraw / not drawn object is unfiled without its lights being touched (leaveWorld false) as before; one that lost its cell or is not taken goes with leaveWorld true', () => {
@@ -2402,6 +2409,23 @@ describe('an object that is not drawn keeps its Setup lights while it is in a ce
       expect(lastHide(r, o), `${lit} ${how} ${name}`).toEqual([h, true]);
       const n = r.layer.hideCalls.length; r.run(3);
       expect(r.layer.hideCalls.length, `${lit} ${how} ${name} repeat`).toBe(n);
+    }
+  });
+
+  it('R1 (re-review of 6256a76e): a lit lamp that was DRAWN and then turns NoDraw, not drawn or culled where keepLit declines it (a cell acgl2 does not hold, or outdoors) is taken out of the world, not left lit at its old pose; an unlit one is hidden as before', () => {
+    for (const where of ['notHeld', 'outdoors'] as const) for (const how of ['nodraw', 'drawn', 'culled'] as const) for (const lit of [true, false]) {
+      const o = lamp(); (o as { setupHasLights: boolean }).setupHasLights = lit;
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      expect(r.layer.isFiled(h), `${where} ${how} ${lit}`).toBe(true);
+      if (where === 'notHeld') { r.heldCells = new Set(); r.cellVer = 1; } else o.record.cellId = 0;
+      hideHow(o, how);
+      r.run(3);
+      expect(lastHide(r, o), `${where} ${how} ${lit}`).toEqual([h, lit]);
+      expect(r.layer.undrawn.has(h), `${where} ${how} ${lit}`).toBe(false); // never kept
+      const n = r.layer.hideCalls.length; r.run(3);
+      expect(r.layer.hideCalls.length, `${where} ${how} ${lit} repeat`).toBe(n);
     }
   });
 

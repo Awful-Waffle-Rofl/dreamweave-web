@@ -587,7 +587,7 @@ describe('server objects: attach, detach, hide, remove', () => {
 // ------------------------------------------------------------------------------------------------------------------- allocation
 
 describe('server objects: no allocation per pose', () => {
-  it('posing 20 holders with held items (rest and animated, indoors and out) then cull and draw allocates nothing once warm; the probe sees an allocation when one is added', () => {
+  for (const undrawn of [false, true]) it(`posing 20 holders with held items (rest and animated, indoors and out${undrawn ? ', NOT DRAWN: composed and put in their cells for their lights only, `lightItem` for the items' : ''}) then cull and draw allocates nothing once warm; the probe sees an allocation when one is added`, () => {
     const w = world();
     [0, 1, 2].forEach((bx) => w.r.w.addBlock(blockId(bx, 0)));
     const hs: number[] = [];
@@ -596,6 +596,7 @@ describe('server objects: no allocation per pose', () => {
       const it = w.so.create({ setupId: ITEM_ID, objScale: 1.1 });
       expect(w.so.attach(h, it, k % 2 ? 1 : 3, k % 4 === 0 ? 3 : undefined)).toBe(true);
       hs.push(h);
+      if (undrawn) expect(w.so.setDrawn(h, false)).toBe(true);
     }
     type MutFrame = { origin: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } };
     const frames: MutFrame[] = [0, 1, 2, 3, 4].map((k) => ({ origin: { x: k * 0.1, y: 0, z: 0.5 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
@@ -634,7 +635,8 @@ describe('server objects: no allocation per pose', () => {
       void keep;
       expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME); // one Float64Array per frame on top of the pose loop
       // every item really was posed in that loop (an idle loop's zero is not evidence)
-      expect(w.dyn.stats.posed).toBe(20 * (4 + 2)); // every holder part and item part moved in that loop
+      // every holder part and item part moved in that loop; an undrawn holder files nothing (its pose is the lights' only), which is the same fact the other way round
+      expect(w.dyn.stats.posed).toBe(undrawn ? 0 : 20 * (4 + 2));
     } finally {
       w.r.fake.setQuiet(false);
     }
