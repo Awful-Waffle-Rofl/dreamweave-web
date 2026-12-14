@@ -10,7 +10,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'fs';
-import * as THREE from 'three';
 import Database from 'better-sqlite3';
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';

@@ -23,7 +23,6 @@ import { readFileSync } from 'node:fs';
 import { applyLocalOptionEffects, applyToggledOptionEffect, type LocalOptionSinks } from '../packages/renderer/src/ui/LocalOptionEffects.js';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
-import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { resolve } from 'node:path';
 import { makeFog } from './_harness/skyFogRecord.js';
