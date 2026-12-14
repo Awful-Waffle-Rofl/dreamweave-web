@@ -1,4 +1,3 @@
-import type * as THREE from 'three';
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
@@ -8,7 +7,7 @@ import type { FeedFrame, FeedObject, FeedPlayer } from './objectFeed.js';
  * The local player as the acgl2 object feed's `sources.player` (A4.7b).
  *
  * The player has no ServerObject (its own CreateObject never reaches ServerObjectManager), so the host's world walk never meets it. This class turns the host's
- * own player state (the model root, the appearance the model was built from, the animation player's part frames, the env cell the movement code knows, the
+ * own player state (whether the model is built, the appearance the model was built from, the animation player's part frames, the env cell the movement code knows, the
  * physics state) into the one `FeedPlayer` the feed reads every frame, and the held items on its model into the `FeedObject` slices the feed's held path
  * reads (a held item is not a ServerObject either: the host keeps its CreateObject desc in its equipment).
  *
@@ -34,8 +33,8 @@ export interface SelfHeldVisual {
 export interface SelfSourceDeps {
   /** The player's guid, or null before the world entry / after logout. */
   guid(): number | null;
-  /** The model root the host built and draws on three (null after logout). */
-  model(): THREE.Group | null;
+  /** Whether the host has built the player's model (its parts are filed on the self record); false before the build and after logout. */
+  built(): boolean;
   /** The player's Setup (the CreateObject's, not the model's). */
   setupId(): number;
   /** The ObjDesc the model was built from: arrays are replaced (not edited) by an appearance change, which is what rebuilds acgl2's copy. */
@@ -93,8 +92,8 @@ export class SelfFeedSource {
   /** `ObjectFeedSources.player`. */
   readonly read = (): FeedPlayer | null => {
     const d = this.deps;
-    const guid = d.guid(), model = d.model(), app = d.appearance();
-    if (guid === null || !model || !app) {
+    const guid = d.guid(), app = d.appearance();
+    if (guid === null || !d.built() || !app) {
       if (this.live) { this.live = false; this.reset(); }
       return null;
     }

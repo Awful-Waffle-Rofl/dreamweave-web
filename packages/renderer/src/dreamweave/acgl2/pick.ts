@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { Acgl2PickRay } from './objectFeed.js';
+import type { OwnPickHit } from '../../world/PickOcclusion.js';
 
 /**
  * The mouse find over server objects when acgl2 draws some of them (M5, A5.3).
@@ -11,8 +12,9 @@ import type { Acgl2PickRay } from './objectFeed.js';
  * three's raycast answers for the objects still on three; the nearest of the two is the find. Then retail's UI-hidden rule (`RecvNotice_SmartBoxObjectFound @ 004e5ad0`):
  * a nearest object that is UI-hidden is NOTHING found, it never falls through to what is behind it.
  *
- * The local player (A4.7b) is in the feed but is no ServerObject: when it is acgl2's nearest hit, this returns null (nothing is looked up for its guid) and `findUnderRay`
- * tests the player's model on three's own path (`selfHitUnderRay`, the parts are visible during a pick), against the distance this returns when something nearer was found.
+ * The local player (A4.7b) is in the feed but is no ServerObject: when it (or an item in its hand) is acgl2's nearest hit, the find returns null for it (nothing is looked
+ * up for its guid) and the answer goes to `own` when the caller gave one (C1b-3e-2); `findUnderRay` then applies the retail own-body rule (`ownFindUnderRay`) against the
+ * distance of the find, so the player is found only when nearer than a server object three still answers for.
  */
 
 /** What the find needs of acgl2's object feed. */
@@ -54,7 +56,7 @@ function drawnFilterOf(feed: Acgl2PickFeed): (guid: number) => boolean {
  * `threeOff` (M6, `Acgl2Installation.threeDrawsNothing()`: the hook being installed): three draws nothing in the world frame, so an object acgl2 did not draw is absent and
  * three's raycast over objects is NOT asked, whether or not the feed is attached. acgl2's own half then answers only when `drewFrame` is true (acgl2 drew the last frame to the
  * end): after a frame three drew alone, or a failure, the feed's last-frame pick data is stale and nothing is found. Once acgl2 is off `threeOff` is false and three picks
- * again. The local player's own hit (`selfHitUnderRay`, main.ts) is a separate raycast over three's player model and is kept either way.
+ * again. The local player's own hit comes from acgl2's answer (`own`), not a raycast.
  *
  * `ServerObjectManager.pickAtScreenPos` for a host that draws some objects with acgl2: acgl2 answers for the objects its feed drew, three for the rest.
  * With the feed detached (or drawing nothing) this is exactly `pickAtScreenPos`. When acgl2's answer wins, the returned find is a reused record: read it at once.
@@ -66,7 +68,9 @@ export function acgl2FindUnderRay(
   raycaster: THREE.Raycaster,
   threeOff = false,
   drewFrame = true,
+  own?: OwnPickHit,
 ): { obj: ServerObject; distance: number } | null {
+  if (own !== undefined) own.guid = 0;
   const isDrawn = feed !== null && feed.attached ? drawnFilterOf(feed) : undefined;
   const three = threeOff ? null : objects.pickNearest(raycaster, isDrawn);
   let hit: { obj: ServerObject; distance: number } | null = null;
@@ -79,6 +83,7 @@ export function acgl2FindUnderRay(
     const a = feed.pick(scratchRay);
     const obj = a === null ? undefined : objects.getAllObjects().get(a.guid);
     if (a !== null && obj !== undefined) { acglHit.obj = obj; acglHit.distance = a.distance; hit = acglHit; }
+    else if (a !== null && own !== undefined) { own.guid = a.guid; own.distance = a.distance; } // the player, or an item in its hand: no ServerObject
   }
   return mergeFinds(hit, three);
 }

@@ -27,8 +27,7 @@ import { TextureManager } from '../../packages/renderer/src/models/TextureManage
 import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
-import { selfHitUnderRay } from '../../packages/renderer/src/world/PickOcclusion.js';
-import { ownBodyParts, pickRayOf } from '../../packages/renderer/src/world/OwnBodyPick.js';
+import { ownBodyParts, pickRayOf, selfHitUnderRay } from './oldOwnBodyPick.js';
 import { nearestPartHit, occluderNearer } from '@ac/world-geom/pickGeom.js';
 import { heldCopyGuidAt } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { setPickPrefilterOverride } from '../../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';

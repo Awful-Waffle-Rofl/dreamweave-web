@@ -25,7 +25,8 @@ import {
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
 import { buildRealScene, buildSyntheticScene, oldAnswerLine, raysFor, type PickScene } from './_harness/worldGeomPickScene.js';
-import { partsOfScene, pureAnswerLine } from './_harness/worldGeomPickParts.js';
+import { ownAnswerLine, partsOfScene, pureAnswerLine } from './_harness/worldGeomPickParts.js';
+import { ownFindUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
 import { REAL_PICK_GOLDEN, SYNTH_PICK_GOLDEN, type PickSceneGolden } from './_harness/worldGeomPickGoldenValues.js';
 
 function checkScene(scene: PickScene, golden: PickSceneGolden): void {
@@ -49,6 +50,34 @@ function checkScene(scene: PickScene, golden: PickSceneGolden): void {
   scene.self.visible = true;
   expect(bad.slice(0, 8)).toEqual([]);
   expect(pureHits).toBe(golden.picks);
+  checkOwnFind(scene, golden, parts);
+}
+
+/**
+ * C1b-3e-2: the own find as the host makes it now (acgl2's layer pick names the player or an item in its hand, ownFindUnderRay applies the retail rule) against the
+ * `self:` field of the goldens, which the ORIGINAL three path produced (0c4920c3). One divergence is allowed and named: when the nearest drawn object under the ray is
+ * UI-hidden and nearer than the player, the old path compared the player with "no object" (a UI-hidden nearest is nothing found) and found the player behind it;
+ * the layer's nearest part IS that object, so the player behind it is not found (retail 004e5ad0: the nearest object found is nothing, it never falls through).
+ */
+function checkOwnFind(scene: PickScene, golden: PickSceneGolden, parts: ReturnType<typeof partsOfScene>): void {
+  const SELF = 0x50000001;
+  const rays = raysFor(scene);
+  let agree = 0, selfFound = 0, diverged = 0;
+  const unexplained: string[] = [];
+  const holds = (g: number): boolean => parts.self.some((p) => p.id === g);
+  for (const visible of [true, false]) for (const c of rays) {
+    const key = `${visible ? 'v' : 'h'} ${c.name}`;
+    const want = /self:(\S+)/.exec(golden.answers[key])![1];
+    const { line, nearestObject } = ownAnswerLine(parts, c, visible, SELF, (own, vis, target) => ownFindUnderRay(own, SELF, vis, target, holds));
+    const got = /self:(\S+)/.exec(line)![1];
+    if (got === want) { agree++; if (got !== 'none') selfFound++; continue; }
+    // the one allowed divergence: the golden found the player, the new path does not, and the nearest drawn object is UI-hidden and nearer than the player
+    if (got === 'none' && want !== 'none' && nearestObject?.uiHidden && nearestObject.distance < Number(want)) { diverged++; continue; }
+    unexplained.push(`${key}: ${got} != ${want}`);
+  }
+  expect(unexplained.slice(0, 8)).toEqual([]);
+  expect(agree + diverged).toBe(rays.length * 2);
+  expect(selfFound + diverged, 'positive control: the rays that reach the player').toBe(golden.selfHits);
 }
 
 describe('@ac/world-geom pick - synthetic scene vs the pre-extraction three.js pick', () => {

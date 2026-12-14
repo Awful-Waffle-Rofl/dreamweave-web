@@ -34,6 +34,7 @@ import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/render
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
+import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
@@ -1656,7 +1657,7 @@ describe('the local player (A4.7b)', () => {
     record.noDegrade = true;
     const w: SelfWorld = { model, guid: GUID, record, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
     const src = new SelfFeedSource(record, {
-      guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
+      guid: () => w.guid, built: () => w.model !== null, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
     });
     const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress, playerModel: () => w.model });
@@ -1869,18 +1870,33 @@ describe('the local player (A4.7b)', () => {
       expect(r.feed.handleToGuid(sword)).toBe(0x80000011);
     });
 
-    it('through acgl2FindUnderRay: an NPC in front is the find; the player in front is acgl2\'s nearest and is no ServerObject, so acgl2 answers nothing and the host\'s own-model test (selfHitUnderRay) takes it; the NPC behind is never picked through the player', () => {
+    it('through acgl2FindUnderRay: an NPC in front is the find; the player (or an item in its hand) in front is acgl2\'s nearest and no ServerObject, so the find is null and the own hit comes out (C1b-3e-2), which ownFindUnderRay turns into the own find; the NPC behind is never picked through the player', () => {
       const npc = plain(NPC, 0x02000002, ItemType.Creature, 200);
       const { r, w } = selfRig({ objs: [npc] });
+      addCopy(w, 0x80000011);
       r.run(3);
-      const me = r.feed.handleOf(GUID), other = r.feed.handleOf(NPC);
+      const me = r.feed.handleOf(GUID), other = r.feed.handleOf(NPC), sword = [...r.layer.attached.keys()][0];
       const rc = new THREE.Raycaster(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+      const own: OwnPickHit = { guid: 0, distance: 0 };
+      const holds = (g: number): boolean => g === 0x80000011;
       hits(r, [[me, 6], [other, 2]]);
-      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc);
+      const front = acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own);
       expect(front?.obj.guid).toBe(NPC);
       expect(front?.distance).toBe(2);
+      expect(own.guid).toBe(0); // the NPC is nearer: no own hit
+      expect(ownFindUnderRay(own, GUID, true, front?.distance, holds)).toBeNull();
       hits(r, [[me, 2], [other, 6]]);
-      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc)).toBeNull();
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own)).toBeNull();
+      expect(own).toEqual({ guid: GUID, distance: 2 });
+      expect(ownFindUnderRay(own, GUID, true, undefined, holds)).toEqual({ id: 0, distance: 2 }); // the body
+      hits(r, [[sword, 1.5], [me, 2], [other, 6]]);
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own)).toBeNull();
+      expect(ownFindUnderRay(own, GUID, true, undefined, holds)).toEqual({ id: 0x80000011, distance: 1.5 }); // the sword in the player's hand
+      expect(ownFindUnderRay(own, GUID, false, undefined, holds)).toBeNull(); // a faded-out player is not found
+      // The out-parameter is cleared by the next find: a ray that hits nothing leaves no own hit behind.
+      hits(r, []);
+      expect(acgl2FindUnderRay(r.feed, hostObjects(r), rc, false, true, own)).toBeNull();
+      expect(own.guid).toBe(0);
       expect(w.guid).toBe(GUID);
     });
 

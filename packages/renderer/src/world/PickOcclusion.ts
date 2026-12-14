@@ -1,23 +1,38 @@
-import { nearestPartHit, selfWinsPick, type PickHit, type PickPart, type PickRay } from '@ac/world-geom/pickGeom.js';
+import { selfWinsPick } from '@ac/world-geom/pickGeom.js';
 
 /**
- * SWEEP1006B.player-input.player-own-body-can-t — whether SmartBox's find
+ * SWEEP1006B.player-input.player-own-body-can-t - whether SmartBox's find
  * under the ray is the player itself. Retail's mouse-select test
- * (CPhysicsPart::Draw @ 0050d7a0 → Render's hit test) checks every drawn
+ * (CPhysicsPart::Draw @ 0050d7a0 -> Render's hit test) checks every drawn
  * part with a physics id, the player's included, and keeps the nearest, so
  * the player is found when its model is hit and nearer than `target` (the
  * nearest server object's hit distance; none = the player wins). The model
- * is only drawn in third person: the caller passes no parts for an invisible
- * one, and an invisible model is never found.
+ * is only drawn in third person: a faded-out one is never found.
  *
- * `selfParts` are the player's own parts (OwnBodyPick.ownBodyParts), each with
- * the id a hit on it resolves to: a held copy's item guid, 0 for the body. The
- * hit is the nearest part's (pickGeom.nearestPartHit), `id` naming what was found,
- * as any holder's held copy finds the item (heldCopyGuidAt).
+ * C1b-3e-2: the player is in acgl2's object layer like every object, so the layer's
+ * pick (`Acgl2ObjectFeed.pick`, over the parts the last frame drew) already names it,
+ * or the item in its hand (a held copy answers with the item's guid). `acgl2FindUnderRay`
+ * hands that answer over as `OwnPickHit` when it is no ServerObject; this applies the
+ * retail rule to it. The three raycast over the model's mesh nodes (OwnBodyPick) is gone.
  */
-export function selfHitUnderRay(ray: PickRay, selfParts: ArrayLike<PickPart> | null | undefined, targetDistance: number | undefined): PickHit | null {
-  if (!selfParts || selfParts.length === 0) return null;
-  const self = nearestPartHit(ray, selfParts);
-  if (!self) return null;
-  return selfWinsPick(self.distance, targetDistance) ? self : null;
+
+/** What acgl2's find answered that is no ServerObject: the player (its guid) or an item in its hand (the item's guid), and how far. guid 0 = nothing. */
+export interface OwnPickHit { guid: number; distance: number }
+
+/** The own find of the last `ownFindUnderRay` (reused): `id` is the held item's guid, 0 for the body. */
+const found = { id: 0, distance: 0 };
+
+/**
+ * The player (or what it holds) under the ray, or null: `own` is acgl2's nearest non-ServerObject hit, `selfGuid` the player's guid, `visible` whether the model is
+ * drawn at all (a fully faded one is not found), `targetDistance` the nearest server object's hit (undefined = none, the player wins), `holds` whether a guid is an item in the player's hand.
+ */
+export function ownFindUnderRay(
+  own: OwnPickHit, selfGuid: number, visible: boolean, targetDistance: number | undefined, holds: (guid: number) => boolean,
+): { readonly id: number; readonly distance: number } | null {
+  // A guid that is neither the player nor an item in its hand (an object the layer still held as the host dropped it) is no own find.
+  if (!visible || own.guid === 0 || (own.guid !== selfGuid && !holds(own.guid))) return null;
+  if (!selfWinsPick(own.distance, targetDistance)) return null;
+  found.id = own.guid === selfGuid ? 0 : own.guid;
+  found.distance = own.distance;
+  return found;
 }

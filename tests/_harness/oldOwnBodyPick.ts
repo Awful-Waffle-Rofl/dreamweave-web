@@ -1,4 +1,9 @@
-import type { PickPart, PickRay } from '@ac/world-geom/pickGeom.js';
+/**
+ * FROZEN ORACLE - the old three-reading own-body find, kept ONLY as the reference path of the pick goldens (tests/_harness/worldGeomPickScene.ts,
+ * tests/verify-world-geom-pick.ts). It is a verbatim copy of packages/renderer/src/world/OwnBodyPick.ts and PickOcclusion.selfHitUnderRay as they were at
+ * 05d19789; both left the renderer in C1b-3e-2 (the player is picked from acgl2's layer like every object, world/PickOcclusion.ownFindUnderRay). Do not edit.
+ */
+import { nearestPartHit, selfWinsPick, type PickHit, type PickPart, type PickRay } from '@ac/world-geom/pickGeom.js';
 
 /**
  * The player's own model as plain pick parts (acgl2 C8a): what `selfHitUnderRay` casts the mouse ray against, in place of three's Raycaster over the model.
@@ -67,4 +72,12 @@ const scratchRay: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y
 export function pickRayOf(rc: { ray: { origin: { x: number; y: number; z: number }; direction: { x: number; y: number; z: number } }; near: number; far: number }): PickRay {
   scratchRay.origin = rc.ray.origin; scratchRay.direction = rc.ray.direction; scratchRay.near = rc.near; scratchRay.far = rc.far;
   return scratchRay;
+}
+
+/** PickOcclusion.selfHitUnderRay at 05d19789. */
+export function selfHitUnderRay(ray: PickRay, selfParts: ArrayLike<PickPart> | null | undefined, targetDistance: number | undefined): PickHit | null {
+  if (!selfParts || selfParts.length === 0) return null;
+  const self = nearestPartHit(ray, selfParts);
+  if (!self) return null;
+  return selfWinsPick(self.distance, targetDistance) ? self : null;
 }

@@ -61,7 +61,7 @@ import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/Viewer
 import { cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type ClipRect, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
-import { applyViewerFade } from './scene/ViewerFade.js';
+import { applyViewerFade, VIEWER_FADE_FULL_Q } from './scene/ViewerFade.js';
 import { ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
@@ -542,15 +542,13 @@ import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPub
 import { type AppearanceData, buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
 import { transplantPartChildren } from './models/PartTransplant.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
-import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
+import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
-import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
+import { SelectionLighting, SearchReason } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
 import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
-import { selfHitUnderRay } from './world/PickOcclusion.js';
-import { ownBodyParts, pickRayOf } from './world/OwnBodyPick.js';
-import type { PickPart } from '@ac/world-geom/pickGeom.js';
+import { ownFindUnderRay, type OwnPickHit } from './world/PickOcclusion.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
@@ -3441,20 +3439,14 @@ async function main() {
   // HIGH → LOW → HIGH → LOW → restore blink) plus the toolbar's 0x1000019f
   // field; no text is drawn in the 3D view. The overhead name label the
   // client used to draw for the selected object had no retail counterpart.
-  /** The player model's lit material copies (SWEEP1006B.player-input.player-own-body-can-t). */
-  const playerLightingCopies: LightingCopies = new Map();
-  /** The lit copies of items held in our own hand, by item guid. */
-  const ownHeldLightingCopies = new Map<number, LightingCopies>();
   /** acgl2's feed of the local player and what it holds (A4.7b; built with the acgl2 install, null on a page without it): the selection blink is told in beside three's lit copies. */
   let acgl2Self: SelfFeedSource | null = null;
   const selectionLighting = new SelectionLighting({
-    // The blink on three's lit copies and, for the player and what it holds, on acgl2's levels (dreamweave/acgl2/selfGlue.ts, tested).
+    // The blink on acgl2's levels for the player and what it holds, on the world object for the rest (dreamweave/acgl2/selfGlue.ts, tested).
     applyLighting: createSelectionApplier({
       myPlayerGuid: () => myPlayerGuid,
-      playerModel: () => playerModel,
-      playerCopies: playerLightingCopies,
-      heldCopies: ownHeldLightingCopies,
-      ownHeldCopy: (guid) => playerModel && !serverObjectManager?.getObject(guid) ? heldCopiesUnder(playerModel, guid)[0] : undefined,
+      // An item in our own hand is no ServerObject: the self record's held list (the copies hanging on the player's parts) names it.
+      holdsOwn: (guid) => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid),
       self: () => acgl2Self,
       setWorldLighting: (guid, levels) => {
         if (!serverObjectManager) return false;
@@ -4809,20 +4801,29 @@ async function main() {
    * the current ray, the player included: an OwnFind when our own (visible,
    * third-person) model is the nearest hit — the player, or the item it
    * holds when the hit is on a held copy (the sword in our hand is its own
-   * object, heldCopyGuidAt) — else the nearest server object, a held item
+   * object, acgl2's layer pick names it) — else the nearest server object, a held item
    * of another holder included (pickAtScreenPos). Every 3D gesture's find
    * goes through here: select press, double-click, right-click examine, the
    * armed target mode and the mouse-over.
    */
   /** A find that is no ServerObject: the player, or an item it holds. */
   type OwnFind = { ownGuid: number; name: string };
-  /** The player's own model as pick parts (reused per find), and the held item a hit on a part's node resolves to (0: the body). */
-  const ownBodyScratch: PickPart[] = [];
-  const heldGuidOfNode = (n: unknown): number => heldCopyGuidAt(n as THREE.Object3D, playerModel!);
+  /** acgl2's own-body answer of the last find (reused): the player or an item in its hand, when the layer's nearest hit was one of them. */
+  const ownPickHit: OwnPickHit = { guid: 0, distance: 0 };
+  /** The player's model is built and not fully faded by the camera (retail draws it, so retail finds it). The record is what acgl2 draws from. */
+  const selfBuilt = (): boolean => objectRecords.self.partCount > 0;
+  const selfFindable = (): boolean => selfBuilt() && objectRecords.self.viewerFadeQ < VIEWER_FADE_FULL_Q;
+  /** The self record's drawn position as a plain point (one scratch object, rewritten per call). */
+  const selfPosScratch = { x: 0, y: 0, z: 0 };
+  const selfPosXYZ = (): { x: number; y: number; z: number } => {
+    const p = objectRecords.self.pos;
+    selfPosScratch.x = p[0]; selfPosScratch.y = p[1]; selfPosScratch.z = p[2];
+    return selfPosScratch;
+  };
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame()) : null;
-    const self = myPlayerGuid && playerModel?.visible ? selfHitUnderRay(pickRayOf(raycaster), ownBodyParts(playerModel, heldGuidOfNode, ownBodyScratch), pick?.distance) : null;
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
+    const self = myPlayerGuid ? ownFindUnderRay(ownPickHit, myPlayerGuid, selfFindable(), pick?.distance, heldItemById) : null;
     if (self) {
       const held = heldItemById(self.id);
       return held ? { ownGuid: held.id, name: held.name } : { ownGuid: myPlayerGuid!, name: playerState.name || '' };
@@ -7124,6 +7125,7 @@ async function main() {
       destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForAnchor(a), releaseLights: (r) => releaseObjectLightsIn(r) });
       playerModel = null;
       localPlayerDefaults.reset();
+      objectRecords.self.clearParts(); // no model: the self record holds no parts, so the feed and the own-body find see no player
     }
     playerLookGate.cancel(); // a look still held for its files belongs to the session that ended
     playerAnimated = null;
@@ -7648,13 +7650,11 @@ async function main() {
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame()) : null;
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
     const hit = pick?.obj ?? null;
-    if (playerModel?.visible && aceCharGuid) {
-      // The pick's own distance: a found held item's own mesh is not drawn
-      // (its copy hangs on the holder), so re-raycasting it would miss.
-      const self = selfHitUnderRay(pickRayOf(raycaster), ownBodyParts(playerModel, heldGuidOfNode, ownBodyScratch), pick?.distance);
-      // A drop on the sword in our hand finds the sword (heldCopyGuidAt).
+    if (aceCharGuid) {
+      const self = ownFindUnderRay(ownPickHit, aceCharGuid, selfFindable(), pick?.distance, heldItemById);
+      // A drop on the sword in our hand finds the sword (the layer answers a held copy with the item's guid).
       const held = self ? playerState.equipment.getAll().find(e => e.id === self.id) : undefined;
       if (held) {
         return {
@@ -18220,12 +18220,14 @@ async function main() {
       },
       /** acgl2 C8a - the own-body find the mouse pick uses, aimed from the camera at the player's chest: the hit's distance and id (0: the body), null when the model is not drawn or missed. */
       ownBodyPickProbe: () => {
-        if (!playerModel || !playerModel.visible) return null;
-        playerModel.updateMatrixWorld(true);
+        // The own-body find as the mouse find makes it (acgl2's layer pick, then the retail own-body rule), cast from the camera at the chest.
+        if (!selfFindable() || !acgl2PickFeed || !aceCharGuid) return null;
         const cam = sceneManager.camera.position;
         const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
         const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
-        const hit = selfHitUnderRay(pickRayOf(rc), ownBodyParts(playerModel, heldGuidOfNode, []), undefined);
+        const own: OwnPickHit = { guid: 0, distance: 0 };
+        acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), own);
+        const hit = ownFindUnderRay(own, aceCharGuid, true, undefined, heldItemById);
         return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest) } : null;
       },
       collisionState: () => ({
@@ -21117,10 +21119,10 @@ async function main() {
                   // BUG.fall-detection-step-down-height-hardcoded-human —
                   // real per-heritage StepDownHeight (ACE PartArray.cs:240
                   // `Setup._dat.StepDownHeight * Scale.Z`) instead of the
-                  // human-only PLAYER_STEP_DOWN_HEIGHT default. playerModel's
-                  // mesh scale is 1 unless a live DefaultScale update ever
-                  // applies to the player's own mesh, matching Scale.Z.
-                  playerStepDownHeight = resolvePlayerStepDownHeight(setup, playerModel.scale.z);
+                  // human-only PLAYER_STEP_DOWN_HEIGHT default. the self record's
+                  // ObjScale is 1 unless a live DefaultScale update ever
+                  // applies to the player's own object, matching Scale.Z.
+                  playerStepDownHeight = resolvePlayerStepDownHeight(setup, objectRecords.self.objScale);
                   // BUG.collision-radius-step-up-hardcoded-human — real
                   // per-heritage collision radius/step-up/body-spheres (ACE
                   // PartArray.cs:191-247, Setup.Sphere scaling via
@@ -21129,7 +21131,7 @@ async function main() {
                   // dungeonCollision (re)created later on dungeon entry picks
                   // up the same dimensions instead of the Human default.
                   playerCollisionSetup = setup;
-                  playerCollisionScaleZ = playerModel.scale.z;
+                  playerCollisionScaleZ = objectRecords.self.objScale;
                   outdoorCollision.setPlayerDimensions(playerCollisionSetup, playerCollisionScaleZ);
                   dungeonCollision?.setPlayerDimensions(playerCollisionSetup, playerCollisionScaleZ);
                   let motionTableId = obj.motionTableId || setup?.defaultMotionTable || 0;
@@ -21165,7 +21167,7 @@ async function main() {
                     const sequenced = playerAnimated;
                     // DreamWeave: attack and cast nodes do not move the body (owner ruling 2026-12-01).
                     wireActionRootMotion(isDreamWeave(), { localPlayer: sequenced.motionManager });
-                    cameraController.sequenceStep = createLocalSequenceStep(sequenced, () => playerModel?.scale.z ?? 1);
+                    cameraController.sequenceStep = createLocalSequenceStep(sequenced, () => objectRecords.self.objScale);
                     cameraController.turnOmega = createLocalTurnOmega(sequenced.motionManager, animController!, playerAnimInput, () => playerMoveToDrive !== null);
                     cameraController.rootMotion = (st) => {
                       const pm = sequenced.motionManager;
@@ -22183,7 +22185,7 @@ async function main() {
       selfPos: (out) => { out.x = playerWorldX; out.y = playerFeetY; out.z = playerWorldZ; return true; },
       // The head anchor: the object's origin plus the nametag height rule (headLiftM, with heritage) plus the stack of
       // the nametag shown over it, exactly as the quest markers add it (nametagStack). The player's own model sits at
-      // its DRAWN position (playerModel.position), where the body is, not the simulated one.
+      // its DRAWN position (the self record's pos), where the body is, not the simulated one.
       anchorOf: (guid, out) => {
         let heritage: number | undefined;
         let physicsHeight: number | undefined;
@@ -22194,9 +22196,10 @@ async function main() {
             combatSelfModel = playerModel;
             combatSelfRebuilds = playerModelRebuilds;
             nametagBox.setFromObject(playerModel);
-            combatSelfHeight = nametagBox.isEmpty() ? 0 : Math.max(0.3, nametagBox.max.y - playerModel.position.y);
+            combatSelfHeight = nametagBox.isEmpty() ? 0 : Math.max(0.3, nametagBox.max.y - objectRecords.self.pos[1]);
           }
-          combatTmp.copy(playerModel.position);
+          const sp = objectRecords.self.pos;
+          combatTmp.set(sp[0], sp[1], sp[2]); // the record's pose: where the body is drawn
           drawnHeight = combatSelfHeight;
           heritage = playerState.heritage;
         } else {
@@ -22220,8 +22223,9 @@ async function main() {
       // anchorOf's gate; this only supplies the position, allocation-free.
       originOf: (guid, out) => {
         if (guid === combatSelfGuid()) {
-          if (!playerModel) return false;
-          out.x = playerModel.position.x; out.y = playerModel.position.y; out.z = playerModel.position.z;
+          if (!selfBuilt()) return false;
+          const sp = objectRecords.self.pos;
+          out.x = sp[0]; out.y = sp[1]; out.z = sp[2];
           return true;
         }
         if (!serverObjectManager?.getObject(guid)?.mesh) return false;
@@ -23331,7 +23335,7 @@ async function main() {
       // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
       // outdoors looking in through a doorway (PView::DrawPortal): never keyed on the camera's cell
       // (effects/ViewerLight.ts viewerLightOn).
-      writeViewerLight(skyLights, playerModel ? playerModel.position : null, camPos, viewerLightOverride, playerInDungeon, currentSurfaceCellId);
+      writeViewerLight(skyLights, selfBuilt() ? selfPosXYZ() : null, camPos, viewerLightOverride, playerInDungeon, currentSurfaceCellId);
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.
@@ -24049,7 +24053,7 @@ async function main() {
     // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
     const selfSource = new SelfFeedSource(objectRecords.self, createSelfSourceDeps({
       aceCharGuid: () => aceCharGuid,
-      playerModel: () => playerModel,
+      playerBuilt: () => selfBuilt(),
       playerSetupId: () => playerSetupId,
       playerAppearanceDrawn: () => playerAppearanceDrawn,
       playerPlacement: () => playerPlacement,
