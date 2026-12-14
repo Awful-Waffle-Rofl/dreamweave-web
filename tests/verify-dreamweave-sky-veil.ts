@@ -486,12 +486,12 @@ describe('Veil: the record and its data', () => {
     expect(buildVeilSphere(4, 2).indices.length).toBe(4 * 2 * 3 * 2 - 4 * 3 * 2); // the poles drop one triangle per segment
   });
 
-  it('the sphere positions equal three\'s bit for bit (FNV-1a over the Float32 bit patterns, golden from three r186)', () => {
+  it('the sphere positions equal three\'s bit for bit (byte-wise FNV-1a over the Float32 positions, golden from three r186)', () => {
     const sp = veilSphere();
-    // A sum or a `v + 0` read cannot see a pole row that is -0 for +0 or 1e-16 off; the bit patterns can.
-    const bits = new Uint32Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.length);
-    let fnv = 0x811c9dc5; for (let i = 0; i < bits.length; i++) fnv = Math.imul(fnv ^ bits[i], 0x01000193) >>> 0;
-    expect(fnv.toString(16)).toBe('9ae592d');
+    // A sum or a `v + 0` read cannot see a pole row that is -0 for +0 or 1e-16 off; the bytes can. Byte-wise on purpose: a 32-bit-word FNV leaves a sign-bit flip standing, so an even number of -0 to +0 flips cancels (measured: 98 flips, same hash).
+    const bytes = new Uint8Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.byteLength);
+    let fnv = 0x811c9dc5; for (let i = 0; i < bytes.length; i++) fnv = Math.imul(fnv ^ bytes[i], 0x01000193) >>> 0;
+    expect(fnv.toString(16)).toBe('2c5de169');
   });
 
   it('veilMatrix is celestialMatrix then refToThree: it maps a REF direction where rotateRef + refToThree put it', () => {
