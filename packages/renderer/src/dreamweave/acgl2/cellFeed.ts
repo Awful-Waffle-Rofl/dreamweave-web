@@ -1,5 +1,5 @@
-import type * as THREE from 'three';
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import { CellIdSet, CellRects, type CellCamera, type CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
 
 /**
  * The host's env-cell feed for acgl2 (M2, Option C): the HOST decides what is visible and how a cell looks from the same objects three
@@ -27,71 +27,6 @@ export const CELL_MODE_OUTDOORS = 0;
 export const CELL_MODE_INDOOR_VIEW = 1;
 export const CELL_MODE_DUNGEON = 2;
 export type CellMode = typeof CELL_MODE_OUTDOORS | typeof CELL_MODE_INDOOR_VIEW | typeof CELL_MODE_DUNGEON;
-
-/** A clip rectangle in NDC (x right, y up), the cell's portal-flood view (scene/IndoorView.ts ClipRect). */
-export interface CellViewRect { x0: number; y0: number; x1: number; y1: number }
-
-/**
- * A set of cell ids that is rebuilt every frame WITHOUT allocating: the members are a typed array plus a count (iterate `ids[0 .. count)`), and
- * membership is a generation-stamped Map that is never cleared. `reset()` only bumps the generation, so a refill touches existing Map keys (no
- * table rebuild: V8's Set/Map `clear()` swaps in a fresh table and a refill past a few entries reallocates it, a few KB per busy frame).
- * Stamps of ids that left the host are dropped with `forget` (the hub does it on unload) and by an amortised sweep.
- */
-export class CellIdSet {
-  ids = new Uint32Array(64);
-  count = 0;
-  private readonly stamp = new Map<number, number>();
-  private gen = 1;
-  private sweepAt = 4096;
-
-  reset(): void {
-    this.gen++;
-    this.count = 0;
-    if (this.stamp.size > this.sweepAt) this.sweep();
-  }
-  add(id: number): void {
-    if (this.stamp.get(id) === this.gen) return;
-    this.stamp.set(id, this.gen);
-    if (this.count === this.ids.length) { const g = new Uint32Array(this.ids.length * 2); g.set(this.ids); this.ids = g; }
-    this.ids[this.count++] = id;
-  }
-  has(id: number): boolean { return this.stamp.get(id) === this.gen; }
-  forget(id: number): void { this.stamp.delete(id); }
-  private readonly dropOld = (g: number, id: number): void => { if (g !== this.gen) this.stamp.delete(id); };
-  private sweep(): void {
-    this.stamp.forEach(this.dropOld);
-    this.sweepAt = Math.max(4096, this.stamp.size * 4);
-  }
-}
-
-/** The flood's clip rectangles of this frame: parallel arrays (`ids[i]` has the rect `vals[4i .. 4i+4)` = x0, y0, x1, y1), `count` in use. Same no-allocation scheme as CellIdSet. */
-export class CellRects {
-  readonly members = new CellIdSet();
-  ids = new Uint32Array(16);
-  vals = new Float64Array(64);
-  count = 0;
-  private readonly slot = new Map<number, number>();
-  reset(): void { this.members.reset(); this.count = 0; }
-  set(id: number, x0: number, y0: number, x1: number, y1: number): void {
-    let i: number;
-    if (this.members.has(id)) i = this.slot.get(id)!;
-    else {
-      this.members.add(id);
-      if (this.count === this.ids.length) {
-        const gi = new Uint32Array(this.ids.length * 2); gi.set(this.ids); this.ids = gi;
-        const gv = new Float64Array(this.vals.length * 2); gv.set(this.vals); this.vals = gv;
-      }
-      i = this.count++;
-      this.ids[i] = id;
-      this.slot.set(id, i);
-    }
-    const o = i * 4;
-    this.vals[o] = x0; this.vals[o + 1] = y0; this.vals[o + 2] = x1; this.vals[o + 3] = y1;
-  }
-  /** The index of the cell's rect in `ids` / `vals`, or -1 when the cell has none this frame (it draws unclipped). */
-  indexOf(id: number): number { return this.members.has(id) ? this.slot.get(id)! : -1; }
-  forget(id: number): void { this.members.forget(id); this.slot.delete(id); }
-}
 
 /**
  * One frame of cell visibility. Reused: the same object and sets every frame (valid until the next `update`; copy what is kept).
@@ -135,7 +70,7 @@ export interface DungeonFeedSource {
   /** DungeonRenderer.cellGroups: the streamed cell groups by FULL cell id. */
   cells(): ReadonlyMap<number, { visible: boolean }>;
   /** DungeonCellFlood.drawnCells(camera): the env cells (low 16 bits) the rule draws, null when the rule has no answer (every streamed group then draws). */
-  drawnCells(camera: THREE.Camera): ReadonlySet<number> | null;
+  drawnCells(camera: CellCamera): ReadonlySet<number> | null;
   /** The cells (low 16 bits) whose DAT lights count; absent: every streamed cell (retail does not narrow its light table by the view flood). */
   pool?(): ReadonlySet<number> | null;
 }
@@ -147,12 +82,12 @@ export interface CellFrameSources {
   /**
    * The CURRENT frame's portal-flood rectangles of the indoor view, keyed by cell index (low 16 bits), or null (no view, no portal data). three computes
    * them inside `renderIndoorView`, after the feed would run, so the host's source runs the same flood now: `floodIndoorClips(sceneManager.indoorView,
-   * camera, ownMap)` (scene/IndoorView.ts), which is the very call `renderIndoorView` makes. Needs the camera's matrices final (`updateMatrixWorld`).
+   * camera, ownMap)` (scene/IndoorView.ts), which is the very call `renderIndoorView` makes. The host's closure reads the three camera it holds (the arrays say where the camera is, they do not replace it until the flood moves off three); that camera's matrices must be final (`updateMatrixWorld`).
    */
-  indoorClip(camera: THREE.Camera): ReadonlyMap<number, CellViewRect> | null;
+  indoorClip(camera: CellCamera): ReadonlyMap<number, CellViewRect> | null;
   dungeon: DungeonFeedSource;
   /** Whether the landscape draws this frame while the camera is outdoors or in an indoor view (a dungeon never has it). */
-  landscape(camera: THREE.Camera): boolean;
+  landscape(camera: CellCamera): boolean;
 }
 
 /** Frames before a cell acgl2 refused (or whose load threw) is asked again for the first time; counted per cell from its own last attempt. */
@@ -262,7 +197,7 @@ export class Acgl2CellFeedHub {
   private frameTaken = false;
 
   /** One frame: diff the loaded cells, rebuild the snapshot from the sources, and hand it to the target. Nothing to do (and nothing read) while detached. */
-  update(sources: CellFrameSources, camera: THREE.Camera, frameNo: number): void {
+  update(sources: CellFrameSources, camera: CellCamera, frameNo: number): void {
     const target = this.target;
     this.frameTaken = false;
     if (!target) return;
@@ -348,7 +283,7 @@ export class Acgl2CellFeedHub {
 
   // ---- the frame -----------------------------------------------------------------------------------------------------------------
 
-  private build(sources: CellFrameSources, camera: THREE.Camera, frameNo: number): void {
+  private build(sources: CellFrameSources, camera: CellCamera, frameNo: number): void {
     const f = this.frame;
     f.frameNo = frameNo;
     f.drawn.reset();

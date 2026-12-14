@@ -1,17 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
-import { mathObjectsMadeBy } from './_harness/allocCounter.js';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import { nametagHeight } from '../packages/renderer/src/scene/Nametags.js';
 import { headLiftM, projectToScreen, firstPersonAnchor, type ScreenPoint } from '../packages/renderer/src/dreamweave/combat/headAnchor.js';
 import { resolveCombatTarget } from '../packages/renderer/src/dreamweave/combat/nameResolver.js';
 import type { NamedObject } from '../packages/renderer/src/dreamweave/combat/types.js';
 
-function camera(): THREE.PerspectiveCamera {
-  const c = new THREE.PerspectiveCamera(60, 1.25, 0.1, 1000);
-  c.position.set(0, 0, 0);
-  c.updateMatrixWorld(true);
-  return c;
-}
+const camera = () => testCamera({ fovDeg: 60, aspect: 1.25 });
 
 const me = { x: 0, y: 0, z: 0 };
 const obj = (guid: number, name: string, dist: number, itemType = 0x10): NamedObject =>
@@ -25,7 +20,7 @@ describe('combat head anchor', () => {
 
   it('projection centre and behind', () => {
     const cam = camera();
-    const scratch = new THREE.Vector3();
+    const scratch = { x: 0, y: 0, z: 0 };
     const out: ScreenPoint = { x: 0, y: 0, visible: false };
     expect(projectToScreen({ x: 0, y: 0, z: -10 }, cam, 1000, 800, scratch, out)).toBe(true);
     expect(out.x).toBeCloseTo(500, 6);
@@ -37,11 +32,15 @@ describe('combat head anchor', () => {
 
   it('projection allocates nothing', () => {
     const cam = camera();
-    const scratch = new THREE.Vector3();
+    const scratch = { x: 0, y: 0, z: 0 };
     const out: ScreenPoint = { x: 0, y: 0, visible: false };
     const p = { x: 1, y: 1, z: -10 };
-    const made = mathObjectsMadeBy(() => { for (let i = 0; i < 100; i++) projectToScreen(p, cam, 1000, 800, scratch, out); });
-    expect(made).toEqual({ vector3: 0, color: 0, matrix4: 0 });
+    const step = (): void => { projectToScreen(p, cam, 1000, 800, scratch, out); };
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
 
   it('first person', () => {
