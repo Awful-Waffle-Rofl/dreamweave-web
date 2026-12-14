@@ -36,3 +36,22 @@ export function ownFindUnderRay(
   found.distance = own.distance;
   return found;
 }
+
+/** What the host answers for the own find: the player's guid (0 = none yet), whether its model is drawn and findable, and whether a guid is an item in its hand. */
+export interface OwnFindHost {
+  selfGuid(): number;
+  findable(): boolean;
+  holds(guid: number): boolean;
+}
+
+/**
+ * The host's own find, composed once: every caller (the mouse find, the drop-on-item find, the debug probe) asks `find(targetDistance)` after `acgl2FindUnderRay` filled `hit`,
+ * so the argument order and the player's guid / findable / holds sources live here and in the one `host` main.ts builds, and the test drives this same function.
+ * `targetDistance` is the nearest server object's hit distance (undefined = none). Allocates nothing per call.
+ */
+export function createOwnFind(host: OwnFindHost, hit: OwnPickHit): (targetDistance: number | undefined) => { readonly id: number; readonly distance: number } | null {
+  return (targetDistance) => {
+    const self = host.selfGuid();
+    return self === 0 ? null : ownFindUnderRay(hit, self, host.findable(), targetDistance, host.holds);
+  };
+}

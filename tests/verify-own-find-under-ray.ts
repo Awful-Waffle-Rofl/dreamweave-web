@@ -8,7 +8,7 @@
  * tests/verify-acgl2-object-feed.ts. This file pins the rule table and the caller order of the host's find.
  */
 import { describe, expect, it } from 'vitest';
-import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.js';
+import { createOwnFind, ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.js';
 import { acgl2FindUnderRay, mergeFinds, type Acgl2PickFeed, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.js';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 
@@ -45,7 +45,7 @@ describe('the host\'s find in order: acgl2FindUnderRay fills `own`, ownFindUnder
   const feed = (answer: { guid: number; distance: number } | null): Acgl2PickFeed => ({ attached: true, isDrawn: () => true, pick: () => answer });
   const find = (answer: { guid: number; distance: number } | null, three: { obj: ServerObject; distance: number } | null, own: OwnPickHit, threeOff = true) => {
     const pick = acgl2FindUnderRay(feed(answer), objects(three), ray, threeOff, true, own);
-    return { pick, self: ownFindUnderRay(own, SELF, true, pick?.distance, holds) };
+    return { pick, self: createOwnFind({ selfGuid: () => SELF, findable: () => true, holds }, own)(pick?.distance) };
   };
 
   it('the player nearest: no server object, an own hit that is found', () => {
@@ -89,5 +89,32 @@ describe('the host\'s find in order: acgl2FindUnderRay fills `own`, ownFindUnder
     const own2: OwnPickHit = { guid: SELF, distance: 1 };
     expect(acgl2FindUnderRay(null, objects(null), ray, false, true, own2)).toBeNull();
     expect(own2.guid).toBe(0);
+  });
+});
+
+describe('createOwnFind: the one composition the host\'s three callers share', () => {
+  const hit = (guid: number, distance: number): OwnPickHit => ({ guid, distance });
+  const host = (o: { self?: number; findable?: boolean } = {}) => ({ selfGuid: () => o.self ?? SELF, findable: () => o.findable ?? true, holds });
+  it('reads the player guid, findable and holds at call time, in the order ownFindUnderRay takes them', () => {
+    let self = 0, findable = false;
+    const h = hit(SELF, 3);
+    const find = createOwnFind({ selfGuid: () => self, findable: () => findable, holds }, h);
+    expect(find(undefined)).toBeNull(); // no player guid yet (before entering the world)
+    self = SELF;
+    expect(find(undefined)).toBeNull(); // the model is faded out or not built
+    findable = true;
+    expect(find(undefined)).toEqual({ id: 0, distance: 3 });
+    expect(find(2)).toBeNull(); // a nearer server object wins
+  });
+  it('answers a held item with its guid, and a guid the player does not hold with nothing', () => {
+    expect(createOwnFind(host(), hit(SWORD, 1))(undefined)).toEqual({ id: SWORD, distance: 1 });
+    expect(createOwnFind(host(), hit(0x80000999, 1))(undefined)).toBeNull();
+  });
+  it('reads the hit object it was built with each call (the host reuses one OwnPickHit that acgl2FindUnderRay refills)', () => {
+    const h = hit(0, 0);
+    const find = createOwnFind(host(), h);
+    expect(find(undefined)).toBeNull();
+    h.guid = SELF; h.distance = 4;
+    expect(find(undefined)).toEqual({ id: 0, distance: 4 });
   });
 });

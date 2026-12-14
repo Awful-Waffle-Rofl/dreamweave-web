@@ -8,7 +8,9 @@
  *   LOOK     an own appearance change (unwield, then re-equip a worn item; each one is an ObjDescEvent) re-dresses the figure: the record's part version moves, the figure stays drawn, no
  *            "[AC] Own appearance updated" is lost.
  *   PICK     the own-body find (the same acgl2FindUnderRay + ownFindUnderRay the right-click uses) finds the player from the camera at the chest.
- *   CAST     a self spell (Heal Self VI) through the magic stance leaves the figure drawn; screenshots before and after (the hand glow is read by eye).
+ *   HELD     the own find aimed at the item in the hand (from outside the body) answers with the item's guid (the held copy is in acgl2's layer).
+ *   CAST     every weapon is unwielded, the wand is wielded, the combat mode is READ BACK and must be magic (else SKIP/FAIL, never ok), then a self spell (Heal Self VI) is cast:
+ *            ok only with a cast on the wire, the figure drawn and the wand still in hand. The hand glow is read by eye from cast-during.png.
  *   PORTAL   after a teleport (@telepoi) the figure is drawn again at the new place: the self record's pos followed.
  * Screenshots go to <outdir>. Never reads or logs location.search.
  */
@@ -23,6 +25,8 @@ const verdict = (stage: string, ok: boolean, reading: unknown): void => {
   if (!ok) rc = 1;
   console.log(`C1B3E_${stage}=${ok ? 'ok' : 'FAIL'} ${JSON.stringify(reading)}`);
 };
+/** A stage that could not run its check (the precondition is missing): printed as SKIP, visibly not ok, and the run's exit code is non-zero. */
+const skipped = (stage: string, why: string, reading: unknown): void => { rc = 1; console.log(`C1B3E_${stage}=SKIP ${why} ${JSON.stringify(reading)}`); };
 const SELF = `window.__ac.serverObjectManager.records.self`;
 const read = (): Promise<{ parts: number; version: number; stamp: number; faded: number; pos: number[]; held: number[] }> => ev(`(() => { const r = ${SELF};
   return { parts: r.partCount, version: r.version, stamp: r.drawnFrame, faded: r.viewerFadeQ, pos: [r.pos[0], r.pos[1], r.pos[2]], held: r.held.map((h) => h.heldGuid) }; })()`);
@@ -85,16 +89,29 @@ await ev(`window.acDebug.equip('Practice Wand', 'Held')`).catch(() => undefined)
 await page.waitForTimeout(3000);
 await ev(`window.acDebug.combatMode('magic')`).catch(() => undefined);
 await page.waitForTimeout(3500);
+const mode = await ev<string>(`window.acDebug.combatModeNow()`);
 await shot(page, join(out, 'cast-before.png'));
 const equippedAtCast = (await ev<Array<{ name: string }>>(`window.acDebug.equipped()`)).map((e) => e.name);
-const me = await ev<number>(`window.__ac.charGuid`);
-await ev(`window.__ac.castSpell(1161, ${me})`);
-await page.waitForTimeout(900);
-await shot(page, join(out, 'cast-during.png'));
-await page.waitForTimeout(3500);
-const c = await drawnNow();
-const refused = castLogs.some((l) => /can't enter magic/i.test(l));
-verdict('CAST', c.drawn && !refused && equippedAtCast.includes('Practice Wand'), { drawn: c.drawn, refused, wand: equippedAtCast.includes('Practice Wand'), held: (await read()).held.length, logs: castLogs.slice(0, 5) });
+const wandHeld = equippedAtCast.includes('Practice Wand');
+// HELD: the own find at the item in the hand
+const heldHit = await ev<{ distance: number; id: number; heldGuid: number } | null>(`window.acDebug.ownBodyPickProbe(true)`);
+verdict('HELD', heldHit !== null && heldHit.heldGuid !== 0 && heldHit.id === heldHit.heldGuid, { hit: heldHit });
+if (mode !== 'magic' || !wandHeld) {
+  skipped('CAST', 'no magic mode with the wand in hand: no cast attempted', { mode, wandHeld, equipped: equippedAtCast });
+} else {
+  const me = await ev<number>(`window.__ac.charGuid`);
+  const before = castLogs.length;
+  await ev(`window.__ac.castSpell(1161, ${me})`);
+  await page.waitForTimeout(900);
+  await shot(page, join(out, 'cast-during.png'));
+  await page.waitForTimeout(900);
+  await shot(page, join(out, 'cast-late.png'));
+  await page.waitForTimeout(2500);
+  const c = await drawnNow();
+  const sent = castLogs.slice(before).some((l) => /CastTargetedSpell|CastUntargetedSpell/i.test(l));
+  const refused = castLogs.some((l) => /can't enter magic/i.test(l));
+  verdict('CAST', c.drawn && sent && !refused && (await ev<string>(`window.acDebug.combatModeNow()`)) === 'magic', { mode, drawn: c.drawn, castSent: sent, refused, held: (await read()).held.length, logs: castLogs.slice(0, 4) });
+}
 
 // PORTAL: a teleport, then the figure is drawn at the new place
 const p0 = await read();

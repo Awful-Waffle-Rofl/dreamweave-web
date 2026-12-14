@@ -543,7 +543,7 @@ import { SelectionLighting, SearchReason } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
 import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
-import { ownFindUnderRay, type OwnPickHit } from './world/PickOcclusion.js';
+import { createOwnFind, type OwnPickHit } from './world/PickOcclusion.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
@@ -3423,6 +3423,8 @@ async function main() {
   let serverObjectManager: ServerObjectManager | null = null;
   /** The object records acgl2 reads (world-geom records/objectRecord.ts): every server object's, and the local player's `self`. The manager is handed this store when it is made. */
   const objectRecords = new ObjectRecordStore();
+  /** An item in the player's hand: a held copy on the self record that is no ServerObject. The ONE predicate behind both the selection blink (selfGlue's `holdsOwn`) and the own find, so what blinks is what is found. */
+  const holdsOwnItem = (guid: number): boolean => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid);
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
@@ -3441,7 +3443,7 @@ async function main() {
     applyLighting: createSelectionApplier({
       myPlayerGuid: () => myPlayerGuid,
       // An item in our own hand is no ServerObject: the self record's held list (the copies hanging on the player's parts) names it.
-      holdsOwn: (guid) => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid),
+      holdsOwn: holdsOwnItem,
       self: () => acgl2Self,
       setWorldLighting: (guid, levels) => {
         if (!serverObjectManager) return false;
@@ -4789,6 +4791,8 @@ async function main() {
   type OwnFind = { ownGuid: number; name: string };
   /** acgl2's own-body answer of the last find (reused): the player or an item in its hand, when the layer's nearest hit was one of them. */
   const ownPickHit: OwnPickHit = { guid: 0, distance: 0 };
+  /** The own find after acgl2FindUnderRay filled `ownPickHit` (world/PickOcclusion.createOwnFind, which the test drives): null, or the player (id 0) / the held item's guid. */
+  const ownFindOf = createOwnFind({ selfGuid: () => myPlayerGuid ?? 0, findable: () => selfFindable(), holds: holdsOwnItem }, ownPickHit);
   /** The player's model is built and not fully faded by the camera (retail draws it, so retail finds it). The record is what acgl2 draws from. */
   const selfBuilt = (): boolean => objectRecords.self.partCount > 0;
   const selfFindable = (): boolean => selfBuilt() && objectRecords.self.viewerFadeQ < VIEWER_FADE_FULL_Q;
@@ -4802,7 +4806,7 @@ async function main() {
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
     const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
-    const self = myPlayerGuid ? ownFindUnderRay(ownPickHit, myPlayerGuid, selfFindable(), pick?.distance, ownsHeldItem) : null;
+    const self = ownFindOf(pick?.distance);
     if (self) {
       const held = heldItemById(self.id);
       return held ? { ownGuid: held.id, name: held.name } : { ownGuid: myPlayerGuid!, name: playerState.name || '' };
@@ -5678,8 +5682,6 @@ async function main() {
   /** An owned item (pack or wielded) by guid. */
   const heldItemById = (id: number) =>
     playerState.inventory.getItem(id) ?? playerState.equipment.getAll().find(e => e.id === id) ?? null;
-  /** `ownFindUnderRay`'s `holds`: a guid the own-body find may answer with is an item the player owns. One closure, so a hover pick allocates none. */
-  const ownsHeldItem = (g: number): boolean => heldItemById(g) !== null;
   /**
    * SWEEP1006B.magic-casting.targeted-casts-skip-objectcompatiblewithspell-casting —
    * GetWeenieObject(id) as ClientMagicSystem::ObjectCompatibleWithSpellTargetType
@@ -7634,7 +7636,7 @@ async function main() {
     const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit) : null;
     const hit = pick?.obj ?? null;
     if (aceCharGuid) {
-      const self = ownFindUnderRay(ownPickHit, aceCharGuid, selfFindable(), pick?.distance, ownsHeldItem);
+      const self = ownFindOf(pick?.distance);
       // A drop on the sword in our hand finds the sword (the layer answers a held copy with the item's guid).
       const held = self ? playerState.equipment.getAll().find(e => e.id === self.id) : undefined;
       if (held) {
@@ -17811,6 +17813,8 @@ async function main() {
         sendChangeCombatMode(m);
         console.log(`[AC] Debug: combat mode set to ${mode}`);
       },
+      /** The combat mode the HUD shows now ('peace' | 'melee' | 'missile' | 'magic'): the read-back of `combatMode(mode)`. */
+      combatModeNow: () => gameUI.hudState.combatMode === CombatMode.Magic ? 'magic' : gameUI.hudState.combatMode === CombatMode.Melee ? 'melee' : gameUI.hudState.combatMode === CombatMode.Missile ? 'missile' : 'peace',
       getTarget: () => currentTargetGuid,
       getObjects: () => {
         // guid is intentionally returned as a number — feeding it back into
@@ -18172,17 +18176,29 @@ async function main() {
         shells.sort((m, n) => m.d - n.d);
         return { count: rec.count, land: shells.length, cells: all.filter((p) => p.envCellId >= 0).length, gridCasts: rec.gridCasts, linearCasts: rec.linearCasts, player: { x: playerWorldX, y: playerWorldY, z: playerWorldZ }, nearest: shells.slice(0, nearest) };
       },
-      /** acgl2 C8a - the own-body find the mouse pick uses, aimed from the camera at the player's chest: the hit's distance and id (0: the body), null when the model is not drawn or missed. */
-      ownBodyPickProbe: () => {
-        // The own-body find as the mouse find makes it (acgl2's layer pick, then the retail own-body rule), cast from the camera at the chest.
+      /**
+       * acgl2 C8a - the own-body find the mouse pick uses, aimed from the camera at the player's chest: the hit's distance and id (0: the body), null when the model is not drawn or missed.
+       * `aimHeld`: aimed instead at the first item in the player's hand (C1b-3e-2 review F), from outside the body (the ray starts 1.5 m beyond the item, away from the chest) so the
+       * body is not in the way; the id is then the held item's guid.
+       */
+      ownBodyPickProbe: (aimHeld = false) => {
+        // The own-body find as the mouse find makes it (acgl2's layer pick, then the retail own-body rule).
         if (!selfFindable() || !acgl2PickFeed || !aceCharGuid) return null;
-        const cam = sceneManager.camera.position;
         const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
-        const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
-        const own: OwnPickHit = { guid: 0, distance: 0 };
-        acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), own);
-        const hit = ownFindUnderRay(own, aceCharGuid, true, undefined, ownsHeldItem);
-        return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest) } : null;
+        let origin = sceneManager.camera.position.clone();
+        let target = chest;
+        let heldGuid = 0;
+        if (aimHeld) {
+          const rec = objectRecords.self.held[0];
+          if (!rec) return null;
+          heldGuid = rec.heldGuid;
+          target = new THREE.Vector3(rec.pos[0], rec.pos[1], rec.pos[2]);
+          origin = target.clone().add(target.clone().sub(chest).setY(0).normalize().multiplyScalar(1.5));
+        }
+        const rc = new THREE.Raycaster(origin.clone(), target.clone().sub(origin).normalize());
+        acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2ThreeOff(), acgl2DrewFrame(), ownPickHit);
+        const hit = ownFindOf(undefined);
+        return hit ? { distance: hit.distance, id: hit.id, toChest: origin.distanceTo(target), heldGuid } : null;
       },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
