@@ -4280,18 +4280,9 @@ export class ServerObjectManager {
    */
   setLighting(guid: number, levels: LightingLevels): boolean {
     const obj = this.objects.get(guid);
-    if (!obj || !this.drawsObject(obj)) return false;
-    obj.lightLevels = levels;
+    if (!obj || !this.drawnRoot(obj)) return false; // nothing draws it: nothing to light
+    obj.lightLevels = levels; // the object's own record and its held copy's are drawn with these (the feed reads lightLevels); no material is copied
     return true;
-  }
-
-  /** Something draws the object: its own record's build produced parts, or (a wielded item) a copy of it hangs on its holder (the holder's `held` list). */
-  private drawsObject(obj: ServerObject): boolean {
-    if (!obj.wielderId) return obj.record !== undefined && obj.record.geometry;
-    const holder = this.objects.get(obj.wielderId)?.record;
-    if (holder === undefined) return false;
-    for (let i = 0; i < holder.held.length; i++) if (holder.held[i].heldGuid === obj.guid) return true;
-    return false;
   }
 
   /**

@@ -20,6 +20,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '@ac/dat-parser';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 function rig() {
   const playPositionalSound = vi.fn().mockResolvedValue(undefined);
@@ -59,8 +60,10 @@ function rig() {
   const held = new THREE.Group();
   held.userData.wieldedGuid = 0x80001234;
   part.add(held);
+  // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one.
+  const rec = recordFromRoot(anchor);
   return {
-    player, anchor, part, held, mat, nested, playPositionalSound, playSoundTableSound, setLights, setNoDraw,
+    player, anchor, rec, part, held, mat, nested, playPositionalSound, playSoundTableSound, setLights, setNoDraw,
     spawnParticleEffect, removed, stopped, loadScript, resolveDefaultScript,
   };
 }
@@ -97,12 +100,12 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     NoDraw: (r) => r.setNoDraw.mock.calls[0]?.[1] === true,
     SetLight: (r) => r.setLights.mock.calls[0]?.[1] === true,
     Scale: (r) => r.anchor.scale.x === 0.5,
-    Luminous: (r) => r.mat.emissive.r === 0.5,
-    LuminousPart: (r) => r.mat.emissive.r === 0.5,
-    Diffuse: (r) => r.mat.color.r === 0.5,
-    DiffusePart: (r) => r.mat.color.r === 0.5,
-    Transparent: (r) => (r.part.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.opacity === 0.5,
-    TransparentPart: (r) => (r.part.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.opacity === 0.5,
+    Luminous: (r) => r.rec.luminous[0] === 0.5,
+    LuminousPart: (r) => r.rec.luminous[0] === 0.5,
+    Diffuse: (r) => r.rec.diffuse[0] === 0.5,
+    DiffusePart: (r) => r.rec.diffuse[0] === 0.5,
+    Transparent: (r) => r.rec.translucencyQ[0] === 500000 && r.rec.liveTranslucency === 0.5,
+    TransparentPart: (r) => r.rec.translucencyQ[0] === 500000,
     Ethereal: (r) => r.anchor.userData.ethereal === true,
     ReplaceObject: (r) => r.part.userData.replacePartId === 0x01000999,
     DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
