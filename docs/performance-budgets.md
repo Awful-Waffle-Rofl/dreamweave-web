@@ -44,17 +44,13 @@ render passes), which a browser-free check measures exactly in seconds. So a cha
 cheapest tier that can see its cost, and live runs are the exception, not the close-out ritual.
 
 **Tier 0 - every PR touching renderer, world, streaming or gfx code. Required, no live stack.**
-- `npx tsx tools/draw-census.ts --check`: draws per heading by bucket, matrix-walk node visits and
-  render passes per preset at Holtburg, from the real DATs and the shipped scene code (Node only,
-  local, deterministic). Exit 3 means a count rose: fix it, or land the rise deliberately with
-  `--update-baseline` and put the diff in the PR body. A fall prints "improved": update the
-  baseline in the same PR so the gain is locked in.
-  The doorway walk is ON by default in the census, as in the page (baseline `baseline-a9b4.json`);
-  `--check --no-doorway-flood` checks the explicit-off path against `baseline-a9b4-floodoff.json`, so run
-  both when the doorway cull changes. The two occlusion rules (closed doors, hidden doorways) are not
-  modeled, and the baselines name the flood state in their header, so a swapped file fails as a setup
-  mismatch. The committed calibration predates the default: queue a live flood-on recalibration
-  (`draw-census-live.ts`, then `--calibrate <recording> --doorway-flood`).
+- `npx tsx tools/draw-census.ts --acgl2 --check`: what the @ac/acgl2 core draws (draws, triangles, GL calls,
+  texture binds) for the Holtburg row's streamed blocks and recorded camera poses, from the real DATs
+  (Node only, local, deterministic), against `tests/fixtures/draw-census/baseline-a9b4-acgl2.json`. Exit 3
+  means a count rose (or a row dropped blocks): fix it, or land the rise deliberately with
+  `--update-baseline` and put the diff in the PR body. The three.js census (a run without `--acgl2`, its
+  baselines, the flood-off baseline and the live calibration) is retired: three no longer draws the world,
+  so every three row counted zero. `bash tools/sim-draw-census.sh --acgl2 --check` runs it on the sim queue.
   The far-interior rule (`?farinterior=`, below) is ON by default too and is stamped in the baselines
   (`farInterior`: absent reads as off); `--no-far-interior` runs the old unlimited-distance walk and is
   never checked against a baseline.
@@ -94,15 +90,7 @@ regression found there is bisected with Tier 0 first, because the census answers
 for the release's sessions against the previous release. That is the only number that comes from
 players' own hardware.
 
-**Keeping the census honest.** It mirrors main.ts's world wiring, so it can drift from the game.
-`tools/draw-census-live.ts` re-calibrates it against the in-browser draw census (12 headings at
-Holtburg; total within 5% per heading, buckets of 20+ draws within 10% or 5 draws). A bucket that
-misses for a known, explained reason is excused by name in
-`tests/fixtures/draw-census/calibration-allow-a9b4.json` (one heading and bucket, never a total, and it fails
-again past twice the granted gap); never widen the tolerance instead. First calibration: 2026-12-03, classic at
-LDD 8, all 12 heading totals within 2.2%, one excused frustum-edge bucket. Re-run it when
-the census JSON warns that its calibration is more than 50 commits old, and whenever a change
-alters how main.ts builds the world.
+**Keeping the census honest.** The three.js census's live calibration (`draw-census-live.ts` against the three draw census, and its calibration fixtures) is retired with that census. The acgl2 census takes its block set from the three-side pools and terrain data, so re-baseline it (`--acgl2 --update-baseline`) whenever the world wiring in main.ts changes what streams.
 
 ## Bars
 
@@ -310,7 +298,7 @@ parameter that is churning.
   and the census ARE comparable; `estimatedRealGpu` is the fps-flavoured
   number to quote.
 - It is a Tier 2 (once per batch) run under the testing standard above, not a
-  per-PR close-out; per PR, `tools/draw-census.ts --check` is the gate. When it
+  per-PR close-out; per PR, `tools/draw-census.ts --acgl2 --check` is the gate. When it
   does run with `--ratchet`, exit code 2 (a >10% regression on any budget metric, or a
   `no-baseline` verdict at a new location) blocks the close until explained
   or fixed. Quote the `estimatedRealGpu` fps and the census deltas in the
