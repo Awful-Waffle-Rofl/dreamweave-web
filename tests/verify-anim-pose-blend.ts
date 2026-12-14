@@ -246,7 +246,7 @@ describe('pose blend - the cache is invalidated by every state change', () => {
     expectPose(run(true), run(false));
   }
 
-  it('a hook that draws mid-update (partOrMaterialize -> frameOf) does not leave a half-updated pose cached: a looping node', () => {
+  it('a hook that reads the pose mid-update does not leave a half-updated pose cached: a looping node', () => {
     drawInHookMatchesPlain((pl, a) => {
       pl.play(a, 0, -1, 1, 1, true);
       pl.update(0.5);

@@ -312,7 +312,7 @@ async function realEntity(portalDb: unknown, guid: number, setup: (e: AnimatedEn
   const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
   const group = new THREE.Group();
   const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
-  const entity = new AnimatedEntity(group, portalDb as never);
+  const entity = new AnimatedEntity(portalDb as never);
   setup(entity);
   som.registerAnimatedEntity(guid, entity);
   return { som, entity, part };

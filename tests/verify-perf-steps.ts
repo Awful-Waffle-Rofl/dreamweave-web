@@ -603,13 +603,13 @@ describe('the untrusted-heading retry', () => {
   });
 
   // The pixel twin: the same retry in its sample loop.
-  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, lodOn: false, walks: 0, lodSkipped: 0, lodEvaluated: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
+  const arm = (): ArmRecord => ({ renders: 1, lodOn: false, lodSkipped: 0, lodEvaluated: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
   const sample = (inj: number): SampleResult => {
     const arms: SampleResult['arms'] = {};
     // which switch each arm turns on (the lib's own table: ALL and ALL2 every switch, OFF and INJ none, the others one each)
     const ON: Record<string, string[]> = {
-      ALL: ['walkOn', 'lodOn', 'pcullOn', 'pfreezeOn'], ALL2: ['walkOn', 'lodOn', 'pcullOn', 'pfreezeOn'],
-      WALK: ['walkOn'], LOD: ['lodOn'], PCULL: ['pcullOn'], PFREEZE: ['pfreezeOn'],
+      ALL: ['lodOn', 'pcullOn', 'pfreezeOn'], ALL2: ['lodOn', 'pcullOn', 'pfreezeOn'],
+      LOD: ['lodOn'], PCULL: ['pcullOn'], PFREEZE: ['pfreezeOn'],
     };
     for (const a of ARMS) arms[a] = { ...arm(), ...Object.fromEntries((ON[a] ?? []).map((k) => [k, true])) };
     // the particle in-view freeze must have had an emitter out of view in at least one sample, or the run is untrusted (main's judgeRun)

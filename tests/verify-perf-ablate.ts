@@ -45,7 +45,7 @@ describe('catalog', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'render.null',
       'interiors.far',
-      'creature.walk.off', 'dungeoncells.flood.off',
+      'dungeoncells.flood.off',
       'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off', INDOOR_SKIP_ROW,
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
@@ -212,24 +212,6 @@ describe('controls', () => {
     const j = judgeControl(a.control.expect, [base], [abl]);
     expect(j.ok).toBe(false);
     expect(j.reason).toMatch(/vacuous/);
-  });
-  it('creature.walk.off: adds work, flips the walk off and back to the override it found, and the control reads 0 off', async () => {
-    const a = ablationByName('creature.walk.off');
-    expect(a.addsWork).toBe(true);
-    const w = createFakeWorld(FULL_WORLD);
-    const base = (await w.page.evaluate(a.control.observe)) as number;
-    expect(base).toBeGreaterThan(0);
-    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
-    expect(applied).toMatchObject({ was: null, on: false });
-    expect(await w.page.evaluate(a.control.observe)).toBe(0);
-    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
-    expect(reverted.restored).toBe(true);
-    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
-  });
-  it('creature.walk.off: a page without acDebug.setCreatureWalk refuses at apply, naming the missing handle', async () => {
-    const w = createFakeWorld(FULL_WORLD);
-    delete w.page.win.acDebug.setCreatureWalk;
-    await expect(w.page.evaluate(ablationByName('creature.walk.off').apply)).rejects.toThrow(/acDebug\.setCreatureWalk is missing/);
   });
   it('dungeoncells.flood.off: adds work, flips the cell flood off and back to the override it found, and the control reads 0 off', async () => {
     const a = ablationByName('dungeoncells.flood.off');
@@ -2223,7 +2205,7 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
   };
 
   it('the four rows are in the catalog, after the older ones (so a named slice of the catalog is unchanged), and remove work', () => {
-    // Rows added later (creature.walk.off) follow them: the four stay together, in order, after every older row.
+    // Rows added later (dungeoncells.flood.off) follow them: the four stay together, in order, after every older row.
     const at = ABLATION_NAMES.indexOf(FIGHT_ROWS[0]);
     expect(ABLATION_NAMES.slice(at, at + 4)).toEqual(FIGHT_ROWS);
     expect(at).toBeGreaterThan(0);
