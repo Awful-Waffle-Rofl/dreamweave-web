@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
+import type { WorldReadySource } from './worldReady.js';
 import { acgl2ShadowRecord, casterExclusion, noteThreeOffFrame, shadowPassGate, threeOffGate, threeOffOn } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -26,6 +27,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
   programsReady(): boolean;
   finishPrograms(): string | null;
+  /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
+  readiness?(): WorldReadiness;
+  settleUploads?(): number;
   readonly stats: FrameStats;
   /** Time the cull and the submission into `stats.cullMs` / `stats.submitMs`. */
   profile: boolean;
@@ -247,6 +251,8 @@ export interface Acgl2Installation {
   threeDrawsNothing(): boolean;
   /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a frame three drew alone, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
   drewFrame(): boolean;
+  /** C0w: the portal tunnel's world-ready source (worldReady.ts): readiness is null whenever acgl2 is not drawing. */
+  readonly worldReady: WorldReadySource;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -855,6 +861,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
     skipsBatchRoot,
+    worldReady: {
+      readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
+      settle: () => {
+        const a = instance;
+        if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
+        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); } finally { host.renderer?.resetState(); } // the uploads issued raw GL
+      },
+    },
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,

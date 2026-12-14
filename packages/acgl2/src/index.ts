@@ -22,6 +22,7 @@ import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
+import type { WorldReadiness } from './world/Readiness.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
 import type { SurfaceRemap } from './world/DynamicParts.js';
@@ -71,6 +72,7 @@ export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
+export { isWorldReady, type WorldReadiness } from './world/Readiness.js';
 export { AppearanceLib, type RemapSink, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
@@ -494,6 +496,30 @@ export class Acgl2 {
 
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
+
+  /** What is left that would land on the first frame (see `world/Readiness.ts`). Cheap: a few counters and one pass over the data-texture row flags. */
+  readiness(): WorldReadiness {
+    return {
+      programsReady: this.programsReady(),
+      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0),
+      waitingBlocks: this.loader?.waitingBlocks ?? 0,
+    };
+  }
+
+  /**
+   * Issue every pending upload (mesh arena, texture layers, part and surface rows, detail textures) WITHOUT drawing: the prelude `drawList` runs, on its own. For a host
+   * whose world is covered (a portal-space tunnel) and so draws no frame, which would leave all of it for the first uncovered one. Call `invalidateGlState()` first and
+   * reset the host's own GL state cache after (the host contract of any raw GL call). A no-op when unhealthy or before `attachDats`. Returns `readiness().uploadDebt` after.
+   */
+  settleUploads(): number {
+    if (!this.healthState.ok || !this.arena || !this.textures || !this.parts || !this.surfaces) return 0;
+    this.arena.upload(this.cache);
+    this.textures.flush();
+    this.parts.flush();
+    this.surfaces.flush();
+    this.detail?.flush();
+    return this.readiness().uploadDebt;
+  }
 
   /** Resolve the program links (blocks if one is still running). Returns the failure reason or null; the same answer on every call. */
   finishPrograms(): string | null {

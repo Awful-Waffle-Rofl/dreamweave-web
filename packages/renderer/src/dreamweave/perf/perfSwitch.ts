@@ -67,21 +67,6 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
-/** W1 (batched cover warm, dw-web-warmup-split-design 7.1): on in DreamWeave after M1 on the front-door path
- *  (worst login frame -54% at L4, -58% at L1, no hard fail; dw-web-warm-m1-results.md). `?warmslice=0` turns it off. */
-export const WARM_SLICE_DREAMWEAVE_DEFAULT = true;
-
-/** `?warmslice=`: the cover warm compiles the scene in budgeted batches and gates its sweep (RendererWarmupOptions.coverBatches). */
-export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE_DREAMWEAVE_DEFAULT);
-
-/**
- * `?warmcensus=`: the debug warm census (dreamweave/perf/WarmCensus.ts, step W0). Off by default in every edition; `=1` is honoured only where URL
- * overrides are. It wraps the renderer's compile, render and initTexture, so its own overhead is NOT quantified: frame-time arms must run
- * with it OFF, and any frame row read from a census-on run is labelled "census on".
- */
-export const WARM_CENSUS_DREAMWEAVE_DEFAULT = false;
-export const warmCensusOn: () => boolean = pagePerfSwitch('warmcensus', WARM_CENSUS_DREAMWEAVE_DEFAULT);
-
 /**
  * Perf-lab candidate 3 (oneprog, dreamweave/perf/oneProgramMesh.ts): a server object's opaque double-sided sub-meshes draw FrontSide with a reversed
  * copy of each triangle, so a part's sub-meshes share one shader program and one cull state. Pixels are meant to be unchanged. On in DreamWeave
