@@ -2744,10 +2744,9 @@ async function main() {
   // The renderer is acgl2 with three off in every build; every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
   // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
   const acgl2Hub = new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err), landblockEvents);
-  // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
+  // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = nothing is found.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
-  // M6: three draws nothing (always: the hook stays installed), and acgl2 drew the last frame: read at every pick (false / true until acgl2 is installed).
-  let acgl2ThreeOff: () => boolean = () => false;
+  // acgl2 drew the last frame to the end: read at every pick (the find answers from acgl2's data only while it is true).
   let acgl2DrewFrame: () => boolean = () => true;
   const acgl2CellHub = new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err));
   const acgl2IndoorClips = new Map<number, ClipRect>();
@@ -4791,7 +4790,7 @@ async function main() {
    * third-person) model is the nearest hit — the player, or the item it
    * holds when the hit is on a held copy (the sword in our hand is its own
    * object, heldCopyGuidAt) — else the nearest server object, a held item
-   * of another holder included (pickAtScreenPos). Every 3D gesture's find
+   * of another holder included (acgl2FindUnderRay). Every 3D gesture's find
    * goes through here: select press, double-click, right-click examine, the
    * armed target mode and the mouse-over.
    */
@@ -4801,8 +4800,8 @@ async function main() {
   const ownBodyScratch: PickPart[] = [];
   const heldGuidOfNode = (n: unknown): number => heldCopyGuidAt(n as THREE.Object3D, playerModel!);
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
-    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame()) : null;
+    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); what it did not draw is absent.
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2DrewFrame()) : null;
     const self = myPlayerGuid && playerModel?.visible ? selfHitUnderRay(pickRayOf(raycaster), ownBodyParts(playerModel, heldGuidOfNode, ownBodyScratch), pick?.distance) : null;
     if (self) {
       const held = heldItemById(self.id);
@@ -7628,8 +7627,8 @@ async function main() {
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
-    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); with it off this is pickAtScreenPos.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2ThreeOff(), acgl2DrewFrame()) : null;
+    // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); what it did not draw is absent.
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2DrewFrame()) : null;
     const hit = pick?.obj ?? null;
     if (playerModel?.visible && aceCharGuid) {
       // The pick's own distance: a found held item's own mesh is not drawn
@@ -24085,7 +24084,6 @@ async function main() {
     acgl2SceneViews = acgl2Install.sceneViews;
     acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
-    acgl2ThreeOff = () => acgl2Install.threeDrawsNothing();
     acgl2DrewFrame = () => acgl2Install.drewFrame();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg && acgl2DiagTools) {

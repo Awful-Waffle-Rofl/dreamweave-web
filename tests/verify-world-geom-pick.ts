@@ -3,13 +3,11 @@
  * GfxObj triangles, nearest wins, the UI-hidden rule and PickOcclusion's rules for the player's own model.
  *
  * The pinned values in tests/_harness/worldGeomPickGoldenValues.ts were recorded from the ORIGINAL three.js path
- * (ServerObjectManager.pickAtScreenPos, PickOcclusion; tools/wg-pick-golden-gen.ts at origin/main 0c4920c3), never by the code
+ * (ServerObjectManager.pickAtScreenPos, PickOcclusion; tools/wg-pick-golden-gen.ts at origin/main 0c4920c3; both since deleted, P5), never by the code
  * under test. Per ray: the pick (guid and exact distance), the self hit with and without a target, the occluder rules, with the
- * player's model visible and hidden. Each ray is answered twice:
- *  - through the shipped three.js path (it now calls selfWinsPick / occluderNearer for PickOcclusion's decisions); the three.js
- *    raycast itself stays, so a pick is answered by three's Mesh.raycast as before;
- *  - through the pure functions, fed plain part records read off the same meshes (tests/_harness/worldGeomPickParts.ts).
- * Distances are compared as exact text (the same double), so the pure path is three's arithmetic bit for bit, not within a tolerance.
+ * player's model visible and hidden. Each ray is answered through the pure functions, fed plain part records read off the scene's meshes
+ * (tests/_harness/worldGeomPickParts.ts). Distances are compared as exact text (the same double), so the pure path is three's arithmetic
+ * bit for bit, not within a tolerance.
  *
  * Synthetic scene (always runs): boxes, tetrahedra, single and double sided quads, scaled and rotated roots, nested held copies
  * (known and unknown to the manager), a hidden object, UI-hidden objects and a UI-hidden held item, the player's own model,
@@ -24,7 +22,7 @@ import {
 } from '@ac/world-geom/pickGeom.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
-import { buildRealScene, buildSyntheticScene, oldAnswerLine, raysFor, type PickScene } from './_harness/worldGeomPickScene.js';
+import { buildRealScene, buildSyntheticScene, raysFor, type PickScene } from './_harness/worldGeomPickScene.js';
 import { partsOfScene, pureAnswerLine } from './_harness/worldGeomPickParts.js';
 import { REAL_PICK_GOLDEN, SYNTH_PICK_GOLDEN, type PickSceneGolden } from './_harness/worldGeomPickGoldenValues.js';
 
@@ -39,22 +37,18 @@ function checkScene(scene: PickScene, golden: PickSceneGolden): void {
   for (const visible of [true, false]) for (const c of rays) {
     const key = `${visible ? 'v' : 'h'} ${c.name}`;
     const want = golden.answers[key];
-    scene.self.visible = visible;
-    const three = oldAnswerLine(scene, c, visible);
     const pure = pureAnswerLine(parts, c, visible);
-    if (three !== want) bad.push(`three ${key}: ${three} != ${want}`);
     if (pure !== want) bad.push(`pure  ${key}: ${pure} != ${want}`);
     if (!pure.startsWith('none')) pureHits++;
   }
-  scene.self.visible = true;
   expect(bad.slice(0, 8)).toEqual([]);
   expect(pureHits).toBe(golden.picks);
 }
 
-describe('@ac/world-geom pick - synthetic scene vs the pre-extraction three.js pick', () => {
+describe('@ac/world-geom pick - synthetic scene vs the pinned pre-extraction answers', () => {
   const scene = buildSyntheticScene();
 
-  it('every ray: the three.js path and the pure functions give the pinned answer, distance for distance', { timeout: 300000 }, () => {
+  it('every ray: the pure functions give the pinned answer, distance for distance', { timeout: 300000 }, () => {
     checkScene(scene, SYNTH_PICK_GOLDEN);
   });
 
@@ -94,8 +88,8 @@ describe('@ac/world-geom pick - synthetic scene vs the pre-extraction three.js p
   });
 });
 
-describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom pick - real Setups crowd vs the pre-extraction three.js pick', () => {
-  it('every ray: the three.js path and the pure functions give the pinned answer, distance for distance', { timeout: 600000 }, () => {
+describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom pick - real Setups crowd vs the pinned pre-extraction answers', () => {
+  it('every ray: the pure functions give the pinned answer, distance for distance', { timeout: 600000 }, () => {
     const scene = buildRealScene(openDat(DAT_PATHS.portal));
     expect(REAL_PICK_GOLDEN).not.toBeNull();
     checkScene(scene, REAL_PICK_GOLDEN!);

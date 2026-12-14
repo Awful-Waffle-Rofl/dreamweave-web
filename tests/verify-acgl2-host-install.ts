@@ -66,16 +66,17 @@ describe('acgl2 executor switches (?acgl2exec)', () => {
 });
 
 describe('acgl2 pick predicates (M6 threeOff)', () => {
-  it('threeDrawsNothing is true from install on, and stays true when acgl2 is switched off (a blank world, never a three frame)', async () => {
+  it('the world draw hook is the installed one from install on, and stays when acgl2 is switched off (a blank world, never a three frame): the mouse find has no three half to ask', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
-    expect(r.inst.threeDrawsNothing()).toBe(true); // the landed threeOff installs the hook with the switch: from then on every frame is acgl2's (a clear until it is built), so three is out of the find too
+    const hook = r.host.worldDrawHook;
+    expect(hook).not.toBeNull(); // set by the install itself, before the module arrives: every frame is acgl2's (a clear until it is built)
     await r.settle();
-    expect(r.inst.threeDrawsNothing()).toBe(true);
+    expect(r.host.worldDrawHook).toBe(hook);
     r.inst.setEnabled(false);
-    expect(r.inst.threeDrawsNothing()).toBe(true); // switched off is a blank world: the hook stays, three still draws nothing
+    expect(r.host.worldDrawHook).toBe(hook); // switched off is a blank world: the hook stays
   });
 
-  it('under threeOff: a drawn frame sets drewFrame, a clear frame clears it, and a failure keeps three out of the find (the hook stays, every frame is a clear)', async () => {
+  it('under threeOff: a drawn frame sets drewFrame, a clear frame clears it, and a failure keeps the hook (every frame is a clear)', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.settle();
     r.frame();
@@ -83,12 +84,11 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
     r.state.outdoors = false; // not drawable: a clear, three draws nothing
     r.frame();
     expect(r.inst.drewFrame()).toBe(false);
-    expect(r.inst.threeDrawsNothing()).toBe(true);
     const bad = rig({ search: '?acgl2=1&acgl2threeoff=1', acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
     await bad.settle();
     bad.frame();
     expect(bad.inst.handle.enabled).toBe(false);
-    expect(bad.inst.threeDrawsNothing()).toBe(true); // three still draws nothing after the failure, so it must not pick either
+    expect(bad.host.worldDrawHook).not.toBeNull(); // the hook stays after the failure: three still draws nothing
     expect(bad.inst.drewFrame()).toBe(false);
   });
 

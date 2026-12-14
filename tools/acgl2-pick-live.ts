@@ -1,0 +1,104 @@
+/**
+ * The acgl2 pick live check (P5): in the real client, click-select an NPC (a creature) and a world object (a non-creature), and report what got selected. acgl2 is the only
+ * pick (three's object raycast is deleted), so a click that selects the intended object proves the host's find (`acgl2FindUnderRay`) answers from acgl2's drawn parts.
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-pick-live.ts --scenario eastham-square [--tries 8]
+ *
+ * Method: teleport to the scenario's spot (the census's own goto), wait for acgl2 to be built and the feed to fill, list the live server objects that are on screen (acDebug.getObjects
+ * and acDebug.screenPosOf: the host's own records, no player objects), then for the nearest candidates of each class move the real mouse to the object's screen point, click, and read
+ * acDebug.getTarget(). The first click of a class that selects the intended guid is its pass; an object another object stands in front of may select that one instead, which is
+ * reported (`other`), not failed, as long as some candidate of the class selects its own guid.
+ *
+ * Output: one `PICK_LIVE` line per click (guids in hex, names are in-game content; player objects are never candidates) and the verdict lines `PICK_NPC` / `PICK_OBJECT` / `PICK_VERDICT`.
+ * No account, URL or credential is printed. Exit: 0 both classes selected their own object, 4 a class never did, 3 a control failed (acgl2 off, no candidates).
+ */
+import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
+import type { Page } from 'playwright';
+import { defaultDeps } from './perf-ablate.ts';
+import { prebuildAcgl2 } from './perf-pixel-twin.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { redactAll } from './lib/acgl2-verify-redact.ts';
+
+function arg(name: string, dflt: string): string {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
+}
+
+interface Cand { guid: number; name: string; creature: boolean; x: number; y: number; dist: number }
+
+/** The live non-player server objects whose chest point projects into the middle of the view, nearest to the camera first. */
+const candidatesJs = (creature: number, player: number): string => `(() => {
+  const dbg = window.acDebug, cam = window.__ac.sceneManager.camera;
+  const w = innerWidth, h = innerHeight, out = [];
+  for (const o of dbg.getObjects()) {
+    if ((o.objectDescFlags & ${player}) !== 0) continue;
+    const p = dbg.screenPosOf(o.guid);
+    if (!p || p.x < w * 0.15 || p.x > w * 0.85 || p.y < h * 0.2 || p.y > h * 0.75) continue;
+    const d = o.pos ? Math.hypot(o.pos.x - cam.position.x, o.pos.y - cam.position.y, o.pos.z - cam.position.z) : 1e9;
+    out.push({ guid: o.guid, name: o.name, creature: (o.type & ${creature}) !== 0, x: p.x, y: p.y, dist: +d.toFixed(2) });
+  }
+  out.sort((a, b) => a.dist - b.dist);
+  return out;
+})()`;
+
+const hex = (g: number | null): string => (g === null || g === 0 ? 'none' : (g >>> 0).toString(16));
+
+async function main(): Promise<number> {
+  const scenarioName = arg('scenario', 'eastham-square');
+  const tries = Number(arg('tries', '8'));
+  const log = (s: string): void => { console.error(redactAll(s)); };
+  const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
+  const scenario = deps.loadScenario(scenarioName);
+  return deps.runLive(async () => {
+    let session: Awaited<ReturnType<typeof deps.openSession>> | null = null;
+    try {
+      session = await deps.openSession(scenario);
+      const page = session.page;
+      const raw = session.rawPage as Page | undefined;
+      if (!raw) { log('[pick-live] no Playwright page behind the session (the Firefox lane has no mouse here)'); return 3; }
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived || !went.report || !went.report.held) { log(`[pick-live] ${scenarioName}: ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(8000);
+      const built = await prebuildAcgl2(page, log);
+      if (built !== 'built') { log('[pick-live] acgl2 not built'); return 3; }
+      await page.waitForTimeout(4000);
+      const cands = await page.evaluate(candidatesJs(ItemType.Creature as number, ObjectDescriptionFlag.Player as number)) as Cand[];
+      const npcs = cands.filter((c) => c.creature).slice(0, tries), objs = cands.filter((c) => !c.creature).slice(0, tries);
+      console.log(`PICK_LIVE candidates: ${cands.length} on screen, ${npcs.length} creatures and ${objs.length} objects to try`);
+      if (npcs.length === 0 || objs.length === 0) { log('[pick-live] a class has no candidate on screen: nothing to click'); return 3; }
+      const nameOf = async (g: number): Promise<string> => (await page.evaluate(`(() => { const o = window.acDebug.getObjects().find((x) => x.guid === ${g}); return o ? o.name : ''; })()`)) as string;
+      const results: Record<'NPC' | 'OBJECT', { passed: Cand | null; clicks: number }> = { NPC: { passed: null, clicks: 0 }, OBJECT: { passed: null, clicks: 0 } };
+      let prev = 0;
+      for (const kind of ['NPC', 'OBJECT'] as const) {
+        for (const c of kind === 'NPC' ? npcs : objs) {
+          // The object may have moved since the list was read: ask for its point again.
+          const at = await page.evaluate(`window.acDebug.screenPosOf(${c.guid})`) as { x: number; y: number } | null;
+          if (!at) continue;
+          await raw.mouse.move(at.x, at.y);
+          await page.waitForTimeout(300);
+          await raw.mouse.click(at.x, at.y);
+          await page.waitForTimeout(600);
+          const sel = (await page.evaluate('window.acDebug.getTarget()')) as number | null;
+          results[kind].clicks++;
+          const selName = sel ? await nameOf(sel) : '';
+          const match = sel === c.guid;
+          console.log(`PICK_LIVE ${kind} click ${results[kind].clicks}: intended ${hex(c.guid)} "${c.name}" at (${Math.round(at.x)},${Math.round(at.y)}) -> selected ${hex(sel)} "${selName}" ${match ? 'MATCH' : sel && sel !== prev ? 'other' : 'none'}`);
+          if (sel) prev = sel;
+          if (match) { results[kind].passed = c; break; }
+        }
+      }
+      const npcOk = results.NPC.passed !== null, objOk = results.OBJECT.passed !== null;
+      console.log(`PICK_NPC ${npcOk ? 'PASS' : 'FAIL'}: ${npcOk ? `selected ${hex(results.NPC.passed!.guid)} "${results.NPC.passed!.name}"` : 'no creature selected its own guid'} after ${results.NPC.clicks} click(s)`);
+      console.log(`PICK_OBJECT ${objOk ? 'PASS' : 'FAIL'}: ${objOk ? `selected ${hex(results.OBJECT.passed!.guid)} "${results.OBJECT.passed!.name}"` : 'no object selected its own guid'} after ${results.OBJECT.clicks} click(s)`);
+      console.log(`PICK_VERDICT ${npcOk && objOk ? 'PASS' : 'FAIL'}`);
+      return npcOk && objOk ? 0 : 4;
+    } finally {
+      try { await session?.close(); } finally { await deps.closeOwnPages(); }
+    }
+  });
+}
+
+void main().catch((e: unknown) => { console.error(`[pick-live] ${redactAll((e as Error).stack ?? String(e))}`); return 1; }).then(async (code) => {
+  const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
+  await exitAfterClosingOwnPages(code);
+});

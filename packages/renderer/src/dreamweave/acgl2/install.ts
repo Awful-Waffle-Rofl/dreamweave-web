@@ -220,9 +220,7 @@ export interface Acgl2Installation {
   readonly sceneViews: Acgl2SceneViews;
   /** The portal tunnel, drawn on acgl2's canvas (C9): GameUI opens it and feeds its view, main.ts draws it once per frame. */
   readonly portalTunnel: Acgl2PortalTunnel;
-  /** three draws nothing in the world frame (acgl2's hook is the scene host's world draw). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off. */
-  threeDrawsNothing(): boolean;
-  /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a clear frame, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
+  /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a clear frame, a failure and the switch). The find answers from acgl2's data only while it is true. */
   drewFrame(): boolean;
   /** C0w: the portal tunnel's world-ready source (worldReady.ts): readiness is null whenever acgl2 is not drawing. */
   readonly worldReady: WorldReadySource;
@@ -523,9 +521,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   });
 
-  /** This page's frames are drawn by acgl2 alone (the hook is the one in the scene host); `Acgl2Installation.threeDrawsNothing`. */
-  const threeOffActive = (): boolean => host.worldDrawHook === hook;
-
   /**
    * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
    * is not an `Acgl2FrameError` (a throw from a cell hub update, the viewer light, a root list, `invalidateGlState`, a clear) fails the install like one, once: blank world and the notice.
@@ -743,7 +738,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     creatureViews: views,
     sceneViews,
     portalTunnel: tunnel,
-    threeDrawsNothing: threeOffActive,
     drewFrame: () => drewLastFrame,
     worldReady: {
       readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
