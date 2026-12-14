@@ -100,6 +100,9 @@ describe('createOwnFind: the one composition the host\'s three callers share', (
     const h = hit(SELF, 3);
     const find = createOwnFind({ selfGuid: () => self, findable: () => findable, holds }, h);
     expect(find(undefined)).toBeNull(); // no player guid yet (before entering the world)
+    h.guid = SWORD; // even an item the player holds is not found before its guid is known
+    expect(find(undefined)).toBeNull();
+    h.guid = SELF;
     self = SELF;
     expect(find(undefined)).toBeNull(); // the model is faded out or not built
     findable = true;

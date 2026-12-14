@@ -9,8 +9,8 @@
  *            "[AC] Own appearance updated" is lost.
  *   PICK     the own-body find (the same acgl2FindUnderRay + ownFindUnderRay the right-click uses) finds the player from the camera at the chest.
  *   HELD     the own find aimed at the item in the hand (from outside the body) answers with the item's guid (the held copy is in acgl2's layer).
- *   CAST     every weapon is unwielded, the wand is wielded, the combat mode is READ BACK and must be magic (else SKIP/FAIL, never ok), then a self spell (Heal Self VI) is cast:
- *            ok only with a cast on the wire, the figure drawn and the wand still in hand. The hand glow is read by eye from cast-during.png.
+ *   CAST     every weapon is unwielded, the wand is wielded, the combat mode is READ BACK and must be magic (else SKIP/FAIL, never ok), then Flame Bolt I is cast at a spawned drudge:
+ *            ok only with a cast on the wire, no refusal text on screen and the figure drawn. The hand glow is read by eye from cast-during.png.
  *   PORTAL   after a teleport (@telepoi) the figure is drawn again at the new place: the self record's pos followed.
  * Screenshots go to <outdir>. Never reads or logs location.search.
  */
@@ -82,8 +82,6 @@ for (const h of handNow.filter((w) => /Weapon|Shield|Held|TwoHand|Ammo|Missile/i
 }
 await adminCommand(page, '@god');
 await page.waitForTimeout(1200);
-await adminCommand(page, '@addspell 1161');
-await page.waitForTimeout(1500);
 if (!(await ev<string>(`JSON.stringify(window.acDebug.equipped() || [])`)).includes('Wand')) { await adminCommand(page, '@ci 4799'); await page.waitForTimeout(2500); }
 await ev(`window.acDebug.equip('Practice Wand', 'Held')`).catch(() => undefined);
 await page.waitForTimeout(3000);
@@ -99,18 +97,27 @@ verdict('HELD', heldHit !== null && heldHit.heldGuid !== 0 && heldHit.id === hel
 if (mode !== 'magic' || !wandHeld) {
   skipped('CAST', 'no magic mode with the wand in hand: no cast attempted', { mode, wandHeld, equipped: equippedAtCast });
 } else {
-  const me = await ev<number>(`window.__ac.charGuid`);
-  const before = castLogs.length;
-  await ev(`window.__ac.castSpell(1161, ${me})`);
-  await page.waitForTimeout(900);
-  await shot(page, join(out, 'cast-during.png'));
-  await page.waitForTimeout(900);
-  await shot(page, join(out, 'cast-late.png'));
-  await page.waitForTimeout(2500);
-  const c = await drawnNow();
-  const sent = castLogs.slice(before).some((l) => /CastTargetedSpell|CastUntargetedSpell/i.test(l));
-  const refused = castLogs.some((l) => /can't enter magic/i.test(l));
-  verdict('CAST', c.drawn && sent && !refused && (await ev<string>(`window.acDebug.combatModeNow()`)) === 'magic', { mode, drawn: c.drawn, castSent: sent, refused, held: (await read()).held.length, logs: castLogs.slice(0, 4) });
+  // Flame Bolt I (SpellId.FlameBolt1 = 27, the Practice Wand's own spell: a wand's spell needs no components, which Heal Self VI does) at a drudge spawned for it.
+  await adminCommand(page, '@create 19257');
+  await page.waitForTimeout(3000);
+  const drudge = await ev<number>(`(() => { const o = [...window.__ac.serverObjectManager.objects.values()].filter((o) => /drudge/i.test(o.name || '')).pop(); return o ? o.guid : 0; })()`);
+  if (!drudge) {
+    skipped('CAST', 'no target spawned: no cast attempted', { mode, wandHeld });
+  } else {
+    await ev(`window.acDebug.select(${drudge})`);
+    const before = castLogs.length;
+    await ev(`window.__ac.castSpell(27, ${drudge})`);
+    await page.waitForTimeout(500);
+    await shot(page, join(out, 'cast-during.png'));
+    await page.waitForTimeout(700);
+    await shot(page, join(out, 'cast-late.png'));
+    await page.waitForTimeout(3000);
+    const c = await drawnNow();
+    const sent = castLogs.slice(before).some((l) => /CastTargetedSpell|CastUntargetedSpell/i.test(l));
+    const screenText = await ev<string>(`document.body.innerText`);
+    const refusal = (screenText.match(/You don't have[^\n]{0,50}|You can't enter magic[^\n]{0,30}|You are not[^\n]{0,40}/) ?? [''])[0];
+    verdict('CAST', c.drawn && sent && refusal === '' && (await ev<string>(`window.acDebug.combatModeNow()`)) === 'magic', { mode, drawn: c.drawn, castSent: sent, refusal, held: (await read()).held.length, logs: castLogs.slice(0, 3) });
+  }
 }
 
 // PORTAL: a teleport, then the figure is drawn at the new place
