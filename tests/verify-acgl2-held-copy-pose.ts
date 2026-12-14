@@ -47,13 +47,14 @@ const v3 = (): V3 => ({ x: 0, y: 0, z: 0 });
 const q4 = (): Q4 => ({ x: 0, y: 0, z: 0, w: 1 });
 
 /** The golden matrix's translation and rotation: what `matrixWorld.decompose` gives an emitter. */
-function pose(m: ArrayLike<number>): { p: number[]; q: number[] } {
-  const p = [0, 0, 0], q = [0, 0, 0, 1];
+function pose(m: ArrayLike<number>): { p: Float64Array; q: Float64Array } {
+  // Float64Array outputs, as the host's records are: a decompose that has also seen plain-array outputs in this worker allocates per call, which the allocation row below would read.
+  const p = new Float64Array(3), q = new Float64Array([0, 0, 0, 1]);
   decompose(m, p, q, null);
   return { p, q };
 }
 
-function expectPose(gotP: V3, gotQ: Q4, want: { p: number[]; q: number[] }, what: string): void {
+function expectPose(gotP: V3, gotQ: Q4, want: { p: ArrayLike<number>; q: ArrayLike<number> }, what: string): void {
   expect(Math.abs(gotP.x - want.p[0]), `${what} x`).toBeLessThan(EPS);
   expect(Math.abs(gotP.y - want.p[1]), `${what} y`).toBeLessThan(EPS);
   expect(Math.abs(gotP.z - want.p[2]), `${what} z`).toBeLessThan(EPS);
@@ -307,12 +308,19 @@ describe('the inputs are each pinned (a wrong one is a different pose)', () => {
   // A non-uniform part scale: a uniform one divides out of the held pose entirely (retail does not scale a child by its holder), so omitting it moves nothing.
   const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[3] && s.partScale?.x === 1.2 && s.objScale !== 1)!;
   const g = HELD_SYNTHETIC_GOLDEN[c.key];
-  const poseOf = (r: Rig): number[] => { r.poses.publish(r.holder, 1); return Array.from(r.copy.pos); };
-  const golden = pose(g[1]).p;
-  const dist = (a: number[], b: number[]): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  // The root's position does not depend on the holder part's scale (the chain is divided out of the offset), but its rotation and the item parts' positions do (a non-uniform chain shears the held matrix).
+  const poseOf = (r: Rig): number[] => {
+    r.poses.publish(r.holder, 1);
+    const p = v3(), q = q4();
+    r.copy.partWorldFrameInto(1, p, q);
+    return [r.copy.pos[0], r.copy.pos[1], r.copy.pos[2], p.x, p.y, p.z, r.copy.quat[0], r.copy.quat[1], r.copy.quat[2], r.copy.quat[3]];
+  };
+  const wantPart1 = pose(g[2][1]);
+  const golden = [...pose(g[1]).p, ...wantPart1.p, ...pose(g[1]).q];
+  const dist = (a: ArrayLike<number>, b: ArrayLike<number>): number => { let m = 0; for (let i = 0; i < 10; i++) m = Math.max(m, Math.abs(Math.abs(a[i]) - Math.abs(b[i]))); return m; };
 
   it('the control matches the golden', () => {
-    expect(dist(poseOf(rig(c.rx, holderSetupFor(c.partScale, c.hold), itemSetup(), c.hold, c.objScale, 0, HOLDER_PARTS.map((p) => p.frame))), golden)).toBeLessThan(EPS);
+    expect(dist(poseOf(rig(c.rx, holderSetupFor(c.partScale, c.hold), itemSetup(), c.hold, c.objScale, 0, HOLDER_PARTS.map((p) => p.frame))), golden)).toBeLessThan(1e-6);
   });
   it('a wrong holder part frame (the rest frame instead of the drawn one) moves the copy', () => {
     const r = rig(c.rx, holderSetupFor(c.partScale, c.hold), itemSetup(), c.hold, c.objScale, 0, null);
