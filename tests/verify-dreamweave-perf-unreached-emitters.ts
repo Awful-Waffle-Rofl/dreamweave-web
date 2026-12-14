@@ -2,7 +2,7 @@
  * DreamWeave perf (perf/cull-unreached-emitters, `?unreachedemitters=`, dreamweave/perf/unreachedEmitters.ts): a particle emitter whose parent object stands
  * in an env cell the frame does not draw is left out of the world draw. Retail draws a particle object with the cell it is in (PView::DrawCells @ 005a4840 ->
  * DrawObjCell @ 005a1a40, only for the cells the portal walk reached); here the emitter's draw node is a scene-level child outside its object's root, so the
- * rules that already hid the OBJECT (PVS `_culledByCell`, the camera flood in offscreenObjects) never reached it: a swirling portal behind a wall kept drawing.
+ * rules that already hid the OBJECT (PVS `_culledByCell`, the camera flood in ServerObjectManager.applyFloodCull) never reached it: a swirling portal behind a wall kept drawing.
  *
  * Each test pins what the draw RECEIVES, driving the shipped classes with no source reading: a real SpellEffects with real ParticleSystems riding real
  * makeEmitterFrameSource parents, the real UnreachedFlood over a synthetic portal graph (cellPortalGraph is the real builder), and a render callback that
@@ -18,7 +18,7 @@ import { ParticleSystem, type ParticleView } from '../packages/renderer/src/effe
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
-import { UnreachedFlood, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
+import { UnreachedFlood } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { cellDrawnWithFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import {
   UnreachedEmitters, emitterCellHidden, setUnreachedEmittersOverride, unreachedEmittersOn,
@@ -153,11 +153,9 @@ function gateFor(w: { effects: SpellEffects }, o: GateOpts = {}): UnreachedEmitt
 }
 
 beforeEach(() => {
-  setUnreachedObjectsOverride(true);
   setUnreachedEmittersOverride(true);
 });
 afterEach(() => {
-  setUnreachedObjectsOverride(null);
   setUnreachedEmittersOverride(null);
 });
 

@@ -242,20 +242,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const acgl2Draws = 12;
   // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
   let creatureWalkOverride: boolean | null = null;
-  // acDebug.setOffscreenObjects (main.ts, dreamweave/perf/offscreenObjects.ts): the DreamWeave page default is on; the fake camera sees every
-  // other visible server root, so `skipped` counts the rest per render, reset by each report.
-  let offscreenOverride: boolean | null = null;
-  let offscreenSkipped = 0;
-  // acDebug.setUnreachedObjects (main.ts, dreamweave/perf/unreachedCells.ts): the DreamWeave page default is on; the fake dungeon has unreached objects while it is.
-  let unreachedOverride: boolean | null = null;
   let unreachedEmittersOverride: boolean | null = null;
-  let offscreenUnreached = 0;
-  const unreachedLive = (): boolean => unreachedOverride ?? true;
   // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
   let dungeonCellFloodOverride: boolean | null = null;
   let dungeonCellFloodTotal = 0;
   const dungeonCellFloodLive = (): boolean => dungeonCellFloodOverride ?? true;
-  const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
   let lodFastOverride: boolean | null = null;
@@ -567,19 +558,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
-      setOffscreenObjects: (on?: boolean | null) => {
-        if (on !== undefined) offscreenOverride = on === null ? null : !!on;
-        const skipped = offscreenSkipped; offscreenSkipped = 0;
-        const unreached = offscreenUnreached; offscreenUnreached = 0;
-        return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
-      },
       setDungeonCellFlood: (on?: boolean | null) => {
         if (on !== undefined) dungeonCellFloodOverride = on === null ? null : !!on;
         return { on: dungeonCellFloodLive(), override: dungeonCellFloodOverride, applied: 0, hiddenTotal: dungeonCellFloodTotal, shownTotal: 0, hiddenLast: 0, shownLast: 0, blackGuard: 0 };
-      },
-      setUnreachedObjects: (on?: boolean | null) => {
-        if (on !== undefined) unreachedOverride = on === null ? null : !!on;
-        return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
       },
       // acDebug.setUnreachedEmitters (main.ts, dreamweave/perf/unreachedEmitters.ts): an override-only fake; the fingerprint records it (tools/lib/ablations.ts).
       setUnreachedEmitters: (on?: boolean | null) => {
@@ -719,9 +700,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
     if (particleCullLive()) for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible) particleBounded++;
     if (particleFreezeLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible && (k++ & 1) === 1) particleFrozenView++; }
-    if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     if (dungeonCellFloodLive()) dungeonCellFloodTotal += 2;
-    if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;

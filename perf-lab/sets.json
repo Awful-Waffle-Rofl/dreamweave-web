@@ -158,6 +158,9 @@
     "owner-bugs": [
       "owner-bug-cottage-doorway",
       "owner-bug-seethrough"
+    ],
+    "dungeon-east": [
+      "dungeon-1-east"
     ]
   }
 }
