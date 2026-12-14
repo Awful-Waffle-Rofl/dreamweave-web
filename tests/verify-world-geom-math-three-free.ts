@@ -3,8 +3,7 @@
  * loudly if any import path reaches three. This is the module's boundary check (alongside verify-world-geom-camera-three-free.ts).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { repoRoot, threeImporters } from '../tools/three-import-count.ts';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom/math must not import three'); });
 
@@ -18,13 +17,8 @@ describe('world-geom math: three-free', () => {
     expect(box3.containsPoint([0, 0, 0, 1, 1, 1], [0.5, 0.5, 0.5])).toBe(true);
     expect(sphere.containsPoint([0, 0, 0, 1], [2, 0, 0])).toBe(false);
   });
-  it('no source file under src/math names a three specifier (deep or type-only included)', () => {
-    const dir = join(__dirname, '..', 'packages', 'world-geom', 'src', 'math');
-    const files = readdirSync(dir).filter((f) => f.endsWith('.ts'));
-    expect(files.length).toBeGreaterThan(5);
-    for (const f of files) {
-      const text = readFileSync(join(dir, f), 'utf8');
-      expect(/['"`]three(?:\/[^'"`]*)?['"`]/.test(text), `${f} names a three specifier`).toBe(false);
-    }
+  it('no source file under src/math imports three (static, deep, type-only, dynamic or require)', () => {
+    // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).
+    expect(threeImporters(repoRoot).filter((f) => f.startsWith('packages/world-geom/src/math/'))).toEqual([]);
   });
 });
