@@ -8,8 +8,8 @@
  *   SELECT   click it with the real mouse; `acDebug.getTarget()` is A, and over the next 4 s the object's `lightLevels` (what the selection blink sets) is read every 120 ms:
  *            it must be set at least once and be restored (unset) by the end. A second creature B is then clicked: A is unlit, B was lit. A canvas capture is saved while A is lit
  *            (`select-lit.png`) and one before the click (`select-before.png`); the pixel difference in a window around A is printed.
- *   SERVER   `serverObjectManager.setServerTranslucency(A, 0.5)`: the record's slots read 500000 and its live value 0.5; back to 0, the slots read 0. The pixel sum of a window
- *            around A is printed at each step and the captures (`server-half.png`) show the fade; the verdict is on the record, the pixels are for the eye.
+ *   SERVER   `serverObjectManager.setServerTranslucency(A, 0.5)`: the record's slots read 500000 and its live value 0.5; back to 0, the slots read 0. A clip of the screen around A is saved at each step
+ *            (`clip-*.png`) and its hash printed; the verdict is on the record, the clips are for the eye.
  *   SCRIPT   `physicsScriptPlayer.executeHook` with a Transparent hook (0 -> 0.6, instant) on A's record anchor: the slots read 600000 (`script-fade.png`); an instant Transparent
  *            back to 0 returns them. A floor test: with the server value 0.3, a script fade to 0.1 stays at 0.3.
  *   MATERIAL (informational) the first mesh material of A's three root: opacity, transparent and emissive, printed before and after the fades. A build that writes materials prints
@@ -17,6 +17,7 @@
  * One verdict line per stage: `OBJSTATE_SELECT`, `OBJSTATE_SERVER`, `OBJSTATE_SCRIPT`. Exit 0 all passed, 4 one failed, 3 a control failed (page, acgl2, no candidates).
  * Never reads `location.search`; no account or URL is printed.
  */
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
@@ -63,17 +64,6 @@ const stateJs = (guid: number): string => `(() => {
     lit: ob.lightLevels ? { l: ob.lightLevels.luminosity, d: ob.lightLevels.diffuse } : null, drawn: r.drawn, mat };
 })()`;
 
-/** A window of the canvas around (x, y) as a checksum string: sum of channel values and a coarse hash, read inside a frame. */
-const windowJs = (x: number, y: number, half: number): string => `(async () => {
-  const gl = window.__ac.sceneManager.renderer.getContext(), c = gl.canvas;
-  await new Promise((r) => requestAnimationFrame(() => r(null)));
-  const sx = c.width / innerWidth, sy = c.height / innerHeight, w = ${half * 2}, h = ${half * 2};
-  const px = new Uint8Array(w * h * 4);
-  gl.readPixels(Math.max(0, Math.round((${x} - ${half}) * sx)), Math.max(0, Math.round((c.height - ${y} * sy) - ${half})), w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  let sum = 0; for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
-  return { sum, n: w * h };
-})()`;
-
 const hex = (g: number): string => (g >>> 0).toString(16);
 const Q = (n: number): number => Math.round(n * 1e6);
 
@@ -107,15 +97,18 @@ async function main(): Promise<number> {
         const cap = await page.evaluate(CAPTURE_LIT_JS(8)) as { url: string; lit: number };
         writeFileSync(join(outDir, name), Buffer.from(cap.url.replace(/^data:image\/png;base64,/, ''), 'base64'));
       };
-      const win = async (g: number): Promise<number> => {
+      // A clip of the real screen around the object (the canvas readback of the page is not reliable here: a window sum read inside a frame was constant): saved, and its hash printed.
+      const win = async (g: number, name?: string): Promise<string> => {
         const at = await page.evaluate(`window.acDebug.screenPosOf(${g})`) as { x: number; y: number } | null;
-        if (!at) return NaN;
-        const w = await page.evaluate(windowJs(at.x, at.y, 60)) as { sum: number };
-        return w.sum;
+        if (!at) return 'offscreen';
+        const clip = { x: Math.max(0, Math.round(at.x - 110)), y: Math.max(0, Math.round(at.y - 170)), width: 220, height: 340 };
+        const buf = await raw.screenshot({ clip });
+        if (name) writeFileSync(join(outDir, name), buf);
+        return createHash('sha1').update(buf).digest('hex').slice(0, 10);
       };
       const start = await state(A.guid);
       console.log(`OBJSTATE A ${hex(A.guid)} "${A.name}" start ${JSON.stringify(start)}`);
-      const base = await win(A.guid);
+      const base = await win(A.guid, 'clip-before.png');
       await save('select-before.png');
 
       // ---- SELECT
@@ -123,11 +116,11 @@ async function main(): Promise<number> {
       await raw.mouse.move(at.x, at.y); await page.waitForTimeout(250);
       await raw.mouse.click(at.x, at.y);
       const samples: Array<{ t: number; lit: unknown }> = [];
-      let litImg = false, litWin = NaN;
+      let litImg = false, litWin = '';
       for (let t = 0; t < 4000; t += 120) {
         const s = await state(A.guid);
         samples.push({ t, lit: s ? s.lit : null });
-        if (s && s.lit && !litImg) { litImg = true; litWin = await win(A.guid); await save('select-lit.png'); }
+        if (s && s.lit && !litImg) { litImg = true; litWin = await win(A.guid, 'clip-lit.png'); await save('select-lit.png'); }
         await page.waitForTimeout(120);
       }
       const target = (await page.evaluate('window.acDebug.getTarget()')) as number | null;
@@ -140,25 +133,25 @@ async function main(): Promise<number> {
         bLit = !!(await state(B.guid))?.lit; aAfter = !!(await state(A.guid))?.lit;
       }
       const selOk = target === A.guid && everLit && !endLit && (bat === null || (bLit && !aAfter));
-      console.log(`OBJSTATE_SELECT ${selOk ? 'PASS' : 'FAIL'}: target ${target === null ? 'none' : hex(target)} (intended ${hex(A.guid)}), lit at some sample ${everLit} (${kinds.size} distinct level pairs: ${[...kinds].join(' ')}), restored by the end ${!endLit}, a click on ${hex(B.guid)} lit it ${bLit} and left ${hex(A.guid)} unlit ${!aAfter}; window pixel sum before ${base}, lit ${litWin}`);
+      console.log(`OBJSTATE_SELECT ${selOk ? 'PASS' : 'FAIL'}: target ${target === null ? 'none' : hex(target)} (intended ${hex(A.guid)}), lit at some sample ${everLit} (${kinds.size} distinct level pairs: ${[...kinds].join(' ')}), restored by the end ${!endLit}, a click on ${hex(B.guid)} lit it ${bLit} and left ${hex(A.guid)} unlit ${!aAfter}; clip hash before ${base}, lit ${litWin}`);
 
       // ---- SERVER translucency
       const mat0 = (await state(A.guid))?.mat;
       await page.evaluate(`window.__ac.serverObjectManager.setServerTranslucency(${A.guid}, 0.5)`);
       await page.waitForTimeout(600);
-      const s1 = await state(A.guid), w1 = await win(A.guid);
+      const s1 = await state(A.guid), w1 = await win(A.guid, 'clip-server-half.png');
       await save('server-half.png');
       await page.evaluate(`window.__ac.serverObjectManager.setServerTranslucency(${A.guid}, 0)`);
       await page.waitForTimeout(600);
       const s2 = await state(A.guid), w2 = await win(A.guid);
       const srvOk = !!s1 && s1.q.every((v: number) => v === Q(0.5)) && Math.abs((s1.live ?? -1) - 0.5) < 1e-9 && !!s2 && s2.q.every((v: number) => v === 0);
-      console.log(`OBJSTATE_SERVER ${srvOk ? 'PASS' : 'FAIL'}: slots at 0.5 ${JSON.stringify(s1?.q)} live ${s1?.live}; pixels start ${base} half ${w1} back ${w2}; slots back ${JSON.stringify(s2?.q)}`);
+      console.log(`OBJSTATE_SERVER ${srvOk ? 'PASS' : 'FAIL'}: slots at 0.5 ${JSON.stringify(s1?.q)} live ${s1?.live}; clip hash start ${base} half ${w1} back ${w2}; slots back ${JSON.stringify(s2?.q)}`);
 
       // ---- SCRIPT-ramped fade, and the server floor
       const hook = (end: number): string => `(() => { const ac = window.__ac, ob = ac.serverObjectManager.getObject(${A.guid});
         ac.physicsScriptPlayer.executeHook({ hookType: ${AnimationHookType.Transparent as number}, direction: 0, start: 0, end: ${end}, time: 0 }, ob.record); })()`;
       await page.evaluate(hook(0.6)); await page.waitForTimeout(600);
-      const s3 = await state(A.guid), w3 = await win(A.guid);
+      const s3 = await state(A.guid), w3 = await win(A.guid, 'clip-script-fade.png');
       await save('script-fade.png');
       await page.evaluate(hook(0)); await page.waitForTimeout(600);
       const s4 = await state(A.guid), w4 = await win(A.guid);
@@ -170,7 +163,7 @@ async function main(): Promise<number> {
       const s6 = await state(A.guid), w6 = await win(A.guid);
       const scrOk = !!s3 && s3.q.every((v: number) => v === Q(0.6)) && !!s4 && s4.q.every((v: number) => v === 0)
         && !!s5 && s5.q.every((v: number) => v === Q(0.3)) && !!s6 && s6.q.every((v: number) => v === 0);
-      console.log(`OBJSTATE_SCRIPT ${scrOk ? 'PASS' : 'FAIL'}: fade to 0.6 slots ${JSON.stringify(s3?.q)}; pixels fade ${w3} (start ${base}); back ${JSON.stringify(s4?.q)} pixels ${w4}; floor 0.3 then a fade to 0.1 holds ${JSON.stringify(s5?.q)}; reset ${JSON.stringify(s6?.q)} pixels ${w6}`);
+      console.log(`OBJSTATE_SCRIPT ${scrOk ? 'PASS' : 'FAIL'}: fade to 0.6 slots ${JSON.stringify(s3?.q)}; clip hash fade ${w3} (start ${base}); back ${JSON.stringify(s4?.q)} clip hash ${w4}; floor 0.3 then a fade to 0.1 holds ${JSON.stringify(s5?.q)}; reset ${JSON.stringify(s6?.q)} clip hash ${w6}`);
       console.log(`OBJSTATE_MATERIAL (informational) first mesh material of A: start ${JSON.stringify(mat0)} at server 0.5 ${JSON.stringify(s1?.mat)} at script 0.6 ${JSON.stringify(s3?.mat)}`);
       writeFileSync(join(outDir, 'object-state.json'), JSON.stringify({ A: hex(A.guid), start, samples, s1, s2, s3, s4, s5, s6 }, null, 1));
       return selOk && srvOk && scrOk ? 0 : 4;

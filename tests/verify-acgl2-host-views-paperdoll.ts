@@ -10,6 +10,9 @@ import * as THREE from 'three';
 import type { AppearanceData } from '../packages/world-geom/src/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
+import { refreshRecord, setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import type { PaperdollFigureSource } from '../packages/renderer/src/ui/UIHost.js';
@@ -476,6 +479,19 @@ describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
     const first = a.appearance;
     expect(get()!.appearance).toBe(first);
     expect(state.appearanceCalls).toBe(1);
+  });
+
+  it('a Hidden (translucency 1) or faded local player at login is still the figure the doll shows: the source carries no translucency, whatever the model\'s record says', () => {
+    const { get } = source();
+    const model = playerModel(3);
+    const rec = new ObjectRecord();
+    linkPartRecord(model, rec); refreshRecord(model);
+    setObjectTranslucency(model, 1); // the Jake case: the player logged in Hidden
+    expect(rec.liveTranslucency).toBe(1);
+    expect(rec.partHidden[0]).toBe(1);
+    const fig = get()!;
+    expect(fig.translucency).toBeUndefined();
+    expect('translucency' in fig).toBe(false);
   });
 
   it('a model rebuilt in place under the same look (streamed files landed) gets its appearance made again', () => {

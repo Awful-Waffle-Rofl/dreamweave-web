@@ -2209,7 +2209,7 @@ export class ServerObjectManager {
       // before those are disposed; they go back on the rebuilt ones below.
       const held = takeHeldAttachments(oldMesh);
       this.scene.remove(oldMesh);
-      this.disposeMesh(obj); // the lighting copies die with the old parts
+      this.disposeMesh(obj); // the old parts and their materials go
       unlinkPartRecord(oldMesh); // the new mesh takes the record below
 
       try {

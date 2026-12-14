@@ -27,6 +27,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { syncHeldCopiesForHidden } from '../packages/renderer/src/world/HiddenDraw.js';
+import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { runStateSequence, GUID, type StepSnap } from './_harness/stateSequence.js';
 
 const REPO = resolve(__dirname, '..');
@@ -119,6 +121,54 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
     for (const bad of [Number.NaN, -0.1, 1.5]) m.setServerTranslucency(GUID, bad);
     expect(qOf(m)).toBe(400000);
     expect(m.getObject(GUID)!.translucency).toBeCloseTo(0.4, 6);
+  });
+
+  it('a fade writes no material: the part\'s material is the SAME object, untouched, after a server value, a script fade, a hide and a restore', () => {
+    const m = som();
+    const mesh = m.getObject(GUID)!.mesh!.children[0].children[0] as THREE.Mesh;
+    const before = mesh.material as THREE.MeshBasicMaterial;
+    const snap = { o: before.opacity, t: before.transparent, d: before.depthWrite, a: before.alphaTest, v: before.visible, b: before.blending, ver: before.version };
+    m.setServerTranslucency(GUID, 0.4);
+    setObjectTranslucency(m.getObject(GUID)!.mesh!, 0.8);
+    setObjectTranslucency(m.getObject(GUID)!.mesh!, 1);
+    setObjectTranslucency(m.getObject(GUID)!.mesh!, 0);
+    m.setServerTranslucency(GUID, 0);
+    expect(mesh.material).toBe(before);
+    expect({ o: before.opacity, t: before.transparent, d: before.depthWrite, a: before.alphaTest, v: before.visible, b: before.blending, ver: before.version }).toEqual(snap);
+    expect(mesh.visible).toBe(true);
+    expect(Object.keys(mesh.userData)).toEqual([]);
+    expect(Object.keys(mesh.parent!.userData)).toEqual([]);
+  });
+
+  it('unhide never shows a base mesh a LOD level hid (the case verify-unhide-keeps-lod-base-hidden pinned): a 1 -> 0 fade and a Hidden -> unhidden copy sync leave the LOD-hidden meshes alone', () => {
+    const m = som();
+    const root = m.getObject(GUID)!.mesh!;
+    const part = root.children[0];
+    const lodHidden = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    lodHidden.visible = false; // DegradeLod swapped this base level out for the level it draws
+    part.add(lodHidden);
+    setObjectTranslucency(root, 1);
+    expect(lodHidden.visible).toBe(false);
+    setObjectTranslucency(root, 0);
+    expect(lodHidden.visible).toBe(false);
+    // a held copy on the part is the one thing HiddenDraw shows and hides; the holder's own meshes are not touched
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80000099;
+    part.add(copy);
+    syncHeldCopiesForHidden(root, true);
+    expect(copy.visible).toBe(false);
+    syncHeldCopiesForHidden(root, false);
+    expect(copy.visible).toBe(true);
+    expect(lodHidden.visible).toBe(false);
+  });
+
+  it('a script fade moves the record and not the ServerObject\'s own translucency, which is what the examine portrait passes (main.ts examineFigureOf)', () => {
+    const m = som();
+    m.setServerTranslucency(GUID, 0.4);
+    const obj = m.getObject(GUID)!;
+    setObjectTranslucency(obj.mesh!, 0.9);
+    expect(obj.record!.liveTranslucency).toBeCloseTo(0.9, 6);
+    expect(obj.translucency).toBeCloseTo(0.4, 6);
+    expect(obj.record!.translucencyOriginal).toBeCloseTo(0.4, 6);
   });
 
   it('createObject applies the PhysicsDesc Translucency to the record', () => {

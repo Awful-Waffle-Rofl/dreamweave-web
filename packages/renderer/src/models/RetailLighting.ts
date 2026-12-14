@@ -68,7 +68,6 @@ import * as THREE from 'three';
 import {
   applySamplerBias, markSamplerBias, patchSamplerBias, mipBiasUniform, MIP_BIAS_UNIFORM, SAMPLER_BIAS_CACHE_KEY,
 } from './TextureSamplerPrefs.js';
-import { isSharedMaterial } from './MaterialOwnership.js';
 import {
   detailTexturing, markDetail, patchDetailFragment, patchDetailVertex, RETAIL_OUTGOING_LINE,
   DETAIL_MAP_UNIFORM, DETAIL_TILING_UNIFORM, DETAIL_ON_UNIFORM, DETAIL_CACHE_KEY, detailKindOf, type DetailKind,
@@ -843,34 +842,8 @@ export function setCellLighting(root: THREE.Object3D, inCell: boolean, force = f
     const cur = mesh.material;
     const next = inCell ? cellObjectVariantOf(cur, mesh.geometry) : cellObjectBaseOf(cur);
     if (next === cur) return;
-    if (Array.isArray(cur)) cur.forEach((m, i) => { syncDelayedState(m, (next as THREE.Material[])[i]); });
-    else { syncDelayedState(cur, next as THREE.Material); }
     mesh.material = next;
   });
-}
-
-/** The per-object state a fade, a hit flash or a script writes to a delayed-list part's material (ObjectTranslucency, PartMaterialState). */
-const DELAYED_STATE_NUMBERS = ['opacity', 'emissiveIntensity', 'alphaTest', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha'] as const;
-const DELAYED_STATE_FLAGS = ['transparent', 'depthWrite', 'alphaToCoverage', 'premultipliedAlpha'] as const;
-type DelayedStateBag = Record<string, number | boolean | null> & { blending: THREE.Blending; color: THREE.Color; emissive: THREE.Color };
-
-/**
- * A delayed-list part's cell variant is a separate clone (cellDelayedVariantOf), so the state a fade, a flash or a script wrote to the material the part was drawing must follow the part
- * across the swap, in both directions and on every swap (the cached variant of an owned base would otherwise come back stale, and leaving the cell would drop the fade). Only a swap with a
- * cell-delayed variant on either side does anything; only a field that differs is written (a shared pair holds equal values, so it is not written), and a change that can alter the
- * program (`transparent`, `alphaTest`, `blending`, `alphaToCoverage`) marks the target for a program lookup.
- */
-function syncDelayedState(from: THREE.Material, to: THREE.Material | undefined): void {
-  // A shared material is never written (MaterialOwnership): only a part's own copy takes the state.
-  if (!to || to === from || !(isCellDelayedVariant(from) || isCellDelayedVariant(to)) || isSharedMaterial(to)) return;
-  const a = from as unknown as DelayedStateBag, b = to as unknown as DelayedStateBag;
-  let program = false;
-  for (const k of DELAYED_STATE_NUMBERS) if (k in a && b[k] !== a[k]) { b[k] = a[k]; if (k === 'alphaTest') program = true; }
-  for (const k of DELAYED_STATE_FLAGS) if (k in a && b[k] !== a[k]) { b[k] = a[k]; if (k !== 'depthWrite') program = true; }
-  if (b.blending !== a.blending) { b.blending = a.blending; program = true; }
-  if (a.color && b.color && !b.color.equals(a.color)) b.color.copy(a.color);
-  if (a.emissive && b.emissive && !b.emissive.equals(a.emissive)) b.emissive.copy(a.emissive);
-  if (program) to.needsUpdate = true;
 }
 
 /**
@@ -883,21 +856,4 @@ export const SURFACE_LUMINOSITY_KEY = 'acSurfaceLuminosity';
 export function surfaceLuminosityOf(material: THREE.Material): number {
   const v = material.userData?.[SURFACE_LUMINOSITY_KEY];
   return typeof v === 'number' && v > 0 ? v : 0;
-}
-
-/**
- * VISUAL.lifestone-crystal-glow — write a lit material's D3D Emissive the way
- * retail resolves it at draw time. `CMaterial::SetLuminositySimple` @ 00539720
- * sets Emissive = grey(value) on the part's material (`CPhysicsPart::
- * SetLuminosity` @ 0050e5f0, `CPhysicsPart::SetLighting` @ 0050e400), but
- * `D3DPolyRender::RenderMeshSubset` @ 0059ca10 (decomp :399334) then, for a
- * surface whose `luminosity > 0`, draws with Emissive = the SURFACE's
- * luminosity: into the shared tmpmaterial when the part has no material of
- * its own, or written over the part's material for the draw and restored
- * after. So a luminous surface keeps its own glow whatever the part asks for.
- */
-export function setMaterialLuminosity(material: THREE.MeshLambertMaterial, value: number): void {
-  const surface = surfaceLuminosityOf(material);
-  material.emissive.setScalar(surface > 0 ? surface : value);
-  material.emissiveIntensity = 1;
 }

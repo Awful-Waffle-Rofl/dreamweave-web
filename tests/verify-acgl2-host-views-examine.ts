@@ -144,6 +144,14 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
 
   const canvas = (): HTMLCanvasElement => { const c = domWindow.document.createElement('canvas'); c.width = 120; c.height = 140; return c; };
 
+  it('a figure with no translucency (the local player\'s, even while it is Hidden or faded at login) is drawn with no setTranslucency call', () => {
+    const { translucency: _own, ...plain } = source.figure as unknown as Record<string, unknown>;
+    source = { ...source, figure: plain as never };
+    ui.renderExaminePreview(canvas());
+    expect(r.created).toHaveLength(1);
+    expect(r.translucency).toEqual([]);
+  });
+
   it('draws the examined object\'s own figure through acgl2 and clears nothing', () => {
     const c = canvas();
     ui.renderExaminePreview(c);

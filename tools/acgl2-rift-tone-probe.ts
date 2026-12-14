@@ -43,7 +43,7 @@ const probeJs = (): string => `(async () => {
       mats.push({ type: mt.type, color: mt.color ? mt.color.getHex() : null, emissive: mt.emissive ? mt.emissive.getHex() : null, emissiveIntensity: mt.emissiveIntensity, opacity: mt.opacity, transparent: mt.transparent, blending: mt.blending, depthWrite: mt.depthWrite, fog: mt.fog, toneMapped: mt.toneMapped, vertexColors: mt.vertexColors, premultipliedAlpha: mt.premultipliedAlpha, hasMap: !!mt.map, mapColorSpace: mt.map ? mt.map.colorSpace : null, side: mt.side, lights: mt.lights, userData: mt.userData ? Object.keys(mt.userData) : null });
     }
   });
-  const am = []; for (const r of roots.slice(0, 1)) r.traverse((m) => { const mm = m.material; if (!mm) return; for (const mt of (Array.isArray(mm) ? mm : [mm])) am.push({ authored: mt.userData && mt.userData.acAuthoredAlpha ? JSON.parse(JSON.stringify(mt.userData.acAuthoredAlpha)) : null, opacity: mt.opacity, rootUserData: Object.keys(r.userData || {}) }); });
+  const am = []; for (const r of roots.slice(0, 1)) r.traverse((m) => { const mm = m.material; if (!mm) return; for (const mt of (Array.isArray(mm) ? mm : [mm])) am.push({ opacity: mt.opacity, rootUserData: Object.keys(r.userData || {}) }); });
   const inst = typeof h.debugInstance === 'function' ? h.debugInstance() : null;
   const gl2 = { surf: [], parts: [] };
   if (inst && inst.surfaces) { const sh = inst.surfaces.tex.shadow; for (let i = 0; i + 8 <= sh.length && gl2.surf.length < 12; i += 8) if (sh[i + 7] === 1 && sh[i + 4] > 0.5) gl2.surf.push({ slot: i / 8, alphaRef: sh[i + 2], luminosity: sh[i + 3], translucency: sh[i + 4], flags: sh[i + 7] }); }
