@@ -176,7 +176,6 @@ export interface DegradeDatSource {
   getFileData(fileId: number): ArrayBuffer | null;
 }
 
-/** Whether the level's degrade_mode re-orients the part toward the viewer (shared copy: @ac/world-geom billboard.ts). */
 const _d = new THREE.Vector3();
 const _bout = { x: 0, y: 0, z: 0, w: 1 };
 
