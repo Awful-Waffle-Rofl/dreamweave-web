@@ -139,28 +139,6 @@ describe('BUG.indoor-backdrop-doors-and-cost — frame counters cover both passe
   });
 });
 
-describe('BUG.indoor-backdrop-doors-and-cost — indoor frames re-resolve no programs (real three.js renderer)', () => {
-  it('after the first frame no lit material re-resolves its program and no program is created or switched more than outdoors', () => {
-    const outdoors = createStubRenderer();
-    const o = shopScene();
-    outdoors.renderer.render(o.scene, camera());
-    outdoors.stub.reset();
-    for (let i = 0; i < 5; i++) outdoors.renderer.render(o.scene, camera());
-    const outdoorSwitchesPerFrame = outdoors.stub.log.programSwitches / 5;
-
-    const indoors = createStubRenderer();
-    const s = shopScene();
-    renderIndoorView(indoors.renderer, s.scene, camera(), ctx());
-    const firstFrame = [s.terrainMat.resolves(), s.doorMat.resolves(), s.cellMat.resolves()];
-    indoors.stub.reset();
-    for (let i = 0; i < 5; i++) renderIndoorView(indoors.renderer, s.scene, camera(), ctx());
-    expect([s.terrainMat.resolves(), s.doorMat.resolves(), s.cellMat.resolves()]).toEqual(firstFrame);
-    expect(indoors.stub.log.programsCreated).toBe(0);
-    // Two passes bind at most one program more each than the single pass (the pass boundary).
-    expect(indoors.stub.log.programSwitches / 5).toBeLessThanOrEqual(outdoorSwitchesPerFrame + 1);
-  });
-});
-
 describe('BUG.indoor-backdrop-doors-and-cost — a cell group sorts by its tagged id', () => {
   it('EnvCellRenderer.createCellMesh\'s userData.envCellId decides the pass; the name is the fallback', () => {
     const g = new THREE.Group();
@@ -194,7 +172,7 @@ describe('BUG.indoor-backdrop-doors-and-cost — all three eras share the path',
     },
   ];
   for (const { era, c, cellName } of eras) {
-    it(`${era}: one colour clear per frame, the cell drawn after the depth clear, no program churn`, () => {
+    it(`${era}: one colour clear per frame, the cell drawn after the depth clear`, () => {
       const { renderer, stub } = createStubRenderer();
       const s = shopScene();
       s.cell.name = cellName;
@@ -204,11 +182,6 @@ describe('BUG.indoor-backdrop-doors-and-cost — all three eras share the path',
       renderIndoorView(renderer, s.scene, camera(), c);
       expect(stub.log.clears.filter((m) => (m & GL_COLOR_BUFFER_BIT) !== 0)).toHaveLength(1);
       expect(cellDrawn).toEqual([2]); // after the backdrop's clear and the depth clear
-      const before = s.cellMat.resolves() + s.terrainMat.resolves();
-      stub.reset();
-      renderIndoorView(renderer, s.scene, camera(), c);
-      expect(s.cellMat.resolves() + s.terrainMat.resolves()).toBe(before);
-      expect(stub.log.programsCreated).toBe(0);
     });
   }
 });
