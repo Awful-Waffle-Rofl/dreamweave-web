@@ -445,10 +445,12 @@ export const SHADOW_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfx
  * Page-side, spliced into the capture task: `aimCamera(look)` points the world camera along a SceneLook (AC frame x east, y north, z up
  * -> three x, z, y) with that horizontal field of view and returns the restore function. `look` null aims nothing.
  */
-export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h) => {
+export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h, sm) => {
   if (!look) return () => {};
   const q = cam.quaternion.clone(), fov = cam.fov, up = cam.up.clone();
-  const restore = () => { cam.quaternion.copy(q); cam.up.copy(up); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); };
+  // The world draw reads the camera RECORD (acgl2's FrameInput, the shadow fit), not the three camera: the aimed and the restored pose are published through the scene manager.
+  const publish = () => { if (sm && typeof sm.publishCameraPose === 'function') sm.publishCameraPose(cam.position.x, cam.position.y, cam.position.z, cam.quaternion); };
+  const restore = () => { cam.quaternion.copy(q); cam.up.copy(up); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); publish(); };
   try {
     const D = Math.PI / 180, a = look.az * D, b = look.alt * D;
     cam.fov = 2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D;
@@ -456,6 +458,7 @@ export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h) => {
     cam.up.set(0, 1, 0);
     cam.lookAt(cam.position.x + Math.sin(a) * Math.cos(b), cam.position.y + Math.sin(b), cam.position.z + Math.cos(a) * Math.cos(b));
     cam.updateMatrixWorld(true);
+    publish();
   } catch (e) { restore(); throw e; } // a half-aimed camera is put back before the error leaves
   return restore;
 };`;
@@ -474,7 +477,7 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   const ac = window.__ac; const sm = ac.sceneManager; const look = ${JSON.stringify(look)};
   let unaim = () => {};
   try {
-    if (look) { const gl = sm.renderer.getContext(); unaim = aimCamera(sm.camera, look, gl.drawingBufferWidth, gl.drawingBufferHeight); }
+    if (look) { const gl = sm.renderer.getContext(); unaim = aimCamera(sm.camera, look, gl.drawingBufferWidth, gl.drawingBufferHeight, sm); }
     sm.render();
   } finally { unaim(); }
   const d = ac.gfxDebug; if (!d || typeof d.info !== 'function') return true;

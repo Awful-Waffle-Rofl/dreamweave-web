@@ -39,10 +39,10 @@ export interface ParticleView {
   /** degrades_disabled. */
   disabled?: boolean;
   /**
-   * The world camera's frustum for this frame (three.js world space), refreshed by the owner before update(). Read by the in-view half
+   * The world camera record's frustum planes for this frame (CameraRecord.frustum, three.js world space), refreshed by the owner before update(). Read by the in-view half
    * of ShouldDrawParticles (dreamweave/perf/particleCull.ts); absent, every emitter counts as in view.
    */
-  frustum?: THREE.Frustum;
+  frustum?: ArrayLike<number>;
   /**
    * One landblock's terrain z range (m), or null while that block is not known (not loaded): the cell box the in-view test clips over
    * (retail clips the cell prism over its block's [min_zval, max_zval]). Absent, every cell gets the loose fallback box. Block (bx, by) is

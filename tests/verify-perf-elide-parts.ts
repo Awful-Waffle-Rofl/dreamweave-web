@@ -1,14 +1,14 @@
 /**
  * PERF.elide-never-drawn-parts (2026-12-05, `?elideparts=`) - a server object's never-drawn placeholder parts (a human's
  * 17 parts of GfxObj 0x010001EC) are dormant: not built into the scene graph, not registered with DegradeLod, and made
- * into a node only when something that draws rides them (a particle emitter). Models: models/ElidedParts.ts.
+ * given no node (an emitter that rides one reads the object's record). Models: models/ElidedParts.ts.
  *
  * What is pinned, and why (each test below fails with the matching wiring removed; see the PR for the mutation runs):
  *  - the criterion: selectDegradeLevel never picks a level that draws, for every distance, bias and degrade distance;
  *  - the build: which parts go dormant (never a holding-location / connection-point part, never a part the ObjDesc made real),
  *    that no mesh is built and nothing registers with DegradeLod for them, and that the matrix walk and updateParts visit fewer;
- *  - the consumers: an emitter's parent node, the emitter's rebind onto a rebuilt mesh, an animator's cached part array,
- *    the DefaultAnimation loop, a placement change, objectParts on an all-dormant object, Object3D.clone;
+ *  - the consumers: objectParts on an all-dormant object, Object3D.clone, and the node path's emitter parent (a dormant part has no node: the object);
+ *    an emitter on a dormant part of a server object or a static reads its record's part frames (verify-c1b3c-part-pose-golden.ts);
  *  - the switch: ServerObjectManager hands `elideNeverDrawn` true by default and false with ?elideparts=0.
  * The real-Setup draw-list identity (a human NPC at many distances and across an appearance swap) is in
  * verify-perf-elide-parts-dats.ts.
@@ -18,13 +18,9 @@ import * as THREE from 'three';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { chainNeverDraws, DegradeMode, selectDegradeLevel } from '@ac/world-geom/degrade.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
-import {
-  elidePart, elidedPartIndices, elidedPartOf, hasElidedParts, materializePart, partOrMaterialize, setPartHost,
-} from '../packages/renderer/src/models/ElidedParts.js';
+import { elidePart, elidedPartIndices, elidedPartOf, hasElidedParts } from '../packages/renderer/src/models/ElidedParts.js';
 import { objectParts, setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { emitterParentNode, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
-import { defaultAnimPartHost } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 
 const PH = 0x010001ec;        // the human placeholder
 const REAL = 0x01000010;      // an ordinary part
@@ -180,123 +176,7 @@ describe('SetupModelRenderer builds dormant parts', () => {
   });
 });
 
-describe('a dormant part becomes the node the old build made, when something needs it', () => {
-  it('materializePart: same name, GfxObj key, pose and default scale as the built part; once only', () => {
-    const r = rig({ scale: true });
-    const built = r.build(false);
-    const lazy = r.build(true);
-    const node = materializePart(lazy, 3)!;
-    const old = built.children.find((c) => c.name === 'part_3')!;
-    expect(node.name).toBe('part_3');
-    expect(node.parent).toBe(lazy);
-    expect(node.userData.gfxObjId).toBe(PH);
-    expect(node.position.toArray()).toEqual(old.position.toArray());
-    expect(node.quaternion.toArray()).toEqual(old.quaternion.toArray());
-    expect(node.scale.toArray()).toEqual(old.scale.toArray());
-    expect(node.children).toHaveLength(0);
-    expect(elidedPartIndices(lazy)).toEqual([2, 4]);
-    expect(materializePart(lazy, 3)).toBeNull();
-    expect(partOrMaterialize(lazy, 3)).toBe(node);
-    expect(partOrMaterialize(lazy, 0)).toBe(lazy.children.find((c) => c.name === 'part_0'));
-    expect(partOrMaterialize(lazy, 17)).toBeNull();
-  });
-
-  it('a placement change (SetPlacementFrame) moves dormant parts too, so a later node starts from it', () => {
-    const r = rig();
-    const lazy = r.build(true);
-    const setup = fakeSetup();
-    const moved = { ...setup.placementFrames.get(0)!, frames: setup.placementFrames.get(0)!.frames.map((f, i) => ({ ...f, origin: { x: 9 + i, y: 8, z: 7 } })) };
-    (r.smr as unknown as { loadSetupModel: () => unknown }).loadSetupModel = () => ({ ...setup, placementFrames: new Map([[0, moved], [1, moved]]) });
-    r.smr.posePlacement(lazy, 0x02000abc, 1);
-    const node = materializePart(lazy, 4)!;
-    expect(node.position.toArray()).toEqual([13, 7, 8]); // AC (x, y, z) = (13, 8, 7) -> three (x, z, y)
-  });
-
-  it('the host poses the new node from the animation frame now, and the animator keeps posing it', () => {
-    const r = rig();
-    const lazy = r.build(true);
-    const entity = new AnimatedEntity(lazy, null as never);
-    const frameAt = (t: number) => Array.from({ length: 6 }, (_, i) => ({ origin: { x: t + i, y: 2 * t, z: 3 * t }, orientation: { w: 1, x: 0, y: 0, z: 0 } }));
-    let frames = frameAt(1);
-    entity.motionManager.getPartTransforms = (() => frames) as never;
-    entity.motionManager.update = (() => {}) as never;
-    entity.update(0.016);
-    const node = partOrMaterialize(lazy, 4)!;
-    expect(node.position.toArray()).toEqual([5, 3, 2]);   // frame 4 of the current animation, swapped to three axes: AC (5, 2, 3) -> (5, 3, 2)
-    frames = frameAt(10);
-    entity.update(0.016);
-    expect(node.position.toArray()).toEqual([14, 30, 20]);
-    // a rebind to a rebuilt group hands the host over: the old group's dormant parts no longer reach this animator
-    const next = r.build(true);
-    entity.rebind(next);
-    const n2 = partOrMaterialize(next, 2)!;
-    expect(n2.position.toArray()).toEqual([12, 30, 20]);
-    entity.update(0.016);
-    expect(n2.position.x).toBe(12);
-  });
-
-  it('the DefaultAnimation loop is a host too', () => {
-    const lazy = rig().build(true);
-    const d = { player: { getPartTransforms: () => [0, 1, 2, 3, 4, 5].map((i) => ({ origin: { x: i, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } })) }, parts: [] as Array<THREE.Object3D | null> };
-    setPartHost(lazy, defaultAnimPartHost(d as never));
-    const node = materializePart(lazy, 3)!;
-    expect(node.position.x).toBe(3);
-    expect(d.parts[3]).toBe(node);
-  });
-
-  it('an emitter parent: a particle hook on a dormant part rides that part, the object only for the object-wide index or a part that is not in the setup', () => {
-    const lazy = rig().build(true);
-    const part = emitterParentNode(lazy, 3);
-    expect(part.name).toBe('part_3');
-    expect(part).not.toBe(lazy);
-    expect(emitterParentNode(lazy, 3)).toBe(part);
-    expect(emitterParentNode(lazy, 0xffffffff)).toBe(lazy);
-    expect(emitterParentNode(lazy, 99)).toBe(lazy);
-  });
-
-  it('an emitter on a dormant part follows it and moves onto the same part of a rebuilt mesh (appearance update)', () => {
-    const r = rig();
-    const scene = new THREE.Scene();
-    const from = r.build(true);
-    from.position.set(100, 0, 0);
-    scene.add(from);
-    const node = emitterParentNode(from, 4);
-    const src = makeEmitterFrameSource(node, { x: 0, y: 0, z: 0 }, 4);
-    const pos = new THREE.Vector3(), q = new THREE.Quaternion();
-    expect(src.getFrame(pos, q)).toBe(true);
-    expect(pos.x).toBeCloseTo(100 + node.position.x, 6);
-    // the object is rebuilt: the new mesh's part 4 is dormant again, and the emitter must land on it, not on the object root
-    const to = r.build(true);
-    to.position.set(200, 0, 0);
-    scene.remove(from);
-    scene.add(to);
-    src.rebind!(from, to);
-    expect(src.getFrame(pos, q)).toBe(true);
-    const next = to.children.find((c) => c.name === 'part_4')!;
-    expect(next).toBeDefined();
-    expect(pos.x).toBeCloseTo(200 + next.position.x, 6);
-    expect(next.position.x).not.toBe(0);
-  });
-
-  it('an emitter that rides a part by node (no hook part index) also lands on the rebuilt mesh\'s part, made real there', () => {
-    const r = rig();
-    const scene = new THREE.Scene();
-    const from = r.build(true);
-    scene.add(from);
-    const node = materializePart(from, 3)!;
-    const src = makeEmitterFrameSource(node, { x: 0, y: 0, z: 0 });
-    const to = r.build(true);
-    scene.remove(from);
-    scene.add(to);
-    src.rebind!(from, to);
-    const next = to.children.find((c) => c.name === 'part_3')!;
-    expect(next).toBeDefined();
-    const pos = new THREE.Vector3(), q = new THREE.Quaternion();
-    expect(src.getFrame(pos, q)).toBe(true);
-    expect(pos.x).toBeCloseTo(next.position.x, 6);
-    expect(next.position.x).not.toBe(0);
-  });
-
+describe('dormant parts: what still reads them', () => {
   it('an object whose every part is dormant is not its own part: a translucency or luminosity write must not reach what is held on the root', () => {
     const lod = new DegradeLod(null);
     lod.setNeverDrawn(PH, true);
@@ -304,12 +184,20 @@ describe('a dormant part becomes the node the old build made, when something nee
     const held = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
     held.userData.wieldedGuid = 0x5000000a;
     root.add(held);
-    elidePart(root, 2, { gfxObjId: PH, position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), scale: null });
+    elidePart(root, 2, { gfxObjId: PH });
     expect(objectParts(root)).toEqual([]);
     setObjectTranslucency(root, 1);
     expect(held.visible).toBe(true);
     // with no dormant part either, a bare mesh still is its own part
     expect(objectParts(held)).toEqual([held]);
+  });
+
+  it('the node path\'s emitter parent: a dormant part has no node, so the object is the parent (as for a part that is not in the setup)', () => {
+    const lazy = rig().build(true);
+    expect(emitterParentNode(lazy, 3)).toBe(lazy);
+    expect(emitterParentNode(lazy, 0xffffffff)).toBe(lazy);
+    expect(emitterParentNode(lazy, 99)).toBe(lazy);
+    expect(emitterParentNode(lazy, 0)).toBe(lazy.children.find((c) => c.name === 'part_0'));
   });
 
   it('Object3D.clone (the examine portrait) neither throws nor carries dormant parts', () => {

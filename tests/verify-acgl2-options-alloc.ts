@@ -8,6 +8,7 @@
  * builder at 0.12 bytes a frame in a fresh worker, so the 32 bytes were that file's shape mix, not the builder and not acgl2. Hypothesis, not verified: V8
  * boxes a double read through a megamorphic property access. The host always passes the builder's one reused frame object, the monomorphic case here.
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
@@ -29,7 +30,7 @@ describe('changing options every frame allocates nothing in acgl2\'s frame path'
     const camera = new THREE.PerspectiveCamera(60, 1.5, 0.5, 2000);
     camera.updateMatrixWorld();
     const builder = new FrameInputBuilder({
-      camera,
+      camera: recordOfCamera(camera),
       ...acgl2FrameSources({
         degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(),
         farLodScheme: () => 'retail', multiPassAlpha: () => false,

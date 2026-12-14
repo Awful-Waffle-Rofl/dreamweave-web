@@ -267,3 +267,38 @@ export function worldToNdcInto<T extends PointOut>(out: T, cam: CameraMatrices, 
   applyMatrix4Point(out, cam.view, x, y, z);
   return applyMatrix4Point(out, cam.projection, out.x, out.y, out.z);
 }
+
+/** The six frustum planes' float count: right, left, bottom, top, far, near (three's `Frustum.planes` order), each as normal x, y, z then the constant. */
+export const FRUSTUM_PLANE_FLOATS = 24;
+
+/**
+ * `out` = the six planes of the frustum a view-projection matrix `m` bounds, as `THREE.Frustum.setFromProjectionMatrix` writes them (WebGL depth range, three r186): every plane's
+ * normal points into the frustum, normalised, so `nx * x + ny * y + nz * z + d >= 0` is inside. Order: right, left, bottom, top, far, near; each plane is `out[4i .. 4i+4)` = nx, ny, nz, d.
+ * Plane.normalize's arithmetic is repeated (one reciprocal of the length, multiplied through), so the planes are three's own bit for bit. Returns `out`.
+ */
+export function frustumPlanesInto<T extends { [i: number]: number }>(out: T, m: ArrayLike<number>): T {
+  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+  const m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+  const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11];
+  const m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
+  const set = (i: number, x: number, y: number, z: number, w: number): void => {
+    const inv = 1.0 / Math.sqrt(x * x + y * y + z * z);
+    out[i] = x * inv; out[i + 1] = y * inv; out[i + 2] = z * inv; out[i + 3] = w * inv;
+  };
+  set(0, m3 - m0, m7 - m4, m11 - m8, m15 - m12);
+  set(4, m3 + m0, m7 + m4, m11 + m8, m15 + m12);
+  set(8, m3 + m1, m7 + m5, m11 + m9, m15 + m13);
+  set(12, m3 - m1, m7 - m5, m11 - m9, m15 - m13);
+  set(16, m3 - m2, m7 - m6, m11 - m10, m15 - m14);
+  set(20, m3 + m2, m7 + m6, m11 + m10, m15 + m14);
+  return out;
+}
+
+/** True when a sphere (centre cx, cy, cz, radius r) touches the frustum `planes` (`frustumPlanesInto`): `Frustum.intersectsSphere`, no plane further than `r` behind the centre. */
+export function frustumIntersectsSphere(planes: ArrayLike<number>, cx: number, cy: number, cz: number, r: number): boolean {
+  const negR = -r;
+  for (let i = 0; i < 24; i += 4) {
+    if (planes[i] * cx + planes[i + 1] * cy + planes[i + 2] * cz + planes[i + 3] < negR) return false;
+  }
+  return true;
+}

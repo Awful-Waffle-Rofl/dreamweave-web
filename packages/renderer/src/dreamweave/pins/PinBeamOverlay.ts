@@ -21,8 +21,8 @@ import {
   BLEND_ADDITIVE, BLEND_NORMAL, CULL_NONE, MARKER_QUAD, SHADE_COLOR, SHADE_SPRITE, type MarkerRecord, type MarkerTextureSourceRec,
 } from '@ac/world-geom/records/markers.js';
 
-/** The slice of a camera the overlays read (a THREE.PerspectiveCamera satisfies it): the far plane and the position. */
-export interface CameraLike { readonly far: number; readonly position: { readonly x: number; readonly y: number; readonly z: number } }
+/** The slice of the world camera the overlays read (the camera record, `records/camera`, satisfies it): the far plane and the position (x, y, z). */
+export interface CameraLike { readonly far: number; readonly pos: ArrayLike<number> }
 
 /** Height of a beam above its pin, metres. */
 export const PIN_BEAM_HEIGHT = 400;
@@ -278,8 +278,8 @@ export class PinBeamOverlay {
   private place(s: PinSlot, e: PinPoint, viewer: Vec3, camera: CameraLike): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
     const p = beamPlacementInto(s.place, viewer, s.world, camera.far);
-    const cp = camera.position;
-    const cdx = p.x - cp.x, cdy = p.y - cp.y, cdz = p.z - cp.z;
+    const cp = camera.pos;
+    const cdx = p.x - cp[0], cdy = p.y - cp[1], cdz = p.z - cp[2];
     const camDist = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
     // Constant on-screen width where the beam is far: the radius grows with the camera's distance.
     const radius = Math.max(PIN_BEAM_RADIUS, camDist * PIN_BEAM_RADIUS_PER_METRE);

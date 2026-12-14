@@ -9,6 +9,7 @@
  * counts, at render time, the emitter nodes the draw would be handed. The real-DAT block at the end counts the same at the Drift
  * hub (landblock 0x0007 cell 0x0133, the perf-lab `drift-hub-wall` pose) with one emitter per PVS cell, when the DATs are present.
  */
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
@@ -29,7 +30,7 @@ import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 
 /** The camera arrays of a three camera (the conversion the page uses); one shared instance, overwritten by each call. */
 const camArrays = new CellCameraArrays();
-const arr = (c: THREE.Camera): CellCamera => camArrays.write(c);
+const arr = (c: THREE.Camera): CellCamera => camArrays.write(recordOfCamera(c as THREE.PerspectiveCamera));
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
