@@ -6,12 +6,11 @@
  * createMaterialFromSurface by tools/wg-surfsrc-golden-gen.ts at the pre-extraction commit, never by the code under test, over
  * 36 hand-built Surfaces (always run) and 166 portal.dat Surfaces (need the dats), each under 14 override fixtures (palette
  * override, zero palette override, texture overrides hit / miss / chain, composite colours, empty colours, clamp).
- * Each case is checked twice: through the renderer (MaterialFactory with a spy TextureManager) and through the pure function.
+ * Each case is checked through the pure function (the MaterialFactory leg went with the three cutover).
  * Without dats the real-surface block is skipped (2 tests); the hand-built ones still run.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { Surface } from '../packages/dat-parser/src/file-types/Surface.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -19,18 +18,6 @@ import { surfaceTextureSource, type SurfaceTextureSource } from '@ac/world-geom/
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import * as G from './_harness/worldGeomSurfaceSrcGrids.js';
 import { REAL_SURFACE_GOLDEN, SYNTH_SURFACE_GOLDEN } from './_harness/worldGeomSurfaceSrcGoldenValues.js';
-
-/** The renderer path: MaterialFactory builds the material for real, the spy TextureManager records what it was asked for. */
-function viaRenderer(surface: Surface): string[] {
-  const spy = G.spyTextures();
-  const factory = new MaterialFactory({} as never, spy.tm as never);
-  const create = (factory as unknown as { createMaterialFromSurface(...a: unknown[]): unknown }).createMaterialFromSurface.bind(factory);
-  return G.fixturesFor(surface).map((fx) => {
-    spy.reset();
-    create(surface, fx.paletteOverride, fx.textureOverrides, fx.paletteColors, false, fx.clampUV);
-    return G.requestText(spy.last());
-  });
-}
 
 const asRequest = (src: SurfaceTextureSource | null, clampUV: boolean): G.TexRequest => {
   if (!src) return { kind: 'none' };
@@ -52,9 +39,6 @@ describe('@ac/world-geom surfaceTextureSource - hand-built surfaces vs the pre-e
   });
 
   for (const c of cases) {
-    it(`${c.name}: the renderer asks for exactly what the old build asked for`, () => {
-      expect(viaRenderer(c.surface)).toEqual(SYNTH_SURFACE_GOLDEN[c.name]);
-    });
     it(`${c.name}: the pure function answers exactly what the old build asked for`, () => {
       expect(viaPure(c.surface)).toEqual(SYNTH_SURFACE_GOLDEN[c.name]);
     });
@@ -92,11 +76,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom surfaceTextureSou
   const load = (hexId: string): Surface => Surface.read(new DatReader(portal.getFileData(parseInt(hexId, 16))!));
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); });
 
-  it('the renderer asks for exactly what the old build asked for, for every sampled surface under every fixture', () => {
-    const ids = Object.keys(REAL_SURFACE_GOLDEN);
-    expect(ids.length).toBeGreaterThanOrEqual(150);
-    for (const id of ids) expect(viaRenderer(load(id)), id).toEqual(REAL_SURFACE_GOLDEN[id]);
-  });
 
   it('the pure function answers exactly what the old build asked for, for every sampled surface under every fixture', () => {
     for (const id of Object.keys(REAL_SURFACE_GOLDEN)) expect(viaPure(load(id)), id).toEqual(REAL_SURFACE_GOLDEN[id]);

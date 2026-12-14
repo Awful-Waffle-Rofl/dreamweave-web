@@ -5,15 +5,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  CreatureViewsHost, viewKnobsFromSearch,
-  type Acgl2ViewKnobs, type Acgl2ViewportLike, type CreatureViewHostDeps,
+  CreatureViewsHost,
+  type Acgl2ViewportLike, type CreatureViewHostDeps,
 } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 
 interface Rig {
   host: CreatureViewsHost;
   log: string[];
   logs: string[];
-  state: { wanted: boolean; contextLost: boolean; hasInstance: boolean; hasViewports: boolean; hasDresser: boolean; knobs: Acgl2ViewKnobs; readOk: boolean; throwIn: string | null; complete: boolean; createdHandle: number };
+  state: { wanted: boolean; contextLost: boolean; hasInstance: boolean; hasViewports: boolean; hasDresser: boolean; readOk: boolean; throwIn: string | null; complete: boolean; createdHandle: number };
   created: Array<Record<string, unknown>>;
   vp: Acgl2ViewportLike;
   reads: Array<Uint8Array | Uint8ClampedArray>;
@@ -28,7 +28,7 @@ function rig(): Rig {
   const reads: Array<Uint8Array | Uint8ClampedArray> = [];
   const offscreens: Array<[number, number]> = [];
   const puts: ImageData[] = [];
-  const state: Rig['state'] = { wanted: true, contextLost: false, hasInstance: true, hasViewports: true, hasDresser: true, knobs: { paperdoll: true, examine: true, chargen: true, barber: true }, readOk: true, throwIn: null, complete: true, createdHandle: 7 };
+  const state: Rig['state'] = { wanted: true, contextLost: false, hasInstance: true, hasViewports: true, hasDresser: true, readOk: true, throwIn: null, complete: true, createdHandle: 7 };
   const maybeThrow = (where: string): void => { if (state.throwIn === where) throw new Error(`${where} broke`); };
   const target = { id: 'target' };
   const vp: Acgl2ViewportLike = {
@@ -54,8 +54,6 @@ function rig(): Rig {
     } : null),
     wanted: () => state.wanted,
     contextLost: () => state.contextLost,
-    knobs: () => state.knobs,
-    disableViews: () => { log.push('disableViews'); const k = state.knobs; k.paperdoll = k.examine = k.chargen = k.barber = false; },
     resetState: () => { log.push('reset'); },
     log: (m) => { logs.push(m); },
   };
@@ -68,17 +66,6 @@ function rig(): Rig {
   };
   return { host: new CreatureViewsHost(deps), log, logs, state, created, vp, reads, offscreens, canvas, puts };
 }
-
-describe('acgl2views knob', () => {
-  it.each([
-    ['', true, true, true, true], ['?acgl2=1', true, true, true, true], ['?acgl2views=1', true, true, true, true],
-    ['?acgl2views=0', false, false, false, false], ['?acgl2views=off', false, false, false, false],
-    ['?acgl2views=paperdoll,examine', true, true, false, false], ['?acgl2views=Barber', false, false, false, true],
-    ['?acgl2views=nonsense', false, false, false, false],
-  ])('%s -> paperdoll %s examine %s chargen %s barber %s', (search, p, e, c, b) => {
-    expect(viewKnobsFromSearch(search)).toEqual({ paperdoll: p, examine: e, chargen: c, barber: b });
-  });
-});
 
 describe('the gate: open answers null whenever the caller should keep its three.js draw', () => {
   it('opens a viewport that clears to transparent and writes display-encoded colour, when everything allows it', () => {
@@ -93,7 +80,6 @@ describe('the gate: open answers null whenever the caller should keep its three.
     ['there is no built instance', (s: Rig['state']) => { s.hasInstance = false; }],
     ['the instance has no viewports', (s: Rig['state']) => { s.hasViewports = false; }],
     ['the context is lost', (s: Rig['state']) => { s.contextLost = true; }],
-    ['the kind\'s knob is off', (s: Rig['state']) => { s.knobs.examine = false; }],
   ])('%s', (_why, apply) => {
     const r = rig();
     apply(r.state);
@@ -106,14 +92,13 @@ describe('the gate: open answers null whenever the caller should keep its three.
     expect(r.host.open('chargen')).not.toBeNull();
   });
 
-  it('a viewport create that throws is a null, logs once, and turns every view off for the session', () => {
+  it('a viewport create that throws is a null, logs once, and turns every view of that host off for the session', () => {
     const r = rig();
     const a = (r.host as unknown as { deps: CreatureViewHostDeps }).deps;
     const bad = new CreatureViewsHost({ ...a, instance: () => ({ viewports: { create: () => { throw new Error('band full'); } }, invalidateGlState() {} }) });
     expect(bad.open('paperdoll')).toBeNull();
-    expect(r.state.knobs).toEqual({ paperdoll: false, examine: false, chargen: false, barber: false });
     expect(r.logs).toHaveLength(1);
-    expect(r.host.open('barber')).toBeNull();
+    expect(bad.open('barber')).toBeNull(); // the fault gates every view of that host off for the session
   });
 });
 
@@ -146,18 +131,16 @@ describe('draw: the call order the shared context needs, and what reaches the ca
     expect(r.log.filter((x) => x === 'createImageData')).toHaveLength(1);
   });
 
-  it('a readback that answers false (a lost context) leaves the canvas untouched, still resets the host state, and does not turn the views off', () => {
+  it('a readback that answers false (a lost context) leaves the canvas untouched, still resets the host state', () => {
     const { r, view, canvas } = drawn();
     r.state.readOk = false;
     expect(view.draw(canvas)).toBe(false);
     expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'createImageData', 'read', 'reset']);
-    expect(r.state.knobs.paperdoll).toBe(true);
   });
 
   it.each([
     ['the context is lost', (s: Rig['state']) => { s.contextLost = true; }],
     ['the switch went off', (s: Rig['state']) => { s.wanted = false; }],
-    ['the knob went off', (s: Rig['state']) => { s.knobs.paperdoll = false; }],
   ])('%s after open: draw is false and issues no GL work', (_why, apply) => {
     const { r, view, canvas } = drawn();
     apply(r.state);
@@ -181,7 +164,7 @@ describe('draw: the call order the shared context needs, and what reaches the ca
     const { r, view, canvas } = drawn();
     r.state.throwIn = 'render';
     expect(view.draw(canvas)).toBe(false);
-    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'reset', 'disableViews', 'remove 7', 'dispose']);
+    expect(r.log).toEqual(['reset', 'invalidate', 'offscreen', 'render true 0', 'reset', 'remove 7', 'dispose']);
     expect(r.logs).toHaveLength(1);
     expect(r.host.openCount).toBe(0);
     expect(r.host.open('paperdoll')).toBeNull();
@@ -279,7 +262,6 @@ describe('the figure', () => {
     expect(view.setFigure({ setupId: 1, appearance: { paletteColors: [1] } })).toBe(false);
     expect(r.log).toContain('remove 7');
     expect(r.logs).toEqual([]); // a refusal, not a fault: the views stay on
-    expect(r.state.knobs.paperdoll).toBe(true);
     expect(view.draw(r.canvas(8, 8))).toBe(false);
   });
 

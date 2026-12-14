@@ -5,8 +5,6 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as geom from '@ac/world-geom/surfaceState.js';
-import * as factory from '../packages/renderer/src/models/MaterialFactory.js';
-import * as modelRenderer from '../packages/renderer/src/models/ModelRenderer.js';
 import { GOLDEN } from './_harness/worldGeomGoldenValues.js';
 import * as G from './_harness/worldGeomGrids.js';
 
@@ -32,24 +30,11 @@ describe('world-geom surfaceState', () => {
     expect({ ...geom.D3DBlend }).toEqual(GOLDEN.alphaTestConstants.d3d);
   });
 
-  it('the three.js alphaTestRefFor keeps its old values for every texture shape', () => {
-    for (const { name, tex } of G.ALPHA_TEXTURES) {
-      expect(factory.alphaTestRefFor(tex as never), name).toBe(GOLDEN.alphaTestRefFor[name as keyof typeof GOLDEN.alphaTestRefFor]);
-    }
-  });
-
   it('an unreadable surface counts as textured; type & 6 decides otherwise', () => {
     expect(geom.surfaceIsTextured(null)).toBe(true);
     expect(geom.surfaceIsTextured({ type: 0 })).toBe(false);
     expect(geom.surfaceIsTextured({ type: 0x2 })).toBe(true);
     expect(geom.surfaceIsTextured({ type: 0x4 })).toBe(true);
     expect(geom.surfaceIsTextured({ type: 0x1 | 0x10 })).toBe(false);
-  });
-
-  it('MaterialFactory and ModelRenderer re-export the very same functions', () => {
-    for (const k of ['ALPHA_TEST_REF_256', 'ALPHA_TEST_REF_DDS', 'D3DBlend', 'alphaTestRef', 'surfaceBlendsAdditive', 'surfaceDelayList', 'surfaceDrawState'] as const) {
-      expect(factory[k], k).toBe(geom[k]);
-    }
-    expect(modelRenderer.surfaceIsTextured).toBe(geom.surfaceIsTextured);
   });
 });

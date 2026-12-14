@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import {
-  CreatureViewsHost, type Acgl2ViewKnobs, type Acgl2ViewportLike, type CreatureViewHostDeps,
+  CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps,
 } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import type { FeedFrame } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, examineCameraPosition, headingToModelYaw, threeBoxToAc } from '../packages/renderer/src/ui/CreatureViewCamera.js';
@@ -27,7 +27,7 @@ function frame(x: number): { origin: { x: number; y: number; z: number }; orient
 
 interface Rig {
   host: CreatureViewsHost;
-  knobs: Acgl2ViewKnobs;
+  wanted: boolean;
   opens: number;
   created: Array<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
   dressed: Array<{ h: number; input: unknown }>;
@@ -43,7 +43,7 @@ interface Rig {
 
 function rig(): Rig {
   const r: Rig = {
-    host: null as unknown as CreatureViewsHost, knobs: { paperdoll: true, examine: true, chargen: true, barber: true }, opens: 0,
+    host: null as unknown as CreatureViewsHost, wanted: true, opens: 0,
     created: [], dressed: [], translucency: [], places: [], cameras: [], lights: [], renders: 0, closed: 0, dressOk: true, placeOk: true,
   };
   const target = {};
@@ -68,10 +68,8 @@ function rig(): Rig {
       appearance: { set: (h, input) => { r.dressed.push({ h, input }); return true; }, complete: () => r.dressOk },
       invalidateGlState: () => {},
     }),
-    wanted: () => true,
+    wanted: () => r.wanted,
     contextLost: () => false,
-    knobs: () => r.knobs,
-    disableViews: () => {},
     resetState: () => {},
     log: () => {},
   };
@@ -187,8 +185,8 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     expect(r.cameras[0].roll).toBe(0);
   });
 
-  it('a null view (the knob is off) runs the three.js draw, unchanged, and makes no viewport', () => {
-    r.knobs.examine = false;
+  it('a null view (the switch is not wanted) runs the three.js draw, unchanged, and makes no viewport', () => {
+    r.wanted = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(0);
     expect(r.created).toEqual([]);
@@ -227,10 +225,10 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
   });
 
   it('a null open is asked again on the next draw, and a closed view is reopened (the documented rule)', () => {
-    r.knobs.examine = false;
+    r.wanted = false;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(0);
-    r.knobs.examine = true;
+    r.wanted = true;
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(1);
     expect(threeRenders).toBe(1); // only the first, refused, draw

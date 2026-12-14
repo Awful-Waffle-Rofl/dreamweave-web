@@ -15,8 +15,7 @@ import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/
 import type { ParticleFrameSource, ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
-import { HANDBACK_FRAMES, WorldParticleAdopter, type WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
-import { acgl2ParticlesFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
+import { WorldParticleAdopter, type WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
 import { addChain, addMesh, frame, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
@@ -164,11 +163,8 @@ describe('the hand-off: total in both directions', () => {
     expect(sys.isExternalDraw).toBe(true);
     const live = sys.activeCount;
     expect(live).toBeGreaterThan(0);
-    // the plain frame: acgl2 releases, and what three would draw is current at once (no stale buffer)
+    // a frame acgl2 does not draw: acgl2's copies are dropped (nothing is handed to three)
     adopter.release();
-    expect(sys.isExternalDraw).toBe(false);
-    expect(sys.meshes.every((m) => m.visible === true)).toBe(true);
-    expect(sys.meshes.reduce((n, m) => n + m.count, 0)).toBe(live);
     expect(adopter.adoptedCount).toBe(0);
     p.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
     expect(p.instanceCount).toBe(0); // nothing is drawn twice: acgl2's copy is gone
@@ -211,7 +207,6 @@ describe('the hand-off: total in both directions', () => {
     const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     step(); expect(sys.isExternalDraw).toBe(true);
     adopter.frame(null);
-    expect(sys.isExternalDraw).toBe(false);
     expect(adopter.adoptedCount).toBe(0);
   });
 });
@@ -315,18 +310,7 @@ describe('what acgl2 cannot draw stays three\'s', () => {
   });
 });
 
-describe('the switch', () => {
-  it('?acgl2particles=0 (also off, false, no) is the knob; anything else is on', () => {
-    expect(acgl2ParticlesFromSearch('')).toBe(true);
-    expect(acgl2ParticlesFromSearch('?acgl2=1')).toBe(true);
-    expect(acgl2ParticlesFromSearch('?acgl2particles=1')).toBe(true);
-    for (const v of ['0', 'off', 'false', 'no', 'OFF']) expect(acgl2ParticlesFromSearch(`?acgl2particles=${v}`)).toBe(false);
-    expect(createAcgl2Handle('?acgl2particles=0').knobs.particles).toBe(false);
-    expect(createAcgl2Handle('').knobs.particles).toBe(true);
-  });
-});
-
-describe('the instance buffer: it grows, and what still does not fit goes back to three', () => {
+describe('the instance buffer: it grows, and what still does not fit is dropped', () => {
   const CAM = new Float64Array([38, 3, 50]);
   const spawn = (fx: SpellEffects, n: number) => Array.from({ length: n }, () => fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src }));
   const sumThree = (systems: Array<ReturnType<SpellEffects['spawnParticleEffect']>>): number => systems.reduce((n, s) => n + (s.isExternalDraw ? 0 : s.meshes.reduce((m, x) => m + x.count, 0)), 0);
@@ -349,67 +333,16 @@ describe('the instance buffer: it grows, and what still does not fit goes back t
     for (let i = 0; i < live; i++) expect(inst[i * 9 + 8]).toBeGreaterThan(0);
   });
 
-  it('F1: past the maximum, an emitter that does not fit goes back to three whole: acgl2 instances + three instances = live particles, and it does not flap', () => {
+  it('F1: past the maximum, what does not fit is dropped by acgl2 and counted, and the adopter keeps every handle (nothing is handed to three: there is none)', () => {
     const { p } = acgl2Side([PIPE_MESH_OPAQUE], false, 64, 64); // fixed at 64: a hard limit
     const { fx, adopter, step } = world(p);
     const systems = spawn(fx, 40);
-    let live = 0;
-    const toggles = new Map(systems.map((s) => [s, 0]));
-    const was = new Map(systems.map((s) => [s, false]));
-    for (let i = 0; i < 40 + HANDBACK_FRAMES; i++) {
-      step();
-      p.beginFrame({ cameraPos: CAM, degMul: 0 });
-      live = systems.reduce((n, s) => n + s.activeCount, 0);
-      for (const s of systems) { if (was.get(s) !== s.isExternalDraw) toggles.set(s, toggles.get(s)! + 1); was.set(s, s.isExternalDraw); }
-      if (i >= 70) { // settled: every frame accounts for every particle exactly once
-        expect(p.instanceCount + sumThree(systems)).toBe(live);
-      }
-    }
+    for (let i = 0; i < 80; i++) { step(); p.beginFrame({ cameraPos: CAM, degMul: 0 }); }
     expect(p.stats.dropped).toBeGreaterThan(0); // the limit was really hit
-    expect(systems.some((s) => !s.isExternalDraw)).toBe(true); // and some went back to three
-    expect(systems.some((s) => s.isExternalDraw)).toBe(true);
-    expect(adopter.adoptedCount).toBe(40); // handed back, not released: the retry needs the handle
-    // no flap: adoption on, then at most one hand-back and (after the back-off) one retry inside the window
-    for (const t of toggles.values()) expect(t).toBeLessThanOrEqual(3);
-  });
-
-  it('F1: a handed-back emitter is retried after the back-off, and drawn by acgl2 again once there is room', () => {
-    const { p } = acgl2Side([PIPE_MESH_OPAQUE], false, 64, 64);
-    const { fx, adopter, step } = world(p);
-    const systems = spawn(fx, 8);
-    for (let i = 0; i < 50; i++) { step(); p.beginFrame({ cameraPos: CAM, degMul: 0 }); }
-    const back = systems.filter((s) => !s.isExternalDraw);
-    const kept = systems.filter((s) => s.isExternalDraw);
-    expect(back.length).toBeGreaterThan(0);
-    expect(kept.length).toBeGreaterThan(0);
-    for (const s of kept) fx.removeParticleSystem(s); // room again
-    for (let i = 0; i < HANDBACK_FRAMES + 5; i++) { step(); p.beginFrame({ cameraPos: CAM, degMul: 0 }); }
-    expect(adopter.adoptedCount).toBe(back.length);
-    expect(back.every((s) => s.isExternalDraw)).toBe(true);
-    expect(p.instanceCount).toBe(back.reduce((n, s) => n + s.activeCount, 0));
-  });
-});
-
-describe('F1: the hand-back back-off doubles while the drops keep coming', () => {
-  it('an emitter acgl2 keeps dropping is retried after 120 frames, then about 240, then about 480 (a full buffer does not flap it every frame)', () => {
-    let next = 1;
-    const dropping: WorldParticleManager = { adopt: () => next++, setAdoptedDrawn: () => true, destroy: () => true, wasDropped: () => true, roomFor: () => true };
-    const { fx, adopter } = world(dropping);
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
-    const rises: number[] = [];
-    let was = false;
-    for (let i = 0; i < 1200; i++) {
-      fx.update(1 / 60); adopter.frame(dropping);
-      if (sys.isExternalDraw && !was) rises.push(i);
-      was = sys.isExternalDraw;
-    }
-    // Frame 0 adopts and the first drop report comes in the same visit, so acgl2 never holds it past that frame: the first retry is HANDBACK_FRAMES later.
-    expect(rises.length).toBeGreaterThanOrEqual(3);
-    expect(rises[0]).toBeGreaterThanOrEqual(HANDBACK_FRAMES - 2);
-    expect(rises[0]).toBeLessThanOrEqual(HANDBACK_FRAMES + 2);
-    const gaps = rises.slice(1).map((r, k) => r - rises[k]);
-    expect(gaps[0]).toBeGreaterThan(HANDBACK_FRAMES * 1.9); // doubled: ~241
-    expect(gaps[1]).toBeGreaterThan(gaps[0] * 1.9); // and again: ~481
+    expect(adopter.adoptedCount).toBe(40);
+    expect(systems.every((s) => s.isExternalDraw)).toBe(true); // every emitter stays acgl2's, none flaps back
+    expect(sumThree(systems)).toBe(0);
+    expect(p.instanceCount).toBeLessThanOrEqual(64);
   });
 });
 
@@ -429,7 +362,7 @@ describe('F2: what acgl2 refused is asked again by a new manager', () => {
     expect(sys.isExternalDraw).toBe(true);
     // a release clears the memory too: knob off, then on, against a manager that now refuses and one that accepts
     adopter.frame(null);
-    expect(sys.isExternalDraw).toBe(false);
+    expect(adopter.adoptedCount).toBe(0);
     adopter.frame(refusing);
     expect(adopter.adoptedCount).toBe(0);
     adopter.frame(null);

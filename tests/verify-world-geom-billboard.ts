@@ -6,21 +6,15 @@
  * by tools/wg-billboard-golden-gen.ts at the pre-extraction commit, never by the code under test, over 7 modes (0 and 6 are not
  * degrade modes) x 6 part rotations x 63 viewers (a ring of headings and heights at two radii, the six axis directions, straight
  * above and below, at the part, and either side of the 1e-6 degenerate threshold). A SHA-256 per (mode, rotation) block, plus the
- * full text of every degenerate or boundary viewer. Each case is checked twice: through the renderer wrapper (three.js Vector3 and
- * Quaternion) and through the pure function; every component exact, `-0` kept.
+ * full text of every degenerate or boundary viewer. Each case is checked through the pure function; every component exact, `-0` kept.
+ * (The renderer-wrapper leg and tools/wg-billboard-golden-gen.ts were removed in the three cutover: the golden is committed.)
  * Frames: render space (Y-up), a unit quaternion {x, y, z, w}; see packages/world-geom/src/billboard.ts.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
-import { billboardRotation, isBillboardMode } from '../packages/renderer/src/models/DegradeLod.js';
-import { billboardRotationInto } from '@ac/world-geom/billboard.js';
+import { billboardRotationInto, isBillboardMode } from '@ac/world-geom/billboard.js';
 import * as G from './_harness/worldGeomBillboardGrids.js';
 import { BILLBOARD_GOLDEN } from './_harness/worldGeomBillboardGoldenValues.js';
 
-const viaRenderer: G.Fn = (mode, q, p, v) => {
-  const out = billboardRotation(mode, new THREE.Quaternion(q.x, q.y, q.z, q.w), new THREE.Vector3(p.x, p.y, p.z), new THREE.Vector3(v.x, v.y, v.z));
-  return { x: out.x, y: out.y, z: out.z, w: out.w };
-};
 const viaPure: G.Fn = (mode, q, p, v) => billboardRotationInto(mode, q, p, v, { x: 0, y: 0, z: 0, w: 1 });
 
 describe('@ac/world-geom billboardRotationInto vs the pre-extraction renderer', () => {
@@ -30,16 +24,14 @@ describe('@ac/world-geom billboardRotationInto vs the pre-extraction renderer', 
     for (const g of Object.values(BILLBOARD_GOLDEN)) expect(Object.keys(g.edge).sort()).toEqual(G.viewers().filter((v) => v.edge).map((v) => v.name).sort());
   });
 
-  for (const [label, fn] of [['the renderer wrapper', viaRenderer], ['the pure function', viaPure]] as const) {
-    describe(label, () => {
-      for (const b of G.blocks(fn)) {
-        it(`${b.key}: all ${b.lines.length} viewers match the old renderer exactly`, () => {
-          expect(b.edgeLines).toEqual(BILLBOARD_GOLDEN[b.key].edge);
-          expect(G.digest(b.lines)).toBe(BILLBOARD_GOLDEN[b.key].digest);
-        });
-      }
-    });
-  }
+  describe('the pure function', () => {
+    for (const b of G.blocks(viaPure)) {
+      it(`${b.key}: all ${b.lines.length} viewers match the old renderer exactly`, () => {
+        expect(b.edgeLines).toEqual(BILLBOARD_GOLDEN[b.key].edge);
+        expect(G.digest(b.lines)).toBe(BILLBOARD_GOLDEN[b.key].digest);
+      });
+    }
+  });
 
   it('positive controls: the grid reaches a real rotation, the degenerate copies and every mode distinctly', () => {
     const edge = (k: string): Record<string, string> => BILLBOARD_GOLDEN[k].edge;

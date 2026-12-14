@@ -93,8 +93,6 @@ function rig(): Rig {
     }),
     wanted: () => state.wanted,
     contextLost: () => false,
-    knobs: () => ({ paperdoll: true, examine: true, chargen: true, barber: true }),
-    disableViews: () => { state.wanted = false; },
     resetState: () => {},
     log: () => {},
   };

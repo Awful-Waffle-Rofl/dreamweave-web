@@ -30,7 +30,6 @@ const probeJs = (frames: number, inject: boolean): string => `(async () => {
   const ac = window.__ac, h = ac && ac.acgl2, dbg = window.acDebug;
   if (!h) return { ok: false, why: 'no acgl2 handle' };
   const next = () => new Promise((res) => requestAnimationFrame(() => res()));
-  dbg.setAcgl2(true);
   for (let i = 0; i < 40; i++) await next();
   if (!h.enabled) return { ok: false, why: 'acgl2 is not enabled after 40 frames' };
   const feed = typeof h.objectFeed === 'function' ? h.objectFeed() : null;

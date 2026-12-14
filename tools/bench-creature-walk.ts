@@ -231,24 +231,6 @@ if (CENSUS) {
   const v0 = versions();
   for (let i = 0; i < 60; i++) { prep(); world.sceneManager.scene.updateMatrixWorld(); }
   const v1 = versions();
-  // Object batch eligibility: the registry the page installs (dreamweave/perf/objectBatch), one frame over the pack.
-  const { ObjectBatchRegistry } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/index.js');
-  const reg = new ObjectBatchRegistry({ scene: world.sceneManager.scene, roots: () => objs, isActive: () => true });
-  reg.beginFrame();
-  const bstats = reg.stats();
-  const reasonsBySetup = new Map<string, Map<string, number>>();
-  for (const o of objs) {
-    const k = `0x${(o.setupId >>> 0).toString(16).padStart(8, '0').toUpperCase()}`;
-    if (!reasonsBySetup.has(k)) reasonsBySetup.set(k, new Map());
-    const rm = reasonsBySetup.get(k)!;
-    (o.mesh as THREE.Object3D).traverse((n) => {
-      const m = n as THREE.Mesh;
-      if (!m.isMesh) return;
-      const r = reg.isBatched(m) ? 'batched' : (reg.reasonOf(m) ?? 'unseen');
-      rm.set(r, (rm.get(r) ?? 0) + 1);
-    });
-  }
-  reg.dispose();
   console.log = log;
   const bySetup = new Map<string, Row[]>();
   for (const r of rows) { const k = r.setup; if (!bySetup.has(k)) bySetup.set(k, []); bySetup.get(k)!.push(r); }
@@ -269,7 +251,6 @@ if (CENSUS) {
     skin: SKIN, creatures: rows.length, totalNodes: total, totalShown: rows.reduce((a, r) => a + r.shownNodes, 0), summary,
     materials: [...matInfo].map(([setup, mi]) => ({ setup, meshes: mi.meshes, distinctMaterials: mi.mats.size, distinctMaps: mi.maps.size })),
     perFrameVersionBumps: (v1 - v0) / 60,
-    batch: { batched: bstats.batched, classes: bstats.classes, refused: bstats.refused, bySetup: [...reasonsBySetup].map(([setup, m]) => ({ setup, ...Object.fromEntries(m) })) },
     rows,
   };
   console.log(JSON.stringify(out, null, 1));
@@ -392,7 +373,6 @@ async function benchTurn(): Promise<never> {
   const CYCLES = Number(arg('cycles', '6'));
   const off = await import('../packages/renderer/src/dreamweave/perf/offscreenObjects.js');
   const skip = await import('../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js');
-  const { ObjectBatchRegistry } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/index.js');
   creatureWalk?.setCreatureWalkOverride(true);
   const scene = new THREE.Scene();
   skip.installHiddenSubtreeMatrixSkip(scene);
@@ -400,7 +380,6 @@ async function benchTurn(): Promise<never> {
   scene.updateMatrixWorld(true);
   const lod = world.degradeLod;
   const oo = new off.OffscreenObjects({ scene, objects: () => objs, hooks: { setVisibleQuiet: skip.setVisibleQuiet, refreshSubtree: skip.refreshSubtree } });
-  const reg = new ObjectBatchRegistry({ scene, roots: () => objs, isActive: () => true });
   const renderer = world.renderer;
   const face = (away: boolean): void => {
     placeCamera(world, { kind: 'rig', x: px, z: pz, yaw: ((PLAYER.heading + (away ? 180 : 0)) * Math.PI) / 180 }, PLAYER.z);
@@ -409,7 +388,6 @@ async function benchTurn(): Promise<never> {
   };
   const render = (): void => {
     scene.updateMatrixWorld();
-    reg.beginFrame();
     const auto = scene.matrixWorldAutoUpdate;
     scene.matrixWorldAutoUpdate = false;
     renderer.render(scene, cam);
@@ -423,10 +401,10 @@ async function benchTurn(): Promise<never> {
     oo.draw(cam, false, render);
     return hr() - t0;
   };
-  interface Arm { all: number[]; away: number[]; back: number[]; minBatchedAway: number; batchedFacing: number }
+  interface Arm { all: number[]; away: number[]; back: number[] }
   const arms: Record<'off' | 'on', Arm> = {
-    off: { all: [], away: [], back: [], minBatchedAway: Infinity, batchedFacing: 0 },
-    on: { all: [], away: [], back: [], minBatchedAway: Infinity, batchedFacing: 0 },
+    off: { all: [], away: [], back: [] },
+    on: { all: [], away: [], back: [] },
   };
   // Warm: both arms, facing and away.
   for (const on of [false, true]) { off.setOffscreenObjectsOverride(on); for (let i = 0; i < 60; i++) { face(i % 20 >= 10); one(); } }
@@ -436,13 +414,11 @@ async function benchTurn(): Promise<never> {
     off.setOffscreenObjectsOverride(key === 'on');
     face(false);
     for (let i = 0; i < 60; i++) one();
-    a.batchedFacing = reg.stats().batched;
     face(true);
     for (let i = 0; i < HOLD; i++) {
       const t = one();
       a.all.push(t);
       if (i === 0) a.away.push(t);
-      a.minBatchedAway = Math.min(a.minBatchedAway, reg.stats().batched);
     }
     face(false);
     for (let i = 0; i < 60; i++) {
@@ -455,10 +431,9 @@ async function benchTurn(): Promise<never> {
   const mean = (xs: number[]): number => xs.reduce((p, q) => p + q, 0) / Math.max(1, xs.length);
   const sum = (a: Arm) => ({
     worstUs: r2(Math.max(...a.all)), p99Us: r2(pct(a.all, 0.99)), meanUs: r2(mean(a.all)),
-    turnAwayUs: a.away.map(r2), turnBackUs: a.back.map(r2), batchedFacing: a.batchedFacing, minBatchedDuringHold: a.minBatchedAway,
+    turnAwayUs: a.away.map(r2), turnBackUs: a.back.map(r2),
   });
   const res = { mode: 'turn', tier: TIER, hold: HOLD, cycles: CYCLES, creatures: roots.length, off: sum(arms.off), on: sum(arms.on), stats: oo.readStats() };
-  reg.dispose();
   console.log = log;
   console.log(JSON.stringify(res, null, 1));
   if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));
