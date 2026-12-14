@@ -10,7 +10,7 @@
  *
  * Here the emitter's draw node is a scene-level child (SpellEffects: world-space emitters), outside its object's root, so the two rules that already
  * hide the object itself never reached it: the PVS rule (ServerObjectManager.updateInteriorVisibility -> `_culledByCell`, which hides the root) and the
- * camera flood rule (offscreenObjects.ts with unreachedCells.ts, which suppresses the root for the draw). An object behind a wall disappeared while its
+ * camera flood rule (ServerObjectManager.applyFloodCull with unreachedCells.ts, which culls the object's record). An object behind a wall disappeared while its
  * swirl, its flames or its sparkles went on being submitted and blended over the void (owner report 2026-12-10, Facility Hub, a camera in a wall gap
  * with two portal swirls drawn beyond the wall).
  *

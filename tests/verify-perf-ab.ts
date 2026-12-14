@@ -362,7 +362,7 @@ describe('screening', () => {
     expect(ordinary.costMs).toBe(1.0);
     expect(ordinary.costCi95).toEqual([0.6, 1.4]);
     // The flagged catalog entries: this one, the filler skip (lights.filler.skip.off), and the perf-lab candidate rows (indoor shadow skip, creature walk, off-screen skip, lod fast, cut-out batch, particle cull and freeze), which also put work back.
-    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off']);
+    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'creature.walk.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off']);
   });
 
   it('--screen creature.walk.off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {

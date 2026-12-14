@@ -1,7 +1,7 @@
 /**
  * probe-indoor-shots - the pixel proof for an indoor perf switch: at each heading of a scenario, the frame with the switch ON and with it OFF, byte for byte.
  *
- *   npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)"
+ *   npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedEmitters(true)" --off "window.acDebug.setUnreachedEmitters(false)"
  *       [--headings 0,45,90,...] [--warm 4] [--settle-ms 2500] [--retries N] [--out <dir>] [--label L] [--attended]
  *
  * One login (perf account, under runLive), the scenario's own goto, then for each heading (compass degrees; default every 15 deg) ONE synchronous page task, built on
