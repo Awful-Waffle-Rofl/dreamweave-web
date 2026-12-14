@@ -35,9 +35,12 @@
  * (per-vertex sun + ambient only; see RetailLighting `AC_LANDSCAPE`). It
  * replaces the invented camera torch (0xffcc88, 1.5, 40 — main.ts
  * pre-CORE.17.q).
+ *
+ * C4-lt: the light is the viewer half of the three-free sky lights record (`records/skyLight.ts`, `viewer` and `viewerOn`), not a THREE.PointLight in the scene. main.ts writes its pose
+ * and on-flag every frame (`writeViewerLightPose`, `viewerLightForFrame`), GameUI's brightness slider its level (`setViewerLightLevel`), and acgl2's cell frame reads it
+ * (`viewerLightToAcgl2`, the DAT-style falloff acgl2 applies the 1.5 range adjust to).
  */
-import * as THREE from 'three';
-import { RETAIL_LIGHT_RANGE_ADJUST, retailLightRange } from '../models/RetailLighting.js';
+import type { SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** `DEFAULT_GAME_BRIGHTNESS` (acclient.exe .rdata @ 0x79b5e4). */
 export const VIEWER_LIGHT_DEFAULT_GAME_BRIGHTNESS = 0.5;
@@ -51,18 +54,6 @@ export const VIEWER_LIGHT_FALLOFF = 10.0;
 export const VIEWER_LIGHT_COLOR = 0xffffff;
 /** `SmartBox::set_viewer` — light sits this far above the player origin (AC z-up). */
 export const VIEWER_LIGHT_PLAYER_OFFSET_Z = 2.0;
-
-export function createViewerLight(): THREE.PointLight {
-  const light = new THREE.PointLight(
-    VIEWER_LIGHT_COLOR,
-    VIEWER_LIGHT_INTENSITY,
-    retailLightRange(VIEWER_LIGHT_FALLOFF),
-    1, // D3D attenuation (0, 1, 0) = 1/d
-  );
-  light.name = 'viewer-light';
-  light.userData.viewerLight = true; // not a DAT light — outside DatLightBudget
-  return light;
-}
 
 /**
  * `SmartBox::RenderNormalMode`'s viewer test: a cell id whose low word is
@@ -105,19 +96,31 @@ export function viewerLightForFrame(override: boolean | null, playerInDungeon: b
 }
 
 /**
- * Per frame: park the light at the player's origin + 2 m up (three.js Y =
- * AC Z), or on the bare viewer with no offset when there is no player yet.
+ * Per frame: park the light at the player's origin + 2 m up (Y-up world: AC z is y), or on the bare
+ * viewer with no offset when there is no player yet.
  */
-export function updateViewerLight(
-  light: THREE.PointLight,
-  playerPos: THREE.Vector3 | null,
-  viewerPos: THREE.Vector3,
+export function writeViewerLightPose(
+  rec: SkyLightsRecord,
+  playerPos: { readonly x: number; readonly y: number; readonly z: number } | null,
+  viewerPos: { readonly x: number; readonly y: number; readonly z: number },
 ): void {
-  if (playerPos) {
-    light.position.set(playerPos.x, playerPos.y + VIEWER_LIGHT_PLAYER_OFFSET_Z, playerPos.z);
-  } else {
-    light.position.copy(viewerPos);
-  }
+  const v = rec.viewer;
+  if (playerPos) { v[0] = playerPos.x; v[1] = playerPos.y + VIEWER_LIGHT_PLAYER_OFFSET_Z; v[2] = playerPos.z; }
+  else { v[0] = viewerPos.x; v[1] = viewerPos.y; v[2] = viewerPos.z; }
+}
+
+/**
+ * main.ts's whole per-frame viewer-light write: the pose (player + 2 m, else the bare viewer) and the on switch
+ * (override, else the player's cell decides: `viewerLightForFrame`). One function so a test pins what main.ts writes.
+ */
+export function writeViewerLight(
+  rec: SkyLightsRecord,
+  playerPos: { readonly x: number; readonly y: number; readonly z: number } | null,
+  viewerPos: { readonly x: number; readonly y: number; readonly z: number },
+  override: boolean | null, playerInDungeon: boolean, playerCellId: number,
+): void {
+  writeViewerLightPose(rec, playerPos, viewerPos);
+  rec.viewerOn = viewerLightForFrame(override, playerInDungeon, playerCellId);
 }
 
 /** The viewer light's DAT-style level: intensity and falloff (metres). */
@@ -139,19 +142,16 @@ export function viewerLightLevel(perBrightness: number | null, b: number): Viewe
   return { intensity: v, falloff: v };
 }
 
-/** Apply a level to the viewer light (three's `distance` carries falloff × rangeAdjust, as every point light). */
-export function setViewerLightLevel(light: THREE.PointLight, level: ViewerLightLevel): void {
-  light.intensity = level.intensity;
-  light.distance = retailLightRange(level.falloff);
+/** Apply a level to the viewer light: its intensity and its DAT-style falloff (acgl2 applies retail's 1.5 range adjust). */
+export function setViewerLightLevel(rec: SkyLightsRecord, level: ViewerLightLevel): void {
+  rec.viewer[6] = level.intensity;
+  rec.viewer[7] = level.falloff;
 }
 
 /**
  * The viewer light as the acgl2 cell draw takes it (`Acgl2.setViewerLight`): `out` = [x, y, z, r, g, b, intensity, falloff] and the return value is whether it is on this frame.
- * The scene light carries the RANGE (falloff * 1.5, `retailLightRange`); acgl2 wants the DAT-style falloff and applies the 1.5 itself, so the range is divided back here.
  */
-export function viewerLightToAcgl2(light: THREE.PointLight, out: Float64Array): boolean {
-  const p = light.position, c = light.color;
-  out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = c.r; out[4] = c.g; out[5] = c.b;
-  out[6] = light.intensity; out[7] = light.distance / RETAIL_LIGHT_RANGE_ADJUST;
-  return light.visible;
+export function viewerLightToAcgl2(rec: SkyLightsRecord, out: Float64Array): boolean {
+  out.set(rec.viewer);
+  return rec.viewerOn;
 }

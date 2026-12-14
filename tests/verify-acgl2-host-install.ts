@@ -380,7 +380,6 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
   const pivot = new THREE.Mesh(); // not in the scene: only its visibility is the install's business, and the scene-mesh counts of the older tests stay as they were
-  const sun = new THREE.DirectionalLight(); scene.add(sun);
   const renders: string[] = [];
   /** The child count of every private (sky pre-pass) scene the renderer was asked to render: 0 = a bare clear. */
   const preKids: number[] = [];
@@ -405,7 +404,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const inst = installAcgl2({
     host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { skyPivots: opts.skyPivotsFn ?? (() => (opts.skyPivots ? [pivot] : null)) },
-    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     worldParticles: opts.worldParticles,

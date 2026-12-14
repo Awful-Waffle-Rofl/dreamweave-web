@@ -4,6 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, GFX_FEATURES, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -94,8 +95,8 @@ function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
   const other = skyMaterial();
   const group = new THREE.Group();
   group.add(pivotWith(other, false), pivotWith(cloud, true));
-  const sun = new THREE.DirectionalLight();
-  sun.position.set(0, 200, 50);
+  const sun = createSkyLightsRecord();
+  setSunDir(sun, 0, 200, 50);
   const env = { ...NULL_ENV, sealed: false, cloudT: 0, skyObjects: () => group, sealedInterior: () => env.sealed, sun: () => sun, cloudTime: () => env.cloudT } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: CloudsFeature | null = null;
@@ -309,15 +310,15 @@ describe('clouds: the skyClouds record', () => {
   it('the sun is a WORLD direction (the camera does not change it) and its strength fades out below the horizon', () => {
     const r = rig('low');
     r.frame();
-    const sun = r.env.sun() as THREE.DirectionalLight;
-    const world = sun.position.clone().sub(sun.target.position).normalize();
+    const sun = r.env.sun()!;
+    const world = new THREE.Vector3(sun.sunDir[0], sun.sunDir[1], sun.sunDir[2]);
     expect(r.record.strength).toBe(1);
     expect(new THREE.Vector3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
     r.camera.position.set(40, 7, -90);
     r.camera.rotation.set(0.4, 2.1, 0.2);
     r.frame();
     expect(new THREE.Vector3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
-    sun.position.set(0, -50, 200);
+    setSunDir(sun, 0, -50, 200);
     r.frame();
     expect(r.record.strength).toBe(0);
     r.inst.uninstall();

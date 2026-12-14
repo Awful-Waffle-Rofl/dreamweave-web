@@ -71,7 +71,7 @@ const STATE_JS = `(() => {
     playerCell: pm ? cell(pm.x, pm.y + 0.4, pm.z) & 0xffff : -1,
     player: pm ? [pm.x, pm.z, pm.y].map((v) => Math.round(v * 100) / 100) : null,
     indoorView: !!iv, viewerCell: iv ? iv.viewerCell : 0, pvs: iv ? iv.cells.size : 0,
-    viewerLight: ac.viewerLight.visible, landscape: ac.landblockObjects.landscapeVisible,
+    viewerLight: ac.skyLights.viewerOn, landscape: ac.landblockObjects.landscapeVisible,
     calls: sm.renderer.info.render.calls, tris: sm.renderer.info.render.triangles, shownCells: shown, hiddenCells: hidden,
   };
 })()`;

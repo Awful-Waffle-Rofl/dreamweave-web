@@ -6,7 +6,7 @@
 import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
-import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
+import { skyFog as sharedFog, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
 import { backdropVisible, backdropVisibleMemo, type IndoorViewContext } from '../../scene/IndoorView.js';
@@ -37,8 +37,8 @@ export interface GfxSkyColors {
 }
 
 export interface GfxWorldEnv {
-  /** The world sun (SkyboxRenderer.directionalLight), or null when there is none. */
-  sun(): THREE.DirectionalLight | null;
+  /** The sky lights record (`records/skyLight`: the sun direction, colour and level, SkyboxRenderer's light tick writes it), or null when there is none. */
+  sun(): SkyLightsRecord | null;
   /** The viewer is in a sealed interior (SkyboxRenderer.isSealedInterior): no landscape, no sky. */
   sealedInterior(): boolean;
   /** A Setup's model (SetupModelRenderer.loadSetupModel), or null. */
@@ -72,8 +72,6 @@ export interface GfxWorldEnv {
    * camera, so call it after the camera's matrices are current; it is not free (a portal frustum test, nine cell lookups), so ask once per frame.
    */
   outdoorSurfacesInView(): boolean;
-  /** The world ambient light (SkyboxRenderer.ambient), or null when there is none. */
-  ambient(): THREE.AmbientLight | null;
   /** The fallback sky gradient's colours, or null before the sky exists. */
   skyColors(): GfxSkyColors | null;
   /** Every loaded landblock's terrain by file id (TerrainManager.getLoadedMeshes), or none before the world loads. */
@@ -101,8 +99,6 @@ export interface GfxWorldEnv {
   distanceFogEnabled(): boolean;
   /** Map View is on (SceneManager.isFogSystemDisabled). */
   mapView(): boolean;
-  /** The sky's ambient light (SkyboxRenderer.ambient), or null before the sky exists. The retail sky materials are lit by it and the sun. */
-  skyAmbient(): THREE.AmbientLight | null;
   /** An environs (EnvironChange) fog override is active (SkyboxRenderer.environOverrideState is set). */
   fogOverrideActive(): boolean;
   /** The environs override's blend, 0 at its start to 1 and above at full (SkyboxRenderer.environOverrideTransition); 0 without one. */
@@ -149,7 +145,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   fogHost: () => null,
   distanceFogEnabled: () => true,
   mapView: () => false,
-  skyAmbient: () => null,
   fogOverrideActive: () => false,
   fogOverrideTransition: () => 0,
   dayGroup: () => -1,
@@ -160,9 +155,9 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
-  skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
+  skybox: { readonly lights: SkyLightsRecord | null; readonly isSealedInterior: boolean;
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
-    readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
+    readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
     setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
@@ -218,7 +213,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     } : null;
   let lastCentre: { x: number; y: number } | null = null;
   return {
-    sun: () => src.skybox.directionalLight ?? null,
+    sun: () => src.skybox.lights ?? null,
     sealedInterior: () => src.skybox.isSealedInterior,
     loadSetupModel: (id) => src.setupModels.loadSetupModel(id),
     serverObjects: () => src.serverObjects()?.getAllObjects().values() ?? [],
@@ -236,7 +231,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     fogHost: () => fogHost,
     distanceFogEnabled: () => (src.sceneManager ? fogRec.on : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,
-    skyAmbient: () => src.skybox.ambient ?? null,
     fogOverrideActive: () => src.skybox.environOverrideState != null,
     fogOverrideTransition: () => src.skybox.environOverrideTransition ?? 0,
     dayGroup: () => src.skybox.dayGroupIndex ?? -1,
@@ -244,7 +238,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
     outdoorSurfacesInView: () => indoorBackdropOf(src.sceneManager) !== false,
-    ambient: () => src.skybox.ambient ?? null,
     skyColors: () => (src.skybox.horizonColor && src.skybox.skyColor
       ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,

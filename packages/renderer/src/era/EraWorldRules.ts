@@ -8,7 +8,9 @@
 import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
 import type { LightColourRule, PointLightRule } from '../models/RetailLighting.js';
-import type { LightPoolRule } from '../effects/DatLightBudget.js';
+
+/** Which lights make the world pool: the end-of-retail rule or the 1999 client's (caps `ac1999LightCapsOf` in @ac/world-geom). */
+export type LightPoolRule = 'eor' | 'ac1999';
 
 /** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
 export interface ChargenCreditWarnings {
@@ -149,11 +151,11 @@ export interface EraWorldRules {
    */
   viewerLightPerBrightness: number | null;
   /**
-   * Which lights make the world pool (DatLightBudget.LightPoolRule). End of retail: 'eor', 40 + 20·L
+   * Which lights make the world pool (LightPoolRule). End of retail: 'eor', 40 + 20·L
    * static / 7 + 3·L dynamic, from the player. 1999: 'ac1999', 0x43ffd0's 20 + 10·L static (30 /
    * 10 at the Automatic degrade's L = 1), from the player's current cell's frame (0x43f7b0,
    * CellManager_ChangePosition); the same per-object reach test. Both rank each light by its
-   * owner's origin (0054d1b0 / 0x43f7b0; DatLightBudget.lightPoolRanksFromOwner).
+   * owner's origin (0054d1b0 / 0x43f7b0).
    */
   lightPool: LightPoolRule;
   /**

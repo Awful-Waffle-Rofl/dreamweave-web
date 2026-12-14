@@ -431,8 +431,8 @@ describe.skipIf(!hasRequiredDat)('Phase 18 — CHECKPOINT: Renderer Smoke Test',
     it('should create skybox with time-of-day variations', () => {
       const skybox = new SkyboxRenderer();
 
-      expect(skybox.directionalLight).toBeInstanceOf(THREE.DirectionalLight);
-      expect(skybox.ambient).toBeInstanceOf(THREE.AmbientLight);
+      expect(skybox.lights.sunDir).toBeInstanceOf(Float64Array);
+      expect(skybox.lights.ambientColor).toBeInstanceOf(Float64Array);
 
       // Different times produce different colors
       skybox.updateTimeOfDay(0.0);
@@ -569,8 +569,6 @@ describe.skipIf(!hasRequiredDat)('Phase 18 — CHECKPOINT: Renderer Smoke Test',
 
       // Add skybox
       const skybox = new SkyboxRenderer();
-      scene.add(skybox.directionalLight);
-      scene.add(skybox.ambient);
 
       // Total objects in scene
       const totalChildren = scene.children.length;

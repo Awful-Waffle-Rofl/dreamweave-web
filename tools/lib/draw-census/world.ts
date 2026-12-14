@@ -38,7 +38,6 @@ import { LandblockObjectStreamer } from '../../../packages/renderer/src/world/La
 import { createLandblockSceneryBuilder } from '../../../packages/renderer/src/world/LandblockScenery.js';
 import { normalizeLandscapeDrawDistance } from '../../../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { SkyboxRenderer } from '../../../packages/renderer/src/effects/SkyboxRenderer.js';
-import { createViewerLight } from '../../../packages/renderer/src/effects/ViewerLight.js';
 import { gfxStreamerDeps } from '../../../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxInstallation } from '../../../packages/renderer/src/dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
@@ -126,7 +125,6 @@ export interface CensusWorld {
   /** Entries each shown block handed each pool (the streamer's input, as landblock-content-census counts it). */
   entryCounts: { statics: Map<number, number>; buildings: Map<number, number>; scenery: Map<number, number> };
   skybox: SkyboxRenderer;
-  viewerLight: THREE.Object3D;
   options: CensusWorldOptions;
   /** Apply a tier's draw distance (main.ts:3229 applyLandscapeDrawDistance). */
   setDrawDistance(blocks: number): void;
@@ -242,10 +240,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const skybox = new SkyboxRenderer(regionDesc.skyInfo, regionDesc.gameTime);
   skybox.pinDayGroup(options.dayGroup ?? 0);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
-  sceneManager.scene.add(skybox.directionalLight);
-  sceneManager.scene.add(skybox.ambient);
-  const viewerLight = createViewerLight();
-  sceneManager.scene.add(viewerLight);
   if (sceneManager.scene.background instanceof THREE.Color) skybox.setSceneBackground(sceneManager.scene.background);
   // main.ts:2777-2787 - sky objects (clouds, sun, moons, stars), then the phase re-applied.
   skybox.initSkyObjects(modelRenderer);
@@ -256,7 +250,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const world: CensusWorld = {
     sceneManager, renderer, stub, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
     setupModelRenderer, modelRenderer, materialFactory, textureManager, appearanceManager, degradeLod,
-    outdoorCollision, entryCounts, skybox, viewerLight, options,
+    outdoorCollision, entryCounts, skybox, options,
     setDrawDistance(blocks: number): void {
       // main.ts:3229-3234 applyLandscapeDrawDistance (the frame step re-centres terrain and objects).
       const r = normalizeLandscapeDrawDistance(blocks);

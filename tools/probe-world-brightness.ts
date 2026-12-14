@@ -15,7 +15,7 @@ const SAMPLE = `(() => { const ac = window.__ac; const sm = ac.sceneManager; con
   const lights = []; sm.scene.traverse((o) => { if (o.isLight && o.visible && o.intensity > 0) lights.push(o.type[0] + ':' + o.intensity.toFixed(2)); });
   const counts = {}; for (const l of lights) counts[l] = (counts[l] || 0) + 1;
   return { tod: +(ac.skybox.currentTimeOfDay ?? -1).toFixed(3), exposure: r.toneMappingExposure, tone: r.toneMapping, cs: r.outputColorSpace,
-    lights: Object.entries(counts).map(([k, v]) => k + 'x' + v).join(' '), viewer: ac.viewerLight.visible }; })()`;
+    lights: Object.entries(counts).map(([k, v]) => k + 'x' + v).join(' '), viewer: ac.skyLights.viewerOn }; })()`;
 
 async function luminance(page: import('playwright').Page): Promise<number> {
   const buf = await page.screenshot({ clip: { x: 200, y: 150, width: 400, height: 200 } });

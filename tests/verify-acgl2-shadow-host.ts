@@ -3,6 +3,7 @@
  * fit publishes (world-geom records/shadow.ts, written by dreamweave/acgl2/shadowHost.ts), and the install's step after `beginFrame` that hands the map to acgl2 only on frames acgl2 draws.
  */
 import * as THREE from 'three';
+import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -42,9 +43,10 @@ describe('the knob', () => {
 
 const SHADOWS_ON: GfxEffects = { ...NO_EFFECTS, shadows: true };
 
-function sun(): THREE.DirectionalLight {
-  const s = new THREE.DirectionalLight(0xffffff, 1);
-  s.position.set(Math.sqrt(1 - 0.8 * 0.8) * 200, 0.8 * 200, 0);
+function sun(): SkyLightsRecord {
+  const s = createSkyLightsRecord();
+  s.sunIntensity = 1;
+  setSunDir(s, Math.sqrt(1 - 0.8 * 0.8), 0.8, 0);
   return s;
 }
 
@@ -107,7 +109,6 @@ function installRig(calls: string[], search = '') {
   mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
-  const sunLight = new THREE.DirectionalLight(); scene.add(sunLight);
   const gl = noopGl();
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() {},
@@ -118,7 +119,7 @@ function installRig(calls: string[], search = '') {
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { sun: sunLight, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: () => undefined, now: () => 0,
   });

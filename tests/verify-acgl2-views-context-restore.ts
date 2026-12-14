@@ -40,7 +40,7 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
   const inst = installAcgl2({
     host, search: '?acgl2=1', debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { sun: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: () => undefined, now: () => 0,
     onRestored: () => { order.push('onRestored'); seen.push(inst.creatureViews.open('barber') ? 'view' : 'refused'); },

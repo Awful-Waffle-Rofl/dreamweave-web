@@ -60,9 +60,6 @@ export function acgl2OptionSources(d: OptionSourceDeps): OptionSources {
 
 /** Everything the frame sources read: the live world objects (main.ts passes its own; the tests pass real instances of the same classes). */
 export interface Acgl2SourceDeps extends Omit<OptionSourceDeps, 'textures'> {
-  sun: FrameInputSources['sun'];
-  ambient: FrameInputSources['ambient'];
-  objectAmbientScale(): number;
   /** `eraRules.world.lightPool === 'ac1999'`: the light caps then follow the 1999 rule (as three's `ac1999LightCaps`). */
   ac1999LightPool?: boolean;
   degrade: Pick<DegradeLod, 'bias' | 'effectiveDegradeDistance' | 'objectDistance2dSq' | 'controller'>;
@@ -76,7 +73,6 @@ export interface Acgl2SourceDeps extends Omit<OptionSourceDeps, 'textures'> {
  */
 export function acgl2FrameSources(d: Acgl2SourceDeps): Omit<FrameInputSources, 'camera'> {
   return {
-    sun: d.sun, ambient: d.ambient, objectAmbientScale: d.objectAmbientScale,
     degMul: () => d.degrade.bias,
     // Retail's object / particle distance cut-offs come from the controller's deg_mul (SetDegradeLevelInternal @ 0054c3c0), never from the bias slider: same values three reads.
     objectDistance2dSq: () => d.degrade.objectDistance2dSq,

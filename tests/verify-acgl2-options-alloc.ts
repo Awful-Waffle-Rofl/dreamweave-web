@@ -31,7 +31,7 @@ describe('changing options every frame allocates nothing in acgl2\'s frame path'
     const builder = new FrameInputBuilder({
       camera,
       ...acgl2FrameSources({
-        sun: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(),
+        degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(),
         farLodScheme: () => 'retail', multiPassAlpha: () => false,
       }),
     });
