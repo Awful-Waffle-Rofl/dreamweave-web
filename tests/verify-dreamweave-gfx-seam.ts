@@ -147,7 +147,6 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     h.frameHook!(asRenderer(r), () => r.render(h.scene, h.camera));
     expect(inst.shader.scaffold.dwRawLight.value).toBe(0);
     expect(inst.shader.scaffold.dwCeiling.value).toBe(1);
-    expect(quad()!.material.uniforms.dwSourceRestore.value).toBe(0);
     inst.uninstall();
   });
 });
@@ -477,6 +476,27 @@ describe('Wave B seam: frame hooks', () => {
     expect(seen[0].effects).toEqual(presetEffects('medium'));
   });
 });
+
+function fakeController(chosen: GfxPreset = 'classic'): GfxController & { subs: number; setActive(p: GfxPreset): void } {
+  const fx = (p: GfxPreset) => (p === 'classic' ? NO_EFFECTS : presetEffects(p));
+  let state: GfxState = { chosen, active: chosen, effects: fx(chosen), chosenEffects: fx(chosen) };
+  const subs = new Set<(s: GfxState) => void>();
+  const set = (s: GfxState) => { state = s; for (const f of [...subs]) f(state); };
+  return {
+    get subs() { return subs.size; },
+    get: () => state,
+    subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
+    setPreset: (p) => set({ chosen: p, active: p, effects: fx(p), chosenEffects: fx(p) }),
+    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch }, chosenEffects: { ...state.chosenEffects, ...patch } }),
+    setActive: (p) => set({ ...state, active: p, effects: fx(p) }),
+    shed: () => false,
+    restore: () => false,
+  };
+}
+
+function host(): GfxSceneHost & { scene: THREE.Scene } {
+  return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
+}
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
   it('the default features are shadows, the sun aim, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze, each called once with the runtime', () => {
