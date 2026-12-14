@@ -256,7 +256,7 @@ describe('GameUI appearance page: colour spots come from the retail per-item col
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.paintChargenShadeDisk = () => {};
     ui.setUIHost({ 
-      characterModelBuilder: { getChargenClothingColors: () => cc, buildCharacterModel: () => null },
+      characterModelBuilder: { getChargenClothingColors: () => cc },
       appearanceManager: {
         resolveColors: (set: number) => swatchPalette(set), loadPaletteColors: (pal: number) => swatchPalette(pal),
         loadPaletteSet: (set: number) => ({ paletteList: [set] }),

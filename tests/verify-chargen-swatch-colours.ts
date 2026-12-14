@@ -100,7 +100,7 @@ describe('GameUI appearance page: the wheel per part (happy-dom)', () => {
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.renderChargenModelInto = () => {};
     ui.setUIHost({ 
-      characterModelBuilder: { getChargenClothingColors: () => null, buildCharacterModel: () => null },
+      characterModelBuilder: { getChargenClothingColors: () => null },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
     // The chargen opens on RandomizeCharacter (gmCharGenMainUI ctor); script it to first entries.
@@ -211,7 +211,7 @@ describe('the row style arrows (ListenToElementMessage 0x1000030a / 0x1000030b)'
     previews = [];
     ui.renderChargenModelInto = (_c: unknown, rebuild: boolean) => { if (rebuild) previews.push({ ...ui.wizard.appearance }); };
     ui.setUIHost({ 
-      characterModelBuilder: { getChargenClothingColors: (_h: number, _g: number, a: { shirtStyle: number }) => colours(a), buildCharacterModel: () => null },
+      characterModelBuilder: { getChargenClothingColors: (_h: number, _g: number, a: { shirtStyle: number }) => colours(a) },
       appearanceManager: { loadPaletteColors: palette, loadPaletteSet: (set: number) => ({ paletteList: [set] }) },
     });
     // The chargen opens on RandomizeCharacter (gmCharGenMainUI ctor); script it to first entries.

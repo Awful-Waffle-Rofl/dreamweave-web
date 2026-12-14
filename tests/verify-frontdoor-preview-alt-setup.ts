@@ -106,7 +106,7 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
         // effects the kit attaches with the shown figure's setup.
         // buildAppearance's own private step (the doll's figure is the player's own, never degraded) runs for real.
         const figuresThis = {
-          fetcher: { resident: { takeMisses: () => [] } }, sex: (h: number, g: number) => dat.builder.getSexCG(h, g), builder: dat.builder,
+          fetcher: { resident: { takeMisses: () => [] } }, sex: (h: number, g: number) => dat.builder.getSexCG(h, g), builder: dat.builder, setups: dat.setups,
           lod: { fallBackToBase() {} }, ownFigure: (PreviewFigures.prototype as unknown as { ownFigure: unknown }).ownFigure,
         };
         const figures = {
