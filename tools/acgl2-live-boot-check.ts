@@ -61,6 +61,15 @@ export async function main(argv: string[]): Promise<number> {
         if (!/^[A-Za-z0-9_ -]+$/.test(g)) { log('[boot-check] --day-group wants a day group name or index'); return 2; }
         await page.evaluate(`window.acDebug.pinDayGroup(${/^\d+$/.test(g) ? g : `'${g}'`})`);
       }
+      // --time-of-day <0..1>: freeze the clock (0 = midnight, 0.5 = noon; the moons show from about 0.0 to 0.23, the sun by day). Frozen twice, the first call arms the pin (the way tools/lib/acgl2-verify-run.ts pins it).
+      const todIx = argv.indexOf('--time-of-day');
+      if (todIx >= 0) {
+        const tod = Number(argv[todIx + 1]);
+        if (!Number.isFinite(tod) || tod < 0 || tod > 1) { log('[boot-check] --time-of-day wants 0..1'); return 2; }
+        await page.evaluate(`window.acDebug.freezeTimeOfDay(${tod})`);
+        await page.waitForTimeout(2500);
+        await page.evaluate(`window.acDebug.freezeTimeOfDay(${tod})`);
+      }
       // --yaw <rad>: the camera yaw (the milestone comparison's view 0 is yaw 0).
       const yawIx = argv.indexOf('--yaw');
       if (yawIx >= 0) {
