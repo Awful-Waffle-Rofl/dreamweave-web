@@ -355,7 +355,7 @@ import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { parseListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
-import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
+import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, drawnWorldPos, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
@@ -22536,7 +22536,7 @@ async function main() {
   // UtilityBelt's Nametags (scene/Nametags.ts): off unless /ub opt set Nametags.Enabled true. The setting is
   // read four times a second (nothing else runs while off); on, tags are chosen then and only follow their objects per frame.
   // The tags are items in the marker record (acgl2 draws them); updateNavLines clears the record's item list each drawn frame, before this writes.
-  const nametags = new NametagOverlay(markerRecord, nametagTextCanvas);
+  const nametags = new NametagOverlay(markerRecord, nametagTextRaster);
   const nametagAssess = new NametagAssessQueue();
   // The object's drawn height, measured once: the tag goes over whichever is higher, it or the physics height.
   // A Sparring Golem's physics cylinder is lower than its trunk, and the tag hung inside it, hidden (2026-10-12).
@@ -22562,14 +22562,11 @@ async function main() {
   const nametagTmp = new THREE.Vector3();
   /**
    * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
-   * object's mesh in the scene graph today; C1a-1 retargets it to the object record, and nothing else here changes. False: the object is not drawn this frame.
+   * object's mesh in the scene graph today; C1a-1 retargets it to the object record, and nothing else here changes. False: the object is not drawn this frame (`requireVisible` false
+   * skips that gate: the player's own position stays known with the own mesh hidden, as in first person).
    */
-  const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }): boolean => {
-    const m = serverObjectManager?.getObject(guid)?.mesh;
-    if (!m || !m.visible) return false;
-    m.getWorldPosition(nametagTmp);
-    out.x = nametagTmp.x; out.y = nametagTmp.y; out.z = nametagTmp.z;
-    return true;
+  const objectWorldPos = (guid: number, out: { x: number; y: number; z: number }, requireVisible = true): boolean => {
+    return drawnWorldPos(serverObjectManager?.getObject(guid)?.mesh, nametagTmp, out, requireVisible);
   };
   const nametagOut = { x: 0, y: 0, z: 0 };
   const nametagPos = (guid: number): { x: number; y: number; z: number } | null => (objectWorldPos(guid, nametagOut) ? nametagOut : null);
@@ -22591,7 +22588,7 @@ async function main() {
       }
       // Distances in the same (world) frame as the tags: from your own mesh where there is one.
       const selfPos = { x: 0, y: 0, z: 0 };
-      const me = objectWorldPos(aceCharGuid ?? myPlayerGuid ?? 0, selfPos) ? selfPos : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const me = objectWorldPos(aceCharGuid ?? myPlayerGuid ?? 0, selfPos, false) ? selfPos : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const chosen = chooseNametags(sources, settings, me, aceCharGuid ?? myPlayerGuid ?? 0, nametagAllegiance(gameUI['allegianceInfo']));
       // UB's Assessor: what lacks a level or a destination is appraised quietly (no Examine window), paced per object.
       for (const e of chosen) {

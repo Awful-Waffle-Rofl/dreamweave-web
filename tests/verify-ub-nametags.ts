@@ -9,7 +9,7 @@ import { MarkerRecord, MARKER_QUAD, SHADE_SPRITE, BLEND_NORMAL } from '../packag
 import {
   NAMETAG_ASSESS_TRIES, NAMETAG_MAX, NametagAssessQueue, NametagOverlay, argbToCss, chooseNametags, monarchNameFromTitle,
   nametagAllegiance, nametagAppraisal, nametagBaseType, nametagHeight, nametagLabel, nametagNeedsAssess, nametagObjectHeight,
-  readNametagSettings, type NametagSettings, type NametagSource,
+  drawnWorldPos, nametagTextRaster, readNametagSettings, type NametagSettings, type NametagSource,
 } from '../packages/renderer/src/scene/Nametags.ts';
 import { UB_SETTING_DEFAULTS, UbStore, type UbStorage } from '../packages/renderer/src/agent/ub/ubSettings.ts';
 
@@ -283,5 +283,20 @@ describe('live fixes (2026-10-12, the training hall)', () => {
     expect(nametagObjectHeight(1.8, 2.9)).toBe(2.9);
     expect(nametagObjectHeight(2.2, 1.5)).toBe(2.2);
     expect(nametagObjectHeight(undefined, 0)).toBe(0);
+  });
+});
+
+describe('the drawn position helper behind objectWorldPos', () => {
+  const mesh = (visible: boolean) => ({ visible, getWorldPosition: (t: { x: number; y: number; z: number }) => { t.x = 1; t.y = 2; t.z = 3; return t; } });
+  it('a hidden mesh gives no position by default, but the player\'s own (requireVisible false) is still read', () => {
+    const out = { x: 0, y: 0, z: 0 }, tmp = { x: 0, y: 0, z: 0 };
+    expect(drawnWorldPos(mesh(false), tmp, out)).toBe(false);
+    expect(drawnWorldPos(mesh(false), tmp, out, false)).toBe(true);
+    expect(out).toEqual({ x: 1, y: 2, z: 3 });
+    expect(drawnWorldPos(mesh(true), tmp, { x: 0, y: 0, z: 0 })).toBe(true);
+    expect(drawnWorldPos(null, tmp, out, false)).toBe(false);
+  });
+  it('nametagTextRaster is null without a 2D canvas, never throws', () => {
+    expect(() => nametagTextRaster('A', '#ff0000')).not.toThrow();
   });
 });

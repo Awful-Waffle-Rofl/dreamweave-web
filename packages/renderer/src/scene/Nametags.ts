@@ -298,6 +298,24 @@ export type NametagCanvasFactory = (text: string, css: string) => MarkerTextureS
 export const NAMETAG_FONT_PX = 48;
 export const NAMETAG_FONT_FACE = 'Arial, Arimo, "Liberation Sans", Helvetica, sans-serif';
 
+/**
+ * A line of nametag text as RGBA8 pixels: the canvas text, with EVERY texel's RGB overwritten by `css` and only the alpha kept (null without a 2D canvas). acgl2 uploads RGBA8, decodes
+ * sRGB in the shader and mips in gamma space, so a canvas's transparent-black texels would darken the colour at range (about 0.7x at half coverage); a texture whose RGB is the
+ * tag colour everywhere keeps it at full strength (three premultiplied it away). Straight alpha, as MarkerTextureSourceRec says.
+ */
+export function nametagTextRaster(text: string, css: string): MarkerTextureSourceRec | null {
+  const canvas = nametagTextCanvas(text, css);
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx) return null;
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const m = /^#([0-9a-f]{6})$/i.exec(css);
+  const rgb = m ? parseInt(m[1]!, 16) : 0xffffff;
+  const r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
+  return { width: canvas.width, height: canvas.height, data: new Uint8Array(d.buffer, d.byteOffset, d.byteLength) };
+}
+
 /** A line of nametag text: Arial, filled in `css`, no outline (Decal's Text3D). Null without a 2D canvas. */
 export function nametagTextCanvas(text: string, css: string): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas');
@@ -434,4 +452,19 @@ export class NametagOverlay {
     this.clear();
     this.pool = [];
   }
+}
+
+interface P3 { x: number; y: number; z: number }
+/** What the overlays need of an object's mesh (a THREE.Object3D satisfies it; this file stays three-free). */
+export interface WorldPosMesh { visible: boolean; getWorldPosition(target: P3): P3 }
+
+/**
+ * An object's drawn world position into `out`: false when it has no mesh, or (`requireVisible`, the default) when its mesh is hidden. The player's own position is read with
+ * `requireVisible` false: the own mesh is hidden in first person and the tags' range rule still needs where the player stands.
+ */
+export function drawnWorldPos(mesh: WorldPosMesh | null | undefined, scratch: P3, out: P3, requireVisible = true): boolean {
+  if (!mesh || (requireVisible && !mesh.visible)) return false;
+  mesh.getWorldPosition(scratch);
+  out.x = scratch.x; out.y = scratch.y; out.z = scratch.z;
+  return true;
 }

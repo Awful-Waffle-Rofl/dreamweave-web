@@ -21,7 +21,7 @@ import { NavWaypointOverlay } from '../../packages/renderer/src/dreamweave/nav/N
 import { NavStepKind, type NavStep } from '../../packages/renderer/src/dreamweave/nav/navWire.js';
 import { PatrolMarkerOverlay } from '../../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
-import { NametagOverlay, nametagTextCanvas } from '../../packages/renderer/src/scene/Nametags.js';
+import { NametagOverlay, nametagTextRaster } from '../../packages/renderer/src/scene/Nametags.js';
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { installMirrorAwareCulling, mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
 
@@ -94,7 +94,7 @@ try {
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
   const record = new MarkerRecord();
   const navLines = new NavLinesOverlay(record);
-  const tags = new NametagOverlay(record, nametagTextCanvas);
+  const tags = new NametagOverlay(record, nametagTextRaster);
   const adopter = new MarkerAdopter({ quest: () => quest, pins: () => pins, nav: () => nav, patrol: () => patrol }, record);
   const target = { framebuffer: null, width: W, height: H };
 
@@ -275,7 +275,7 @@ try {
     if (r > maxR) maxR = r;
     if (g > maxG) maxG = g;
   }
-  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 25 && tickGreen > 10 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, maxR, maxG, taken: tags1.taken } });
+  results.push({ name: 'nametags: two tags draw their text in the type colour, repeatably; none draws nothing', ok: nt.differing > 150 && nameRed > 25 && tickGreen > 10 && maxR >= 240 && maxG >= 240 && same(tags1.px, tags2.px) && noTags.taken === 0 && tags1.taken === 3, metrics: { differing: nt.differing, nameRed, tickGreen, maxR, maxG, taken: tags1.taken } });
   tagSpots.clear(); tagSpots.set(3, at(0, 0, 14));
   tags.setTags([tagEntry(3, 'Hidden', null)]);
   occluder.position.set(base.x, base.y + 3, base.z + 9); occluder.visible = true;
