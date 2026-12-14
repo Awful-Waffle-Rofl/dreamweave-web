@@ -304,6 +304,7 @@ import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
+import { pinWorld } from './dreamweave/pins/pinPlacement.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
@@ -22670,6 +22671,8 @@ async function main() {
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
   const navBeam = new NavWaypointOverlay(sceneManager.scene);
   const pinViewer = { x: 0, y: 0, z: 0 };
+  /** Diagnostics only (`acDebug.overlayProbe`): a synthetic quest pin in the viewer's own cell, so a live run shows the quest direction marker and beam without a quest. */
+  let questPinProbe: TrackerPin | null = null;
   const pinGateIn: PinWorldGateInput = { isDreamWeave: false, playerPinsOn: false, gameStarted: false, hasObjects: false, worldHiddenByPortalSpace: false, teleportBusy: false };
   const pinViewerTmp = new THREE.Vector3();
   function updatePinBeams(): void {
@@ -22680,7 +22683,7 @@ async function main() {
     // The quest pin's pool entry is independent of the player pins' store (it needs no pins feature), under the same world gate.
     const gate = pinWorldGate(g);
     const playerPinsOn = gate.playerPins;
-    const questPin = gate.questPin ? activeQuestPin() : null;
+    const questPin = DW_DIAG_BUILD && questPinProbe ? questPinProbe : gate.questPin ? activeQuestPin() : null;
     const navStore = gate.questPin ? navSession?.store : undefined;
     // The overlay itself draws nothing for a quest route (Directions): the gold quest pin carries it (navWaypoint.ts grayWaypoint).
     const navOn = !!navStore && navStore.state.kind === 'route';
@@ -24524,6 +24527,29 @@ async function main() {
     if (dbg && acgl2DiagTools) {
       /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
       dbg.acgl2Info = () => acgl2Install.info();
+      /**
+       * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with
+       * `combat` a damage number over the nearest named object (the combat overlay's head anchor). Returns what it used.
+       */
+      dbg.overlayProbe = (spec: { questEast?: number; questNorth?: number; combat?: boolean } | null) => {
+        if (!spec) { questPinProbe = null; return null; }
+        const cell = currentSurfaceCellId >>> 0;
+        let combatTarget: string | null = null;
+        if (spec.questEast !== undefined || spec.questNorth !== undefined) {
+          const base = pinWorld({ cellId: cell, x: 0, y: 0, z: 0 });
+          questPinProbe = { mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: cell, x: playerWorldX + (spec.questEast ?? 0) - base.x, y: playerWorldZ + (spec.questNorth ?? 0) - base.z, z: playerFeetY, realmId: 0, label: 'probe', place: '' };
+        }
+        if (spec.combat && serverObjectManager) {
+          let best = Infinity;
+          for (const o of serverObjectManager.getAllObjects().values()) {
+            if (!o.name || !o.mesh?.visible) continue;
+            const d = Math.hypot(o.mesh.position.x - playerWorldX, o.mesh.position.z - playerWorldZ);
+            if (d > 1 && d < best) { best = d; combatTarget = o.name; }
+          }
+          if (combatTarget) combatOverlay?.onAttacker({ defenderName: combatTarget, damage: 123, critical: true });
+        }
+        return { cell, questPin: questPinProbe !== null, combatTarget };
+      };
     }
   }
 
