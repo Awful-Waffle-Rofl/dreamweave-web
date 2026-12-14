@@ -154,6 +154,7 @@ import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { makeAgentTravel } from './dreamweave/autoplay/agentTravel.js';
 import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
+import { makeAgentAutoplay } from './dreamweave/autoplay/agentAutoplay.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -172,7 +173,7 @@ import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, backdropBackPortalsOn, backdropSkipEmptyOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
@@ -20926,6 +20927,15 @@ async function main() {
             try { dialogPolicy.tick(); } catch (e) { agentTickFault('dialog policy', e); }
           };
         }
+        // Auto Fight through the HUD's own entry (AutoPlayController.setRun), TEST surface only (dreamweave/autoplay/agentAutoplay.ts); null (nothing added) unless the guard allows.
+        const agentAutoplay = guardAgentAutoplay(() => makeAgentAutoplay({
+          controller: () => autoPlay,
+          threadState: () => threadZoneFeed.state,
+          events: agentApi,
+          log: (t) => console.log(`[AC:Agent] ${t}`),
+          describe: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? { name: o.name, wcid: o.weenieClassId } : null; },
+        }));
+        if (agentAutoplay) agentSurface.autoplay = agentAutoplay;
         (window as unknown as { __acAgent: unknown }).__acAgent = agentSurface;
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }

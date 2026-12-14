@@ -39,6 +39,15 @@ export interface AgentPort {
   pickUp(item: string): Promise<{ ok: boolean; text: string }>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Auto Fight through the HUD's own entry (the ac_autoplay tool, agent TEST build only), never a click. Returns once the run is going (or refused);
+   * both modules off stops it. `questTarget` (creature names or weenie class ids) is ANDed with the engage filter for the run and cleared when it stops.
+   * `stopReason` is the controller's last stop (`died`, `no-weapon`, `thread`, `teleport`, `takeover`, `fault`, `player`), `targetDied` how many fought
+   * quest targets died since the run was started (a start while one is going keeps the count). Strict playtest: step 5 owns this shape.
+   */
+  autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }>;
+  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack. */
+  loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }>;
 }
 
 /** Everything a runner (the Phase 0 gate, a playbook executor) needs from the outside world. */

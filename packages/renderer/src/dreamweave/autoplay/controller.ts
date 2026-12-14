@@ -43,6 +43,12 @@ import type { ThreadZoneState } from './threadZone.js';
 
 export type AutoStopReason = 'player' | 'takeover' | 'thread' | 'teleport' | 'died' | 'logout' | 'fault' | 'no-weapon';
 
+/**
+ * Agent TEST build only (agentAutoplay.ts): which monsters a run may fight beyond the engage rule, by guid. The controller ANDs it with
+ * the engage rule for the run (and with the engine's own picks: the one targetFilter) and drops it when the run stops.
+ */
+export type QuestTargetMatch = (guid: number) => boolean;
+
 export interface AutoPlayDeps {
   /** Task 2's startAutoPlayRuntime: builds the headless agent runtime once. */
   startRuntime(): void;
@@ -153,6 +159,10 @@ export class AutoPlayController {
   private statusBase: string[] = [];
   private skipLine: string | null = null;
   private skipPolledAt = -Infinity;
+  /** The agent test build's quest-target rule (QuestTargetMatch): ANDed into the engage filter while set; cleared by every stop. Null: the engage rule alone. */
+  private questMatch: QuestTargetMatch | null = null;
+  /** Why the last run stopped (null: none yet, or a run has been asked for since); read by the agent test build's autoplay answer. */
+  private lastStop: AutoStopReason | null = null;
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
   /**
@@ -168,6 +178,12 @@ export class AutoPlayController {
   constructor(private readonly deps: AutoPlayDeps) {}
 
   get state(): { fight: boolean; patrol: boolean } { return { fight: this.fight, patrol: this.patrol }; }
+
+  /** Why the last run stopped, including a stop the engine caused (`died`) or a start refused (`no-weapon`, `thread`); null until a stop, and again once a new run is asked for. */
+  get lastStopReason(): AutoStopReason | null { return this.lastStop; }
+
+  /** Whether a quest-target rule is set (agent test build); false once any stop has cleared it. */
+  get hasQuestTarget(): boolean { return this.questMatch !== null; }
 
   async setFight(on: boolean): Promise<void> {
     this.inFlight++;
@@ -185,22 +201,31 @@ export class AutoPlayController {
    * Nav: Patrol (with Fight); Nav only: the patrol route walked with combat off; neither: stop. A run going is restarted
    * quietly with the new set. Nothing here touches the HUD's stored Attack/Nav preferences.
    */
-  async setRun(attack: boolean, nav: boolean): Promise<void> {
+  async setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null): Promise<void> {
     this.inFlight++;
+    // The agent test build's rule (undefined: the HUD's call, which leaves it alone). Set before the run starts, and again after
+    // a stop of this method's own (switching between Nav only and Fight stops the old run, which clears the rule).
+    const quest = (): void => { if (questTarget !== undefined) this.questMatch = questTarget; };
     try {
       if (!attack && !nav) { this.stop('player'); return; }
+      this.lastStop = null;
+      quest();
       const navOnlyNow = this.patrol && !this.fight;
       if (attack && nav) {
-        if (navOnlyNow) this.stop('player');
+        if (navOnlyNow) { this.stop('player'); this.lastStop = null; quest(); }
         await this.patrolTo(true);
       } else if (attack) {
-        if (navOnlyNow) this.stop('player');
+        if (navOnlyNow) { this.stop('player'); this.lastStop = null; quest(); }
         if (this.patrol) await this.patrolTo(false); else await this.fightTo(true);
       } else {
-        if (this.fight) this.stop('player');
+        if (this.fight) { this.stop('player'); this.lastStop = null; quest(); }
         await this.navOnlyTo();
       }
-    } finally { this.inFlight--; }
+    } finally {
+      this.inFlight--;
+      // A start that was refused (a Thread zone, no patrol plan) never reached stop(): the rule belongs to a run, so nothing running means none.
+      if (!this.fight && !this.patrol && !this.running) this.questMatch = null;
+    }
   }
 
   /** Nav only: Patrol on with Fight off; the run walks the route and attacks nothing. */
@@ -372,8 +397,10 @@ export class AutoPlayController {
   /** The engine's tools for this run: the engage rule, why it refused, the weapon's range. Set at a run's start, cleared at its end. */
   private installTargeting(routine: RoutineEngine, withRange: boolean): void {
     const engage = this.deps.engage;
-    routine.targetFilter = engage;
-    routine.targetWhy = engage.why ? (g) => engage.why!(g) : null;
+    // The engage rule AND the quest-target rule, read at each call so a rule set (or cleared) while a run goes counts at once.
+    const filter = (o: { guid: number; dist: number }): boolean => engage(o) && (this.questMatch === null || this.questMatch(o.guid));
+    routine.targetFilter = filter;
+    routine.targetWhy = (g) => engage.why?.(g) ?? (this.questMatch !== null && !this.questMatch(g) ? 'not the quest target' : null);
     routine.monsterRange = withRange ? () => this.deps.engageRangeM() : null;
   }
 
@@ -539,7 +566,10 @@ export class AutoPlayController {
 
   /** Both toggles off and the routine stopped; one chat line for every reason but 'player' and 'logout'. */
   stop(reason: AutoStopReason): void {
+    // Every stop, even one with nothing running, drops the agent test build's quest-target rule: it belongs to one run.
+    this.questMatch = null;
     if (!this.fight && !this.patrol && !this.running) return;
+    this.lastStop = reason;
     this.gen++;
     const routine = this.deps.routine();
     if (this.running && routine) {

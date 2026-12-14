@@ -164,6 +164,8 @@ class Agent {
     return this.travelOk ? { ok: true, text: 'arrived', reason: null, elapsedMs: 1000 } : { ok: false, text: 'travel failed (stuck)', reason: 'stuck', elapsedMs: 1000 };
   };
   pickUp = async (item: string) => { this.calls.push(`pickUp ${item}`); if (this.pickOk) this.onPickUp(item); return { ok: this.pickOk, text: this.pickOk ? 'in your pack' : 'refused' }; };
+  autoplay = async () => ({ ok: true });
+  loot = async () => ({ ok: true });
 }
 
 function rig(): { w: World; agent: Agent; ports: ExecPorts } {

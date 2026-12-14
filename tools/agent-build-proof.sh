@@ -9,7 +9,7 @@
 #   test    VITE_ACJS_URL_OVERRIDES=1 ACJS_AGENT_TEST_BUILD=1 (never deployed; docs/agent-play.md)
 # and three runs of tools/check-built-assets.mjs, which scans the BUILT assets/*.js (never the source, never .map):
 #   player          must pass
-#   test            must FAIL, naming __acAgent, dwAgentApi, norender, dwAgentTravel and dwDialogPolicy (it is not a player bundle)
+#   test            must FAIL, naming __acAgent, dwAgentApi, norender, dwAgentTravel, dwDialogPolicy and dwAgentAutoplay (it is not a player bundle)
 #   test --expect-agent   must pass (the positive control: the markers really are in the test bundle)
 # Exit 0 proven; 1 a check failed; 2 a build failed. Every build runs under timeout and at low priority.
 set -u
@@ -47,7 +47,7 @@ fail=0
 echo "[proof] stamps: player $(grep -o 'acjs-agent" content="[a-z]*' "$PROOF_DIR/player/index.html"), test $(grep -o 'acjs-agent" content="[a-z]*' "$PROOF_DIR/test/index.html")"
 check player 0 player
 check test-as-player 1 test
-if grep -q "__acAgent" "$PROOF_DIR/test-as-player.check" && grep -q "dwAgentApi" "$PROOF_DIR/test-as-player.check" && grep -q "norender" "$PROOF_DIR/test-as-player.check" && grep -q "dwAgentTravel" "$PROOF_DIR/test-as-player.check" && grep -q "dwDialogPolicy" "$PROOF_DIR/test-as-player.check"; then echo "[proof] OK   the refusal names __acAgent, dwAgentApi, norender, dwAgentTravel and dwDialogPolicy"; else echo "[proof] FAIL the refusal does not name all five markers"; cat "$PROOF_DIR/test-as-player.check"; fail=1; fi
+if grep -q "__acAgent" "$PROOF_DIR/test-as-player.check" && grep -q "dwAgentApi" "$PROOF_DIR/test-as-player.check" && grep -q "norender" "$PROOF_DIR/test-as-player.check" && grep -q "dwAgentTravel" "$PROOF_DIR/test-as-player.check" && grep -q "dwDialogPolicy" "$PROOF_DIR/test-as-player.check" && grep -q "dwAgentAutoplay" "$PROOF_DIR/test-as-player.check"; then echo "[proof] OK   the refusal names __acAgent, dwAgentApi, norender, dwAgentTravel, dwDialogPolicy and dwAgentAutoplay"; else echo "[proof] FAIL the refusal does not name all six markers"; cat "$PROOF_DIR/test-as-player.check"; fail=1; fi
 check test-expect-agent 0 test --expect-agent
 # Independent of the tool under proof: grep the built JS directly. `norender` is the no-draw URL param (dreamweave/perf/noRender.ts): a player
 # bundle that carries its name reads it, i.e. ?norender=1 could stop a player's draw loop; the test bundle must carry it (positive control).
@@ -62,6 +62,10 @@ if [ "$tr_player" -eq 0 ] && [ "$tr_test" -ge 1 ]; then echo "[proof] OK   dwAge
 dp_player=$(grep -l "dwDialogPolicy" "$PROOF_DIR"/player/assets/*.js 2>/dev/null | wc -l)
 dp_test=$(grep -l "dwDialogPolicy" "$PROOF_DIR"/test/assets/*.js 2>/dev/null | wc -l)
 if [ "$dp_player" -eq 0 ] && [ "$dp_test" -ge 1 ]; then echo "[proof] OK   dwDialogPolicy is in $dp_test test-build chunk(s) and in none of the player build (no dialog policy in a player page)"; else echo "[proof] FAIL dwDialogPolicy chunks: player $dp_player, test $dp_test"; fail=1; fi
+# `dwAgentAutoplay` is Auto Fight's agent-only bridge (`window.__acAgent.autoplay`, dreamweave/autoplay/agentAutoplay.ts): Auto Fight has no agent entry in a player page.
+ap_player=$(grep -l "dwAgentAutoplay" "$PROOF_DIR"/player/assets/*.js 2>/dev/null | wc -l)
+ap_test=$(grep -l "dwAgentAutoplay" "$PROOF_DIR"/test/assets/*.js 2>/dev/null | wc -l)
+if [ "$ap_player" -eq 0 ] && [ "$ap_test" -ge 1 ]; then echo "[proof] OK   dwAgentAutoplay is in $ap_test test-build chunk(s) and in none of the player build (no agent Auto Fight bridge in a player page)"; else echo "[proof] FAIL dwAgentAutoplay chunks: player $ap_player, test $ap_test"; fail=1; fi
 n_player=$(grep -l "__acAgent" "$PROOF_DIR"/player/assets/*.js 2>/dev/null | wc -l)
 n_test=$(grep -l "__acAgent" "$PROOF_DIR"/test/assets/*.js 2>/dev/null | wc -l)
 if [ "$n_player" -eq 0 ] && [ "$n_test" -ge 1 ]; then echo "[proof] OK   __acAgent is in $n_test test-build chunk(s) and in none of the player build"; else echo "[proof] FAIL __acAgent chunks: player $n_player, test $n_test"; fail=1; fi

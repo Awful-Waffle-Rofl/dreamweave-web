@@ -66,6 +66,23 @@ function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promi
  */
 export const agentAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean }, goneIsOk = false): { ok: boolean; text: string } => ({ ok: !o.isError && (goneIsOk || !o.targetGone), text: o.text });
 
+/** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
+export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; message?: string } => {
+  const d = o.data ?? {};
+  return {
+    ok: !o.isError && d.ok !== false,
+    ...(typeof d.stopReason === 'string' ? { stopReason: d.stopReason } : {}),
+    ...(typeof d.targetDied === 'number' ? { targetDied: d.targetDied } : {}),
+    message: o.text,
+  };
+};
+
+/** ac_loot's output as the AgentPort answer: `taken` is the guids the page reported moving into the pack (absent when the call never got that far). */
+export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; message?: string } => {
+  const taken = Array.isArray(o.data?.taken) ? (o.data!.taken as unknown[]).filter((g): g is number => typeof g === 'number') : undefined;
+  return { ok: !o.isError, ...(taken ? { taken } : {}), message: o.text };
+};
+
 /** The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`. */
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
@@ -81,6 +98,18 @@ export function makeAgentPort(profile: string): AgentPort {
     },
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
+    autoplay: async (opts) => {
+      // An empty list must not reach the tool: it reads '' as "no list" and the run would fight everything the engage rule allows.
+      if (opts.questTarget !== undefined && opts.questTarget.length === 0) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
+      const o = await TOOL_BY_NAME.get('ac_autoplay')!.run({
+        profile, attack: opts.attack, nav: opts.nav, ...(opts.questTarget ? { quest_target: opts.questTarget.join(',') } : {}),
+      });
+      return autoplayAnswer(o);
+    },
+    loot: async (container, match) => {
+      const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match });
+      return lootAnswer(o);
+    },
   };
 }
 

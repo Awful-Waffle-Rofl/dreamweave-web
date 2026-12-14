@@ -2259,6 +2259,19 @@ export class AgentApi {
 
   /** Your attack orders by target: guid → the newest event seq when ac_attack (or a chained attack) went at it. */
   private attackOrders = new Map<number, number>();
+  /** A counter bumped each time a creature is made the target of an attack or a cast, and the value each creature was last bumped to (guid -> fight number), newest 200: what `lastFightSeq` answers. It is its own clock because the event seq does not move between a run starting and its first attack when no event lands in between. */
+  private fightN = 0;
+  private fightSeqs = new Map<number, number>();
+  private noteFight(guid: number): void {
+    const g = guid >>> 0;
+    this.fightSeqs.delete(g);
+    this.fightSeqs.set(g, ++this.fightN);
+    if (this.fightSeqs.size > 200) this.fightSeqs.delete(this.fightSeqs.keys().next().value!);
+  }
+  /** The fight clock: the number of attack or cast targetings so far. A creature fought after a moment M has `lastFightSeq` above the clock read at M. */
+  fightClock(): number { return this.fightN; }
+  /** The fight number at which `guid` was last attacked or cast at by this agent (0: never, or not for the last 200 targets); compare it with `fightClock()` read at a run's start. The strict playtest's Auto Fight bridge counts a death only after the run went for the creature. */
+  lastFightSeq(guid: number): number { return this.fightSeqs.get(guid >>> 0) ?? 0; }
   /** The attack orders (as attackOrders) the player's own surface calls sent, not a routine's. */
   private handAttackOrders = new Map<number, number>();
   /** Inside a surface call of the player's (HAND_COMMANDS), synchronously: what it does is theirs, not a routine's. */
@@ -7982,7 +7995,7 @@ export class AgentApi {
       if (why) return { ok: false, message: `${s.name} not cast: ${why}` };
     }
     if (tg && tg !== me) this.host.select(tg);
-    if (tg) this.watchedTarget = tg;
+    if (tg) { this.watchedTarget = tg; if (tg !== me) this.noteFight(tg); }
     // Its name now: a target the bolt kills is gone by the time the outcome is written.
     const tname = tg ? this.nameOf(tg) : '';
     // A cast still winding down (the last one's motion, a use) is the client's "You're too busy!": wait it out first,
@@ -15275,6 +15288,7 @@ export class AgentApi {
       }
       const guid = g;
       this.attackTarget = guid;
+      this.noteFight(guid);
       void this.runUpTo(guid, { within: 2.5, timeoutMs: 90_000, dropLeavesFellows: true, ...(opts.drop ? { drop: true } : {}) }).then((r) => {
         if (this.attackTarget !== guid) return; // another order came meanwhile
         const o = this.host.object(guid);
@@ -15340,6 +15354,7 @@ export class AgentApi {
     // kill": #80004f35, 2026-10-18 04:26:28–04:27:30Z, his 60 s wait woke with nothing).
     const order = ++this.attackOrderN;
     this.attackOrders.set(guid, this.seqN);
+    this.noteFight(guid);
     if (this.attackOrders.size > 100) this.attackOrders.delete(this.attackOrders.keys().next().value!);
     if (this.handCalls > 0) { this.handAttackOrders.set(guid, this.seqN); if (this.handAttackOrders.size > 100) this.handAttackOrders.delete(this.handAttackOrders.keys().next().value!); }
     else this.handAttackOrders.delete(guid);
@@ -15882,7 +15897,8 @@ export class AgentApi {
       ].filter(Boolean);
       const slotNote = full || (slotsAtStart && slotsAtStart.free <= AgentApi.PACK_SLOTS_LOW) ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
       const mine = this.ownCorpseNote(guid, took, timedOut ? undefined : notTaken.length + untried.length + left.length);
-      return { ok: took.length > 0 || (!notTaken.length && !timedOut), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
+      // `taken`: the guids moved to the pack (the strict playtest's loot step reads them; every other caller reads the message).
+      return { ok: took.length > 0 || (!notTaken.length && !timedOut), taken: takenItems.map((i) => i.guid >>> 0), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
     };
     const isOpen = (): boolean => this.host.openContainer()?.guid === guid;
     const openTimeout = opts.openTimeoutMs ?? 20_000;
