@@ -1,0 +1,23 @@
+// Declarations for tools/lib/gate-cache.mjs (the tests import it).
+export const STORE_VERSION: number;
+export const LISTING_EXCLUDED: Set<string>;
+export const CONFIG_ENTRIES: string[];
+export const TOOL_FILES: string[];
+export function sha256(data: string | Buffer): string;
+export function sha1(data: string | Buffer): string;
+export function blobSha(buf: Buffer): string;
+export function listingHash(names: Iterable<string>): string;
+export function datStamp(file: string): { size: number; h: string };
+export function findDatDir(env?: Record<string, string | undefined>): string | null;
+export function lsTree(repo: string, rev: string): Map<string, string>;
+export function gateDir(repo: string): string;
+export function cacheRoot(repo: string, env?: Record<string, string | undefined>): string;
+export function tscKey(repo: string, rev: string): string;
+export function tscCacheHit(repo: string, key: string, env?: Record<string, string | undefined>): boolean;
+export function tscCacheRecord(repo: string, key: string, sha: string, env?: Record<string, string | undefined>): void;
+export function envAllowed(name: string): boolean;
+export function candidateTests(tree: Map<string, string>, filters: string[]): string[];
+export function readEntry(root: string, key: string): any;
+export function writeEntry(root: string, entry: any): void;
+export function pruneStore(root: string, opts?: { keepPerTest?: number; maxAgeDays?: number }): number;
+export function envFlagged(name: string): boolean;
