@@ -50,7 +50,7 @@ function skyWith(map: THREE.Texture, arc: boolean): THREE.MeshLambertMaterial {
       chanceOfOccur: 5, dayName: 'Test',
       skyObjects: [{
         beginTime: 0, endTime: 0.3, beginAngle: arc ? 0 : 0, endAngle: arc ? 180 : 0, texVelocityX: 0, texVelocityY: 0,
-        defaultGFXObjectId: 0x01001f6a, defaultPESObjectId: 0, properties: 0,
+        defaultGFXObjectId: 0x01001f70, defaultPESObjectId: 0, properties: 0, // an arc object that is not a disc (the sun and the moons have no three mesh since C4-sk)
       }],
       skyTime: [0, 0.5].map((begin) => ({
         begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc,
