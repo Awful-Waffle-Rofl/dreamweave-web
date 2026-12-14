@@ -843,17 +843,11 @@ export function setCellLighting(root: THREE.Object3D, inCell: boolean, force = f
     const cur = mesh.material;
     const next = inCell ? cellObjectVariantOf(cur, mesh.geometry) : cellObjectBaseOf(cur);
     if (next === cur) return;
-    if (Array.isArray(cur)) cur.forEach((m, i) => { carryScriptMaterial(m, (next as THREE.Material[])[i]); syncDelayedState(m, (next as THREE.Material[])[i]); });
-    else { carryScriptMaterial(cur, next as THREE.Material); syncDelayedState(cur, next as THREE.Material); }
+    if (Array.isArray(cur)) cur.forEach((m, i) => { syncDelayedState(m, (next as THREE.Material[])[i]); });
+    else { syncDelayedState(cur, next as THREE.Material); }
     mesh.material = next;
   });
 }
-
-/**
- * Material userData key of the fade's bookkeeping record (ObjectTranslucency authoredOf: the authored opacity, transparent, depthWrite, alphaTest and blending a restore puts back).
- * Lives here, a leaf of the import graph, because syncDelayedState carries it across a cell swap and ObjectTranslucency imports MaterialOwnership which imports this module.
- */
-export const AUTHORED_KEY = 'acAuthoredAlpha';
 
 /** The per-object state a fade, a hit flash or a script writes to a delayed-list part's material (ObjectTranslucency, PartMaterialState). */
 const DELAYED_STATE_NUMBERS = ['opacity', 'emissiveIntensity', 'alphaTest', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha'] as const;
@@ -876,34 +870,7 @@ function syncDelayedState(from: THREE.Material, to: THREE.Material | undefined):
   if (b.blending !== a.blending) { b.blending = a.blending; program = true; }
   if (a.color && b.color && !b.color.equals(a.color)) b.color.copy(a.color);
   if (a.emissive && b.emissive && !b.emissive.equals(a.emissive)) b.emissive.copy(a.emissive);
-  // The fade's restore record travels with the fade: a part that leaves (or enters) a cell mid-fade must still find what to restore. Copied, never shared, so the two materials cannot alias one record.
-  const rec = from.userData?.[AUTHORED_KEY] as object | undefined;
-  if (rec) to.userData[AUTHORED_KEY] = { ...rec };
-  else if (to.userData && AUTHORED_KEY in to.userData) delete to.userData[AUTHORED_KEY];
   if (program) to.needsUpdate = true;
-}
-
-/**
- * Material userData key: the luminosity / diffusion a PhysicsScript wrote
- * to a part's own material copy (CPhysicsPart::SetLuminosity @ 0050e5f0 /
- * SetDiffusion on the part's CMaterial).
- */
-export const SCRIPT_MATERIAL_KEY = 'acScriptMaterial';
-
-/**
- * FX.cell-swap-loses-script-material — retail's part keeps ONE material
- * whatever pass it draws in (the light set is chosen per draw,
- * Render::useSunlightSet), so a script's luminosity / diffusion survives the
- * object moving between a cell and the landscape. Our two passes are two
- * materials: the one swapped in takes the values the script left on the one
- * swapped out. Only an owned (script-written) material carries the key.
- */
-function carryScriptMaterial(from: THREE.Material, to: THREE.Material | undefined): void {
-  const rec = from.userData?.[SCRIPT_MATERIAL_KEY] as { luminous?: number; diffuse?: number } | undefined;
-  if (!rec || !to || to === from) return;
-  if (rec.luminous !== undefined && to instanceof THREE.MeshLambertMaterial) setMaterialLuminosity(to, rec.luminous);
-  if (rec.diffuse !== undefined && 'color' in to) (to as THREE.MeshBasicMaterial).color.setScalar(rec.diffuse);
-  to.userData[SCRIPT_MATERIAL_KEY] = { ...rec };
 }
 
 /**

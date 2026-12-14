@@ -9,7 +9,6 @@ import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelay
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
-import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { createRetailShaderRegistry, type RetailShaderStep } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -158,53 +157,6 @@ describe('re-review R1: a fade or flash written to a delayed-list part survives 
     out.emissive.setScalar(0.9);
     setCellLighting(root, true);
     expect(matOf(mesh).emissive.r).toBeCloseTo(0.9, 6);
-  });
-
-  // A real part under a root, as the fade's own entry points see it (the mesh sits under a node named part_0).
-  const realPart = (m: THREE.Material): { root: THREE.Group; part: THREE.Group; mesh: THREE.Mesh } => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
-    const part = new THREE.Group(); part.name = 'part_0'; part.add(mesh);
-    const root = new THREE.Group(); root.add(part);
-    return { root, part, mesh };
-  };
-
-  it('P4: a part that leaves a cell mid-fade restores to its authored look when the fade ends (the restore record crosses the swap)', () => {
-    const { root, part, mesh } = realPart(sharedTransparent());
-    setCellLighting(root, true);
-    setPartTranslucency(part, 0.7); // the fade starts inside the cell: opacity 0.3, the record is written on the in-cell material
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    setCellLighting(root, false);
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    expect(matOf(mesh).userData.acAuthoredAlpha).toBeDefined();
-    setPartTranslucency(part, 0); // the fade ends outside
-    expect(matOf(mesh).opacity).toBeCloseTo(1, 6);
-    expect(matOf(mesh).transparent).toBe(true);
-  });
-
-  it('P4 (reverse): a fade started outside, after the in-cell variant already exists, still restores inside the cell', () => {
-    const { root, part, mesh } = realPart(sharedTransparent());
-    setCellLighting(root, true);
-    setCellLighting(root, false); // the cached variant now exists
-    setPartTranslucency(part, 0.7); // faded outside: the record is on the part's own base only
-    setCellLighting(root, true);
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    expect(matOf(mesh).userData.acAuthoredAlpha).toBeDefined();
-    setPartTranslucency(part, 0);
-    expect(matOf(mesh).opacity).toBeCloseTo(1, 6);
-  });
-
-  it('P4: the record is copied across the swap, never shared between the two materials', () => {
-    const { root, part, mesh } = realPart(sharedTransparent());
-    setCellLighting(root, true);
-    setPartTranslucency(part, 0.5); // owns the part's materials first: the in-cell material is read after it
-    const inCell = matOf(mesh);
-    expect(isCellDelayedVariant(inCell)).toBe(true);
-    expect(inCell.userData.acAuthoredAlpha).toBeDefined();
-    setCellLighting(root, false);
-    const out = matOf(mesh);
-    expect(out).not.toBe(inCell);
-    expect(out.userData.acAuthoredAlpha).toEqual(inCell.userData.acAuthoredAlpha);
-    expect(out.userData.acAuthoredAlpha).not.toBe(inCell.userData.acAuthoredAlpha);
   });
 
   it('a fade that only turns transparent on (alphaTest unchanged) still marks the target for a program lookup', () => {
