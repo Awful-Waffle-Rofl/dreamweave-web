@@ -112,6 +112,8 @@ function spinEntry(m: Float64Array, sp: Float64Array): void {
 export interface StaticAnimationStats {
   /** Held objects now. */
   held: number;
+  /** Held objects now that are cell stabs (filed in env-cell lists): a live count, unlike the cumulative `CellLoader` `animatedHeld`. */
+  heldCells: number;
   /** Cumulative: steps that also applied a SetOmega spin (a subset of `stepped`). */
   spun: number;
   /** Cumulative: steps taken (a pose written), paced-out updates (less than a quantum), clock resets (dt <= epsilon or > HUGE_QUANTUM). */
@@ -125,7 +127,7 @@ export interface StaticAnimationStats {
 }
 
 export class StaticAnimations {
-  readonly stats: StaticAnimationStats = { held: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
+  readonly stats: StaticAnimationStats = { held: 0, heldCells: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
   /** Bumped whenever the held set changes: a host that caches "is this object held" re-asks when it moves. */
   version = 0;
   private n = 0;
@@ -191,7 +193,8 @@ export class StaticAnimations {
     const h = this.dyn.addObject(rec);
     if (h < 0) { this.stats.refused++; return false; }
     // An env-cell part has no land cell: `CObjCell::GetViewerDistance` is 0 in a cell, so a cell stab is always at its finest level (a static stab gets that from PART_CELL).
-    if (filing) this.dyn.setObjectNoDegrade(h, true);
+    // ...and it casts no shadow: a static cell part's caster bits are 0 (`World.addPart` with PART_CELL), so the band row's are zeroed too (`setObjectCharacter` is never called on these handles).
+    if (filing) { this.dyn.setObjectNoDegrade(h, true); this.dyn.setObjectNoCast(h); }
     if (this.n === this.cap) this.grow();
     const k = this.n++;
     this.handle[k] = h; this.slot[k] = blockSlot; this.setup[k] = setupId | 0; this.upd[k] = NaN; this.cellOf[k] = cellId;
@@ -206,7 +209,7 @@ export class StaticAnimations {
     });
     this.anim[k] = sda;
     this.dyn.setObjectPose(h, own, sda.pose(), filing, filing ? filing.length : 0);
-    this.stats.held = this.n; this.version++;
+    this.stats.held = this.n; this.stats.heldCells = this.countCells(); this.version++;
     return true;
   }
 
@@ -241,6 +244,8 @@ export class StaticAnimations {
   }
 
   /** Free held object `k` (swap-remove). */
+  private countCells(): number { let c = 0; for (let k = 0; k < this.n; k++) if (this.cellOf[k] !== 0) c++; return c; }
+
   private drop(k: number): void {
     this.dyn.removeObject(this.handle[k]);
     const last = --this.n;
@@ -251,7 +256,7 @@ export class StaticAnimations {
       this.anim[k] = this.anim[last]; this.spin[k] = this.spin[last];
     }
     this.anim.length = last; this.entries.length = last; this.spin.length = last; this.cellsOf.length = last;
-    this.stats.held = this.n; this.version++;
+    this.stats.held = this.n; this.stats.heldCells = this.countCells(); this.version++;
   }
 
   /**

@@ -2998,8 +2998,9 @@ async function main() {
   });
   particleView.blockZRange = (bx, by) => particleBlockZ.lookup(bx, by);
 
-  // SWEEP1006B — DAT statics (cell stabs, landblock objects, scenery) loop
-  // their Setup DefaultAnimation (CPartArray::InitDefaults →
+  // SWEEP1006B — the DAT statics that THREE still draws loop here: acgl2's own layer (StaticAnimations, cell stabs included since C3-an) loops
+  // what it holds, and this driver keeps only the statics it refuses (hooks that restyle the object, a full band) and the script anchors'
+  // trees. They loop their Setup DefaultAnimation (CPartArray::InitDefaults →
   // CPhysics::AddStaticAnimatingObject → animate_static_object each
   // UseTime), hooks included. Every tree the streamers attach / detach for
   // the DefaultScripts goes here too; advanced in the frame loop.

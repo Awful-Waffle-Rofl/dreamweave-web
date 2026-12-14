@@ -139,6 +139,7 @@ function rig(o: { statics?: boolean; minQuantum?: number; animation?: (id: numbe
   const lib = new StubLib({ portal: NO_DAT }, a.arena!, a.textures!, a.surfaces!);
   const w = a.world!;
   w.store = lib;
+  Object.assign(lib, { casterBits: () => 3 }); // every non-cell part casts (a static CELL part never does: World.addPart); the stub store has no model batches to ask
   const cellLib = new CellLib(lib, { cell: NO_DAT, portal: NO_DAT }, w);
   const loader = new WorldLoader(w, lib, { cell: NO_DAT, portal: NO_DAT, region: null as never }, a.arena!);
   const anim = risingAnim();
@@ -168,24 +169,27 @@ function rowsOf(r: Rig, h: number): number[] {
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------ allocation
-// Kept FIRST in the file on purpose: the update path's V8 feedback is shaped by the tests that call it before (integer clocks of the loop tests), and a probe made after them read
-// 16 B a frame that the same probe read as 0 when it ran first (measured 2026-12-14); README "Allocation rules" says the same of any probe in a shared worker.
-describe('acgl2 animated cell stabs: allocation', () => {
-  it('update over the held cell stabs and a cull allocates nothing once warm (positive control in the same test)', () => {
-    const r = rig();
-    r.cl.loadCell(CELL_A);
-    r.cl.loadCell(CELL_B);
-    const sa = r.statics!;
-    expect(sa.stats.held).toBe(3);
-    const clock = new Float64Array(1);
-    const step = (): void => { clock[0] += 0.0161; sa.update(clock[0]); };
-    for (let i = 0; i < 20000; i++) step(); // tier up first (README "Allocation rules": a path that has not tiered up reads tens of bytes a frame)
-    const res = allocPerFrame(step, { frames: 2000 });
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
-    const control = positiveControl();
-    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    expect(sa.stats.stepped, 'the loop really stepped').toBeGreaterThan(1000);
-  });
+// The probe is in this file twice, FIRST and LAST: the update path's V8 feedback is shaped by the tests that call it before (the loop tests use integer clocks), and a probe made after
+// them once read 16 B a frame that the same probe read as 0 when it ran first (measured 2026-12-14); README "Allocation rules" says the same of any probe in a shared worker.
+// It drives `Acgl2.updateStatics` (what install.ts calls every frame) with a freshly computed double each frame, as the host does (`now() * 0.001`).
+function updateStaticsAllocates(): void {
+  const r = rig();
+  r.cl.loadCell(CELL_A);
+  r.cl.loadCell(CELL_B);
+  const sa = r.statics!;
+  expect(sa.stats.held).toBe(3);
+  (r.a as unknown as { loader: { statics: unknown } }).loader = { statics: sa }; // the stub rig never attached dats, so Acgl2 has no loader of its own: hand it the layer the cell loader fills
+  let frame = 0;
+  const step = (): void => { frame++; r.a.updateStatics(frame * 0.0161 + 1234.5678); };
+  for (let i = 0; i < 20000; i++) step(); // tier up first (README "Allocation rules": a path that has not tiered up reads tens of bytes a frame)
+  const res = allocPerFrame(step, { frames: 2000 });
+  expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
+  const control = positiveControl();
+  expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  expect(sa.stats.stepped, 'the loop really stepped').toBeGreaterThan(1000);
+}
+describe('acgl2 animated cell stabs: allocation (first in the file)', () => {
+  it('Acgl2.updateStatics over the held cell stabs allocates nothing once warm (positive control in the same test)', updateStaticsAllocates);
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------ policy and filing
@@ -235,6 +239,22 @@ describe('acgl2 animated cell stabs: what is filed and where', () => {
     expect(sa.tryAdd(0, 0x02000003, ANIM_ID, r.lib.objectFor(0x02000003)!, IDENTITY)).toBe(true);
     const land = rowsOf(r, sa.handleAt(sa.stats.held - 1));
     expect(r.w.flags[land[0]] & PART_NO_DEGRADE).toBe(0);
+  });
+
+  it('a held cell stab casts no shadow (a static cell part has caster bits 0), a held landscape static does; heldCells counts the cell stabs now', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const sa = r.statics!;
+    expect(sa.stats.heldCells).toBe(3);
+    for (const id of [0x02000003, 0x02000005, 0x02000006]) for (const row of rowsOf(r, heldPos(r, id).h)) expect(r.w.casterFlags[row], `0x${id.toString(16)} row ${row}`).toBe(0);
+    expect(sa.tryAdd(0, 0x02000003, ANIM_ID, r.lib.objectFor(0x02000003)!, IDENTITY)).toBe(true);
+    const land = rowsOf(r, sa.handleAt(sa.stats.held - 1));
+    expect(r.w.casterFlags[land[0]], 'the stub store gives a landscape static caster bits').toBe(3);
+    expect(sa.stats.held).toBe(4);
+    expect(sa.stats.heldCells, 'the landscape static is not a cell stab').toBe(3);
+    r.cl.unloadCell(CELL_A);
+    expect(sa.stats.heldCells).toBe(0);
+    expect(sa.stats.held).toBe(1);
   });
 
   it('a stab that reaches into another cell is filed in that cell\'s list too, as a still stab is (the spill), though its parts are band rows', () => {
@@ -497,4 +517,9 @@ describe.skipIf(!HAS_DATS)('acgl2 animated cell stabs vs frames recorded from th
       expect(dyn.stats.objects).toBe(0);
     }, 120_000);
   }
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------ allocation, last
+describe('acgl2 animated cell stabs: allocation (last in the file)', () => {
+  it('Acgl2.updateStatics over the held cell stabs allocates nothing once warm, after every other test of the file has run', updateStaticsAllocates);
 });

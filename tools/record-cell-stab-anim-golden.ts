@@ -14,8 +14,9 @@
  * sits at world offset + frame origin (AC x, z, y) with the quaternion (-x, -z, -y, w); it is recorded as the 4x4 matrix three composed from them.
  *
  * The part nodes are plain objects with the slice of the Object3D API the driver reads (name, children, userData, traverse, position.set, quaternion.set), so this tool imports no
- * `three` (the three-import ratchet counts files). Run at a commit whose `packages/renderer/src/world/StaticAnimationDriver.ts` and `packages/world-geom/src/staticAnimation.ts` are the
- * fdf0e334 ones (the generation sha is printed and written into the file). The clock is t_k = k * DT, each step takes dt_k = t_k - t_(k-1), DT = 0.0161 s (0.483 animation frames a step,
+ * `three` (the three-import ratchet counts files). The two driver files (`packages/renderer/src/world/StaticAnimationDriver.ts`, `packages/world-geom/src/staticAnimation.ts`) differ from fdf0e334 only by a
+ * non-behavioural `stepFrom`, but the AnimationPlayer under them has changed since fdf0e334 (`updateFrom`, not diffed for behaviour), so the fixture is what the three.js driver produced AT THE
+ * GENERATION COMMIT (printed and written into the file), not a verified fdf0e334 capture. The clock is t_k = k * DT, each step takes dt_k = t_k - t_(k-1), DT = 0.0161 s (0.483 animation frames a step,
  * never a whole frame in 60 steps, so floor(frame) cannot flip on a rounding difference; three steps are longer than retail's MIN_QUANTUM, so the paced mode steps every third sample).
  */
 import { execSync } from 'node:child_process';
@@ -87,6 +88,8 @@ const gitSha = (): string => { try { return execSync('git rev-parse HEAD', { cwd
 if (scan) {
   const perSetup = new Map<number, { stabs: number; blocks: Set<number>; script: boolean; frames: number; parts: number; host: boolean }>();
   const perBlock = new Map<number, number>();
+  const perBlockParts = new Map<number, { stabs: number; parts: number }>();
+  for (const f of found) { const e = perBlockParts.get(f.cellId >>> 16) ?? { stabs: 0, parts: 0 }; e.stabs++; e.parts += setupOf(f.stabId)!.parts.length; perBlockParts.set(f.cellId >>> 16, e); }
   for (const f of found) {
     const s = setupOf(f.stabId)!, a = animOf(f.animId);
     let e = perSetup.get(f.stabId);
@@ -103,6 +106,8 @@ if (scan) {
     perSetup: rows,
     block0007: found.filter((f) => f.cellId >>> 16 === 0x0007).map((f) => ({ cell: hex(f.cellId), index: f.index, setup: hex(f.stabId), pos: [f.frame.origin.x, f.frame.origin.y, f.frame.origin.z], cellPos: f.cellPos })),
     firstPerBlock: [...new Map(found.map((f) => [f.cellId >>> 16, f] as const)).values()].map((f) => ({ cell: hex(f.cellId), setup: hex(f.stabId), pos: [f.frame.origin.x, f.frame.origin.y, f.frame.origin.z], cellPos: f.cellPos, parts: setupOf(f.stabId)!.parts.length })),
+    blockParts: [...perBlockParts].sort((p, q) => q[1].parts - p[1].parts).slice(0, 12).map(([b, e]) => `${hex(b)}: ${e.stabs} stabs, ${e.parts} parts`),
+    totalParts: [...perBlockParts.values()].reduce((a, e) => a + e.parts, 0),
     blockCounts: [...perBlock].sort((p, q) => p[0] - q[0]).map(([b, n]) => `${hex(b)}:${n}`).join(' '),
   }, null, 1));
   process.exit(0);
