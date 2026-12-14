@@ -88,7 +88,7 @@ export function buildVeilSphere(widthSegments = VEIL_SPHERE_WIDTH_SEGMENTS, heig
     const row: number[] = [];
     const v = iy / h;
     const theta = v * Math.PI;
-    const sinTheta = iy === 0 || iy === h ? 0 : Math.sin(theta); // the poles are exact (three's own: sin(pi) is not 0 in floating point)
+    const sinTheta = iy === 0 || iy === h ? 0 : Math.sin(theta); // three writes the pole rows exactly (x = z = 0); Math.sin(Math.PI) is 1.2e-16, so the pole rows are special-cased here to match it bit for bit
     for (let ix = 0; ix <= w; ix++) {
       const u = ix / w;
       const phi = u * Math.PI * 2;

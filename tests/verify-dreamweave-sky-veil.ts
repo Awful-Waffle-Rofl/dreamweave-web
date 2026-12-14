@@ -2,6 +2,7 @@
  * The Veil night sky: the `sky` feature's lifecycle and frame hook writing the three-free `skyVeil` record (C4-vl), the record and its data, the JS mirrors of the draw, and its gfx-ab rows.
  * Every assertion calls the shipped functions (no source text is read).
  */
+import { effectGaps } from '../tools/lib/draw-census-lib.js';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
@@ -208,6 +209,7 @@ describe('Veil: lifecycle', () => {
       expect(frame(r)).toEqual({ pivot: true, on: true });
       expect(r.host.scene.children).toHaveLength(0); // nothing is added to the three scene
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(false);
+      expect(effectGaps('low', ['sky'], r.debug.info())).toEqual([]); // the draw census reads the REAL report: a ready Veil is `built`
 
       r.ctrl.setPreset('classic');
       expect(r.host.frameHook).toBeNull();
@@ -270,6 +272,7 @@ describe('Veil: lifecycle', () => {
       frame(r);
       expect(r.feature().state).toBe('baking');
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(true); // gfx-ab waits on this
+      expect(effectGaps('low', ['sky'], r.debug.info())).toEqual(['low: star veil not drawn (sky state baking, gate building)']); // not built yet: the census names it
       const pending = r.feature().building;
       r.ctrl.setPreset('classic');
       release({ faces: tinyFaces(), stars: tinyStars() });
@@ -476,6 +479,10 @@ describe('Veil: the record and its data', () => {
     expect(Array.from(sp.positions.slice(-3)).map((v) => v + 0)).toEqual([0, -1, 0]);
     let sum = 0; for (const v of sp.positions) sum += v;
     expect(sum.toFixed(3)).toBe('-30.547');
+    // FNV-1a over every position's Float32 BIT PATTERN (golden from three r186's SphereGeometry(1, 96, 48)): a sum or a `v + 0` read cannot see a pole row that is 1e-16 off or -0 for +0.
+    const bits = new Uint32Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.length);
+    let fnv = 0x811c9dc5; for (let i = 0; i < bits.length; i++) fnv = Math.imul(fnv ^ bits[i], 0x01000193) >>> 0;
+    expect(fnv.toString(16)).toBe('9ae592d');
     let h = 0; for (let i = 0; i < sp.indices.length; i++) h = (h + sp.indices[i] * ((i % 7) + 1)) % 1000003;
     expect(h).toBe(281721);
     expect(Array.from(sp.indices.slice(0, 6))).toEqual([0, 97, 98, 1, 98, 99]);

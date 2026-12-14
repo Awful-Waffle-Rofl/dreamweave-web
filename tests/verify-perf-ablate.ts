@@ -2672,7 +2672,7 @@ describe('floor support (F9)', () => {
       const file = JSON.parse(readFileSync(join(dir, 'notes', 'ablate.json'), 'utf8'));
       expect(file.notes.join('\n')).toMatch(/ONE session only/);
       expect(file.notes.join('\n')).toMatch(/perf-ab/);
-      expect(file.notes.join('\n')).toMatch(/particles and the Veil are nested and shed only the submission/);
+      expect(file.notes.join('\n')).toMatch(/particles are nested and shed only the submission/);
       expect(file.preflight.facts).toMatchObject({ idleSecs: 4000, windowsCpuPct: 7 });
       expect(JSON.parse(readFileSync(join(dir, 'notes', 'records.json'), 'utf8'))).toHaveLength(buildSchedule(['hud.hidden'], 6).length);
     } finally { rmSync(dir, { recursive: true, force: true }); }

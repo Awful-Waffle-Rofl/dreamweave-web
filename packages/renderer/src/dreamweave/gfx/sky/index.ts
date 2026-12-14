@@ -183,7 +183,8 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     rt.debugSwitch(SKY_DEBUG_SWITCH, (on) => { switchOn = on; });
     rt.debugInfo(SKY_DEBUG_INFO, () => ({
       // pending: a build is in flight; gfx-ab waits until no report says so before it captures (WARM_PENDING_JS).
-      wanted, switch: switchOn, state, pending: state === 'baking', lastReason, error: lastError,
+      // built: the baked cube and star catalog are held by the record (the draw census reads this: a Node run has no GL to draw them, so `on` alone cannot say the Veil is ready).
+      wanted, switch: switchOn, state, pending: state === 'baking', lastReason, error: lastError, built: deps.record.faces !== null,
       stars: objects?.starCount ?? null, bakeMs: Math.round(bakeMs), maxPointSize, on: deps.record.on, dataVersion: deps.record.dataVersion,
     }));
 
