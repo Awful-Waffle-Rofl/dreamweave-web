@@ -170,6 +170,19 @@ describe('draw', () => {
   });
 });
 
+describe('a closed view', () => {
+  it('answers an inert marker pass: reading and writing it throws nothing, defines nothing, and the report skips the view', () => {
+    const r = rig();
+    const v = r.host.open()!;
+    v.close();
+    const m = v.markers;
+    expect(() => { m.begin(); m.next(); m.setHemisphere([0, 0, 0], [0, 0, 0]); }).not.toThrow();
+    expect(m.defineMesh(1, [0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2])).toBe(false);
+    expect(m.removeMesh(1)).toBe(false);
+    expect(r.host.report()).toEqual([]);
+  });
+});
+
 describe('the debug report', () => {
   it('lists the marker pass books of every open view and nothing for a closed one', () => {
     const r = rig();
