@@ -226,10 +226,10 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   const calls: unknown[] = [];
   const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
   const cam = {
-    position: v3(10, 20, 30), up: v3(0, 0, 1), fov: 50, quaternion: { tag: 'orig', clone() { return { tag: 'saved' }; }, copy(q: { tag: string }) { calls.push(['restoreQ', q.tag]); } },
-    updateProjectionMatrix() { calls.push(['proj', this.fov]); }, updateMatrixWorld() {}, lookAt(x: number, y: number, z: number) { calls.push(['lookAt', +(x - 10).toFixed(6), +(y - 20).toFixed(6), +(z - 30).toFixed(6)]); },
+    position: v3(10, 20, 30), up: v3(0, 0, 1), fov: 50, quaternion: { tag: 'orig', clone() { return { tag: 'saved' }; }, copy(this: { tag: string }, q: { tag: string }) { calls.push(['restoreQ', q.tag]); this.tag = q.tag; } },
+    updateProjectionMatrix() { calls.push(['proj', this.fov]); }, updateMatrixWorld() {}, lookAt(this: { quaternion: { tag: string } }, x: number, y: number, z: number) { this.quaternion.tag = 'aimed'; calls.push(['lookAt', +(x - 10).toFixed(6), +(y - 20).toFixed(6), +(z - 30).toFixed(6)]); },
   };
-  const aim = runInNewContext(`${AIM_CAMERA_JS}; aimCamera`, { Math }) as (c: unknown, l: unknown, w: number, h: number) => () => void;
+  const aim = runInNewContext(`${AIM_CAMERA_JS}; aimCamera`, { Math }) as (c: unknown, l: unknown, w: number, h: number, sm?: unknown) => () => void;
   const undo = aim(cam, { az: 90, alt: 0, hfov: 90 }, 200, 100);
   const vfov = 2 * Math.atan(Math.tan(Math.PI / 4) * 100 / 200) * 180 / Math.PI;
   eq('aim: az 90 alt 0 looks AC east (three +x), hfov 90 over a 2:1 frame', [calls[1], +(calls[0] as number[])[1].toFixed(6), [cam.up.x, cam.up.y, cam.up.z]], [['lookAt', 1, 0, 0], +vfov.toFixed(6), [0, 1, 0]]);
@@ -241,6 +241,20 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   calls.length = 0;
   aim(cam, null, 100, 100)();
   eq('aim: no look touches nothing', calls, []);
+  // The world draw reads the camera RECORD, so the aimed and the restored pose reach it through sceneManager.publishCameraPose (F1 of the C13a review).
+  const pub: unknown[] = [];
+  const sm = { publishCameraPose: (x: number, y: number, z: number, q: { tag: string }) => { pub.push([x, y, z, q.tag]); } };
+  calls.length = 0;
+  const undoPub = aim(cam, { az: 90, alt: 0, hfov: 90 }, 200, 100, sm);
+  eq('aim: the aimed pose is published to the record (position and the aimed rotation)', pub, [[10, 20, 30, 'aimed']]);
+  pub.length = 0;
+  undoPub();
+  eq('aim: the restore republishes the saved pose', pub, [[10, 20, 30, 'saved']]);
+  pub.length = 0;
+  aim(cam, null, 100, 100, sm)();
+  eq('aim: no look publishes nothing', pub, []);
+  aim(cam, { az: 0, alt: 0, hfov: 90 }, 100, 100)();
+  eq('aim: without a scene manager it still aims and restores (older pages)', pub, []);
   const bad = { ...cam, fov: 50, lookAt() { throw new Error('boom'); } };
   calls.length = 0;
   let threw = false;

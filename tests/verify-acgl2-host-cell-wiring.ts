@@ -3,6 +3,7 @@
  * indoor view, dungeon), the hub's snapshot reaches acgl2 BEFORE its frame begins, three's main pass skips exactly the drawables of the cells acgl2 drew, and an
  * instance without the cell feed keeps three drawing the non-outdoor frames as before.
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -74,7 +75,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     },
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const a = fakeAcgl2(withCells, viewer !== null, refuse, faults);
   const cellHub = new Acgl2CellFeedHub();
   const cellsMap = new Map<number, { visible: boolean }>([[0x59500101, { visible: true }]]);

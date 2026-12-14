@@ -7,7 +7,7 @@
  * thing: the box cannot be known, so the answer is false (the draw is refused, the canvas left empty) rather than a smaller box, and a later draw finds it once it lands.
  * The same holds for a part's degrade level-0 GfxObj.
  */
-import { figureBoundsAc, gfxObjLocalBox, type FigureDegrade, type FigureFrame } from '@ac/world-geom/figureBounds.js';
+import { figureBoundsAc, gfxObjLocalBox, type FigureBoundsOptions, type FigureDegrade, type FigureFrame } from '@ac/world-geom/figureBounds.js';
 import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import type { Out } from '@ac/world-geom/math/types.js';
 import { LruMap } from '@ac/world-geom/LruMap.js';
@@ -23,7 +23,7 @@ export interface ExamineBoundsDeps {
 }
 
 /** `UIHost.figureBoundsOf`: the AC-axes box [minX, minY, minZ, maxX, maxY, maxZ] of `figure` at `frames`, headed `headingDeg`, seeded at the origin; false when the figure has no Setup or no geometry. */
-export type FigureBoundsSource = (figure: CreatureFigure, frames: ArrayLike<FigureFrame | null | undefined> | null | undefined, headingDeg: number, out: Out) => boolean;
+export type FigureBoundsSource = (figure: CreatureFigure, frames: ArrayLike<FigureFrame | null | undefined> | null | undefined, headingDeg: number, out: Out, opts?: FigureBoundsOptions) => boolean;
 
 export function createFigureBoundsSource(deps: ExamineBoundsDeps): FigureBoundsSource {
   const boxes = new LruMap<number, Float64Array>(1024);
@@ -43,13 +43,13 @@ export function createFigureBoundsSource(deps: ExamineBoundsDeps): FigureBoundsS
     for (let i = 0; i < 6; i++) out[i] = b[i];
     return true;
   };
-  return (figure, frames, headingDeg, out) => {
+  return (figure, frames, headingDeg, out, opts) => {
     const setup = figure.setupId ? deps.loadSetup(figure.setupId) : null;
     if (!setup) return false;
     partChanges.clear();
     for (const c of figure.desc?.animPartChanges ?? []) partChanges.set(c.partIndex, c.partId);
     incomplete = false;
-    const any = figureBoundsAc(setup, partChanges, frames, figure.objScale ?? 1, headingDeg, gfxBox, deps.degrade, out);
+    const any = figureBoundsAc(setup, partChanges, frames, figure.objScale ?? 1, headingDeg, gfxBox, deps.degrade, out, opts);
     return any && !incomplete;
   };
 }

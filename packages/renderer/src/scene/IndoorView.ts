@@ -115,41 +115,7 @@ export function cellPortalGraph(cellIds: Iterable<number>, data: (cellId: number
   return cellPortalGraphAt(cellIds, data, threeVertex);
 }
 
-const gateFrustum = new THREE.Frustum();
-const gateProj = new THREE.Matrix4();
-const gateEye = new THREE.Vector3();
-
-/**
- * The building-portal gates' view for this frame (applySurfaceCellVisibility):
- * the camera's position and frustum, AC world coordinates (three (X, Y, Z) =
- * AC (x, z, y)). The CAMERA alone, as retail: PView::ConstructView
- * (CBldPortal) @ 005a59a0 tests Render::FrameCurrent->viewer against the
- * portal plane, so a doorway's stab cells and its punch (PortalPunch.ts)
- * draw only from its open side for the camera.
- * BUG.doorway-pvs-over-terrain — the player was a second viewpoint: while
- * the camera trailed through a doorway with the player already out (or in),
- * the doorway's punch drew from its closed side. Its mark pass covered the
- * doorway seen from inside, so the road / blend overlays outside the door
- * skipped those pixels (the cobblestones flashed out and in at the
- * threshold), and its erase pass wrote far depth over the terrain there
- * (what lies past the hill showed through it). `out` keeps its viewpoint and
- * plane objects; its first viewpoint is set and the list cut to one.
- */
-export function cameraGateView(camera: THREE.Camera, out: SurfaceView): SurfaceView {
-  camera.getWorldPosition(gateEye);
-  gateProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  gateFrustum.setFromProjectionMatrix(gateProj);
-  const vp = out.viewpoints[0] ?? { x: 0, y: 0, z: 0 };
-  vp.x = gateEye.x; vp.y = gateEye.z; vp.z = gateEye.y;
-  out.viewpoints.length = 0;
-  out.viewpoints.push(vp);
-  for (let i = 0; i < 6; i++) {
-    const p = gateFrustum.planes[i];
-    const fp = out.frustum[i] ?? (out.frustum[i] = { nx: 0, ny: 0, nz: 0, d: 0 });
-    fp.nx = p.normal.x; fp.ny = p.normal.z; fp.nz = p.normal.y; fp.d = p.constant;
-  }
-  return out;
-}
+export { cameraGateView } from './cameraGateView.js';
 
 /**
  * The screen rectangle a portal polygon covers inside `parent`, written to `out`; false when nothing is left

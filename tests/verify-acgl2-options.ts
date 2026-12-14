@@ -9,6 +9,7 @@
  * anisotropy), Degrade Distance, Adaptive Degrade (+ Bias), Distant Terrain Detail, and the carried-but-pending rows (Environment / Landscape
  * Detail Textures, Multiple Pass Alpha).
  */
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -56,7 +57,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   const sun = new THREE.DirectionalLight();
   // The host's own source set, built from the real classes: what main.ts passes (acgl2FrameSources) is what is tested.
   const builder = new FrameInputBuilder({
-    camera,
+    camera: recordOfCamera(camera),
     ...acgl2FrameSources({
       degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
       farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
