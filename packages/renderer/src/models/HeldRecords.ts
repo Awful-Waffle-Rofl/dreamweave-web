@@ -40,21 +40,21 @@ export function findHeldCopy(holder: ObjectRecord, guid: number): ObjectRecord |
 }
 
 /**
- * The wield step's record write: item `guid` is held by `holder` at `loc`, built with `placement` (NaN = none), from the Setup and ObjScale in `info`. An earlier copy of the SAME item
+ * The wield step's record write: item `guid` is held by `holder` at `loc`, built with `placement` (NaN = none), from the Setup and ObjScale in `info` (without it the copy has no composed pose). An earlier copy of the SAME item
  * anywhere under the holder is replaced (`CPhysicsObj::set_parent` takes the object off its previous holder; several different children can share a location): `release` runs on it
  * BEFORE its record goes back to the pool, so its scripts are stopped while the record is still theirs (a stop after the drop finds a pooled record that the next copy is handed). The new copy
  * gets a record of its own, appended to the list. Returns it. Not per frame.
  */
 export function fileHeldCopy(
-  holder: ObjectRecord, guid: number, loc: number, placement: number, info: HeldCopyInfo, release?: (copy: ObjectRecord) => void,
+  holder: ObjectRecord, guid: number, loc: number, placement: number, info: HeldCopyInfo | undefined, release?: (copy: ObjectRecord) => void,
 ): ObjectRecord {
   for (let prior = findHeldCopy(holder, guid); prior !== undefined; prior = findHeldCopy(holder, guid)) dropHeldCopy(prior, release);
   const r = pool.pop() ?? new ObjectRecord();
   holder.held.push(r);
   holderOf.set(r, holder);
   r.heldGuid = guid; r.heldLoc = loc; r.heldPlacement = placement;
-  r.objScale = info.objScale > 0 ? info.objScale : 1;
-  infoOf.set(r, { setupId: info.setupId, objScale: r.objScale });
+  r.objScale = info !== undefined && info.objScale > 0 ? info.objScale : 1;
+  if (info !== undefined) infoOf.set(r, { setupId: info.setupId, objScale: r.objScale }); // filed without them (a test fixture): the copy has no composed pose
   return r;
 }
 

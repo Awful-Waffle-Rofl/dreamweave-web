@@ -11,7 +11,7 @@
  *                           uses bar in the pack and on a toolbar shortcut
  *   toolbar-relog           an item dragged onto toolbar slot 1 is still there after a relog
  *   shield-relog            webac#26: a wielded shield DRAWS the same pose after a relog as right after equipping
- *                           (acDebug.heldPose: the holding frame and every part's applied placement frame), not the
+ *                           (the resolved placement frame in the "[Wield] Attached" line, C1b-3d-3), not the
  *                           same requested placement id (1999 shields fall back from 6 to frame 0)
  *   running-jump-coast      BUG.remote-running-jump-snapback: a running jump with W let go mid-air coasts v / ln 20
  *                           after landing (retail calc_friction @ 0050ee70), not a dead stop
@@ -31,7 +31,6 @@
  */
 import type { AgentResult } from '../../packages/renderer/src/agent/types.ts';
 import { capacityBarFraction, structureBarFraction } from '../../packages/renderer/src/ui/structureBar.ts';
-import { type HeldPose, heldPoseDifferences } from '../../packages/renderer/src/models/HeldPose.ts';
 import { INVENTORY_KINDS, compassPoint } from '../../packages/renderer/src/agent/format.ts';
 import { shortcutDropRefusal1999 } from '../../packages/renderer/src/network/itemShortcutRestore.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -1050,50 +1049,24 @@ export function lastWield(lines: string[], name: string): WieldLine | null {
 /** EquipMask Shield (ACE EquipMask.cs 0x00200000). */
 export const SHIELD_SLOT = 0x00200000;
 
-/** acDebug.heldPose(guid): the pose the player's held copy draws (HeldPose), null when none hangs, 'no-hook' without acDebug. */
-export const heldPoseJs = (guid: number): string =>
-  `(() => { const d = window.acDebug; if (!d || !d.heldPose) return 'no-hook'; return d.heldPose(${guid >>> 0}); })()`;
-
 /**
- * The shield-relog verdict: what the copy DRAWS after the relog against right after equipping. The requested
+ * The shield-relog verdict: what the copy is filed at after the relog against right after equipping. The requested
  * placement id is not the pose: the 1999 shields have no Shield (6) frame, so a re-equip's 6 and the login's 0
- * both draw frame 0 (CPartArray::SetPlacementFrame's fallback, webac#26). Compares the drawn transforms
- * (heldPoseDifferences); without poses, the resolved frame ids from the attach lines; never the requested ids.
+ * both resolve to frame 0 (CPartArray::SetPlacementFrame's fallback, webac#26). The attach line logs the RESOLVED
+ * frame id (`frame=`), and the held copy's pose is composed from it, so equal frames are equal poses; never the requested ids.
  */
-export function judgeShieldRelog(
-  first: { line: WieldLine; pose: HeldPose | null },
-  second: { line: WieldLine; pose: HeldPose | null },
-): { ok: boolean; detail: string } {
-  const label = (x: { line: WieldLine; pose: HeldPose | null }): string => {
-    const frame = x.pose ? x.pose.frame : x.line.frame;
+export function judgeShieldRelog(first: { line: WieldLine }, second: { line: WieldLine }): { ok: boolean; detail: string } {
+  const label = (x: { line: WieldLine }): string => {
+    const frame = x.line.frame;
     const req = `placement ${x.line.placement}`;
     return `${frame === undefined || frame === x.line.placement ? req : `${req} → frame ${frame ?? 'identity'}`} (${x.line.source || '?'})`;
   };
   const what = `${label(first)} right after equipping, ${label(second)} after the relog`;
-  if (first.pose && second.pose) {
-    const diffs = heldPoseDifferences(first.pose, second.pose);
-    return diffs.length ? { ok: false, detail: `${what}: the relog draws it differently (${diffs.join('; ')}) (webac#26)` }
-      : { ok: true, detail: `${what}: the same pose (holding frame and all ${first.pose.parts.length} parts)` };
-  }
   if (first.line.frame !== undefined && second.line.frame !== undefined) {
-    return first.line.frame === second.line.frame ? { ok: true, detail: `${what}: the same placement frame (no pose to compare)` }
+    return first.line.frame === second.line.frame ? { ok: true, detail: `${what}: the same placement frame` }
       : { ok: false, detail: `${what}: a different placement frame (webac#26)` };
   }
-  return { ok: false, detail: `${what}: can't tell what it draws (no acDebug.heldPose and no frame= in the attach line)` };
-}
-
-/** Wait for the held copy of `guid` and read its pose once it stops changing (a streamed re-attach rebuilds it). */
-async function settledHeldPose(ctx: StepContext, guid: number): Promise<HeldPose | null> {
-  const { driver } = ctx;
-  let last: HeldPose | null = null;
-  for (let i = 0; i < 20; i++) {
-    const p = await driver.evaluate<HeldPose | null | 'no-hook'>(heldPoseJs(guid));
-    if (p === 'no-hook' || p === undefined) return null;
-    if (p && last && heldPoseDifferences(last, p).length === 0) return p;
-    last = p ?? null;
-    await driver.sleep(500);
-  }
-  return last;
+  return { ok: false, detail: `${what}: can't tell what it draws (no frame= in the attach line)` };
 }
 
 export function shieldRelogStep(opts: RegressionOptions = {}): Step {
@@ -1124,7 +1097,6 @@ export function shieldRelogStep(opts: RegressionOptions = {}): Step {
       for (let i = 0; i < 20 && !first; i++) { await driver.sleep(500); first = lastWield(driver.consoleLines().slice(mark), shield.name); }
       const screenshots = await shots(ctx, 'shield-equipped');
       if (!first) return fail(`${note}equipped ${shield.name} (${msg(r)}), but the client logged no "[Wield] Attached ${shield.name}" within 10 s`, { screenshots, allow: [ADMIN_CHATTER] });
-      const firstPose = await settledHeldPose(ctx, shield.guid);
       first = lastWield(driver.consoleLines().slice(mark), shield.name) ?? first;
       const relogMark = driver.consoleLines().length;
       const back = await relog(ctx);
@@ -1133,9 +1105,8 @@ export function shieldRelogStep(opts: RegressionOptions = {}): Step {
       for (let i = 0; i < 30 && !second; i++) { second = lastWield(driver.consoleLines().slice(relogMark), shield.name); if (!second) await driver.sleep(500); }
       screenshots.push(...await shots(ctx, 'shield-after-relog'));
       if (!second) return fail(`${note}after the relog the client logged no "[Wield] Attached ${shield.name}"`, { screenshots, allow: [ADMIN_CHATTER] });
-      const secondPose = await settledHeldPose(ctx, shield.guid);
       second = lastWield(driver.consoleLines().slice(relogMark), shield.name) ?? second;
-      const v = judgeShieldRelog({ line: first, pose: firstPose }, { line: second, pose: secondPose });
+      const v = judgeShieldRelog({ line: first }, { line: second });
       return v.ok ? ok(`${note}${shield.name}: ${v.detail}`, { screenshots, allow: [ADMIN_CHATTER] })
         : fail(`${note}${shield.name}: ${v.detail}`, { screenshots, allow: [ADMIN_CHATTER] });
     },

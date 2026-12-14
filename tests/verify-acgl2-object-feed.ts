@@ -30,7 +30,8 @@ import { applyViewerFade, withoutViewerFade } from '../packages/renderer/src/sce
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { createObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { dropHeldRecordsOf } from '../packages/renderer/src/models/HeldRecords.ts';
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
@@ -284,7 +285,7 @@ describe('the recorded session', () => {
   const held = objs.filter((o) => o.wielderId);
 
   // The fixture objects are shared by the tests of this block: whatever a test hung on them (a held-copy node, a per-part flag) goes in every case, pass or fail.
-  afterEach(() => { for (const o of objs) if (o.mesh) { const copies: THREE.Object3D[] = []; o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) copies.push(n); }); for (const c of copies) takeCopyOff(c); refreshRecord(o.mesh); } });
+  afterEach(() => { for (const o of objs) if (o.mesh) { if (o.record !== undefined) dropHeldRecordsOf(o.record); refreshRecord(o.mesh); } });
 
   it('the recording is what these tests assume', () => {
     expect(created.length).toBe(65);
@@ -436,7 +437,7 @@ describe('the recorded session', () => {
     const r = rig(objs);
     const holder = withMesh.find((o) => o.guid === held[0].wielderId)!;
     expect(holder).toBeTruthy();
-    const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData[WIELDED_PLACEMENT_KEY] = 3;
+    const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData.acWieldedPlacement = 3;
     hangCopy(holder.mesh.getObjectByName('part_2')!, copy);
     r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2, KNOBS({ recolour: true }));
     expect(r.errors).toEqual([]);

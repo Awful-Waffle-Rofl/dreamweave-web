@@ -30,7 +30,7 @@ import {
 } from './_harness/worldGeomHeldCases.js';
 import { HELD_REAL_GOLDEN, HELD_SYNTHETIC_GOLDEN, type HeldGoldenCase } from './_harness/worldGeomHeldGoldenValues.js';
 import { HeldCopyPoses, type HeldBase, type HeldPoseHost } from '../packages/renderer/src/world/HeldCopyPose.js';
-import { dropHeldRecordsOf, holdCopyRecord } from '../packages/renderer/src/models/HeldRecords.js';
+import { dropHeldRecordsOf, fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { NO_PART, makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
 import { setPartFramePublisher } from '../packages/renderer/src/models/PartRecordLink.js';
 
@@ -96,8 +96,7 @@ function rig(rx: RootXform, holderSetup: SetupPartsSource, itemSetup: SetupParts
     baseOf: (h): HeldBase | null => { if (h !== holder) return null; base.frames = current; return base; },
     setupOf: (id) => setups.get(id) ?? null,
   };
-  const copyRoot = {};
-  const copy = holdCopyRecord(holder, copyRoot, 0x80000001, LOC, placement, { setupId: ITEM_SETUP, objScale });
+  const copy = fileHeldCopy(holder, 0x80000001, LOC, placement, { setupId: ITEM_SETUP, objScale });
   copy.wantPartFrames = 1;
   return { poses: new HeldCopyPoses(host), holder, copy, setFrames: (f) => { current = f; } };
 }
@@ -200,7 +199,7 @@ describe('what the writer refuses to compose', () => {
     expect(r.poses.publishCopy(r.copy, 1)).toBe(true);
     r.holder.held.length = 0;
     expect(r.poses.publishCopy(other, 1)).toBe(false);
-    const noInfo = holdCopyRecord(r.holder, {}, 0x80000002, LOC, 0);
+    const noInfo = fileHeldCopy(r.holder, 0x80000002, LOC, 0, undefined);
     noInfo.wantPartFrames = 1;
     r.poses.publish(r.holder, 2);
     expect(noInfo.partFrameStamp).toBe(0);
@@ -224,7 +223,7 @@ describe('an item Setup that is not there yet is asked for again (a failed resol
           return itemSetup();
         },
       };
-      const copy = holdCopyRecord(holder, {}, 0x80000001, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
+      const copy = fileHeldCopy(holder, 0x80000001, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
       copy.wantPartFrames = 1;
       const poses = new HeldCopyPoses(host);
       poses.publish(holder, 1); // the item Setup is not there: no part frames this frame
@@ -242,36 +241,35 @@ describe('an item Setup that is not there yet is asked for again (a failed resol
   }
 });
 
-describe('a nested copy (a dart hung on a copy\'s own part by the old tree\'s name collision)', () => {
-  it('composes from the outer copy\'s record and its placement frames, holder first', () => {
+describe('a dart on its atlatl (the old tree\'s part_N name collision nested it; retail and the record path do not)', () => {
+  it('are SIBLINGS on the holder, each composed from the HOLDER\'s part at its own hold and scale; a copy that holds a copy composes nothing', () => {
     const c = syntheticCases().find((s) => s.key.startsWith('synth|') && s.rx === ROOTS[2] && s.partScale === null)!;
     const holderSetup = holderSetupFor(null, c.hold);
-    // The outer item (the atlatl) has a holding location on its part 1; the dart is hung there.
     const outer = fakeSetup(ITEM_PARTS, [[LOC, 1, HOLDS[1].frame]], [[0, ITEM_PARTS]]);
     const dartSetup = fakeSetup(ITEM_PARTS, [], [[0, ITEM_PARTS]]);
     const DART = 0x02000300;
     const setups = new Map<number, SetupPartsSource>([[HOLDER_SETUP, holderSetup], [ITEM_SETUP, outer], [DART, dartSetup]]);
     const holder = holderRecord(c.rx);
     const host: HeldPoseHost = { baseOf: (h) => (h === holder ? { setupId: HOLDER_SETUP, placement: PLACEMENT_RESTING, frames: HOLDER_PARTS.map((p) => p.frame) } : null), setupOf: (id) => setups.get(id) ?? null };
-    const atlatl = holdCopyRecord(holder, {}, 0x80000010, LOC, 0, { setupId: ITEM_SETUP, objScale: 1.2 });
-    const dart = holdCopyRecord(atlatl, {}, 0x80000011, LOC, 0, { setupId: DART, objScale: 0.9 });
-    dart.wantPartFrames = 1; // only the dart is wanted: the atlatl must be composed for it all the same
+    const atlatl = fileHeldCopy(holder, 0x80000010, LOC, 0, { setupId: ITEM_SETUP, objScale: 1.2 });
+    const dart = fileHeldCopy(holder, 0x80000011, LOC, 0, { setupId: DART, objScale: 0.9 }); // the same location, filed on the HOLDER
+    expect(holder.held).toEqual([atlatl, dart]);
+    dart.wantPartFrames = 1; // only the dart is wanted: the atlatl needs no composing for it
     const poses = new HeldCopyPoses(host);
     poses.publish(holder, 3);
-    expect(atlatl.partFrameStamp).toBe(3);
+    expect(atlatl.partFrameStamp).toBe(0);
     expect(dart.partFrameStamp).toBe(3);
-    // The dart's pose is the atlatl's part 1 world frame composed with the dart's hold (the same rule one level down): its root sits where the atlatl's part 1 + hold offset puts it.
-    const part1 = v3(), q1 = q4();
-    atlatl.partWorldFrameInto(1, part1, q1);
-    const d = Math.hypot(dart.pos[0] - part1.x, dart.pos[1] - part1.y, dart.pos[2] - part1.z);
-    expect(d).toBeLessThan(0.3); // the hold offset is 0.11 m; a dart left at the origin or on the holder's part is metres away
-    expect(d).toBeGreaterThan(0.01);
     expect(dart.objScale).toBe(0.9);
-    // A direct publishCopy of the dart composes the same pose.
+    // The dart's pose equals the one a lone item of its setup at that hold gets (the holder's part, not the atlatl's): it does not depend on the atlatl.
     const keep = Array.from(dart.pos);
-    dart.pos.fill(0);
-    expect(poses.publishCopy(dart, 4)).toBe(true);
-    for (let i = 0; i < 3; i++) expect(dart.pos[i]).toBeCloseTo(keep[i], 12);
+    dropHeldRecordsOf(holder);
+    const alone = fileHeldCopy(holder, 0x80000011, LOC, 0, { setupId: DART, objScale: 0.9 });
+    alone.wantPartFrames = 1;
+    expect(poses.publishCopy(alone, 4)).toBe(true);
+    for (let i = 0; i < 3; i++) expect(alone.pos[i]).toBeCloseTo(keep[i], 12);
+    // A copy filed on another copy has no pose (a copy never holds a copy).
+    const inner = fileHeldCopy(alone, 0x80000012, LOC, 0, { setupId: DART, objScale: 1 });
+    expect(poses.publishCopy(inner, 5)).toBe(false);
     dropHeldRecordsOf(holder);
   });
 });
@@ -282,7 +280,7 @@ describe('a held copy\'s emitter frame source', () => {
   const ROOT = (): { userData: Record<string, unknown>; parent: null } => ({ userData: {}, parent: null });
   const heldRec = (): { rec: ObjectRecord; holder: ObjectRecord } => {
     const holder = new ObjectRecord();
-    const rec = holdCopyRecord(holder, {}, 0x80000020, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
+    const rec = fileHeldCopy(holder, 0x80000020, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
     return { rec, holder };
   };
 
@@ -396,7 +394,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held copy\'s record pose equal
     const rec = holderRecord(rx);
     const setups = new Map<number, SetupPartsSource>([[c.holderId, holder], [c.itemId, item]]);
     const host: HeldPoseHost = { baseOf: (h) => (h === rec ? { setupId: c.holderId, placement: PLACEMENT_RESTING, frames: null } : null), setupOf: (id) => setups.get(id) ?? null };
-    const copy = holdCopyRecord(rec, {}, 0x80000001, c.location, c.placement, { setupId: c.itemId, objScale: c.objScale });
+    const copy = fileHeldCopy(rec, 0x80000001, c.location, c.placement, { setupId: c.itemId, objScale: c.objScale });
     copy.wantPartFrames = 1;
     new HeldCopyPoses(host).publish(rec, 2);
     const g = HELD_REAL_GOLDEN[c.key];

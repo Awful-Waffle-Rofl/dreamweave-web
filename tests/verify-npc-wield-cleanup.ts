@@ -19,26 +19,25 @@
  * the inverse of the ParentEvent attach path was missing.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
-import { attachHeldChild, destroyDrawnTree, heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { dropHeldCopy, fileHeldCopy, findHeldCopy, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const REPO = resolve(__dirname, '..');
 const MAIN_TS = readFileSync(resolve(REPO, 'packages/renderer/src/main.ts'), 'utf-8');
 
-describe('FAITHFUL.276 — NPC wielded-item detach on destroy', () => {
-  it("attachWieldedToCreature stamps wieldedGuid (via attachHeldChild) + wielderGuid into userData", async () => {
+describe('FAITHFUL.276 - NPC wielded-item detach on destroy', () => {
+  it("attachWieldedToCreature files the item as a copy record on the creature's own record (C1b-3d-3: no copy node)", () => {
     const block = MAIN_TS.match(/function attachWieldedToCreature[\s\S]+?\n  \}/)?.[0] ?? '';
-    expect(block).toContain('itemMesh.userData.wielderGuid = creatureGuid');
-    const THREE = await import('three');
-    const { attachHeldChild } = await import('../packages/renderer/src/models/WieldedItemVisual.js');
-    const root = new THREE.Group(); const part = new THREE.Group(); root.add(part);
-    const mesh = new THREE.Group();
-    attachHeldChild(root, part, mesh, 1, 0x80000199);
-    expect(mesh.name).toBe('wielded_1');
-    expect(mesh.userData.wieldedGuid).toBe(0x80000199);
-    expect(mesh.parent).toBe(part);
+    expect(block).toContain('fileWieldedCopy(creature.record, visual, wieldedGuid, parentLocation, placement)');
+    const creature = new ObjectRecord();
+    const copy = fileHeldCopy(creature, 0x80000199, 1, 3, { setupId: 0x02000001, objScale: 1 });
+    expect(findHeldCopy(creature, 0x80000199)).toBe(copy);
+    expect(copy.heldGuid).toBe(0x80000199);
+    expect(copy.heldLoc).toBe(1);
+    expect(creature.held).toEqual([copy]);
+    dropHeldCopy(copy);
   });
 
   it("detachWieldedItemFromAnyWielder function exists with correct signature", () => {
@@ -47,28 +46,25 @@ describe('FAITHFUL.276 — NPC wielded-item detach on destroy', () => {
     expect(MAIN_TS).toMatch(/function detachWieldedItemFromAnyWielder\(wieldedGuid: number\): number \| null/);
   });
 
-  it("detach helper walks all server objects + matches by wieldedGuid in userData", () => {
+  it("detach helper walks all server objects + matches the copy by the item's guid on each record", () => {
     const block = MAIN_TS.match(/function detachWieldedItemFromAnyWielder[\s\S]+?\n  \}/)?.[0] ?? '';
     expect(block).toContain('serverObjectManager.getAllObjects().values()');
-    expect(block).toContain("obj.name?.startsWith('wielded_')");
-    expect(block).toContain('obj.userData?.wieldedGuid === wieldedGuid');
+    expect(block).toContain('findHeldCopy(so.record, wieldedGuid)');
+    expect(block).toContain('findHeldCopy(serverObjectManager.records.self, wieldedGuid)');
   });
 
-  // FX.relog-leak — was a source-text pin on `m.parent?.remove(m)`; the helper now destroys each
-  // match through destroyDrawnTree (stopped, removed and its geometry freed): drive that for real.
-  it("detach helper removes matched meshes from their parents (and frees them)", () => {
-    const creature = new THREE.Group();
-    const hand = new THREE.Group(); hand.name = 'part_0'; creature.add(hand);
-    const geo = new THREE.BufferGeometry();
-    const weapon = new THREE.Group(); weapon.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial()));
-    attachHeldChild(creature, hand, weapon, 1, 0x80000042);
-    let disposed = 0; geo.addEventListener('dispose', () => { disposed++; });
-    const stopped: THREE.Object3D[] = [];
-    for (const m of heldCopiesUnder(creature, 0x80000042)) destroyDrawnTree(m, { stop: (a) => stopped.push(a) });
-    expect(weapon.parent).toBeNull();
-    expect(heldCopiesUnder(creature)).toHaveLength(0);
-    expect(stopped).toEqual([weapon]);
-    expect(disposed).toBe(1);
+  // FX.relog-leak - the helper drops each match through dropHeldCopy: its scripts are stopped while the record is still the copy's own, then the record goes back to the pool.
+  it("detach helper hands the copy's record back (stopped first) and the holder's list forgets it", () => {
+    const creature = new ObjectRecord();
+    const copy = fileHeldCopy(creature, 0x80000042, 1, NaN, undefined);
+    const pool = heldRecordPoolSize();
+    const stopped: Array<{ rec: ObjectRecord; guid: number }> = [];
+    dropHeldCopy(copy, (r) => stopped.push({ rec: r, guid: r.heldGuid }));
+    expect(creature.held).toHaveLength(0);
+    expect(findHeldCopy(creature, 0x80000042)).toBeUndefined();
+    expect(stopped).toEqual([{ rec: copy, guid: 0x80000042 }]); // the release saw the record while it was still the copy's
+    expect(heldRecordPoolSize()).toBe(pool + 1);
+    expect(copy.heldGuid).toBe(0); // reset, pooled
   });
 
   it("detach helper exits early after finding the first wielder (item can only be held by one)", () => {
@@ -87,7 +83,7 @@ describe('FAITHFUL.276 — NPC wielded-item detach on destroy', () => {
   });
 
   it("FAITHFUL.276 comments cite the gap being closed (orphaned mesh on creature death)", () => {
-    expect(MAIN_TS).toMatch(/FAITHFUL\.276[\s\S]+?orphaned/);
+    expect(MAIN_TS).toMatch(/FAITHFUL\.276[\s\S]+?(destroyed|leave the wielder)/);
     expect(MAIN_TS).toMatch(/FAITHFUL\.276[\s\S]+?(creature death|DestroyObject|despawn)/);
   });
 });

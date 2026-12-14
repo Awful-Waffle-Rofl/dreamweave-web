@@ -24,14 +24,11 @@ import {
 } from '../packages/network/src/MessageSerializer.js';
 import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
 import { buildInventoryEntry, type InventoryEntrySource } from '../packages/renderer/src/network/objectSubjectRouting.js';
-import {
-  buildWieldedItemMesh, createObjectPlacement, heldItemPlacement, itemVisualDescOf, type WieldedMeshBuilder,
-} from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { createObjectPlacement, heldItemPlacement, itemVisualDescOf } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { placementFrameOf, PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
-import * as THREE from 'three';
 
 const PLAYER = 0x50000003;
 const BUCKLER = 0x80000101;
@@ -76,14 +73,6 @@ function parseCreate(eol: Uint8Array): CreateObjectData {
   return obj;
 }
 
-function recordingBuilder() {
-  const calls: number[] = [];
-  const builder: WieldedMeshBuilder = {
-    createSetupMeshWithOverrides: (_setup, placement) => { calls.push(placement!); return new THREE.Group(); },
-  };
-  return { builder, calls };
-}
-
 describe('webac#26: a 1999 shield restored at login poses as it does after a re-equip', () => {
   const buckler = parseCreate(translate(wieldedCreate1999({
     guid: BUCKLER, setup: BUCKLER_SETUP, parentLoc: PARENT_SHIELD, name: 'Buckler', validLoc: 0x200000,
@@ -97,12 +86,10 @@ describe('webac#26: a 1999 shield restored at login poses as it does after a re-
     expect(buckler.initialMotion).toBeUndefined();
   });
 
-  it('its held mesh is built at Default (0), as set_description leaves it, not Resting', () => {
+  it('its held copy is filed at Default (0), as set_description leaves it, not Resting', () => {
     const entry = buildInventoryEntry(buckler as unknown as InventoryEntrySource);
     expect(entry.visualDesc?.placement).toBe(0);
-    const { builder, calls } = recordingBuilder();
-    buildWieldedItemMesh(builder, entry.visualDesc!, undefined, () => null); // the login attach (CreateObject)
-    expect(calls).toEqual([0]);
+    expect(heldItemPlacement(undefined, entry.visualDesc!)).toBe(0); // the login attach (CreateObject): what fileWieldedCopy files
   });
 
   it('the re-equip ParentEvent still wins with its own placement (Shield 6)', () => {
@@ -117,9 +104,7 @@ describe('webac#26: a 1999 shield restored at login poses as it does after a re-
       if (d.type === 'direct') h.handleMessage(d);
     }
     expect(parent).toMatchObject({ parentLocation: PARENT_SHIELD, placement: PLACEMENT_SHIELD });
-    const { builder, calls } = recordingBuilder();
-    buildWieldedItemMesh(builder, buildInventoryEntry(buckler as unknown as InventoryEntrySource).visualDesc!, parent!.placement, () => null);
-    expect(calls).toEqual([PLACEMENT_SHIELD]);
+    expect(heldItemPlacement(parent!.placement, buildInventoryEntry(buckler as unknown as InventoryEntrySource).visualDesc!)).toBe(PLACEMENT_SHIELD);
   });
 
   it('a 1999 dagger restored at login keeps the ANIMFRAME the server sent (RightHandCombat)', () => {

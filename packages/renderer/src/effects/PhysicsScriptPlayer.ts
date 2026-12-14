@@ -30,6 +30,7 @@ import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
+import { holderRecordOf } from '../models/HeldRecords.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
@@ -1058,6 +1059,7 @@ export class PhysicsScriptPlayer {
     let n = 0;
     for (const anchor of holders) {
       if (this.suspendedAnchors.has(anchor)) continue;
+      if (anchor.heldGuid !== 0) { if (holderRecordOf(anchor) === undefined) n++; continue; } // a held copy has no node (C1b-3d-3): it is attached while it is on its holder's list
       const node = this.nodeOf(anchor);
       if (!node || !inScene(node)) n++;
     }

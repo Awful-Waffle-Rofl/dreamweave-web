@@ -12,7 +12,8 @@ import { MaterialFactory } from '../../packages/renderer/src/models/MaterialFact
 import { ModelRenderer } from '../../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 import { TextureManager } from '../../packages/renderer/src/models/TextureManager.js';
-import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
+import { itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
+import { attachHeldChild, buildWieldedItemMesh } from '../../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3)
 import { PLACEMENT_RESTING, getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
 import { oneProgOn, elidePartsOn } from '../../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { applyPartTransforms, collectPartObjects } from '../../packages/renderer/src/animation/AnimatedEntity.js';

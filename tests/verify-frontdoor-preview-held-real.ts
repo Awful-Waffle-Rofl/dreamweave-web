@@ -32,7 +32,7 @@ import { heldRoots, type HeldItemLook } from '../packages/renderer/src/dreamweav
 import { createLocalPortal, type LocalPortalDir, type LocalPortalFile } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { collectLiveResources } from '../packages/renderer/src/models/ResourceSweep.js';
-import { heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { heldCopiesUnder } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js';
 import { buildChargenSet, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 

@@ -20,7 +20,7 @@ import { PreviewController, type ControllerEnv, type PreviewStatus, type ShownFi
 import { PreviewFigures, type BuiltFigure, type CharacterLook, type PreviewFiguresOptions } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/held.js';
 import type { LocalPortalLike } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
-import { heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { heldCopiesUnder } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 

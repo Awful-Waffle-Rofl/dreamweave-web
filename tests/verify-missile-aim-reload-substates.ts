@@ -135,23 +135,22 @@ describe('BUG.own-ammo-pickup-event-ignored — PickupEvent for an untracked gui
   });
 });
 
-describe('attachHeldChild — CHILDLIST::add_child @ 0051b270 appends; only the same item is replaced', () => {
-  it('the atlatl dart at RightHand leaves the atlatl (also RightHand) in the hand; re-parenting the dart replaces only it', async () => {
-    const THREE = await import('three');
-    const { attachHeldChild } = await import('../packages/renderer/src/models/WieldedItemVisual.js');
-    const root = new THREE.Group();
-    const hand = new THREE.Group(); hand.name = 'part_15';
-    const other = new THREE.Group(); other.name = 'part_9';
-    root.add(hand, other);
-    const atlatl = new THREE.Group(), dart1 = new THREE.Group(), dart2 = new THREE.Group();
-    expect(attachHeldChild(root, hand, atlatl, 1, 0x8000bbca)).toEqual([]);
-    expect(attachHeldChild(root, hand, dart1, 1, 0x80001462)).toEqual([]);
-    expect(hand.children).toEqual([atlatl, dart1]);
-    expect(atlatl.name).toBe('wielded_1');
-    expect(dart1.userData.wieldedGuid).toBe(0x80001462);
-    // The same dart parented again (the next reload) — even on another part — replaces its old copy only.
-    expect(attachHeldChild(root, other, dart2, 1, 0x80001462)).toEqual([dart1]);
-    expect(hand.children).toEqual([atlatl]);
-    expect(other.children).toEqual([dart2]);
+describe('fileHeldCopy - CHILDLIST::add_child @ 0051b270 appends; only the same item is replaced', () => {
+  it('the atlatl dart at RightHand leaves the atlatl (also RightHand) in the hand as its SIBLING; re-parenting the dart replaces only it', async () => {
+    const { ObjectRecord } = await import('@ac/world-geom/records/objectRecord.js');
+    const { fileHeldCopy, dropHeldRecordsOf } = await import('../packages/renderer/src/models/HeldRecords.js');
+    const holder = new ObjectRecord();
+    const released: number[] = [];
+    const atlatl = fileHeldCopy(holder, 0x8000bbca, 1, NaN, { setupId: 1, objScale: 1 }, (r) => released.push(r.heldGuid));
+    const dart1 = fileHeldCopy(holder, 0x80001462, 1, NaN, { setupId: 2, objScale: 1 }, (r) => released.push(r.heldGuid));
+    expect(released).toEqual([]);
+    expect(holder.held).toEqual([atlatl, dart1]); // two siblings on the HOLDER, the same location; the dart never nests on the atlatl (fdf0e334 did that only through a part_N name collision)
+    expect(atlatl.held).toEqual([]);
+    // The same dart parented again (the next reload) replaces its old copy only: the old one is released (scripts stopped) first, the atlatl stays.
+    const dart2 = fileHeldCopy(holder, 0x80001462, 1, NaN, { setupId: 2, objScale: 1 }, (r) => released.push(r.heldGuid));
+    expect(released).toEqual([0x80001462]);
+    expect(holder.held).toEqual([atlatl, dart2]);
+    expect(dart2).not.toBe(dart1);
+    dropHeldRecordsOf(holder);
   });
 });
