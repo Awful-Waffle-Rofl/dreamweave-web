@@ -103,8 +103,8 @@ describe('perfVerdict: candidate against parent, not worse within a tolerance', 
 
 describe('crossoverEstimate: group sizes and the round boundary', () => {
   it('the reported sd weights the groups by their size (n - 1); the mean is the mean of the round MEANS, not of the pooled reps', () => {
-    const e = crossoverEstimate([[0, 2], [10, 10, 10, 10, 10, 12]]); // sample variances 2 and 0.8, sizes 2 and 6
-    expect(e.sd).toBeCloseTo(Math.sqrt((1 * 2 + 5 * 0.8) / 6), 12);
+    const e = crossoverEstimate([[0, 2], [10, 10, 10, 10, 10, 12]]); // sample variances 2 and 2/3, sizes 2 and 6
+    expect(e.sd).toBeCloseTo(Math.sqrt((1 * 2 + 5 * (2 / 3)) / 6), 12);
     expect(e.mean).toBeCloseTo((1 + 10.333333333333334) / 2, 12);
   });
   it('perfVerdict groups the reps by floor(rep / perRound): rep perRound - 1 is the last of round 0 and rep perRound the first of round 1', () => {
@@ -220,7 +220,9 @@ describe('the false-FAIL rate of two identical builds', () => {
 describe('round means are printed and saved, so an unequal page offset can be read', () => {
   it('the verdict carries the round means per column, the table prints them, and a run with unequal offsets shows them apart', async () => {
     const res = await runPerf(perfRig({ bias: { A: 0, B: 0.4 }, slow: {} }).open, { ...PERF, rounds: 2 });
-    for (const c of res.verdict.columns) { expect(c.roundMeans).toHaveLength(2); expect(c.roundMeans[0]).toBeGreaterThan(0.3); expect(c.roundMeans[1]).toBeLessThan(-0.3); }
+    for (const c of res.verdict.columns) expect(c.roundMeans).toHaveLength(2);
+    // gpu = total - cpu: the page bias is in both, so it cancels there
+    for (const c of res.verdict.columns.filter((x) => x.column !== 'gpu')) { expect(c.roundMeans[0]).toBeGreaterThan(0.3); expect(c.roundMeans[1]).toBeLessThan(-0.3); }
     expect(JSON.parse(JSON.stringify(res.verdict)).columns[0].roundMeans).toHaveLength(2);
     expect(formatPerfVerdict(res.verdict, 'x')).toMatch(/\| \+0\.\d{3} \/ -0\.\d{3} \|/);
   });
