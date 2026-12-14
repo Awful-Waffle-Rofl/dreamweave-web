@@ -693,20 +693,16 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(sd.store.isResident('portal', MAP_HOUSE_ICON_MEDIA)).toBe(true);
   });
 
-  it('THE RUNTIME: the terrain materials, blend and road overlays and detail surfaces build with no streamed miss after the open', async () => {
+  it('THE RUNTIME: the terrain textures (ground, blend and road alpha maps) and detail surfaces read with no streamed miss after the open', async () => {
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { TerrainRenderer } = await import('../packages/renderer/src/terrain/TerrainRenderer.js');
-    const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
     const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
     const region = new RegionDesc(new DatReader(sd.portal.getFileData(0x13000000)!));
     const texMerge = region.terrainInfo.landSurfaces.texMerge!;
     const buildTerrain = (db: typeof sd.portal): void => {
       const textureManager = new TextureManager(db, 2048, 4096, null);
-      const terrainManager = new TerrainManager({ loadRadius: 8, landHeightTable: region.landDefs.landHeightTable });
-      const renderer = new TerrainRenderer(new THREE.Scene(), terrainManager);
-      renderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-      renderer.buildTerrainBlendOverlays(texMerge, textureManager);
-      renderer.buildRoadOverlays(texMerge, textureManager);
+      // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
+      for (const d of texMerge.terrainDesc) textureManager.getTexture(d.terrainTex.texGID, undefined, false, 'landscape');
+      for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
     };
     const epoch = datMissEpoch();

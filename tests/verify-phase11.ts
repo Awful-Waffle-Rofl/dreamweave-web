@@ -1,6 +1,6 @@
 /**
  * Phase 11 Verification: Three.js Scene + Camera + Textured Terrain
- * Tests SceneManager, CameraController, TerrainRenderer — all in Node.js
+ * Tests SceneManager, CameraController — all in Node.js
  * (no WebGL context needed, Three.js scene/camera/geometry work in Node)
  */
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -9,7 +9,6 @@ import { readFileSync, existsSync } from 'fs';
 import { resolve } from 'path';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { LandblockMesh, LandblockGeometry } from '../packages/renderer/src/terrain/LandblockMesh.js';
 import { DatDatabase } from '../packages/dat-parser/src/index.js';
@@ -183,147 +182,6 @@ describe.skipIf(!hasCellDat)('Phase 11: Three.js Scene + Camera + Textured Terra
       expect(ctrl.position.x).toBe(10);
       expect(ctrl.position.y).toBe(20);
       expect(ctrl.position.z).toBe(30);
-    });
-  });
-
-  // ───────── TerrainRenderer ─────────
-  describe('TerrainRenderer', () => {
-    it('toBufferGeometry converts LandblockGeometry to Three.js BufferGeometry', () => {
-      // Create a simple landblock
-      const data = { heights: new Array(81).fill(10) };
-      const lbMesh = new LandblockMesh(data);
-
-      const bufGeom = TerrainRenderer.toBufferGeometry(lbMesh.geometry);
-      expect(bufGeom).toBeInstanceOf(THREE.BufferGeometry);
-
-      const posAttr = bufGeom.getAttribute('position');
-      expect(posAttr.count).toBe(81);
-
-      const normalAttr = bufGeom.getAttribute('normal');
-      expect(normalAttr.count).toBe(81);
-
-      const uvAttr = bufGeom.getAttribute('uv');
-      expect(uvAttr.count).toBe(81);
-
-      const index = bufGeom.getIndex();
-      expect(index).not.toBeNull();
-      expect(index!.count).toBe(384);
-    });
-
-    it('creates textured geometry from real CellLandblock data', () => {
-      // Parse a real landblock from cell.dat
-      const fileId = TerrainManager.blockToFileId(0x80, 0x80);
-      expect(cellDb.hasFile(fileId)).toBe(true);
-
-      const data = cellDb.getFileData(fileId)!;
-      const reader = new DatReader(data);
-      const lb = CellLandblock.read(reader);
-
-      const lbMesh = new LandblockMesh({ heights: lb.heights });
-      const bufGeom = TerrainRenderer.toBufferGeometry(lbMesh.geometry);
-
-      const posAttr = bufGeom.getAttribute('position');
-      expect(posAttr.count).toBe(81);
-
-      // Verify positions are finite
-      for (let i = 0; i < posAttr.count * 3; i++) {
-        expect(isFinite(posAttr.array[i])).toBe(true);
-      }
-    });
-
-    it('terrain types are extractable from terrain data', () => {
-      const terrain = [0b0000_0000_0001_0100, 0b0000_0000_0010_1000]; // types 5 and 10
-      const types = TerrainRenderer.getTerrainTypes(terrain);
-      expect(types[0]).toBe(5);
-      expect(types[1]).toBe(10);
-    });
-
-    it('terrain streaming creates/removes meshes in scene', () => {
-      const scene = new THREE.Scene();
-      const tm = new TerrainManager({ loadRadius: 1 });
-
-      // Mock cell database
-      const mockDb = {
-        hasFile: (id: number) => true,
-        getReader: (_id: number) => {
-          return null; // We need a proper mock
-        },
-      };
-      const mockReader = {
-        read: (_reader: any) => ({
-          heights: new Array(81).fill(10),
-          terrain: new Array(81).fill(0),
-        }),
-      };
-      tm.init(mockDb, mockReader);
-
-      const tr = new TerrainRenderer(scene, tm);
-
-      // Update at a position — should load nearby blocks
-      const result = tr.update(100 * 192, 100 * 192);
-      expect(result.added).toBeGreaterThan(0);
-      expect(tr.meshCount).toBeGreaterThan(0);
-
-      // PERF.terrain-base-pool — the blocks draw from the cross-landblock
-      // pool (one scene mesh per material) carrying every block's triangles.
-      const inScene: THREE.Mesh[] = [];
-      scene.traverse((child) => {
-        if (child instanceof THREE.Mesh) inScene.push(child);
-      });
-      expect(inScene).toEqual(tr.baseTerrainPool.meshes);
-      expect(inScene.length).toBeGreaterThan(0);
-      const tris = (m: THREE.Mesh) => m.geometry.getIndex()!.count / 3;
-      let blockTris = 0;
-      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-        const m = tr.getMesh(TerrainManager.blockToFileId(100 + dx, 100 + dy));
-        if (m) blockTris += tris(m);
-      }
-      expect(inScene.reduce((a, m) => a + tris(m), 0)).toBe(blockTris);
-    });
-
-    it('terrain streaming unloads when moving away', () => {
-      const scene = new THREE.Scene();
-      const tm = new TerrainManager({ loadRadius: 1 });
-      const mockDb = {
-        hasFile: () => true,
-        getReader: () => null,
-      };
-      const mockReader = {
-        read: () => ({ heights: new Array(81).fill(5) }),
-      };
-      tm.init(mockDb, mockReader);
-      const tr = new TerrainRenderer(scene, tm);
-
-      // Load at position A
-      tr.update(50 * 192, 50 * 192);
-      const countA = tr.meshCount;
-      expect(countA).toBeGreaterThan(0);
-
-      // Move far away
-      tr.update(200 * 192, 200 * 192);
-      // Some old blocks should have been unloaded
-      // (new blocks loaded in the new area)
-      expect(tr.meshCount).toBeGreaterThan(0);
-    });
-
-    it('clear removes all terrain meshes', () => {
-      const scene = new THREE.Scene();
-      const tm = new TerrainManager({ loadRadius: 0 });
-      const mockDb = {
-        hasFile: () => true,
-        getReader: () => null,
-      };
-      const mockReader = {
-        read: () => ({ heights: new Array(81).fill(0) }),
-      };
-      tm.init(mockDb, mockReader);
-      const tr = new TerrainRenderer(scene, tm);
-
-      tr.update(50 * 192, 50 * 192);
-      expect(tr.meshCount).toBeGreaterThan(0);
-
-      tr.clear();
-      expect(tr.meshCount).toBe(0);
     });
   });
 

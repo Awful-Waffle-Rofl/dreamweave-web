@@ -24,7 +24,7 @@
  * frame (shownBlocks, shownModels) and every row of the `settled` sample (taken SETTLED_OFFSET_MS after state 0 begins); the state-4,
  * state-0 and state-5 object rows and the warm-start scene rows are printed as outcomes, not gated. The default gate is unchanged.
  *
- * Exact rows (content.ringCollisionKeys@state5, content.terrainMeshes@state5; EXACT_ROW in the lib) are outcomes under EVERY gate and never decide
+ * Exact rows (content.ringCollisionKeys@state5, content.terrainBlocks@state5; EXACT_ROW in the lib) are outcomes under EVERY gate and never decide
  * comparability. They are checked for exact equality over all runs of both sides: a HARD-FAIL block lists each row with more than one distinct value or
  * missing in some run; a row one whole side lacks (an older build, or a build with no active ring) is skipped. ringCollisionKeys counts the 3x3 arrival
  * ring's collision keys only; content.collisionKeys@state5 (all loaded blocks, prefetch order is timing-dependent) is a plain outcome row. Both are COUNTS, so equal counts do not

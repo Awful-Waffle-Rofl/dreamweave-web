@@ -20,8 +20,6 @@ import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { EnvCell, EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
-import type { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 
 const REPO = resolve(__dirname, '..');
 const CELL_DAT = resolve(REPO, 'dat/client_cell_1.dat');
@@ -66,59 +64,6 @@ describe('EnvCell SeenOutside flag parsing (unit)', () => {
   it('parses a SeenOutside cell (flags with bit 0x01)', () => {
     const cell = new EnvCell(new DatReader(buildEnvCellBytes(0x11220102, 0x03)));
     expect(cell.flags & EnvCellFlags.SeenOutside).toBe(EnvCellFlags.SeenOutside);
-  });
-});
-
-describe('TerrainRenderer.setLandscapeVisible (unit)', () => {
-  /** Minimal fake TerrainManager: one landblock, flat 2-vertex-strip geometry. */
-  const fakeLandblockMesh = {
-    geometry: {
-      positions: new Float32Array(9 * 3),
-      normals: new Float32Array(9 * 3),
-      uvs: new Float32Array(9 * 2),
-      indices: new Uint16Array([0, 1, 2]),
-    },
-  };
-  function makeRenderer(loadIds: number[]) {
-    const scene = new THREE.Scene();
-    const fakeManager = {
-      update: () => ({ loaded: loadIds, unloaded: [] as number[] }),
-      getMesh: () => fakeLandblockMesh,
-    } as unknown as TerrainManager;
-    return { scene, renderer: new TerrainRenderer(scene, fakeManager) };
-  }
-
-  it('hides existing terrain meshes and scenery attachments, then restores them', () => {
-    const { renderer } = makeRenderer([0x00010001]);
-    const scenery = new THREE.Group();
-    renderer.setLandblockAttacher(() => [scenery]);
-    renderer.update(0, 0);
-    const mesh = renderer.getMesh(0x00010001)!;
-    expect(mesh.visible).toBe(true);
-    expect(scenery.visible).toBe(true);
-
-    renderer.setLandscapeVisible(false);
-    expect(mesh.visible).toBe(false);
-    expect(scenery.visible).toBe(false);
-
-    renderer.setLandscapeVisible(true);
-    expect(mesh.visible).toBe(true);
-    expect(scenery.visible).toBe(true);
-  });
-
-  it('landblocks streamed in while hidden arrive hidden', () => {
-    const { renderer } = makeRenderer([0x00020001]);
-    const scenery = new THREE.Group();
-    renderer.setLandblockAttacher(() => [scenery]);
-    renderer.setLandscapeVisible(false);
-    // The viewer stands on the block (DECOMP.terrain-lod: full resolution).
-    renderer.update(0, 2 * 192);
-    expect(renderer.getMesh(0x00020001)!.visible).toBe(false);
-    expect(scenery.visible).toBe(false);
-
-    renderer.setLandscapeVisible(true);
-    expect(renderer.getMesh(0x00020001)!.visible).toBe(true);
-    expect(scenery.visible).toBe(true);
   });
 });
 
