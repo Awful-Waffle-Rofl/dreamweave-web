@@ -273,3 +273,21 @@ describe('settleNotLive: wait for the feed\'s not-live decline count to hold sti
     expect(notLiveProbeJs()).not.toContain('`');
   });
 });
+
+describe('a cell cull is reported as one wherever the object stands against the frustum (C2-ob)', () => {
+  it('a flood-culled interior object behind the camera is counted as culled by cell, not as outside the frustum', () => {
+    const o = obj({ drawn: false, why: 'not-live', cellDrawn: false, culledByCell: true, cell: 0x10c, x: 0, y: 0, z: 50 });
+    const r = judgeCensus(capture([OWN(), obj(), o]));
+    const row = r.rows.find((x) => x.cell === 0x10c)!;
+    expect(row.zone).not.toBe('in-frustum');
+    expect(row.reason).toContain('culled by cell');
+    expect(r.cellCulled).toBe(1);
+  });
+  it('an object outside the frustum in a drawn cell is still just outside the frustum', () => {
+    const o = obj({ drawn: false, why: 'not-live', cellDrawn: true, cell: 0x125, x: 0, y: 0, z: 50 });
+    const r = judgeCensus(capture([OWN(), obj(), o]));
+    const row = r.rows.find((x) => x.cell === 0x125)!;
+    expect(row.reason).toContain('outside the frustum');
+    expect(r.cellCulled).toBe(0);
+  });
+});
